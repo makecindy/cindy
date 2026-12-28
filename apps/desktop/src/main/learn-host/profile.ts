@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { activeMemoryScopeDirNames, localMemoryPathIdentity, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT } from '@cindy/maker-core';
 
@@ -83,7 +83,7 @@ async function readShard(filePath: string, type: string, sourceLabel: string): P
   try {
     const bytes = await readBoundedFileNoFollow(filePath, 1024 * 1024, { nonBlocking: true, containWithin: path.resolve(path.dirname(filePath)) });
     if (!bytes) return null;
-    const parsed = matter(bytes.toString('utf8'));
+    const parsed = parseFrontmatterDocument(bytes.toString('utf8'));
     const title =
       String((parsed.data as Record<string, unknown>).title ?? '').trim() ||
       path.basename(filePath, '.md').replace(/^[a-z]+_/, '');

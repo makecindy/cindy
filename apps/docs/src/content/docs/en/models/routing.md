@@ -14,6 +14,9 @@ sources:
   - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
+  - "apps/desktop/src/main/model-groups/switchOffer.ts"
+  - "apps/desktop/src/main/maker-ipc/interruptedTurnAutoResumeHooks.ts"
+  - "apps/desktop/src/renderer/components/chat/ModelGroupRecoveryDetails.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSessionView.tsx"
   - "apps/desktop/src/main/quota-overview/widgetSnapshot.ts"
@@ -22,8 +25,8 @@ sources:
   - "apps/mobile/src/widgets/usageWidgetSync.ts"
   - "apps/mobile/plugins/usage-widgets/ComputerIntent.swift"
   - "apps/mobile/plugins/usage-widgets/UsageWidgetModel.swift"
-verified: 2026-12-18
-verifiedRevision: 6a2a51f2eceb5716561431759e8922a69b1bc391
+verified: 2026-12-27
+verifiedRevision: d57a73647cb77462d939ec3b386d0a8ef1b4ae53
 ---
 
 Connect your providers in Settings and confirm at least one model is available on each connection.
@@ -31,6 +34,8 @@ Connect your providers in Settings and confirm at least one model is available o
 1. Open smart routing in Settings, create a model group and give it a name you will recognize in a task.
 2. Add candidate models or sources. Check the account, device and model for each member and choose the routing mode offered in the form.
 3. Select the group in a new task and send a short message. To use a specific model, select that model directly in the task.
+
+If smart routing changed elsewhere, your changes were not saved. Review the refreshed settings and submit your entry again. For a switch or menu, select the option again.
 
 If the desktop app cannot confirm smart routing, open the session and check the current model and group. If your message already appears in the conversation, you do not need to resend it. If detaching fails, the picker keeps the original group visible. Check that the computer is online and try again.
 
@@ -47,6 +52,8 @@ Within a tier, routing considers remaining quota, concurrent sessions and recent
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
 
 When a plugin model runs out of quota during a turn, other models on the same connection can still take over. If the connection itself is unavailable, automatic switching skips its models.
+
+On desktop, if no model can take over, the error banner and the error in chat history list the models in group order and explain why each failed or was skipped. If automatic recovery reached its retry limit, the error says so. Check the connection and quota, then retry manually or choose another model.
 
 If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.
 

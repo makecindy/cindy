@@ -4,6 +4,9 @@ description: "从手机或电脑控制另一台电脑，或从 Mac 发起任务�
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/settings/useRemoteDesktopSetting.ts"
+  - "apps/remote-daemon/src/service/platformService.ts"
+  - "apps/remote-daemon/native-windows/menu.rs"
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
@@ -41,6 +44,9 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
 verified: 2026-12-20
 verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
@@ -49,6 +55,8 @@ verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
 
 ## 从手机或电脑打开远程桌面
+
+开启前，先确认哪些同账号设备可以控制本机。允许设备控制并开启远程桌面后，后台服务可以在退出 Cindy 后继续等待连接。Windows 会为当前用户注册登录时启动的计划任务。待命期间，只有建立远程桌面会话后才会共享屏幕。
 
 1. 用手机时，先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)。用另一台电脑时，在两台电脑上登录同一个账号，在被控电脑的 **设置 → 远程连接** 里开启 **允许同账号设备控制本机**。确认能打开目标电脑上的任务。
 2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导授予屏幕录制和键鼠控制权限。
@@ -70,9 +78,17 @@ verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 
 从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、长时间无操作断开、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。点窗口里的 **重新连接**（其他设备已连接时点 **接管连接**）即可直接重连，无需先关闭窗口。
 
+**断开连接** 只结束本次会话，获准的设备之后仍可连接。要停止待命并结束当前会话，在被控电脑的 **设置 → 远程连接** 关闭 **允许远程桌面**。Windows 主程序退出后，如果托盘中有 Cindy Remote Desktop，可在菜单里查看 **等待连接**、**在线**、**正在共享屏幕** 或 **正在被远程控制**，也可以选择 **关闭远程桌面**。
+
+如果 Windows 电脑[显示在线或直连，但读取任务失败](/docs/zh-cn/troubleshooting/overview/#设备在线但读取任务失败)，先核对主程序和任务读取结果。待命服务可以独立响应远程桌面连接。
+
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
 
+从另一台电脑连接后，剪贴板同步默认开启。如果无法自动同步，可以在顶栏找 **剪贴板** 手动复制或粘贴。若被控电脑也不支持手动传输，打开顶栏的 **安全**，即可在 **剪贴板同步** 下看到不支持的提示。
+
 ## 在 Windows 上选择是否开启锁屏控制
+
+如果查看端提示暂时无法控制 Windows 电脑，请先重新连接。Cindy 无法确认锁屏状态时也可能显示这条提示。若电脑确实已锁屏，可先在本机解锁，或检查锁屏控制授权。
 
 操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
 
@@ -139,3 +155,13 @@ Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮
 4. 在任务里说明验收步骤，例如「先报告电脑名和实际提交号，再构建扩展，检查安装后能否打开弹窗。逐项写出结果、失败信息和产物路径」。在 Mac 打开这个任务就能看回复。路径指向 Windows 上的文件。
 
 如果需要 Cindy 在 Windows 上点击或输入，在那台电脑的 **设置 → 自动操作** 中开启 **自动操作电脑**，按提示完成驱动安装，让要测试的窗口保持可见。暂时不启用也能先跑命令行测试，再通过远程桌面自己检查界面。
+
+## 打开另一台电脑上的本地网页
+
+Cindy 在另一台电脑上启动网页服务后，会在回复里给出 `http://localhost:3000` 这样的地址。在手边的电脑上打开这个任务，直接点链接，网页就会在本机打开，远程桌面可以保持关闭。
+
+1. 两台电脑登录同一账号，都更新到支持此功能的 Cindy，并在运行网页服务的电脑上开启 **允许同账号设备控制本机**。
+2. 等回复写完，点其中以 `http://localhost` 或 `http://127.0.0.1` 开头的链接。提示会写明正在打开哪台电脑上的网页。
+3. 看到 **页面已关闭** 时，回到任务再点一次链接。任务关闭、设备断开、远程控制被关闭，或网页闲置 30 分钟后，连接都会自动收回。
+
+每次点击只打开这一个地址。网页如果还要访问另一个本地端口，那部分内容可能加载不出来。暂不支持 `https://localhost` 地址、手机，以及在 SSH 远程主机上运行的任务。

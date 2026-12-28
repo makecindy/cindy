@@ -334,6 +334,8 @@ export class RemoteDesktopService {
             clipboardContent: true,
             clipboardSync: true,
             clipboardInline: true,
+            clipboardClear: true,
+            clipboardEmptyIsCleared: true,
           } : {}),
         };
       },

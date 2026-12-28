@@ -2,8 +2,9 @@ import type {
   ListSparseProfilesResp,
   WorktreeSparseProfileOption,
 } from '../../shared/worktreeSparseProfile.js';
+import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh.js';
 
-export type { ListSparseProfilesResp, WorktreeSparseProfileOption };
+export type { ListSparseProfilesResp, WorktreeBaseStaleInfo, WorktreeSparseProfileOption };
 
 export interface WorktreeMeta {
   pendingCommit?: string;
@@ -29,6 +30,7 @@ export interface WorktreeMeta {
   multibox?: boolean;
   multiboxEnv?: Record<string, string>;
   multiboxWarnings?: string[];
+  baseStale?: WorktreeBaseStaleInfo;
 
   ownerStamp?: { dataOwnerId: string };
 }
@@ -59,6 +61,7 @@ export interface CreateWorktreeReq {
   recoveryKey?: string;
   ephemeral?: boolean;
   sparseProfile?: string;
+  baseStale?: WorktreeBaseStaleInfo;
 }
 
 export type CreateWorktreeResp =

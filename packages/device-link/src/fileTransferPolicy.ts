@@ -5,6 +5,7 @@ export const FILE_PEER_RECEIVE_TIMEOUT_MS = 60_000;
 export const FILE_PEER_PROGRESS_SAMPLE_MS = 1000;
 export const FILE_PEER_STREAM_READS_DIRECT = 4;
 export const FILE_PEER_STREAM_READS_RELAY = 2;
+export const FILE_PEER_STREAM_READS_MAX = 6;
 export const FILE_PEER_MIN_BYTES_PER_SECOND = 32 * 1024;
 export const FILE_PEER_SLOW_REMAINING_BYTES = FILE_PEER_WRITE_BATCH_BYTES;
 export type FileTransferPath = "direct" | "relay" | "unknown";
@@ -24,27 +25,33 @@ export function filePeerStreamReadsInFlight(
     : FILE_PEER_STREAM_READS_RELAY;
 }
 
-const DIRECT_STREAM_START_RTT_MS = 180;
-const DIRECT_STREAM_GROW_MS = 2_500;
-const DIRECT_STREAM_SHRINK_MS = 3_000;
-const STREAM_STEPS = [
-  { bytes: 64 * 1024, limit: 1 },
-  { bytes: 128 * 1024, limit: 2 },
-  { bytes: FILE_PEER_WRITE_BATCH_BYTES, limit: FILE_PEER_STREAM_READS_DIRECT },
-] as const;
+const FAR_DIRECT_RTT_MS = 180;
+const STREAM_BLOCK_BUDGET_MS = 4_000;
+const NARROW_LINE_BLOCK_BYTES = 64 * 1024;
+const STREAM_MIN_WINDOW_BYTES = FILE_PEER_STREAM_READS_RELAY * FILE_PEER_WRITE_BATCH_BYTES;
+const STREAM_MAX_WINDOW_BYTES = FILE_PEER_STREAM_READS_MAX * FILE_PEER_WRITE_BATCH_BYTES;
 
 export function createFileStreamReadWindow(path: FileTransferPath | null, rttMs: number | null) {
-  const direct = path === "direct";
-  let step = direct && rttMs !== null && Number.isFinite(rttMs) && rttMs >= DIRECT_STREAM_START_RTT_MS
-    ? 0 : STREAM_STEPS.length - 1;
+  const measured = path === "direct" || path === "relay";
+  const far = rttMs !== null && Number.isFinite(rttMs) && rttMs >= FAR_DIRECT_RTT_MS;
+  let budget = path === "direct" && !far
+    ? FILE_PEER_STREAM_READS_DIRECT * FILE_PEER_WRITE_BATCH_BYTES
+    : path === "direct" ? FILE_PEER_STREAM_READS_RELAY * NARROW_LINE_BLOCK_BYTES : STREAM_MIN_WINDOW_BYTES;
+  let completed = 0;
+  const blockBytes = () => budget >= STREAM_MIN_WINDOW_BYTES ? FILE_PEER_WRITE_BATCH_BYTES : NARROW_LINE_BLOCK_BYTES;
   return {
     path,
-    get bytes() { return STREAM_STEPS[step]!.bytes; },
-    get limit() { return direct ? STREAM_STEPS[step]!.limit : filePeerStreamReadsInFlight(path); },
-    observe(bytes: number, elapsedMs: number) {
-      if (!direct || bytes !== STREAM_STEPS[step]!.bytes || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
-      if (elapsedMs >= DIRECT_STREAM_SHRINK_MS) step = 0;
-      else if (elapsedMs <= DIRECT_STREAM_GROW_MS) step = Math.min(STREAM_STEPS.length - 1, step + 1);
+    get bytes() { return blockBytes(); },
+    get limit() { return Math.floor(budget / blockBytes()); },
+    observe(bytes: number, elapsedMs: number, inFlight: number) {
+      const whole = bytes === FILE_PEER_WRITE_BATCH_BYTES || bytes === NARROW_LINE_BLOCK_BYTES;
+      if (!measured || !whole || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
+      completed++;
+      const concurrent = Math.max(1, Math.min(inFlight, completed));
+      const deliverable = bytes * concurrent * STREAM_BLOCK_BUDGET_MS / Math.max(1, elapsedMs);
+      budget = deliverable < STREAM_MIN_WINDOW_BYTES / 2
+        ? Math.max(NARROW_LINE_BLOCK_BYTES, deliverable)
+        : Math.min(STREAM_MAX_WINDOW_BYTES, Math.max(STREAM_MIN_WINDOW_BYTES, deliverable));
     },
   };
 }

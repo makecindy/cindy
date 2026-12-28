@@ -168,7 +168,7 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
-export type HostCreatedWorktreeMeta = Omit<WorktreeMeta, 'activatingBranch' | 'longPathRecovery' | 'checkoutTimeoutRecovery' | 'projectSubdir'>;
+export type HostCreatedWorktreeMeta = Omit<WorktreeMeta, 'activatingBranch' | 'longPathRecovery' | 'checkoutTimeoutRecovery' | 'baseStale' | 'projectSubdir'>;
 export type HostWorktreeMeta = Omit<HostCreatedWorktreeMeta, 'multiboxWarnings'>;
 
 const WORKTREE_META_KEYS = [

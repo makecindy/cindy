@@ -28,6 +28,7 @@ import {
   setProviderPresentation,
 } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { beginProviderRouteMutation } from '../../../desktop/src/main/maker-host/provider-route.js';
+import { detachRemovedProviders } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { stageProviderModelPriceOverridesClear } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -62,6 +63,7 @@ export interface HostCodexCustomProviderHostChange {
 export interface HostProviderAdminDeps {
   enqueueDisableWrite<T>(run: () => T | Promise<T>): Promise<T>;
   withAvailabilityPolicyMutation<T>(providerId: string, run: () => Promise<T>): Promise<T>;
+  stageClearRemoteProviderAccess(providerId: string): () => boolean;
   codexHostChange(): HostCodexCustomProviderHostChange | null;
   hasProviderGroup(providerId: string): boolean;
   withProviderGroupMutation<T>(run: () => Promise<T>, options: { assertWritable: () => void }): Promise<T>;
@@ -148,6 +150,7 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     cancelCodexCustomProviderHostChange: () => cancelPrepared(currentCall()),
     retireCodexAccount: providerId => { admit(); return current().config.codexAccounts.retireCodexAccount(providerId); },
     stageClearProviderOrder: staged(stageProviderOrderClear),
+    stageClearRemoteProviderAccess: staged(providerId => deps.stageClearRemoteProviderAccess(providerId)),
     listPresets: () => getActiveCatalog().presets ?? [],
     getModelCatalog: () => getActiveCatalog(),
     oauthCancel: providerId => {
@@ -223,6 +226,11 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
       const guard = captured();
       guard();
       await deps.pruneProviderGroupBindings(providerId, guard);
+    },
+    detachRemovedProviders: async (isRemoved, assertCurrent) => {
+      const guard = captured();
+      guard();
+      await detachRemovedProviders(isRemoved, () => { guard(); assertCurrent(); });
     },
     withDeletionPrecondition: (providerId, run) => {
       const guard = captured();

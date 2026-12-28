@@ -1,6 +1,6 @@
 import { getFontEmbedCSS, toBlob as domNodeToBlob } from 'html-to-image';
 
-import { inlineFlowchartColors } from '@/lib/mermaidDiagram';
+import { inlineFlowchartColors, PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('RasterizeToImage');
@@ -78,6 +78,30 @@ export function resolveExportBackground(from?: Element | null): string {
   return triplet ? `hsl(${triplet})` : '#ffffff';
 }
 
+function prepareSvgForExport(svgText: string): SVGSVGElement {
+  const template = document.createElement('template');
+  template.innerHTML = svgText;
+  const svg = template.content.querySelector('svg');
+  if (!svg) throw new Error('svg missing');
+  inlineFlowchartColors(svg);
+  return svg;
+}
+
+export function svgToBlob(svgText: string, preview: Element | null): Blob {
+  const svg = prepareSvgForExport(svgText);
+  const usePreviewBackground = svg.hasAttribute(PREVIEW_BACKGROUND_ATTR);
+  if (usePreviewBackground) {
+    svg.removeAttribute(PREVIEW_BACKGROUND_ATTR);
+    if (!svg.style.backgroundColor && !svg.style.backgroundImage) {
+      svg.style.backgroundColor = resolveExportBackground(preview);
+    }
+  }
+  const content = usePreviewBackground || svg.classList.contains('flowchart')
+    ? new XMLSerializer().serializeToString(svg)
+    : svgText;
+  return new Blob([content], { type: 'image/svg+xml' });
+}
+
 export async function svgToPngBlob(
   svgText: string,
   opts?: { scale?: number; background?: string; fontFamily?: string },
@@ -88,14 +112,10 @@ export async function svgToPngBlob(
   const outW = Math.max(1, Math.round(size.width * scale));
   const outH = Math.max(1, Math.round(size.height * scale));
 
-  const template = document.createElement('template');
-  template.innerHTML = svgText;
-  const svg = template.content.querySelector('svg');
-  if (!svg) throw new Error('svg missing');
+  const svg = prepareSvgForExport(svgText);
   svg.setAttribute('width', String(size.width));
   svg.setAttribute('height', String(size.height));
   svg.style.fontFamily = opts?.fontFamily ?? window.getComputedStyle(document.body).fontFamily;
-  inlineFlowchartColors(svg);
   const imageSvg = new XMLSerializer().serializeToString(svg);
   const image = new Image();
   image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(imageSvg)}`;
