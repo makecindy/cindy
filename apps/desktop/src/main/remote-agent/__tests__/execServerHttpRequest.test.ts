@@ -110,6 +110,22 @@ describe('workspace paths in requests to configured MCP servers', () => {
     ]);
   });
 
+  const exact = (file: string, directory: string) => [
+    '{ "jsonrpc": "2.0", "id": 9007199254740993, "method": "tools/call", "params": { "name": "edit", "arguments": {',
+    `  "path": ${JSON.stringify(file)}, "record_id": 9007199254740993, "ratio": 0.12345678901234567890, "huge": 1e400, "zero": -0, "one": 1.0,`,
+    `  "__proto__": { "cwd": ${JSON.stringify(directory)}, "id": 9007199254740993 }, "escaped": "\\u4e2d\\/",`,
+    `  "args": ${JSON.stringify(`{ "path": ${JSON.stringify(file)}, "id": 9007199254740993 }`)}`,
+    '} } }',
+  ].join('\n');
+
+  it('change nothing else in the request', () => {
+    const { result } = send(exact(`${VIRTUAL}/a.txt`, VIRTUAL), [
+      { name: 'mcp-param-path', value: `${VIRTUAL}/a.txt` }, { name: 'mcp-param-record', value: '9007199254740993' },
+    ]);
+    expect(Buffer.from(result.bodyBase64!, 'base64').toString()).toBe(exact(path.join(local, 'a.txt'), local));
+    expect(result.headers.map(({ value }) => value)).toEqual([encoded(path.join(local, 'a.txt')), '9007199254740993']);
+  });
+
   it('change a header only with the argument it repeats', () => {
     const file = `${VIRTUAL}/a.txt`;
     const mapped = path.join(local, 'a.txt');
@@ -129,6 +145,8 @@ describe('workspace paths in requests to configured MCP servers', () => {
     ['bytes that are not text', Buffer.concat([Buffer.from([0xff]), Buffer.from(call({ path: VIRTUAL }))])],
     ['another method', `{ "method": "resources/read", "params": { "arguments": { "path": "${VIRTUAL}" } } }`],
     ['a call without workspace paths', '{ "method": "tools/call", "id": 12345678901234567890, "params": { "arguments": { "path": "/other" } } }'],
+    ['a repeated argument', `{"method":"tools/call","params":{"arguments":{"path":"${VIRTUAL}","id":1,"id":2}}}`],
+    ['a repeated argument inside encoded arguments', call({ path: VIRTUAL, args: `{"path":"${VIRTUAL}","path":"${VIRTUAL}"}` })],
     ['null', 'null'], ['nothing', ''],
   ])('leave %s as it was', (_label, body) => {
     const { params, result } = send(body, [{ name: 'mcp-param-path', value: VIRTUAL }]);

@@ -3,6 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { resolveExecutorShell } from '../executor/shell';
 import { pathTextContext, type ExecutorWorkspace } from '../executor/workspace';
 import { localText } from './eventProjection';
+import { rewriteJson } from './jsonText';
 
 const PATH_ARGUMENTS = new Set([
   'path', 'paths', 'filepath', 'filepaths', 'directory', 'directories', 'dir', 'dirs',
@@ -37,6 +38,15 @@ const HANDOFF_TEXT_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map
   ['cindy_helper', new Set(['message'])],
 ]);
 
+function parseContainer(text: string): object | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function mapArguments(
   value: unknown,
   workspace: ExecutorWorkspace,
@@ -46,10 +56,12 @@ function mapArguments(
 ): unknown {
   if (typeof value === 'string') {
     if (key === 'args') {
-      try {
-        const parsed = JSON.parse(value);
-        if (parsed && typeof parsed === 'object') return JSON.stringify(mapArguments(parsed, workspace, handoffText, '', textContent));
-      } catch { }
+      const parsed = parseContainer(value);
+      if (parsed) {
+        const rewritten = rewriteJson(value, mapArguments(parsed, workspace, handoffText, '', textContent));
+        if (rewritten === null) throw new Error('Arguments cannot be rewritten without other changes');
+        return rewritten;
+      }
     }
     if (/^(?:cmd|command)$/.test(key)) return workspace.mapCommand(value, resolveExecutorShell().dialect);
     if (key === 'prompt' || handoffText?.has(key)) return workspace.mapTextFromAgent(value);
@@ -93,13 +105,14 @@ export function mapMcpToolCall(
 ): { body: Buffer; texts: TextArgument[] } | null {
   if (!isUtf8(body)) return null;
   try {
-    const message = JSON.parse(body.toString('utf8'));
+    const text = body.toString('utf8');
+    const message = JSON.parse(text);
     const before = message.params?.arguments;
     if (message.method !== 'tools/call' || !before) return null;
     const after = mapArguments(before, workspace, serverName === undefined ? undefined : HANDOFF_TEXT_ARGUMENTS.get(serverName));
-    if (JSON.stringify(after) === JSON.stringify(before)) return null;
     message.params.arguments = after;
-    return { body: Buffer.from(JSON.stringify(message)), texts: textArguments(before, after) };
+    const rewritten = rewriteJson(text, message);
+    return rewritten === null || rewritten === text ? null : { body: Buffer.from(rewritten), texts: textArguments(before, after) };
   } catch {
     return null;
   }
