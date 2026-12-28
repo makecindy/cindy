@@ -123,6 +123,48 @@ describe('htmlToText', () => {
     expect(htmlToText(`${nested}<p>Article</p>`).text).toBe('Article');
   });
 
+  it('keeps the paragraph after a CDATA declaration at an HTML integration point', () => {
+    const page = '<svg><foreignObject><![CDATA[<!--]]></foreignObject></svg><p>Article</p>';
+    expect(htmlToText(page).text).toBe('Article');
+    expect(htmlToText('<math><mtext><![CDATA[<!--]]></mtext></math>Tail').text).toBe('Tail');
+  });
+
+  it('ends a CDATA-like comment at the first greater-than sign in HTML', () => {
+    const page = '<svg><foreignObject><p><![CDATA[<!--]]></p></foreignObject></svg><p>Article</p>';
+    expect(htmlToText(page).text).toBe('Article');
+    expect(htmlToText('<p><![CDATA[<!-->Article</p>').text).toBe('Article');
+    expect(htmlToText('<p><![CDATA[a > b]]></p>', undefined, true).text).toBe('a > b');
+  });
+
+  it('keeps trailing slashes in unquoted attribute values', () => {
+    const page = '<svg><foreignObject data-x=y/><script>const s="<!--";</script></foreignObject></svg><p>Article</p>';
+    expect(htmlToText(page).text).toBe('Article');
+    expect(htmlToText('<svg x=y/><text>hidden</text></svg>Tail').text).toBe('Tail');
+  });
+
+  it('recognizes self-closing flags outside attribute values in HTML and XHTML', () => {
+    for (const tag of ['<svg/>', '<svg />', '<svg x=y />', '<svg x="y"/>', "<svg x='y'/>"]) {
+      expect(htmlToText(`${tag}<script>"<!--"</script>Tail`).text).toBe('Tail');
+    }
+    expect(htmlToText('<svg><foreignObject x="y"/><script/></svg>Tail').text).toBe('Tail');
+    for (const tag of ['<script/>', '<script />', '<script src="x/"/>', "<script src='x/' />"]) {
+      expect(htmlToText(`${tag}Tail`, undefined, true).text).toBe('Tail');
+    }
+  });
+
+  it('inherits the surrounding foreign namespace outside integration points', () => {
+    const section = '<![CDATA[> <!--]]>';
+    expect(htmlToText(`<svg><math><mi>${section}</mi></math></svg>Tail`).text).toBe('Tail');
+    expect(htmlToText(`<math><svg><desc>${section}</desc></svg></math>Tail`).text).toBe('Tail');
+  });
+
+  it('bounds unfinished comment markers inside a closed foreign script', () => {
+    const page = '<svg><math><mtext><script>let x="<!--"</script></mtext></math></svg><p>Article</p>';
+    expect(htmlToText(page).text).toBe('Article');
+    expect(htmlToText('Before<svg><script><!-- secret').text).toBe('Before');
+    expect(htmlToText('<svg><script><!-- </script></svg>secret --></script></svg>Tail').text).toBe('Tail');
+  });
+
   it('forgets descendant openings when their hidden parent closes', () => {
     const page = '<object><canvas>fallback</object><p>Article</p></canvas><p>Tail</p>';
     expect(htmlToText(page).text).toBe('Article\n\nTail');
@@ -172,6 +214,9 @@ describe('htmlToText', () => {
       fill('<svg><foreignObject><template></svg></template>'),
       fill('<object><canvas></object></canvas>'),
       fill('<svg></canvas>'),
+      fill('<svg><foreignObject data-x=y/><![CDATA[<!--]]></foreignObject></svg>'),
+      fill('<![CDATA['),
+      fill('<svg><script>"<!--"</script></svg>'),
       fill('<div title="a > b">'),
       fill('<div title="unfinished>'),
       fill('<template><template><script>ok</script></template></template>'),

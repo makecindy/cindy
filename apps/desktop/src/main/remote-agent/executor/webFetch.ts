@@ -165,10 +165,11 @@ const HIDDEN_ELEMENTS = new Set(['script', 'style', 'noscript', 'template', 'svg
 const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'noscript', 'title', 'textarea', 'xmp', 'noembed']);
 const HIDDEN_WHEN_UNCLOSED = new Set(['script', 'style', 'template']);
 
-function commentEnd(html: string, start: number): number {
+function commentEnd(html: string, start: number, lastClose: number): number {
   const empty = /-?>/y;
   empty.lastIndex = start + 4;
   if (empty.test(html)) return empty.lastIndex;
+  if (start + 4 > lastClose) return -1;
   const close = /--!?>/g;
   close.lastIndex = start + 4;
   return close.test(html) ? close.lastIndex : -1;
@@ -197,13 +198,15 @@ function scriptClose(html: string, from: number): number {
   return -1;
 }
 
-function tagEnd(html: string, from: number): number {
-  const boundary = />|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]*)/g;
+function tagEnd(html: string, from: number): { end: number; selfClosing: boolean } {
+  const boundary = /\/?>|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]*)/g;
   boundary.lastIndex = from;
   for (let part = boundary.exec(html); part; part = boundary.exec(html)) {
-    if (part[0] === '>') return boundary.lastIndex;
+    if (part[0] === '>' || part[0] === '/>') {
+      return { end: boundary.lastIndex, selfClosing: part[0] === '/>' };
+    }
   }
-  return html.length;
+  return { end: html.length, selfClosing: false };
 }
 
 function escapeAngles(value: string): string {
@@ -247,12 +250,18 @@ function dropHidden(html: string, xhtml: boolean): string {
   const marker = /<!--|<!\[CDATA\[|<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g;
   const output: string[] = [];
   const latest = new Map<string, Opening>();
+  const lastCommentClose = Math.max(html.lastIndexOf('-->'), html.lastIndexOf('--!>'));
   let top: Opening | undefined;
   let kept = 0;
   for (let match = marker.exec(html); match; match = marker.exec(html)) {
     output.push(html.slice(kept, match.index));
     if (match[0] === '<!--') {
-      const end = commentEnd(html, match.index);
+      let end = commentEnd(html, match.index, lastCommentClose);
+      if (end < 0 && !xhtml && top?.name === 'script') {
+        const close = /<\/script(?=[\t\n\f\r />])/gi;
+        close.lastIndex = marker.lastIndex;
+        end = close.exec(html)?.index ?? -1;
+      }
       output.push(' ');
       kept = marker.lastIndex = end < 0 ? html.length : end;
       continue;
@@ -264,13 +273,15 @@ function dropHidden(html: string, xhtml: boolean): string {
         output.push(escapeAngles(html.slice(marker.lastIndex, end < 0 ? html.length : end)));
         kept = marker.lastIndex = end < 0 ? html.length : end + 3;
       } else {
-        kept = match.index;
+        const end = html.indexOf('>', marker.lastIndex);
+        output.push(' ');
+        kept = marker.lastIndex = end < 0 ? html.length : end + 1;
       }
       continue;
     }
 
     const name = match[2].toLowerCase();
-    const end = tagEnd(html, marker.lastIndex);
+    const { end, selfClosing } = tagEnd(html, marker.lastIndex);
     kept = marker.lastIndex = end;
     const closing = !!match[1];
     const tag = html.slice(match.index, end);
@@ -282,12 +293,12 @@ function dropHidden(html: string, xhtml: boolean): string {
       output.push(' ');
     }
     const root = name === 'svg' || name === 'math';
-    const empty = html[end - 2] === '/' && (xhtml || space !== 'html' || root);
+    const empty = selfClosing && (xhtml || space !== 'html' || root);
     if (!closing && !xhtml && space === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
       closer.lastIndex = end;
       const close = name === 'script' ? scriptClose(html, end) : closer.exec(html)?.index ?? -1;
-      kept = marker.lastIndex = close < 0 ? html.length : tagEnd(html, close + name.length + 2);
+      kept = marker.lastIndex = close < 0 ? html.length : tagEnd(html, close + name.length + 2).end;
       const inner = html.slice(end, close < 0 ? html.length : close);
       if (name === 'title') output.push('<title>', inner, close < 0 ? '' : '</title>');
       else if (!HIDDEN_ELEMENTS.has(name)) output.push(escapeAngles(inner));
@@ -313,7 +324,7 @@ function dropHidden(html: string, xhtml: boolean): string {
       const integration = !xhtml && isHtmlIntegrationPoint(space, name, tag);
       if (HIDDEN_ELEMENTS.has(name) || integration) {
         if (!empty) {
-          const children: Namespace = integration ? 'html' : root ? name : space;
+          const children: Namespace = integration ? 'html' : root && space === 'html' ? name : space;
           top = { name, children, start: output.length, parent: top, previous: latest.get(name) };
           latest.set(name, top);
         }
