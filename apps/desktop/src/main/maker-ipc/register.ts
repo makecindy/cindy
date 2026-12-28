@@ -26326,9 +26326,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     }
     sessionTurnActivityTracker.setSessionInTurn(sessionId, false);
-    sessionListActivityTracker.end?.(sessionId, {
-      identity: `${endedTurn.sessionInstanceId}:${endedTurn.sessionTurnGeneration}`,
-    });
+    sessionListActivityTracker.endIfTracked?.(sessionId);
     turnNotificationRegistry.clearSession(sessionId);
     const island = getAgentIslandService();
     if (island?.reconcileSessionIdle) island.reconcileSessionIdle(sessionId);

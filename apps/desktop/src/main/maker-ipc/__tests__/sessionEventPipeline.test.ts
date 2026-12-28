@@ -7128,9 +7128,12 @@ describe('queued turns whose terminal arrives late', () => {
     }
   });
 
-  it('clears stale island running state and list activity when reconciling a live idle session', () => {
+  it('clears stale island running state and settles only existing list activity when reconciling a live idle session', () => {
     const reconcileSessionIdle = vi.fn(() => true);
-    const listEnd = vi.fn();
+    const writes: Array<[string, number]> = [];
+    const listActivity = new SessionListActivityTracker((sessionId, atMs) => {
+      writes.push([sessionId, atMs]);
+    });
     const setSessionInTurn = vi.fn();
     const liveSession = {
       instanceId: 'inst-1',
@@ -7147,7 +7150,7 @@ describe('queued turns whose terminal arrives late', () => {
         setSessionInTurn,
         deleteSession: noop,
       },
-      sessionListActivityTracker: { end: listEnd, deleteSession: noop },
+      sessionListActivityTracker: listActivity,
       turnNotificationRegistry: { clearSession: noop },
       getAgentIslandService: () => ({ reconcileSessionIdle, releaseSilentTurnHold: noop }),
       sessionTurnLeaseTracker: { markTurnEnded: async () => {} },
@@ -7175,9 +7178,22 @@ describe('queued turns whose terminal arrives late', () => {
       log: { info: noop, warn: noop },
     });
 
+    expect(reconcile('fresh-idle-session', 'stop-no-active-turn')).toBe(true);
+    expect(writes).toEqual([]);
+
+    listActivity.start('silent-session', 'inst-1:4');
+    listActivity.deleteSession('silent-session');
+    expect(reconcile('silent-session', 'stop-no-active-turn')).toBe(true);
+    expect(writes).toEqual([]);
+
+    listActivity.start('stale-session', 'inst-1:4');
     expect(reconcile('stale-session', 'stop-no-active-turn')).toBe(true);
     expect(setSessionInTurn).toHaveBeenCalledWith('stale-session', false);
-    expect(listEnd).toHaveBeenCalledWith('stale-session', { identity: 'inst-1:4' });
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.[0]).toBe('stale-session');
     expect(reconcileSessionIdle).toHaveBeenCalledWith('stale-session');
+
+    expect(reconcile('stale-session', 'stop-no-active-turn')).toBe(true);
+    expect(writes).toHaveLength(1);
   });
 });

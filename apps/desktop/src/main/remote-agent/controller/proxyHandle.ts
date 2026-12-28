@@ -431,6 +431,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     claim.settled = true;
     releaseSettledContinuationClaim(claim);
   };
+  const isRecoverableTerminalError = (event: AgentEvent): boolean => {
+    if (!isTerminalAgentErrorEvent(event)) return false;
+    const reason = (event.data as { reason?: unknown } | null | undefined)?.reason;
+    return reason !== REMOTE_RUN_MANUAL_RECOVERY_REASON && reason !== 'user-revoked';
+  };
   const cancelActiveContinuation = (reason: TurnContinuationCancellationReason) => {
     if (activeContinuationId === null) return;
     const claim = continuationClaims.get(activeContinuationId);
@@ -608,8 +613,10 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     for (const projected of projection.flush()) queue.push(projected);
     queue.end(() => {
       try {
-        cancelActiveContinuation('bridge_aborted');
-        return finalEvents?.() ?? [];
+        const events = finalEvents?.() ?? [];
+        if (events.some(isRecoverableTerminalError)) settleActiveContinuation();
+        else cancelActiveContinuation('bridge_aborted');
+        return events;
       } finally {
         sendOwnerOptions = undefined;
         continuationListeners.clear();
@@ -1409,16 +1416,21 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
       const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
         : endedRun === 'manual' ? REMOTE_RUN_MANUAL_RECOVERY_REASON : 'remote_agent_restarted';
+      const recoverableInterruption = endedRun !== 'manual' && endedRun !== 'unclaimed';
       if (endedRun) lastCloseDiagnostic = { reason, runId, recoveryReason: interruptionReason };
       interruption += 1;
       for (const projected of projection.flush()) queue.push(projected);
       queue.push(() => {
-        cancelActiveContinuation('bridge_aborted');
         const taskEvents = teardownRequested ? [] : terminalTaskUpdates;
         const observed = readSessionSendTerminalStatus(ownerOptions);
         if (teardownRequested || abortRequested || sendOwnerOptions !== ownerOptions
           || wasAborted || observed === 'settled'
-          || (observed === undefined && (!wasActive || wasTerminal))) return taskEvents;
+          || (observed === undefined && (!wasActive || wasTerminal))) {
+          if (sendOwnerOptions === ownerOptions) cancelActiveContinuation('bridge_aborted');
+          return taskEvents;
+        }
+        if (recoverableInterruption) settleActiveContinuation();
+        else cancelActiveContinuation('bridge_aborted');
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
         return [...taskEvents, markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {

@@ -1462,17 +1462,55 @@ describe('shared provider revocation during continuation and background tasks', 
       f.deliver({
         t: 'state',
         state: {
-          turnRunning: true,
+          turnRunning: false,
           pendingWake: 1,
           backgroundTasks: [{ taskId: 'sub-restart', taskType: 'local_agent', toolUseId: 'tool-restart' }],
         },
       });
+      f.deliver({ t: 'event', event: { type: 'done', source: 'claude-code', turnContinuationId: 12, data: {} } });
+      await vi.waitFor(() => expect(f.seen.some((e) => e.turnContinuationId === 12)).toBe(true));
+      expect(f.session.beginTurnContinuationWait(12)).toBe('awaiting');
       f.deliver({ t: 'closed', reason: 'provider-restarting' });
       await vi.waitFor(() =>
         expect(f.seen.some((e) => e.type === 'error' && (e.data as { reason?: string }).reason === REMOTE_RUN_ENDED_REASON)).toBe(true),
       );
+      expect(changes.filter(([id, state]) => id === 12 && state === 'cancelled')).toEqual([]);
+      expect(f.session.beginTurnContinuationWait(12)).toBeNull();
+      expect(f.session.getTurnContinuationCancellationReason(12)).toBeUndefined();
       expect(f.controller.handle.listBackgroundTasks?.()).toEqual([]);
       expect(f.controller.handle.countPendingWakeContinuations?.()).toBe(0);
+
+      f.reconnect();
+      expect(await f.session.send('resumed after native recovery')).toMatchObject({ accepted: true });
+      f.deliver({ t: 'event', event: { type: 'done', source: 'claude-code', data: { status: 'completed' } } });
+      await vi.waitFor(() =>
+        expect(f.seen.filter((e) => e.type === 'done' && (e.data as { status?: string })?.status === 'completed')).toHaveLength(2),
+      );
+    } finally {
+      unsubscribe();
+      await f.session.close();
+    }
+  });
+
+  it('preserves continuation waiters on recoverable unreachable close while delivering terminal error', async () => {
+    const f = remoteSubagentFixture();
+    const changes: Array<[number, string, string | undefined]> = [];
+    const unsubscribe = f.session.onTurnContinuationChange((id, state, reason) => {
+      changes.push([id, state, reason]);
+    });
+    try {
+      expect(await f.session.send('continuation before unreachable close')).toMatchObject({ accepted: true });
+      f.deliver({ t: 'event', event: { type: 'done', source: 'claude-code', turnContinuationId: 15, data: {} } });
+      await vi.waitFor(() => expect(f.seen.some((e) => e.turnContinuationId === 15)).toBe(true));
+      expect(f.session.beginTurnContinuationWait(15)).toBe('awaiting');
+
+      f.deliver({ t: 'closed', reason: 'unreachable' });
+      await vi.waitFor(() =>
+        expect(f.seen.some((e) => e.type === 'error' && (e.data as { reason?: string }).reason === 'remote_agent_lost')).toBe(true),
+      );
+      expect(changes.filter(([id, state]) => id === 15 && state === 'cancelled')).toEqual([]);
+      expect(f.session.beginTurnContinuationWait(15)).toBeNull();
+      expect(f.session.getTurnContinuationCancellationReason(15)).toBeUndefined();
     } finally {
       unsubscribe();
       await f.session.close();
