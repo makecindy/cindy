@@ -6267,6 +6267,46 @@ describe("remote desktop controls", () => {
         .at(-1)?.topInset,
     ).toBe(64);
   });
+  it.each(["success", "failure", "fallback", "reconnect"])(
+    "restores media input after a pending sound change (%s)",
+    async (outcome) => {
+      fixture.systemAudio = true;
+      await connect();
+      const media = (type: string) => viewerMessage({ type, attemptId: "1", sdp: "offer" });
+      await media("iceConfig");
+      await media("offer");
+      await media("streaming");
+      const playback = Promise.withResolvers<void>();
+      fixture.playback.mockImplementationOnce(() => playback.promise);
+      act(() => button("operations").click());
+      await act(async () => button("sound").click());
+      const start = sent().length;
+      const restores = () => sent().slice(start).filter((m) => m.type === "control" && m.enabled);
+      await media("reconnecting");
+      if (outcome === "fallback") {
+        await media("fallback");
+        await viewerMessage({ type: "framePresented" });
+      } else await media("streaming");
+      const input = (sequence: number) => viewerMessage({
+        type: "input", sequence, events: [{ kind: "text", text: "synthetic" }],
+      });
+      expect(restores()).toHaveLength(0);
+      await input(1);
+      expect(requests()).not.toContainEqual(expect.objectContaining({ op: "input", sequence: 1 }));
+      if (outcome === "reconnect") await media("reconnecting");
+      await act(async () => {
+        if (outcome === "failure") playback.reject(new Error("playback failed"));
+        else playback.resolve();
+      });
+      if (outcome === "reconnect") {
+        expect(restores()).toHaveLength(0);
+        await media("streaming");
+      }
+      expect(restores()).toHaveLength(1);
+      await input(2);
+      expect(requests()).toContainEqual(expect.objectContaining({ op: "input", sequence: 2 }));
+    },
+  );
   it.each(["streaming", "fallback", "dismissed", "fullKeys"])("restores only requested phone keyboard focus after recovery via %s", async (recovery) => {
     await connect();
     const media = (type: string, attemptId = "1") => viewerMessage({ type, attemptId, sdp: "offer" });
