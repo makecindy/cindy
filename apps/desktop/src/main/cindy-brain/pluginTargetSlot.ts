@@ -214,8 +214,10 @@ export class PluginTargetSlot {
     const useWorktree = request.useWorktree === true;
     const baseRef = baseRefCheck.value;
     const worktree = useWorktree ? { useWorktree: true as const, ...(baseRef !== undefined ? { baseRef } : {}) } : undefined;
-    const delivery = request.delivery ?? 'queue';
     const delegation = request.delegation;
+    const defaultsToSteer = target.kind !== 'project' && delegation === undefined;
+    const delivery = request.delivery ?? (defaultsToSteer ? 'steer' : 'queue');
+    const previousDelivery = request.delivery ?? 'queue';
     if (delegation !== undefined) {
       if (!delegation || typeof delegation !== 'object' || Array.isArray(delegation) ||
           Object.keys(delegation).some(key => key !== 'task') || !validTaskScope(delegation.task) ||
@@ -248,7 +250,8 @@ export class PluginTargetSlot {
       ...(request.route.modelGroup !== undefined ? { modelGroup: request.route.modelGroup } : {}),
     };
     return withParsedPluginMessageAttachments(request.attachments, async images => {
-      const contentIdentity = [target.kind, target.id, request.text, request.title, route, delivery,
+      const contentIdentity = (selection: typeof route, mode: PluginTargetDelivery) => [
+        target.kind, target.id, request.text, request.title, selection, mode,
         images.map(({ hash, name }) => [hash, name]),
         ...(request.context ? [{ context: request.context }] : []),
         ...(delegation ? [{ delegation: { task: delegationTask } }] : []),
@@ -258,10 +261,7 @@ export class PluginTargetSlot {
       const fingerprint = (identity: unknown[]) => createHash('sha256')
         .update(JSON.stringify(request.invocationId === undefined ? identity : [...identity, request.invocationId]))
         .digest('hex');
-      const hash = `v2:${fingerprint(contentIdentity)}`;
-      const legacyIdentity = [...contentIdentity];
-      legacyIdentity[4] = legacyRoute;
-      const legacyHash = fingerprint(legacyIdentity);
+      const hash = `${defaultsToSteer ? 'v3' : 'v2'}:${fingerprint(contentIdentity(route, delivery))}`;
       const pending = this.inFlight.get(runtimeKey);
       if (pending) {
         if (pending.cancelled) return fail('SUPERSEDED');
@@ -277,7 +277,12 @@ export class PluginTargetSlot {
       };
       const replay = (previous: PluginTargetReceipt) => {
         if (previous.status === 'cancelled') return fail('SUPERSEDED');
-        if (previous.hash !== hash && previous.hash !== legacyHash) return fail('REQUEST_KEY_CONFLICT');
+        if (previous.hash !== hash) {
+          const previousHash = previous.hash?.startsWith('v2:')
+            ? `v2:${fingerprint(contentIdentity(route, previousDelivery))}`
+            : fingerprint(contentIdentity(legacyRoute, previousDelivery));
+          if (previous.hash !== previousHash) return fail('REQUEST_KEY_CONFLICT');
+        }
         if (previous.status === 'accepted')
           return { taskId: previous.taskId, accepted: true, delivery: previous.delivery,
             ...pluginTargetWorktreeStatus(previous.worktreeBaseStaleReason),
@@ -328,7 +333,7 @@ export class PluginTargetSlot {
         await validateTarget();
         const actualDelivery = await adapter.send(
           pluginId, taskId, receipt.id, request.text, guard, validateTarget,
-          request.delivery ?? (target.kind === 'project' || delegation ? 'queue' : 'steer'), images,
+          delivery, images,
           request.context ? { context: request.context } : undefined,
         );
         authorized();
