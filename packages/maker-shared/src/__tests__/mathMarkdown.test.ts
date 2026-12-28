@@ -516,6 +516,15 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('a \\& b')).toBe('a & b');
   });
 
+  it('preserves control-word boundaries and fraction brackets around transparent commands', () => {
+    expect(latexToUnicodeApproximation('\\int\\nolimits f(x) dx')).toBe('∫f(x) dx');
+    expect(latexToUnicodeApproximation('\\alpha\\displaystyle x')).toBe('αx');
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\alpha\\end{matrix}x')).toBe('αx');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\left[x+y\\right]')).toBe('(a/b)[x+y]');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\left|x\\right|')).toBe('(a/b)|x|');
+    expect(latexToUnicodeApproximation('\\frac{a}{b}\\displaystyle x')).toBe('(a/b)x');
+  });
+
   it('样式/上下限修饰命令被丢弃且不误伤同前缀命令', () => {
     expect(latexToUnicodeApproximation('\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}')).toBe('lim_(x→+∞)x^(1/√x)');
     expect(latexToUnicodeApproximation('\\lim\\limits_{x\\to 0}\\frac{\\sin x}{x}=1')).toBe('lim_(x→ 0)(sin x)/x=1');
@@ -645,6 +654,16 @@ describe('tokenizeInlineMath', () => {
     expect(plain('\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}')).toBe('x², x≥ 0; -x, x<0');
     expect(plain('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}')).toBe('(a/b)');
     expect(plain('a \\& b')).toBe('a & b');
+  });
+
+  it('preserves control-word boundaries and fraction brackets around transparent commands', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\int\\nolimits f(x) dx')).toBe('∫f(x) dx');
+    expect(plain('\\alpha\\displaystyle x')).toBe('αx');
+    expect(plain('\\begin{matrix}\\alpha\\end{matrix}x')).toBe('αx');
+    expect(plain('\\frac{a}{b}\\left[x+y\\right]')).toBe('(a/b)[x+y]');
+    expect(plain('\\frac{a}{b}\\left|x\\right|')).toBe('(a/b)|x|');
+    expect(plain('\\frac{a}{b}\\displaystyle x')).toBe('(a/b)x');
   });
 
   it('preserves nested subscript boundaries inside superscripts', () => {

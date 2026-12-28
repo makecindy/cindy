@@ -719,26 +719,23 @@ function replaceLatexStructures(source: string, depth: number): string {
     while (from < source.length && /\s/.test(source[from])) from += 1;
     return from;
   };
-  const skipModifiers = (from: number): number => {
+  const peekAfterTransparent = (from: number): string => {
     let pos = skipSpace(from);
     while (source[pos] === '\\') {
       let cmdEnd = pos + 1;
       while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
       if (cmdEnd === pos + 1) break;
       const cmdName = source.slice(pos + 1, cmdEnd);
+      if (cmdName === 'left') return '\\';
+      if (cmdName === 'right' || cmdName === 'end') return ')';
+      if (cmdName === 'begin') return '(';
       if (LATEX_IGNORE_MODIFIERS.has(cmdName)) {
         pos = skipSpace(cmdEnd);
         continue;
       }
-      if (cmdName === 'begin' || cmdName === 'end') {
-        const envStart = skipSpace(cmdEnd);
-        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
-        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
-        continue;
-      }
       break;
     }
-    return pos;
+    return source[pos] ?? '';
   };
   const readArg = (from: number, nesting: number): Argument | null => {
     const start = skipSpace(from);
@@ -800,7 +797,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       const symbol = flattenLatex(body);
       text = Array.from(symbol).length === 1 ? symbol + accent! : `${name}(${body})`;
     }
-    const next = source[skipModifiers(resultEnd)] ?? '';
+    const next = peekAfterTransparent(resultEnd);
     if ((fraction && /[a-zA-Z0-9\\(^_]/.test(next)) || (name === 'sqrt' && /[\^_]/.test(next))) text = `(${text})`;
     return { text, end: resultEnd };
   };
@@ -1002,26 +999,23 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     return ch ? { text: ch, end: argStart + 1 } : null;
   };
 
-  const skipTransparent = (from: number): number => {
+  const peekAfterTransparent = (from: number): string => {
     let pos = skipSpace(from);
     while (source[pos] === '\\') {
       let cmdEnd = pos + 1;
       while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
       if (cmdEnd === pos + 1) break;
       const cmdName = source.slice(pos + 1, cmdEnd);
+      if (cmdName === 'left') return '\\';
+      if (cmdName === 'right' || cmdName === 'end') return ')';
+      if (cmdName === 'begin') return '(';
       if (LATEX_IGNORE_MODIFIERS.has(cmdName)) {
         pos = skipSpace(cmdEnd);
         continue;
       }
-      if (cmdName === 'begin' || cmdName === 'end') {
-        const envStart = skipSpace(cmdEnd);
-        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
-        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
-        continue;
-      }
       break;
     }
-    return pos;
+    return source[pos] ?? '';
   };
 
   const out: InlineMathSegment[] = [];
@@ -1129,7 +1123,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const num = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const den = wrapBody(tokenizeInlineMathRange(second.text, upright, depth + 1), true);
             const combined: InlineMathSegment[] = [...num, { kind: 'text', text: '/' }, ...den];
-            const nextChar = source[skipTransparent(resultEnd)] ?? '';
+            const nextChar = peekAfterTransparent(resultEnd);
             const wrapped = /[a-zA-Z0-9\\(^_]/.test(nextChar)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
@@ -1141,7 +1135,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const root = rootIdx === undefined ? '√' : rootIdx === '3' ? '∛' : rootIdx === '4' ? '∜' : `√[${rootIdx}]`;
             const body = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const combined: InlineMathSegment[] = [{ kind: 'text', text: root }, ...body];
-            const nextChar = source[skipTransparent(resultEnd)] ?? '';
+            const nextChar = peekAfterTransparent(resultEnd);
             const wrapped = /[\^_]/.test(nextChar)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
@@ -1291,14 +1285,14 @@ function flattenLatex(latex: string): string {
     const envName = rawName.trim();
     if (kind === 'begin') {
       environmentStack.push(envName);
-      return environmentDelimiters(envName)?.[0].replace(/[{}]/g, (c) => `\\${c}`) ?? '';
+      return environmentDelimiters(envName)?.[0].replace(/[{}]/g, (c) => `\\${c}`) ?? '{}';
     }
     const openIndex = environmentStack.lastIndexOf(envName);
-    if (openIndex < 0) return '';
+    if (openIndex < 0) return '{}';
     environmentStack.splice(openIndex);
-    return environmentDelimiters(envName)?.[1].replace(/[{}]/g, (c) => `\\${c}`) ?? '';
+    return environmentDelimiters(envName)?.[1].replace(/[{}]/g, (c) => `\\${c}`) ?? '{}';
   });
-  s = s.replace(LATEX_IGNORE_MODIFIER_RE, '');
+  s = s.replace(LATEX_IGNORE_MODIFIER_RE, '{}');
   s = s.replace(/\\\\\s*/g, '; ');
 
   s = s.replace(/\\!/g, '').replace(/\\(?:[,;: ]|quad\b|qquad\b)/g, ' ');
