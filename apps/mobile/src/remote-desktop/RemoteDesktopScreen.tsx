@@ -2526,6 +2526,7 @@ export function RemoteDesktopSession({
           typeof message.width === "number" &&
           typeof message.height === "number"
         ) {
+          if (viewOnlyRef.current) break;
           const pending = rememberedFit.current;
           rememberedFit.current = null;
           const base = viewerDisplaySize(message.width, message.height);
@@ -3631,6 +3632,7 @@ export function RemoteDesktopSession({
           op: "displayModes",
           lease: current.lease,
         });
+        if (viewOnlyRef.current) return false;
         if (!isCurrent()) return false;
         noteHostMode(current.lease, modes);
         const mode = findRememberedMode(modes, remembered);
@@ -3642,6 +3644,7 @@ export function RemoteDesktopSession({
       const control = current.controlling
         ? { controlling: true }
         : await viewerSession.current.control(true);
+      if (viewOnlyRef.current) return false;
       if (!isCurrent() || !control.controlling) return false;
       displayChangeSent = true;
       await viewerSession.current.fitDisplay(
@@ -3652,6 +3655,7 @@ export function RemoteDesktopSession({
         false,
         hostCaps.autoControl === true,
       );
+      if (viewOnlyRef.current) return false;
       if (!isCurrent()) return false;
       if (current.privacyActive && !current.controlling) {
         fail(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
@@ -3707,8 +3711,16 @@ export function RemoteDesktopSession({
       current.display.height === height;
     void (async () => {
       const remembered = await readRememberedResolution(deviceId, displayId);
+      if (viewOnlyRef.current) {
+        rememberedResolutionLease.current = null;
+        return;
+      }
       if (!remembered) return;
       await unlockAttempt.current;
+      if (viewOnlyRef.current) {
+        rememberedResolutionLease.current = null;
+        return;
+      }
       if (!unchanged()) return;
       if (remembered.kind === "fit") {
         if (!caps?.viewerDisplay) return;
@@ -3721,6 +3733,10 @@ export function RemoteDesktopSession({
       }
       if (!caps?.resolutionRestore) return;
       const mode = findRememberedMode(await readResolutionModes(), remembered);
+      if (viewOnlyRef.current) {
+        rememberedResolutionLease.current = null;
+        return;
+      }
       if (!mode || mode.current || !unchanged()) return;
       await fitViewerDisplay(
         mode.width,
@@ -3730,6 +3746,7 @@ export function RemoteDesktopSession({
         undefined,
         true,
       );
+      if (viewOnlyRef.current) rememberedResolutionLease.current = null;
     })().catch(() => {});
   }, [
     controlReady,

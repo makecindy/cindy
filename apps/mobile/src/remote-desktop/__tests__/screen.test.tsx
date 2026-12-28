@@ -4123,10 +4123,13 @@ describe("remote desktop controls", () => {
           { id: "current", width: 1920, height: 1080, current: true },
           { id: "4k", width: 3840, height: 2160, current: false },
         ];
+      if (request.op === "control" && request.enabled)
+        return { controlling: true };
       return original(...args);
     });
     await connect();
     act(() => button("operations").click());
+    expect(button("fitViewerDisplay").disabled).toBe(false);
     await act(async () => button("viewOnly").click());
     await act(async () => button("displaySettings").click());
     const frameRateButtons = Array.from(
@@ -4154,7 +4157,7 @@ describe("remote desktop controls", () => {
     await act(async () => button("fitViewerDisplay").click());
     expect(requests()).toHaveLength(before);
     await act(async () => button("viewOnly").click());
-    await act(async () => vi.advanceTimersByTimeAsync(100));
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(button("viewOnly").getAttribute("aria-selected")).toBe("false");
   });
 
