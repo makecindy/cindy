@@ -636,7 +636,7 @@ describe('received share computers in a provider group', () => {
     h.setShare({ ...quota, quota: { ...quota.quota, accounts } });
     h.readShareQuota.mockResolvedValueOnce(null);
     expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
-    expect(h.invalidateUsage).toHaveBeenCalledWith({ agentDeviceId: 'share:s1', providerIds: ['anthropic'] });
+    expect(h.invalidateUsage).toHaveBeenCalledWith({ agentDeviceId: 'share:s1', providerIds: ['anthropic'], preservePending: true });
     expect(h.readShareQuota).toHaveBeenCalledTimes(2);
     expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
   });
