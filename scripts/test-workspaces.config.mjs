@@ -68,6 +68,8 @@ const makerPiManagerIntegrationInclude = [
 const desktopE2eInclude = [
   'src/main/maker-host/__tests__/*.e2e.test.ts',
   'src/main/maker-host/__tests__/codexTerraProxy.integration.test.ts',
+  'src/main/remote-agent/__tests__/codexHostedMcp.e2e.test.ts',
+  'src/main/remote-agent/__tests__/execServerDiscovery.e2e.test.ts',
   'src/main/remote-agent/__tests__/execServerProjection.e2e.test.ts',
   'src/main/remote-agent/__tests__/groupRelayClaudeFork.e2e.test.ts',
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
@@ -540,6 +542,7 @@ export default {
     },
     noCollectableWorkspace('@cindy/embedding-client', 'packages/embedding-client'),
     requiredUnitWorkspace('@cindy/file-browser-core', 'packages/file-browser-core'),
+    requiredUnitWorkspace('@cindy/frontmatter', 'packages/frontmatter'),
     noCollectableWorkspace('@cindy/github-client', 'packages/github-client'),
     noCollectableWorkspace('@cindy/gitlab-client', 'packages/gitlab-client'),
     noCollectableWorkspace('@cindy/heartbeat-client', 'packages/heartbeat-client'),

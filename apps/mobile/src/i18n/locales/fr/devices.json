@@ -24,7 +24,7 @@
   "widgetGuideExample": "Un widget Cindy à côté des icônes des apps sur l’écran d’accueil.",
   "widgetGuidePicker": "Modifier → Ajouter un widget",
   "widgetGuideIOS": "Appuyez longuement sur une zone vide de l’écran d’accueil, puis touchez {{picker}}.\n\nRecherchez Cindy, choisissez « Quota des abonnements » ou « Usage quotidien », puis touchez « Ajouter le widget ».",
-  "widgetGuideAndroid": "Appuyez longuement sur une zone vide de l’écran d’accueil, puis touchez « Widgets ».\n\nTrouvez Cindy et faites glisser « Quota des abonnements » ou « Usage quotidien » sur l’écran d’accueil.",
+  "widgetGuideAndroid": "Appuyez longuement sur une zone vide de l’écran d’accueil, puis touchez « Widgets ».\n\nSi Cindy n’apparaît pas, ouvrez la liste complète des widgets Android.\n\nCherchez « Quota des abonnements » ou « Usage quotidien », puis faites glisser le widget sur l’écran d’accueil.",
   "widgetGuideHome": "Écran d’accueil",
   "widgetGuideLock": "Écran verrouillé",
   "widgetGuideLockIOS": "Aussi sur l’écran verrouillé : appuyez longuement dessus, puis touchez « Personnaliser ».",

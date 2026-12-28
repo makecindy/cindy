@@ -78,6 +78,7 @@ import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-st
 import { listPluginEngineViews, readPluginEngineModelCatalog } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
+import { readInheritedAutoReservePercent } from './providerShareReserveRuntime.js';
 import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
 import {
   createProviderShareLink, executeProviderShareOwnerWriteCommand, parseProviderShareOwnerWriteCommand,
@@ -945,8 +946,11 @@ const modelAccessPorts: ProviderShareModelAccessPorts = {
   shareLabel: providerId => getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel,
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),
-  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
-    remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
+  readInheritedReserve: (providerId) => readInheritedAutoReservePercent(providerId),
+  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent) =>
+    shareReservePercent !== undefined
+      ? remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent)
+      : remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
   async afterSaved({ providerId, pluginEngine }, assertOwner) {
     await revalidateRemoteModelAccess();
     assertOwner();

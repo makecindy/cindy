@@ -25,6 +25,15 @@ import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
 import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  applyLocalBuiltinDraftRoute,
+  applyPluginEngineDraftRoute,
+  clearDraft as clearNewMakerDraft,
+  getDraft as getNewMakerDraft,
+  patchDraft,
+  useNewMakerDraft,
+} from '@/state/newMakerDraft';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import type { AtMentionPanel } from '../AtMentionPanel';
 import type { scanAtResources } from '@/lib/atResourceService';
 import type { ExtraDirsButton } from '../ExtraDirsButton';
@@ -228,6 +237,8 @@ afterEach(() => {
   clearDraft('composer-regression');
   clearDraft('dictation-destination');
   clearDraft('clipboard-destination');
+  clearDraft(remoteNewMakerDraftKey('device-a'));
+  clearNewMakerDraft();
   h.remoteProviders = [];
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -252,6 +263,34 @@ function renderComposer(extra: Partial<ComponentProps<typeof ChatInput>> = {}, t
     onSend: vi.fn().mockResolvedValue(true), ...extra };
   const view = render(taskRoster ? <TaskComposer {...props} /> : <ChatInput {...props} />);
   return { ...view, props };
+}
+
+function DraftRouteComposer(props: ComponentProps<typeof ChatInput>) {
+  const draft = useNewMakerDraft();
+  const draftKey = draft.deviceLinkDeviceId
+    ? remoteNewMakerDraftKey(draft.deviceLinkDeviceId)
+    : NEW_MAKER_DRAFT_KEY;
+  return <ChatInput {...props} draftKey={draftKey} moveDraftOnStorageKeyChange />;
+}
+
+function renderDraftRouteComposer() {
+  const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
+    attachments: [], hasAttachments: false, addFiles: vi.fn(), addClipboardImage: vi.fn(),
+    rejections: [], dismissRejection: noOp, clearRejections: noOp, addFolderPath: noOp,
+    pendingFoldersVersion: 0, consumePendingFolders: () => [], addFileMention: noOp,
+    pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
+    removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: files => [...files],
+  };
+  return render(
+    <DraftRouteComposer
+      attachmentState={attachmentState}
+      deviceLinkDeviceId={null}
+      hideRuntimeControls
+      showFolderPicker={false}
+      disableAutofocus
+      onSend={vi.fn().mockResolvedValue(true)}
+    />,
+  );
 }
 
 it('reports a leading slash when pasted over selected draft text', async () => {
@@ -813,6 +852,119 @@ it('moves typed text and local attachments into the next device draft when the n
   const left = getDraft('composer-regression');
   expect(left?.text).toBeNull();
   expect(left?.attachments.map(file => file.id)).toEqual(['from-phone']);
+});
+
+const quotaRouteCases = [
+  {
+    source: 'built-in',
+    applyRoute: () => applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' }),
+    expectRoute: (draft: ReturnType<typeof getNewMakerDraft>) => {
+      expect(draft.vendor).toBe('codex');
+      expect(draft.lastByVendor.codex).toMatchObject({ model: 'gpt-6.2-sol', providerId: 'openai' });
+      expect(draft.pluginEngine).toBeNull();
+    },
+  },
+  {
+    source: 'plugin engine',
+    applyRoute: () => {
+      expect(applyPluginEngineDraftRoute({ providerId: 'acp-plugin:demo:engine', modelId: 'default' })).toBe(true);
+    },
+    expectRoute: (draft: ReturnType<typeof getNewMakerDraft>) => {
+      expect(draft.pluginEngine).toMatchObject({ providerId: 'acp-plugin:demo:engine', modelId: 'default' });
+      expect(draft.modelGroup).toBeNull();
+    },
+  },
+] as const;
+
+const localDraftCases = [
+  { localKind: 'existing', localText: 'local existing draft' },
+  { localKind: 'empty', localText: null },
+] as const;
+
+it.each(quotaRouteCases.flatMap(route => localDraftCases.map(local => ({ ...route, ...local }))))(
+  'quota panel $source local route keeps remote draft and restores $localKind local draft',
+  async ({ applyRoute, expectRoute, localText }) => {
+    supplyRangeGeometry();
+    clearNewMakerDraft();
+    const remoteKey = remoteNewMakerDraftKey('device-a');
+    patchDraft({
+      vendor: 'cc',
+      deviceLinkDeviceId: 'device-a',
+      deviceLinkDeviceName: 'Device A',
+      workingDir: '/remote/repo',
+      explicitNoProject: false,
+      remoteHostId: null,
+    });
+    const remoteAttachment: AttachedFile = {
+      id: 'remote-file', name: 'remote.txt', path: '/remote/remote.txt', size: 3, ext: 'txt',
+      category: 'file', mimeType: 'text/plain',
+    };
+    const localAttachment: AttachedFile = {
+      id: 'local-file', name: 'local.txt', path: '/local/local.txt', size: 3, ext: 'txt',
+      category: 'file', mimeType: 'text/plain',
+    };
+    saveDraft(remoteKey, { text: plainTextToTiptapDoc('C3'), attachments: [remoteAttachment] });
+    if (localText) saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc(localText), attachments: [localAttachment] });
+    else clearDraft(NEW_MAKER_DRAFT_KEY);
+
+    const view = renderDraftRouteComposer();
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    await waitFor(() => expect(h.editor!.getText()).toBe('C3'));
+    act(() => { h.editor!.commands.setContent('<p>C3 updated</p>'); });
+
+    act(() => { applyRoute(); });
+    await waitFor(() => expect(h.editor!.getText()).toBe(localText ?? ''));
+    expect(getDraft(remoteKey)).toMatchObject({
+      text: plainTextToTiptapDoc('C3 updated'),
+      attachments: [remoteAttachment],
+    });
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments ?? []).toEqual(localText ? [localAttachment] : []);
+    const draft = getNewMakerDraft();
+    expect(draft.deviceLinkDeviceId).toBeNull();
+    expectRoute(draft);
+
+    act(() => {
+      h.editor!.commands.clearContent();
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+    });
+    act(() => {
+      patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'Device A', workingDir: '/remote/repo' });
+    });
+    await waitFor(() => expect(h.editor!.getText()).toBe('C3 updated'));
+    expect(getDraft(remoteKey)?.attachments).toEqual([remoteAttachment]);
+    view.unmount();
+  },
+);
+
+it('clears quota panel draft preservation on a later mount so manual device switches still move the draft', async () => {
+  supplyRangeGeometry();
+  clearNewMakerDraft();
+  const remoteKey = remoteNewMakerDraftKey('device-a');
+  patchDraft({
+    vendor: 'cc',
+    deviceLinkDeviceId: 'device-a',
+    deviceLinkDeviceName: 'Device A',
+    workingDir: '/remote/repo',
+    explicitNoProject: false,
+    remoteHostId: null,
+  });
+  saveDraft(remoteKey, { text: plainTextToTiptapDoc('C3'), attachments: [] });
+  saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('local draft'), attachments: [] });
+
+  act(() => { applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' }); });
+
+  const view = renderDraftRouteComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  await waitFor(() => expect(h.editor!.getText()).toBe('local draft'));
+  expect(getDraft(remoteKey)?.text).toEqual(plainTextToTiptapDoc('C3'));
+  act(() => { h.editor!.commands.setContent('<p>typed locally</p>'); });
+
+  act(() => {
+    patchDraft({ deviceLinkDeviceId: 'device-a', deviceLinkDeviceName: 'Device A', workingDir: '/remote/repo' });
+  });
+  await waitFor(() => expect(h.editor!.getText({ blockSeparator: '\n' })).toBe('C3\ntyped locally'));
+  expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+  view.unmount();
 });
 
 it('uses the normal Windows editor lock even when EditContext is available', async () => {

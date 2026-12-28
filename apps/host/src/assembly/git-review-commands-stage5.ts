@@ -7,7 +7,10 @@ import {
   filterGuestReviewDiffs,
   filterGuestReviewFileDiff,
   filterGuestReviewStatus,
+  guestReviewReply,
+  guestReviewResult,
   openGuestReviewVisibility,
+  throwGuestReviewError,
   type DeviceReviewAuthority,
   type GuestReviewVisibility,
 } from '../agent/deviceGitReviewCore.js';
@@ -39,7 +42,7 @@ import {
 } from '../../../desktop/src/main/git-review/pushOps.js';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.js';
-import type { ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
+import type { ReviewData, ReviewFileDiffData, ReviewScope, ReviewStageAction } from '../../../desktop/src/main/git-review/types.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import {
   getTurnChangeSets,
@@ -421,7 +424,7 @@ export function assembleDeviceGitReviewReads(
     const captured = captureReviewController(authority, ctx.controllerDeviceId, args, origin?.sharedTask ?? null);
     captured.assertInvocation();
     const checkDevice = captured.assertCurrent;
-    return admit(ctx, async admission => {
+    const reply = admit(ctx, async admission => {
       const assertAuthorized = () => {
         admission.assertCurrent();
         checkDevice();
@@ -465,7 +468,8 @@ export function assembleDeviceGitReviewReads(
             throwIpcError('INVALID_PARAMS', 'Invalid turn change-set ids');
           return getTurnChangeSets(sessionId, ids, readDb, admission.client.userId);
         }
-        return bindings['git-review:' + op]!([payload], requestCtx);
+        const reviewed = await bindings['git-review:' + op]!([payload], requestCtx);
+        return origin?.sharedTask ? guestReviewResult(reviewed as ReviewData | ReviewFileDiffData) : reviewed;
       }).catch(error => {
         if (error instanceof LocalGitReviewRequiredError) {
           session();
@@ -476,5 +480,6 @@ export function assembleDeviceGitReviewReads(
       checkDelivery();
       return result;
     });
+    return origin?.sharedTask ? reply.then(guestReviewReply, error => throwGuestReviewError(error, ctx.signal)) : reply;
   };
 }
