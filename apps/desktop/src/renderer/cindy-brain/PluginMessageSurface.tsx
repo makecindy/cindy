@@ -201,6 +201,10 @@ class ViewBoundary extends Component<{ fallback(): void; children: ReactNode }, 
   render() { return this.state.failed ? null : this.props.children; }
 }
 
+const BLOCK_ADDITION = 'block min-w-0 whitespace-pre-wrap break-words font-normal [unicode-bidi:isolate] [overflow-wrap:anywhere]';
+const TRAILING_TEXT = `${BLOCK_ADDITION} mt-0.5 text-[var(--text-secondary-mid)]`;
+const BLOCK_NOTE = `${BLOCK_ADDITION} mt-1 text-[var(--text-secondary)]`;
+
 function MessageSlot({ name }: { name: string }) {
   const surface = useContext(MessageActionContext);
   const slots = useContext(Additions);
@@ -209,7 +213,7 @@ function MessageSlot({ name }: { name: string }) {
     const restore = () => surface.remove(entry);
     return <span key={identity(entry) + index} data-cindy-message-addition="" dir="auto"
       className={typeof item.position === 'number' ? 'mx-1 rounded px-1 align-super text-12 text-[var(--text-secondary)] bg-[var(--msg-md-inline-code-bg)]'
-        : 'block min-w-0 whitespace-pre-wrap break-words font-normal [unicode-bidi:isolate] [overflow-wrap:anywhere] mt-1 text-[var(--text-secondary)]'}>
+        : entry.contribution.messageAccess === 'append' && item.position === 'after' && !item.view ? TRAILING_TEXT : BLOCK_NOTE}>
       {item.view ? <ViewBoundary fallback={restore}><Suspense fallback={null}>
         <PluginUiView messageActionId={entry.contribution.id} ghost={entry.ghost} viewId={item.view} sessionId={surface.sessionId}
           composerPlacement={JSON.stringify([surface.clientId, name, index])}

@@ -33,7 +33,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { matchInsidePaths, resolveRealTarget } from '../device-link/deviceProfileBoundary.js';
 import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
-import { createGuestReview, guardGuestReviewReply } from './guestReviewCore.js';
+import { createGuestReview, guestReviewReply, throwGuestReviewError } from './guestReviewCore.js';
 
 const guestReview = createGuestReview({
   openPlaces: async ({ repoRoot, workingDir }) => {
@@ -104,7 +104,9 @@ async function dispatchRemoteOp(op: string, payload: unknown): Promise<unknown> 
 const log = createLogger('git-review/device-op');
 const handleRemoteOp = (args: GitReviewRemoteOpArgs) => {
   const reply = handleGitReviewRemoteOp(args, dispatchRemoteOp);
-  return getDeviceLinkInvokeContext()?.sharedTask ? guardGuestReviewReply(reply) : reply;
+  return getDeviceLinkInvokeContext()?.sharedTask
+    ? reply.then(guestReviewReply, error => throwGuestReviewError(error))
+    : reply;
 };
 
 export function registerGitReviewDeviceOp(): void {

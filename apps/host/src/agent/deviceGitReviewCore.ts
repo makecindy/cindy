@@ -244,8 +244,8 @@ export {
   canGuestReadReviewFileDiff,
   filterGuestReviewFileDiff,
   filterGuestReviewStatus,
-  guardGuestReviewReply,
   guestReviewReply,
+  guestReviewResult,
   throwGuestReviewError,
   type GuestReviewVisibility,
 } from '../../../desktop/src/main/git-review/guestReviewCore.js';

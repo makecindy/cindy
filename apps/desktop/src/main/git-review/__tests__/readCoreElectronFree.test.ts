@@ -19,7 +19,9 @@ describe('git review read core module graph', () => {
     expect(typeof scopeCore.resolveReviewScope).toBe('function');
     expect(typeof sshCore.withSessionReviewExecution).toBe('function');
     expect(typeof isolation.snapshotGitIsolationArgs).toBe('function');
-    expect(typeof guestReview.guardGuestReviewReply).toBe('function');
+    expect(typeof guestReview.guestReviewReply).toBe('function');
+    expect(typeof guestReview.guestReviewResult).toBe('function');
+    expect(typeof guestReview.throwGuestReviewError).toBe('function');
   });
 
   it('reads a disabled scope through explicit dependencies', async () => {

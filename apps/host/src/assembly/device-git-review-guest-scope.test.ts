@@ -220,7 +220,8 @@ function setupHarness(
   });
 
   return { caseDir, home: suiteHome, appData, profileDir, ownerOrigin, guestOrigin, invoke, reply,
-    failWorktreeLookup: (message: string) => { worktreeFailure = message; } };
+    failWorktreeLookup: (message: string) => { worktreeFailure = message; },
+    setWorktreePath: (dir: string) => { sql.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run(dir, 'task'); } };
 }
 
 test('guest review hides protected paths, renames from protected paths, and symlinks while keeping counts consistent and owner unchanged', async (t) => {
@@ -1069,7 +1070,8 @@ test('guest review on the Host judges deleted and staged files below a linked fo
     const answered = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source, path: name }, f.guestOrigin);
     assert.equal(answered.diff, null, name);
   }
-  const visibility = await openGuestReviewVisibility(guest.scope, { ownerId: 'owner-a' });
+  const owner = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.ownerOrigin);
+  const visibility = await openGuestReviewVisibility(owner.scope, { ownerId: 'owner-a' });
   assert.deepEqual(await Promise.all(['app.ts', 'moved/old.txt', 'moved/staged.txt'].map(name => visibility.allowsPath(name, true))), [true, false, false]);
 });
 
@@ -1228,12 +1230,14 @@ test('guest replies keep fixed messages, the size limit and results as they are'
     { ok: false, message: '[SSH_AUTH_FAILED] SSH workspace review could not connect to the remote host' },
     { ok: false, message: '[SSH_NOT_CONNECTED] The SSH connection changed' },
     { ok: false, message: '[INTERNAL] Cannot isolate shared Git review' },
+    { ok: false, message: '[SSH_UNAVAILABLE] SSH workspace review is unavailable on the controlled device' },
     { ok: false, message: '[INTERNAL] Remote Git returned an invalid binary response' },
     { ok: false, message: '[INTERNAL] [INTERNAL] Git review read exceeded its time budget' },
   ] satisfies GitReviewRemoteOpResult[]) {
     assert.deepEqual(guestReviewReply(reply), reply);
   }
-  for (const message of ['', 'fatal: raw text', '[INTERNAL] raw text', ' [NOT_FOUND] raw text', '[NOT_A_CODE] raw text']) {
+  for (const message of ['', 'fatal: raw text', '[INTERNAL] raw text', ' [NOT_FOUND] raw text', '[NOT_A_CODE] raw text',
+    '[NOT_A_CODE] Session does not exist', '[INTERNAL] [NOT_A_CODE] Session does not exist']) {
     assert.deepEqual(guestReviewReply({ ok: false, message }), { ok: false, message: '[INTERNAL] Git review could not be read' });
   }
   assert.deepEqual(guestReviewReply({ ok: false, message: '[NOT_FOUND] Session does not exist at /private/dir' }),
@@ -1322,5 +1326,84 @@ test('guest review hides a sensitive directory moved into the shared repo and re
     );
     assert.ok(visibleDiff.diff);
     assert.equal(visibleDiff.diff.rawPatch.includes(marker), true);
+  }
+});
+
+function fieldsContaining(value: unknown, needle: string, at = ''): string[] {
+  if (typeof value === 'string') return value.includes(needle) ? [at] : [];
+  if (Array.isArray(value)) return [...new Set(value.flatMap(item => fieldsContaining(item, needle, `${at}[]`)))];
+  if (!value || typeof value !== 'object') return [];
+  return Object.entries(value).flatMap(([key, item]) => fieldsContaining(item, needle, at ? `${at}.${key}` : key));
+}
+
+const LOCAL_SCOPE_FIELDS = ['workdir', 'worktreePath', 'workingDir', 'repoRoot', 'resolutionChain[].path'];
+
+test('guest review results keep only the scope fields the guest page needs while owner results are unchanged', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'fields-repo');
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'base\n');
+    writeFile(path.join(repo, 'old.ts'), 'one\ntwo\nthree\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'seed');
+    git(repo, 'checkout', '-qb', 'side');
+    writeFile(path.join(repo, 'app.ts'), 'side\n');
+    git(repo, 'commit', '-qam', 'side');
+    git(repo, 'checkout', '-q', '-');
+    writeFile(path.join(repo, 'app.ts'), 'main\n');
+    git(repo, 'commit', '-qam', 'main');
+    assert.throws(() => git(repo, 'merge', '-q', 'side'));
+    writeFile(path.join(repo, 'app.ts'), 'resolved\n');
+    git(repo, 'add', 'app.ts');
+    git(repo, 'mv', 'old.ts', 'new.ts');
+    writeFile(path.join(repo, 'new.ts'), 'one\ntwo\nedited\n');
+    writeFile(path.join(repo, 'untracked.ts'), 'fresh\n');
+    return { workingDir: repo, projectDir: repo };
+  });
+  f.setWorktreePath(path.join(f.caseDir, 'fields-repo'));
+  const needle = path.basename(f.caseDir);
+  const read = async <T,>(op: string, more: object) => {
+    const payload = { sessionId: 'task', ...more };
+    return { owner: await f.invoke<T>(op, payload, f.ownerOrigin), guest: await f.invoke<T>(op, payload, f.guestOrigin) };
+  };
+
+  const get = await read<ReviewData>('get', {});
+  const scopeFields = LOCAL_SCOPE_FIELDS.map(field => `scope.${field}`);
+  assert.deepEqual(fieldsContaining(get.owner, needle).sort(),
+    [...scopeFields, ...scopeFields.map(field => `status.${field}`), 'status.inProgress[].path'].sort());
+  assert.deepEqual(fieldsContaining(get.guest, needle), []);
+  assert.ok(get.guest.status);
+  assert.deepEqual(get.guest.diffs, get.owner.diffs);
+  assert.deepEqual(get.guest.summary, get.owner.summary);
+  assert.deepEqual(get.guest.status.files, get.owner.status?.files);
+  assert.deepEqual(get.guest.status.inProgress, get.owner.status?.inProgress.map(state => ({ ...state, path: '' })));
+  for (const scope of [get.guest.scope, get.guest.status.scope]) {
+    assert.deepEqual(scope, { ...get.owner.scope, workdir: null, worktreePath: null, workingDir: null, repoRoot: null, resolutionChain: [] });
+  }
+
+  for (const [source, file] of [['staged', 'app.ts'], ['staged', 'new.ts'], ['unstaged', 'new.ts'], ['unstaged', 'untracked.ts'], ['unstaged', 'absent.ts']] as const) {
+    const single = await read<ReviewFileDiffData>('file-diff', { source, path: file });
+    assert.deepEqual(fieldsContaining(single.owner, needle).sort(), [...scopeFields].sort(), `${source} ${file}`);
+    assert.deepEqual(fieldsContaining(single.guest, needle), [], `${source} ${file}`);
+    assert.deepEqual(single.guest.diff, single.owner.diff);
+    assert.equal(single.guest.diff?.path, file === 'absent.ts' ? undefined : file);
+  }
+});
+
+test('a folder without a repository gives the guest the same trimmed scope and reason', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const plain = path.join(caseDir, 'plain-folder');
+    fs.mkdirSync(plain, { recursive: true });
+    return { workingDir: plain, projectDir: plain };
+  });
+  const needle = path.basename(f.caseDir);
+  for (const [op, more] of [['get', {}], ['file-diff', { source: 'unstaged', path: 'app.ts' }]] as const) {
+    const payload = { sessionId: 'task', ...more };
+    const owner = await f.invoke<ReviewFileDiffData>(op, payload, f.ownerOrigin);
+    const guest = await f.invoke<ReviewFileDiffData>(op, payload, f.guestOrigin);
+    assert.ok(fieldsContaining(owner, needle).length > 0);
+    assert.deepEqual(fieldsContaining(guest, needle), []);
+    assert.equal(guest.scope.disabledReason, 'non-git');
+    assert.equal(guest.scope.disabledMessage, owner.scope.disabledMessage);
   }
 });

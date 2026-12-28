@@ -1,6 +1,6 @@
 import { lstat, stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { FileDiff, ReviewFileDiffData, ReviewFileDiffRequest, ReviewScope, ReviewStatus } from '../../shared/gitReviewWire.js';
+import type { FileDiff, ReviewData, ReviewFileDiffData, ReviewFileDiffRequest, ReviewScope, ReviewStatus } from '../../shared/gitReviewWire.js';
 import { createIpcError, isIpcErrorCode, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -53,7 +53,12 @@ function reportGuestFailure(message: string, details: { count: number } | { code
 }
 
 function isFixedReviewMessage(message: string): boolean {
-  return FIXED_GUEST_REVIEW_TEXTS.has(message.replace(/^(?:\[[A-Z][A-Z0-9_]*\] )+/, ''));
+  let text = message;
+  for (;;) {
+    const prefix = /^\[([A-Z][A-Z0-9_]*)\] /.exec(text);
+    if (!prefix || !(isIpcErrorCode(prefix[1]) || prefix[1] === 'SSH_UNAVAILABLE')) return FIXED_GUEST_REVIEW_TEXTS.has(text);
+    text = text.slice(prefix[0].length);
+  }
 }
 
 function reviewErrorCode(message: string): IpcErrorCode {
@@ -72,6 +77,24 @@ export function withoutRawDiffErrors(diffs: readonly FileDiff[]): FileDiff[] {
   return safe;
 }
 
+function guestReviewScope(scope: ReviewScope): ReviewScope {
+  return { ...scope, workdir: null, worktreePath: null, workingDir: null, repoRoot: null, resolutionChain: [] };
+}
+
+export function guestReviewResult<T extends ReviewData | ReviewFileDiffData>(result: T): T {
+  const scoped = { ...result, scope: guestReviewScope(result.scope) };
+  if (!('status' in scoped) || !scoped.status) return scoped;
+  const { status } = scoped;
+  return {
+    ...scoped,
+    status: {
+      ...status,
+      scope: guestReviewScope(status.scope),
+      inProgress: status.inProgress.map(state => ({ ...state, path: '' })),
+    },
+  };
+}
+
 export function guestReviewReply(reply: GitReviewRemoteOpResult): GitReviewRemoteOpResult {
   if (reply.ok || !('message' in reply)) return reply;
   if (isFixedReviewMessage(reply.message)) return reply;
@@ -84,13 +107,6 @@ export function throwGuestReviewError(error: unknown, signal?: AbortSignal): nev
   const code = reviewErrorCode(message);
   if (!signal?.aborted) reportGuestFailure('guest review failed', { code });
   throwIpcError(code, GUEST_REVIEW_READ_ERROR);
-}
-
-export function guardGuestReviewReply(
-  reply: Promise<GitReviewRemoteOpResult>,
-  signal?: AbortSignal,
-): Promise<GitReviewRemoteOpResult> {
-  return reply.then(guestReviewReply, error => throwGuestReviewError(error, signal));
 }
 
 type ReviewedFile = Pick<FileDiff, 'path' | 'oldPath'>;

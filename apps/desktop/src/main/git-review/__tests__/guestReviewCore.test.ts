@@ -6,7 +6,7 @@ import type { FileDiff, FileStatus, ReviewFileDiffData, ReviewScope, ReviewStatu
 import { matchInsidePaths, resolveRealTarget } from '../../device-link/deviceProfileBoundary.js';
 import {
   createGuestReview, createGuestReviewVisibility, filterGuestReviewFileDiff, filterGuestReviewStatus,
-  guardGuestReviewReply, guestReviewReply, throwGuestReviewError, withoutRawDiffErrors, type GuestReviewPorts,
+  guestReviewReply, throwGuestReviewError, withoutRawDiffErrors, type GuestReviewPorts,
 } from '../guestReviewCore.js';
 import type { GitReviewRemoteOpResult } from '../reviewWriteCommandsCore.js';
 import type { GitReviewDeps } from '../types.js';
@@ -143,8 +143,10 @@ it('keeps fixed messages, OVERSIZE, and non-unrenderable diff errors while sanit
     .toEqual({ ok: false, message: '[STALE_DIFF] Git review could not be read' });
   expect(guestReviewReply({ ok: false, message: 'fatal: raw /Users/alice/file' }))
     .toEqual({ ok: false, message: '[INTERNAL] Git review could not be read' });
+  expect(guestReviewReply({ ok: false, message: '[NOT_A_CODE] Session does not exist' }))
+    .toEqual({ ok: false, message: '[INTERNAL] Git review could not be read' });
   expect(() => throwGuestReviewError(new Error('[PRECONDITION_FAILED] /Users/alice/secret')))
     .toThrow('[PRECONDITION_FAILED] Git review could not be read');
-  await expect(guardGuestReviewReply(Promise.reject(new Error('[INVALID_PARAMS] path is invalid'))))
-    .rejects.toThrow('[INVALID_PARAMS] path is invalid');
+  expect(() => throwGuestReviewError(new Error('[INVALID_PARAMS] path is invalid')))
+    .toThrow('[INVALID_PARAMS] path is invalid');
 });
