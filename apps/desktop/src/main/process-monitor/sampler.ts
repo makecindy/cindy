@@ -31,7 +31,7 @@ export interface ProcessMonitorSamplerDeps {
   describeRendererProcess(pid: number): string | null;
   classify(cmdLineLower: string): MonitoredAgentKind | null;
   isAcpHarnessCommandLine?(cmdLineLower: string): boolean;
-  resolveAgentProcessRegistration?(pid: number): AgentProcessRegistration | null;
+  resolveAgentProcessRegistration?(pid: number, purpose: 'sample'): AgentProcessRegistration | null;
   resolveSessionLabel?(sessionId: string): Promise<string | null> | string | null;
   isSessionBusy?(sessionId: string): boolean;
   selfPid: number;
@@ -166,7 +166,7 @@ export function createProcessMonitorSampler(
     const isAcpHarnessCmd = deps.isAcpHarnessCommandLine ?? isElectronNodeUtilityCommandLine;
     for (const row of rows) {
       if (row.ppid !== deps.selfPid) continue;
-      const registration = deps.resolveAgentProcessRegistration?.(row.pid) ?? null;
+      const registration = deps.resolveAgentProcessRegistration?.(row.pid, 'sample') ?? null;
       const kind: MonitoredAgentKind | null =
         deps.classify(row.cmdLineLower) ??
         (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null);

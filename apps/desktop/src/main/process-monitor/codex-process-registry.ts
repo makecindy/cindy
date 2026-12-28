@@ -222,7 +222,7 @@ export function registerCodexProcessRole(
   return registerAgentProcess(pid, 'codex', effectiveRole, role === 'task-host' ? sessionId : null, child);
 }
 
-export function resolveAgentProcessRegistration(pid: number): AgentProcessRegistration | null {
+export function resolveAgentProcessRegistration(pid: number, purpose?: 'sample'): AgentProcessRegistration | null {
   const registration = registrations.get(pid);
   if (!registration) return null;
   return {
@@ -231,7 +231,7 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     sessionId: registration.sessionId,
     ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
-    registeredAtMs: registration.registeredAtMs,
+    ...(purpose === 'sample' ? { registeredAtMs: registration.registeredAtMs } : {}),
     ...(registration.osIdentity ? { osIdentity: { ...registration.osIdentity } } : {}),
   };
 }

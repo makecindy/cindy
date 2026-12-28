@@ -19,8 +19,9 @@ it('tracks the registered task and all its children while reading current activi
       osRow({ pid: 802, ppid: 801, memoryKb: 150, cpuPercent: 43 }),
     ]),
     deps: {
-      resolveAgentProcessRegistration: () => ({
-        kind: 'codex', role: 'task-host', sessionId: 'a', instanceId: 'one', registeredAtMs: 2000,
+      resolveAgentProcessRegistration: (_pid, purpose) => ({
+        kind: 'codex', role: 'task-host', sessionId: 'a', instanceId: 'one',
+        registeredAtMs: purpose === 'sample' ? 2000 : undefined,
       }),
       resolveSessionLabel: () => 'Build',
       isSessionBusy: () => busy,

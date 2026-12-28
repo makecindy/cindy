@@ -20,6 +20,7 @@ import {
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/components/ui/toast';
+import { Tip } from '@/components/ui/tooltip';
 import type {
   ProcessMonitorSample,
   ProcessUsageEntry,
@@ -258,28 +259,31 @@ const EntryRow = memo(function EntryRow({
     >
       <div role="cell" className="resource-usage-name-cell">
         {entry.members ? (
-          <button
-            type="button"
-            className="resource-usage-expand"
-            aria-label={name}
-            aria-expanded={!!expanded}
-            onClick={() => onExpand?.(expanded ? null : entry.sessionId!)}
-          >
-            <Icon className="resource-usage-icon" aria-hidden size={14} strokeWidth={1.6} />
-          </button>
+          <Tip text={t(expanded ? 'providerGroup.usage.collapseAria' : 'providerGroup.usage.expandAria', { name })}>
+            <button
+              type="button"
+              className="resource-usage-expand"
+              aria-label={name}
+              aria-expanded={!!expanded}
+              onClick={() => onExpand?.(expanded ? null : entry.sessionId!)}
+            >
+              <Icon className="resource-usage-icon" aria-hidden size={14} strokeWidth={1.6} />
+            </button>
+          </Tip>
         ) : <Icon className="resource-usage-icon" aria-hidden size={14} strokeWidth={1.6} />}
         <div className="resource-usage-name-copy">
           {!child && entry.sessionId && entry.sessionLabel && entry.processInstanceId ? (
-            <button
-              type="button"
-              className="resource-usage-name resource-usage-session"
-              title={name}
-              aria-description={t('rightSidebar.resourceUsage.openSession')}
-              onClick={(event) => {
-                event.stopPropagation();
-                void openSession();
-              }}
-            >{name}</button>
+            <Tip text={name}>
+              <button
+                type="button"
+                className="resource-usage-name resource-usage-session"
+                aria-description={t('rightSidebar.resourceUsage.openSession')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  void openSession();
+                }}
+              >{name}</button>
+            </Tip>
           ) : <div className="resource-usage-name" title={name}>{name}</div>}
           {details ? (
             <div className="resource-usage-details" title={details}>

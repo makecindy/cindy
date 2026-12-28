@@ -17,7 +17,8 @@ beforeEach(() => {
 describe('codex process registry', () => {
   it('keeps the dedicated session and registration time, protecting shared hosts', () => {
     registerCodexProcessRole(102, 'task-host', undefined, 'a');
-    expect(resolveAgentProcessRegistration(102)).toMatchObject({
+    expect(resolveAgentProcessRegistration(102)).not.toHaveProperty('registeredAtMs');
+    expect(resolveAgentProcessRegistration(102, 'sample')).toMatchObject({
       sessionId: 'a', registeredAtMs: expect.any(Number), role: 'task-host',
     });
     registerCodexProcessRole(103, 'task-host', undefined, null);
