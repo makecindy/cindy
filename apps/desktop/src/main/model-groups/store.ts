@@ -51,6 +51,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
   mergeOverrides: ({ next }) => storedOverrides(next),
   log,
   label: 'model groups',
+  preserveUnreadableFile: 'until-write',
   maxBytes: 512 * 1024,
   logLoadedValue: false,
 });

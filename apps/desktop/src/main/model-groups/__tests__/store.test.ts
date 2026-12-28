@@ -32,6 +32,7 @@ import {
   readMenubarRouteConfig,
   registerMenubarRouteCatalogRefresh,
 } from '../../menubar/routeConfig.js';
+import { readCompanionModel } from '../../maker-ipc/pluginCompanionModel.js';
 import { botModelGroupsSignature } from '../botRoutes.js';
 import { createModelGroupRuntime, type ModelGroupRuntime } from '../runtimeCore.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
@@ -210,6 +211,26 @@ describe('model groups store', () => {
       assertCurrent: () => { throw new Error('[OWNER_CHANGED] the instance account changed'); },
     })).rejects.toThrow('[OWNER_CHANGED]');
     expect(fs.readFileSync(paths.file, 'utf8')).toBe(onDisk);
+  });
+
+  it('preserves uncached damaged smart routing bytes when reading a companion with an explicit provider', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const bytes = Buffer.from('{"routes":[{"id":"unfinished"');
+    fs.writeFileSync(paths.file, bytes);
+    const resolve = vi.fn();
+    const profile = { agentKind: 'codex', model: 'demo', providerId: 'selected', fastMode: false };
+    await expect(readCompanionModel('ada', vi.fn(), {
+      localIdentity: async () => ({ id: 'canonical' }),
+      read: async () => {
+        readModelGroupsConfigForSelected();
+        return profile;
+      },
+      resolve,
+    })).resolves.toMatchObject(profile);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(fs.readFileSync(paths.file)).toEqual(bytes);
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(JSON.parse(fs.readFileSync(paths.file, 'utf8')).routes).toMatchObject([{ id: ROUTE.id }]);
   });
 
   it('reports a damaged smart routing file to remote settings as unreadable and leaves the file on disk', async () => {
