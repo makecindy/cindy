@@ -16,6 +16,7 @@ import type { BotStartedTask } from '@/components/chat/BotStartedTasks';
 import {
   agentTaskStatusOf,
   isRunningAgentTask,
+  type MessageRenderItem,
   type RenderItem,
   type SilentTurnsRenderItem,
 } from '@/components/chat/messageWorkGroups';
@@ -42,15 +43,15 @@ function isWrittenByUser(message: ChatMessage): boolean {
     && !parseOrcaCommunicationContent(message.content);
 }
 
-function describeUserRow(message: ChatMessage, topics: SilentTurnTopics): SilentTurnRow {
+function describeUserRow({ message, hasOpenQuestion }: MessageRenderItem, topics: SilentTurnTopics): SilentTurnRow {
   if (message.systemCardType) return VISIBLE;
   const internal = isInternalLetter(message);
   const topicSessionId = topics.get(message.clientId)?.sessionId;
-  const quiet = internal && !message.problemReport && !topicSessionId;
+  const quiet = internal && !message.problemReport && !topicSessionId && !hasOpenQuestion;
   if (isSteerUserRow(message)) return quiet ? STEP : VISIBLE;
   if (!internal) {
     return isWrittenByUser(message)
-      ? { kind: 'prompt', turnId: message.clientId, silenced: message.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}),
+      ? { kind: 'prompt', turnId: message.clientId, silenced: message.turnSilenced === true && !hasOpenQuestion, ...(topicSessionId ? { topicSessionId } : {}),
           ...(message.queuedBatchHeadClientId ? { batchId: message.queuedBatchHeadClientId } : {}) }
       : BOUNDARY;
   }
@@ -103,7 +104,7 @@ export function describeSilentTurnRow(item: RenderItem, topics: SilentTurnTopics
   }
   if (item.type !== 'message') return VISIBLE;
   if (item.pending) return BOUNDARY;
-  if (item.message.role === 'user') return describeUserRow(item.message, topics);
+  if (item.message.role === 'user') return describeUserRow(item, topics);
   return item.message.role === 'assistant' ? describeReply(item.message, topics) : VISIBLE;
 }
 
@@ -125,31 +126,15 @@ export interface SilentTurnProjection {
   heldTurns: SilentTurnsRenderItem['turns'];
 }
 
-export function rowsWithOpenQuestion(messages: readonly ChatMessage[]): ReadonlySet<string> {
-  const asked = new Set<string>();
-  let latest: string | undefined;
-  for (const message of messages) {
-    if (message.role === 'user') latest = message.clientId;
-    else if (message.role === 'ask_user' && message.askUserStatus !== 'answered' && latest) asked.add(latest);
-  }
-  return asked;
-}
-
 export function projectSilentTurns(
   items: RenderItem[],
   hiddenTurnStarts: ReadonlySet<string>,
   gate: SilentTurnGate,
   topics: SilentTurnTopics = NO_SILENT_TURN_TOPICS,
-  openQuestions: ReadonlySet<string> = new Set(),
 ): SilentTurnProjection {
-  const describe = (item: RenderItem): SilentTurnRow => {
-    const row = describeSilentTurnRow(item, topics);
-    if (item.type !== 'message' || !openQuestions.has(item.message.clientId)) return row;
-    return row.kind === 'trigger' || row.kind === 'prompt' ? { ...row, silenced: false } : row.kind === 'process' ? VISIBLE : row;
-  };
   const held = new Set<string>();
   const folded = foldSilentTurns<RenderItem>(items, {
-    describe,
+    describe: item => describeSilentTurnRow(item, topics),
     withoutTasks,
     startsHiddenTurn: item => hiddenTurnStarts.has(item.key),
     keepOpen: turnId => {
@@ -164,7 +149,7 @@ export function projectSilentTurns(
   const heldTurns: SilentTurnsRenderItem['turns'] = [];
   let open: SilentTurnsRenderItem['turns'][number] | null = null;
   for (const item of folded) {
-    const row = describe(item);
+    const row = describeSilentTurnRow(item, topics);
     if ((row.kind === 'trigger' || row.kind === 'prompt') && !foldedIds.has(row.turnId)) {
       shownTurnIds.push(row.turnId);
       open = held.has(row.turnId) ? { turnId: row.turnId, items: [] } : null;

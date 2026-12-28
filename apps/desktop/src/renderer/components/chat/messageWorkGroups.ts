@@ -26,6 +26,7 @@ export type MessageRenderItem = {
   key: string;
   message: ChatMessage;
   pending?: true;
+  hasOpenQuestion?: true;
   collapsedClientIds?: readonly string[];
 };
 type AgentPlanRenderItem = {

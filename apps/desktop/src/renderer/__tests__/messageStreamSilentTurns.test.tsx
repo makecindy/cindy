@@ -3,12 +3,15 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
-import { MessageStream } from '@/components/chat/MessageStream';
+import { buildMessageStreamRenderProjection, MessageStream } from '@/components/chat/MessageStream';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { BotDmThreadsProvider } from '@/features/bots/botDmThreadsContext';
+import { projectSilentTurns } from '@/features/bots/silentTurnPresentation';
+import { createSilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
+import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { __test_internals as memory } from '@/hooks/useExpandedBlockMemory';
-import { mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
+import { mapServerMessages, type ChatMessage, type HistoryChatMessage } from '@/lib/makerChatStore';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -94,6 +97,27 @@ describe('silenced background turns in the companion main chat', () => {
     expect(row('one-letter')).toBeTruthy();
     expect(row('one-reply')).toBeTruthy();
     expect(row('two-letter')).toBeNull();
+  });
+
+  it('keeps an earlier turn open when only the history snapshot still holds its unanswered question', async () => {
+    const [letter, reply] = turn('one');
+    const question = { clientId: 'q', role: 'ask_user', content: '', askUserRequestId: 'r', askUserStatus: 'expired',
+      askUserQuestions: [{ question: 'Continue?' }], createdAt: '2026-12-01T09:00:30.000Z' } as unknown as ChatMessage;
+    const loaded = turn('two');
+    const rows = [letter!, question, reply!, ...loaded].map((message, index) => ({ ...message, id: `${index + 1}` })) as HistoryChatMessage[];
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, items: projectHistoryView(rows, false), hasMore: false, nextCursor: null }),
+      details: vi.fn(), expanded: async () => undefined,
+    });
+    await view.refresh();
+    const { items } = buildMessageStreamRenderProjection({
+      historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: loaded as HistoryChatMessage[], isSessionStreaming: false,
+      generatedFilesItemCache: new Map(), renderOptions: { sessionId: 'silent', botSessionId: 'silent', pendingAskUserRequestIds: new Set(['r']) },
+      buildRaw: () => ({ items: [], singleResultMap: new Map() }),
+    });
+    const folded = projectSilentTurns(items, new Set(), createSilentTurnGate()).items;
+    expect(folded.map(item => item.key)).toEqual(['msg-one-letter', 'msg-one-reply', 'silent-turns-two-letter']);
+    view.setActive(false);
   });
 
   it('shows one row for neighbouring turns and opens every original row in place', async () => {
