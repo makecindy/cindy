@@ -95,6 +95,50 @@ function pluginEngineTurnTokens(data: unknown): number | null {
     + count(usage.cacheReadTokens) + count(usage.cacheCreationTokens);
 }
 
+function nativeTurnTokens(event: AgentEvent): number | null {
+  const usage = (event.data as { usage?: {
+    promptTokens?: number; completionTokens?: number; inputTokens?: number; outputTokens?: number;
+  } } | null)?.usage;
+  if (!usage) return null;
+  if (event.type === 'done' &&
+    (typeof usage.promptTokens === 'number' || typeof usage.completionTokens === 'number')) {
+    return Math.max(0, (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0));
+  }
+  if (event.source === 'pi' && typeof usage.inputTokens === 'number' && typeof usage.outputTokens === 'number') {
+    return Math.max(0, usage.inputTokens + usage.outputTokens);
+  }
+  return null;
+}
+
+function countNativeUsage(
+  turn: TurnAccumulator, event: AgentEvent, phase?: Parameters<GoalTurnEventObserver>[1],
+): void {
+  const tokens = nativeTurnTokens(event);
+  if (phase !== 'settled-segment' && tokens !== null) turn.tokensThisTurn = turn.continuationTokens + tokens;
+}
+
+function countStatusUsage(turn: TurnAccumulator, event: AgentEvent): void {
+  const d = event.data as { isRunning?: boolean; tokenUsage?: number } | null;
+  if (d && d.isRunning === false && typeof d.tokenUsage === 'number') {
+    if (isTurnContinuationBoundaryEvent(event)) {
+      turn.continuationTokens += Math.max(0, d.tokenUsage);
+    } else {
+      turn.tokensThisTurn = turn.continuationTokens + Math.max(0, d.tokenUsage);
+    }
+  }
+}
+
+function countTailUsage(turn: TurnAccumulator, event: AgentEvent): void {
+  const tail = turn.usageTail;
+  if (!tail || event.sessionTurnGeneration !== tail.turnGeneration || isTurnContinuationBoundaryEvent(event)) return;
+  if (event.type === 'status' && turn.tokensThisTurn === turn.continuationTokens) {
+    countStatusUsage(turn, event);
+  } else if (event.type === 'done' && tail.awaitsDone) {
+    tail.awaitsDone = false;
+    countNativeUsage(turn, event);
+  }
+}
+
 export function deriveObjectiveFromAnswers(answers: Record<string, string> | null | undefined): string | null {
   if (!answers || typeof answers !== 'object') return null;
   const values = Object.values(answers)
@@ -316,6 +360,7 @@ interface TurnAccumulator {
   editing?: { generation: number; gate: ReturnType<typeof createGoalEditBoundary> };
   reservation?: GoalTurnReservation;
   terminalSubmitted?: boolean;
+  usageTail?: { turnGeneration: number | undefined; awaitsDone: boolean };
   userDispatchPending: boolean;
   precedingTurn: { session: SessionLike; generation: number } | null;
   text: string;
@@ -1755,6 +1800,7 @@ export class GoalController {
     turn.cancelModelRecoveryWakeWait?.();
     turn.reservation = undefined;
     turn.terminalSubmitted = false;
+    turn.usageTail = undefined;
     turn.text = '';
     turn.sawToolUse = false;
     turn.tokensThisTurn = 0;
@@ -1920,7 +1966,10 @@ export class GoalController {
       (event.type === 'done' && phase !== 'segment' && !isTurnContinuationBoundaryEvent(event)))) {
       this.goalTurnsInFlight.delete(sessionId);
     }
-    if (turn.terminalSubmitted || turn.finalized) return;
+    if (turn.terminalSubmitted || turn.finalized) {
+      countTailUsage(turn, event);
+      return;
+    }
 
     switch (event.type) {
       case 'text': {
@@ -1938,23 +1987,12 @@ export class GoalController {
         return;
       }
       case 'status': {
-        const d = event.data as { isRunning?: boolean; tokenUsage?: number } | null;
-        if (d && d.isRunning === false && typeof d.tokenUsage === 'number') {
-          if (isTurnContinuationBoundaryEvent(event)) {
-            turn.continuationTokens += Math.max(0, d.tokenUsage);
-          } else {
-            turn.tokensThisTurn = turn.continuationTokens + Math.max(0, d.tokenUsage);
-          }
-        }
+        countStatusUsage(turn, event);
         return;
       }
       case 'done': {
         if (isTurnContinuationBoundaryEvent(event)) return;
-        const usage = (event.data as { usage?: { promptTokens?: number; completionTokens?: number } } | null)?.usage;
-        if (phase !== 'settled-segment' && usage &&
-          (typeof usage.promptTokens === 'number' || typeof usage.completionTokens === 'number')) {
-          turn.tokensThisTurn = turn.continuationTokens + Math.max(0, (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0));
-        }
+        countNativeUsage(turn, event, phase);
         if (phase === 'segment') {
           turn.continuationTokens = turn.tokensThisTurn;
           return;
@@ -1963,7 +2001,10 @@ export class GoalController {
         return;
       }
       default: {
-        if (terminalError) this.settleTerminal(sessionId, turn, event, true);
+        if (terminalError) {
+          countNativeUsage(turn, event);
+          this.settleTerminal(sessionId, turn, event, true);
+        }
         return;
       }
     }
@@ -1974,6 +2015,10 @@ export class GoalController {
     const reservation = turn.reservation;
     const sleepInterrupted = errored && this.deps.sleepGate?.isHeld() === true;
     turn.terminalSubmitted = true;
+    turn.usageTail = {
+      turnGeneration: event.sessionTurnGeneration,
+      awaitsDone: errored && nativeTurnTokens(event) === null,
+    };
     const settle = async (editing: TurnAccumulator['editing']) => {
       if (this.turns.get(sessionId) === turn && turn.generation === generation && turn.reservation === reservation) {
         await this.finalizeTurn(sessionId, { event, errored, sleepInterrupted, editing });

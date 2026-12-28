@@ -6744,3 +6744,116 @@ describe('Goal settlement with a late objective edit boundary', () => {
     }
   });
 });
+
+describe('goal usage that arrives at the end of a turn', () => {
+  const goal = { turnOrigin: { kind: 'goal' }, sessionTurnGeneration: 1 } as const;
+  const piUsage = (tokens: number) => ({
+    inputTokens: tokens - 5, outputTokens: 5, cacheReadTokens: 100, cacheCreationTokens: 0,
+  });
+  const piDone = (tokens: number, status = 'completed') => ({
+    ...goal, type: 'done', source: 'pi',
+    data: { type: 'pi/agent_settled', status, result: '', usage: piUsage(tokens) },
+  }) as AgentEvent;
+  const piError = (tokens: number) => ({
+    ...goal, type: 'error', source: 'pi',
+    data: { isTerminal: true, message: 'request failed', usage: piUsage(tokens) },
+  }) as AgentEvent;
+  const idle = (source: 'pi' | 'codex', tokens: number, generation = 1) => ({
+    type: 'status', source, sessionTurnGeneration: generation,
+    data: { status: 'Done', isRunning: false, tokenUsage: tokens },
+  }) as AgentEvent;
+  const codexDone = (usage?: { promptTokens: number; completionTokens: number }) => ({
+    ...goal, type: 'done', source: 'codex',
+    data: { type: 'codex/event/task_complete', ...(usage ? { usage } : {}) },
+  }) as AgentEvent;
+  const codexError = {
+    ...goal, type: 'error', source: 'codex',
+    data: { isTerminal: true, message: 'request failed' },
+  } as AgentEvent;
+
+  it('stops at the token budget when Pi reports usage after the done event', async () => {
+    const h = makeController();
+    await startGoal(h);
+    await h.controller.updateGoal('s1', { budgetTokens: 17 });
+    h.session.emit(piDone(17));
+    h.session.emit(idle('pi', 17));
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({
+      status: 'budgetLimited', turnsUsed: 1, tokensUsed: 17,
+    }));
+    await tick();
+    expect(h.session.sends).toHaveLength(1);
+    await h.controller.dispose();
+  });
+
+  it.each([
+    { name: 'a Pi done that has no status after it', events: [piDone(17, 'cancelled')] },
+    { name: 'a Pi error that has no status after it', events: [piError(17)] },
+    { name: 'a Pi retry that ends in error, status and done', events: [piError(17), idle('pi', 17), piDone(17, 'failed')] },
+    { name: 'a cancelled Codex turn whose status follows done', events: [codexDone(), idle('codex', 17)] },
+    { name: 'a failed Codex turn whose done follows the error', events: [codexError, codexDone({ promptTokens: 12, completionTokens: 5 })] },
+    {
+      name: 'a failed Codex turn with a status before its done',
+      events: [codexError, idle('codex', 900), codexDone({ promptTokens: 12, completionTokens: 5 })],
+    },
+    {
+      name: 'a Codex turn that reports done twice',
+      events: [codexDone({ promptTokens: 12, completionTokens: 5 }), codexDone({ promptTokens: 90, completionTokens: 9 })],
+    },
+  ])('counts the usage of $name once', async ({ events }) => {
+    const h = makeController();
+    await startGoal(h);
+    const writes = vi.spyOn(h.storage, 'update');
+    for (const event of events) h.session.emit(event);
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({ turnsUsed: 1, tokensUsed: 17 }));
+    await tick();
+    expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toEqual([
+      ['s1', expect.objectContaining({ turnsUsed: 1, tokensUsed: 17 })],
+    ]);
+    await h.controller.dispose();
+  });
+
+  it('does not take usage from a later turn for a turn that ended without any', async () => {
+    const h = makeController();
+    await startGoal(h);
+    h.session.emit(codexDone());
+    h.session.emit(idle('codex', 83, 2));
+    await vi.waitFor(async () => expect(await h.storage.get('s1')).toMatchObject({ turnsUsed: 1, tokensUsed: 0 }));
+    await h.controller.dispose();
+  });
+
+  it('counts only the old turn usage after the objective was replaced', async () => {
+    const entered = Promise.withResolvers<void>();
+    const releaseMarker = Promise.withResolvers<void>();
+    const h = makeController({
+      persistUserMessage: async (_sessionId, _content, options) => {
+        if (options?.goalObjective?.updated) {
+          entered.resolve();
+          await releaseMarker.promise;
+        }
+      },
+    });
+    await startGoal(h, 'old objective');
+    const edit = h.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await entered.promise;
+      h.session.emit(piDone(17));
+      h.session.emit(idle('pi', 17));
+      h.session.emit({
+        ...goal, type: 'text', source: 'pi',
+        data: { text: '```json\n{"goal_status":"complete","reason":"late"}\n```', isFinal: true },
+      } as AgentEvent);
+      h.session.emit(idle('pi', 83, 2));
+      h.session.emit({ ...piDone(83), turnOrigin: { kind: 'user' }, sessionTurnGeneration: 2 } as AgentEvent);
+      releaseMarker.resolve();
+      await expect(edit).resolves.toMatchObject({
+        objective: 'new objective', status: 'active', turnsUsed: 1, tokensUsed: 17,
+      });
+      expect(h.completions).toEqual([]);
+    } finally {
+      releaseMarker.resolve();
+      await edit.catch(() => {});
+      await h.controller.dispose();
+    }
+  });
+});
