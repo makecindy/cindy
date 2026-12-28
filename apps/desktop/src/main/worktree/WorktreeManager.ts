@@ -1,4 +1,5 @@
 import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
+import { awaitActiveWorktreeBaseRefresh } from './baseRefreshFence.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
 
@@ -1547,23 +1548,31 @@ export async function ensureBackgroundCheckoutReady(
   const meta = active ? null : readAfterWait(sessionId, readOptions);
   if (readOptions.localTurnDir) {
     const root = pathKey(active?.path ?? meta?.path);
-    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+      await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+      return;
+    }
   }
   if (!active) {
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
     if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId
       && (canRetryLongPathCheckout(meta, priorFailure) || canRevalidateCheckoutTimeout(meta, priorFailure))
-      && await retryBackgroundCheckout(meta, signal, readOptions)) return;
+      && await retryBackgroundCheckout(meta, signal, readOptions)) {
+      await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta.path }, signal);
+      return;
+    }
     if (priorFailure) throw priorFailure;
     if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );
     }
+    await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta?.path }, signal);
     return;
   }
   if (!signal) {
     await active.promise;
+    await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
     return;
   }
   let onAbort: (() => void) | undefined;
@@ -1578,6 +1587,7 @@ export async function ensureBackgroundCheckoutReady(
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort);
   }
+  await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
 }
 
 export async function ensureLocalTurnCheckoutReady(

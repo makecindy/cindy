@@ -8,6 +8,8 @@ import {
   getWorktreeBaseStatusForSession,
   refreshWorktreeBaseForSession,
 } from '../baseRefreshCore';
+import { configureUserDataDir } from '../../userDataPath';
+import { ensureLocalTurnCheckoutReady } from '../WorktreeManager';
 import type { WorktreeMeta } from '../types';
 
 const execFileAsync = promisify(execFile);
@@ -329,5 +331,89 @@ describe('baseRefreshCore git integration', () => {
     });
     expect(result.ok).toBe(false);
     expect(result.status).toBe('fetch-failed');
+  });
+
+  it('blocks new local turns on the same worktree or subdirectory until fast-forward finishes', async () => {
+    const f = await createWorktreeFixture();
+    configureUserDataDir(f.root);
+    const v2Commit = await f.advanceRemote('README.md', 'v2\n', 'remote update');
+
+    let turnChecks = 0;
+    let enteredCritical!: () => void;
+    const criticalEntered = new Promise<void>((resolve) => {
+      enteredCritical = resolve;
+    });
+    let allowContinue!: () => void;
+    const continueGate = new Promise<void>((resolve) => {
+      allowContinue = resolve;
+    });
+
+    const refreshPromise = refreshWorktreeBaseForSession('sess-1', {
+      ...f.ports,
+      isTurnRunning: async () => {
+        turnChecks += 1;
+        if (turnChecks === 3) {
+          enteredCritical();
+          await continueGate;
+        }
+        return false;
+      },
+    });
+
+    await criticalEntered;
+
+    let leadReady = false;
+    let workerReady = false;
+    let leadSawHead = '';
+    let leadSawStale: unknown = 'unset';
+    const leadTurn = ensureLocalTurnCheckoutReady({
+      id: 'sess-1',
+      agentKind: 'claude-code',
+      workDir: f.wtDir,
+      agentDeviceId: null,
+      remoteHostId: null,
+    }).then(async () => {
+      leadReady = true;
+      leadSawStale = f.getStored()?.baseStale;
+      leadSawHead = await runGit(f.wtDir, ['rev-parse', 'HEAD']);
+    });
+    const workerTurn = ensureLocalTurnCheckoutReady({
+      id: 'worker-1',
+      agentKind: 'claude-code',
+      workDir: path.join(f.wtDir, 'nested'),
+      agentDeviceId: null,
+      remoteHostId: null,
+    }).then(() => {
+      workerReady = true;
+    });
+
+    const abortController = new AbortController();
+    const cancelledTurn = ensureLocalTurnCheckoutReady(
+      {
+        id: 'worker-2',
+        agentKind: 'claude-code',
+        workDir: f.wtDir,
+        agentDeviceId: null,
+        remoteHostId: null,
+      },
+      abortController.signal,
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(leadReady).toBe(false);
+    expect(workerReady).toBe(false);
+
+    const cancelReason = new Error('turn cancelled');
+    abortController.abort(cancelReason);
+    await expect(cancelledTurn).rejects.toBe(cancelReason);
+
+    allowContinue();
+    const [refreshResult] = await Promise.all([refreshPromise, leadTurn, workerTurn]);
+    expect(refreshResult).toMatchObject({ ok: true, status: 'updated', currentCommit: v2Commit });
+    expect(leadReady).toBe(true);
+    expect(workerReady).toBe(true);
+    expect(leadSawStale).toBeUndefined();
+    expect(leadSawHead).toBe(v2Commit);
   });
 });

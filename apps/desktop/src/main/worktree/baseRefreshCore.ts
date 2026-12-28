@@ -8,7 +8,13 @@ import type {
 } from '../../shared/worktreeBaseRefresh.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createLogger } from '../logger.js';
+import {
+  awaitActiveWorktreeBaseRefresh,
+  registerActiveWorktreeBaseRefresh,
+} from './baseRefreshFence.js';
 import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
+
+export { awaitActiveWorktreeBaseRefresh };
 import { fetchRemoteBranchDetailed, NET_TOTAL_BUDGET_MS, resolveFreshSourceBranch } from './freshBase.js';
 import { gitExec, GitExecError, KILL_CLEANUP_BUDGET_MS, withWorktreeGitAdmission } from './gitExec.js';
 import { withWorktreeResourceLock } from './resourceLock.js';
@@ -543,51 +549,56 @@ export async function refreshWorktreeBaseForSession(
       });
     }
 
-    ports.assertWriteAllowed?.();
-    if (await ports.isTurnRunning?.(sessionId, meta.path)) {
-      return blocked('busy', {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-        behindCommits: counts?.behind,
-      });
-    }
-    ports.assertWriteAllowed?.();
-
+    const releaseActiveRefresh = registerActiveWorktreeBaseRefresh(meta.path, sessionId);
     try {
-      await gitExec(
-        ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remoteCommit],
-        meta.path,
-        WRITE_GIT_OPTS,
-      );
-    } catch (err) {
-      const afterClean = await inspectStrictCleanState(meta.path);
-      log.warn('[baseRefresh] git merge --ff-only refused', {
-        sessionId,
-        operation: 'worktree:refresh-base',
-        stage: 'merge-ff-only',
-        diagnosticCode: classifyMergeDiagnosticCode(err),
-        afterClean,
-      });
-      return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
-        targetRef: target.targetRef,
-        remoteCommit,
-        currentCommit: headCommit,
-        behindCommits: counts?.behind,
-        aheadCommits: counts?.ahead,
-      });
-    }
+      ports.assertWriteAllowed?.();
+      if (await ports.isTurnRunning?.(sessionId, meta.path)) {
+        return blocked('busy', {
+          targetRef: target.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+          behindCommits: counts?.behind,
+        });
+      }
+      ports.assertWriteAllowed?.();
 
-    const updatedCommit = (await tryGit(['rev-parse', '--verify', 'HEAD^{commit}'], meta.path)) ?? remoteCommit;
-    await clearStale();
-    return {
-      ok: true,
-      status: 'updated',
-      previousCommit: headCommit,
-      currentCommit: updatedCommit,
-      updatedCommits: counts?.behind,
-      targetRef: target.targetRef,
-    };
+      try {
+        await gitExec(
+          ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', remoteCommit],
+          meta.path,
+          WRITE_GIT_OPTS,
+        );
+      } catch (err) {
+        const afterClean = await inspectStrictCleanState(meta.path);
+        log.warn('[baseRefresh] git merge --ff-only refused', {
+          sessionId,
+          operation: 'worktree:refresh-base',
+          stage: 'merge-ff-only',
+          diagnosticCode: classifyMergeDiagnosticCode(err),
+          afterClean,
+        });
+        return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
+          targetRef: target.targetRef,
+          remoteCommit,
+          currentCommit: headCommit,
+          behindCommits: counts?.behind,
+          aheadCommits: counts?.ahead,
+        });
+      }
+
+      const updatedCommit = (await tryGit(['rev-parse', '--verify', 'HEAD^{commit}'], meta.path)) ?? remoteCommit;
+      await clearStale();
+      return {
+        ok: true,
+        status: 'updated',
+        previousCommit: headCommit,
+        currentCommit: updatedCommit,
+        updatedCommits: counts?.behind,
+        targetRef: target.targetRef,
+      };
+    } finally {
+      releaseActiveRefresh();
+    }
   };
   const execute = () =>
     withWorktreeResourceLock(initialMeta.path, runLocked, undefined, ports.assertWriteAllowed);
