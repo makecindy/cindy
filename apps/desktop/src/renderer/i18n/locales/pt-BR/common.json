@@ -20448,6 +20448,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Muitas solicitações de voz. Aguarde um momento e tente novamente.",
+    "localModelUnavailable": "O modelo de reconhecimento neste computador não está disponível. Baixe-o novamente nas configurações de voz ou desative “Sempre reconhecer neste computador”.",
     "status": {
       "listening": "Entrada por voz",
       "submitting": "Finalizando",

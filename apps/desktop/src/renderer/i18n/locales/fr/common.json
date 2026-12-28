@@ -20448,6 +20448,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Utiliser le Texte Original",
     "rateLimited": "Trop de requêtes vocales. Patientez un instant, puis réessayez.",
+    "localModelUnavailable": "Le modèle de reconnaissance sur cet ordinateur est indisponible. Téléchargez-le à nouveau dans les réglages de voix ou désactivez « Toujours reconnaître sur cet ordinateur ».",
     "status": {
       "listening": "Saisie vocale",
       "submitting": "Finalisation",

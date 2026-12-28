@@ -20226,6 +20226,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Use Original Text",
     "rateLimited": "Too many voice requests. Wait a moment, then try again.",
+    "localModelUnavailable": "The on-device recognition model is unavailable. Download it again in Voice settings, or turn off “Always recognize on this computer”.",
     "status": {
       "listening": "Voice input",
       "submitting": "Finalizing",
