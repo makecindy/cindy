@@ -458,6 +458,22 @@ export function normalizeWindowsFocusedFrame(
   }
 }
 
+const lastStdinWarning = new Map<string, number>();
+
+function warnHelperStdinFailure(error: unknown): void {
+  const rawCode = error && typeof error === 'object'
+    ? Object.getOwnPropertyDescriptor(error, 'code')?.value
+    : undefined;
+  const code = rawCode === 'EPIPE' || rawCode === 'ECONNRESET' || rawCode === 'ERR_STREAM_DESTROYED'
+    ? rawCode
+    : 'UNKNOWN';
+  const now = Date.now();
+  const last = lastStdinWarning.get(code);
+  if (last !== undefined && now >= last && now - last < 60_000) return;
+  lastStdinWarning.set(code, now);
+  log.warn('windows text insertion helper stdin failed', { code });
+}
+
 class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
   private child: ChildProcessWithoutNullStreams | null = null;
   private startPromise: Promise<void> | null = null;
@@ -582,7 +598,9 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
       };
 
       child.on('error', onHelperError);
-      child.stdin.on('error', () => {
+      child.stdin.on('error', (error) => {
+        if (this.child !== child) return;
+        warnHelperStdinFailure(error);
         onHelperError(new Error('Windows text insertion helper stdin failed.'));
       });
       child.on('exit', (code, signal) => {

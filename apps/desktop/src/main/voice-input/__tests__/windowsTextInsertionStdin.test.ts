@@ -9,6 +9,8 @@ const spawn = vi.hoisted(() => vi.fn<() => unknown>(() => {
   throw new Error('Unexpected helper spawn');
 }));
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn, debug: vi.fn() }) }));
 vi.mock('node:child_process', () => ({ spawn }));
 
 function queueHelper() {
@@ -70,10 +72,12 @@ it.each(['write error', 'timeout'] as const)(
       response = send(3);
       next.ready();
       await setImmediate();
-      if (failure === 'timeout') first.complete(writeError);
+      warn.mockClear();
+      if (failure === 'timeout') first.complete(Object.assign(new Error(), { code: 'ECONNRESET' }));
       first.child.emit('exit', 1, null);
       await setImmediate();
       expect(first.child.kill).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
       expect(next.child.kill).not.toHaveBeenCalled();
       next.complete();
       next.child.stdout.write('{"id":3,"ok":true}\n');
@@ -87,3 +91,36 @@ it.each(['write error', 'timeout'] as const)(
     }
   },
 );
+
+it('logs only controlled stdin codes and throttles repeated failures across helper restarts', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+  warn.mockClear();
+  const transport = new HybridWindowsHelperTransport({ nativeBackend: null });
+  async function fail(code: string) {
+    const helper = queueHelper();
+    const response = transport.send({ id: 1, command: 'capture-context' }, 1200);
+    helper.ready();
+    await setImmediate();
+    helper.complete(Object.assign(new Error('private context'), { code }));
+    await expect(response).rejects.toMatchObject({
+      message: 'Windows text insertion helper stdin failed.',
+    });
+  }
+  try {
+    await fail('EPIPE');
+    await fail('EPIPE');
+    await fail('private code');
+    expect(warn.mock.calls).toEqual([
+      ['windows text insertion helper stdin failed', { code: 'EPIPE' }],
+      ['windows text insertion helper stdin failed', { code: 'UNKNOWN' }],
+    ]);
+    vi.setSystemTime(60_000);
+    await fail('EPIPE');
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenLastCalledWith('windows text insertion helper stdin failed', { code: 'EPIPE' });
+  } finally {
+    transport.stop();
+    vi.useRealTimers();
+    spawn.mockReset();
+  }
+});
