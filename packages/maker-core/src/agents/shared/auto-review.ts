@@ -4207,6 +4207,21 @@ function readerArgumentsReadDotenv(
   return false;
 }
 
+function unreadableReaderTextMayReadFile(
+  bin: string,
+  args: readonly string[],
+  platform: NodeJS.Platform,
+): boolean {
+  if (!DOTENV_FILE_READER_BINS.has(bin)) return true;
+  return readerArgumentsReadDotenv(
+    bin,
+    args,
+    hasUndecodedText,
+    platform,
+    () => false,
+  );
+}
+
 function grepRecursesIntoPotentialDotenv(
   bin: string,
   args: readonly string[],
@@ -4962,7 +4977,8 @@ function shellReadingReadsDotenv(
     );
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
-    if (sharesGitCredentialChecks && tokens.some(hasUndecodedText) && bin !== 'echo' && bin !== 'printf') return true;
+    if (sharesGitCredentialChecks && tokens.some(hasUndecodedText) && bin !== 'echo' && bin !== 'printf'
+      && unreadableReaderTextMayReadFile(bin, tokens.slice(1), opts.platform ?? process.platform)) return true;
     const configOverride = bin === 'git' && gitUsesConfigOverride(tokens);
     const priorMutation = sharesGitCredentialChecks || opts.fileReadRequiresConsent
       ? previousMayMutate
@@ -6100,9 +6116,15 @@ const FIND_PATTERN_FLAGS: ReadonlySet<string> = new Set([
   '-name', '-iname', '-path', '-ipath', '-wholename', '-iwholename', '-regex', '-iregex',
 ]);
 
+function xargsUnreadableTextMayExecute(tokens: readonly string[]): boolean {
+  const command = xargsCommandTokens([...tokens]);
+  return command === null || command.some(hasUndecodedText);
+}
+
 function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
   const program = tokens[0] ?? '';
   if (hasUndecodedText(program)) return true;
+  if (programName(program) === 'xargs') return xargsUnreadableTextMayExecute(tokens);
   if (!DELETE_COMMANDS.has(programName(program))) return false;
   if (programName(program) !== 'find') return tokens.some(hasUndecodedText);
   for (let index = 1; index < tokens.length; index += 1) {

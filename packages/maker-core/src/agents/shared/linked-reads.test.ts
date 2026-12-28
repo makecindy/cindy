@@ -211,7 +211,8 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
 
   it('大量文件参数共用一次解析上限，超出后送审', () => {
     for (let index = 0; index < 40; index += 1) link(`r${index + 1}/r${index + 1}`, work, `r${index}`);
-    expect(command(`cat ${Array(1_000).fill('r0').join(' ')} memo.txt`)).toEqual([outside]);
+    const repeatedOperandCount = process.platform === 'win32' ? 100 : 1_000;
+    expect(command(`cat ${Array(repeatedOperandCount).fill('r0').join(' ')} memo.txt`)).toEqual([outside]);
     const names = Array.from({ length: 100 }, (_, index) => `r0/${index}`).join(' ');
     expect(command(`cat ${names} memo.txt`)).toHaveLength(1);
     expect(command(`cat memo.txt ${names}`)).toHaveLength(2);

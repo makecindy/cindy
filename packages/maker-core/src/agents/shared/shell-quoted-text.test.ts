@@ -277,6 +277,25 @@ rm -rf *`,
     expect(deleteReason(command)).toBeUndefined();
   });
 
+  it('does not treat unreadable grep patterns as credential files', () => {
+    expect(sharedCredentialRead(S`grep -e $'\x1b' notes.txt`)).toBe(false);
+    expect(sharedCredentialRead(S`rg --regexp $'\x1b' notes.txt`)).toBe(false);
+    expect(sharedCredentialRead(S`grep x $'\x2eenv'`)).toBe(true);
+    expect(sharedCredentialRead(S`grep -f $'\x2eenv' notes.txt`)).toBe(true);
+    expect(sharedCredentialRead(S`cat $'\x2eenv'`)).toBe(true);
+  });
+
+  it('does not treat an unreadable xargs delimiter as a deletion', () => {
+    expect(deleteReason(S`xargs -d $'\x1f' printf '%s\\n'`)).toBeUndefined();
+    for (const command of [
+      S`xargs -d $'\x1f' rm -rf`,
+      S`xargs $'\x72m' -rf`,
+      S`xargs -d $'\x1f' sh -c 'rm -rf ~'`,
+    ]) {
+      expect(classifyShellCommand(command, roots)).not.toBe('auto-approve');
+    }
+  });
+
   it.each([
     S`grep $'\t' a.txt`,
     S`grep "a\"b" a.txt`,
