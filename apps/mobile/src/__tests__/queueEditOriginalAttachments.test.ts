@@ -62,7 +62,7 @@ function editPage() {
   );
   const original = row('queued', [image('original')]);
   const other = row('other', [image('other-original')]);
-  const store = { pendingQueue: [original, other] };
+  const store: { pendingQueue: QueuedRemoteMessage[] } = { pendingQueue: [original, other] };
   const watchers = new Set<(projection: typeof store) => void>();
   const deleted: string[] = [];
   const released: string[] = [];
