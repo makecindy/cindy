@@ -30,6 +30,8 @@ export interface PluginUiControlState {
   disabled?: boolean;
   visible?: boolean;
   items?: PluginUiControlItem[];
+  tone?: 'neutral' | 'success' | 'warning' | 'danger';
+  expiresAt?: number;
   message?: PluginMessageDisplay;
 }
 export interface PluginUiStateChange { key: string; revision: number; state: PluginUiControlState }

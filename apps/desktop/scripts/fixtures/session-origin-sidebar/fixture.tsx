@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
+import { PluginUiProvider } from '../../../src/renderer/cindy-brain/PluginUiContributions';
+import { pluginUiInterestKey, type PluginUiInterest } from '../../../src/shared/pluginUi';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { OrcaRemoteLeadBadge } from '../../../src/renderer/features/cc-agent/OrcaRemoteLeadBadge';
@@ -103,6 +105,36 @@ const sampleTasks: Session[] = [
 const emptyCreators = new Map<string, ReadonlySet<string>>();
 const noop = () => {};
 
+function BadgeFixture() {
+  const hidden = useMemo(() => new Set<string>(), []);
+  const filter = useSidebarFilter(hidden, snapshot, []);
+  const [open, setOpen] = useState(false);
+  const [active, select] = useState('first');
+  const [archived, archive] = useState('');
+  const tasks = useMemo(() => ['first', 'second'].map((id, index) => {
+    const time = new Date(Date.now() - (index ? 26 : 9) * 60_000).toISOString();
+    return { ...base, id, title: index ? '核对发版清单' : '整理调研结果', preview: index ? '检查还未完成的项目' : '比较两份方案的差异',
+      lastActivityAt: time, userSendAt: time, updatedAt: time };
+  }), []);
+  return <MemoryRouter><WorktreeProvider><PluginUiProvider>
+    <aside className="h-full bg-sidebar p-3 text-foreground" data-ui-page-subject data-testid="badge-sidebar" data-active={active} data-archived={archived}>
+      {(['card', 'text', 'list'] as const).map((kind, n) => <div className="mb-4 space-y-1" key={kind} data-testid={kind}>
+        <div className="flex items-center justify-between px-2 text-xs font-medium text-[var(--text-secondary)]">
+          {['置顶', '单行列表', '双行列表'][n]}
+          {n === 0 && <SidebarFilterPopover filter={filter} allKnownProjects={[]} open={open} onOpenChange={setOpen} />}
+        </div>
+        {tasks.map((session, index) => {
+          const props = { session, isActive: session.id === active, isRunning: false, hasAttentionNotification: false,
+            onClick: () => select(session.id), onRename: noop, onTogglePin: noop,
+            onAction: (id: string, action: string) => { if (action === 'archive-now') archive(kind + id); } };
+          return kind === 'text' ? <SessionItem key={session.id} {...props} /> :
+            <SessionCard key={session.id} {...props} variant={kind} pinnedRow={kind === 'card'} isFirst={index === 0} />;
+        })}
+      </div>)}
+    </aside>
+  </PluginUiProvider></WorktreeProvider></MemoryRouter>;
+}
+
 function Fixture() {
   const hidden = useMemo(() => new Set<string>(), []);
   const filter = useSidebarFilter(hidden, snapshot, []);
@@ -176,7 +208,8 @@ function Fixture() {
 }
 
 mountPage({
-  host: () => {
+  host: (context) => {
+    const started = Date.now();
     localStorage.setItem(
       'cc-agent.sidebar.filter.taskInfo',
       JSON.stringify({ version: 4, fields: ['time', 'teammate'] }),
@@ -197,8 +230,14 @@ mountPage({
         }),
         onPinnedOrderChanged: subscription('pinned'),
       },
-      maker: { onBotWorkbenchChanged: subscription('workbench') },
+      maker: { onBotWorkbenchChanged: subscription('workbench'), ...(context.data.badges ? {
+        onPluginUiState: subscription('badges'),
+        mcpApps: (_: unknown, input: { entries: PluginUiInterest[] }) => ({
+          updates: input.entries.map(entry => ({ key: pluginUiInterestKey(entry), revision: 1,
+            state: { title: '预计缓存剩余时间', expiresAt: started + (entry.sessionId === 'first' ? 12 : 4) * 60_000 } })),
+        }),
+      } : {}) },
     };
   },
-  render: () => <Fixture />,
+  render: (context) => context.data.badges ? <BadgeFixture /> : <Fixture />,
 });

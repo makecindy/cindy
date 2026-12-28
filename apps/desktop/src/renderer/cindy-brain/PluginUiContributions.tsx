@@ -8,6 +8,7 @@ import { allowsRemotePluginStatus, getApprovedGhostHostUi, ghostInstallApprovalT
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { useInstalledGhosts, readInstalledGhostsSnapshot } from './useInstalledGhosts';
 import { usePluginUiControl, usePluginUiControlStates } from './pluginUiControls';
+import { SessionBadgeProvider } from './PluginSessionBadge';
 import { PLUGIN_UI_INTEREST_LIMIT, type PluginActionMessage, type PluginUiControlItem, type PluginUiControlState } from '../../shared/pluginUi';
 import { MESSAGE_ACTION_BUTTON_CLASS, MESSAGE_ACTION_ICON_CLASS } from '@/components/chat/chatChrome';
 import { useMessageAction } from './PluginMessageSurface';
@@ -204,7 +205,11 @@ export function PluginUiProvider({ children, host: hostNode, enabled = true }: {
   return <PendingActionsContext.Provider value={pendingActions}><DirectoryContext.Provider value={directory.entries}>
     <LauncherContext.Provider value={directory.launchers}>
       <ComposerSnapshotSubscribersContext.Provider value={directory.composerSubscribers}>
-        <PetContext.Provider value={directory.pet}>{directory.active && hostNode}{children}</PetContext.Provider>
+        <PetContext.Provider value={directory.pet}>
+          <SessionBadgeProvider entries={directory.entries.get('session.badge') ?? NO_ENTRIES} observe={observeSlotVisibility}>
+            {directory.active && hostNode}{children}
+          </SessionBadgeProvider>
+        </PetContext.Provider>
       </ComposerSnapshotSubscribersContext.Provider>
     </LauncherContext.Provider>
   </DirectoryContext.Provider></PendingActionsContext.Provider>;

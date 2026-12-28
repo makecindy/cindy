@@ -52,6 +52,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import { buildSessionInfoPieces, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
+import { PluginSessionBadge } from '@/cindy-brain/PluginSessionBadge';
 import { useTaskInfoWorktree, type SessionWorktreeInfo } from './sessionWorktreeInfo';
 import { useSessionUnmerged } from './useSessionUnmerged';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
@@ -184,7 +185,8 @@ function SessionCardTooltipSurface({
         ref={cardRef}
         {...rowProps}
         onPointerOver={(event) => {
-          const nextOpen = !isNestedSessionRowAction(event.target, event.currentTarget);
+          const nextOpen = !(event.target instanceof Element && event.target.closest('[data-session-badge]')) &&
+            !isNestedSessionRowAction(event.target, event.currentTarget);
           if (nextOpen === openRef.current) return;
           setRowTooltipOpen(nextOpen);
         }}
@@ -1077,6 +1079,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                       {showInlineProjectName && sourceLabel && <span className="truncate">{sourceLabel}</span>}
                     </span>
                   ) : null}
+                  {!navigationOnly && !archivePending && ordinalBadgeLabel == null &&
+                    cardInfoPieces.some(piece => piece.key === 'time') && <PluginSessionBadge session={session} className="-ml-1" />}
                 </div>
               )}
             </div>
@@ -1364,6 +1368,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                 }
               />
             )}
+            {!navigationOnly && !archivePending && ordinalBadgeLabel == null &&
+              cardInfoPieces.some(piece => piece.key === 'time') && <PluginSessionBadge session={session} className="-ml-1.5" />}
             <SessionInfoMeta
               pieces={cardInfoPieces}
               prRef={cardInfoPrRef}

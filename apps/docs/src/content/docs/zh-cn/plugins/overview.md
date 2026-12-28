@@ -5,6 +5,8 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/src/plugins/PluginSetupNativeForm.tsx"
+  - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
@@ -23,6 +25,11 @@ verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
 
 安装后没有出现预期能力时，检查扩展类型、当前项目、启用状态和所选引擎。[插件与 Skill 加载排查](/docs/zh-cn/plugins/troubleshooting/)
 
+## 在任务时间旁查看插件徽标
+
+启用支持徽标的插件后，置顶卡片、单行和双行列表都可以在本机任务的时间旁显示简短状态。将鼠标移到徽标上，可以查看插件名和提示含义。缓存倒计时采用插件估算的到期时间，到期后自动消失。
+
+在侧栏筛选菜单的 **任务信息** 中取消勾选 **插件徽标** 即可关闭。关闭 **时间** 或行内空间不足时，徽标也会隐藏。
 ## 登录自定义 MCP 服务
 
 在执行工具的电脑上打开**设置 → 外部工具**，添加或编辑 HTTP 或 SSE 服务。令牌留空，不设置 Authorization 请求头，其他请求头可以保留。选择**保存并用 OAuth 登录**，或对已有条目直接选择**授权** / **重新登录**，在浏览器中完成授权。服务需提供 OAuth 资源元数据并支持动态客户端注册。条目会显示 OAuth 已连接或需重新登录；选择**断开**只清除已保存的 OAuth 凭证，不删除服务配置。授权被撤销后，可从条目重新登录。

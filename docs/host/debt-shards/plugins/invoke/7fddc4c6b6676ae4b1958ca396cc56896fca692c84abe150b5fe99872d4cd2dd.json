@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "plugin-ui:native-interest:v2",
+  "row": "| `plugin-ui:native-interest:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

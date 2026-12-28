@@ -5,6 +5,8 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/src/plugins/PluginSetupNativeForm.tsx"
+  - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
@@ -23,6 +25,11 @@ verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
 
 If the capability does not appear, check the extension type, current project, enabled state and selected engine. [Troubleshoot plugin and Skill loading](/docs/en/plugins/troubleshooting/)
 
+## Show plugin badges next to task times
+
+When an enabled plugin supports badges, pinned cards and both list layouts can show a short status next to each local task’s time. Hover over a badge to see the plugin name and what the status means. A cache countdown uses the plugin’s estimate and disappears when it expires.
+
+To hide badges, open the sidebar filter menu and clear **Session info → Plugin badges**. Badges also hide when **Time** is off or there is too little space for the title and time.
 ## Sign in to a custom MCP service
 
 On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token blank and omit the Authorization header. You can keep other headers. Choose **Save and sign in with OAuth** or, on an existing entry, **Authorize** / **Sign in again**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. The entry shows whether OAuth is connected or sign-in is required again; choose **Disconnect** to remove stored OAuth credentials without deleting the service configuration. If access is revoked, sign in again from the entry.

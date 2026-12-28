@@ -94,6 +94,14 @@ describe('host IPC registry', () => {
     expect(validate({ ok: true, models: [{ ...model, openRouterTextOnly: false }] })).toMatch(/openRouterTextOnly/);
   });
 
+  it('validates cached badge fields only on the native-interest v2 contract', () => {
+    const cached = { updates: [{ key: 'k', revision: 1, state: { tone: 'warning', expiresAt: 1_900_000_000_000 } }] };
+    expect(checkHostIpcValue(findHostIpcEntry('plugin-ui:native-interest:v2')!.result, cached)).toBeNull();
+    expect(checkHostIpcValue(findHostIpcEntry('plugin-ui:native-interest')!.result, cached)).toMatch(/tone|expiresAt/);
+    const invalid = { updates: [{ key: 'k', revision: 1, state: { tone: 'loud', expiresAt: 1.5 } }] };
+    expect(checkHostIpcValue(findHostIpcEntry('plugin-ui:native-interest:v2')!.result, invalid)).toMatch(/tone|expiresAt/);
+  });
+
   it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
     const runNow = findHostIpcEntry('maker:schedule:run-now')!;
     expect(runNow.timeoutMs).toBe(270_000);

@@ -33,6 +33,7 @@ import {
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
   declaredGhostHarnesses,
+  declaredSessionBadges,
   type GhostCindyModelsAction,
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
@@ -215,6 +216,7 @@ export interface GhostInstallReceipt {
   approvedComposerPet?: string;
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
+  approvedSessionBadges?: string[];
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
   id: string;
@@ -1309,6 +1311,12 @@ export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { 
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
 
+export function approvedSessionBadgesField(raw: unknown, manifest: GhostManifest): { approvedSessionBadges?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredSessionBadges(manifest).filter(id => raw.includes(id));
+  return approved.length ? { approvedSessionBadges: approved } : {};
+}
+
 function approvedMessageActionsField(raw: unknown, manifest: GhostManifest) {
   return typeof raw === 'string' && raw === messageActionApproval(getPluginHostUi(manifest)) ? { approvedMessageActions: raw } : {};
 }
@@ -1344,6 +1352,7 @@ export function createGhostInstallReceipt(input: {
   approvedComposerPet?: string;
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: readonly string[];
+  approvedSessionBadges?: readonly string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
   simulatorMarketRelease?: GhostInstallReceipt['simulatorMarketRelease'];
@@ -1403,6 +1412,7 @@ export function createGhostInstallReceipt(input: {
     ...approvedComposerPetField(input.approvedComposerPet, input.manifest),
     ...approvedMessageActionsField(input.approvedMessageActions, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
+    ...approvedSessionBadgesField(input.approvedSessionBadges, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
     ...(input.iconDataUrl ? { iconDataUrl: input.iconDataUrl } : {}),
@@ -1629,6 +1639,7 @@ function validateReceipt(
       ...approvedComposerPetField(value.approvedComposerPet, manifestResult.manifest),
       ...approvedMessageActionsField(value.approvedMessageActions, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
+      ...approvedSessionBadgesField(value.approvedSessionBadges, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),
       ...(typeof value.iconDataUrl === 'string' ? { iconDataUrl: value.iconDataUrl } : {}),

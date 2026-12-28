@@ -137,6 +137,7 @@ import {
   approvedByokModelRelayField,
   runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
+  approvedSessionBadgesField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
   legacyFirstPartyEligibilityAfterUpdate,
@@ -3514,6 +3515,7 @@ export class GhostManager {
           ...(receipt.approvedComposerPet ? { approvedComposerPet: receipt.approvedComposerPet } : {}),
           ...(receipt.approvedMessageActions ? { approvedMessageActions: receipt.approvedMessageActions } : {}),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
+          ...approvedSessionBadgesField(receipt.approvedSessionBadges, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
           ...(!retired && receipt.manifest.skill?.items.length
@@ -4419,6 +4421,7 @@ export class GhostManager {
       approvedComposerPet?: string;
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4457,6 +4460,7 @@ export class GhostManager {
       approvedComposerPet?: string;
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4638,6 +4642,7 @@ export class GhostManager {
           deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedComposerPet: opts?.approvedComposerPet,
+          approvedSessionBadges: opts?.approvedSessionBadges,
           approvedMessageActions: opts?.approvedMessageActions,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
@@ -4761,6 +4766,7 @@ export class GhostManager {
       approvedComposerPet?: string;
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4806,6 +4812,7 @@ export class GhostManager {
       approvedComposerPet?: string;
       approvedMessageActions?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -5123,6 +5130,10 @@ export class GhostManager {
         ],
         approvedComposerPet: opts.approvedComposerPet ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedComposerPet : undefined),
+        approvedSessionBadges: [
+          ...(opts.approvedSessionBadges ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedSessionBadges ?? [] : []),
+        ],
         approvedMessageActions: opts.approvedMessageActions ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedMessageActions : undefined),
         approvedFileOpenerExtensions: [
@@ -5545,6 +5556,7 @@ export class GhostManager {
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
+        approvedSessionBadges: current.state === 'approved' ? current.receipt.approvedSessionBadges : undefined,
         approvedComposerPet: current.state === 'approved' ? current.receipt.approvedComposerPet : undefined,
         approvedMessageActions: current.state === 'approved' ? current.receipt.approvedMessageActions : undefined,
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,

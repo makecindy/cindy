@@ -19,6 +19,7 @@ export class NativePluginUiState {
   private remoteSubscriptions = new Map<string, { authority: object; id: string }>();
   constructor(private readonly deps: {
     owner(): string;
+    isSessionBadge?(instance: string, id: string): boolean;
     remoteAvailable?(deviceId: string): boolean;
     authority(interest: PluginUiInterest): object | undefined;
     messageHost?(instance: string): GhostHostUi | undefined;
@@ -78,6 +79,7 @@ export class NativePluginUiState {
     for (const entry of entries) {
       const authority = this.authority(entry);
       if (!authority) continue;
+      if ((!entry.sessionId || entry.clientId) && this.deps.isSessionBadge?.(entry.instanceId, entry.id) === true) continue;
       const key = pluginUiInterestKey(entry);
       if (group.interests.has(key)) continue;
       if (entry.deviceId && this.remoteSubscriptions.get(key)?.authority !== authority)
@@ -143,6 +145,8 @@ export class NativePluginUiState {
   publish(instance: string, id: string, target: PluginUiTarget | undefined, build: () => PluginUiControlState): boolean {
     const keys = this.byInstance.get(instance)?.get(id);
     if (!keys?.size) return false;
+    const badge = this.deps.isSessionBadge?.(instance, id) === true;
+    if (badge && (!target?.sessionId || target.clientId)) return false;
     const selected = target ? [pluginUiInterestKey({ instanceId: instance, id, ...target })] : keys;
     const deliveries: Array<{ caller: string; group: Group; key: string }> = [];
     for (const key of selected) for (const caller of this.routes.get(key) ?? []) {
@@ -158,6 +162,12 @@ export class NativePluginUiState {
         raw.value !== undefined && (typeof raw.value !== 'string' || raw.value.length > 256) ||
         raw.disabled !== undefined && typeof raw.disabled !== 'boolean' || raw.visible !== undefined && typeof raw.visible !== 'boolean')
       throw new Error('MCP_APP_INVALID_CONTROL_STATE');
+    if (badge && (raw.items !== undefined ||
+        raw.value !== undefined && (raw.value.length > 12 || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(raw.value)) ||
+        raw.tone !== undefined && !['neutral', 'success', 'warning', 'danger'].includes(raw.tone) ||
+        raw.expiresAt !== undefined && (!Number.isSafeInteger(raw.expiresAt) || raw.expiresAt <= 0))) {
+      throw new Error('MCP_APP_INVALID_CONTROL_STATE');
+    }
     const ids = new Set<string>();
     if (raw.items !== undefined && (!Array.isArray(raw.items) || raw.items.length > PLUGIN_UI_INTEREST_LIMIT))
       throw new Error('MCP_APP_INVALID_CONTROL_STATE');
@@ -172,6 +182,8 @@ export class NativePluginUiState {
         ...(item.disabled !== undefined ? { disabled: item.disabled } : {}), ...(item.visible !== undefined ? { visible: item.visible } : {}) };
     });
     const state = { ...(raw.title !== undefined ? { title: raw.title } : {}), ...(raw.value !== undefined ? { value: raw.value } : {}),
+      ...(badge && raw.expiresAt !== undefined ? { expiresAt: raw.expiresAt } : {}),
+      ...(badge && raw.tone !== undefined ? { tone: raw.tone } : {}),
       ...(raw.disabled !== undefined ? { disabled: raw.disabled } : {}), ...(raw.visible !== undefined ? { visible: raw.visible } : {}),
       ...(items !== undefined ? { items } : {}),
       ...(raw.message !== undefined ? { message: projectMessageDisplay(this.deps.messageHost?.(instance), id, target, raw.message) } : {}) };

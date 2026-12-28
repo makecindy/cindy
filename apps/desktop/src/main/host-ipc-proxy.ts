@@ -882,6 +882,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry('maker:memory:tidy-status:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
     }
+    if (entry.channel === 'plugin-ui:native-interest') {
+      const extended = findHostIpcEntry('plugin-ui:native-interest:v2')!;
+      if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;
+    }
     if (entry.channel === 'maker:schedule:test-pre-run-hook') {
       const extended = findHostIpcEntry('maker:schedule:test-pre-run-hook:v2')!;
       if (offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) entry = extended;

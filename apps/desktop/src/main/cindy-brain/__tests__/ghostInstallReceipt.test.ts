@@ -192,6 +192,23 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
   }
 
+  it('keeps pre-badge receipts usable and persists only approved badge IDs still declared by the plugin', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, id: 'hello', name: 'Hello', version: '1.0.0', kind: 'chip', entry: 'main.js', minCindyVersion: '0.1.180',
+      mcpApps: { ui: { resources: [{ uri: 'ui://a', file: 'index.html' }], tools: {} },
+        host: { contributions: [{ id: 'progress', title: 'Progress', position: 'session.badge', kind: 'status' }] } },
+    });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const manifest = parsed.manifest;
+    await store.write(createGhostInstallReceipt({ ...base, manifest }));
+    const prior = store.read('hello');
+    expect(prior.state).toBe('approved');
+    if (prior.state === 'approved') expect(prior.receipt.approvedSessionBadges).toBeUndefined();
+    await store.write(createGhostInstallReceipt({ ...base, manifest, approvedSessionBadges: ['progress', 'removed'] }));
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedSessionBadges: ['progress'] } });
+  });
+
   it('keeps old receipt data usable without granting pet events and round-trips explicit approval', async () => {
     const base = createSetupReceipt();
     const parsed = validateGhostManifest({

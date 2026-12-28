@@ -1114,6 +1114,7 @@ export interface InstalledGhost {
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
+  approvedSessionBadges?: string[];
   approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -1301,6 +1302,10 @@ export function ghostPermissionProjectionKey(item: GhostPermissionItem): string 
   return JSON.stringify(ghostPermissionProjectionTuple(item));
 }
 
+export function declaredSessionBadges(manifest: GhostManifest): string[] {
+  return getPluginHostUi(manifest)?.contributions?.filter(item => item.position === 'session.badge').map(item => item.id) ?? [];
+}
+
 export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermissionItem[] {
   const host = getPluginHostUi(manifest);
   return host ? hostUiApprovalSubjects(host).map(subject => ({
@@ -1326,7 +1331,8 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   const messages = !!ghost.approvedMessageActions && messageActionApproval(host) === ghost.approvedMessageActions;
   const projected = { ...host,
     ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
-    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)).map(item =>
+    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)
+      && (item.position !== 'session.badge' || ghost.approvedSessionBadges?.includes(item.id))).map(item =>
       item.messageAccess === undefined || messages && isMessageAction(item) ? item : { ...item, messageAccess: undefined }) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
@@ -2141,9 +2147,12 @@ export function diffInstalledGhostPermissionItems(
       agent: installed.checksCapabilityApproved === true ? installed.manifest.agent
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
+    const unapprovedBadges = new Set(declaredSessionBadges(installed.manifest)
+      .filter(id => !installed.approvedSessionBadges?.includes(id)).map(id => `ui:host:contribution:${id}`));
     const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
-      item.key.startsWith('ui:host:messageAccess:') ? item.detailArgs?.access === installed.approvedMessageActions :
-        item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
+      !unapprovedBadges.has(item.key) && (item.key.startsWith('ui:host:messageAccess:')
+        ? item.detailArgs?.access === installed.approvedMessageActions
+        : item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet));
     const previousItems = [...hostItems, ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     const legacyGithub = installed.manifest.id === 'cindy-github' && installed.namespace == null &&

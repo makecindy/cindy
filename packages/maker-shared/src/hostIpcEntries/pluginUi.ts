@@ -1,6 +1,7 @@
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 export const PLUGIN_UI_NATIVE_INTEREST = 'plugin-ui:native-interest';
+export const PLUGIN_UI_NATIVE_INTEREST_V2 = 'plugin-ui:native-interest:v2';
 export const PLUGIN_UI_VIEWS = 'plugin-ui:views';
 export const PLUGIN_UI_ACTIONS = 'plugin-ui:actions';
 export const PLUGIN_UI_VIEW_READS: readonly string[] = [
@@ -22,9 +23,20 @@ const item = object({
   id: text(256), title: text(200), icon: { ...text(64), optional: true }, disabled: flag, visible: flag,
 });
 
-const state = object({
+const state = (badge: boolean) => object({
   title: { ...text(200), optional: true }, value: { ...text(256), optional: true }, disabled: flag, visible: flag,
+  ...(badge ? {
+    tone: { type: 'string', enum: ['neutral', 'success', 'warning', 'danger'], optional: true } as const,
+    expiresAt: { type: 'number', integer: true, optional: true } as const,
+  } : {}),
   items: { type: 'array', maxItems: 512, items: item, optional: true },
+});
+
+const interestParams = (): HostIpcEntry['params'] => [
+  object({ epoch: { type: 'string', nonBlank: true, maxLength: 16 }, entries: { type: 'array', maxItems: 512, items: interest } }),
+];
+const interestResult = (badge: boolean): HostIpcEntry['result'] => object({
+  updates: { type: 'array', maxItems: 512, items: object({ key: text(8192), revision: { type: 'number', integer: true }, state: state(badge) }) },
 });
 
 const request = object({
@@ -33,19 +45,27 @@ const request = object({
   sideWindow: { type: 'boolean' }, composerDrag: { type: 'boolean', optional: true },
 });
 
-export const PLUGIN_UI_IPC: readonly HostIpcEntry[] = [{
-  channel: PLUGIN_UI_ACTIONS, contractVersion: 1, audience: ['local'], access: 'write', nativeOnly: true,
-  sender: 'trusted-app-renderer', documentScope: 'connection', timeoutMs: 31 * 60_000,
-  params: [request],
-  result: { type: 'json' },
-}, {
-  channel: PLUGIN_UI_NATIVE_INTEREST, contractVersion: 1, audience: ['local'], access: 'read', nativeOnly: true,
-  sender: 'trusted-app-renderer', documentScope: 'connection',
-  params: [object({ epoch: { type: 'string', nonBlank: true, maxLength: 16 }, entries: { type: 'array', maxItems: 512, items: interest } })],
-  result: object({ updates: { type: 'array', maxItems: 512, items: object({ key: text(8192), revision: { type: 'number', integer: true }, state }) } }),
-}, {
-  channel: PLUGIN_UI_VIEWS, contractVersion: 1, audience: ['local'], access: 'write', readActions: PLUGIN_UI_VIEW_READS, nativeOnly: true,
-  sender: 'trusted-app-renderer', documentScope: 'connection', timeoutMs: 100_000,
-  params: [request],
-  result: { type: 'json' },
-}];
+export const PLUGIN_UI_IPC: readonly HostIpcEntry[] = [
+  {
+    channel: PLUGIN_UI_ACTIONS, contractVersion: 1, audience: ['local'], access: 'write', nativeOnly: true,
+    sender: 'trusted-app-renderer', documentScope: 'connection', timeoutMs: 31 * 60_000,
+    params: [request],
+    result: { type: 'json' },
+  },
+  {
+    channel: PLUGIN_UI_NATIVE_INTEREST, contractVersion: 1, audience: ['local'], access: 'read', nativeOnly: true,
+    sender: 'trusted-app-renderer', documentScope: 'connection',
+    params: interestParams(), result: interestResult(false),
+  },
+  {
+    channel: PLUGIN_UI_NATIVE_INTEREST_V2, contractVersion: 1, audience: ['local'], access: 'read', nativeOnly: true,
+    sender: 'trusted-app-renderer', documentScope: 'connection',
+    params: interestParams(), result: interestResult(true),
+  },
+  {
+    channel: PLUGIN_UI_VIEWS, contractVersion: 1, audience: ['local'], access: 'write', readActions: PLUGIN_UI_VIEW_READS, nativeOnly: true,
+    sender: 'trusted-app-renderer', documentScope: 'connection', timeoutMs: 100_000,
+    params: [request],
+    result: { type: 'json' },
+  },
+];
