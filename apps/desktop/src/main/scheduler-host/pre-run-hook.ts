@@ -543,6 +543,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let settled = false;
     let killTree: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let forceSettleTimer: ReturnType<typeof setTimeout> | undefined;
+    let killInitiated = false;
     let unsubscribeAwake: (() => void) | undefined;
     const cancelTimeout = (): void => {
       if (timer) clearTimeout(timer);
@@ -555,6 +557,10 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       if (settled) return;
       settled = true;
       cancelTimeout();
+      if (forceSettleTimer) {
+        clearTimeout(forceSettleTimer);
+        forceSettleTimer = undefined;
+      }
       input.signal?.removeEventListener('abort', onAbort);
       appendStdout(stdoutDecoder.end());
       appendStderr(stderrDecoder.end());
@@ -716,7 +722,10 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       killTree = () => {
         owner.boundCompletion(1_000, () => {});
         void owner.terminate(1_000);
-        setTimeout(() => { if (!settled) { owner.cleanupStreams(); settle({ exitCode: null }); } }, 1_000).unref?.();
+        if (!forceSettleTimer) {
+          forceSettleTimer = setTimeout(() => { if (!settled) { owner.cleanupStreams(); settle({ exitCode: null }); } }, 1_000);
+          forceSettleTimer.unref?.();
+        }
       };
       void owner.physicalCompletion.then(async result => {
         if (settled) return;

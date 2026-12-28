@@ -1,21 +1,33 @@
 import { isDeepStrictEqual } from 'node:util';
+import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { readMessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import { createPluginMessageAttachmentsDeliverer } from '../../../desktop/src/main/cindy-media/pluginMessageDeliveryCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { isGhostCardModelRouteAvailable } from '../../../desktop/src/main/cindy-brain/ghostModelPicker.js';
 import { clampPluginTaskPermissionMode, readPluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { writePluginSessionImChannel } from '../../../desktop/src/main/localDb/pluginSessionImChannelCore.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
   createPluginTaskService, PluginTaskError, type PluginTaskService, type PluginTaskServiceDeps,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
 import { isSameSessionExecution, queuedInputBelongsTo, type SessionExecutionIdentity } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.js';
-import type { PluginTaskRequest, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import {
+  PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS,
+  type PluginTaskRequest,
+  type PluginTaskRun,
+  type PluginTaskView,
+} from '../../../desktop/src/shared/pluginTasks.js';
 import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { HostPluginImProjects } from './pluginImProjectsCore.js';
 import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 import type { HostPluginInvocationPorts } from './pluginInvocationLedgerCore.js';
+
+const log = createLogger('plugin-task-dispatch');
 
 const deliverAttachments = createPluginMessageAttachmentsDeliverer({
   blobStore: hostBlobStore,
@@ -40,6 +52,20 @@ export function projectObservedRun(
   };
 }
 
+export function attachRunPreview(
+  run: PluginTaskRun,
+  live: { execution: SessionExecutionIdentity | null; text: string | null } | null | undefined,
+): PluginTaskRun {
+  if (run.status !== 'running' || !run.execution || !live?.text) return run;
+  if (!isSameSessionExecution(live.execution, run.execution)) return run;
+  let text = stripInternalWebCitations(live.text);
+  if (text.length > PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS) {
+    const end = PLUGIN_TASK_RUN_PREVIEW_MAX_CHARS;
+    text = text.slice(0, /[\uD800-\uDBFF]/.test(text[end - 1]!) ? end - 1 : end);
+  }
+  return text ? { ...run, preview: { text } } : run;
+}
+
 export type TaskAction = Extract<PluginTaskRequest, { kind: 'send' | 'cancel' }>;
 
 interface Attempt {
@@ -52,7 +78,7 @@ interface Attempt {
 }
 
 function unavailable(): never {
-  throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Only local messages to visible plugin tasks are supported');
+  throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Only local built-in plugin tasks are supported');
 }
 
 export function createPluginTaskDispatch() {
@@ -114,10 +140,12 @@ export function createPluginTaskDispatch() {
     getGhost(id: string): InstalledGhost | null;
     scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
     invocations?: HostPluginInvocationPorts;
+    imProjects?: HostPluginImProjects;
+    sessionPatched?(taskId: string, patch: Record<string, unknown>): void;
   }) {
     const { request, pluginId, client, queue, invocations } = input;
-    if (request.lane !== undefined || (request.kind === 'send' && (request.relay !== undefined
-      || request.followUps !== undefined || (request.invocationId !== undefined && !invocations)))) unavailable();
+    if (request.lane !== undefined || (request.kind === 'send'
+      && (request.followUps !== undefined || (request.invocationId !== undefined && !invocations)))) unavailable();
     input.check();
     const read = () => readPluginTaskConfig(pluginId, { allowMigrate: false });
     const config = read();
@@ -130,6 +158,14 @@ export function createPluginTaskDispatch() {
       }
     };
     const store = createPluginTaskStore(client);
+    const recordImChannel = async (taskId: string, platform: string) => {
+      try {
+        check();
+        const imChannel = await writePluginSessionImChannel(client.drizzle, taskId, platform);
+        check();
+        if (imChannel) input.sessionPatched?.(taskId, { imChannel });
+      } catch { log.warn('plugin task channel could not be recorded', { taskId }); }
+    };
     const service: PluginTaskService = createPluginTaskService({
       store: {
         ...store,
@@ -154,6 +190,7 @@ export function createPluginTaskDispatch() {
         return current ? clampPluginTaskPermissionMode(current.permissionMode) : undefined;
       },
       readModelPreference: () => defaults() ?? {},
+      ...(input.imProjects ? { assertImProjectDispatch: input.imProjects.serviceDeps(check).assertImProjectDispatch } : {}),
       ...(invocations ? {
         prepareInvocation(id: string, operationId: string, parentId?: string, operation?: string, sessionId?: string) {
           check();
@@ -161,8 +198,8 @@ export function createPluginTaskDispatch() {
           try { return invocations.prepareInvocation(id, operationId, parentId, operation, sessionId); }
           catch { throw new PluginTaskError('INVALID_INVOCATION', 'Host invocation is unavailable'); }
         },
-        acceptInvocation(id: string, invocationId: string) {
-          if (id === pluginId) invocations.acceptInvocation(id, invocationId);
+        acceptInvocation(id: string, invocationId: string, operationId?: string) {
+          if (id === pluginId) invocations.acceptInvocation(id, invocationId, operationId);
         },
       } : {}),
       ...(input.scheduleAutoTitle ? {
@@ -177,7 +214,7 @@ export function createPluginTaskDispatch() {
       async readSession(id) {
         const view = await input.readSession(id);
         check();
-        if (view && (view.hidden || view.resolvedConfig.agentDeviceId || view.resolvedConfig.agentKind === 'acp')) unavailable();
+        if (view && (view.resolvedConfig.agentDeviceId || view.resolvedConfig.agentKind === 'acp')) unavailable();
         return view;
       },
       async resolveRoute(id, route) {
@@ -189,7 +226,10 @@ export function createPluginTaskDispatch() {
         return route;
       },
       async dispatch(id, taskId, clientId, text, items = [], context, relay, contextItems = [], imAdmission) {
-        if (relay || imAdmission) unavailable();
+        if (imAdmission) unavailable();
+        const fromGuest = relay !== undefined && relay.sender.isOwner !== true;
+        const sourceRelay = readMessageSourcePluginRelay(relay)
+          ?? (relay && readMessageSourcePluginRelay({ ...relay, sender: { ...relay.sender, name: relay.sender.id.slice(0, 64) } }));
         check();
         if (id !== pluginId || active.has(clientId)) unavailable();
         const runId = clientId.slice('plugin-task:'.length);
@@ -225,7 +265,7 @@ export function createPluginTaskDispatch() {
           const outcome = await deliverAttachments(items, assertPending, async (files, contextFiles) => {
             assertPending();
             return queue.enqueueInput(taskId, clientId, text, pluginId, validate, {
-              context, files, contextFiles, assertPending,
+              context, files, contextFiles, assertPending, fromGuest, ...(sourceRelay ? { relay: sourceRelay } : {}),
               onQueueAcceptanceStarted() {
                 assertPending();
                 started = true;
@@ -233,6 +273,7 @@ export function createPluginTaskDispatch() {
             });
           }, { sessionId: taskId, contextItems, retainStaged: () => started });
           if (!outcome.ok) forget(clientId, attempt);
+          else if (sourceRelay) await recordImChannel(taskId, sourceRelay.platform);
           return outcome;
         } catch (error) {
           if (!attempt.accepting) forget(clientId, attempt);

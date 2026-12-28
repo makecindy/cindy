@@ -28,7 +28,7 @@ vi.mock('../remote-desktop/iceConfig', () => ({
   loadDesktopVideoIceConfig: vi.fn(async () => ({ kind: 'stun' })),
 }));
 const fetchLocalMediaToOssMock = vi.hoisted(() => vi.fn());
-vi.mock('../device-link/mediaFetch', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
+vi.mock('../device-link/mediaFetch.desktop', () => ({ fetchLocalMediaToOss: fetchLocalMediaToOssMock }));
 const transcribeRemoteVoiceInputMock = vi.hoisted(() => vi.fn());
 vi.mock('../device-link/voiceTranscribe', () => ({ transcribeRemoteVoiceInput: transcribeRemoteVoiceInputMock }));
 const adviseAndRecordVoiceInputDictionaryLearningMock = vi.hoisted(() => vi.fn());

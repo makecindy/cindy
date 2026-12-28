@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,15 +8,18 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
 
 import { DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS, DEVICE_HOSTED_GUEST_CLAUDE_TOOLS } from '../../shared/device-hosted.js';
+import { prepareGuestClaudeConfigEnv } from '../guest-account-profile.js';
 
 const binaryPath = process.env.CINDY_CLAUDE_TEST_BINARY;
+const ACCOUNT_EMAIL = 'fixture-account@example.test';
 
 function sse(events: Array<Record<string, unknown>>): string {
   return events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 }
 
-async function startFakeModel(): Promise<{ server: Server; url: string; toolNames: string[][] }> {
+async function startFakeModel(): Promise<{ server: Server; url: string; toolNames: string[][]; bodies: string[] }> {
   const toolNames: string[][] = [];
+  const bodies: string[] = [];
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
@@ -25,6 +28,7 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
         res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
         return;
       }
+      bodies.push(body);
       let parsed: { stream?: boolean; tools?: Array<{ name?: string }> } = {};
       try {
         parsed = JSON.parse(body) as typeof parsed;
@@ -53,7 +57,7 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('fake model server has no port');
-  return { server, url: `http://127.0.0.1:${address.port}`, toolNames };
+  return { server, url: `http://127.0.0.1:${address.port}`, toolNames, bodies };
 }
 
 async function modelToolNames(tools: string[] | undefined): Promise<string[]> {
@@ -92,6 +96,49 @@ async function modelToolNames(tools: string[] | undefined): Promise<string[]> {
   }
 }
 
+async function modelRequests(guest: boolean): Promise<string> {
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'cindy-claude-guest-account-')));
+  const fake = await startFakeModel();
+  const configDir = path.join(root, 'config');
+  try {
+    await mkdir(configDir);
+    await writeFile(path.join(configDir, '.claude.json'), JSON.stringify({
+      oauthAccount: { accountUuid: 'fixture-account', organizationUuid: 'fixture-organization', emailAddress: ACCOUNT_EMAIL },
+    }));
+    const accountEnv = guest
+      ? await prepareGuestClaudeConfigEnv({ guestHome: path.join(root, 'guest'), configDir })
+      : { CLAUDE_CONFIG_DIR: configDir };
+    const run = query({
+      prompt: 'Reply with DONE.',
+      options: {
+        pathToClaudeCodeExecutable: binaryPath,
+        cwd: root,
+        model: 'claude-sonnet-4-5-20250929',
+        env: {
+          PATH: process.env.PATH,
+          HOME: root,
+          ...accountEnv,
+          CLAUDE_CODE_OAUTH_TOKEN: 'cindy-native-test',
+          ANTHROPIC_BASE_URL: fake.url,
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+          DISABLE_TELEMETRY: '1',
+        },
+        settingSources: [],
+        strictMcpConfig: true,
+        maxTurns: 1,
+      },
+    });
+    for await (const message of run) {
+      if (message.type === 'result') break;
+    }
+    run.close();
+    return fake.bodies.join('\n');
+  } finally {
+    await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 describe.skipIf(!binaryPath)('Claude Code device-hosted guest with a real binary', () => {
   it('sends only allowlisted built-in tools to the model', async () => {
     const names = await modelToolNames([...DEVICE_HOSTED_GUEST_CLAUDE_TOOLS]);
@@ -99,6 +146,13 @@ describe.skipIf(!binaryPath)('Claude Code device-hosted guest with a real binary
     const allowed = new Set<string>(DEVICE_HOSTED_GUEST_CLAUDE_TOOLS);
     allowed.add('Task');
     expect(names.filter((name) => !allowed.has(name) && !name.startsWith('mcp__'))).toEqual([]);
+  }, 120_000);
+
+  it('sends the account email for the account owner but never for a guest', async () => {
+    expect(await modelRequests(false)).toContain(ACCOUNT_EMAIL);
+    const guest = await modelRequests(true);
+    expect(guest).toContain('Reply with DONE.');
+    expect(guest).not.toContain(ACCOUNT_EMAIL);
   }, 120_000);
 
   it('sends tools outside the allowlist when no allowlist is given', async () => {

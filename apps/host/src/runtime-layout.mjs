@@ -88,6 +88,8 @@ export function hostRuntimeLayout() {
     svgPreview: release ? path.join(root, 'bin', 'svg-preview.cjs') : path.join(desktop, 'src/main/cindy-media/svgPreviewProcess.ts'),
     snapshotWorker: release ? path.join(root, 'bin', 'snapshot-worker.cjs') : path.join(desktop, 'src', 'main', 'cindy-brain', 'ghostSnapshotWorkerProcess.ts'),
     wechatSilkWorker: release ? path.join(root, 'bin', 'silk-worker.mjs') : path.join(desktop, 'src', 'main', 'im', 'wechat', 'silkWorker.ts'),
+    openclawCronWorker: release ? path.join(root, 'bin', 'openclaw-cron-worker.mjs')
+      : path.join(desktop, 'src', 'main', 'bot-import', 'openclawCronWorker.ts'),
     libraryWorker: release ? path.join(root, 'bin', 'library-worker.mjs') : null,
     windowsProcessJobAddon: process.platform !== 'win32' ? null : release
       ? resource('windows-process-job', 'cindy-windows-process-job.node')

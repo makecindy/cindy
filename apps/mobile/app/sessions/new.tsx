@@ -141,7 +141,7 @@ import {
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
-import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
+import { SessionSidebarToggle } from '@/session/SessionSidebarToggle';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
@@ -7025,11 +7025,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             />
               ) : null}
             {sidebarToggle && !systemBack ? (
-              <SessionSidebarToggleButton
-                collapsed={sidebarToggle.collapsed}
-                onPress={sidebarToggle.onToggle}
-                testID="newSession.sidebarToggle"
-              />
+              <SessionSidebarToggle toggle={sidebarToggle} testID="newSession.sidebarToggle" />
             ) : null}
             </View>
             {buildLabel ? (
@@ -8645,7 +8641,8 @@ function NewSessionComposerInput({
   const canCreate = canSubmitDraft && !voiceSendPending;
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
-  const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
+  const composerPlaceholder = holdToTalk.available && !firstMessageInputFocused
+    && !voiceIsBusy && !voiceStartPending
     ? t('session.new.holdToTalkPlaceholder')
     : t('session.new.composerPlaceholder');
   const voiceSettingsActionVisible = holdToTalk.notice

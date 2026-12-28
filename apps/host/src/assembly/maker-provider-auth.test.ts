@@ -157,6 +157,7 @@ async function fixture(t: TestContext) {
     assertHostIpcWritable: lease.assertCurrent, captureWave4: owners.capture,
     hostProviderSettings: { broadcastProviderChanged() { state.changes++; },
       providerSettingsQueues: createProviderSettingsQueues(), withAvailabilityPolicyMutation: (_: string, run: () => unknown) => run(),
+      stageClearRemoteProviderAccess: () => () => true,
       broadcastReferenceModelPricingChanged() {} },
     hostProviderGroups: { readProviderGroup: () => null }, hostLog: { warn() {} },
   };

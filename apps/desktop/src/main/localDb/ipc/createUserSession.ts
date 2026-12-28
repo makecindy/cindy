@@ -50,6 +50,7 @@ export interface UserSessionCreatePorts {
   senderId: number;
   userDataDir: string;
   notifyPluginSessionCreated(input: { sessionId: string; workdir?: string }): void;
+  authorizeWritableDirs?: (dirs: readonly string[]) => void;
   onWorktreeCreateProgress?: (sessionId: string, progress: WorktreeProvisioningProgress) => void;
   localPluginWorktrees?: {
     create(
@@ -86,7 +87,7 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     const now = Date.now();
     const bodyObj = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
     const id = resolveBusinessSessionId(bodyObj.id);
-    const { provisional: provisionalFlag, localPluginWorktree, ...sessionBody } = bodyObj;
+    const { provisional: provisionalFlag, localPluginWorktree, createdBySession: _createdBySession, ...sessionBody } = bodyObj;
     const provisional = provisionalFlag === true;
     if (provisional && (
       bodyObj.remoteHostId || bodyObj.agentDeviceId || bodyObj.orcaRole || bodyObj.source !== undefined
@@ -225,7 +226,8 @@ export async function createUserSession(body: unknown, ports: UserSessionCreateP
     }
     if (!requestedRemoteHostId && requestedWritableDirs.length > 0) {
       try {
-        await consumeWritableDirectoryPickerGrants({
+        if (ports.authorizeWritableDirs) ports.authorizeWritableDirs(requestedWritableDirs);
+        else await consumeWritableDirectoryPickerGrants({
           scopeId: id,
           senderId: ports.senderId,
           requestedDirs: requestedWritableDirs,
