@@ -66,6 +66,7 @@ async function advance(ms: number) {
 const timeout = () => new Error('[DEVICE_LINK_INVOKE_TIMEOUT] projection');
 let persisting: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let stopReply: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
+let nextEnqueue: { gate: Promise<void>; error?: Error } | undefined;
 let held = false;
 let releaseOnEnqueue = false;
 let sessionId: string;
@@ -119,6 +120,12 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
     if (channel === 'maker:input:enqueue') {
       enqueueForeignPathLogCounts.push(foreignPathLogs().length);
+      const heldEnqueue = nextEnqueue;
+      if (heldEnqueue) {
+        nextEnqueue = undefined;
+        await heldEnqueue.gate;
+        if (heldEnqueue.error) throw heldEnqueue.error;
+      }
       host.push(args[1] as AgentInputQueuedMessage);
       if (releaseOnEnqueue) paused = false;
     }
@@ -139,6 +146,7 @@ beforeEach(async () => {
   first = Promise.withResolvers<unknown>();
   reads = sequence = 0;
   second = persisting = stopReply = undefined;
+  nextEnqueue = undefined;
   held = releaseOnEnqueue = false;
   host.length = requests.length = 0;
   logged.length = 0;
@@ -646,6 +654,75 @@ it('recovers a read cut off when the direct path is lost while the relay is alre
   await link(true);
   second.reject(timeout());
   await expectDelivered();
+});
+
+async function stopDuringRecoveredEnqueue() {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  const gate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: gate.promise, error: new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline') };
+  first.reject(timeout());
+  await advance(5000);
+  expect(nextEnqueue).toBeUndefined();
+  stopReply = Promise.withResolvers<AgentInputProjection>();
+  act(() => {
+    makerChatStore.__applyStatusUpdateForTest(sessionId, {
+      sessionId, status: 'Generating...', isRunning: true, tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+    });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+  });
+  const stopRequest = [device, sessionId, 'maker:input:stop', ''].join('/');
+  await advance(10);
+  expect(requests).toContain(stopRequest);
+  stopReply.resolve(projection());
+  await advance(10);
+  gate.resolve();
+  await advance(20);
+  expect(host).toEqual([]);
+}
+
+it('keeps a recovered message stopped after enqueue fails, reconnect, and another stop', async () => {
+  await stopDuringRecoveredEnqueue();
+  await link(false);
+  await link(true);
+  act(() => makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true }));
+  await advance(60_000);
+  expect(host).toEqual([]);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+});
+
+it('delivers a stopped recovered message once after explicit resume', async () => {
+  await stopDuringRecoveredEnqueue();
+  act(() => makerChatStore.resumeQueue(sessionId));
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+  expect(new Set(host.map((row) => row.clientId)).size).toBe(2);
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+});
+
+it('retries a failed recovered enqueue normally when the user did not stop', async () => {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  const gate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: gate.promise, error: new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline') };
+  first.reject(timeout());
+  await advance(5000);
+  expect(nextEnqueue).toBeUndefined();
+  gate.resolve();
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+  expect(new Set(host.map((row) => row.clientId)).size).toBe(2);
+  expect(requests.every((entry) => !entry.includes('maker:input:stop'))).toBe(true);
+});
+
+it('keeps a stopped recovered message held when leaving the task view', async () => {
+  await stopDuringRecoveredEnqueue();
+  cleanup();
+  await advance(60_000);
+  expect(host).toEqual([]);
 });
 
 describe('shared-task peer', () => {

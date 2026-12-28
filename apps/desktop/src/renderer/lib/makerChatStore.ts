@@ -1739,6 +1739,7 @@ function markRemoteOptimisticSendAccepted(
   record.accepted = true;
   record.currentlyQueued = true;
   record.phase = 'accepted';
+  record.timeoutRecovery = undefined;
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
   remoteProjectsStore.settleOutboxOrigin(sessionId, clientId);
@@ -12764,7 +12765,6 @@ async function dispatchRemoteOptimisticSend(
       markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
       return { kind: 'deferred' };
     }
-    record.timeoutRecovery = undefined;
     recordPathsFromOtherDevice(sessionId, record.queued, 'queue', true);
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
