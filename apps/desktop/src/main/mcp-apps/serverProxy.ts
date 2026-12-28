@@ -42,6 +42,7 @@ import { toolVisibleTo, uiToolUri } from './protocol.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('mcp-apps');
+const MCP_APP_PROXY_REQUEST_TIMEOUT_MS = 10 * 60_000;
 
 function initializeFailureData(error: unknown): McpAppInitializeDiagnostic | undefined {
   if (error instanceof Error && error.message.startsWith('MCP_APP_')) return undefined;
@@ -195,13 +196,18 @@ function createAppServerProxy(
   const requestOptions = (
     request: Request,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+    keepAliveOnProgress = false,
   ) => {
     const token = request.params?._meta?.progressToken;
     return {
       signal: extra.signal,
+      timeout: MCP_APP_PROXY_REQUEST_TIMEOUT_MS,
+      resetTimeoutOnProgress: true,
       onprogress:
         token === undefined
-          ? undefined
+          ? keepAliveOnProgress
+            ? () => {}
+            : undefined
           : (progress: Progress) => {
               try {
                 assertCurrent();
@@ -248,7 +254,7 @@ function createAppServerProxy(
     const result = await client.request(
       request as ClientRequest,
       ResultSchema,
-      requestOptions(request, extra),
+      requestOptions(request, extra, request.method === 'tasks/result'),
     );
     assertCurrent();
     if (request.method === 'tasks/result') return modelToolResult(result);
@@ -319,7 +325,7 @@ function createAppServerProxy(
       result = (await client.callTool(
         request.params,
         CallToolResultSchema,
-        requestOptions(request, extra),
+        requestOptions(request, extra, true),
       )) as CallToolResult;
       assertCurrent();
     } catch (error) {

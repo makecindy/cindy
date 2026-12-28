@@ -6,7 +6,7 @@ import { startCodexHttpBridge, withMcpRouteIdentity } from '../../mcp-integratio
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import type { RequestHandlerExtra, RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
@@ -40,6 +40,7 @@ import {
   type CompleteResult,
   type ServerCapabilities,
   type ClientCapabilities,
+  type ServerNotification,
   type ServerRequest,
 } from '@modelcontextprotocol/sdk/types.js';
 import { startMockAppServer } from '../../../../scripts/mcp-apps-mock.mjs';
@@ -1458,5 +1459,283 @@ describe('remote MCP initialize failure diagnostics', () => {
     });
     expect((error as Error).message).toContain('MCP_APP_INITIALIZE_FAILED: network_error');
     expect((error as Error).message).not.toContain('SECRET_QUERY_MARKER');
+  });
+});
+
+describe('proxied request timeout and progress keep-alive', () => {
+  it('allows a proxied tool call to complete after more than 60 seconds', async () => {
+    const f = await fixture();
+    await f.client.listTools();
+    const started = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CallToolResult) => void) | undefined;
+    f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+      upstreamSignal = extra.signal;
+      started.resolve();
+      return new Promise<CallToolResult>((resolve, reject) => {
+        finish = resolve;
+        extra.signal.addEventListener('abort', () => reject(extra.signal.reason), { once: true });
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    let settled = false;
+    const outcome = f.client
+      .callTool({ name: 'plain' }, CallToolResultSchema, { timeout: 15 * 60_000 })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(settled).toBe(false);
+      expect(upstreamSignal?.aborted).toBe(false);
+      finish?.({ content: [{ type: 'text', text: 'slow tool result' }] });
+      expect(await outcome).toEqual({
+        value: { content: [{ type: 'text', text: 'slow tool result' }] },
+      });
+    } finally {
+      finish?.({ content: [] });
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows a forwarded non-tool request to complete after more than 60 seconds', async () => {
+    const f = await fixture();
+    const started = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CompleteResult) => void) | undefined;
+    complete.mockImplementationOnce((_params, signal) => {
+      upstreamSignal = signal;
+      started.resolve();
+      return new Promise<CompleteResult>((resolve, reject) => {
+        finish = resolve;
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    let settled = false;
+    const outcome = f.client
+      .complete(completionParams, { timeout: 15 * 60_000 })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(settled).toBe(false);
+      expect(upstreamSignal?.aborted).toBe(false);
+      finish?.({ completion: { values: ['slow-completed'] } });
+      expect(await outcome).toEqual({
+        value: { completion: { values: ['slow-completed'] } },
+      });
+    } finally {
+      finish?.({ completion: { values: [] } });
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    'resets timeout on upstream progress past 10 minutes with downstream progressToken=%s',
+    async (withProgressToken) => {
+      const acquiring = vi.spyOn(AppConnection.prototype, 'getClient');
+      const f = await fixture();
+      await f.client.listTools();
+      const upstreamClient = (await acquiring.mock.results[0]!.value) as Client;
+      let upstreamProgressReceived = 0;
+      const upstreamOnMessage = upstreamClient.transport!.onmessage!;
+      upstreamClient.transport!.onmessage = (message, extra) => {
+        upstreamOnMessage(message, extra);
+        if (isJSONRPCNotification(message) && message.method === 'notifications/progress') {
+          upstreamProgressReceived += 1;
+        }
+      };
+      const downstreamProgressNotifications: unknown[] = [];
+      const downstreamOnMessage = f.clientTransport.onmessage!;
+      f.clientTransport.onmessage = (message, extra) => {
+        if (isJSONRPCNotification(message) && message.method === 'notifications/progress') {
+          downstreamProgressNotifications.push(message.params);
+        }
+        downstreamOnMessage(message, extra);
+      };
+      const started = Promise.withResolvers<void>();
+      let upstreamExtra: RequestHandlerExtra<ServerRequest, ServerNotification> | undefined;
+      let finish: ((result: CallToolResult) => void) | undefined;
+      f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+        upstreamExtra = extra;
+        started.resolve();
+        return new Promise<CallToolResult>((resolve, reject) => {
+          finish = resolve;
+          extra.signal.addEventListener('abort', () => reject(extra.signal.reason), { once: true });
+        });
+      });
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'Date'],
+        shouldClearNativeTimers: true,
+      });
+      const progress = vi.fn();
+      let settled = false;
+      const outcome = f.client
+        .callTool({ name: 'plain' }, CallToolResultSchema, {
+          timeout: 20 * 60_000,
+          ...(withProgressToken ? { onprogress: progress } : {}),
+        })
+        .then(
+          (value) => ({ value }),
+          (error) => ({ error }),
+        )
+        .finally(() => {
+          settled = true;
+        });
+      try {
+        await started.promise;
+        expect(upstreamExtra?._meta?.progressToken).toBeDefined();
+        for (let step = 1; step <= 3; step++) {
+          await vi.advanceTimersByTimeAsync(4 * 60_000);
+          expect(settled).toBe(false);
+          expect(upstreamExtra?.signal.aborted).toBe(false);
+          await upstreamExtra!.sendNotification({
+            method: 'notifications/progress',
+            params: {
+              progressToken: upstreamExtra!._meta!.progressToken!,
+              progress: step,
+              total: 3,
+            },
+          });
+          await vi.waitFor(() => expect(upstreamProgressReceived).toBe(step));
+          await Promise.resolve();
+          await Promise.resolve();
+          if (withProgressToken) {
+            await vi.waitFor(() => expect(progress).toHaveBeenCalledTimes(step));
+          }
+        }
+        expect(settled).toBe(false);
+        finish?.({ content: [{ type: 'text', text: 'progress kept alive' }] });
+        expect(await outcome).toEqual({
+          value: { content: [{ type: 'text', text: 'progress kept alive' }] },
+        });
+        if (withProgressToken) {
+          expect(downstreamProgressNotifications).toHaveLength(3);
+          expect(progress).toHaveBeenLastCalledWith({ progress: 3, total: 3 });
+        } else {
+          expect(downstreamProgressNotifications).toHaveLength(0);
+        }
+      } finally {
+        finish?.({ content: [] });
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('aborts a long-running proxied tool call immediately when caller signal aborts', async () => {
+    const f = await fixture();
+    await f.client.listTools();
+    const started = Promise.withResolvers<void>();
+    const upstreamAborted = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CallToolResult) => void) | undefined;
+    f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+      upstreamSignal = extra.signal;
+      started.resolve();
+      return new Promise<CallToolResult>((resolve, reject) => {
+        finish = resolve;
+        extra.signal.addEventListener(
+          'abort',
+          () => {
+            upstreamAborted.resolve();
+            reject(extra.signal.reason);
+          },
+          { once: true },
+        );
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    const abort = new AbortController();
+    let settled = false;
+    const outcome = f.client
+      .callTool({ name: 'plain' }, CallToolResultSchema, {
+        signal: abort.signal,
+        timeout: 15 * 60_000,
+      })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        settled = true;
+      });
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(settled).toBe(false);
+      expect(upstreamSignal?.aborted).toBe(false);
+      abort.abort(new Error('caller cancelled'));
+      expect(await outcome).toMatchObject({ error: expect.any(Error) });
+      await upstreamAborted.promise;
+      expect(upstreamSignal?.aborted).toBe(true);
+    } finally {
+      finish?.({ content: [] });
+      vi.useRealTimers();
+    }
+  });
+
+  it('times out a stalled proxied tool call after 10 minutes without progress', async () => {
+    const f = await fixture();
+    await f.client.listTools();
+    const started = Promise.withResolvers<void>();
+    const upstreamAborted = Promise.withResolvers<void>();
+    let upstreamSignal: AbortSignal | undefined;
+    let finish: ((result: CallToolResult) => void) | undefined;
+    f.upstream.server.setRequestHandler(CallToolRequestSchema, (_request, extra) => {
+      upstreamSignal = extra.signal;
+      started.resolve();
+      return new Promise<CallToolResult>((resolve, reject) => {
+        finish = resolve;
+        extra.signal.addEventListener(
+          'abort',
+          () => {
+            upstreamAborted.resolve();
+            reject(extra.signal.reason);
+          },
+          { once: true },
+        );
+      });
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      shouldClearNativeTimers: true,
+    });
+    const outcome = f.client
+      .callTool({ name: 'plain' }, CallToolResultSchema, { timeout: 15 * 60_000 })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(10 * 60_000 + 1);
+      expect(await outcome).toMatchObject({ error: { code: ErrorCode.RequestTimeout } });
+      await upstreamAborted.promise;
+      expect(upstreamSignal?.aborted).toBe(true);
+    } finally {
+      finish?.({ content: [] });
+      vi.useRealTimers();
+    }
   });
 });
