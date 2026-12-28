@@ -5,8 +5,11 @@ import path from 'node:path';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../../shared/providerGroup.js';
+import type { ProviderView } from '@cindy/model-providers';
+
+import { PROVIDER_GROUP_STORAGE_MEMBER_CAP, type ProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup.js';
 import { PROVIDER_GROUP_COOLING_SCOPE_CAP } from '../cooling.js';
+import { createProviderGroupRouter } from '../router.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-group-cooling-store-test-'));
 let caseDir = tmpDir;
@@ -93,6 +96,41 @@ describe('mergeCooling', () => {
     )).toEqual({ anthropic: { active: { '': 200 }, fresh: { '': 300 } } });
   });
 });
+
+const RECOVERY_MODEL = 'claude-opus-5-5';
+const recoveryMembers: ProviderGroupMember[] = ['a', 'b'].map(id => ({
+  key: `device:${id}:anthropic`, kind: 'device', agentDeviceId: id, providerId: 'anthropic', limit: 4, weight: 1, paused: false,
+}));
+const recoveryView = {
+  id: 'anthropic', name: 'anthropic', agents: ['claude-code'], connected: true,
+  models: { 'claude-code': [{ id: RECOVERY_MODEL, name: RECOVERY_MODEL, efforts: [], defaultEffort: null }] },
+  routing: { 'claude-code': {} },
+} as unknown as ProviderView;
+
+function diskRouter(store: typeof coolingStore, available: (member: ProviderGroupMember) => boolean | Promise<boolean>) {
+  const config: ProviderGroupConfig = { strategy: 'order', autoSwitch: true, members: recoveryMembers };
+  let pending: Promise<void> = Promise.resolve();
+  const router = createProviderGroupRouter({
+    directory: {
+      resolveMembers: async () => recoveryMembers.map(member => ({ member, label: member.key, state: 'ok' as const, view: recoveryView })),
+      listCandidates: async () => [],
+      readDeviceCatalog: async () => [],
+      probe: async () => 'ok' as const,
+      memberLabel: member => member.key,
+      invalidate: () => undefined,
+    },
+    readGroup: () => config,
+    listBindings: () => ({}),
+    isTurnRunning: () => false,
+    readPoolModelAvailability: async member => available(member),
+    coolingStore: {
+      read: () => store.readProviderGroupCooling(),
+      write: (value, recovered) => { pending = store.writeProviderGroupCooling(value, undefined, recovered); },
+    },
+    now: () => Date.now(),
+  });
+  return { router, settled: () => pending };
+}
 
 describe('writeProviderGroupCooling (real file)', () => {
   beforeEach(() => { caseDir = fs.mkdtempSync(path.join(tmpDir, 'case-')); });
@@ -248,5 +286,128 @@ describe('writeProviderGroupCooling (real file)', () => {
     vi.resetModules();
     const restarted = await import('../coolingStore.js');
     expect(restarted.readPluginEngineAccountCooling()).toEqual({ [engine]: { accB: { 'model:gemini-4-neon': until } } });
+  });
+
+  it('探测恢复后从磁盘清除对应冷却，重启不复燃，并保留其他范围、成员和并发写入', async () => {
+    const [a, b] = recoveryMembers;
+    const until = Date.now() + 3_600_000;
+    const seeded = diskRouter(coolingStore, () => false);
+    seeded.router.markCooling('anthropic', a.key, until, RECOVERY_MODEL);
+    seeded.router.markCooling('anthropic', a.key, until, 'claude-sonnet-5');
+    seeded.router.markCooling('anthropic', b.key, until, RECOVERY_MODEL);
+    await seeded.settled();
+    const file = path.join(caseDir, 'provider-group-cooling.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).cooling.anthropic[a.key]).toEqual({ 'claude:opus': until, 'claude:sonnet': until });
+
+    const recovering = diskRouter(coolingStore, member => member.key === a.key);
+    await coolingStore.writeProviderGroupCooling({ openai: { local: { 'model:gpt-6': until } } });
+    expect(await recovering.router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: RECOVERY_MODEL }))
+      .toMatchObject({ kind: 'member', member: { key: a.key } });
+    expect(recovering.router.coolingUntil('anthropic', a.key, RECOVERY_MODEL)).toBeNull();
+    await recovering.settled();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).cooling).toEqual({
+      anthropic: { [a.key]: { 'claude:sonnet': until }, [b.key]: { 'claude:opus': until } },
+      openai: { local: { 'model:gpt-6': until } },
+    });
+
+    // reset-modules: verify a recovered cooldown stays cleared in a fresh store instance.
+    vi.resetModules();
+    const { router } = diskRouter(await import('../coolingStore.js'), () => false);
+    expect(router.coolingUntil('anthropic', a.key, RECOVERY_MODEL)).toBeNull();
+    expect(router.coolingUntil('anthropic', a.key, 'claude-sonnet-5')).toBe(until);
+    expect(router.coolingUntil('anthropic', b.key, RECOVERY_MODEL)).toBe(until);
+    expect(router.coolingUntil('openai', 'local', 'gpt-6')).toBe(until);
+  });
+
+  it('清除排在未完成的旧快照之后，且只删除与恢复记录到期值完全相同的冷却', async () => {
+    const until = Date.now() + 3_600_000;
+    const recovered = { providerId: 'anthropic', memberKey: 'local', scope: 'claude:opus', until };
+    await Promise.all([
+      coolingStore.writeProviderGroupCooling({ anthropic: { local: { 'claude:opus': until } } }),
+      coolingStore.writeProviderGroupCooling({}, undefined, recovered),
+    ]);
+    expect(coolingStore.readProviderGroupCooling()).toEqual({});
+    for (const delta of [-60_000, 60_000]) {
+      const next = { anthropic: { local: { 'claude:opus': until + delta } } };
+      await coolingStore.writeProviderGroupCooling(next);
+      await coolingStore.writeProviderGroupCooling({}, undefined, recovered);
+      expect(coolingStore.readProviderGroupCooling()).toEqual(next);
+    }
+  });
+
+  it.each([-60_000, 60_000])('独立路由的旧探测晚到时保留到期时间偏移 %i ms 的新冷却', async delta => {
+    const [a] = recoveryMembers;
+    const until = Date.now() + 3_600_000;
+    const pickArgs = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: RECOVERY_MODEL };
+    const read = () => {
+      const cooling = coolingStore.readProviderGroupCooling().anthropic?.[a.key];
+      return typeof cooling === 'object' ? cooling['claude:opus'] ?? null : null;
+    };
+    const first = diskRouter(coolingStore, () => true);
+    first.router.markCooling('anthropic', a.key, until, RECOVERY_MODEL);
+    await first.settled();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<boolean>();
+    const delayed = diskRouter(coolingStore, () => {
+      started.resolve();
+      return gate.promise;
+    });
+    const pending = delayed.router.pick(pickArgs);
+    await started.promise;
+    expect(await first.router.pick(pickArgs)).toMatchObject({ kind: 'member', member: { key: a.key } });
+    await first.settled();
+    const next = until + delta;
+    first.router.markCooling('anthropic', a.key, next, RECOVERY_MODEL);
+    await first.settled();
+    expect(read()).toBe(next);
+    gate.resolve(true);
+    await pending;
+    await delayed.settled();
+    expect(read()).toBe(next);
+  });
+
+  it('同一路由内旧探测晚到时保留该路由新写入的冷却', async () => {
+    const [a] = recoveryMembers;
+    const until = Date.now() + 3_600_000;
+    const pickArgs = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: RECOVERY_MODEL };
+    const read = () => {
+      const cooling = coolingStore.readProviderGroupCooling().anthropic?.[a.key];
+      return typeof cooling === 'object' ? cooling['claude:opus'] ?? null : null;
+    };
+    const first = diskRouter(coolingStore, () => true);
+    first.router.markCooling('anthropic', a.key, until, RECOVERY_MODEL);
+    await first.settled();
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<boolean>();
+    const delayed = diskRouter(coolingStore, () => {
+      started.resolve();
+      return gate.promise;
+    });
+    const pending = delayed.router.pick(pickArgs);
+    await started.promise;
+    const next = until + 60_000;
+    delayed.router.markCooling('anthropic', a.key, next, RECOVERY_MODEL);
+    await delayed.settled();
+    expect(read()).toBe(next);
+    gate.resolve(true);
+    await pending;
+    await delayed.settled();
+    expect(read()).toBe(next);
+  });
+
+  it('旧数字格式与分范围格式在恢复清理时保持兼容', async () => {
+    const [a] = recoveryMembers;
+    const until = Date.now() + 60_000;
+    const file = path.join(caseDir, 'provider-group-cooling.json');
+    fs.writeFileSync(file, JSON.stringify({ cooling: { anthropic: { legacy: until } } }));
+    const recovered = { providerId: 'anthropic', memberKey: a.key, scope: 'claude:opus', until };
+    await coolingStore.writeProviderGroupCooling({ anthropic: { [a.key]: { 'claude:opus': until, 'claude:sonnet': until } } });
+    await coolingStore.writeProviderGroupCooling({}, undefined, recovered);
+    expect(coolingStore.readProviderGroupCooling()).toEqual({
+      anthropic: {
+        legacy: { '': until },
+        [a.key]: { 'claude:sonnet': until },
+      },
+    });
   });
 });

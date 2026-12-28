@@ -5,7 +5,7 @@ import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
-import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling, type ProviderGroupPersistedCooling } from './cooling.js';
+import { currentCooling, PROVIDER_GROUP_COOLING_SCOPE_CAP, type ProviderGroupCooling, type ProviderGroupCoolingRecovery, type ProviderGroupPersistedCooling } from './cooling.js';
 
 interface CoolingFile {
   cooling: ProviderGroupPersistedCooling;
@@ -93,13 +93,31 @@ export function mergeCooling(
   return merged;
 }
 
+function clearRecoveredCooling(current: ProviderGroupPersistedCooling, recovered?: ProviderGroupCoolingRecovery): ProviderGroupPersistedCooling {
+  if (!recovered) return current;
+  const { providerId, memberKey, scope, until } = recovered;
+  const stored = currentCooling(current[providerId]?.[memberKey], Date.now())[scope];
+  return stored === until ? clearAccountScopes(current, providerId, memberKey, [scope]) : current;
+}
+
+let groupWrites: Promise<void> = Promise.resolve();
 export const writeProviderGroupCooling = hostOwnedGroupWrite(
   isDesktopProviderGroupHostOwned,
-  (cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> =>
-    runDesktopProviderWork(() => store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
+  (cooling: ProviderGroupPersistedCooling, assertWritable?: () => void, recovered?: ProviderGroupCoolingRecovery): Promise<void> => {
+    const owner = activeOwnerScopeKey();
+    const previous = groupWrites;
+    const write = runDesktopProviderWork(() => previous.then(() => {
+      if (owner !== activeOwnerScopeKey()) throw new Error('Provider group cooling scope changed');
+      return store.updateAtomic(current => normalize({
+        cooling: mergeCooling(clearRecoveredCooling(current.value.cooling, recovered), cooling),
+      }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable });
+    })).then(() => undefined);
+    groupWrites = write.catch(() => undefined);
+    return write.catch((error: unknown) => {
       if (assertWritable) throw error;
       log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
-    }),
+    });
+  },
 );
 
 export function writeSubscriptionAccountCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
