@@ -146,7 +146,7 @@ import {
   type MessageSourceGroup,
   type MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
-import { isInternalTurnOrigin, isProblemReport } from '@cindy/maker-shared/silent-turn-fold';
+import { carriesSilentTurnMark, isProblemReport } from '@cindy/maker-shared/silent-turn-fold';
 import {
   type AttachedFile,
   type MentionedResource,
@@ -21005,7 +21005,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ? { sessionReferences: parsed.sessionReferences }
           : {}),
         ...(automationOrigin && { automationOrigin }),
-        ...(m.agentMeta?.turnSilenced === true && isInternalTurnOrigin(m.agentMeta.origin) ? { turnSilenced: true } : {}),
+        ...(carriesSilentTurnMark(m.agentMeta) ? { turnSilenced: true } : {}),
         ...(isProblemReport(m.agentMeta?.origin) ? { problemReport: true } : {}),
         ...(mediaValueEstimates(m.agentMeta).length ? { mediaValueEstimates: mediaValueEstimates(m.agentMeta) } : {}),
         ...(sourceDevice && { sourceDevice }),

@@ -30,7 +30,7 @@ import {
 import { RemoteAttachmentPreview, attachmentDocumentPage } from "./RemoteAttachmentPreview";
 import { pickLiveWorkPreview, projectWorkTimeline, type WorkTimelineNode, segmentTeammateWork, summarizeTeammateWork, teammateWorkSummaryText } from '@cindy/maker-shared/work-activity-projection';
 import { TeammateProcess, TeammateWorkSegment, useTeammateElapsedTitle } from './TeammateProcess';
-import { ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
+import { disclosureOpeningShift, ProcessDisclosureViewport, useProcessDisclosureViewport } from './useProcessDisclosureViewport';
 import { SidebarReadingHold, SidebarReplyLayouts, SidebarRowLayout, useSidebarReadingPosition, useSidebarTextRuns } from './useSidebarReadingPosition';
 import { PaneRightAnchor, useSettledPaneEdge } from './sessionPaneMotion';
 import { SidebarTextRun } from './SidebarTextRun';
@@ -689,6 +689,8 @@ function silentTurnMessageTop({ row, message }: SilentTurnFocusTarget): number |
   return top;
 }
 
+const DISCLOSURE_OPENING_FOLLOW_MS = 1000;
+
 const NO_SILENT_TURN_GATE: Pick<SilentTurnGate, 'isEntering' | 'settle'> = {
   isEntering: () => false,
   settle: () => undefined,
@@ -700,6 +702,7 @@ const SilentTurnsListContext = createContext<{
   focusedItemKey: string | null;
   focusRunKey: string | null;
   focusTarget: SilentTurnFocusTarget;
+  followOpening?(header: ViewInstance | null): (shownHeight: number) => void;
 }>({
   gate: NO_SILENT_TURN_GATE,
   continuationKeys: new Set(),
@@ -2804,6 +2807,34 @@ export function MessageRenderer(incomingProps: {
     if (Math.abs(delta) < 1) return;
     scrollToOffsetProgrammatically(Math.max(0, scrollMetricsRef.current.offsetY + delta), true);
   }, [scrollToOffsetProgrammatically]);
+  const followDisclosureOpening = useCallback((header: ViewInstance | null) => {
+    const startedAt = Date.now();
+    let edges: Omit<Parameters<typeof disclosureOpeningShift>[0], 'shownHeight'> | null = null;
+    let offsetY = 0;
+    let shownHeight = 0;
+    let shifted = 0;
+    const follow = () => {
+      if (!edges || !historyActiveRef.current || isUserControllingScroll() || Date.now() - startedAt > DISCLOSURE_OPENING_FOLLOW_MS) return;
+      const shift = disclosureOpeningShift({ ...edges, shownHeight });
+      if (shift - shifted < 1) return;
+      shifted = shift;
+      scrollToOffsetProgrammatically(offsetY + shift, false);
+    };
+    void Promise.all([measureInWindow(listRef.current?.getNativeScrollRef()), measureInWindow(header)]).then(([frame, rect]) => {
+      if (!frame || !rect) return;
+      offsetY = scrollMetricsRef.current.offsetY;
+      edges = {
+        headerTop: rect.y, headerBottom: rect.y + rect.height,
+        viewportTop: frame.y + (topOverlayHeightRef.current ?? 0) + spacing.sm,
+        viewportBottom: frame.y + frame.height - (bottomOverlayHeightRef.current ?? 0) - spacing.sm,
+      };
+      follow();
+    });
+    return (next: number) => {
+      shownHeight = next;
+      follow();
+    };
+  }, [isUserControllingScroll, scrollToOffsetProgrammatically]);
   const revealContextValue = useCallback((rect: { top: number; bottom: number }) => { void revealWindowRect(rect); }, [revealWindowRect]);
   const [inlineEditorCount, setInlineEditorCount] = useState(0);
   const keepInlineKeyboard = useCallback(() => {
@@ -4779,7 +4810,8 @@ export function MessageRenderer(incomingProps: {
     focusedItemKey: focusedItemKey ?? null,
     focusRunKey,
     focusTarget: silentTurnFocusRef.current,
-  }), [silentTurnGate, companionContinuationKeys, focusedItemKey, focusRunKey]);
+    followOpening: followDisclosureOpening,
+  }), [silentTurnGate, companionContinuationKeys, focusedItemKey, focusRunKey, followDisclosureOpening]);
   const silentTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueSilentTurnRelease = useCallback(() => {
     if (silentTurnTimerRef.current !== null) clearTimeout(silentTurnTimerRef.current);
@@ -5338,7 +5370,7 @@ const SilentTurnMessage = memo(function SilentTurnMessage({ item, actions, conti
 
 function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actions: MessageActions }) {
   const styles = useThemedStyles(makeStyles);
-  const { gate, continuationKeys, focusedItemKey, focusRunKey, focusTarget } = useContext(SilentTurnsListContext);
+  const { gate, continuationKeys, focusedItemKey, focusRunKey, focusTarget, followOpening } = useContext(SilentTurnsListContext);
   const focused = focusedItemKey !== null
     && item.turns.some(turn => turn.items.some(child => child.key === focusedItemKey));
   const rowRef = useRef<ViewInstance | null>(null);
@@ -5355,7 +5387,7 @@ function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actio
     <View ref={rowRef} collapsable={false}>
       {timestamp !== undefined ? <CompanionTimeGroupStamp timestamp={timestamp} /> : null}
       <SilentTurns item={item} gate={gate} revealKey={focused ? focusRunKey : null}
-        hostDeviceId={actions.remoteDeviceId}
+        hostDeviceId={actions.remoteDeviceId} followOpening={followOpening}
         headerStyle={actions.companionAvatar ? styles.companionAvatarInset : undefined}
         renderItem={child => (
           <SilentTurnMessage key={child.key} item={child} actions={actions}

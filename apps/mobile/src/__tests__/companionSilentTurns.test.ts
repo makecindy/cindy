@@ -199,6 +199,7 @@ const sentTo = (target: string, wake = 'resumed') =>
   call(`send-${target}`, 'send_to_session', { ok: true, target_session_id: target, target_title: target, wake_kind: wake });
 const person = (meta: Record<string, unknown> = { turnSilenced: true }) => row('person', 'user', 'Sort the demo notes', meta);
 const silence = () => call('silence', 'silence_current_turn', { ok: true });
+const REFUSED = { ok: false, errorCode: 'NOT_FOUND', data: { hint: 'Not delivered' } };
 const ANCHOR = 'bot-topic-anchor:demo';
 const names = (items: readonly MobileMessageRenderItem[]) => items.map(item => item.type === 'message' ? item.message.source.clientId : item.type);
 
@@ -226,6 +227,7 @@ describe('a turn the user started and the companion answered in a topic', () => 
     ['that also handed off a real task', () => [person(), ...sentTo('topic'), ...sentTo('other', 'created')], { person: 'topic' }],
     ['whose topic entry is not shown', () => [person(), ...sentTo('topic')], {}],
     ['whose topic belongs to another message', () => [person(), ...sentTo('topic')], { earlier: 'topic' }],
+    ['with one dispatch that did not arrive', () => [person(), ...sentTo('topic'), ...call('lost', 'send_to_session', REFUSED), ...silence()], { person: 'topic' }],
     ['that failed', () => [person(), ...sentTo('topic'), row('err', 'error', 'Failed')], { person: 'topic' }],
     ['the user steered', () => [person(), ...sentTo('topic'), row('steer', 'user', 'Wait', { delivery: 'steer' })], { person: 'topic' }],
     ['with no task at all', () => [person(), ...silence()], { person: 'topic' }],
@@ -250,9 +252,24 @@ describe('a turn the user started and the companion answered in a topic', () => 
 describe('what a silenced background turn never hides', () => {
   it('keeps topic entries and shows a turn that started a new task', () => {
     expect(names(project([letter('l'), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic')], { topics: { [ANCHOR]: 'topic' } }).items))
-      .toEqual([ANCHOR, 'silent_turns']);
+      .toEqual(['silent_turns', ANCHOR]);
     expect(foldedIds([letter('l'), ...sentTo('existing'), ...silence()])).toEqual([['l']]);
     expect(foldedIds([letter('l'), ...sentTo('fresh', 'created'), ...silence()])).toEqual([]);
+  });
+
+  it('shows a turn whose message to a task was refused or lost its way back', () => {
+    expect(foldedIds([letter('l'), ...call('lost', 'send_to_session', REFUSED), ...silence()])).toEqual([]);
+    expect(foldedIds([letter('l'), ...call('send', 'send_to_session', { ok: true, target_session_id: 'existing', target_title: 'Task',
+      wake_kind: 'resumed', reply_access: 'remote_control_off', reply_access_prompt: true }), ...silence()])).toEqual([]);
+  });
+
+  it('keeps the time and the first unread reply in the order they were sent around a topic entry', () => {
+    const messages = [...silentTurn('l').slice(0, 2), row(ANCHOR, 'assistant', 'Demo notes'), ...sentTo('topic')];
+    const { items, unfolded } = project(messages, { topics: { [ANCHOR]: 'topic' } });
+    expect(names(items)).toEqual(['silent_turns', ANCHOR]);
+    expect(unfoldSilentTurns(items)).toEqual(unfolded);
+    const groups = new Map([[unfolded[0]!.key, 1], [items[1]!.key, 2]]);
+    expect([...silentTurnTimeGroups(items, groups)]).toEqual([[items[1]!.key, 2], [items[0]!.key, 1]]);
   });
 });
 

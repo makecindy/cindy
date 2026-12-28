@@ -8,7 +8,7 @@ import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import { BotDmThreadsProvider } from '@/features/bots/botDmThreadsContext';
 import { __test_internals as memory } from '@/hooks/useExpandedBlockMemory';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import { mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 
 vi.mock('react-i18next', async (original) => ({
   ...(await original<typeof import('react-i18next')>()),
@@ -45,6 +45,7 @@ const call = (id: string, name: string, result: unknown, second: number): ChatMe
 const sentTo = (target: string, wake = 'resumed', id = `send-${target}`) =>
   call(id, 'send_to_session', { ok: true, target_session_id: target, target_title: target, wake_kind: wake }, 6);
 const silence = call('silence', 'silence_current_turn', { ok: true }, 12);
+const refused = call('lost', 'send_to_session', { ok: false, errorCode: 'NOT_FOUND', data: { hint: 'Not delivered' } }, 8);
 const ANCHOR = 'bot-topic-anchor:demo';
 
 function streamWithTopics(messages: ChatMessage[], topics: Record<string, string>) {
@@ -156,6 +157,25 @@ describe('silenced background turns in the companion main chat', () => {
     expect(processRows()).toBe(1);
   });
 
+  it('folds the same turn when it is read back from saved messages', () => {
+    const saved = mapServerMessages([{ id: 'person', clientId: 'person', sessionId: 'silent', role: 'user', content: 'Sort the demo notes',
+      toolUseId: null, agentMeta: { turnSilenced: true, delivery: 'turn' }, createdAt: at(0) } as never]);
+    render(streamWithTopics([...ask, ...saved, ...sentTo('topic'), ...silence], { person: 'topic' }));
+    expect(topicEntry('person')).toBeTruthy();
+    expect(bars()).toHaveLength(1);
+    expect(taskCards()).toBe(0);
+  });
+
+  it('renders without topics or a session', () => {
+    render(stream(ask, { sessionId: undefined, foldsSilentTurns: false }));
+    expect(row('answer')).toBeTruthy();
+  });
+
+  it('shows a background turn whose message to a task was refused', () => {
+    render(stream([...ask, turn('one')[0]!, ...refused, ...silence]));
+    expect(bars()).toHaveLength(0);
+  });
+
   it('keeps the entry of a topic the companion opened itself', () => {
     render(streamWithTopics([...ask, person(), said(ANCHOR, 'Demo notes', 3), ...sentTo('topic'), ...silence], { [ANCHOR]: 'topic' }));
     expect(row('person')).toBeTruthy();
@@ -170,6 +190,7 @@ describe('silenced background turns in the companion main chat', () => {
     ['an answer before the silence', [person(), ...sentTo('topic'), said('text', 'It is on Friday.', 9), ...silence], { person: 'topic' }],
     ['a finished answer', [person(), ...sentTo('topic'), ...silence, said('text', 'It is on Friday.', 15, { turnCompleted: true })], { person: 'topic' }],
     ['a real task', [person(), ...sentTo('topic'), ...sentTo('other', 'created'), ...silence], { person: 'topic' }],
+    ['a dispatch that did not arrive', [person(), ...sentTo('topic'), ...refused, ...silence], { person: 'topic' }],
     ['a topic whose entry is missing', [person(), ...sentTo('topic'), ...silence], {}],
     ['a topic of an earlier message', [person(), ...sentTo('topic'), ...silence], { ask: 'topic' }],
     ['an error', [person(), ...sentTo('topic'), { clientId: 'text', role: 'error', content: 'Connection lost', createdAt: at(15) }], { person: 'topic' }],

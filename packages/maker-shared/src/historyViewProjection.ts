@@ -6,6 +6,7 @@ import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
 import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse, readExplicitToolResultIsError } from './messageNormalize.js';
 import { GENERATE_IMAGE_TOOL_NAME, commandStepImages, generatedImageStepImages, latestWorkFoldImages, type ProcessMediaRef } from './toolProcessMedia.js';
+import { isFailedDispatchResult } from './taskDispatchOutcome.js';
 import type { HistoryMessageSource, HistoryPluginCall, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
 
 type SourceItem<T extends HistoryMessageSource> = {
@@ -288,6 +289,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
         if (images.length) imagesByCall.set(call, [...(imagesByCall.get(call) ?? []), ...images]);
       }
       if (readFacts(row).visibleResult
+        || isFailedDispatchResult(names.get(row.toolUseId) ?? '', inputs.get(row.toolUseId), row.content)
         || (row.agentMeta as { mcpApp?: unknown } | null)?.mcpApp) visibleResults.add(row.toolUseId);
     }
   }

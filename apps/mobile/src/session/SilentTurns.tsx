@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { SilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -41,12 +41,13 @@ function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHei
   );
 }
 
-export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, renderItem }: {
+export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, followOpening, renderItem }: {
   item: MobileSilentTurnsItem;
   gate: Pick<SilentTurnGate, 'isEntering' | 'settle'>;
   revealKey: string | null;
   hostDeviceId?: string;
   headerStyle?: StyleProp<ViewStyle>;
+  followOpening?(header: ViewInstance | null): (shownHeight: number) => void;
   renderItem(item: MobileMessageRenderItem): ReactNode;
 }) {
   const { t } = useTranslation();
@@ -83,10 +84,12 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
     else segments.push({ key: `settled-${segments.length}`, arriving: false, items: [...items] });
   }
   const segmentHeights = useRef(new Map<string, number>()).current;
+  const headerRef = useRef<ViewInstance | null>(null);
+  const followRef = useRef<((shownHeight: number) => void) | null>(null);
+  const shownHeight = () => segments.reduce((total, { key }) => total + (segmentHeights.get(key) ?? 0), 0);
   const toggle = () => {
-    let shrinkingBy = 0;
-    if (open) for (const { key } of segments) shrinkingBy += segmentHeights.get(key) ?? 0;
-    inspectViewport?.(shrinkingBy);
+    inspectViewport?.(open ? shownHeight() : 0);
+    followRef.current = open ? null : followOpening?.(headerRef.current) ?? null;
     setFoldableBlocksExpanded(blockIds, !open);
   };
 
@@ -96,7 +99,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   return (
     <>
       <ProcessDisclosureBody open={headerShown}>
-        <View style={headerStyle}>
+        <View ref={headerRef} collapsable={false} style={headerStyle}>
           <ProcessSummaryRow title={title} detail={item.preview} expanded={open} onPress={toggle}
             accessibilityLabel={[title, item.preview, attention?.label].filter(Boolean).join(' · ')}
             status={attention ? <TaskAttentionDot status={attention.status} /> : null} />
@@ -105,7 +108,10 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
       {segments.map((segment, index) => (
         <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} instant={revealing}
           replacesRows={replacesRows && index === 0}
-          onVisibleHeight={height => { segmentHeights.set(segment.key, height); }}>
+          onVisibleHeight={height => {
+            segmentHeights.set(segment.key, height);
+            followRef.current?.(shownHeight());
+          }}>
           {() => segment.items.map(renderItem)}
         </SilentTurnSegment>
       ))}

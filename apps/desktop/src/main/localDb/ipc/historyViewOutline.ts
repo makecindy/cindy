@@ -49,8 +49,9 @@ export function historyOutlineContent(): SQL<string> {
       'toolName', json_extract(${body}, '$.toolName'),
       'toolUseId', json_extract(${body}, '$.toolUseId'),
       'input', CASE WHEN json_extract(${body}, '$.toolName') = 'cindy_mcp_call_tool'
-        THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'))
-        ELSE json_object('file_path', json_extract(${body}, '$.input.file_path'),
+        THEN json_object('server', json_extract(${body}, '$.input.server'), 'tool', json_extract(${body}, '$.input.tool'),
+          'args', json_object('name', json_extract(${body}, '$.input.args.name')))
+        ELSE json_object('name', json_extract(${body}, '$.input.name'), 'file_path', json_extract(${body}, '$.input.file_path'),
           'path', json_extract(${body}, '$.input.path'),
           'command', json_extract(${body}, '$.input.command'),
           'displayCommand', json_extract(${body}, '$.input.displayCommand'),

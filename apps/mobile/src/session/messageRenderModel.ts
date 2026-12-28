@@ -17,6 +17,7 @@ import {
   type MessageRenderWorkChildItem,
   type MessageRenderWorkGroupItem,
 } from '@cindy/maker-shared/message-render';
+import type { SilentTurnContent } from '@cindy/maker-shared/silent-turn-fold';
 import { isContinuationMessage } from '@cindy/maker-shared/synthetic-trigger';
 import type { AgentTaskStatus, AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { MobilePendingSendItem } from '@/session/pendingSendItems';
@@ -56,10 +57,7 @@ export interface MobileSubagentGroupItem {
   durationMs?: number;
 }
 
-export interface MobileSilentTurn {
-  turnId: string;
-  items: MobileMessageRenderItem[];
-}
+export type MobileSilentTurn = SilentTurnContent<MobileMessageRenderItem>;
 
 export interface MobileSilentTurnsItem {
   type: 'silent_turns';

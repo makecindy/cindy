@@ -6,11 +6,15 @@ import {
   isInternalTurnOrigin,
   isProblemReport,
   NO_SILENT_TURN_TOPICS,
+  silentTurnTimeGroupRows,
   silentTurnTopicEntry,
+  unfoldSilentTurnContents,
   type SilentTurnGate,
   type SilentTurnRow,
   type SilentTurnTopics,
 } from '@cindy/maker-shared/silent-turn-fold';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { toolCallNeedsAttention } from '@cindy/maker-shared/task-dispatch-outcome';
 import { companionReplyQuoteFor } from './companionReplyQuote';
 import { orcaDispatchBlockId, type MobileBotStartedTask } from './companionStartedTasks';
 import { isFoldableBlockExpanded } from './expandedBlockMemory';
@@ -68,26 +72,36 @@ function describeUserRow(message: NormalizedRemoteMessage, topics: SilentTurnTop
   const internal = isInternalTurnOrigin(source.agentMeta?.origin) && !message.isSyntheticTrigger
     && !message.sourcePlugin && !message.hookSource && !carriesFiles(message);
   const topicSessionId = visibleTopic(message, topics);
+  const batchHead = source.agentMeta?.queuedBatchHeadClientId;
   const quiet = internal && !isProblemReport(source.agentMeta?.origin) && !topicSessionId;
   if (isSteerUserRow(source)) return quiet ? STEP : VISIBLE;
   if (!internal) {
     return isWrittenByUser(message)
-      ? { kind: 'prompt', turnId: source.clientId, silenced: source.agentMeta?.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}) }
+      ? { kind: 'prompt', turnId: source.clientId, silenced: source.agentMeta?.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}),
+          ...(typeof batchHead === 'string' ? { batchId: batchHead } : {}) }
       : BOUNDARY;
   }
-  const batchHead = source.agentMeta?.queuedBatchHeadClientId;
   if (typeof batchHead === 'string' && batchHead !== source.clientId) return quiet ? STEP : VISIBLE;
   return { kind: 'trigger', turnId: source.clientId, silenced: quiet && source.agentMeta?.turnSilenced === true };
+}
+
+function isUnresolvedDispatch(tool: NormalizedRemoteMessage): boolean {
+  const { toolName, mcpToolName, input } = parseMessageToolUse(tool.source);
+  return toolCallNeedsAttention({
+    toolName: mcpToolName ?? toolName, input, result: tool.secondaryBody, isError: tool.toolResultIsError,
+  });
 }
 
 function isQuietStep(item: MobileWorkChildItem): boolean {
   if (item.type === 'work_group') return item.children.every(isQuietStep);
   if (item.type === 'agent_task') return agentTaskItemStatus(item) !== 'failed';
-  if (item.type === 'thinking' || item.type === 'tool_group') return true;
+  if (item.type === 'thinking') return true;
+  if (item.type === 'tool_group') return !item.tools.some(isUnresolvedDispatch);
   if (item.type !== 'message') return false;
   const { message } = item;
   if (message.systemCardType) return message.systemCardType === 'context-rebuild';
-  if (message.kind === 'thinking' || message.kind === 'tool') return true;
+  if (message.kind === 'thinking') return true;
+  if (message.kind === 'tool') return !isUnresolvedDispatch(message);
   return message.kind === 'assistant' && !carriesFiles(message) && !carriesInteraction(message) && !reportsProblem(message)
     && isFoldableSilentReply(message.body);
 }
@@ -183,9 +197,10 @@ export function silentTurnItems(item: MobileSilentTurnsItem): MobileMessageRende
   return item.turns.flatMap(turn => turn.items);
 }
 
+const contentsOf = (item: MobileMessageRenderItem) => item.type === 'silent_turns' ? item.turns : null;
+
 export function unfoldSilentTurns(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
-  if (!items.some(item => item.type === 'silent_turns')) return items;
-  return items.flatMap(item => item.type === 'silent_turns' ? silentTurnItems(item) : [item]);
+  return items.some(item => item.type === 'silent_turns') ? unfoldSilentTurnContents(items, contentsOf) : items;
 }
 
 export function mobileRowIndexForItemKey(items: readonly MobileMessageRenderItem[], key: string | null | undefined): number {
@@ -199,22 +214,8 @@ export function silentTurnTimeGroups(
   items: readonly MobileMessageRenderItem[],
   groups: ReadonlyMap<string, number>,
 ): ReadonlyMap<string, number> {
-  if (!groups.size || !items.some(item => item.type === 'silent_turns')) return groups;
-  const result = new Map(groups);
-  items.forEach((item, index) => {
-    if (item.type !== 'silent_turns') return;
-    const [firstKey, ...laterKeys] = silentTurnItems(item).map(child => child.key);
-    const first = groups.get(firstKey!);
-    if (first !== undefined) {
-      result.set(item.key, first);
-      result.delete(firstKey!);
-    }
-    const next = items[index + 1];
-    if (next?.type !== 'message' || result.has(next.key) || !laterKeys.some(key => groups.has(key))) return;
-    const at = Date.parse(next.message.createdAt);
-    if (Number.isFinite(at)) result.set(next.key, at);
-  });
-  return result;
+  if (!items.some(item => item.type === 'silent_turns')) return groups;
+  return silentTurnTimeGroupRows(items, groups, contentsOf, item => item.type === 'message' ? item.message.createdAt : undefined);
 }
 
 export function silentTurnTasks(item: MobileSilentTurnsItem): MobileBotStartedTask[] {

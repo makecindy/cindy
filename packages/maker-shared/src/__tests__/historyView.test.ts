@@ -112,6 +112,20 @@ describe('history reading projection', () => {
     const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
     expect(visible).toEqual(expect.arrayContaining(['2', '3']));
   });
+  it.each([
+    ['a refused send', { name: 'send_to_session' }, JSON.stringify({ ok: false, errorCode: 'NOT_FOUND' }), true],
+    ['an outlined failure', { name: 'send_to_session' }, '<tool_use_error>', true],
+    ['an outlined success', { name: 'send_to_session' }, '', false],
+    ['another failed tool', { name: 'memory_read' }, JSON.stringify({ ok: false, errorCode: 'NOT_FOUND' }), false],
+  ])('keeps %s outside deferred work only when the dispatch failed', (_name, input, content, shown) => {
+    const rows = [row(0, 'user', 'Pass it on'), row(1, 'thinking', 'plan'),
+      row(2, 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send', input }),
+      { ...row(3, 'tool_result', content), toolUseId: 'send' },
+      { ...row(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const visible = historyViewLeaves(projectHistoryView(rows, false, true))
+      .flatMap(item => item.type === 'messages' ? item.messages : []).map(message => message.id);
+    expect(visible.includes('3')).toBe(shown);
+  });
   it.each([false, true])('archives interrupted progress in recoverable history ranges (streaming=%s)', (streaming) => {
     const rows = [row(0, 'user', 'Work'), row(1, 'assistant', 'Checking the build'),
       row(2, 'thinking', 'detail'), row(3, 'error', { message: 'Usage limit reached' }),

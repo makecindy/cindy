@@ -170,7 +170,9 @@ function reconcileRenderItem(
         const priorTurn = priorTurns.get(turn.turnId);
         if (!priorTurn) return turn;
         const items = reconcileMobileMessageRenderItems(priorTurn.items, turn.items);
-        return items === priorTurn.items ? priorTurn : { ...turn, items: [...items] };
+        const rows = turn.rows && priorTurn.rows ? reconcileMobileMessageRenderItems(priorTurn.rows, turn.rows) : turn.rows;
+        return items === priorTurn.items && rows === priorTurn.rows ? priorTurn
+          : { ...turn, items: [...items], ...(rows ? { rows: [...rows] } : {}) };
       });
       return prior.preview === next.preview && prior.turns.length === turns.length
         && turns.every((turn, index) => turn === prior.turns[index])

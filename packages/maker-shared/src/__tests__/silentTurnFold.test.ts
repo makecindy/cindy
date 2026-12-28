@@ -7,11 +7,13 @@ import {
   isInternalTurnOrigin,
   reuseSilentTurnTopics,
   silentReplyPreview,
+  silentTurnTimeGroupRows,
+  unfoldSilentTurnContents,
   type SilentTurnFold,
   type SilentTurnRow,
 } from '../silentTurnFold';
 
-type Row = { key: string; row: SilentTurnRow; hidden?: boolean; fold?: SilentTurnFold<Row> };
+type Row = { key: string; row: SilentTurnRow; hidden?: boolean; plain?: true; fold?: SilentTurnFold<Row> };
 
 function row(key: string, value: SilentTurnRow, hidden = false): Row {
   return { key, row: value, hidden };
@@ -21,8 +23,8 @@ const work = (key: string, running = false) => row(key, { kind: 'process', runni
 const reply = (key: string, text = 'Filed it.', completed = true) => row(key, { kind: 'reply', text, completed, tasks: [] });
 const task = (sessionId: string, created = false) => ({ sessionId, created });
 const handoff = (key: string, ...tasks: ReturnType<typeof task>[]) => row(key, { kind: 'handoff', tasks });
-const ask = (id: string, topicSessionId?: string, silenced = true) =>
-  row(id, { kind: 'prompt', turnId: id, silenced, ...(topicSessionId ? { topicSessionId } : {}) });
+const ask = (id: string, topicSessionId?: string, silenced = true, batchId?: string) =>
+  row(id, { kind: 'prompt', turnId: id, silenced, ...(topicSessionId ? { topicSessionId } : {}), ...(batchId ? { batchId } : {}) });
 const entry = (key: string, topicSessionId?: string, opened: 'by-companion' | 'later' = 'by-companion', tasks = [] as ReturnType<typeof task>[]) =>
   row(key, { kind: 'topicEntry', opened, tasks, ...(topicSessionId ? { topicSessionId } : {}) });
 const user = (key: string) => row(key, { kind: 'boundary' });
@@ -30,13 +32,13 @@ const card = (key: string) => row(key, { kind: 'visible' });
 
 const fold = (rows: readonly Row[], keepOpen?: (turnId: string) => boolean) => foldSilentTurns(rows, {
   describe: item => item.row,
-  withoutTasks: item => ({ ...item, key: `${item.key}-plain` }),
+  withoutTasks: item => ({ ...item, plain: true as const }),
   startsHiddenTurn: item => item.hidden === true,
   keepOpen,
   create: (value): Row => ({ key: value.key, row: { kind: 'visible' }, fold: value }),
 });
 const keys = (rows: readonly Row[]) => rows.map(item => item.fold
-  ? `[${item.fold.items.map(child => child.key).join(' ')}]` : item.key);
+  ? `[${item.fold.items.map(child => child.key).join(' ')}]` : item.plain ? `${item.key}-plain` : item.key);
 
 describe('foldSilentTurns', () => {
   it('merges adjacent silenced turns into one row and keeps every original item in order', () => {
@@ -101,11 +103,13 @@ describe('a turn the user started and the companion answered in a topic', () => 
 
   it('keeps the entry the companion posted, without its duplicate task card', () => {
     expect(keys(fold([ask('u'), work('w'), entry('e', 'topic', 'by-companion', [task('topic')]), work('w2')])))
-      .toEqual(['u', 'e-plain', '[w w2]']);
+      .toEqual(['u', '[w w2]', 'e-plain']);
   });
 
   it('folds after two messages sent together, whichever one holds the topic', () => {
-    expect(keys(fold([ask('u1', 'topic'), ask('u2'), work('w'), handoff('h', task('topic'))]))).toEqual(['u1', 'u2', '[w h]']);
+    const sent = (first?: string, second?: string) => fold([ask('u1', first, true, 'u1'), ask('u2', second, true, 'u1'), work('w'), handoff('h', task('topic'))]);
+    expect(keys(sent('topic'))).toEqual(['u1', 'u2', '[w h]']);
+    expect(keys(sent(undefined, 'topic'))).toEqual(['u1', 'u2', '[w h]']);
   });
 
   it.each<[string, Row[]]>([
@@ -115,6 +119,7 @@ describe('a turn the user started and the companion answered in a topic', () => 
     ['the topic entry is not on screen', [ask('u'), work('w'), handoff('h', task('topic'))]],
     ['the topic entry is not known yet', [ask('u'), entry('e'), handoff('h', task('topic'))]],
     ['the topic belongs to an earlier message', [ask('u0', 'topic'), reply('r0'), ask('u'), work('w'), handoff('h', task('topic'))]],
+    ['the topic belongs to a separate message right before it', [ask('u0', 'topic'), ask('u'), work('w'), handoff('h', task('topic'))]],
     ['a task was handed off as well', [ask('u', 'topic'), handoff('h', task('topic'), task('other'))]],
     ['the user opened the topic on an answer', [ask('u', 'topic'), entry('e', 'topic2', 'later'), handoff('h', task('topic'))]],
     ['something failed', [ask('u', 'topic'), work('w'), handoff('h', task('topic')), card('error')]],
@@ -127,7 +132,18 @@ describe('a turn the user started and the companion answered in a topic', () => 
 describe('entries inside a silenced background turn', () => {
   it('keeps every topic entry on screen and folds the rest behind it', () => {
     const items = [letter('l1'), reply('r1'), letter('l2'), work('w2'), entry('e2', 'topic', 'later'), letter('l3'), reply('r3')];
-    expect(keys(fold(items))).toEqual(['[l1 r1]', 'e2-plain', '[l2 w2 l3 r3]']);
+    expect(keys(fold(items))).toEqual(['[l1 r1 l2 w2]', 'e2-plain', '[l3 r3]']);
+    expect(unfoldSilentTurnContents(fold(items), item => item.fold?.turns ?? null)).toEqual(items);
+  });
+
+  it('keeps time stamps where the messages were sent, even when an entry sits inside the turn', () => {
+    const items = [letter('l'), work('w'), entry('e', 'topic'), work('w2'), user('next')];
+    const shown = fold(items);
+    expect(keys(shown)).toEqual(['[l w w2]', 'e-plain', 'next']);
+    const groups = (stamps: [string, number][]) => [...silentTurnTimeGroupRows(shown, new Map(stamps),
+      item => item.fold?.turns ?? null, () => '2026-12-01T09:20:00.000Z')];
+    expect(groups([['l', 1], ['e', 2]])).toEqual([['e', 2], ['silent-turns-l', 1]]);
+    expect(groups([['w2', 3]])).toEqual([['w2', 3], ['next', Date.parse('2026-12-01T09:20:00.000Z')]]);
   });
 
   it('shows the turn when it started a new task, but not when it only passed a message on', () => {

@@ -80,6 +80,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       atRest.current = true;
       return;
     }
+    if (open && contentHeight === 0) return;
     if (atRest.current && !open) height.setValue(furthest);
     atRest.current = false;
     const animation = Animated.timing(height, { toValue: open ? furthest : 0,

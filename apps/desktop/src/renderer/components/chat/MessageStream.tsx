@@ -3805,7 +3805,7 @@ export function MessageStream({
   const dmThreads = useBotDmThreads();
   const silentTurnTopicsRef = useRef(NO_SILENT_TURN_TOPICS);
   const silentTurnTopics = reuseSilentTurnTopics(silentTurnTopicsRef.current,
-    dmThreads?.rootSessionId === sessionId ? dmThreads.threads : undefined);
+    dmThreads && dmThreads.rootSessionId === sessionId ? dmThreads.threads : undefined);
   silentTurnTopicsRef.current = silentTurnTopics;
   const silentTurnProjection = useMemo(
     () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics) : null),

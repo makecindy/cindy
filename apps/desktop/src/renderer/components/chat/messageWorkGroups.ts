@@ -13,6 +13,7 @@ import {
   isSteerUserRow,
   type WorkProcessFoldState,
 } from '@cindy/maker-shared/message-render';
+import type { SilentTurnContent } from '@cindy/maker-shared/silent-turn-fold';
 import type { AgentTaskUpdate, ChatMessage } from '@/hooks/useCCAgentChat';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
@@ -77,7 +78,7 @@ type GeneratedFilesRenderItem = {
 export type SilentTurnsRenderItem = {
   type: 'silent_turns';
   key: string;
-  turns: { turnId: string; items: RenderItem[] }[];
+  turns: SilentTurnContent<RenderItem>[];
   preview: string;
 };
 

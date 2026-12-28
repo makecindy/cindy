@@ -51,7 +51,7 @@ vi.mock('@/components/AppText', () => ({
 }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: (make: (colors: object) => unknown) => make({}) }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => h.reduceMotion }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values: { count: number }) => `${key}:${values.count}` }) }));
+vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init() {} }, useTranslation: () => ({ t: (key: string, values: { count: number }) => `${key}:${values.count}` }) }));
 vi.mock('@/session/CompanionTaskLinks', () => ({
   useStartedTasksAttention: () => h.attention,
   TaskAttentionDot: ({ status }: any) => el('i', { 'data-status': status }),
@@ -61,7 +61,7 @@ vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn
 import { __test_internals as memory } from '@/session/expandedBlockMemory';
 import type { MobileMessageRenderItem, MobileSilentTurnsItem } from '@/session/messageRenderModel';
 import { SilentTurns } from '@/session/SilentTurns';
-import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
+import { disclosureOpeningShift, ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
@@ -89,11 +89,11 @@ afterEach(async () => { await act(async () => root.unmount()); });
 const fold = (turnIds: string[], preview = 'Filed'): MobileSilentTurnsItem => ({
   type: 'silent_turns', key: `silent-turns-${turnIds[0]}`, preview,
   turns: turnIds.map(turnId => ({ turnId, items: ['letter', 'work', 'reply']
-    .map(part => ({ type: 'message', key: `${turnId}-${part}` }) as unknown as MobileMessageRenderItem) })),
+    .map(part => ({ type: 'message', key: `${turnId}-${part}`, message: {} }) as unknown as MobileMessageRenderItem) })),
 });
-const show = (item: MobileSilentTurnsItem, revealKey: string | null = null) => act(async () => root.render(
+const show = (item: MobileSilentTurnsItem, revealKey: string | null = null, followOpening?: () => (shownHeight: number) => void) => act(async () => root.render(
   el(ProcessDisclosureViewport.Provider, { value: inspect }, el(SilentTurns, {
-    item, gate, revealKey, renderItem: (child: MobileMessageRenderItem): ReactNode => el('p', { key: child.key, 'data-key': child.key }),
+    item, gate, revealKey, followOpening, renderItem: (child: MobileMessageRenderItem): ReactNode => el('p', { key: child.key, 'data-key': child.key }),
   }))));
 const header = () => node.querySelector('button')!;
 const shown = () => [...node.querySelectorAll('[data-key]')].map(child => child.getAttribute('data-key'));
@@ -133,6 +133,19 @@ describe('the folded row', () => {
     expect(node.querySelectorAll('[data-body-height]')[1]!.getAttribute('data-body-height')).toBe('auto');
     await act(async () => header().click());
     expect([h.startHeights.at(-1), h.heightMotions.at(-1)]).toEqual([200, 0]);
+  });
+
+  it('reports how much is shown while it opens and stops once it closes', async () => {
+    const shown = vi.fn();
+    const followOpening = vi.fn(() => shown);
+    await show(fold(['one', 'two']), null, followOpening);
+    expect(followOpening).not.toHaveBeenCalled();
+    await act(async () => header().click());
+    expect(shown).toHaveBeenLastCalledWith(300);
+    shown.mockClear();
+    await act(async () => header().click());
+    expect(followOpening).toHaveBeenCalledTimes(1);
+    expect(shown).not.toHaveBeenCalled();
   });
 
   it('leaves out the separator when there is no closing text', async () => {
@@ -200,6 +213,24 @@ describe('a turn that folds in front of the reader', () => {
     await show(fold(['one', 'two']));
     expect(h.heightMotions).toEqual([]);
     expect(shown()).toEqual([]);
+  });
+});
+
+describe('making room for what opens', () => {
+  const screen = { viewportTop: 100, viewportBottom: 700 };
+  const shift = (headerTop: number, shownHeight: number) =>
+    disclosureOpeningShift({ ...screen, headerTop, headerBottom: headerTop + 20, shownHeight });
+
+  it('moves up with the content when the row sits at the bottom, up to a set share of the screen', () => {
+    expect(shift(680, 0)).toBe(0);
+    expect(shift(680, 50)).toBe(50);
+    expect(shift(680, 5000)).toBe(360);
+  });
+
+  it('stays put when there is room below, and never pushes the row off the top', () => {
+    expect(shift(200, 5000)).toBe(0);
+    expect(shift(500, 100)).toBe(0);
+    expect(disclosureOpeningShift({ viewportTop: 100, viewportBottom: 200, headerTop: 110, headerBottom: 190, shownHeight: 5000 })).toBe(10);
   });
 });
 

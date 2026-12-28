@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   createSilentTurnGate,
   NO_SILENT_TURN_TOPICS,
@@ -35,7 +35,13 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   deviceId?: string;
 }): { items: readonly MobileMessageRenderItem[]; control: CompanionSilentTurnsControl | undefined;
   noteTopics(topics: SilentTurnTopics | undefined): void } {
-  const [topics, noteTopics] = useReducer(reuseSilentTurnTopics, NO_SILENT_TURN_TOPICS);
+  const [noted, setNoted] = useState({ scope, topics: NO_SILENT_TURN_TOPICS });
+  const topics = noted.scope === scope ? noted.topics : NO_SILENT_TURN_TOPICS;
+  const noteTopics = useCallback((next: SilentTurnTopics | undefined) => setNoted(previous => {
+    const known = previous.scope === scope ? previous.topics : NO_SILENT_TURN_TOPICS;
+    const reused = reuseSilentTurnTopics(known, next);
+    return previous.scope === scope && reused === previous.topics ? previous : { scope, topics: reused };
+  }), [scope]);
   const gate = useMemo(createSilentTurnGate, [scope]);
   const [releases, setReleases] = useState(0);
   const committedRef = useRef(NO_ITEMS);

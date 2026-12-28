@@ -3,11 +3,14 @@ import {
   foldSilentTurns,
   isFoldableSilentReply,
   NO_SILENT_TURN_TOPICS,
+  silentTurnTimeGroupRows,
   silentTurnTopicEntry,
+  unfoldSilentTurnContents,
   type SilentTurnGate,
   type SilentTurnRow,
   type SilentTurnTopics,
 } from '@cindy/maker-shared/silent-turn-fold';
+import { toolCallNeedsAttention } from '@cindy/maker-shared/task-dispatch-outcome';
 import { parseOrcaCommunicationContent } from '@/components/chat/userMessageDisplayText';
 import type { BotStartedTask } from '@/components/chat/BotStartedTasks';
 import {
@@ -47,17 +50,27 @@ function describeUserRow(message: ChatMessage, topics: SilentTurnTopics): Silent
   if (isSteerUserRow(message)) return quiet ? STEP : VISIBLE;
   if (!internal) {
     return isWrittenByUser(message)
-      ? { kind: 'prompt', turnId: message.clientId, silenced: message.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}) }
+      ? { kind: 'prompt', turnId: message.clientId, silenced: message.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}),
+          ...(message.queuedBatchHeadClientId ? { batchId: message.queuedBatchHeadClientId } : {}) }
       : BOUNDARY;
   }
   if (message.queuedBatchHeadClientId && message.queuedBatchHeadClientId !== message.clientId) return quiet ? STEP : VISIBLE;
   return { kind: 'trigger', turnId: message.clientId, silenced: quiet && message.turnSilenced === true };
 }
 
+function hasUnresolvedDispatch(item: Extract<RenderItem, { type: 'tool_segment' }>): boolean {
+  return item.toolCalls.some(call => toolCallNeedsAttention({
+    toolName: call.mcpToolName ?? call.toolName ?? '',
+    input: call.toolInput,
+    result: item.resultMap.get(call.clientId),
+    isError: item.resultIsErrorMap?.get(call.clientId),
+  }));
+}
+
 function isQuietStep(item: RenderItem): boolean {
   if (item.type === 'work_group') return item.children.every(isQuietStep);
   if (item.type === 'agent_task') return agentTaskStatusOf(item) !== 'failed';
-  if (item.type === 'tool_segment') return true;
+  if (item.type === 'tool_segment') return !hasUnresolvedDispatch(item);
   if (item.type !== 'message') return false;
   const { message } = item;
   if (message.role === 'thinking') return true;
@@ -157,31 +170,18 @@ export function silentTurnIsOpened(turn: SilentTurnsRenderItem['turns'][number])
   });
 }
 
+const contentsOf = (item: RenderItem) => item.type === 'silent_turns' ? item.turns : null;
+
 export function unfoldSilentTurns(items: RenderItem[]): RenderItem[] {
-  if (!items.some(item => item.type === 'silent_turns')) return items;
-  return items.flatMap(item => item.type === 'silent_turns' ? item.turns.flatMap(turn => turn.items) : [item]);
+  return items.some(item => item.type === 'silent_turns') ? unfoldSilentTurnContents(items, contentsOf) : items;
 }
 
 export function silentTurnTimeGroups(
   items: readonly RenderItem[],
   groups: ReadonlyMap<string, number>,
 ): ReadonlyMap<string, number> {
-  if (!groups.size || !items.some(item => item.type === 'silent_turns')) return groups;
-  const result = new Map(groups);
-  items.forEach((item, index) => {
-    if (item.type !== 'silent_turns') return;
-    const keys = item.turns.flatMap(turn => turn.items.map(child => child.key));
-    const first = groups.get(keys[0]!);
-    if (first !== undefined) {
-      result.set(item.key, first);
-      result.delete(keys[0]!);
-    }
-    const next = items[index + 1];
-    if (next?.type !== 'message' || result.has(next.key) || !keys.slice(1).some(key => groups.has(key))) return;
-    const at = Date.parse(next.message.createdAt ?? '');
-    if (Number.isFinite(at)) result.set(next.key, at);
-  });
-  return result;
+  if (!items.some(item => item.type === 'silent_turns')) return groups;
+  return silentTurnTimeGroupRows(items, groups, contentsOf, item => item.type === 'message' ? item.message.createdAt : undefined);
 }
 
 export function silentTurnTasks(item: SilentTurnsRenderItem): BotStartedTask[] {

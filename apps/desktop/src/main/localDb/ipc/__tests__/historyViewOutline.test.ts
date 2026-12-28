@@ -36,6 +36,20 @@ function legacyStamp(content: string | null): string | null {
 }
 
 describe('SQLite history outline', () => {
+  it.each([
+    ['mcp__cindy_helper__call_tool', { name: 'send_to_session', args: { message: 'secret' } }],
+    ['cindy_mcp_call_tool', { server: 'cindy_helper', tool: 'call_tool', args: { name: 'send_to_session', args: { message: 'secret' } } }],
+  ])('keeps a refused dispatch through %s readable without its message', (toolName, input) => {
+    const call = outline('tool_use', { toolName, toolUseId: 'send', input });
+    expect(JSON.stringify(call)).not.toContain('secret');
+    const source = (id: number, role: string, content: unknown): HistoryMessageSource => ({ id: `${id}`, clientId: `${id}`, role, content,
+      createdAt: new Date(id * 1000).toISOString(), ...(role === 'tool_result' ? { toolUseId: 'send' } : {}) });
+    const shown = (result: unknown) => projectHistoryView([source(0, 'user', 'Pass it on'), source(1, 'thinking', 'plan'), source(2, 'tool_use', call),
+      source(3, 'tool_result', outline('tool_result', JSON.stringify(result))), { ...source(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true)
+      .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.id) : []);
+    expect(shown({ ok: false, errorCode: 'NOT_FOUND' })).toEqual(expect.arrayContaining(['2', '3']));
+    expect(shown({ ok: true, name: 'noted' })).not.toContain('3');
+  });
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {
       for (const namespace of [undefined, null, 'acme']) {

@@ -1004,9 +1004,9 @@ describe('silent collaboration turns in a companion chat', () => {
     const r = openChat(messages);
     expect(rowKeys()).toContain('silent-turns-m07');
     expect(rowKeys()).not.toContain(key('m08'));
-    expect(r.host.textContent).not.toContain('Reply m08');
+    expect(r.host.querySelector('[data-row="silent-turns-m07"]')!.textContent).not.toContain('Question m07');
     r.rerender({ focusedItemKey: key('m08'), focusedRequestKey: 'search-1' });
-    expect(r.host.querySelector('[data-row="silent-turns-m07"]')!.textContent).toContain('Reply m08');
+    expect(r.host.querySelector('[data-row="silent-turns-m07"]')!.textContent).toContain('Question m07');
     r.unmount();
   });
 
@@ -1031,6 +1031,8 @@ describe('silent collaboration turns in a companion chat', () => {
 
   it('folds a turn that was read open at the latest message without waiting for a gesture', () => {
     const r = openChat(withTurn('m13', false));
+    act(() => simEmit());
+    r.settle();
     r.rerender({ messages: withTurn('m13', true) });
     expect(rowKeys()).toContain('silent-turns-m13');
     r.unmount();

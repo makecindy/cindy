@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { getSingleIndexReplacementRoot } from '@/lib/streamingArrayLineage';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { collectOrcaDispatchEvidence, projectOrcaDispatchReceipt, resolveOrcaDispatchTargets, orcaDispatchToolFromCall, ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName } from '@cindy/maker-shared/orca-team';
+import { isSendToSessionCall } from '@cindy/maker-shared/task-dispatch-outcome';
 import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { toast } from '@/lib/toast';
 import { useSessionLinkTarget } from './SessionLinkChip';
@@ -55,14 +56,7 @@ export interface BotStartedTask {
   orcaWorkerId?: string;
 }
 
-function isSendToSession(message: ChatMessage): boolean {
-  const name = message.toolName ?? '';
-  if (/send_to_session$/.test(name)) return true;
-  if (!/call_tool$/.test(name)) return false;
-  let input = message.toolInput as { name?: unknown } | string | null | undefined;
-  if (typeof input === 'string') { try { input = JSON.parse(input) as { name?: unknown }; } catch { return false; } }
-  return typeof input === 'object' && input?.name === 'send_to_session';
-}
+const isSendToSession = (message: ChatMessage): boolean => isSendToSessionCall(message.toolName ?? '', message.toolInput);
 
 function readToolResult(value: unknown): Record<string, unknown> | null {
   if (typeof value === 'string') {
