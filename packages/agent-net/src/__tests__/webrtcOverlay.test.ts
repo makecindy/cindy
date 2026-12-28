@@ -4137,6 +4137,70 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       }
     });
 
+    it('ignores an expired direct-UDP grace when the RTC runtime recovers', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 0;
+        let available = true;
+        let directUdp = true;
+        let createAttempts = 0;
+        const listeners = new Set<(next: boolean) => void>();
+        const setAvailable = (next: boolean) => {
+          available = next;
+          for (const listener of listeners) listener(next);
+        };
+        const runtime: AgentNetRtcRuntime = {
+          isAvailable: () => available,
+          onAvailabilityChanged: (listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          create() {
+            createAttempts += 1;
+            throw new Error('RTC_CAPACITY');
+          },
+        };
+        const initiator = new AgentNetWebRtcOverlay({
+          runtime,
+          role: 'initiator',
+          now: () => clock,
+          directUdpFallbackGraceMs: 1_000,
+          retryBaseMs: 5_000,
+          offerStaggerMs: 0,
+        });
+        const advance = async (ms: number) => {
+          clock += ms;
+          await vi.advanceTimersByTimeAsync(ms);
+        };
+        try {
+          initiator.attachPeer('peer-runtime-grace', {
+            sendControl: () => {},
+            deliverDatagram: () => {},
+            relayRttMs: () => 20,
+            isDirectUdp: () => directUdp,
+          });
+          initiator.onControl('peer-runtime-grace', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          expect(createAttempts).toBe(0);
+
+          directUdp = false;
+          initiator.setDirectUdp('peer-runtime-grace', false);
+          await advance(1_000);
+          expect(createAttempts).toBe(1);
+
+          setAvailable(false);
+          await advance(500);
+          setAvailable(true);
+          await advance(0);
+          expect(createAttempts).toBe(2);
+        } finally {
+          initiator.close();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('resets consecutive slow pong counter on route change and applies slowerRetryMs backoff after RTT degradation downgrade', async () => {
       vi.useFakeTimers();
       try {

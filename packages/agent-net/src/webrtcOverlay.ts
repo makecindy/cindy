@@ -435,7 +435,8 @@ interface PeerRtcState {
   port: AgentNetRtcPeerPort;
   capable: boolean;
   peerResponds: boolean;
-  hadDirectUdp: boolean;
+  directUdpAvailable: boolean;
+  directUdpGraceUntil: number | null;
   relayPreferred: boolean;
   directPreferred: boolean;
   active: boolean;
@@ -528,10 +529,10 @@ export class AgentNetWebRtcOverlay {
     if (this.closed) return;
     const nowMs = this.now();
     const existing = this.peers.get(deviceId);
-    const preservedGraceUntil = existing?.hadDirectUdp && existing.retryAt !== null && existing.retryAt > nowMs
-      ? existing.retryAt
+    const preservedGraceUntil = existing?.directUdpGraceUntil !== null && existing?.directUdpGraceUntil !== undefined
+      && existing.directUdpGraceUntil > nowMs
+      ? existing.directUdpGraceUntil
       : null;
-    const preservedHadDirectUdp = existing?.hadDirectUdp === true;
     if (existing) {
       this.rememberRetry(existing);
       this.cleanupPeer(existing, true);
@@ -547,9 +548,7 @@ export class AgentNetWebRtcOverlay {
       saved !== undefined &&
       typeof saved.relayTlsUntil === 'number' &&
       saved.relayTlsUntil > nowMs;
-    const retryAt = hasRetry
-      ? (preservedGraceUntil !== null ? Math.max(saved.retryAt, preservedGraceUntil) : saved.retryAt)
-      : preservedGraceUntil;
+    const retryAt = hasRetry ? saved.retryAt : null;
     const peer: PeerRtcState = {
       deviceId,
       port,
@@ -557,7 +556,8 @@ export class AgentNetWebRtcOverlay {
       peerResponds: false,
       relayPreferred: port.isRelayPreferred?.() === true,
       directPreferred,
-      hadDirectUdp: port.isDirectUdp?.() === true || preservedHadDirectUdp,
+      directUdpAvailable: port.isDirectUdp?.() === true,
+      directUdpGraceUntil: preservedGraceUntil,
       active: false,
       route: null,
       rttMs: null,
@@ -681,7 +681,8 @@ export class AgentNetWebRtcOverlay {
     const peer = this.peers.get(deviceId);
     if (!peer || (port && peer.port !== port)) return;
     if (directUdp) {
-      peer.hadDirectUdp = true;
+      peer.directUdpAvailable = true;
+      peer.directUdpGraceUntil = null;
       if (peer.retryTimer) {
         clearTimeout(peer.retryTimer);
         peer.retryTimer = null;
@@ -696,6 +697,11 @@ export class AgentNetWebRtcOverlay {
       }
       return;
     }
+    const wasDirectUdp = peer.directUdpAvailable;
+    peer.directUdpAvailable = false;
+    if (wasDirectUdp && this.directUdpFallbackGraceMs > 0) {
+      peer.directUdpGraceUntil = this.now() + this.directUdpFallbackGraceMs;
+    }
     if (
       this.options.role === 'initiator' &&
       peer.capable &&
@@ -706,13 +712,16 @@ export class AgentNetWebRtcOverlay {
       !peer.attempt &&
       !peer.retryTimer
     ) {
-      if (peer.hadDirectUdp && this.directUdpFallbackGraceMs > 0) {
+      const graceRemaining = peer.directUdpGraceUntil === null
+        ? 0
+        : Math.max(0, Math.ceil(peer.directUdpGraceUntil - this.now()));
+      if (graceRemaining > 0) {
         const remaining = peer.retryAt !== null
           ? Math.max(0, Math.ceil(peer.retryAt - this.now()))
           : peer.failures > 0
             ? this.computeFailureRetryDelayMs(peer.failures, '')
             : 0;
-        this.scheduleRetry(peer, Math.max(this.directUdpFallbackGraceMs, remaining));
+        this.scheduleRetry(peer, Math.max(graceRemaining, remaining));
         return;
       }
       this.resumeOffer(peer);
@@ -820,7 +829,8 @@ export class AgentNetWebRtcOverlay {
         peer.negotiationFailures = 0;
         this.resetRelayTlsState(peer);
         peer.responderCooldownUntil = 0;
-        peer.hadDirectUdp = peer.port.isDirectUdp?.() === true;
+        peer.directUdpAvailable = peer.port.isDirectUdp?.() === true;
+        peer.directUdpGraceUntil = null;
         if (peer.retryTimer) {
           clearTimeout(peer.retryTimer);
           peer.retryTimer = null;
@@ -879,6 +889,7 @@ export class AgentNetWebRtcOverlay {
     peer.slowerFailures = 0;
     peer.runtimeFailures = 0;
     peer.retryAt = null;
+    peer.directUdpGraceUntil = null;
   }
 
   private waitsOnRuntimeOnly(peer: PeerRtcState): boolean {
@@ -887,17 +898,19 @@ export class AgentNetWebRtcOverlay {
 
   private resumeOffer(peer: PeerRtcState, source: 'control' | 'runtime-recovery' = 'control'): void {
     const keepRuntimeDelay = source === 'control' && peer.runtimeFailures > 0;
-    if (
-      peer.failures > 0 ||
-      (peer.retryAt !== null && (peer.slowerFailures > 0 || keepRuntimeDelay || peer.hadDirectUdp))
-    ) {
-      const remaining = peer.retryAt !== null
+    const preserveRetryBackoff = peer.failures > 0 || peer.slowerFailures > 0 || keepRuntimeDelay;
+    const retryRemaining = preserveRetryBackoff
+      ? (peer.retryAt !== null
         ? Math.max(0, Math.ceil(peer.retryAt - this.now()))
-        : this.computeFailureRetryDelayMs(peer.failures, '');
-      if (remaining > 0) {
-        this.scheduleRetry(peer, remaining);
-        return;
-      }
+        : this.computeFailureRetryDelayMs(peer.failures, ''))
+      : 0;
+    const graceRemaining = peer.directUdpGraceUntil === null
+      ? 0
+      : Math.max(0, Math.ceil(peer.directUdpGraceUntil - this.now()));
+    const remaining = Math.max(retryRemaining, graceRemaining);
+    if (remaining > 0) {
+      this.scheduleRetry(peer, remaining);
+      return;
     }
     this.startOffer(peer);
   }
@@ -1001,6 +1014,7 @@ export class AgentNetWebRtcOverlay {
       peer.retryTimer = null;
     }
     peer.retryAt = null;
+    peer.directUdpGraceUntil = null;
     if (!this.isRuntimeAvailable()) {
       if (this.offAvailability === null) this.scheduleRetry(peer, this.retryBaseMs);
       return;
