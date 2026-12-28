@@ -71,11 +71,11 @@ On the host Mac, **Cindy Remote Desktop** has its own permissions. Click **Open 
 On **macOS 27.3 or later**, follow the steps for each missing permission.
 
 - For **screen recording**, turn on the app’s switch if it’s listed. Otherwise, click **+** below the recording list. Drag the app from the guide into the file picker. Check the selection, click **Open**, and follow the system prompts.
-- For **keyboard and mouse control**, click **+** and choose the app. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
+- For **keyboard and mouse control**, open **System & App Protection Override** and click **+** below the list. Drag the app from the guide into the file picker, then click **Add**. If it’s already listed, click **ⓘ** next to it to review access. Remote input requires control of the entire Mac. It won’t work with access to selected apps only. Review the scope before granting permission.
 
 On **macOS 27.2 or earlier**, turn on the app’s switch in the Screen Recording or Accessibility list. If the app is missing, drag the highlighted app card from the guide into the list and follow the prompts.
 
-If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
+If dragging has no effect, click **Copy app path** in the guide and use **+** below the list to open the file picker. Press **⇧⌘G**, paste the path, and press Return. Check the selection and click **Open** or **Add**. Cindy checks the permission status automatically. If macOS asks you to reopen the app, follow the prompt.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 

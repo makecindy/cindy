@@ -22,6 +22,18 @@ vi.mock('electron', () => ({
   webUtils: { getPathForFile: bridge.getPathForFile },
 }));
 
+it('only exposes the market operations needed for group topics', async () => {
+  await import('../sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')?.[1];
+  expect(api.pluginMarket).toBeUndefined();
+  const market = api.sidebarTabWindow.groupPluginShare;
+  expect(Object.keys(market).sort()).toEqual(['organizationPreviews', 'prepareShare', 'publicSharePreview', 'query']);
+  await market.query({ scope: 'custom', query: 'demo', counts: true });
+  expect(bridge.invoke).toHaveBeenLastCalledWith('plugin-market:query', { scope: 'public', query: 'demo', cursor: undefined, limit: 20 });
+  await market.prepareShare('plugin-id');
+  expect(bridge.invoke).toHaveBeenLastCalledWith('plugin-market:prepare-share', 'plugin-id', { includeAttribution: false });
+});
+
 describe('sidebarWindowPreload drop classification contract', () => {
   it('exposes localDb.sessionShare.classifyPath without exposing share import mutations', async () => {
     await import('../sidebarWindowPreload');

@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { useMatch, useNavigate } from 'react-router-dom';
 
 import { useGhostMainViews, type GhostMainViewItem } from '@/cindy-brain/ghostMainViews';
-import { useGhostUnread } from '@/cindy-brain/ghostUnreadStore';
+import { useGhostBadgeTone } from '@/cindy-brain/ghostUnreadStore';
 import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import {
   DropdownMenu,
@@ -63,8 +63,8 @@ export function GhostMainViewNavEntry({
   const navigate = useNavigate();
   const activeMatch = useMatch('/apps/:ghostId');
   const active = activeMatch?.params.ghostId === item.instanceId;
-  const unread = useGhostUnread(item.instanceId);
-  const unreadDescription = unread ? t('bots.avatarStatus.unread') : undefined;
+  const tone = useGhostBadgeTone([item.instanceId]);
+  const unreadDescription = tone ? t('bots.avatarStatus.unread') : undefined;
   const Icon = MAIN_VIEW_ICONS[item.icon];
   const icon = (
     <PluginNavIcon
@@ -167,7 +167,7 @@ export function GhostMainViewNavEntry({
             className={cn(SIDEBAR_RAIL_ICON_BUTTON_CLASS, 'relative', active && RAIL_ACTIVE_CLASS)}
           >
             {icon}
-            {unread && <AttentionDot size={6} className="absolute right-1.5 top-1.5" />}
+            {tone && <AttentionDot tone={tone} size={6} className="absolute right-1.5 top-1.5" />}
           </button>
         </Tip>
         {contextMenu}
@@ -194,7 +194,7 @@ export function GhostMainViewNavEntry({
       >
         {icon}
         <span className="min-w-0 truncate leading-none">{item.title}</span>
-        {unread && <AttentionDot size={6} className="ml-auto" />}
+        {tone && <AttentionDot tone={tone} size={6} className="ml-auto" />}
       </button>
       <Tip text={t('settings.ghosts.page.manageAria', { name: item.manifest.name })} side="right">
         <button

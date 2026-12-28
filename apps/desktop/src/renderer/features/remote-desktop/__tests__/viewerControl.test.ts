@@ -776,6 +776,30 @@ it('matches the viewer ratio without replacing the lease or resetting input sequ
   expect(runtime.receive.mock.calls.filter(([m]) => m.type === 'init')).toHaveLength(1);
 });
 
+it('suspends input and host resolution changes while floating without restarting the stream', async () => {
+  const { root, api } = await fixture();
+  present();
+  await controller.followWindow();
+  const request = vi.spyOn(api, 'request');
+  resize(root, 850, 600);
+  controller.setFloating(true);
+  expect(inputEnabled()).toBe(false);
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'control', enabled: false, release: true });
+  expect(runtime.receive).toHaveBeenCalledWith({ type: 'fit' });
+  resize(root, 400, 225);
+  runtime.post?.({ type: 'input', epoch: 'lease', sequence: 3, events: [{ kind: 'move', x: 0.5, y: 0.5 }] });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(request.mock.calls.map(([, req]) => req.op)).not.toContain('input');
+  expect(request.mock.calls.map(([, req]) => req.op)).not.toContain('viewerDisplay');
+  resize(root, 960, 1920);
+  controller.setFloating(false);
+  expect(inputEnabled()).toBe(true);
+  resize(root, 1080, 1200);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(request.mock.calls.map(([, req]) => req.op)).toContain('viewerDisplay');
+  expect(runtime.receive.mock.calls.filter(([m]) => m.type === 'init')).toHaveLength(1);
+});
+
 it('changes portrait resolution using the same temporary screen lease', async () => {
   const { root } = await fixture();
   present();
