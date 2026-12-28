@@ -21,7 +21,7 @@ import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
   SESSION_BODY_KIND, SESSION_LANE_KINDS,
-  SESSION_LANE_PRIORITY as SESSION_PRIORITY, classifyNatMapping, formatPeerRelayDiagnosticsLog,
+  SESSION_LANE_PRIORITY as SESSION_PRIORITY, classifyNatMapping, dialTimeoutMs, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress,
   type DirectConnectBlocker, type NetworkChangedOptions, type PathPreference, type PeerChannel, type PeerPathMetrics, type PortMapController, type PortMappingEntry, type RosterEntry,
   type SessionBodyWriter, type SessionLaneName, type Transport, type TransportDiagnostics, type TransportOptions, type UdpRebindReason,
@@ -29,8 +29,6 @@ import {
 
 const PROLOGUE = 'cindy/agent-net/device-link/2';
 const SEND_PACKET_SIZE = 1350 - UDP_RELAY_UP_OVERHEAD;
-const CONNECT_TIMEOUT_MS = 3_000;
-const MAX_CONNECT_TIMEOUT_MS = 12_000;
 const DRAIN_TIMEOUT_MS = 2_000;
 const REFUSAL_MEMORY_MS = 30_000;
 const DEFAULT_REPROBE_MS = 10_000;
@@ -1177,9 +1175,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       if (!via) throw new Error('no way to reach the peer');
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
       const channel = channelFor(connection);
-      const timeoutMs = typeof target.timeoutMs === 'number' && Number.isFinite(target.timeoutMs) && target.timeoutMs > 0
-        ? Math.min(MAX_CONNECT_TIMEOUT_MS, Math.max(100, Math.round(target.timeoutMs)))
-        : CONNECT_TIMEOUT_MS;
+      const timeoutMs = dialTimeoutMs(target.timeoutMs);
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connection.close();

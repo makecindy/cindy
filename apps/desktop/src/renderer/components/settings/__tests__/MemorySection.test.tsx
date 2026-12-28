@@ -113,6 +113,46 @@ describe('MemorySection', () => {
     expect(screen.getAllByRole('listitem')[0]!.textContent).toContain(`${historyKey}.triggers.manual · ${historyKey}.outcomes.updated`);
   });
 
+  it('shows the matching scheduled summary as plain text and replaces it after a manual update', async () => {
+    const scheduled = { trigger: 'scheduled', startedAt: resetAt, finishedAt: resetAt + 1000, outcome: 'updated' } as const;
+    const manual = { trigger: 'manual', startedAt: resetAt + 2000, finishedAt: resetAt + 3000, outcome: 'updated' } as const;
+    const readStatus = vi.fn<typeof window.electronAPI.maker.memoryTidyStatus>().mockResolvedValue({
+      ...tidyStatus, lastRunAt: scheduled.finishedAt, lastOutcome: 'updated', recentRuns: [scheduled],
+      lastSummary: '合并了报告偏好：先写结论。\n<b>周报</b> token=example-value',
+    });
+    window.electronAPI.maker.memoryTidyStatus = readStatus;
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
+    const row = await screen.findByRole('listitem');
+    expect(row.textContent).toContain('合并了报告偏好：先写结论。\n<b>周报</b>');
+    expect(row.textContent).not.toContain('example-value');
+
+    const summary = '更新了周报格式。';
+    readStatus.mockResolvedValue({
+      ...tidyStatus, lastRunAt: manual.finishedAt, lastOutcome: 'updated', lastSummary: summary, recentRuns: [manual, scheduled],
+    });
+    vi.mocked(window.electronAPI.maker.memoryTidyRun).mockResolvedValueOnce({ outcome: 'updated', summary, touchedBots: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.memory.tidy.runNow' }));
+    await waitFor(() => expect(screen.getAllByRole('listitem')).toHaveLength(2));
+    const [latest, older] = screen.getAllByRole('listitem');
+    expect(latest!.textContent).toContain(summary);
+    expect(older!.textContent).not.toContain(summary);
+    expect(older!.textContent).not.toContain('合并了报告偏好');
+  });
+
+  it.each(['error', 'updated'] as const)('does not attach unrelated %s output to an earlier update', async (lastOutcome) => {
+    const updated = { trigger: 'scheduled', startedAt: resetAt, finishedAt: resetAt + 1000, outcome: 'updated' } as const;
+    const failed = { trigger: 'manual', startedAt: resetAt + 2000, finishedAt: resetAt + 3000, outcome: 'error' } as const;
+    window.electronAPI.maker.memoryTidyStatus = vi.fn(async () => ({
+      ...tidyStatus, lastOutcome, lastSummary: 'unrelated output',
+      lastRunAt: lastOutcome === 'error' ? updated.finishedAt : resetAt + 4000,
+      recentRuns: lastOutcome === 'error' ? [failed, updated] : [updated],
+    }));
+    render(<MemorySection openEntries={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: `${historyKey}.title` }));
+    expect((await screen.findByRole('list')).textContent).not.toContain('unrelated output');
+  });
+
   it('hides run history when the connected Host does not provide it and explains an empty history', async () => {
     const readStatus = vi.fn(async () => ({ ...tidyStatus }));
     window.electronAPI.maker.memoryTidyStatus = readStatus;

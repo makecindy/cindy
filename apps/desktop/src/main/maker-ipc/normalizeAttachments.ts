@@ -6,6 +6,7 @@ import { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 
+import { LOCAL_IMAGE_EXTENSIONS } from '../../shared/agentInputQueue.js';
 import { CHAT_FOLDER_MIME } from '../../shared/chatFolderAttachment.js';
 import { extractChatFolder } from '../file-browser/chat-folder-transfer.js';
 import { createLogger } from '../logger.js';
@@ -357,7 +358,7 @@ function attachmentFailureReason(cause: unknown): string {
           ? `download_http_${status}` : 'download_failed';
       }
       case 'ENOENT': case 'ENOTDIR': return 'source_unavailable';
-      case 'DEVICE_OFFLINE': return 'peer_unavailable';
+      case 'DEVICE_OFFLINE': case 'NOT_CONNECTED': return 'peer_unavailable';
     }
     if (code && LOCAL_STORAGE_ERROR_CODES.has(code)) return 'local_storage_failed';
     const status = typeof error.status === 'number' ? error.status
@@ -576,14 +577,12 @@ function isOssRefField(v: unknown): v is string {
   return typeof v === 'string' && isRemoteAttachmentRef(v);
 }
 
-const LOCAL_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
-
 function isLocalImagePathField(v: unknown): v is string {
   return (
     typeof v === 'string' &&
     !isRemoteAttachmentRef(v) &&
     path.isAbsolute(v) &&
-    LOCAL_IMAGE_EXTS.has(path.extname(v).toLowerCase())
+    LOCAL_IMAGE_EXTENSIONS.has(path.extname(v).toLowerCase())
   );
 }
 

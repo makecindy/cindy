@@ -56,6 +56,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
   - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
@@ -70,6 +72,8 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/mobile/src/session/AgentMessageView.tsx"
+  - "apps/mobile/src/settings/ReadingAppearanceSettings.tsx"
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
@@ -89,8 +93,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-26
-verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
+verified: 2026-12-27
+verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -114,11 +118,13 @@ When you turn on a separate copy on desktop or mobile, Cindy defaults to **On de
 
 The permission selector shows **Read-only snapshot** while a task uses the snapshot. The browser can only read approved documentation sites, and desktop tools are unavailable. If the snapshot blocks a URL, Cindy can tell you that the request never reached the site. The selected permission mode takes effect after Cindy checks out an isolated copy.
 
-For local desktop tasks, the chat shows the reserved branch while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
+For local desktop tasks, the chat shows the reserved workspace and branch names while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
 
 If Git checkout fails in the background, Cindy blocks the next local turn in the incomplete copy even if its folder still exists. If the desktop banner says Git cannot read a required object, fetch the missing objects into the local repository before retrying. Check that Git can check out the selected branch locally. If sending again still fails, save any changes in the original copy, then start a new task with **New separate copy** turned on.
 
-In local Claude Code and Codex tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only.
+In local Claude Code, Codex and Pi tasks, you can ask Cindy to “use the plugin to look up local request history” or “click 7 in the open Calculator app.” For external reads, Cindy tries approved project queries first. If the snapshot can’t handle your request, ask Cindy to “check out an isolated copy and continue” in the same task. No file edit or Git commit is required. Switching to Auto leaves the snapshot in place.
+
+Local Claude Code and Codex tasks ask you to confirm checkout. Confirmation only prepares the copy. Declining or cancelling keeps the snapshot read-only. After checkout, Cindy continues the request at the same commit. Commands, network access, plugin calls and desktop actions still follow tool and operating system permissions.
 
 If Claude Code, Codex or Pi reports that a GitHub query is unavailable, check the query arguments and make sure the cindy-github plugin is installed, enabled and authorized.
 
@@ -143,6 +149,8 @@ On desktop, the red dot on the branch control can also appear when a project has
 In an open desktop task, the storage indicator below the message box shows background estimates of used and reclaimable space. It shows **Not estimated** until a result is available. Hover over the indicator to see when space was estimated, or refresh from the panel to prioritize a new estimate. Low-disk warnings use available disk space.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+On desktop or mobile, open **Settings → Appearance → Worker reports** and select **One line** to show only the sender row for each report. Failed reports still show a red warning. Select the sender to expand or collapse the full report. Choose **Preview** to restore the default. Each device saves its own choice.
 
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
 
@@ -279,6 +287,10 @@ Click a thread reply link in a message to open the thread at that reply. Send yo
 In your buddy’s settings on desktop, check or change **Main Computer**. If that computer is offline, open the buddy’s chat to read synced messages. Select **Continue on This Computer** to run the buddy here.
 
 The buddy’s conversation history follows the buddy. Sidebar sessions stay on their respective computers, as do working directories, connections and local files. If the sidebar can’t read sessions from the previous computer, you can still see what’s already loaded. Reconnect to that computer to refresh its list. To see only sessions on this computer, select only **Local** under **Session scope**.
+
+## Change the buddy list layout
+
+In the desktop sidebar, click **Switch view style** next to the buddies heading and choose **Compact list**. Each row still shows the name, time, latest message, and status. If you see avatars when the section is collapsed, click **+N** to return to your last list layout. The default is **List**. This computer remembers the choice separately for each account.
 
 ## Pin a buddy
 
