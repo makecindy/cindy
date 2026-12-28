@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
   listWin32ProcessesNative: vi.fn(() => null as unknown),
-  managedWorktreeTrusted: vi.fn(async () => true),
+  managedWorktreeTrusted: vi.fn<
+    (worktreePath: string, readCommonDir: (repo: string) => Promise<string | Buffer | null>) => Promise<boolean>
+  >(async () => true),
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -50,6 +52,7 @@ import {
   readDubiousRepositoryPath,
   safeDirectorySpellings,
   setAutomaticSafeDirectoryRepairEnabled,
+  trustManagedRepository,
 } from '../gitExec';
 import { GIT_LISTING_MAX_BUFFER } from '../gitOutputLimits';
 import { WorktreeProbeQueue } from '../worktreeProbeQueue';
@@ -1899,6 +1902,76 @@ describe('ownership rejection details', () => {
     } finally {
       setAutomaticSafeDirectoryRepairEnabled(true);
     }
+  });
+
+  it('rejects lossy UTF-8 and NUL common-dir probe stdout without granting trust, while accepting valid UTF-8 paths', async () => {
+    setPlatform('linux');
+    const spawnWithRawStdout = (raw: Buffer) => {
+      mocks.spawn.mockImplementationOnce(() => {
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+        });
+        queueMicrotask(() => {
+          child.stdout.emit('data', raw);
+          child.emit('close', 0, null);
+        });
+        return child;
+      });
+    };
+
+    let observed: unknown = 'unset';
+    mocks.managedWorktreeTrusted.mockImplementationOnce(async (_wt: string, readCommonDir: (repo: string) => Promise<unknown>) => {
+      observed = await readCommonDir('/repo');
+      return observed !== null;
+    });
+    spawnWithRawStdout(Buffer.concat([Buffer.from('/tmp/', 'utf8'), Buffer.from([0xff]), Buffer.from('/.git\n', 'utf8')]));
+    await expect(trustManagedRepository('/repo/.cindy-worktrees/w1')).resolves.toBe(false);
+    expect(observed).toBeNull();
+    expect(mocks.withCrossProcessLock).not.toHaveBeenCalled();
+
+    observed = 'unset';
+    mocks.managedWorktreeTrusted.mockImplementationOnce(async (_wt: string, readCommonDir: (repo: string) => Promise<unknown>) => {
+      observed = await readCommonDir('/repo');
+      return observed !== null;
+    });
+    spawnWithRawStdout(Buffer.from('/tmp/repo\0/.git\n', 'utf8'));
+    await expect(trustManagedRepository('/repo/.cindy-worktrees/w1')).resolves.toBe(false);
+    expect(observed).toBeNull();
+    expect(mocks.withCrossProcessLock).not.toHaveBeenCalled();
+
+    observed = 'unset';
+    mocks.managedWorktreeTrusted.mockImplementationOnce(async (_wt: string, readCommonDir: (repo: string) => Promise<unknown>) => {
+      observed = await readCommonDir('/tmp/项目');
+      return false;
+    });
+    spawnWithRawStdout(Buffer.from('/tmp/项目/.git\n', 'utf8'));
+    await expect(trustManagedRepository('/tmp/项目/.cindy-worktrees/工作树')).resolves.toBe(false);
+    expect(observed).toBe('/tmp/项目/.git\n');
+  });
+
+  it('refuses to extract a dubious repository path when git stderr contains invalid UTF-8 bytes', async () => {
+    setPlatform('linux');
+    mocks.spawn.mockImplementationOnce(() => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      queueMicrotask(() => {
+        child.stderr.emit('data', Buffer.concat([
+          Buffer.from("fatal: detected dubious ownership in repository at '/tmp/", 'utf8'),
+          Buffer.from([0xff]),
+          Buffer.from("/repo'\n", 'utf8'),
+        ]));
+        child.emit('close', 128, null);
+      });
+      return child;
+    });
+
+    const err = await gitExec(['status'], '/repo').catch((cause: unknown) => cause);
+    expect(err).toBeInstanceOf(GitExecError);
+    expect(readDubiousRepositoryPath(err)).toBeNull();
+    expect(mocks.withCrossProcessLock).not.toHaveBeenCalled();
   });
 });
 

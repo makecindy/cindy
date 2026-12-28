@@ -286,4 +286,18 @@ describe('worktrees that Cindy manages', () => {
     });
     expect(reply).toEqual({ status: 'trusted' });
   });
+
+  it('still trust a managed worktree under a valid non-ASCII UTF-8 repository path', async () => {
+    const repo = createRepository(path.join('项目', '主仓库'));
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', '工作树'));
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    const reply = await resolveRepositoryTrust(worktree);
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+    await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
+      isGitRepo: true, isInsideWorktree: true, currentBranch: '工作树',
+    });
+    expect(reply).toEqual({ status: 'trusted' });
+  });
 });

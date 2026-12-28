@@ -224,5 +224,30 @@ describe('isManagedWorktreeOfTrustedRepository', () => {
       Buffer.from(`${path.join(nulGitdir.worktree, '.git')}\0ignored\n`, 'utf8'),
     );
     await expect(isManagedWorktreeOfTrustedRepository(nulGitdir.worktree, nulGitdir.readCommonDir)).resolves.toBe(false);
+
+    const badCommonOutput = setupReplacementRepo('bad-common-output');
+    await expect(isManagedWorktreeOfTrustedRepository(
+      badCommonOutput.worktree,
+      async () => withInvalidByte(`${root}${path.sep}`, `${path.sep}${path.join('repo', '.git')}\n`),
+    )).resolves.toBe(false);
+
+    await expect(isManagedWorktreeOfTrustedRepository(
+      badCommonOutput.worktree,
+      async () => Buffer.from(`${path.join(badCommonOutput.base, '.git')}\0ignored\n`, 'utf8'),
+    )).resolves.toBe(false);
+
+    const unicodeRepo = path.join(root, '项目-缓冲');
+    const unicodeAdmin = path.join(unicodeRepo, '.git', 'worktrees', '工作树-缓冲');
+    const unicodeWorktree = path.join(unicodeRepo, '.cindy-worktrees', '工作树-缓冲');
+    fs.mkdirSync(unicodeAdmin, { recursive: true });
+    fs.mkdirSync(unicodeWorktree, { recursive: true });
+    const unicodeGitFile = path.join(unicodeWorktree, '.git');
+    fs.writeFileSync(unicodeGitFile, `gitdir: ${unicodeAdmin}\n`);
+    fs.writeFileSync(path.join(unicodeAdmin, 'gitdir'), `${unicodeGitFile}\n`);
+    fs.writeFileSync(path.join(unicodeAdmin, 'commondir'), '../..\n');
+    await expect(isManagedWorktreeOfTrustedRepository(
+      unicodeWorktree,
+      async () => Buffer.from(`${path.join(unicodeRepo, '.git')}\n`, 'utf8'),
+    )).resolves.toBe(true);
   });
 });

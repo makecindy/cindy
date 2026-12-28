@@ -1,10 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import { gitPathOutput } from './gitPathOutput.js';
+import { decodeStrictUtf8, gitPathOutput } from './gitPathOutput.js';
 
 const MAX_POINTER_BYTES = 4_096;
-const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 interface ResolvedPointer {
   rawPath: string;
@@ -72,9 +71,9 @@ async function readPointer(file: string): Promise<string> {
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.size > MAX_POINTER_BYTES) throw new Error('Unexpected worktree pointer');
   const raw = await fs.readFile(file);
-  if (raw.length > MAX_POINTER_BYTES || raw.includes(0)) throw new Error('Invalid worktree pointer');
-  const decoded = STRICT_UTF8_DECODER.decode(raw);
-  if (!Buffer.from(decoded, 'utf8').equals(raw)) throw new Error('Invalid worktree pointer');
+  if (raw.length > MAX_POINTER_BYTES) throw new Error('Invalid worktree pointer');
+  const decoded = decodeStrictUtf8(raw);
+  if (decoded === null) throw new Error('Invalid worktree pointer');
   const value = decoded.replace(/\r?\n$/, '');
   if (!value.trim() || /[\r\n\0]/.test(value)) throw new Error('Invalid worktree pointer');
   return value;
@@ -109,14 +108,16 @@ async function readRegisteredAdmin(worktreePath: string): Promise<RegisteredWork
 
 export async function isManagedWorktreeOfTrustedRepository(
   worktreePath: string,
-  readCommonDir: (repo: string) => Promise<string | null>,
+  readCommonDir: (repo: string) => Promise<string | Buffer | null>,
 ): Promise<boolean> {
   const baseRepo = getManagedWorktreeBasePath(worktreePath.replace(/\\/g, '/'));
   if (!baseRepo) return false;
   const admin = await readRegisteredAdmin(worktreePath).catch(() => null);
   if (!admin) return false;
-  const output = await readCommonDir(baseRepo);
-  if (output === null) return false;
+  const rawOutput = await readCommonDir(baseRepo);
+  if (rawOutput === null) return false;
+  const output = Buffer.isBuffer(rawOutput) ? decodeStrictUtf8(rawOutput) : rawOutput;
+  if (output === null || output.includes('\0')) return false;
   const commonDir = await resolvePointer(baseRepo, gitPathOutput(output)).catch(() => null);
   return commonDir !== null
     && path.dirname(admin.adminDir) === path.join(commonDir.realPath, 'worktrees')
