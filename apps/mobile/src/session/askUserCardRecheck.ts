@@ -1,26 +1,25 @@
 import { useEffect, useRef } from 'react';
 import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
-import type { MobileMessageRenderItem } from './messageRenderModel';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '../auth/authOwnerGeneration';
 import type { RemoteMessage } from './types';
 
 type Around = (sessionId: string, clientId: string, opts?: { radius?: number }) => Promise<RemoteMessage[]>;
 
-function storedStatus(row: RemoteMessage): unknown {
+function storedCard(row: RemoteMessage): { status?: unknown; requestId?: unknown } | undefined {
   return row.content && typeof row.content === 'object' && !Array.isArray(row.content)
-    ? (row.content as { status?: unknown }).status : undefined;
+    ? row.content as { status?: unknown; requestId?: unknown } : undefined;
 }
 
-export function uncertainAskUserCardClientIds(items: readonly MobileMessageRenderItem[]): string[] {
-  const ids: string[] = [];
-  const visit = (list: readonly { type: string }[]) => {
-    for (const item of list as MobileMessageRenderItem[]) {
-      if (item.type === 'work_group') visit(item.children);
-      else if (item.type === 'message' && item.message.kind === 'ask_user' && item.message.askUserCard?.status === 'expired'
-        && storedStatus(item.message.source) === 'pending') ids.push(item.message.source.clientId);
-    }
-  };
-  visit(items);
-  return ids;
+export function uncertainAskUserCardClientIds(
+  rows: readonly RemoteMessage[],
+  pendingQuestionIds: ReadonlySet<string> | undefined,
+): string[] {
+  if (!pendingQuestionIds) return [];
+  return rows.flatMap((row) => {
+    const card = row.role === 'ask_user' ? storedCard(row) : undefined;
+    return card?.status === 'pending' && typeof card.requestId === 'string' && !pendingQuestionIds.has(card.requestId)
+      ? [row.clientId] : [];
+  });
 }
 
 export async function recheckAskUserCards({ sessionId, clientIds, around, merge }: {
@@ -30,16 +29,19 @@ export async function recheckAskUserCards({ sessionId, clientIds, around, merge 
   merge: (rows: RemoteMessage[]) => void;
 }): Promise<void> {
   for (const clientId of clientIds) {
+    const owner = getMobileAuthOwner();
     const rows = await around(sessionId, clientId, { radius: 0 }).catch(() => null);
+    if (!isMobileAuthOwnerCurrent(owner)) return;
     const fresh = Array.isArray(rows) ? rows.find((row) => row.sessionId === sessionId && row.clientId === clientId) : undefined;
-    if (fresh && storedStatus(fresh) !== 'pending') merge([{ ...fresh, cacheReceipt: nextHistoryCacheReceipt() }]);
+    if (fresh && storedCard(fresh)?.status !== 'pending') merge([{ ...fresh, cacheReceipt: nextHistoryCacheReceipt() }]);
   }
 }
 
-export function useAskUserCardRecheck({ sessionId, deviceId, items, available, around, merge }: {
+export function useAskUserCardRecheck({ sessionId, deviceId, rows, pendingQuestionIds, available, around, merge }: {
   sessionId: string;
   deviceId?: string | null;
-  items: readonly MobileMessageRenderItem[];
+  rows: readonly RemoteMessage[];
+  pendingQuestionIds: ReadonlySet<string> | undefined;
   available: boolean;
   around: Around;
   merge: (rows: RemoteMessage[]) => void;
@@ -48,9 +50,9 @@ export function useAskUserCardRecheck({ sessionId, deviceId, items, available, a
   useEffect(() => { checked.current = new Set(); }, [sessionId, deviceId, available]);
   useEffect(() => {
     if (!available) return;
-    const clientIds = uncertainAskUserCardClientIds(items).filter((clientId) => !checked.current.has(clientId));
+    const clientIds = uncertainAskUserCardClientIds(rows, pendingQuestionIds).filter((clientId) => !checked.current.has(clientId));
     if (clientIds.length === 0) return;
     for (const clientId of clientIds) checked.current.add(clientId);
     void recheckAskUserCards({ sessionId, clientIds, around, merge });
-  }, [items, sessionId, available, around, merge]);
+  }, [rows, pendingQuestionIds, sessionId, available, around, merge]);
 }
