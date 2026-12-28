@@ -1395,6 +1395,120 @@ describe('independent V2 relay', () => {
     }
   });
 
+  it.each([
+    ['a listed code', () => Object.assign(new Error("ENOSPC: no space left on device, open '/private/relay-secret'"), { code: 'ENOSPC' }), 'ENOSPC'],
+    ['an unlisted error', () => Object.assign(new Error('/private/relay-secret'), { code: '/private/relay-secret' }), 'unknown'],
+    ['unavailable cluster state', () => new RelayStateUnavailableError('STATE_UNAVAILABLE', { cause: new Error('/private/relay-secret') }), 'STATE_UNAVAILABLE'],
+  ])('logs a controlled diagnostic when a regular sweep cannot write lastSeenAt because of %s', async (_label, failure, code) => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      const member = await f.join('quiet-device');
+      const clockFetch: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        const headers = new Headers(response.headers);
+        headers.set('date', new Date(clock).toUTCString());
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      };
+      const api = new AgentNetClient(f.relay.url, member.identity, member.certificate, f.rootPublicKey, undefined,
+        { fetch: clockFetch, clockOffsets: new AgentNetClockOffsetStore(() => clock) });
+      const link = await api.connect();
+      f.uplinks.push(link);
+      const published = once(link, 'directory');
+      link.presence(true, ['files']);
+      await published;
+
+      const txSpy = vi.spyOn(Store.prototype, 'transaction').mockImplementationOnce(() => Promise.reject(failure()));
+      const closed = once(link, 'close');
+      clock += 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code }, message: 'agent-net state cleanup failed' }]));
+      expect(txSpy).toHaveBeenCalledTimes(1);
+      for (const secret of ['relay-secret', 'no space left', 'quiet-device']) expect(JSON.stringify(logged)).not.toContain(secret);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the expired stage and code when a sweep cannot remove stale entries', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      await f.client.request('POST', '/join-codes');
+      vi.spyOn(Store.prototype, 'transaction')
+        .mockImplementationOnce(() => Promise.reject(Object.assign(new Error('/private/relay-secret'), { code: 'EACCES' })));
+      clock += 300_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'expired', code: 'EACCES' }, message: 'agent-net state cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the media stage and code when a sweep cannot remove an expired upload', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      const member = await f.join();
+      await f.client.request('POST', '/media', { recipient: member.certificate.deviceId, size: 1 });
+      const txSpy = vi.spyOn(Store.prototype, 'transaction')
+        .mockImplementation(() => Promise.reject(Object.assign(new Error('/private/relay-secret'), { code: 'EIO' })));
+      clock += 24 * 60 * 60 * 1000 + 1;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net media cleanup failed'))
+        .toEqual([{ fields: { stage: 'media', code: 'EIO' }, message: 'agent-net media cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+      txSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the wrapped media storage error code when removing an expired upload file fails', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    const leakedPath = '/private/relay-secret/expired-upload';
+    const remove = vi.fn().mockRejectedValue(Object.assign(new Error(`EACCES: permission denied, unlink '${leakedPath}'`), { code: 'EACCES' }));
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const f = await fixture({ now: () => clock, logger: { info: record, warn: record, error: record }, mediaStorage: {
+        length: async () => 0,
+        append: async () => 0,
+        read: async () => Readable.from([]),
+        remove,
+      } });
+      const member = await f.join();
+      const created = await f.client.request<{ id: string }>('POST', '/media', { recipient: member.certificate.deviceId, size: 1 });
+      clock += 24 * 60 * 60 * 1000 + 1;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net media cleanup failed'))
+        .toEqual([{ fields: { stage: 'media', code: 'EACCES' }, message: 'agent-net media cleanup failed' }]));
+      expect(remove).toHaveBeenCalledWith(created.id);
+      expect(JSON.stringify(logged)).not.toContain(leakedPath);
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('preserves broadcast when lastSeenAt write fails and guards fast reconnect against stale sweep writes', async () => {
     const start = Date.now();
     let clock = start;

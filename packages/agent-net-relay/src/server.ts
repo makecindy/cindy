@@ -39,6 +39,11 @@ export const MAX_ACTIVE_GRANTS_PER_HOST = 512;
 const STATE_WRITE_ERROR_CODES = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EIO', 'EMFILE', 'ENFILE', 'ENOENT',
   'STATE_UNAVAILABLE', 'STATE_CONTENDED']);
 
+function stateWriteErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && STATE_WRITE_ERROR_CODES.has(code) ? code : 'unknown';
+}
+
 export class AgentNetError extends Error {
   constructor(readonly status: number, readonly code: string, message = code, readonly retryAfter?: number) { super(message); }
 }
@@ -1443,10 +1448,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
         if (!current || current.expiresAt + retainExpiredMs > now()) return;
         await storage.remove(id);
         await store.transaction((state) => { if (state.networks[n.id]) delete state.networks[n.id].media[id]; });
-      }).catch(() => logger.error({}, 'agent-net media cleanup failed'));
+      }).catch((error: unknown) => logger.error({ stage: 'media', code: stateWriteErrorCode(error instanceof RelayMediaStorageUnavailableError ? error.reason : error) }, 'agent-net media cleanup failed'));
     }
     if (!sweeping) {
       sweeping = true;
+      let stage: 'expired' | 'last-seen' = 'expired';
       const cleanup = ownedIds
         ? (async () => {
           const expiredNetworks = new Set(swept.filter(n => hasExpiredEntries(n, at)).map(n => n.id));
@@ -1458,12 +1464,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
             }
           });
           if (disconnectedDevices.some(item => !expiredNetworks.has(item.networkId))) {
+            stage = 'last-seen';
             await store.transaction((state) => applyLastSeen(state, networkId => !expiredNetworks.has(networkId)));
           }
         })()
         : (async () => {
           const expired = hasExpiredState();
           if (!expired && disconnectedDevices.length === 0) return;
+          if (!expired) stage = 'last-seen';
           await store.transaction((state) => {
             if (disconnectedDevices.length > 0) applyLastSeen(state);
             if (expired) {
@@ -1473,13 +1481,11 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
             }
           });
         })();
-      void cleanup.catch(() => logger.error({}, 'agent-net state cleanup failed')).finally(() => { sweeping = false; });
+      void cleanup.catch((error: unknown) => logger.error({ stage, code: stateWriteErrorCode(error) }, 'agent-net state cleanup failed'))
+        .finally(() => { sweeping = false; });
     } else if (disconnectedDevices.length > 0) {
-      void store.transaction((state) => applyLastSeen(state)).catch((error: unknown) => {
-        const raw = (error as { code?: unknown } | null)?.code;
-        const code = typeof raw === 'string' && STATE_WRITE_ERROR_CODES.has(raw) ? raw : 'unknown';
-        logger.error({ stage: 'last-seen', code }, 'agent-net state cleanup failed');
-      });
+      void store.transaction((state) => applyLastSeen(state))
+        .catch((error: unknown) => logger.error({ stage: 'last-seen', code: stateWriteErrorCode(error) }, 'agent-net state cleanup failed'));
     }
   }, 30_000);
   unrefTimer(sweep);

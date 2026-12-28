@@ -831,4 +831,33 @@ describe('replicated official relay: sweep ownership', () => {
       expect(offlineViews).toEqual([false]);
     } finally { vi.useRealTimers(); }
   });
+
+  it('logs the last-seen stage and code when the owning replica cannot commit a sweep disconnect', async () => {
+    let clock = Date.now();
+    const logged: Array<{ fields: Record<string, unknown>; message: string }> = [];
+    const record = (fields: Record<string, unknown>, message: string) => { logged.push({ fields, message }); };
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const set = await replicaSet({ now: () => clock, logger: { info: record, warn: record, error: record } });
+      await set.start('replica-a');
+      await set.start('replica-b');
+      const { home } = set.roles();
+      await set.enroll(home, 'member');
+      const link = await set.client(home, 'member').connect();
+      set.uplinks.push(link);
+      const published = once(link, 'directory');
+      link.presence(true, ['files']);
+      await published;
+
+      vi.spyOn(set.backend, 'commit').mockImplementationOnce(async () => { throw new Error('/private/relay-secret'); });
+      const closed = once(link, 'close');
+      clock += 90_001;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect((await closed)[0]).toBe(1001);
+
+      await vi.waitFor(() => expect(logged.filter(entry => entry.message === 'agent-net state cleanup failed'))
+        .toEqual([{ fields: { stage: 'last-seen', code: 'STATE_UNAVAILABLE' }, message: 'agent-net state cleanup failed' }]));
+      expect(JSON.stringify(logged)).not.toContain('relay-secret');
+    } finally { vi.useRealTimers(); }
+  });
 });
