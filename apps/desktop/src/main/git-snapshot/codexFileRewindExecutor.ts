@@ -166,7 +166,7 @@ async function abortRevert(repoRoot: string, deps: CodexFileRewindExecutorDeps):
 }
 
 async function resetToProtectRef(repoRoot: string, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<void> {
-  await deps.gitExec(['reset', '--hard', protectRef], repoRoot).catch(() => undefined);
+  await deps.gitExec(['reset', '--merge', protectRef], repoRoot).catch(() => undefined);
 }
 
 async function deleteProtectRef(repoRoot: string, protectRef: string, deps: CodexFileRewindExecutorDeps): Promise<void> {

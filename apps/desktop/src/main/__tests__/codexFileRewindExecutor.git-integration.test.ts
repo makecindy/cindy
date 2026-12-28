@@ -874,6 +874,94 @@ describe('executeCodexFileRewindPlan', () => {
     }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('preserves unrelated assume-unchanged and skip-worktree filtered assets when legacy rewind aborts', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-abort-preserve-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write("ENC:" + fs.readFileSync(0, "utf8"));\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0, "utf8").replace(/^ENC:/, ""));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', 'filter.enc.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', 'filter.enc.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+      await writeFile('.gitattributes', '*.dat filter=enc\n');
+      await writeFile('secret.dat', 'original payload\n');
+      await writeFile('skip.dat', 'skip payload\n');
+      await writeFile('app.txt', 'v1\n');
+      await writeFile('other.txt', 'base\n');
+      await gitExec(['add', '-A'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'seed filtered assets'], repoPath);
+      expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe('ENC:original payload\n');
+      expect(await gitStdout(['show', 'HEAD:skip.dat'])).toBe('ENC:skip payload\n');
+
+      await writeFile('app.txt', 'v2\n');
+      const conflictingSavepoint = await snapshot();
+      await writeFile('app.txt', 'v3\n');
+      await gitExec(['add', 'app.txt'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'diverge app'], repoPath);
+      await writeFile('other.txt', 'changed\n');
+      const stagedBeforeConflict = await snapshot();
+
+      await gitExec(['update-index', '--assume-unchanged', 'secret.dat'], repoPath);
+      await gitExec(['update-index', '--skip-worktree', 'skip.dat'], repoPath);
+      for (const fileName of ['secret.dat', 'skip.dat']) {
+        const absPath = path.join(repoPath, fileName);
+        const stat = await fs.stat(absPath);
+        await fs.utimes(absPath, new Date(stat.atimeMs + 10_000), new Date(stat.mtimeMs + 10_000));
+      }
+
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = vi.fn();
+
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await planFor([stagedBeforeConflict, conflictingSavepoint]),
+        'sess-1',
+        { commitThreadRollback },
+        { createRollbackId: () => 'rb-abort-assume-unchanged' },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_CONFLICT' });
+
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await refExists('refs/xdt/pre-rollback/rb-abort-assume-unchanged')).toBe(false);
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await readFile('app.txt')).toBe('v3\n');
+      expect(await readFile('other.txt')).toBe('changed\n');
+      expect(await readFile('secret.dat')).toBe('original payload\n');
+      expect(await readFile('skip.dat')).toBe('skip payload\n');
+
+      let getHeadCalls = 0;
+      await expect(executeCodexFileRewindPlan(
+        await plan(stagedBeforeConflict),
+        {
+          createRollbackId: () => 'rb-commit-fail-assume-unchanged',
+          getHead: async () => {
+            getHeadCalls += 1;
+            if (getHeadCalls === 1) return currentHead;
+            throw new Error('simulated post-commit head read failure');
+          },
+        },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+      expect(await refExists('refs/xdt/pre-rollback/rb-commit-fail-assume-unchanged')).toBe(false);
+      expect(await head()).toBe(currentHead);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await readFile('other.txt')).toBe('changed\n');
+      expect(await readFile('secret.dat')).toBe('original payload\n');
+      expect(await readFile('skip.dat')).toBe('skip payload\n');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it.each(['config', 'config.worktree', 'HOME', 'XDG_CONFIG_HOME', 'default XDG', 'GIT_CONFIG_GLOBAL'] as const)(
     'rejects legacy rewind when %s links to a tracked file with changed filter drivers',
     async (configKind) => {
