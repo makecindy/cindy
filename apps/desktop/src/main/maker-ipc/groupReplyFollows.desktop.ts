@@ -68,7 +68,7 @@ function follows(): GroupReplyFollows | null {
   const created = createGroupReplyFollows({
     load: () => store.read().records,
     save: records => store.writePatch({ records }),
-    readMessages: input => runTaskActionRequest(async () => (await host?.agentTools()?.readMessages(input)) ?? unavailable),
+    readMessages: input => runTaskActionRequest(async () => (await host?.agentTools()?.readMessages(input, 'reply-follow')) ?? unavailable),
     deliver: input => host ? host.deliver(input) : Promise.resolve('retry'),
     current: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope,
     log,

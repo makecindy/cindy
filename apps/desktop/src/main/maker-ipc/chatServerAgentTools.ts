@@ -169,7 +169,7 @@ export interface GroupChatAgentService {
   listGroups(input: { query?: string; includeArchived?: boolean }): Promise<GroupToolOutcome>;
   getGroup(input: StripCaller<Parameters<GroupChatToolCallbacks['getGroup']>[0]>): Promise<GroupToolOutcome>;
   searchMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['searchMessages']>[0]>): Promise<GroupToolOutcome>;
-  readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>): Promise<GroupToolOutcome>;
+  readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>, purpose?: 'reply-follow'): Promise<GroupToolOutcome>;
   listThreads(input: StripCaller<Parameters<GroupChatToolCallbacks['listThreads']>[0]>): Promise<GroupToolOutcome>;
   sendMessage(input: WriteInput<Parameters<GroupChatToolCallbacks['sendMessage']>[0]>): Promise<GroupToolOutcome>;
   replyThread(input: WriteInput<Parameters<GroupChatToolCallbacks['replyThread']>[0]>): Promise<GroupToolOutcome>;
@@ -201,6 +201,58 @@ interface ServerThreadListResponse {
   threads: ServerThreadSummaryItem[];
   hasMore?: boolean;
   nextBefore: string | null;
+}
+
+const GROUP_READ_MAX_CHARS = 64_000;
+
+function boundedGroupRead(page: {
+  mode: 'ids' | 'around' | 'timeline' | 'thread';
+  group_id: string;
+  group_name: string;
+  messages: { id: string; seq: string }[];
+  anchor_seq?: string;
+  thread_root_id?: string;
+  thread_root?: { id: string; seq: string };
+  has_more?: boolean;
+  oldest_seq?: string | null;
+  newest_seq?: string | null;
+}, forward = false) {
+  const fits = (result: object) => JSON.stringify({ ok: true, ...result }).length <= GROUP_READ_MAX_CHARS;
+  if (fits(page)) return page;
+
+  const { messages, anchor_seq: anchor } = page;
+  const index = anchor ? messages.findIndex(m => BigInt(m.seq) >= BigInt(anchor)) : -1;
+  const pivot = index >= 0 ? index : messages.length - 1;
+  const windowStart = (count: number) => anchor
+    ? Math.max(0, Math.min(pivot - Math.floor(count / 2), messages.length - count))
+    : forward || page.mode === 'ids' ? 0 : messages.length - count;
+  const window = (count: number) => {
+    const start = windowStart(count);
+    const end = start + count;
+    const kept = messages.slice(start, end);
+    const partial = { ...page, messages: kept, has_more: true };
+    if (page.mode === 'ids') return { ...partial, remaining_message_ids: messages.slice(end).map(m => m.id) };
+    const oldest = kept[0]!.seq;
+    const newest = kept.at(-1)!.seq;
+    return {
+      ...partial,
+      ...(start > 0 ? { oldest_seq: oldest, next_before_seq: oldest } : {}),
+      ...(end < messages.length ? { newest_seq: newest, next_after_seq: newest } : {}),
+    };
+  };
+
+  let low = 0;
+  let high = messages.length - 1;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    if (fits(window(count))) low = count;
+    else high = count - 1;
+  }
+  if (low) return window(low);
+  const target = messages[windowStart(1)] ?? page.thread_root;
+  throw new AgentGroupToolError('GROUP_MESSAGE_TOO_LARGE', '单条消息或话题原帖与回复合计超过读取上限，无法返回完整正文。', {
+    message_id: target?.id, seq: target?.seq, max_chars: GROUP_READ_MAX_CHARS,
+  });
 }
 
 function mapToolError(error: unknown): GroupToolOutcome {
@@ -1048,7 +1100,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         };
       }),
 
-    readMessages: input =>
+    readMessages: (input, purpose) =>
       runSafe(async () => {
         await ports.ensureReady();
         const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
@@ -1077,12 +1129,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             raw = results.filter((m): m is Message => m !== null);
           }
           const visible = sortAsc(ports.projection.shownMessages(raw, s.members, assistantDevice));
-          return {
+          return boundedGroupRead({
             group_id: roomId,
             group_name: s.room.name,
             mode: 'ids',
             messages: visible.map(m => projectMessage(roomId, m, s.members, assistantDevice)),
-          };
+          });
         }
 
         let normalizedRootId: string | undefined;
@@ -1143,7 +1195,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           const visibleRoot = rootMessage
             ? ports.projection.shownMessages([rootMessage], s.members, assistantDevice)[0] ?? null
             : null;
-          return {
+          return boundedGroupRead({
             group_id: roomId,
             group_name: s.room.name,
             mode: 'around',
@@ -1151,7 +1203,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             ...(anchorRootId ? { thread_root_id: anchorRootId } : {}),
             ...(visibleRoot ? { thread_root: projectMessage(roomId, visibleRoot, s.members, assistantDevice) } : {}),
             messages: visible.map(m => projectMessage(roomId, m, s.members, assistantDevice)),
-          };
+          });
         }
 
         const beforeSeq = input.beforeSeq ? seqParam.parse(input.beforeSeq) : undefined;
@@ -1169,7 +1221,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const visibleRoot = rootMessage
           ? ports.projection.shownMessages([rootMessage], s.members, assistantDevice)[0] ?? null
           : null;
-        return {
+        const result = {
           group_id: roomId,
           group_name: s.room.name,
           mode: normalizedRootId ? 'thread' : 'timeline',
@@ -1179,7 +1231,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           has_more: page.length === limit,
           oldest_seq: rawOrdered[0]?.seq ?? null,
           newest_seq: rawOrdered.at(-1)?.seq ?? null,
-        };
+        } as const;
+        return purpose === 'reply-follow' ? result : boundedGroupRead(result, Boolean(afterSeq));
       }),
 
     listThreads: input =>

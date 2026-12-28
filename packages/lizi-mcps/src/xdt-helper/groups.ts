@@ -205,11 +205,13 @@ export function registerGroupChatTools(
     name: 'read_group_messages',
     category: 'groups',
     description:
-      '精确读取一个群聊的消息、上下文或完整话题楼层（返回完整未截断正文、引用内容、附件名、emoji 表情计数及序号 seq）。支持四种用法：' +
+      '分页读取一个群聊的消息、上下文或话题楼层（返回完整未截断正文、引用内容、附件名、emoji 表情计数及序号 seq）。支持四种用法：' +
       '1) 传 message_ids 批量读取指定消息全文；' +
       '2) 传 around_message_id 或 around_seq 围绕某条消息展开前后上下文；' +
       '3) 传 thread_root_id 读取该话题的根消息与回复楼层；' +
-      '4) 不传锚点（或配合 before_seq / after_seq）翻阅主群时间线。',
+      '4) 不传锚点（或配合 before_seq / after_seq）翻阅主群时间线。' +
+      '单次结果最多 64,000 个 JSON 字符。受大小限制时 has_more 为 true，按 remaining_message_ids 续传 message_ids，或将 next_before_seq / next_after_seq 分别传给 before_seq / after_seq 续读。' +
+      '续读保留原群、话题和 include_threads 范围，去掉 around 参数。单条或话题原帖与回复合计超限时返回 GROUP_MESSAGE_TOO_LARGE。',
     inputShape: {
       group_id: groupSelector,
       thread_root_id: z.string().uuid().optional().describe('读取指定话题（若误传了话题内某条子回复 ID，会自动归一到该话题根消息）。'),

@@ -9,6 +9,8 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
+import { buildBotGroupQuoteCard } from '../../../shared/botGroupChat.js';
+import { createGroupReplyFollows, type GroupReplyFollowRecord } from '../groupReplyFollows.js';
 import { createChatServerAgentTools } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
@@ -605,6 +607,89 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       ok: true,
       threads: [{ thread_root_id: MSG_MAIN_USER, reply_count: 1, latest_reply: { id: MSG_THREAD_REPLY_1 } }],
     });
+  });
+
+  it('bounds group reads in both directions, around anchors, in threads and by ID without cutting messages', async () => {
+    const text = '中"'.repeat(4000);
+    const rows = Array.from({ length: 12 }, (_, i) => makeMessage({
+      id: '30000000-0000-4000-8000-' + String(i + 20).padStart(12, '0'),
+      authorId: PEER_HUMAN_ID, seq: String(i + 20), content: [{ type: 'text', text }],
+    }));
+    const h = createHarness({ supportsMessageSearch: true, listMessagesOverride: (_, url) => {
+      const params = url.searchParams;
+      const ids = params.get('ids')?.split(',');
+      if (ids?.includes(MSG_MAIN_USER)) return undefined;
+      return rows.filter(m => (!ids || ids.includes(m.id)) && Number(m.seq) < Number(params.get('before') ?? 100)
+        && Number(m.seq) > Number(params.get('after') ?? 0));
+    } });
+    const read = async (args: Record<string, unknown>) => {
+      const result = await h.callbacks.readMessages({ callerSessionId: 'cindy-group-session', ...args });
+      expect(result.ok).toBe(true);
+      expect(JSON.stringify(result).length).toBeLessThanOrEqual(64_000);
+      if (!result.ok || !Array.isArray(result.messages)) throw new Error('Expected a group message page');
+      const page = { ...result, messages: result.messages as { seq: string; text: string }[],
+        next_before_seq: result.next_before_seq, next_after_seq: result.next_after_seq, remaining_message_ids: result.remaining_message_ids };
+      expect(page.messages.length).toBeGreaterThan(0);
+      for (const message of page.messages) expect(message.text).toBe(text);
+      return page;
+    };
+    const latest = await read({});
+    expect(latest).toMatchObject({ has_more: true, newest_seq: '31', oldest_seq: latest.messages[0]!.seq, next_before_seq: latest.messages[0]!.seq });
+    const older = await read({ beforeSeq: latest.next_before_seq });
+    expect(Number(older.messages.at(-1)!.seq)).toBe(Number(latest.next_before_seq) - 1);
+    const forward = await read({ afterSeq: '19' });
+    expect(forward).toMatchObject({ oldest_seq: '20', newest_seq: forward.messages.at(-1)!.seq, next_after_seq: forward.messages.at(-1)!.seq });
+    const around = await read({ aroundSeq: '26' });
+    expect(around.messages.map(m => m.seq)).toContain('26');
+    expect(around).toMatchObject({ next_before_seq: around.messages[0]!.seq, next_after_seq: around.messages.at(-1)!.seq });
+    const thread = await read({ threadRootId: MSG_MAIN_USER });
+    expect(thread).toMatchObject({ thread_root: { id: MSG_MAIN_USER }, has_more: true });
+    const batch = await read({ messageIds: rows.map(m => m.id) });
+    expect(batch.remaining_message_ids).toEqual(rows.slice(batch.messages.length).map(m => m.id));
+    const rest = await read({ messageIds: batch.remaining_message_ids });
+    expect(rest.messages[0]!.seq).toBe(rows[batch.messages.length]!.seq);
+  });
+
+  it.each([false, true])('delivers the last reply behind 50 long messages without another signal (thread=%s)', async inThread => {
+    const quote = buildBotGroupQuoteCard({ messageId: MSG_MAIN_USER, authorName: 'Asker', authorKind: 'user',
+      excerpt: 'Question', attachmentCount: 0, attachmentName: null, sequence: 10 });
+    const rows = Array.from({ length: 50 }, (_, i) => makeMessage({
+      id: '30000000-0000-4000-8000-' + String(i + 11).padStart(12, '0'), seq: String(i + 11),
+      authorId: i === 49 ? PEER_HUMAN_ID : SELF_ID, threadRootId: inThread ? MSG_MAIN_USER : null,
+      content: [...(!inThread && i === 49 ? [quote] : []), { type: 'text', text: '长'.repeat(8000) }],
+    }));
+    const h = createHarness({ listMessagesOverride: (_, url) => {
+      if (url.searchParams.has('threadRootId') !== inThread) return [];
+      return rows.filter(m => Number(m.seq) > Number(url.searchParams.get('after')));
+    } });
+    const tool = await h.callbacks.readMessages({ callerSessionId: 'cindy-group-session', afterSeq: '10', limit: 100,
+      ...(inThread ? { threadRootId: MSG_MAIN_USER } : {}) });
+    expect(tool).toMatchObject({ ok: true, has_more: true });
+    expect(JSON.stringify(tool).length).toBeLessThanOrEqual(64_000);
+
+    let records: GroupReplyFollowRecord[] = [];
+    const deliver = vi.fn(async () => 'delivered' as const);
+    const follows = createGroupReplyFollows({
+      load: () => records, save: next => { records = next; }, current: () => true, deliver,
+      readMessages: input => h.service.readMessages(input, 'reply-follow'),
+    });
+    follows.follow({ sessionId: 'task', groupId: ROOM_ALPHA, groupName: 'Alpha',
+      questionMessageId: MSG_MAIN_USER, askerActorId: SELF_ID, seq: '10' });
+    await follows.flush();
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: rows.at(-1)!.id }));
+    expect(inThread ? records[0]?.threadSeq : records[0]?.mainSeq).toBe('60');
+    follows.resumeAll();
+    await follows.flush();
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an oversized group read instead of returning partial text or an empty looping page', async () => {
+    const h = createHarness({ listMessagesOverride: () => [makeMessage({
+      id: MSG_MAIN_USER, authorId: PEER_HUMAN_ID, seq: '10', content: [{ type: 'text', text: '大'.repeat(64_000) }],
+    })] });
+    const result = await h.callbacks.readMessages({ callerSessionId: 'cindy-group-session' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'GROUP_MESSAGE_TOO_LARGE', data: { seq: '10' } });
+    expect(JSON.stringify(result).length).toBeLessThan(1000);
   });
 
   it('writes messages, quotes, new/existing thread replies, main-chat shares, and reactions strictly as human selfId without waking unmentioned bots', async () => {
