@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
   isImChatMemberLimit,
@@ -196,8 +195,7 @@ export function imChatMembersAllowed(
 ): boolean {
   const explicit = readImChatSettings(channel, botId, chatId, rootPath)?.members;
   if (typeof explicit === 'boolean') return explicit;
-  if (IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel)) return true;
-  return IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) && !isImChatMembersSeeded(channel, botId, rootPath);
+  return IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel);
 }
 
 function writeDocument(channel: ImChatSettingsChannel, doc: StoredDocument, rootPath?: string): void {

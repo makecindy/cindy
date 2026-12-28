@@ -1299,6 +1299,7 @@ describe('Ghost plugin detail sections', () => {
       approval: { state: 'approved', revision: 'rev-1' },
       oauthScopeStale: { secretKey: 'account', missingScopeCount: 2 },
       oauthAuthorizationExpired: expired ? { expiredAccountCount: 1 } : undefined,
+      oauthReauthorizationSuggested: { sourcePluginName: 'Jira' },
     };
     render(
       <GhostPluginDetailView
@@ -1320,6 +1321,7 @@ describe('Ghost plugin detail sections', () => {
     const badge = header.getByText(/newly added permissions/).closest('[role="status"]')!;
     expect(badge.className).toContain('bg-[var(--warning-bg-soft)]');
     expect(header.queryByText('settings.ghosts.page.oauthAuthorizationExpired') !== null).toBe(expired);
+    expect(header.queryByText('settings.ghosts.page.oauthReconnectSuggestedInSource') !== null).toBe(!expired);
     expect(configuration.getByTestId('ghost-settings-webview')).toBeTruthy();
   });
 

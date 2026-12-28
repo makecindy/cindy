@@ -14,10 +14,15 @@ const SOURCE_LINE_PREFIX = '— source: ';
 const QUOTE_BLOCK_MARKER = '<!-- cindy-composer-quote -->';
 const QUOTE_BLOCK_MARKER_LINE = `> ${QUOTE_BLOCK_MARKER}`;
 
+function quoteLineAt(lines: readonly string[], index: number): string {
+  const line = lines[index];
+  return index < lines.length - 1 && line.endsWith('\r') ? line.slice(0, -1) : line;
+}
+
 export function stripChatQuoteMarkerLines(content: string): string {
   return content
     .split('\n')
-    .filter((line) => line.trimStart() !== QUOTE_BLOCK_MARKER_LINE)
+    .filter((_, index, lines) => quoteLineAt(lines, index).trimStart() !== QUOTE_BLOCK_MARKER_LINE)
     .join('\n');
 }
 
@@ -79,15 +84,22 @@ function quoteFromLines(lines: string[]): ChatQuote {
   return { text: lines.join('\n') };
 }
 
-export function parseChatQuoteSegments(
+function parseChatQuoteSegmentsFromSource(
   content: string,
+  textStarts?: Array<number | null>,
 ): ChatQuoteSegment[] {
   if (!content.includes('> ')) {
+    if (content) textStarts?.push(0);
     return content ? [{ kind: 'text', text: content }] : [];
   }
 
   const lines = content.split('\n');
+  const lineStarts = [0];
+  if (textStarts) {
+    for (const line of lines) lineStarts.push(lineStarts[lineStarts.length - 1] + line.length + 1);
+  }
   const segments: ChatQuoteSegment[] = [];
+  let index = 0;
   let textLines: string[] = [];
 
   const flushText = ({ beforeQuote }: { beforeQuote: boolean }) => {
@@ -95,12 +107,18 @@ export function parseChatQuoteSegments(
     const pending = textLines;
     textLines = [];
     if (pending.length === 0) return;
+    const first = index - pending.length;
 
     if (pending.every((line) => line === '')) {
       const structuralEmptyLineCount = followsQuote || beforeQuote ? 1 : 0;
       const preservedLineBreakCount = Math.max(0, pending.length - structuralEmptyLineCount);
       if (preservedLineBreakCount > 0) {
-        segments.push({ kind: 'text', text: '\n'.repeat(preservedLineBreakCount) });
+        const text = '\n'.repeat(preservedLineBreakCount);
+        segments.push({ kind: 'text', text });
+        if (textStarts) {
+          const start = lineStarts[first] - (followsQuote ? 1 : 0);
+          textStarts.push(content.startsWith(text, start) ? start : null);
+        }
       }
       return;
     }
@@ -109,17 +127,19 @@ export function parseChatQuoteSegments(
     let end = pending.length;
     if (followsQuote && pending[start] === '') start += 1;
     if (beforeQuote && end > start && pending[end - 1] === '') end -= 1;
-    const text = pending.slice(start, end).join('\n');
+    const body = lines.slice(first + start, first + end);
+    body[body.length - 1] = pending[end - 1];
+    const text = body.join('\n');
     if (text) {
       segments.push({ kind: 'text', text });
+      textStarts?.push(lineStarts[first + start]);
     }
   };
 
   const hasExplicitMarkers = content.includes(QUOTE_BLOCK_MARKER_LINE);
   let allowLegacyLeadingQuotes = !hasExplicitMarkers;
-  let index = 0;
   while (index < lines.length) {
-    const line = lines[index];
+    const line = quoteLineAt(lines, index);
     const markerIndent =
       line.trimStart() === QUOTE_BLOCK_MARKER_LINE
         ? line.slice(0, line.length - line.trimStart().length)
@@ -140,7 +160,7 @@ export function parseChatQuoteSegments(
     }
     const quoteLines: string[] = [];
     while (index < lines.length) {
-      const quoteLine = lines[index];
+      const quoteLine = quoteLineAt(lines, index);
       const quotePrefix = `${markerIndent ?? ''}>`;
       if (quoteLine.startsWith(`${quotePrefix} `)) {
         quoteLines.push(quoteLine.slice(quotePrefix.length + 1));
@@ -155,10 +175,40 @@ export function parseChatQuoteSegments(
       break;
     }
     segments.push({ kind: 'quote', quote: quoteFromLines(quoteLines) });
+    textStarts?.push(null);
   }
 
   flushText({ beforeQuote: false });
   return segments;
+}
+
+export function parseChatQuoteSegments(content: string): ChatQuoteSegment[] {
+  return parseChatQuoteSegmentsFromSource(content);
+}
+
+export function locateChatQuoteTextSegmentStarts(
+  content: string,
+  segments: readonly ChatQuoteSegment[],
+): Array<number | null> {
+  if (segments.some((segment) => segment.kind === 'quote')) {
+    const starts: Array<number | null> = [];
+    const parsed = parseChatQuoteSegmentsFromSource(content, starts);
+    return segments.map((segment, index) => {
+      const match = parsed[index];
+      return segment.kind === 'text' && match?.kind === 'text' && segment.text === match.text
+        ? starts[index]
+        : null;
+    });
+  }
+
+  let cursor = 0;
+  return segments.map((segment) => {
+    if (segment.kind !== 'text') return null;
+    const start = content.indexOf(segment.text, cursor);
+    if (start < 0) return null;
+    cursor = start + segment.text.length;
+    return start;
+  });
 }
 
 export function joinChatQuoteTextSegments(segments: readonly ChatQuoteSegment[]): string {
@@ -209,7 +259,7 @@ export function parseLeadingBlockquotes(content: string): {
 
   let i = 0;
   for (; i < lines.length; i++) {
-    const line = lines[i];
+    const line = quoteLineAt(lines, i);
     if (
       line === QUOTE_BLOCK_MARKER_LINE &&
       current.length === 0 &&
@@ -233,7 +283,7 @@ export function parseLeadingBlockquotes(content: string): {
     break;
   }
   flush();
-  const body = lines.slice(i).join('\n').replace(/^\n+/, '');
+  const body = lines.slice(i).join('\n').replace(/^(?:\r?\n)+/, '');
   return { quotes, body };
 }
 

@@ -140,7 +140,7 @@ import {
   projectPiRequestDiagnostics,
   CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
 import { nativeProviderAdapterAliases } from './native-provider-adapter-source.js';
-import { parsePiPermissionPayload, PI_PERMISSION_UNREADABLE, PI_QUESTION_PREFLIGHT_TOOL_NAME } from './permission-payload.js';
+import { parsePiPermissionPayload, PI_PERMISSION_UNREADABLE, PI_QUESTION_PREFLIGHT_TOOL_NAME, type PiPermissionPayload } from './permission-payload.js';
 import { PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS, PI_NATIVE_DEFAULT_RESERVE_TOKENS, parsePiNativeRuntimeSettings, resolvePiNativeCompaction, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
 import {
   CINDY_SUBAGENT_ENV,
@@ -2590,13 +2590,14 @@ export class PiAgent extends BaseAgent {
       nativeProviderById.get(providerId)?.modelIdAliases?.[model] ?? model;
     const nativeModelFor = (provider: string, model: string) =>
       nativeProviderById.get(provider)?.models.find(candidate => candidate.id === resolveNativeModelId(provider, model));
+    const catalogMiss = (model: string) => new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
     const resolveProviderForModel = (model: string, providerId?: string | null): string => {
       if (providerId) {
         const native = nativeProviderForSource(providerId);
         const nativeModel = native ? resolveNativeModelId(native.id, model) : model;
         if (native) {
           if (!native.models.some((candidate) => candidate.id === nativeModel)) {
-            throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
+            throw catalogMiss(model);
           }
           return native.id;
         }
@@ -2642,12 +2643,16 @@ export class PiAgent extends BaseAgent {
       return !native || !native.models.some((candidate) => candidate.id === nativeModel);
     };
     if (explicitByomUnresolvable(opts.providerId, opts.model, nativeResolveFailed)) {
+      const native = nativeProviderForSource(opts.providerId);
+      if (opts[NATIVE_SUBSCRIPTION_ACCOUNT] && native?.api === 'openai-codex-responses') {
+        throw catalogMiss(opts.model);
+      }
       const message = `pi: BYOM provider '${opts.providerId}' cannot serve model '${opts.model}'` +
         `${nativeResolveFailed
           ? ' (native provider resolution failed)'
           : ' (provider absent, or it no longer offers this model)'}; ` +
         'refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).';
-      if (!nativeResolveFailed && resolvePiNativeProviders && !nativeProviderForSource(opts.providerId)) {
+      if (!nativeResolveFailed && resolvePiNativeProviders && !native) {
         if (selectedNativeAuthFiltered) throw new PiLocalSignInRequiredError();
         throw new PiByomRouteAbsentError(opts.providerId, message);
       }
@@ -4618,8 +4623,7 @@ export class PiAgent extends BaseAgent {
       }
       let toolName = 'tool';
       let input: Record<string, unknown> = {};
-      let resolvedWritePath: string | null | undefined;
-      let resolvedWritableRoots: string[] | null | undefined;
+      let evidence: Pick<PiPermissionPayload, 'resolvedCredentialPaths' | 'resolvedWritePath' | 'resolvedWritableRoots'> = {};
       let requireUserDecision = false;
       if (approval.title === 'cindy:permission') {
         const payload = parsePiPermissionPayload(
@@ -4628,32 +4632,12 @@ export class PiAgent extends BaseAgent {
         if (payload) {
           toolName = payload.toolName;
           input = payload.input;
-          if (Object.hasOwn(payload, 'resolvedWritePath')) {
-            resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-              && payload.resolvedWritePath.length > 0
-              ? payload.resolvedWritePath
-              : null;
-          }
-          if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-            resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-              && payload.resolvedWritableRoots.length <= 64
-              && payload.resolvedWritableRoots.every(
-                (root) => typeof root === 'string' && root.length > 0,
-              )
-              ? payload.resolvedWritableRoots as string[]
-              : null;
-          }
+          evidence = payload;
           requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
         } else if (!piSubagentApprovalDecisions.has(key)) {
           this.deps.logger.warn('PI Subagent permission request unreadable; denying');
           piSubagentApprovalDecisions.set(key, piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
         }
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
-        resolvedWritePath = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritableRoots === undefined) {
-        resolvedWritableRoots = null;
       }
       const requestId = `pi-subagent:${key}`;
       const turnPolicyForcePrompt = (() => {
@@ -4798,6 +4782,7 @@ export class PiAgent extends BaseAgent {
             normalizePiToolForAutoReview({
               toolName,
               input,
+              resolvedCredentialPaths: evidence.resolvedCredentialPaths,
               workspaceRoots: [logicalWorkingDir],
               readRoots: [logicalWorkingDir, ...mutableExtraDirs, ...mutableWritableDirs],
               writableRoots: [logicalWorkingDir, ...mutableWritableDirs],
@@ -4805,8 +4790,8 @@ export class PiAgent extends BaseAgent {
             Boolean(opts.remoteHostId),
           );
           if (action.kind === 'file-write') {
-            action.resolvedPath = resolvedWritePath;
-            action.resolvedWritableRoots = resolvedWritableRoots;
+            action.resolvedPath = evidence.resolvedWritePath;
+            action.resolvedWritableRoots = evidence.resolvedWritableRoots;
           }
           const decision = await reviewAutoAction(turnPolicyForcePrompt || adopted
             ? toolAutoReviewAction(toolName, reviewInput,
@@ -9623,32 +9608,7 @@ export class PiAgent extends BaseAgent {
         sendPermissionResolution(piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
         return;
       }
-      const { toolName, input } = payload;
-      let resolvedCredentialPaths: string[] | null | undefined;
-      let resolvedWritePath: string | null | undefined;
-      let resolvedWritableRoots: string[] | null | undefined;
-      if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
-        resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
-          && payload.resolvedCredentialPaths.length <= 64
-          && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
-          ? payload.resolvedCredentialPaths as string[]
-          : null;
-      }
-      if (Object.hasOwn(payload, 'resolvedWritePath')) {
-        resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-          && payload.resolvedWritePath.length > 0
-          ? payload.resolvedWritePath
-          : null;
-      }
-      if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-        resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-          && payload.resolvedWritableRoots.length <= 64
-          && payload.resolvedWritableRoots.every(
-            (root) => typeof root === 'string' && root.length > 0,
-          )
-          ? payload.resolvedWritableRoots as string[]
-          : null;
-      }
+      const { toolName, input, resolvedCredentialPaths, resolvedWritePath, resolvedWritableRoots } = payload;
       const requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
       if (toolName === PI_QUESTION_PREFLIGHT_TOOL_NAME) {
         sendPermissionResolution(getPermissionCtx().isOrcaWorker?.()
@@ -9659,18 +9619,6 @@ export class PiAgent extends BaseAgent {
         || toolName === 'mcp__cindy_helper__manage_user_questions')) {
         sendPermissionResolution(piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL));
         return;
-      }
-      if (
-        (toolName === 'read' || toolName === 'grep' || toolName === 'find' || toolName === 'ls' || toolName === 'bash' || toolName === 'powershell')
-        && resolvedCredentialPaths === undefined
-      ) {
-        resolvedCredentialPaths = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
-        resolvedWritePath = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritableRoots === undefined) {
-        resolvedWritableRoots = null;
       }
       const {
         resolver,

@@ -952,8 +952,9 @@ async function requestDefaultUtilityText(
   const attempts: UtilityTextAttempt[] = [];
   const settle = (result: UtilityTextResult): UtilityTextResult => {
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
+    const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some(attempt => attempt.outputRejected);
     reportAuxiliaryChainOutcome?.(
-      result.ok
+      result.ok || predictionAnswered
         ? 'success'
         : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
     );
