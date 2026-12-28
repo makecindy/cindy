@@ -3914,7 +3914,7 @@ const hostAuxiliaryModels = createHostAuxiliaryModels({
 });
 
 const ipcLog = createLogger('host-ipc');
-const pluginMarketRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : hostPackageRegion();
+const pluginMarketRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
 const pluginMarketBaseUrl = () => {
   try {
     const realm = pluginMarketRealm();
