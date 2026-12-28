@@ -1219,6 +1219,7 @@ describe('git-review stageOps', () => {
     });
 
     it.skipIf(!canLinkFile)('discards an unchanged symlink-to-file capped too-large typechange and rejects external edits', async () => {
+      await runGit(['config', 'core.symlinks', 'true'], { cwd: repoPath });
       await fs.writeFile(path.join(repoPath, 'target.txt'), 'link-target\n');
       const linkPath = path.join(repoPath, 'link-entry.txt');
       await fs.symlink('target.txt', linkPath, 'file');

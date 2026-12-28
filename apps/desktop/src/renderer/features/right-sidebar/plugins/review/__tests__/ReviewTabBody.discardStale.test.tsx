@@ -43,10 +43,29 @@ class StubResizeObserver {
   disconnect() {}
 }
 
+const WAIT_FOR_TIMEOUT_MS = process.platform === 'win32' ? 15_000 : 4_000;
+
+function waitForReview<T>(callback: () => T | Promise<T>): Promise<T> {
+  return waitFor(callback, { timeout: WAIT_FOR_TIMEOUT_MS });
+}
+
 let tempRoots: string[] = [];
+let inFlightBackendOps = new Set<Promise<unknown>>();
 let originalOffsetHeight: PropertyDescriptor | undefined;
 let originalGetBoundingClientRect: typeof Element.prototype.getBoundingClientRect;
 let originalElectronAPI: unknown;
+
+function trackBackendOp<T>(promise: Promise<T>): Promise<T> {
+  const settled = promise.then(
+    () => {},
+    () => {},
+  );
+  inFlightBackendOps.add(settled);
+  void settled.finally(() => {
+    inFlightBackendOps.delete(settled);
+  });
+  return promise;
+}
 
 async function createTempRepo(prefix: string): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -90,52 +109,61 @@ function wireRealGitReviewBackend(getRepoRoot: () => string) {
   };
   const writeCommands = createReviewWriteCommands(deps);
   const gitReview = {
-    get: async (params: { sessionId: string; ignoreWhitespace?: boolean }) =>
-      readReviewData(params.sessionId, { ignoreWhitespace: params.ignoreWhitespace === true }, deps),
-    commits: async (params: { sessionId: string }) => ({
-      scope: makeScope(params.sessionId, getRepoRoot()),
-      baseRef: null,
-      baseOid: null,
-      headOid: null,
-      commits: [],
-      warning: null,
-    }),
-    discardFile: async (payload: unknown) => {
+    get: (params: { sessionId: string; ignoreWhitespace?: boolean }) =>
+      trackBackendOp(
+        readReviewData(params.sessionId, { ignoreWhitespace: params.ignoreWhitespace === true }, deps),
+      ),
+    commits: (params: { sessionId: string }) =>
+      trackBackendOp(
+        Promise.resolve({
+          scope: makeScope(params.sessionId, getRepoRoot()),
+          baseRef: null,
+          baseOid: null,
+          headOid: null,
+          commits: [],
+          warning: null,
+        }),
+      ),
+    discardFile: (payload: unknown) => {
       const parsed = parseTargets(payload) as ReturnType<typeof parseTargets> & {
         expectedRepoRoot?: string | null;
         ignoreWhitespace?: boolean;
       };
-      return (writeCommands.runReviewFileStageOperation as (
-        sessionId: string,
-        action: 'discard',
-        targets: typeof parsed.targets,
-        overrideDeps?: GitReviewDeps,
-        options?: { expectedRepoRoot?: string | null; ignoreWhitespace?: boolean },
-      ) => ReturnType<typeof writeCommands.runReviewFileStageOperation>)(
-        parsed.sessionId,
-        'discard',
-        parsed.targets.slice(0, 1),
-        deps,
-        { expectedRepoRoot: parsed.expectedRepoRoot, ignoreWhitespace: parsed.ignoreWhitespace },
+      return trackBackendOp(
+        (writeCommands.runReviewFileStageOperation as (
+          sessionId: string,
+          action: 'discard',
+          targets: typeof parsed.targets,
+          overrideDeps?: GitReviewDeps,
+          options?: { expectedRepoRoot?: string | null; ignoreWhitespace?: boolean },
+        ) => ReturnType<typeof writeCommands.runReviewFileStageOperation>)(
+          parsed.sessionId,
+          'discard',
+          parsed.targets.slice(0, 1),
+          deps,
+          { expectedRepoRoot: parsed.expectedRepoRoot, ignoreWhitespace: parsed.ignoreWhitespace },
+        ),
       );
     },
-    discardAll: async (payload: unknown) => {
+    discardAll: (payload: unknown) => {
       const parsed = parseTargets(payload) as ReturnType<typeof parseTargets> & {
         expectedRepoRoot?: string | null;
         ignoreWhitespace?: boolean;
       };
-      return (writeCommands.runReviewFileStageOperation as (
-        sessionId: string,
-        action: 'discard',
-        targets: typeof parsed.targets,
-        overrideDeps?: GitReviewDeps,
-        options?: { expectedRepoRoot?: string | null; ignoreWhitespace?: boolean },
-      ) => ReturnType<typeof writeCommands.runReviewFileStageOperation>)(
-        parsed.sessionId,
-        'discard',
-        parsed.targets,
-        deps,
-        { expectedRepoRoot: parsed.expectedRepoRoot, ignoreWhitespace: parsed.ignoreWhitespace },
+      return trackBackendOp(
+        (writeCommands.runReviewFileStageOperation as (
+          sessionId: string,
+          action: 'discard',
+          targets: typeof parsed.targets,
+          overrideDeps?: GitReviewDeps,
+          options?: { expectedRepoRoot?: string | null; ignoreWhitespace?: boolean },
+        ) => ReturnType<typeof writeCommands.runReviewFileStageOperation>)(
+          parsed.sessionId,
+          'discard',
+          parsed.targets,
+          deps,
+          { expectedRepoRoot: parsed.expectedRepoRoot, ignoreWhitespace: parsed.ignoreWhitespace },
+        ),
       );
     },
     stageFile: vi.fn(),
@@ -156,7 +184,7 @@ function wireRealGitReviewBackend(getRepoRoot: () => string) {
     branchDiff: vi.fn(),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = {
-    platform: 'darwin',
+    platform: process.platform,
     hostClientMode: false,
     gitReview,
     maker: {
@@ -216,6 +244,7 @@ function renderReviewTab(sessionId: string, workdir: string) {
 
 beforeEach(() => {
   tempRoots = [];
+  inFlightBackendOps = new Set();
   originalElectronAPI = (window as unknown as { electronAPI?: unknown }).electronAPI;
   (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = StubResizeObserver;
   (window as unknown as { ResizeObserver: unknown }).ResizeObserver = StubResizeObserver;
@@ -248,13 +277,16 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  while (inFlightBackendOps.size > 0) {
+    await Promise.allSettled(Array.from(inFlightBackendOps));
+  }
   if (originalOffsetHeight) {
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
   }
   Element.prototype.getBoundingClientRect = originalGetBoundingClientRect;
   (window as unknown as { electronAPI?: unknown }).electronAPI = originalElectronAPI;
   for (const dir of tempRoots) {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
   tempRoots = [];
 });
@@ -269,12 +301,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-tracked-stale', repo);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -282,7 +314,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText(/rightSidebar\.review\.staleDiff/)).toBeTruthy();
     });
     expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('base\nseen change\nunseen external edit\n');
@@ -297,12 +329,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-untracked-stale', repo);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -310,7 +342,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText(/rightSidebar\.review\.staleDiff/)).toBeTruthy();
     });
     expect(await fs.readFile(path.join(repo, 'fresh.txt'), 'utf8')).toBe('seen draft\nnew important lines\n');
@@ -327,12 +359,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-discard-all-partial', repo);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discardAll' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discardAll' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -340,7 +372,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(
         screen.getByText(/rightSidebar\.review\.actions\.partialFailure succeeded=1 failed=1/),
       ).toBeTruthy();
@@ -361,12 +393,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-binary-stale', repo);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -374,7 +406,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText(/rightSidebar\.review\.staleDiff/)).toBeTruthy();
     });
     expect(Buffer.compare(await fs.readFile(path.join(repo, 'logo.bin')), unseenBytes)).toBe(0);
@@ -390,12 +422,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-large-text-stale', repo);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -403,7 +435,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText(/rightSidebar\.review\.staleDiff/)).toBeTruthy();
     });
     const content = await fs.readFile(path.join(repo, 'big.txt'), 'utf8');
@@ -427,12 +459,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     const { rerender } = renderReviewTab('session-ui-repo-switch', repoA);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -447,7 +479,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText(/rightSidebar\.review\.staleDiff/)).toBeTruthy();
     });
     expect(discardFileSpy).not.toHaveBeenCalled();
@@ -470,12 +502,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => activeRepo);
     renderReviewTab('session-repo-switch', repoA);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' })).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discard' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
 
@@ -483,7 +515,7 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText(/rightSidebar\.review\.staleDiff/)).toBeTruthy();
     });
     expect(await fs.readFile(path.join(repoA, 'shared.txt'), 'utf8')).toBe('repoA-dirty\n');
@@ -502,17 +534,17 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-control', repo);
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getAllByRole('button', { name: 'rightSidebar.review.actions.discard' }).length).toBe(3);
     });
 
     fireEvent.click(screen.getAllByRole('button', { name: 'rightSidebar.review.actions.discard' })[0]);
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getAllByRole('button', { name: 'rightSidebar.review.actions.discard' }).length).toBe(2);
       const discardAllButton = screen.getByRole<HTMLButtonElement>('button', {
         name: 'rightSidebar.review.actions.discardAll',
@@ -522,12 +554,12 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     expect(await fs.readFile(path.join(repo, 'a.txt'), 'utf8')).toBe('a-base\n');
 
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.actions.discardAll' }));
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' })).toBeTruthy();
     });
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.discard.confirm.confirm' }));
 
-    await waitFor(() => {
+    await waitForReview(() => {
       expect(screen.getByText('rightSidebar.review.emptyTitle')).toBeTruthy();
     });
     expect(await fs.readFile(path.join(repo, 'b.txt'), 'utf8')).toBe('b-base\n');
