@@ -11759,6 +11759,8 @@
         "managingDeviceCaption": "Managing remotely",
         "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
+        "accountReconnect": "Account may need to be reconnected on {{device}}",
+        "accountReconnectInSource": "Account may need to be reconnected in the plugin that provides it on {{device}}",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
         "refresh": "Refresh Plugins",

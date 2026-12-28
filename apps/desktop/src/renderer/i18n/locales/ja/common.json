@@ -11696,6 +11696,8 @@
         "managingDeviceCaption": "リモートで管理中",
         "managingCloudCaption": "クラウド Cindy を管理中",
         "managingDescription": "変更はこのコンピューターに保存されます。",
+        "accountReconnect": "「{{device}}」でアカウントの再接続が必要な可能性があります",
+        "accountReconnectInSource": "アカウントの再接続が必要な可能性があります。「{{device}}」で、このアカウントを提供するプラグインから操作してください",
         "viewingTarget": "{{device}} にインストール済み",
         "unsupported": "{{device}} の Cindy は、まだリモート管理に対応していません。インストール済みプラグインはここで確認できます。インストール、更新、アンインストール、有効・無効の切り替え、設定、プロジェクト管理を行うには、そのコンピューターの Cindy を更新してください。",
         "refresh": "プラグインを再読み込み",

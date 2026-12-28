@@ -11696,6 +11696,8 @@
         "managingDeviceCaption": "正在遠端管理",
         "managingCloudCaption": "正在管理雲端 Cindy",
         "managingDescription": "變更將儲存在這台電腦上。",
+        "accountReconnect": "帳號可能需要在「{{device}}」上重新連線",
+        "accountReconnectInSource": "帳號可能需要重新連線，請在「{{device}}」上提供該帳號的插件中操作",
         "viewingTarget": "「{{device}}」的已安裝插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支援遠端管理。目前可檢視它的已安裝插件；如需安裝、升級、解除安裝、啟用、停用、設定或專案管理，請先在該電腦更新 Cindy。",
         "refresh": "重新整理插件",

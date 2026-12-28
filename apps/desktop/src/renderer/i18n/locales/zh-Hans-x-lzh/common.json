@@ -11682,6 +11682,8 @@
         "managingDeviceCaption": "方遥理",
         "managingCloudCaption": "方理云端 Cindy",
         "managingDescription": "变更将存于此机。",
+        "accountReconnect": "账号或须于「{{device}}」重新连接",
+        "accountReconnectInSource": "账号或须重新连接，请于「{{device}}」供此账号之法器中为之",
         "viewingTarget": "「{{device}}」已纳之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支持远程管理。今可观其已纳之法器；若欲安装、升级、卸载、启用、禁用、设置或理案，请先于彼机更新 Cindy。",
         "refresh": "重整法器",

@@ -11760,6 +11760,8 @@
         "managingDeviceCaption": "Fernverwaltung",
         "managingCloudCaption": "Verwaltung von Cloud Cindy",
         "managingDescription": "Änderungen werden auf diesem Computer gespeichert.",
+        "accountReconnect": "Konto muss möglicherweise auf {{device}} erneut verbunden werden",
+        "accountReconnectInSource": "Konto muss möglicherweise auf {{device}} in dem Plugin erneut verbunden werden, das es bereitstellt",
         "viewingTarget": "Auf {{device}} installiert",
         "unsupported": "Die Cindy-Version auf {{device}} unterstützt noch keine Fernverwaltung. Hier siehst du die installierten Plugins. Um Plugins zu installieren, zu aktualisieren, zu deinstallieren, zu aktivieren, zu deaktivieren oder zu konfigurieren und Projekteinstellungen zu verwalten, aktualisiere Cindy auf dem Zielcomputer.",
         "refresh": "Plugins aktualisieren",

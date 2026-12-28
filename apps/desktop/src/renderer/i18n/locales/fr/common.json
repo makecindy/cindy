@@ -11868,6 +11868,8 @@
         "managingDeviceCaption": "Gestion à distance",
         "managingCloudCaption": "Gestion de Cloud Cindy",
         "managingDescription": "Les modifications sont enregistrées sur cet ordinateur.",
+        "accountReconnect": "Le compte doit peut-être être reconnecté sur {{device}}",
+        "accountReconnectInSource": "Le compte doit peut-être être reconnecté sur {{device}}, dans le plugin qui le fournit",
         "viewingTarget": "Installé sur {{device}}",
         "unsupported": "La version de Cindy sur {{device}} ne prend pas encore en charge la gestion à distance. Vous pouvez voir ici ses plugins installés. Pour installer, mettre à jour, désinstaller, activer, désactiver ou configurer des plugins et gérer les paramètres des projets, mettez à jour Cindy sur cet ordinateur.",
         "refresh": "Actualiser les plugins",
