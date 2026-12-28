@@ -1250,7 +1250,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     };
   }
 
-  async function publishWecom(markdown: string, check: Check): Promise<void> {
+  async function publishWecom(markdown: string, check: Check, beforeSend?: () => Promise<void>): Promise<void> {
     const { lease, assertOwner } = captureOwnerContext();
     const hold = ports.holdGeneration();
     const deliveryCheck = () => { check(); assertOwner(); };
@@ -1267,7 +1267,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       await notificationScope.run({
         owner: session.stamp.dataOwnerId!, holdGeneration: hold, signal: session.transportLife.signal,
         assertCurrent: writeCheck, assertDelivery: deliveryCheck,
-      }, () => live.service.publishMarkdown(markdown));
+      }, () => live.service.publishMarkdown(markdown, beforeSend));
     });
   }
 

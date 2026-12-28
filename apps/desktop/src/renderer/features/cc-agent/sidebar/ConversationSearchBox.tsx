@@ -1761,9 +1761,6 @@ function SearchResultRow({
       if (!canOpenMenu) return;
       event.preventDefault();
       event.stopPropagation();
-      if (resolvedSession.deviceLinkDeviceId) {
-        remoteProjectsStore.pinSessionOrigin(resolvedSession.deviceLinkDeviceId, resolvedSession.id);
-      }
       if (!isSharedTaskPeer(resolvedSession.deviceLinkDeviceId ?? '')) {
         prefetchDirtyWorktreeForRemoval(resolvedSession.id, resolvedSession.deviceLinkDeviceId);
       }

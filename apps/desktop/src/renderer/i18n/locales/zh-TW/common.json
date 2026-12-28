@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的電腦或 {{name}} 安排的其他電腦上執行，使用的是對方的登入和配額。對話內容和 Agent 讀取的檔案內容會經過 {{name}} 的電腦，並儲存在實際執行任務的那台電腦上。新建任務時在模型列表裡選擇它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，和用自己的供應商一樣。只對這台電腦生效。",
+        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，並允許一般專案使用本機專案記憶（不含個人與其他專案記憶）。只對這台電腦生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能儲存信任設定"
       },
@@ -1434,6 +1434,8 @@
     "permissionHint": "請在電腦的系統設定中允許螢幕錄製和輔助使用，然後重新連線。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援這台電腦目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫時無法使用，請重新連線。",
+    "standbyHint": "開啟後，結束 Cindy 仍可在背景待命。中斷連線只會結束本次連線，關閉此開關才會停止待命。",
+    "windowsStandbyHint": "開啟後，背景服務可在你登入 Windows 時自動啟動，結束 Cindy 後仍可待命。中斷連線只會結束本次連線，關閉此開關才會停止待命。",
     "backgroundService": "結束 Cindy 後，遠端桌面服務仍會在背景執行。關閉此開關即可停止服務。",
     "beingControlled": "桌面正在被遠端控制",
     "beingViewed": "桌面正在被遠端檢視",
@@ -2721,6 +2723,11 @@
         "wide": "寬螢幕",
         "width": "內容寬度",
         "hint": "依對話區扣除兩側留白後的寬度計算。窄欄會自動調整。"
+      },
+      "draftInputPosition": {
+        "label": "新對話輸入框位置",
+        "center": "置中",
+        "bottom": "底部"
       },
       "selectionMenuPlacement": {
         "label": "選中文字時的選單位置",
@@ -4944,6 +4951,7 @@
         "deleteConfirm": {
           "title": "刪除供應商？",
           "description": "刪除後，Cindy 將無法再使用「{{name}}」。歷史訊息會保留，之後可以重新新增。",
+          "sharedDescription": "刪除後，Cindy 將無法再使用「{{name}}」。歷史訊息會保留，之後可以重新新增。你分享給別人的使用權限也會一併停止，重新新增後需要再次分享。",
           "confirm": "刪除",
           "cancel": "取消"
         },
@@ -5624,6 +5632,7 @@
         "deleteFromCindy": "從 Cindy 移除",
         "deleteConfirmTitle": "從 Cindy 移除 Ollama？",
         "deleteConfirmBody": "只會移除 Cindy 中的連線。Ollama 裡已下載的模型仍在磁碟上，服務也不會停止。",
+        "deleteConfirmSharedBody": "只會移除 Cindy 中的連線。Ollama 裡已下載的模型仍在磁碟上，服務也不會停止。你分享給別人的使用權限也會一併停止，重新新增後需要再次分享。",
         "deleteModel": "刪除此模型",
         "deleteModelConfirmTitle": "刪除 {{name}}？",
         "deleteModelConfirmBody": "會從這台電腦刪除已下載的模型檔案，Cindy 裡也會一併移除。需要時可以重新下載。",
@@ -6628,6 +6637,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "singleCandidateHint": "只選了 1 個輔助候選。若內建審核模型和這個候選都無法判斷，這次操作就需要你確認。可新增備選模型。",
       "autoReviewBillingHint": "Cindy 應用程式的自動審核會先使用內建審核模型，再使用輔助模型：先是付費的 Cindy AI 審核模型，其次是可用的內建 OpenAI 訂閱審核模型。因此，只更換輔助模型並不能避免審核使用你的 Cindy AI 餘額。自訂輔助鏈只會在這些內建候選都無法使用後才會被嘗試。引擎自身的原生審核與此處的應用程式自動審核不同。",
       "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，請在模型供應商中停用 Cindy AI 供應商，並在自訂中選擇其他供應商的模型。停用供應商是全域的：該供應商的模型在所有地方都無法使用，不只是自動審核和輔助功能，自動推薦也無法使用。即便如此，可用的 OpenAI 訂閱審核模型仍會先於你的自訂備援被嘗試。",
       "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
@@ -11344,8 +11354,9 @@
         "includesHighRisk": "含高風險",
         "heroDownloads": "累計下載",
         "heroUsage": "累計使用",
-        "heroWeeklyUsage": "近 7 天使用",
-        "heroWeeklyUsageExplanation": "目前共享範圍內各版本近 7 天的工具呼叫次數。",
+        "heroWeeklyUsage": "近 7 天呼叫次數",
+        "heroWeeklyUsageExplanation": "Cindy 近 7 天記錄的各版本插件功能呼叫次數，包含自動呼叫及執行後失敗的呼叫。",
+        "pendingUpdate": "新版本 {{value}} 已下載。插件正在使用中，為避免中斷運作，將在閒置時自動更新。",
         "heroInstalledVersion": "已安裝版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11686,6 +11697,8 @@
         "managingDeviceCaption": "正在遠端管理",
         "managingCloudCaption": "正在管理雲端 Cindy",
         "managingDescription": "變更將儲存在這台電腦上。",
+        "accountReconnect": "帳號可能需要在「{{device}}」上重新連線",
+        "accountReconnectInSource": "帳號可能需要重新連線，請在「{{device}}」上提供該帳號的插件中操作",
         "viewingTarget": "「{{device}}」的已安裝插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支援遠端管理。目前可檢視它的已安裝插件；如需安裝、升級、解除安裝、啟用、停用、設定或專案管理，請先在該電腦更新 Cindy。",
         "refresh": "重新整理插件",
@@ -15693,6 +15706,7 @@
         "failed": "沒有送出",
         "edit": "編輯",
         "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息",
+        "awaitingConfirmation": "尚未確認送達，請勿重複傳送。",
         "waitingForFailed": "前面的訊息未能送出，這則訊息正在等待。"
       },
       "quote": {
@@ -16104,6 +16118,8 @@
         "readersFailed": "無法載入已讀名單",
         "readersHeading": "已讀",
         "readersOfTotal": "已讀 {{read}}/{{total}}",
+        "readersUnreadHeading": "未讀",
+        "readersRelevantNote": "僅顯示提及、參與及群組管理員",
         "readerUnknown": "未知成員",
         "invite": "邀請加入群聊",
         "groupCreated": "群聊已建立",
@@ -17937,8 +17953,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
           "autoReviewNoAvailableModel": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
-          "autoReviewUnavailable": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-          "autoReviewUnavailableWechat": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
+          "autoReviewUnavailable": "自動審批暫時無法給出判斷，這次操作需要由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
+          "autoReviewUnavailableWechat": "目前無法自動審批，這次操作需要由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
           "autoReviewConfirmUndelivered": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
           "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -18089,6 +18105,7 @@
           "allowOnce": "允許一次",
           "alwaysAllowForSession": "本任務總是允許",
           "deny": "拒絕",
+          "permissionIncomplete": "這裡沒有完整顯示這次操作的內容，請在 Cindy 中查看完整內容並處理。",
           "permissionTimeout": "等待授權逾時，已拒絕該權限請求"
         },
         "run": {
@@ -19599,7 +19616,7 @@
       "sessionApprovalHint": "本任務後續憑證操作不再額外確認；切換權限模式、計畫模式或結束 Cindy 後需再次確認。",
       "trustHint": "信任 {{name}} 後不再每次跳出確認",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）後不再每次跳出確認",
-      "trustScope": "只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
+      "trustScope": "同時允許一般專案使用本機專案記憶（不含個人記憶）。只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
       "trustAction": "信任並允許"
     },
     "mediaDownload": {
@@ -19840,7 +19857,8 @@
       "unavailable": "暫時無法使用",
       "engineMissing": "提供這個引擎的插件已停用或解除安裝",
       "worktreeUnsupported": "插件引擎暫不支援在 worktree 中新建任務，請取消勾選 worktree 後再傳送",
-      "modelChangeFailed": "未能切換模型"
+      "modelChangeFailed": "未能切換模型",
+      "speedChangeFailed": "未能變更速度"
     },
     "workspaceCapsule": {
       "popoverTitle": "任務工作區",
@@ -20075,6 +20093,7 @@
   "voiceInputOverlay": {
     "useOriginal": "採用原文",
     "rateLimited": "語音請求過於頻繁，請稍後再試。",
+    "localModelUnavailable": "本機辨識模型暫時無法使用，請在語音設定中重新下載，或關閉「一律用本機辨識」。",
     "status": {
       "listening": "語音輸入中",
       "submitting": "正在確認",
@@ -20493,6 +20512,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
+      "acpSpeedUnavailable": "插件引擎無法以所選速度執行此模型。請選擇其他速度後重試。",
       "targetModelWindowUnverified": "無法確認目標型號的視窗大小。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
       "remoteModelCatalogStale": "遠端模型目錄已過期。請選回原型號，或等目錄更新後再重試傳送。",
       "remoteModelCatalogUnchecked": "無法檢查遠端模型目錄。請選回原型號，或選擇視窗大小已確認的型號，再重試傳送。",
@@ -20894,6 +20914,7 @@
       "loading": "正在載入檔案…",
       "oversizeTitle": "檔案過大，無法預覽",
       "oversizeBody": "該檔案大小為 {{size}}，超過 {{limit}}MB 預覽上限。請使用系統預設應用程式開啟。",
+      "oversizeDownloadBody": "該檔案大小為 {{size}}，超過 {{limit}}MB 預覽上限。請下載到本機後查看。",
       "openInSystem": "用系統應用程式開啟",
       "closeHint": "或點選背景關閉"
     },
@@ -21519,8 +21540,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "遠端任務無法存取本機檔案/圖片附件。請直接貼上內容。",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
-      "AUTO_REVIEW_UNAVAILABLE": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
+      "AUTO_REVIEW_UNAVAILABLE": "自動審批暫時無法給出判斷，這次操作需要由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "目前無法自動審批，這次操作需要由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "遠端任務不能使用本機相容通道。請改用 Cindy AI，或在本機任務裡繼續。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 憑證尚未就緒（登入後由伺服器自動下發）。請稍候重試；若持續出現，請到 設定 → 模型供應商 檢查 Cindy AI 連線狀態。",
@@ -23316,6 +23337,7 @@
         "remoteNotSupported": "遠端任務的檔案在遠端機器上，此類型暫不支援預覽",
         "remoteOversize": "檔案過大，遠端任務暫不支援預覽",
         "cachedLocally": "已取回到本地，可用系統應用程式開啟",
+        "cachedProgram": "已取回到本機。遠端任務裡的程式和指令碼不會直接開啟",
         "openInSystem": "在系統中開啟",
         "revealFolder": "顯示所在資料夾"
       },
@@ -23336,6 +23358,7 @@
         "menuSave": "儲存",
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
+        "accessAcl": "無法保留原檔案的存取權限。請複製草稿，檢查檔案權限和 ACL 工具後重試。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
         "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
@@ -25051,6 +25074,7 @@
       "descriptionOutsideWorkdir": "以下路徑在當前任務的工作目錄之外。允許後，目前工具可以讀取或寫入該位置。",
       "descriptionOutsideRead": "以下路徑在當前任務的工作目錄之外。允許後，目前工具可以讀取該位置。",
       "descriptionOutsideWrite": "以下路徑在當前任務的工作目錄之外。允許後，目前工具可以寫入該位置。",
+      "sshLocalFiles": "這是 SSH 任務。以下路徑在執行 Cindy 的電腦上，不在遠端主機上。",
       "dirMeta": "{{count}} 個檔案 · {{size}}",
       "directory": "目錄",
       "allowDirs": "同時允許這些檔案所在目錄(本任務內同目錄媒體檔案不再詢問)",
@@ -25933,6 +25957,11 @@
     "noEvents": "尚無事件。建立任務並傳送訊息以檢視流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "沒找到你對這一步的明確要求。",
+      "guestNoRequest": "發起人不是你，訊息裡也沒說要做什麼。",
+      "guestMemory": "其他人想讀取或修改你儲存的記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已連線",
       "codexConnected": "ChatGPT 帳號已連線",
@@ -29690,6 +29719,16 @@
       "routeSettings": "智慧路由設定",
       "customEffort": "自訂",
       "restoreCustomEffort": "恢復自訂"
+    },
+    "recovery": {
+      "exhausted": "群組內沒有可接手的模型。可以換個模型再試。",
+      "budget": "自動復原次數已達上限，已停止切換。可以手動重試。",
+      "retryLimit": "此來源已達重試上限",
+      "visited": "本輪已試過",
+      "failed": "請求失敗",
+      "auth": "需要重新登入",
+      "refused": "模型拒絕了請求",
+      "location": "目前的任務無法使用此位置"
     },
     "why": {
       "expiringQuota": "還剩 {{left}}% 配額，{{reset}} 重設，先用它",

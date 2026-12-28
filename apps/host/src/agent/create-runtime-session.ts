@@ -49,7 +49,7 @@ export interface HostRuntimeSessionCreatePorts {
     hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;
   } | null;
   isPiSelectionInvalid(): boolean;
-  assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null): void;
+  assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null, agentDeviceId?: string | null): void;
   admitLocalRoute(opts: LocalRouteAdmissionOpts): Promise<void>;
   prepareDeviceAgentAccess?(agentDeviceId: string): Promise<() => void>;
   isDirectoryUnclaimed?(id: string, path: string): Promise<boolean>;
@@ -149,6 +149,7 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
     const agentDeviceId = opts.agentDeviceId || null;
     let assertAgentAccess: (() => void) | undefined;
     if (agentDeviceId) {
+      ports.assertProviderExecutionSupported(id, opts.providerId, stored?.sdkSessionId, agentDeviceId);
       if (review || !ports.prepareDeviceAgentAccess)
         throwRemoteTargetUnavailable(remoteTargetKindOf(opts)!, 'This execution route is not assembled in the Host yet');
       assertAgentAccess = await ports.prepareDeviceAgentAccess(agentDeviceId);

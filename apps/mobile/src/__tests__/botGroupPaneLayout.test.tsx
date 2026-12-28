@@ -28,6 +28,7 @@ vi.mock('react-native', async () => {
     },
   };
 });
+vi.mock('react-native-reanimated', () => ({ default: {} }));
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }) }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));

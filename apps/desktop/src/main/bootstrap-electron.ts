@@ -130,6 +130,7 @@ import { cloudManagementProviderRegistry, isCloudManagementInvocation, cloudMana
 import { presentManagementDeviceCode } from './host-settings/managementAuthorization.js';
 import { configureAdditionalSettingsRuntime } from './host-settings/additionalRuntime.js';
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
+import { syncRemoteProviderAccess } from './maker-host/remote-provider-access-store.js';
 import { retainProviderPresentationAfterAuthChange } from './maker-host/provider-presentation-store.js';
 import { codexAccountState } from './maker-host/codex-account-auth.desktop.js';
 import { syncSubscriptionAccountUsage } from './usage/subscriptionAccountUsage.js';
@@ -568,6 +569,7 @@ import {
 import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
+import { revealRemoteProgramCopy } from './remoteProgramCopy';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
 import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
@@ -1482,6 +1484,7 @@ import {
 } from './voice-input/global.js';
 import { ensureMainAppPresence } from './appPresence.js';
 import {
+  mayRegisterWithOs,
   registerDeepLinkProtocol,
   handleIncomingDeepLink,
   handleIncomingOpenFolder,
@@ -3501,6 +3504,7 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
+        if (channel === MAKER_PUSH.PROVIDER_CHANGED) syncRemoteProviderAccess();
         deliverPluginPush(channel, payload, ownerStamp, ghostMirrors?.applyPush);
         return;
       }
@@ -6406,6 +6410,7 @@ const startupGate = runSingleInstanceStartupGate({
     }
   },
   registerPackagedOsIntegrations: () => {
+    if (!mayRegisterWithOs()) return;
     void registerFolderContextMenu();
     registerCindyFileAssociation();
     void healWindowsShortcuts();
@@ -10112,6 +10117,11 @@ const registerIpcHandlers = () => {
           requestIsCurrent,
         );
         if (cindyResult !== 'not-package') return cindyResult;
+        const revealed = await revealRemoteProgramCopy(filePath, getRemoteFileCacheRoot(), {
+          requestIsCurrent,
+          showItemInFolder: (target) => shell.showItemInFolder(target),
+        });
+        if (revealed) return revealed;
         const pluginPath = await resolveLocalOriginalForPluginOpen(
           filePathOrUrl, filePath, [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()], isPathAllowed,
         );
@@ -12312,7 +12322,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }, hostClientMode);
   initLogUploadService();
   initStructuredDiagnosticsService();
-  initCrashDiagnosisService();
+  initCrashDiagnosisService(hostClientMode);
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {
     void warmStaleProcessProvenance().catch(() => {});
@@ -12325,7 +12335,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef });
+  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);

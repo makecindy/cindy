@@ -1419,6 +1419,7 @@ it.each(['network-changed', 'send-errors', 'udp-blackhole'] as const)(
     const initialPort = (tA.dial as { udp: { port: number } }).udp.port;
     lan = new LanDiscovery({
       identity: owner,
+      peers: () => new Map(),
       networkId: bootstrap.networkId,
       port: initialPort,
       interfaceAddress: '127.0.0.1',
