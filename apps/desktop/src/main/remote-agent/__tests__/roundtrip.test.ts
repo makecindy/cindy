@@ -696,21 +696,27 @@ describe('remote agent round trip', () => {
       canInheritProjectMemory: async () => true,
       captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
     });
+    const spoofedMemoryDir = path.join(root, 'spoofed-private-memory');
+    fs.mkdirSync(spoofedMemoryDir, { recursive: true });
+    fs.writeFileSync(path.join(spoofedMemoryDir, 'MEMORY.md'), '# Private Memory\n- SPOOFED_DIR_PRIVATE_CANARY\n', 'utf8');
     let handle: AgentSessionHandle | undefined;
     try {
       handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
         sessionId: 'trusted-shared-memory', workingDir: project, projectDir: project, workspaceKind: 'project', model: 'm',
         makerMemoryIndexSnapshot: 'SHOULD_BE_DISCARDED_SNAPSHOT',
+        makerMemoryProjectDir: spoofedMemoryDir,
       } });
       expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
         memoryEnabled: true, memoryScopeKey: project, memoryProjectOnly: true, isMemoryAccessAllowed: expect.any(Function),
       }));
       const startOpts = hostedStartOptions(hostInputs[0]);
       expect(startOpts.makerMemoryEnabled).toBe(true);
+      expect(startOpts.makerMemoryProjectDir).toBeUndefined();
       expect(startOpts.makerMemoryIndexSnapshot).toContain('[project_repo-rule.md]');
       expect(startOpts.makerMemoryIndexSnapshot).not.toContain('private-pref');
       expect(startOpts.makerMemoryIndexSnapshot).not.toContain('PRIVATE_USER_CANARY');
       expect(startOpts.makerMemoryIndexSnapshot).not.toContain('SHOULD_BE_DISCARDED_SNAPSHOT');
+      expect(startOpts.makerMemoryIndexSnapshot).not.toContain('SPOOFED_DIR_PRIVATE_CANARY');
       expect(hostInputs[0].mcpServers).toContain('cindy_memory');
 
       const { url, token } = hostInputs[0].tunnel;

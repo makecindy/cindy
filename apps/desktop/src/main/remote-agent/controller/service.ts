@@ -283,15 +283,16 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const opts: StartSessionOptions = { ...input.options };
     if (shared) {
       delete opts.makerMemoryIndexSnapshot;
-      if (opts.makerMemoryEnabled === true && !sharedTrusted()) {
-        opts.makerMemoryEnabled = false;
-        delete opts.makerMemoryScopeKey;
-        delete opts.makerMemoryProjectDir;
-      }
+      delete opts.makerMemoryScopeKey;
+      delete opts.makerMemoryProjectDir;
+      opts.makerMemoryEnabled = false;
     }
-    if (opts.makerMemoryEnabled === undefined && opts.sessionId && (!shared || sharedTrusted()) && !isScopedPeer(input.deviceId)
+    const allowProjectMemoryInheritance = shared
+      ? input.options.makerMemoryEnabled !== false && !input.options.makerMemoryScopeKey && sharedTrusted()
+      : opts.makerMemoryEnabled === undefined && !opts.makerMemoryScopeKey;
+    if (allowProjectMemoryInheritance && opts.sessionId && !isScopedPeer(input.deviceId)
       && !opts[LOCAL_AGENT_CLIENT] && !opts.botRuntimeProfile && !opts.makerMemorySwitchOwned
-      && !opts.makerMemoryScopeKey && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
+      && !opts.reviewMode && !opts.readOnlyTools && !opts.remoteHostId
       && opts.workspaceKind !== 'dialogue') {
       opts.makerMemoryEnabled = deps.makerMemory()?.isEnabled() === true
         && (await opts.isNewMakerTask?.() === true || await deps.canInheritProjectMemory?.(opts.sessionId) === true);
