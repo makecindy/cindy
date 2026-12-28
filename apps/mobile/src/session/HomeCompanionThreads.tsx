@@ -47,7 +47,7 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
             accessibilityRole="button"
             accessibilityLabel={ready ? `${t('groupChat.thread.title')}, ${title}` : label}
             disabled={!active || !query.online || pending}
-            onPress={() => ready ? onOpen(session, thread) : query.refresh()}
+            onPress={() => ready ? onOpen({ ...session, title: topicTitle ?? session.title }, thread) : query.refresh()}
             onLongPress={onLongPress}
             style={styles.nestedRow}
             testID={`home.teammateThread.${thread.sessionId}`}

@@ -22,7 +22,7 @@ export async function renameTopic(
   const owner = getMobileAuthOwner();
   const key = JSON.stringify([owner.accountKey, owner.generation, deviceId, session.id]);
   const confirmed = confirmedTitles.get(key) ?? {
-    title: remoteSessionStore.getSessions().find((row) => row.id === session.id)?.title ?? session.title,
+    title: remoteSessionStore.getDeviceSessions(deviceId).find((row) => row.id === session.id)?.title ?? session.title,
     writes: 0,
   };
   confirmed.writes += 1;

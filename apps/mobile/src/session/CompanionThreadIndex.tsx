@@ -57,10 +57,10 @@ function TopicRow({ deviceId, thread, online, onSelect }: {
   const rawPreview = typeof thread.lastMessagePreview === 'string' ? thread.lastMessagePreview : '';
   const preview = useMemo(() => parseMobileMarkdownInlines(rawPreview)
     .map(inline => inline.type === 'image' ? inline.alt : inline.text).join('').replace(/\s+/g, ' ').trim(), [rawPreview]);
-  const select = () => { if (available) onSelect(session); };
   return <TopicRenameMenu deviceId={deviceId} session={session} writable={online && available} testID={`companion.topic.menu.${thread.id}`}>
     {({ title: topicTitle, onLongPress }) => {
       const title = topicTitle || t('groupChat.thread.title');
+      const select = () => { if (available) onSelect({ ...session, title: topicTitle ?? session.title }); };
       if (hasTopicState(thread)) {
         const unread = topicUnread(thread);
         const messageAt = topicMessageAt(thread);
@@ -96,7 +96,7 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
   const router = useRouter();
   const focused = useIsFocused();
   const rows = useMemo(() => visible ? companionTopics(sessions) : [], [visible, sessions]);
-  const selection = useRef<{ task: RemoteSession; thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
+  const selection = useRef<{ thread: ProfileSession; owner: ReturnType<typeof getMobileAuthOwner> } | null>(null);
   useLayoutEffect(() => () => { selection.current = null; }, [deviceId, botId, focused, online]);
   const leaving = useRef(false);
   useEffect(() => () => onCoverChange?.(false), [onCoverChange]);
@@ -117,12 +117,12 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
       if (!selected || !focused || !online || !isMobileAuthOwnerCurrent(selected.owner)
         || !selected.thread.threadRoot) { onCoverChange?.(false); return; }
       leaving.current = true;
-      remoteSessionStore.upsertDeviceSession(deviceId, deviceName, selected.task);
-      router.push(companionThreadRoute(deviceId, deviceName, botId, selected.task.id,
+      router.push(companionThreadRoute(deviceId, deviceName, botId, selected.thread.id,
         selected.thread.threadRoot.rootSessionId, selected.thread.threadRoot.rootClientId));
     }}>
     {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} online={online} onSelect={task => {
-      selection.current = { task, thread, owner: getMobileAuthOwner() };
+      selection.current = { thread, owner: getMobileAuthOwner() };
+      if (focused && online) remoteSessionStore.upsertDeviceSession(deviceId, deviceName, task);
       onClose();
     }} />)}
     {visible && rows.length === 0 && <View style={styles.row}><Text style={styles.meta}>

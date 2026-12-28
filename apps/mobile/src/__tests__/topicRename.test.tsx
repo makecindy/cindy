@@ -69,7 +69,14 @@ vi.mock('@/session/RenameSessionModal', () => ({
       el('button', { type: 'button', 'data-testid': 'save', onClick: () => onConfirm(h.typed) })) : null;
   },
 }));
-const store = vi.hoisted(() => ({ rows: new Map<string, { id: string; title: string }>(), reseed: vi.fn(), upsert: vi.fn() }));
+const store = vi.hoisted(() => {
+  type Rows = Map<string, { id: string; title: string }>;
+  const rows: Rows = new Map();
+  const otherRows: Rows = new Map();
+  const on = (device: string) => device === 'mac' ? rows : otherRows;
+  return { rows, otherRows, on, reseed: vi.fn(),
+    upsert: vi.fn((device: string, _name: string, row: { id: string; title: string }) => { on(device).set(row.id, row); }) };
+});
 vi.mock('@/session/remoteSessionStore', async () => {
   const { createLatestWriteGuard, createPendingWriteTracker, createSessionWriteQueue } = await import('@/session/swipeRowRegistry');
   return {
@@ -77,10 +84,11 @@ vi.mock('@/session/remoteSessionStore', async () => {
     sessionMetaWriteQueue: createSessionWriteQueue(),
     sessionPendingWrites: createPendingWriteTracker(),
     remoteSessionStore: {
-      getSessions: () => [...store.rows.values()],
-      applySessionPatch: (_device: string, id: string, patch: object) => {
-        const row = store.rows.get(id);
-        if (row) store.rows.set(id, { ...row, ...patch });
+      getSessions: () => [...new Map([...store.rows, ...store.otherRows]).values()],
+      getDeviceSessions: (device: string) => [...store.on(device).values()],
+      applySessionPatch: (device: string, id: string, patch: object) => {
+        const row = store.on(device).get(id);
+        if (row) store.on(device).set(id, { ...row, ...patch });
       },
       requestReseed: store.reseed,
       upsertDeviceSession: store.upsert,
@@ -91,7 +99,7 @@ vi.mock('@/session/remoteSessionStore', async () => {
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { CompanionThreadIndex } from '@/session/CompanionThreadIndex';
 import { HomeCompanionThreads } from '@/session/HomeCompanionThreads';
-import { sessionMetaWriteGuard } from '@/session/remoteSessionStore';
+import { remoteSessionStore, sessionMetaWriteGuard } from '@/session/remoteSessionStore';
 import { clearRemoteCompanionQueryCache } from '@/session/useRemoteCompanionQuery';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -128,6 +136,7 @@ beforeEach(() => {
   clearRemoteCompanionQueryCache();
   titles = { a: 'First', b: 'Second' };
   store.rows.clear();
+  store.otherRows.clear();
   h.online = true;
   h.epoch = 1;
   h.typed = undefined;
@@ -270,6 +279,48 @@ describe('topic names on the phone', () => {
     expect(h.push).not.toHaveBeenCalled();
     expect(new Set(h.invoke.mock.calls.map(([, channel]) => channel)))
       .toEqual(new Set(['local-db:sessions:get-many', 'local-db:sessions:patch-meta']));
+  });
+
+  it.each([
+    ['the save finishes', 'Budget'],
+    ['another device renames it again', 'Trip budget'],
+  ])('opens a topic under its latest name when %s while the list closes', async (_event, latest) => {
+    let finish!: () => void;
+    patchMeta = (id, patch) => new Promise((resolve) => { finish = () => resolve({ id, title: patch.title }); });
+    await show(index());
+    await rename('First', 'Budget');
+    await act(async () => { row('Budget')!.click(); });
+    expect(store.rows.get('a')!.title).toBe('Budget');
+    expect(h.push).not.toHaveBeenCalled();
+    await act(async () => finish());
+    if (latest !== 'Budget') {
+      remoteSessionStore.applySessionPatch('mac', 'a', { title: latest });
+      await push('mac', 'a', latest);
+    }
+    await act(async () => h.sheetClosed!());
+    expect(h.push).toHaveBeenCalledOnce();
+    expect(store.rows.get('a')!.title).toBe(latest);
+  });
+
+  it('opens a topic from home under the name on its row while it is still saving', async () => {
+    let finish!: () => void;
+    patchMeta = (id, patch) => new Promise((resolve) => { finish = () => resolve({ id, title: patch.title }); });
+    const onOpen = vi.fn();
+    await show(el(HomeCompanionThreads, { deviceId: 'mac', botId: 'bot', rootSessionId: 'main', hasTasks: false, active: true, refreshKey: 0, onOpen }));
+    await rename('First', 'Budget');
+    await act(async () => { row('Budget')!.click(); });
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'a', title: 'Budget' }), expect.objectContaining({ sessionId: 'a' }));
+    await act(async () => finish());
+  });
+
+  it('restores the name from the computer that owns the topic when another has the same one', async () => {
+    patchMeta = async () => { throw new Error('read only'); };
+    store.rows.set('a', { id: 'a', title: 'First' });
+    store.otherRows.set('a', { id: 'a', title: 'Name on the other computer' });
+    await show(index());
+    await rename('First', 'Budget');
+    expect(store.rows.get('a')!.title).toBe('First');
+    expect(store.otherRows.get('a')!.title).toBe('Name on the other computer');
   });
 
   it('marks a task read that overlaps a rename as out of date', async () => {
