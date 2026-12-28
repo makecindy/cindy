@@ -2506,6 +2506,89 @@ test('an attachment pick is rejected while the draft record is pending after a f
   assert.equal(f.current().attachments.length, 0);
 });
 
+test('an accepted attachment survives a runtime restart before the debounce save', async () => {
+  const f = fixture({ richText: true });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-restart',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'saved.txt', bytes: 5 },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-restart')?.status, 'accepted');
+  assert.equal(f.writes.length, 0);
+  f.restart();
+  const result = await f.tool('get');
+  assert.equal(result?.ok, true);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'saved.txt'), true);
+  assert.equal(f.writes.length, 1);
+});
+
+test('an attachment pick is rejected when an in-flight autosave fails during its waiting render', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let holdSyncing = false;
+  let failSyncing = false;
+  const syncingStarted = Promise.withResolvers();
+  const releaseSyncing = Promise.withResolvers();
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    sendCard: async (card) => {
+      if (card.type === 'mail-draft-update' && card.draft?.state === 'syncing' && holdSyncing) {
+        holdSyncing = false;
+        syncingStarted.resolve();
+        await releaseSyncing.promise;
+        if (failSyncing) throw new Error('status unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'Pending' });
+  holdSyncing = true;
+  failSyncing = true;
+  const saving = f.advance(2000);
+  await syncingStarted.promise;
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-render-pending',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'late.txt', bytes: 6 },
+  });
+  await renderHeld.promise;
+  releaseSyncing.resolve();
+  await saving;
+  heldRender.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-render-pending')?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.current().attachments.length, 0);
+});
+
 test('a rejected attachment admission fails a waiting send', async () => {
   const selectStarted = Promise.withResolvers();
   const releaseSelect = Promise.withResolvers();

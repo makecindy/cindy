@@ -14,6 +14,7 @@ const MAX_CALL_ID_LENGTH = 128;
 const MAX_FINGERPRINT_BYTES = 4096;
 const MAX_LOCATOR_BYTES = 16 * 1024;
 const MAX_RECEIPT_BYTES = 32 * 1024;
+const MAX_PENDING_ATTACHMENTS_BYTES = 64 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VALID_STATES = new Set(['draft', 'pending', 'sent', 'deleted']);
 
@@ -27,6 +28,7 @@ export interface MailDraftRecord {
   callId: string;
   state: MailDraftRecordState;
   receipt?: Record<string, unknown>;
+  pendingAttachments?: unknown[];
   continuePending?: boolean;
   updatedAt?: number;
 }
@@ -143,6 +145,12 @@ export function parseMailDraftRecord(value: unknown): MailDraftRecord | null {
     const parsed = parseBoundedJson(value.receipt, MAX_RECEIPT_BYTES);
     if (!parsed.ok || !isPlainObject(parsed.value)) return null;
     record.receipt = parsed.value;
+  }
+  if (value.pendingAttachments !== undefined) {
+    if (!Array.isArray(value.pendingAttachments)) return null;
+    const parsed = parseBoundedJson(value.pendingAttachments, MAX_PENDING_ATTACHMENTS_BYTES);
+    if (!parsed.ok || !Array.isArray(parsed.value)) return null;
+    record.pendingAttachments = parsed.value;
   }
   if (value.continuePending !== undefined) {
     if (typeof value.continuePending !== 'boolean') return null;

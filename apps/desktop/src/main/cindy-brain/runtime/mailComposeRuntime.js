@@ -358,6 +358,9 @@ var cindyMail = (function () {
       });
       return values;
     }
+    function attachmentKey(file) {
+      return JSON.stringify([file?.path ?? null, file?.filename ?? null, file?.bytes ?? null, file?.sha256 ?? null, file?.contentId ?? null]);
+    }
     function hasQuote(fields) {
       return Boolean(fields?.quote?.trim() || fields?.quoteHtml?.trim());
     }
@@ -490,8 +493,10 @@ var cindyMail = (function () {
             }
             return false;
           }
-          mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) ? 0 : 1,
+          const pendingAttachments = Array.isArray(record.pendingAttachments) ? record.pendingAttachments : [];
+          mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) && !pendingAttachments.length ? 0 : 1,
             savedRevision: 0, savedAttachments: new Set(), callId, readBack, error: await conflictError(merged.conflicts),
+            ...(pendingAttachments.length ? { additions: [...pendingAttachments] } : {}),
             inputFields: local, conflictBase: merged.conflicts.length ? base : undefined,
             ...(restoreSend?.published && !restoreSend.cancelled ? { restoredPreparing: true } : {}) });
           return restoreSend?.cancelled ? 'cancelled' : true;
@@ -910,6 +915,12 @@ var cindyMail = (function () {
             if (result.execution === "not_executed") {
               if (additions.length && !result.stale) {
                 edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
+                if (Array.isArray(record.pendingAttachments)) {
+                  const failedKeys = new Set(additions.map(attachmentKey));
+                  const remaining = record.pendingAttachments.filter(a => !failedKeys.has(attachmentKey(a)));
+                  if (remaining.length) record.pendingAttachments = remaining;
+                  else delete record.pendingAttachments;
+                }
                 for (const file of additions) if (file.contentId) {
                   edit.fields.bodyHtml = edit.fields.bodyHtml.replace(new RegExp('<p><img src="cid:' + file.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^>]*></p>', 'g'), '');
                 }
@@ -937,6 +948,7 @@ var cindyMail = (function () {
             record.state = "sent";
             record.receipt = result.data.receipt;
             record.continuePending = !sourceCallId;
+            delete record.pendingAttachments;
             try {
               await mailRecords(function (records) {
                 records[key] = record;
@@ -977,6 +989,12 @@ var cindyMail = (function () {
           }
           const lostQuote = hasQuote(fields) && (!sameParent || (fields.quote && !observed.quote) || (fields.quoteHtml && !observed.quoteHtml));
           for (const file of additions) edit.savedAttachments?.add(file);
+          if (Array.isArray(record.pendingAttachments)) {
+            const savedKeys = new Set(additions.map(attachmentKey));
+            const remaining = record.pendingAttachments.filter(a => !savedKeys.has(attachmentKey(a)));
+            if (remaining.length) record.pendingAttachments = remaining;
+            else delete record.pendingAttachments;
+          }
           if (attachmentConflict || lostQuote || (clearingQuote && hasQuote(observed))) {
             record.fingerprint = edit.readBack.fingerprint;
             record.locator = edit.readBack.locator;
@@ -1546,14 +1564,12 @@ var cindyMail = (function () {
         );
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
-        if (edit.syncing) {
-          const currentRecord = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
-          if (!liveForAttachment())
-            return { ok: false, execution: 'not_executed', message: copy.failed };
-          if (currentRecord && currentRecord.state !== 'draft') {
-            edit.error = recordFailure(currentRecord.state);
-            return edit.error;
-          }
+        const currentRecord = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
+        if (!liveForAttachment())
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (currentRecord && currentRecord.state !== 'draft') {
+          edit.error = recordFailure(currentRecord.state);
+          return edit.error;
         }
         if (edit.savedAttachments?.has(message.mailAttachment))
           return { ok: true, accepted: true };
@@ -1570,6 +1586,22 @@ var cindyMail = (function () {
         }
         if (!(edit.additions || []).includes(message.mailAttachment) && !edit.savedAttachments?.has(message.mailAttachment))
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        try {
+          await mailRecords(function (records) {
+            const current = records[key];
+            if (!current || current.callId !== record.callId || current.state !== 'draft') return;
+            const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
+            if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment)))
+              current.pendingAttachments = [...pending, message.mailAttachment];
+          });
+        } catch (error) {
+          if (edit.revision === attachmentRevision) edit.revision = Math.max(previousRevision, edit.savedRevision);
+          edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+          if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
+          if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
+            edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };
       }
