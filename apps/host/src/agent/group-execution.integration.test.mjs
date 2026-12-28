@@ -1458,6 +1458,40 @@ for (const [name, terminal, status] of [
   assert.equal(posted.includes('Last message'), status === 'succeeded');
 });
 
+for (const [name, end, status] of [
+  ['posts the finished reply once when the engine rejects the stop', 'reply', 'succeeded'],
+  ['cancels once when a second stop succeeds after a rejected one', 'stop', 'cancelled'],
+  ['fails a turn that never ends after the engine rejects the stop', 'silence', 'failed'],
+]) test(name, async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  const requests = action => f.requests.filter(req => req.body?.action === action);
+  let running = true;
+  let rejected = true;
+  session.isTurnRunning = () => running;
+  session.wasStopRejected = () => rejected;
+  session.abort = async () => { running = false; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Last message', isFinal: true } });
+  await assert.rejects(f.queue().abortSession(session.id), /Stop request was rejected/);
+  await f.advance();
+  assert.equal(requests('cancel').length, 0);
+  assert.equal(execution.status, 'running');
+  if (end === 'reply') session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'turn-1', status: 'completed' } } });
+  if (end === 'stop') {
+    rejected = false;
+    await f.queue().abortSession(session.id);
+  }
+  if (end === 'silence') await f.advance(30_000);
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  await f.advance(30_000);
+  assert.equal(execution.status, status);
+  assert.equal(['complete', 'cancel', 'fail'].flatMap(requests).length, 1);
+  assert.equal(JSON.stringify(requests('complete').map(req => req.body.content)).includes('Last message'), end === 'reply');
+});
+
 test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
   const f = await fixture(t, { extraRooms: 1 });
   const otherRoom = f.rooms[1];

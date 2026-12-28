@@ -108,6 +108,9 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
   hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
 }
 
+const REJECTED_STOP_SETTLE_MS = 30_000;
+const STOP_REJECTED_MESSAGE = 'Stop request was rejected';
+
 export function createTurnExecutor(deps) {
   const turns = new Map();
   const pendingExclusiveTurns = new Map();
@@ -443,6 +446,16 @@ export function createTurnExecutor(deps) {
 
   function groupClientIdFor(turn) {
     return turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+  }
+
+  function failIfRejectedStopNeverEnds(sessionId, turn, session) {
+    clearTimeout(turn.rejectedStopTimer);
+    turn.rejectedStopTimer = setTimeout(() => {
+      if (turns.get(sessionId) !== turn || turn.terminal || !deps.isCurrent() || deps.isStoppingRuntime()
+        || session.isTurnRunning?.() !== false) return;
+      void finish(sessionId, turn, STOP_REJECTED_MESSAGE);
+    }, REJECTED_STOP_SETTLE_MS);
+    turn.rejectedStopTimer.unref?.();
   }
 
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
@@ -2218,6 +2231,11 @@ export function createTurnExecutor(deps) {
         const session = deps.getMaker()?.getSession(id);
         try {
           if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
+          if (turn && !turn.terminal && !turn.exclusiveReservation && turns.get(id) === turn
+              && groupClientIdFor(turn) && session?.wasStopRejected?.() === true) {
+            failIfRejectedStopNeverEnds(id, turn, session);
+            throw new Error(STOP_REJECTED_MESSAGE);
+          }
           if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
               && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
             const closed = await deps.getMaker().closeSessionIfCurrent(session);
