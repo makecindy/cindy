@@ -138,7 +138,7 @@ describe('permanent Bot model selection', () => {
     moveDuringPick = false;
     shadowed = false;
     await reconcile('old-chat');
-    expect(h.apply).toHaveBeenCalledExactlyOnceWith('old-chat', route, h.state.current);
+    expect(h.apply).toHaveBeenCalledExactlyOnceWith('old-chat', route, h.state.current, { preserveModelGroupBinding: true });
     expect(saved).toHaveBeenCalledOnce();
   });
 
@@ -298,7 +298,8 @@ describe('permanent Bot model selection', () => {
     expect(pickModelGroup).toHaveBeenLastCalledWith('night', expect.anything(), { dryRun: false });
     expect(h.apply).toHaveBeenCalledExactlyOnceWith('canonical',
       expect.objectContaining(pick ? { agentKind: 'claude-code', model: 'sonnet', providerId: 'sub' } : { agentKind: 'codex', model: 'luna' }),
-      h.state.current);
+      h.state.current,
+      { preserveModelGroupBinding: true });
     expect(commit).toHaveBeenCalledTimes(pick ? 1 : 0);
     await reconcile('canonical');
     expect(h.apply).toHaveBeenCalledOnce();
@@ -318,8 +319,60 @@ describe('permanent Bot model selection', () => {
     pickedModel = 'haiku';
     state.modelGroupsSignature = '[{"strategy":"cheapest"}]';
     await reconcile('lane');
-    expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current);
+    expect(h.apply).toHaveBeenLastCalledWith('lane', expect.objectContaining({ model: 'haiku' }), state.current, { preserveModelGroupBinding: true });
     expect(h.apply).toHaveBeenCalledTimes(2);
+  });
+  it('forwards preserveModelGroupBinding through createBotModelRouteApplier only for model-group routes', async () => {
+    const h = harness();
+    let current: Parameters<typeof h.apply>[1] = h.state.current;
+    let scheduledModelBaseline: string | null = null;
+    const stage = vi.fn(async (_id: string, route: Parameters<typeof h.apply>[1]) => {
+      current = { ...route };
+      return route;
+    });
+    const applier = createBotModelRouteApplier({
+      stage,
+      isIdle: () => true,
+      applyPendingSwitch: async () => {},
+      hasPendingSwitch: () => false,
+      onApplied: async () => {},
+    });
+    const baseline = JSON.stringify({
+      scopeId: 'sched-1',
+      agentKind: 'codex',
+      model: 'stale',
+      providerId: 'openai',
+      effort: null,
+      fastMode: false,
+    });
+    const picked = { agentKind: 'codex' as const, model: 'luna', providerId: 'openai-sub-b', effort: 'medium', fastMode: false };
+    const reconcile = createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner',
+      read: async () => ({ ...h.state, current, scheduledModelBaseline }),
+      apply: applier,
+      onSelectionAccepted: async () => true,
+      pickModelGroup: async () => ({ route: picked, commit: () => {} }),
+    });
+
+    await reconcile('static-lane');
+    expect(stage).toHaveBeenLastCalledWith('static-lane', expect.objectContaining({ providerId: 'xd' }), expect.anything());
+
+    h.state.chain = [{ harness: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false, modelGroup: 'group-codex' }];
+    current = { agentKind: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false };
+    await reconcile('group-lane');
+    expect(stage).toHaveBeenLastCalledWith('group-lane', picked, expect.anything(), { preserveModelGroupBinding: true });
+
+    current = { agentKind: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false };
+    await reconcile.restorePluginImDefault('group-im', () => {}, async () => 'restored');
+    expect(stage).toHaveBeenLastCalledWith('group-im', picked, expect.anything(), { preserveModelGroupBinding: true });
+
+    current = { agentKind: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false };
+    scheduledModelBaseline = baseline;
+    await expect(reconcile.recoverUnavailableBaseline('group-sched', baseline)).resolves.toBe(true);
+    expect(stage).toHaveBeenLastCalledWith('group-sched', picked, expect.anything(), {
+      preserveScheduledBaseline: true,
+      preserveModelGroupBinding: true,
+    });
   });
   it('reports an automatic source switch only after applying a changed route', async () => {
     const h = harness();

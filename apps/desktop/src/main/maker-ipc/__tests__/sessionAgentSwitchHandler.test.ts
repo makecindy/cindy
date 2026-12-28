@@ -2,7 +2,7 @@ import { admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmis
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
+import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice';
 import * as ownerContext from '../../ownerContext';
@@ -1736,7 +1736,7 @@ describe('same-engine selection at send', () => {
     return { deps, pending, apply, calls, row: () => row };
   }
 
-  it.each(['conflict', 'companion', 'manual', 'same-account', 'moved'] as const)(
+  it.each(['conflict', 'companion', 'model-group', 'manual', 'same-account', 'moved'] as const)(
     'checks the bound Codex thread before applying a staged source (%s)', async mode => {
       const h = selectionHarness();
       const target = 'openai-sub-12345678';
@@ -1747,6 +1747,45 @@ describe('same-engine selection at send', () => {
       });
       const owner = vi.spyOn(placement, 'accountProviderId').mockReturnValue(mode === 'moved' ? target : 'openai');
       try {
+        if (mode === 'model-group') {
+          const model = h.row().model!;
+          const commit = vi.fn();
+          const reconcile = createBotModelRouteReconciler({
+            ownerEpoch: () => 'owner',
+            read: async () => ({
+              chain: [{ harness: 'codex', model, providerId: 'openai', effort: 'medium', fastMode: false, modelGroup: 'group-codex' }],
+              current: { agentKind: 'codex', model, providerId: 'openai', effort: 'medium', fastMode: false },
+              hasRuntimeOverride: false,
+            }),
+            pickModelGroup: async () => ({
+              route: { agentKind: 'codex', model, providerId: target, effort: 'medium', fastMode: false },
+              commit,
+            }),
+            apply: createBotModelRouteApplier({
+              stage: async (_id, route, _current, options) => {
+                h.pending.set('s1', {
+                  sameAgentSelection: true,
+                  targetAgentKind: route.agentKind,
+                  model: route.model,
+                  providerId: route.providerId ?? undefined,
+                  configStaged: true,
+                  ...(options?.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+                });
+              },
+              isIdle: () => true,
+              applyPendingSwitch: async (id) => { await applyPendingAgentSwitchIfIdle(h.deps, id); },
+              hasPendingSwitch: (id) => !!h.pending.get(id),
+              onApplied: async () => {},
+            }),
+          });
+          await reconcile('s1');
+          expect(commit).toHaveBeenCalledOnce();
+          expect(h.apply).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ providerId: target, configStaged: true, preserveModelGroupBinding: true }),
+          );
+          expect(h.pending.get('s1')).toBeUndefined();
+          return;
+        }
         if (mode === 'companion') {
           const model = h.row().model!;
           let key: string | undefined;

@@ -40,7 +40,8 @@ interface BotRouteState {
 }
 
 interface RouteApplyOptions {
-  preserveScheduledBaseline: boolean;
+  preserveScheduledBaseline?: boolean;
+  preserveModelGroupBinding?: boolean;
 }
 
 export function botRouteAcceptsTaskEffort(
@@ -121,7 +122,7 @@ function sameRoute(a: RuntimeRoute, b: RuntimeRoute): boolean {
 }
 
 export function createBotModelRouteApplier(deps: {
-  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute): Promise<RuntimeRoute | void>;
+  stage(sessionId: string, route: RuntimeRoute, current: RuntimeRoute, options?: RouteApplyOptions): Promise<RuntimeRoute | void>;
   isIdle(sessionId: string): boolean;
   applyPendingSwitch(sessionId: string): Promise<void>;
   hasPendingSwitch(sessionId: string): boolean;
@@ -134,7 +135,7 @@ export function createBotModelRouteApplier(deps: {
       && !deps.isIdle(sessionId)) {
       throw new BotRouteWaitingForIdleError(() => deps.isIdle(sessionId));
     }
-    const resolved = await deps.stage(sessionId, route, current) ?? route;
+    const resolved = await (options ? deps.stage(sessionId, route, current, options) : deps.stage(sessionId, route, current)) ?? route;
     const attemptedAtIdle = deps.isIdle(sessionId);
     if (attemptedAtIdle) await deps.applyPendingSwitch(sessionId);
     if (deps.hasPendingSwitch(sessionId) || getSessionRuntimeControlSnapshot(sessionId).pending) {
@@ -322,9 +323,14 @@ export function createBotModelRouteReconciler(deps: {
           return;
         }
         const current = state.current;
+        const modelGroupRoute = Boolean(modelGroupPick || state.chain[0]?.modelGroup);
         const needsApply = !sameRoute(route, current) || !!(state.next && !sameRoute(route, state.next));
         try {
-          if (needsApply) await deps.apply(sessionId, route, current);
+          if (needsApply) {
+            await (modelGroupRoute
+              ? deps.apply(sessionId, route, current, { preserveModelGroupBinding: true })
+              : deps.apply(sessionId, route, current));
+          }
           if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
           if ((revisions.get(sessionId) ?? 0) !== revision) continue;
           if (previousKey === '') {
@@ -405,7 +411,9 @@ export function createBotModelRouteReconciler(deps: {
         if (!route || route.agentDeviceId) throwIpcError('PRECONDITION_FAILED', 'IM_LANE_REQUIRES_LOCAL_MODEL');
         try {
           if (!sameRoute(route, state.current) || (state.next && !sameRoute(route, state.next))) {
-            await deps.apply(sessionId, route, state.current);
+            await (modelGroupPick || state.chain[0]?.modelGroup
+              ? deps.apply(sessionId, route, state.current, { preserveModelGroupBinding: true })
+              : deps.apply(sessionId, route, state.current));
             assertCurrent();
           }
           const updated = await clearOverride();
@@ -462,13 +470,16 @@ export function createBotModelRouteReconciler(deps: {
       if (state.scheduledModelBaseline !== expectedBaseline || !baseline || baseline.pendingBotProfileVersion) {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery');
       }
-      let commitPick: (() => void) | undefined;
-      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { commitPick = pick.commit; });
+      let modelGroupPick: BotModelGroupPick | undefined;
+      const route = await withModelGroupPick(configuredRoute(state, ''), state.chain, state, (pick) => { modelGroupPick = pick; });
       assertCurrent();
       if (!route || !deps.onSelectionAccepted || state.isReadOnlyCopy?.()) return false;
       if (state.readOnlyProjectLane && isReadOnlyGroupEngineUnsupported(route)) return false;
       const key = configuredKey(state);
-      const resolved = await deps.apply(sessionId, route, state.current, { preserveScheduledBaseline: true }) ?? route;
+      const resolved = await deps.apply(sessionId, route, state.current, {
+        preserveScheduledBaseline: true,
+        ...(modelGroupPick || state.chain[0]?.modelGroup ? { preserveModelGroupBinding: true } : {}),
+      }) ?? route;
       assertCurrent();
       const latest = await deps.read(sessionId, 'apply');
       assertCurrent();
@@ -489,7 +500,7 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery cleanup');
       }
       assertCurrent();
-      commitPick?.();
+      modelGroupPick?.commit();
       configured.set(sessionId, key);
       return true;
     },
