@@ -519,6 +519,8 @@ export class DeviceLinkRegistrationRemovedError extends Error {}
 
 class RetiredUnwrittenRequest extends DeviceLinkError {}
 
+class TransportDisabledError extends DeviceLinkError {}
+
 const SCHEDULED_MODEL_RETRY_DELAY_MS = 350;
 
 export { DeviceLinkUnsentInvokeError } from './protocol.js';
@@ -900,6 +902,7 @@ export class DeviceLinkClient {
   private legacyInboundGeneration = 0;
   private pendingPresence: PresenceSetPayload | null = null;
   private presenceRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private presenceBlockedByPolicy = false;
 
   private statusHandlers = new Set<(s: DeviceLinkStatus) => void>();
   private staleLinkHandlers = new Set<(deviceId: string) => unknown>();
@@ -3863,7 +3866,19 @@ export class DeviceLinkClient {
     try {
       this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'presence-set', payload: patch });
       if (this.pendingPresence === patch) this.pendingPresence = null;
+      if (this.presenceBlockedByPolicy) {
+        this.presenceBlockedByPolicy = false;
+        this.log.info('presence-set resumed after transport policy denial');
+      }
     } catch (err) {
+      if (err instanceof TransportDisabledError) {
+        this.clearPendingPresence();
+        if (!this.presenceBlockedByPolicy) {
+          this.presenceBlockedByPolicy = true;
+          this.log.warn('presence-set dropped by transport policy code=CHANNEL_NOT_ALLOWED');
+        }
+        return;
+      }
       if (
         err instanceof DeviceLinkError
         && (err.code === 'BACKPRESSURE' || err.code === 'NOT_CONNECTED')
@@ -6596,7 +6611,7 @@ export class DeviceLinkClient {
 
   private assertTransportAllowed(): void {
     if (this.opts.transportAllowed?.() === false) {
-      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
+      throw new TransportDisabledError('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy');
     }
   }
 

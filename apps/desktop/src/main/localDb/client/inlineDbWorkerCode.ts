@@ -871,6 +871,16 @@ function skillUsageApplyMutation(readyDb, args) {
       readyDb.prepare('DELETE FROM skill_usage_sources WHERE analyzer_version = ? AND mtime_ms < ? AND raw_file_path NOT IN (SELECT raw_file_path FROM skill_usage_exposures)').run(analyzerVersion, recentSince);
     })();
   }
+  if (kind === 'carryForward') {
+    const fromVersion = expectString(payload.fromVersion, 'fromVersion');
+    const toVersion = expectString(payload.toVersion, 'toVersion');
+    const rawFilePaths = JSON.stringify(expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, 'rawFilePaths.' + index)));
+    return readyDb.transaction(() => {
+      readyDb.prepare('UPDATE skill_usage_exposures SET analyzer_version = ? WHERE analyzer_version = ? AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))').run(toVersion, fromVersion, rawFilePaths);
+      readyDb.prepare('UPDATE skill_usage_sources SET analyzer_version = ? WHERE analyzer_version = ? AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))').run(toVersion, fromVersion, rawFilePaths);
+    })();
+  }
   if (kind === 'promote') {
     const analyzerVersion = expectString(payload.analyzerVersion, 'analyzerVersion');
     return readyDb.transaction(() => {
@@ -1126,9 +1136,10 @@ function messageUpdateContent(readyDb, args) {
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const clientId = expectString(payload.clientId, 'clientId');
   const content = expectString(payload.content, 'content');
+  const visible = payload.unlessRewound === true ? ' AND rewind_at IS NULL' : '';
   return readyDb.transaction(() => {
     const changes = readyDb.prepare(
-      'UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?',
+      'UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?' + visible,
     ).run(content, sessionId, clientId).changes;
     if (changes > 0) {
       const row = readyDb.prepare(

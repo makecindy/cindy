@@ -73,7 +73,7 @@ describe('personal guest gate', () => {
     expect(await createPersonalGuestGate('feishu', () => 'x').admit(event(false), notify)).toBe(false);
     expect(await gate.admit(event(false, 'oc_other'), notify)).toBe(false);
 
-    gate.ownerSpoke(event(true));
+    await gate.ownerSpoke(event(true));
     expect(readImChatSettings('feishu', 'cli_bot', 'oc_g1')?.membersPaused).toBe(false);
     expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).toHaveBeenCalledTimes(1);
@@ -106,7 +106,7 @@ describe('personal guest gate', () => {
     const gate = createPersonalGuestGate('feishu', () => 'paused');
     const notify = vi.fn(async () => {});
     for (let i = 0; i < 9; i += 1) await gate.admit(event(false), notify);
-    gate.ownerSpoke(event(true));
+    await gate.ownerSpoke(event(true));
     for (let i = 0; i < 9; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
   });

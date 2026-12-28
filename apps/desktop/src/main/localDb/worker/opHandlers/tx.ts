@@ -95,6 +95,7 @@ import type {
   BotsCreateChannelLaneArgs,
   BotsCreateThreadLaneArgs,
 } from '../../client/tx/types.js';
+import { carryForwardSkillUsageSources } from '../../skillUsageCarryForward.js';
 
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
@@ -2218,6 +2219,15 @@ function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
     return;
   }
 
+  if (kind === 'carryForward') {
+    const fromVersion = expectString(payload.fromVersion, 'fromVersion');
+    const toVersion = expectString(payload.toVersion, 'toVersion');
+    const rawFilePaths = expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, `rawFilePaths.${index}`));
+    carryForwardSkillUsageSources(db, fromVersion, toVersion, rawFilePaths);
+    return;
+  }
+
   if (kind === 'promote') {
     const analyzerVersion = expectString(payload.analyzerVersion, 'analyzerVersion');
     db.transaction(() => {
@@ -2525,9 +2535,10 @@ function messageUpdateContent(db: Database.Database, args: unknown): { changes: 
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const clientId = expectString(payload.clientId, 'clientId');
   const content = expectString(payload.content, 'content');
+  const visible = payload.unlessRewound === true ? ' AND rewind_at IS NULL' : '';
   const transaction = db.transaction(() => {
     const changes = db
-      .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?')
+      .prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?' + visible)
       .run(content, sessionId, clientId).changes;
     if (changes > 0) {
       const row = db

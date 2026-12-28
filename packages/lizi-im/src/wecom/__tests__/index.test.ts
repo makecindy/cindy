@@ -2168,10 +2168,47 @@ describe("WecomIM routing and ownership", () => {
       expect(client.uploadMedia.mock.calls[0]?.[0].toString("utf8")).toBe(full);
     } else {
       expect(client.sendMessage).toHaveBeenNthCalledWith(1, "owner-1", {
-        msgtype: "markdown", markdown: { content: "Params\n```\n" + full + "\n```" },
+        msgtype: "markdown", markdown: { content: `[${messageId.slice(-4).toUpperCase()}]\nParams\n\`\`\`\n${full}\n\`\`\`` },
       });
     }
     expect(messageId).toBeTruthy();
+    await im.dispose();
+  });
+
+  it.each([
+    { name: "messages", head: "x".repeat(1000) },
+    { name: "files", head: "```" + "x".repeat(1000) },
+  ])("企业微信授权卡片原样显示命令: gives interleaved $name and their cards the same reference", async ({ head }) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const markdowns: string[] = [];
+    const titles: string[] = [];
+    client.sendMessage.mockImplementation(async (...args: unknown[]) => {
+      const message = args[1] as { markdown?: { content: string }; template_card?: { main_title: { title: string } } };
+      if (message.template_card) titles.push(message.template_card.main_title.title);
+      if (message.markdown && markdowns.push(message.markdown.content) === 1) await held;
+      return {};
+    });
+    const send = (name: string) => im.sendInteractiveCard(encodeWecomGroupLane("group-1"), {
+      title: name, body: "Params\n```\n" + head.slice(0, 800) + "…\n```",
+      buttons: [{ id: "allow", label: "Allow" }], verbatim: { text: head.slice(0, 800) + "…", full: head + name },
+    }, { deliverToOwnerDm: true });
+    const first = send("A");
+    await send("B");
+    release();
+    await first;
+    expect(titles.map((title) => title.slice(-1))).toEqual(["B", "A"]);
+    for (const title of titles) {
+      const reference = /^\[([0-9A-F]{4})\] /.exec(title)![1];
+      const file = client.uploadMedia.mock.calls.find(([, options]) => options.filename === `cindy-approval-${reference}.txt`);
+      const markdown = markdowns.find((text) => text.startsWith(`[${reference}]\n`));
+      expect(file?.[0].toString("utf8") ?? markdown).toContain(`x${title.slice(-1)}`);
+    }
     await im.dispose();
   });
 

@@ -41,10 +41,12 @@ export async function writeMessageContentRow(
   assertCommit?: () => void,
   remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
   toolResultIsError?: boolean | null,
+  unlessRewound?: boolean,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const serialized = safeStringify(content);
   return trackShownCardWrite(client, { sessionId, clientId, content: serialized }, () =>
-    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor, toolResultIsError));
+    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor,
+      toolResultIsError, unlessRewound));
 }
 
 async function writeSerializedContentRow(
@@ -56,8 +58,10 @@ async function writeSerializedContentRow(
   assertCommit: (() => void) | undefined,
   remoteReadCursor: { runId: string; offset: number; projectionIndex?: number } | undefined,
   toolResultIsError: boolean | null | undefined,
+  unlessRewound: boolean | undefined,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
+  let skipped = false;
   if (remoteReadCursor !== undefined || toolResultIsError !== undefined) {
     const meta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
     const update = drizzleForWrite(client, assertCommit).update(messages)
@@ -70,7 +74,10 @@ async function writeSerializedContentRow(
       .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
         eq(messages.role, remoteReadCursor !== undefined ? 'assistant' : 'tool_result'), isNull(messages.rewindAt)));
     if (!client.drizzleWithPreSend) assertCommit?.();
-    if ((await update.run()).changes === 0) return undefined;
+    if ((await update.run()).changes === 0) {
+      if (!unlessRewound) return undefined;
+      skipped = true;
+    }
   } else if (autoReviewAnswer !== undefined) {
     await db
       .update(messages)
@@ -86,7 +93,11 @@ async function writeSerializedContentRow(
           inArray(messages.role, ['ask_user', 'plan_review']),
         ),
       );
-  } else await client.tx('message.updateContent', { sessionId, clientId, content: serialized }, undefined, assertCommit);
+  } else {
+    const { changes } = await client.tx('message.updateContent',
+      { sessionId, clientId, content: serialized, ...(unlessRewound ? { unlessRewound } : {}) }, undefined, assertCommit);
+    skipped = unlessRewound === true && changes === 0;
+  }
   const [row] = await db
     .select({
       id: messages.id,
@@ -102,6 +113,10 @@ async function writeSerializedContentRow(
     .from(messages)
     .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId)))
     .limit(1);
+  if (skipped) {
+    if (row?.rewindAt != null) throwIpcError('PRECONDITION_FAILED', 'Message was undone');
+    return undefined;
+  }
   return row ? { ...row, content: serialized } : undefined;
 }
 

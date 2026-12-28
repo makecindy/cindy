@@ -2384,11 +2384,55 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     expect(review).not.toHaveBeenCalled();
   });
 
-  async function resolveDurableRequest(run: PiSubagentRunStatus, permissionMode: 'ask' | 'auto' | 'bypassPermissions') {
+  const readRequests = [
+    ['read', { path: 'notes.txt' }],
+    ['grep', { pattern: 'x', path: 'notes.txt' }],
+    ['find', { pattern: '*', path: 'notes' }],
+    ['ls', { path: 'notes' }],
+    ['bash', { command: 'cat < notes.txt' }],
+    ['powershell', { command: 'Get-Content notes.txt' }],
+  ] as const;
+  const credentialPath = '/fixture-home/.ssh/id_rsa';
+
+  it.each(readRequests.flatMap(([toolName, input]) => [
+    { toolName, input, evidence: 'credential', sent: { resolvedCredentialPaths: [credentialPath] }, reviewed: [credentialPath], status: 'credential-paths' },
+    { toolName, input, evidence: 'missing', sent: {}, reviewed: null, status: 'unverifiable' },
+    { toolName, input, evidence: 'malformed', sent: { resolvedCredentialPaths: credentialPath }, reviewed: null, status: 'unverifiable' },
+  ]))('confirms a durable Subagent $toolName with $evidence read evidence', async ({ toolName, input, sent, reviewed, status }) => {
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName, input, ...sent }, {}, 'input'), 'auto', 'ask',
+    );
+    expect(review).toHaveBeenCalledOnce();
+    const action = review.mock.calls[0]![0].action as { description: string };
+    expect(action).toMatchObject({ kind: 'other', requireConsent: true });
+    expect(JSON.parse(action.description)).toEqual({
+      toolName, input, resolvedCredentialPaths: reviewed, credentialEvidenceStatus: status,
+    });
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+  });
+
+  it.each([
+    ...readRequests.filter(([toolName]) => toolName !== 'bash' && toolName !== 'powershell'),
+    ['bash', { command: 'git status' }],
+  ] as const)('keeps an ordinary durable Subagent %s silent in Auto', async (toolName, input) => {
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName, input, resolvedCredentialPaths: [] }, {}, 'input'), 'auto', 'ask',
+    );
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+    expect(review).not.toHaveBeenCalled();
+    expect(resolver).not.toHaveBeenCalled();
+  });
+
+  async function resolveDurableRequest(
+    run: PiSubagentRunStatus,
+    permissionMode: 'ask' | 'auto' | 'bypassPermissions',
+    verdict: 'allow' | 'ask' = 'allow',
+  ) {
     useFakePollClock();
     const discovery = deferSubagentDiscovery(run);
     const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
-    const review = vi.fn(async () => ({ verdict: 'allow' as const }));
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict }));
     const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
     const handle = await new PiAgent(buildDeps({ reviewAutoPermissionAction: review }))
       .startSession({ ...opts(), permissionMode });

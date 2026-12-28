@@ -17,6 +17,7 @@ import { sendTextChunks } from "../sendTextChunks.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
 import type { ImFinalOutput, RichChannelIM } from "../channelIM.js";
 import { tt } from "../transportText.js";
+import { commandReference, referencedCommandFilename, withCommandReference } from "../verbatim.js";
 import type {
   IMAttachment,
   IMCardActionEvent,
@@ -150,6 +151,7 @@ interface CardRecord {
   target: DingTalkOutboundTarget;
   questionId: string | null;
   ownerDmNote: string | null;
+  commandReference: string | null;
   deliveredToOwnerDm: boolean;
   questionRespondentId: string | null;
   spec: InteractiveCardSpec;
@@ -442,18 +444,25 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const deliveredToOwnerDm = Boolean(opts?.deliverToOwnerDm && lane && this.ownerUserId);
     const replyLane = deliveredToOwnerDm ? this.ownerUserId : userId;
     const ownerDmNote = deliveredToOwnerDm && opts?.ownerDmNote?.trim() ? opts.ownerDmNote.trim() : null;
-    const visible = withOwnerDmNote(spec, ownerDmNote);
+    const reference = spec.verbatim && spec.verbatim.full !== spec.verbatim.text ? commandReference(randomUUID()) : null;
+    const visible = withCardContext(spec, ownerDmNote, reference);
     const record: Omit<CardRecord, "mode" | "questionId"> = {
       lane: userId,
       replyLane,
       chatId: lane?.conversationId ?? userId,
       target: this.resolveTarget(replyLane),
       ownerDmNote,
+      commandReference: reference,
       deliveredToOwnerDm,
       questionRespondentId: opts?.questionRespondentId?.trim() || null,
       spec: visible,
       closed: false,
     };
+    const ownerUserId = this.ownerUserId;
+    const assertDelivery = () => {
+      if (this.api !== api || this.ownerUserId !== ownerUserId) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
+    if (reference) await this.sendCompleteCommand(api, record.target, visible, reference, assertDelivery);
     const options = cardChoiceOptions(visible);
     let bodySent = false;
     if (visible.buttons.length > 0 && options && this.templates.question && !this.cardsUnavailable) {
@@ -462,7 +471,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       try {
         const text = questionCardText(visible);
         if (text.overflow) {
-          await this.sendMarkdownTo(api, record.target, text.overflow);
+          await this.sendMarkdownTo(api, record.target, text.overflow, assertDelivery);
           bodySent = true;
         }
         await api.createAndDeliverCard(record.target, {
@@ -470,10 +479,11 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
           outTrackId,
           params: questionCardParams({ questionId, title: text.title, desc: text.desc, options }),
           callback: true,
-        });
+        }, assertDelivery);
         this.rememberCard(outTrackId, { ...record, mode: "question", questionId });
         return { messageId: outTrackId };
       } catch (error) {
+        assertDelivery();
         this.noteCardFailure(error);
       }
     }
@@ -485,17 +495,18 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
           outTrackId,
           params: aiCardParams(cardContent(cardMarkdown(visible)), "finished"),
           callback: false,
-        });
+        }, assertDelivery);
         this.rememberCard(outTrackId, { ...record, mode: "ai", questionId: null });
         return { messageId: outTrackId };
       } catch (error) {
+        assertDelivery();
         this.noteCardFailure(error);
       }
     }
     const messageId = newOutTrackId("t");
     await this.sendMarkdownTo(api, record.target, visible.buttons.length > 0
       ? textChoicePrompt(bodySent ? { ...visible, body: "" } : visible)
-      : cardMarkdown(visible));
+      : cardMarkdown(visible), assertDelivery);
     this.rememberCard(messageId, { ...record, mode: "text", questionId: null });
     if (visible.buttons.length > 0) this.textChoices.set(replyLane, messageId);
     return { messageId };
@@ -510,7 +521,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const api = this.api;
     if (!record || !api) return;
     const previous = record.spec;
-    const visible = withOwnerDmNote(spec, record.ownerDmNote);
+    const visible = withCardContext(spec, record.ownerDmNote, record.commandReference);
     record.spec = visible;
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId.trim() || null;
@@ -836,15 +847,36 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     api: DingTalkApiClient,
     target: DingTalkOutboundTarget,
     markdown: string,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const text = markdown.trim();
     if (!text) return;
     const chunks = hasSupportedMarkdown(text) ? chunkMarkdownText(text) : null;
     if (chunks) {
-      await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk));
+      await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk, assertCurrent));
       return;
     }
-    await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk));
+    await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk, assertCurrent));
+  }
+
+  private async sendCompleteCommand(
+    api: DingTalkApiClient,
+    target: DingTalkOutboundTarget,
+    { title, verbatim }: InteractiveCardSpec,
+    reference: string,
+    assertDelivery: () => void,
+  ): Promise<void> {
+    if (!verbatim) return;
+    const text = [title?.trim(), verbatim.full].filter(Boolean).join("\n\n");
+    if (text.length <= OUTBOUND_CHUNK_SIZE) {
+      await api.sendText(target, text, assertDelivery);
+    } else {
+      const bytes = Buffer.from(verbatim.full, "utf8");
+      const fileName = referencedCommandFilename(reference);
+      const mediaId = withMediaPrefix(await api.uploadMedia("file", bytes, fileName, "text/plain"));
+      await api.sendMessage(target, "sampleFile", { mediaId, fileName, fileType: "txt" }, assertDelivery);
+    }
+    assertDelivery();
   }
 
   private rememberCard(messageId: string, record: CardRecord): void {
@@ -1732,8 +1764,12 @@ function withMediaPrefix(mediaId: string): string {
   return mediaId.startsWith("@") ? mediaId : `@${mediaId}`;
 }
 
-function withOwnerDmNote(spec: InteractiveCardSpec, note: string | null): InteractiveCardSpec {
-  return note ? { ...spec, body: `${note}\n\n${spec.body}` } : spec;
+function withCardContext(spec: InteractiveCardSpec, note: string | null, reference: string | null): InteractiveCardSpec {
+  return {
+    ...spec,
+    ...(note ? { body: `${note}\n\n${spec.body}` } : {}),
+    ...(reference ? { title: withCommandReference(spec.title, reference) } : {}),
+  };
 }
 
 function cardContent(markdown: string): string {

@@ -205,8 +205,7 @@ export function imChatMembersAllowed(
 ): boolean {
   const explicit = readImChatSettings(channel, botId, chatId, rootPath)?.members;
   if (typeof explicit === 'boolean') return explicit;
-  if (IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel)) return true;
-  return IM_CHAT_LEGACY_MEMBER_CHANNELS.includes(channel) && !isImChatMembersSeeded(channel, botId, rootPath);
+  return IM_CHAT_TRANSPORT_MEMBER_CHANNELS.includes(channel);
 }
 
 export function imChatMemberGrant(channel: ImChatSettingsChannel, botId: string, chatId: string): string | undefined {

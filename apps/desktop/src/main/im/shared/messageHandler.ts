@@ -119,7 +119,7 @@ export function createMessageHandler(
 
     if (options.guestGate && event.speaker) {
       if (event.speaker.isOwner === true) {
-        if (!prepareDurableReceipt) options.guestGate.ownerSpoke(event);
+        if (!prepareDurableReceipt) await options.guestGate.ownerSpoke(event);
       } else if (!prepareDurableReceipt && !(await options.guestGate.admit(event, async (text) => {
         await im.sendMarkdownText(event.senderId, text, { threadTs: event.scopeKey });
       }))) {
@@ -686,7 +686,7 @@ export function createMessageHandler(
       applyGate: async (event, messageId) => {
         if (turnRunner.companionBotIdFor?.(event.contextId)) return true;
         if (event.speaker?.isOwner) {
-          options.guestGate?.ownerSpoke(event);
+          await options.guestGate?.ownerSpoke(event);
           return true;
         }
         return options.guestGate?.admit(event, async text => {
