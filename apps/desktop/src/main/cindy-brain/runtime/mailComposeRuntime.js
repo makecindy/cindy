@@ -1561,7 +1561,7 @@ var cindyMail = (function () {
             scheduleMailSave(key, record.callId, copy.failed);
           await showMailDraft({ callId: record.callId }, selected, edit.readBack, note, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
         };
-        await showMailDraft(
+        const waitingShown = await showMailDraft(
           { callId: record.callId },
           selected,
           edit.readBack,
@@ -1575,12 +1575,18 @@ var cindyMail = (function () {
         );
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (!waitingShown && liveForAttachment() && !edit.error && !edit.savedAttachments?.has(message.mailAttachment) && edit.revision === attachmentRevision) {
+          await rollbackAttachment(copy.failed);
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        }
         let currentRecord;
         try {
           currentRecord = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
         } catch (error) {
           if (!liveForAttachment())
             return { ok: false, execution: 'not_executed', message: copy.failed };
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
           await rollbackAttachment(copy.failed);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }

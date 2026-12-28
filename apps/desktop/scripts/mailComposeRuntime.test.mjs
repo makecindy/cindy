@@ -2680,6 +2680,90 @@ test('an attachment pick cleans the card when the post-render record read fails'
   assert.equal(f.writes.length, 0);
 });
 
+test('an attachment pick is rejected when its waiting card is not published', async () => {
+  let blockWaiting = false;
+  const f = fixture({
+    richText: true,
+    sendCard: (card) => {
+      if (blockWaiting && card.type === 'mail-draft-update' && card.draft?.status === '修改已保留，等待同步') {
+        blockWaiting = false;
+        return { ok: false };
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  blockWaiting = true;
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-waiting-unpublished',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  assert.deepEqual(
+    f.receipts.find((item) => item.clickId === 'attach-waiting-unpublished'),
+    { type: 'card-action-ack', clickId: 'attach-waiting-unpublished', status: 'rejected', note: '未能完成，请先核对邮箱中的草稿和已发送邮件。' },
+  );
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), false);
+  assert.equal(f.records()['card-call']?.pendingAttachments, undefined);
+  await f.advance(2000);
+  assert.equal(f.writes.some((write) => write.attachments.some((file) => file.filename === 'b.png')), false);
+});
+
+test('a flushed inline image stays accepted when the post-render record read fails', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let failRecordRead = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    sendCard: (card) => {
+      if (failRecordRead && card.type === 'mail-draft-records' && card.op === 'read') {
+        failRecordRead = false;
+        throw new Error('record read unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-flush-read-fail',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await renderHeld.promise;
+  await f.tool('get');
+  failRecordRead = true;
+  heldRender.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-flush-read-fail')?.status, 'accepted');
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), true);
+  await f.advance(2000);
+  assert.equal(f.writes.filter((write) => write.attachments.some((file) => file.filename === 'b.png')).length, 1);
+});
+
 test('an attachment pick reconciles a save that starts during failed pending storage', async () => {
   let armRender = false;
   let holdRender = false;
