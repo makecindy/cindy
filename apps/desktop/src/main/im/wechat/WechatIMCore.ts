@@ -7,7 +7,7 @@ import type { DomesticImScope } from '../domesticImOwnershipCore.js';
 import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
-import { attributeImQuestion } from '../shared/interactionCardModel';
+import { attributeImQuestion, resolveQuestionTextAnswer } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -2808,11 +2808,9 @@ function parseWechatInteractionReply(
   }
   const question = request.questions[0];
   if (!question) return { kind: 'ask_user_question', answers: {} };
-  const index = Number.parseInt(text, 10);
-  const option = Number.isInteger(index) && index >= 1 ? question.options?.[index - 1] : undefined;
   return {
     kind: 'ask_user_question',
-    answers: { [question.question]: option?.label ?? text },
+    answers: { [question.question]: resolveQuestionTextAnswer(question, text) },
   };
 }
 

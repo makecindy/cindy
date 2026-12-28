@@ -90,6 +90,42 @@ describe('dingtalk text interactions', () => {
     });
   });
 
+  it('only maps exact option numbers and keeps digit-prefixed free text verbatim', async () => {
+    const question = {
+      question: '什么时候上线？',
+      options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+    };
+    const request = {
+      kind: 'ask_user_question' as const,
+      requestId: 'request-exact-option',
+      questions: [question],
+    };
+
+    expect(__testing.parseQuestionAnswer(question, '1')).toBe('今天');
+    expect(__testing.parseQuestionAnswer(question, ' 2 ')).toBe('明天');
+    expect(__testing.parseQuestionAnswer(question, '0')).toBe('0');
+    expect(__testing.parseQuestionAnswer(question, '99')).toBe('99');
+    expect(__testing.parseQuestionAnswer(question, '下周')).toBe('下周');
+
+    for (const freeText of ['3 天后再上线', '1个都不要', '2点前必须完成', '1.5 小时后', '+1', '2\n顺便加日志']) {
+      expect(__testing.parseQuestionAnswer(question, freeText)).toBe(freeText);
+      expect(__testing.parseInteractionReply(request, freeText)).toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': freeText },
+      });
+      const im = {
+        sendText: vi.fn(async () => {}),
+        requestTextReply: vi.fn(async <T>(_u: string, _p: string, parse: (text: string, isOwner?: boolean) => T | null) =>
+          parse(freeText, true) as T),
+      } as unknown as DingTalkIM;
+      await expect(handleDingTalkTextInteraction(im, 'owner-1', request)).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: { '什么时候上线？': freeText },
+        answeredBy: { kind: 'owner' },
+      });
+    }
+  });
+
   it('asks multiple questions one at a time', async () => {
     const replies = ['2', 'custom'];
     const requestTextReply = vi.fn(

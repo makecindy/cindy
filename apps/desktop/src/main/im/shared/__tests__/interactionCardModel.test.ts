@@ -16,6 +16,7 @@ import { createCardBuilders } from '../cardBuilders';
 import {
   buildAskAnswerDecision,
   buildAskAnswersDecision,
+  resolveQuestionTextAnswer,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
   isAlwaysAllowPermissionDecision,
@@ -725,5 +726,34 @@ describe('授权卡片完整、原样显示命令', () => {
     for (const spec of [card, resolved]) {
       expect(stripTelegramHtmlTags(layoutTelegramCard(spec).html)).toContain(`\n${command}`);
     }
+  });
+});
+
+describe('resolveQuestionTextAnswer', () => {
+  const question = {
+    options: [{ label: '今天' }, { label: '明天' }, { label: '取消上线' }],
+  };
+
+  it('maps only exact in-range option numbers and preserves free text', () => {
+    expect(resolveQuestionTextAnswer(question, '1')).toBe('今天');
+    expect(resolveQuestionTextAnswer(question, ' 2 ')).toBe('明天');
+    expect(resolveQuestionTextAnswer(question, '3')).toBe('取消上线');
+    for (const verbatim of [
+      '3 天后再上线',
+      '1个都不要',
+      '2点前必须完成',
+      '1.5 小时后',
+      '+1',
+      '-1',
+      '1e2',
+      '2\n补充说明',
+      '0',
+      '99',
+      '99999999999999999999999',
+      '下周',
+    ]) {
+      expect(resolveQuestionTextAnswer(question, verbatim)).toBe(verbatim);
+    }
+    expect(resolveQuestionTextAnswer({}, '1')).toBe('1');
   });
 });

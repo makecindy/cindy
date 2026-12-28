@@ -112,6 +112,17 @@ export function buildAskAnswerDecision(
   return { kind: 'ask_user_question', answers: { [questionText]: answerText } };
 }
 
+export function resolveQuestionTextAnswer(
+  question: Pick<AskUserQuestionItem, 'options'>,
+  rawText: string,
+): string {
+  const text = rawText.trim();
+  if (!/^\d+$/.test(text)) return text;
+  const index = Number(text);
+  const option = Number.isSafeInteger(index) && index >= 1 ? question.options?.[index - 1] : undefined;
+  return option?.label ?? text;
+}
+
 type ImQuestionDecision = Extract<InteractionDecision, { kind: 'ask_user_question' }>;
 
 export function attributeImQuestion(decision: ImQuestionDecision, isOwner?: boolean): ImQuestionDecision;
