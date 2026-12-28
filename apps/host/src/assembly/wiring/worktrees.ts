@@ -7,6 +7,7 @@ import type { HostWorktreeLifecycle } from '../../agent/worktree-lifecycle.ts';
 import type { createPlatformClientBridge } from '../../platform/client-bridge.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import type { HostAssemblySources } from '../context.js';
+import { wireDeviceMediaSource } from '../device-media.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface WorktreesServices extends Pick<SharedWiringServices,
@@ -44,6 +45,7 @@ export function wireWorktrees(ports: WorktreesServices) {
       serverApi: ports.serverApi, onHold: ports.profileHolds.subscribe, onOwnerStop: ports.ownerBoundary.onStop,
     },
     gitReview: wireGitReviewSource(ports),
+    ...wireDeviceMediaSource(ports),
     projectImports: { onOwnerStop: ports.ownerBoundary.onStop },
     worktreeAutomationMount: {
       sessionControl: ports.sessionControlAdmission,

@@ -175,6 +175,14 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
 
+### 插件引擎的速度档位
+
+`PUT /harnesses` 的模型可选字段 `speeds` 取 `standard`、`fast`、`ultrafast` 的子集，宿主按此顺序去重；仅有标准速度时省略。旧宿主忽略该字段，未声明的旧插件只有标准速度。跨设备引擎目录原样携带规范化后的 `speeds`，旧控制端忽略，旧执行端不返回，因此不会显示速度开关。
+
+会话中的档位以 ACP `category: "speed"` 的配置项为准，缺少分类时按 `id: "speed"` 识别。任务、草稿、自动化和协作成员沿用既有 `fastMode` / `fast` 字段，不新增通道。用户显式选择模型不支持的档位时返回 `INVALID_PARAMS`，消息带 `[ACP_SPEED_UNAVAILABLE]`；沿用旧偏好时收敛到该模型的合法档位。插件发起任务的路由配置仍要求标准速度，兼容旧手机的校验。
+
+调用方默认带上的 `fastMode: false` 不算显式选择标准速度：模型没有标准档时收敛到它提供的档位。只有直接切换速度或运行时指令明确要求标准速度时才报错。`maker:set-model` 带 `taskChoice` 且模型未变时，`false` 保留任务已有速度，因此旧手机只改思考档位不会关掉加速。跨设备启动插件引擎时 `fastMode` 可为 `ultrafast`，旧执行端忽略该值并以默认速度启动。会话准入用 `fastMode` 表示用户直接指定的速度，用 `carriedFastMode` 表示继承、已保存或自动选路带来的速度；后者以及 `configStaged` 的切换一律收敛。模型声明只有 `standard` 时覆盖此前从会话学到的加速档。远程创建协作成员时，请求可带 `fastModeCarried: true`，表示 `fastMode` 只是偏好；旧执行端忽略该标记，仍按显式速度处理。手机创建插件引擎成员时用 `carriedFast` 传递角色里保存的速度，旧宿主忽略该字段并以标准速度创建。供应商分享的访客看不到 `speeds`，执行端固定用标准速度启动，并拒绝访客切换到加速档位。
+
 ## 本机 Cindy AI 模型转发
 
 `hostModelRouting` 的 `providers` 可显式包含 `xd`（省略时也按协议匹配），用于在 ACP 插件引擎中使用内置 Cindy AI 模型。由任务所在电脑（Desktop 或 Node Host）本地代理转发，不支持 SSH 工作区；其他内置供应商不因此开放。宿主按当前 Cindy AI 目录解析当次模型与协议：`anthropic-messages` 注入 `x-api-key` 与 `Authorization: Bearer`，`openai-responses`、`openai-chat`（含 `openai-completions` 映射）和 `google-generative-ai` 注入 `Authorization: Bearer`。代理沿用现有 `CINDY_HOST_MODEL_PROXY_*` 契约与撤销机制，每次请求重读当前网关 Key 与端点；账号、Key、端点或模型失效立即拒绝请求并撤销代理，上游 401 触发 Key 失效报告。ACP 回执按网关定价估算并以 `cindy-ai` 归因，不记入插件账号订阅额度。旧宿主因原有供应商白名单忽略 `xd`，插件仍按自身登录方式运行；不新增 ACP 方法、`ghost.json` 字段、通道或数据库迁移。
@@ -258,6 +266,10 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - Desktop 在 `maker:get-capabilities` 申报可选布尔位 `supportsOrcaWorkerProject: true`。新桌面控制端只有收到真值才提供现有 Lead 的 Worker 项目选择；SSH、共享任务访客、未解析归属、分离侧栏与草稿不提供。Node Host 不申报；旧桌面和手机忽略该字段，原有运行设备及目录设置照旧。
 - 同账号普通 device-link 通道开放 `maker:worker:project-context`，请求与本机相同（`leadSessionId`，可选 `directory`）；首读返回项目上下文，选目录返回该目录的探测结果。主机按当前 owner 验证 Lead、拒绝 SSH 与共享访客；跨账号 scoped peer 不进入普通 allowlist。`maker:worker:project-label` 仍只供本机。远控全局最近列表最多取 50 条，Worker 项目历史最多 10 条；分支/目录浏览沿用现有通道。
 - `maker:worker:create` 和 `maker:session:enable-orca` 沿用 `workingDir`、`projectPath`、`worktree` 字段。无 `executionDeviceId` 且带项目字段时，写入前必须再次确认上述能力，与已有模型组/开启协同的能力复核合并；缺位、读取失败或非真值均拒绝，不能删字段后在默认目录建 Worker。#6588 之前的旧宿主可能静默忽略字段、#6588 后至本功能前会拒绝远端项目字段；新控制端对这两种旧端均不显示项目选择、不发送项目字段。旧控制端连接新宿主仍沿用旧默认行为。指定另一台运行设备的 `workingDir` 仍按既有执行设备语义处理。项目与 worktree 由 Lead 所在电脑校验和创建，失败补偿由其现有生命周期负责，不依赖控制端连接；结果未知不自动重发。
+
+## 插件引擎用量窗口超过上限
+
+插件引擎上报的 `windows` 超过 24 条时，本机只保留前 24 条并标记 `windowsTruncated: true`，仅供本机显示，不用于选择、限制或停用账号。旧版本会忽略这个标记并按残缺的列表调度，因此 `maker:get-plugin-engine-usage` 与 `maker:subscription-accounts` 的跨设备响应、供应商分享额度和本机保存的用量快照都不带这些窗口，只保留余额。控制端除余额外看到的结果与旧版整份拒绝时一致。Desktop 与 Node Host 共用同一处响应投影，不新增通道、字段协商或往返。
 
 ## 跨账号供应商分享插件配额窗口的模型范围
 

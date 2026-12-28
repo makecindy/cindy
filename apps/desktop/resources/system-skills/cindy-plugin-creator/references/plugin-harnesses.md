@@ -124,7 +124,7 @@ await fetch('/harnesses', {
 | `message` | 可选,最长 200 的纯文本,不可用时作为提示原样显示 |
 | `version` | 可选,最长 64,检测到的外部 Agent 版本 |
 | `modes` | 可选,Agent 自己的工作模式,用 Cindy 权限档 id:`default` / `acceptEdits` / `auto` / `plan`,按 Agent 的顺序;`defaultMode` 是 Agent 启动时所在的模式。对 ACP 引擎,取它 `mode` 配置项里能对上这些 id 的取值(`accept-edits` 对应 `acceptEdits`) |
-| `models` | 可选,这个引擎的模型列表,最多 200 个:`[{ id, name, description?, group?, efforts?, defaultEffort? }]`。`id` 最长 256、必须是引擎自己在任务里切换模型时接受的取值(ACP 的 `model` 配置项取值);`name` / `description` / `group` 最长 200 的纯文本;`id` 不能重复。`efforts` 是这个模型可选的思考深度,用 Cindy 的档位 id(`minimal` / `low` / `medium` / `high` / `xhigh` / `max`),`defaultEffort` 是引擎不指定时用的那一档 |
+| `models` | 可选,这个引擎的模型列表,最多 200 个:`[{ id, name, description?, group?, efforts?, defaultEffort?, speeds? }]`。`id` 最长 256、必须是引擎自己在任务里切换模型时接受的取值(ACP 的 `model` 配置项取值);`name` / `description` / `group` 最长 200 的纯文本;`id` 不能重复。`efforts` 是这个模型可选的思考深度,用 Cindy 的档位 id(`minimal` / `low` / `medium` / `high` / `xhigh` / `max`),`defaultEffort` 是引擎不指定时用的那一档。`speeds` 是这个模型可选的速度档位,取值 `standard` / `fast` / `ultrafast`;只有标准速度时省略 |
 
 只接受这些元数据,其它字段丢弃,不能借它传命令。`GET /harnesses` 读回当前状态。格式错误或写了
 未声明的 `id` 返回 400,`error` 说明原因,原状态不变;清单没声明 `harnesses` 时返回 403。
@@ -145,6 +145,13 @@ Cindy 存下最新状态,显示引擎列表时只读这份记录,**不调用插�
 没有对应档位、不要上报。ACP 只公布当前模型的 `thought_level`,要列出每个模型的档位,可以在插件自己的
 探测会话里逐个切换模型读取(不发提示,不会调用模型)。不认识的档位 id 会被跳过;不发 `efforts` 的模型
 没有可选档位。
+
+**速度档位**:模型带上 `speeds` 后,模型选择器按声明显示速度开关,只列出声明过的档位(例如只声明
+`standard` 和 `ultrafast` 时不显示 `fast`)。Cindy 会去重并按 `standard` / `fast` / `ultrafast` 排序,
+忽略不认识的取值;不发 `speeds` 或只有 `standard` 的模型没有速度开关。ACP 引擎用一个 `type: "select"`、
+`category: "speed"`、`id: "speed"` 的配置项公布当前模型支持的档位,取值与上面相同,`currentValue` 是当前档位。
+启动和任务内切换都经 `session/set_config_option`;模型和速度一起变时先切模型再切速度。引擎拒绝时返回错误,
+Cindy 会把失败告诉用户,不会静默改回标准速度。旧版 Cindy 忽略 `speeds`,任务照常以引擎默认速度运行。
 
 **工作模式**:发布了 `modes` 时,输入框的权限菜单列出这些模式,可用时由 Cindy 补入「自动审批」,末尾固定是 Cindy 的「全部允许」;没发布时是
 「逐项确认 / 自动审批 / 全部允许」。用户切换模式时 Cindy 让 Agent 切到对应模式(ACP 的 `mode` 配置项;Agent 未声明 `auto` 时切回其 `default`/`ask` 模式)。在 `auto` 档
@@ -313,7 +320,7 @@ worker 只返回账号可显示的快照，例如：
 ```
 
 时间使用 Unix 毫秒，额度填剩余百分比（0–100），余额填币种及十进制字符串。只返回有依据的字段：
-可单独提供窗口或余额，也可两者都提供。标签应能区分套餐、模型组和周期。账号用量按需读取，
+可单独提供窗口或余额，也可两者都提供。`windows` 超过 24 条时只显示前 24 条，且不会用来选择账号，请把重要的排在前面；需要按余量选择账号时，请控制在 24 条以内。标签应能区分套餐、模型组和周期。账号用量按需读取，
 请把凭据留在 worker，避免把快照写入引擎列表。任务本身的上下文占用继续由 ACP `usage_update` 上报。
 
 支持分阶段读取的宿主会在 JSON-RPC 请求顶层提供 `cindy.usagePreview: true`。若已读到余量、仍在补全模型范围，worker 可先发一次 `cindy/harness-usage-preview` 通知，其 `params` 为 `{ requestId, usage }`，`requestId` 必须原样使用本次请求的 id。随后照常返回完整快照，两者使用同一读数时间。设置页可先显示预览，调度使用完整答复。读取余量超时可用 JSON-RPC 错误的 `data.reason: "usage-timeout"` 表示；用户重试时，宿主可附 `cindy.retryTimedOutUsage: true`。未提供 `usagePreview` 的宿主继续使用原有的单次答复。
@@ -411,6 +418,12 @@ button.addEventListener('click', async () => {
 4. **配置／模型探测必须响应取消并回收子进程**：用临时会话探测模型列表与 `efforts` 时，必须给探测加硬超时与并发上限，桥接取消或插件停用时立即中止探测子进程，并在升级 CLI 后回收旧安装目录。
 5. **外部 CLI 的工具数量上限**：部分外部 CLI 对所有 MCP 暴露的总工具数有共享上限，超限时可能丢弃后续工具；确保你的入口不额外膨胀冗余工具，并让 Cindy 的插件网关与 Orca 发现入口保持可用。
 6. **环境变量**：插件入口默认沿用基础环境和已有代理兼容；需要完整的 Proxy、证书或 CLI 环境时，声明 `node.inheritEnv: true`，按 [§4.12](plugin-node-worker.md#继承宿主环境) 全量继承执行宿主已有的环境。它不额外加载用户终端 shell 配置。CLI 专有路径或配置仍可通过插件设置提供，不假定宿主已持有所需变量。
+
+### 从其他界面发来的用户消息
+
+同一会话可能同时开在引擎自己的界面里。用户在那边发消息时，引擎可在该会话发标准 ACP `user_message_chunk`，
+Cindy 会把它显示为用户消息，并标明来自此插件。分段发送时用同一个 `messageId`，不同消息换新的 `messageId`。
+Cindy 自己发出的 `session/prompt` 或插话被原样回显时不会重复显示。这类消息只用于显示和历史，不作为用户授权。
 
 ### 子代理对话
 

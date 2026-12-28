@@ -53,6 +53,36 @@ function ask(clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage {
     askUserAnswers: { color: 'Blue' }, ...extra });
 }
 
+describe('goal verdict excerpts', () => {
+  it('does not show the hidden goal verdict block in the navigation excerpt', () => {
+    const entries = deriveNavRailEntries([
+      msg({ clientId: 'prompt', role: 'user', content: 'Finish the task' }),
+      msg({
+        clientId: 'reply',
+        role: 'assistant',
+        content: 'Done.\n{"goal_status":"complete","reason":"ok"}',
+      }),
+    ]);
+    expect(entries).toMatchObject([{ id: 'prompt', answerExcerpt: 'Done.' }]);
+  });
+
+  it('keeps an ordinary JSON reply in the navigation excerpt', () => {
+    const entries = deriveNavRailEntries([
+      msg({ clientId: 'prompt', role: 'user', content: 'Finish the task' }),
+      msg({
+        clientId: 'reply',
+        role: 'assistant',
+        content: 'Payload:\n{"name":"demo","count":2}',
+      }),
+    ]);
+    expect(entries).toMatchObject([{
+      id: 'prompt',
+      answerExcerpt: 'Payload: {"name":"demo","count":2}',
+    }]);
+  });
+
+});
+
 describe('answered question navigation', () => {
   it('keeps a standalone IM guest card out of personal navigation without hiding legacy answers', () => {
     const entries = deriveNavRailEntries([

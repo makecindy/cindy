@@ -5,6 +5,8 @@ import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
 import {
   admitDispatchedPluginEngineTarget,
   admitPluginEngineSession as admitWith,
+  assertStandardSpeedHonored,
+  pluginEngineSelectionSpeed,
   admitPluginEngineSwitchTarget,
   admitRemotePluginEngineSwitchTarget,
 } from '../pluginEngineSessionAdmission.js';
@@ -42,7 +44,7 @@ describe('opening a task on a plugin engine', () => {
     ['available', { state: 'available', version: '0.2.2-rc.1' }],
     ['never reported', { state: 'unknown' }],
   ] as const)('admits an engine this computer offers (%s) and keeps the engine’s own model', (_label, availability) => {
-    expect(admitPluginEngineSession(body({ effort: 'high', fastMode: true }), [harness(availability)])).toMatchObject({
+    expect(admitPluginEngineSession(body({ effort: 'high' }), [harness(availability)])).toMatchObject({
       agentKind: 'acp',
       providerId: 'acp-plugin:_ns__local__dsh-acp:dsh',
       model: 'default',
@@ -50,6 +52,7 @@ describe('opening a task on a plugin engine', () => {
       fastMode: false,
       workspaceKind: 'dialogue',
     });
+    expect(() => admitPluginEngineSession(body({ fastMode: true }), [harness(availability)])).toThrow('[ACP_SPEED_UNAVAILABLE]');
     expect(admitPluginEngineSession(body({ model: ' ' }), [harness(availability)]).model).toBe('default');
     expect(admitPluginEngineSession(body({ model: 'deepseek-v4' }), [harness(availability)]).model).toBe('deepseek-v4');
     expect(admitPluginEngineSession(body({ model: ' deepseek-v4 ' }), [harness(availability)]).model).toBe(' deepseek-v4 ');
@@ -117,7 +120,7 @@ describe('opening a task on a plugin engine', () => {
       agentDeviceId,
       model: 'default',
       effort: 'high',
-      fastMode: false,
+      fastMode: true,
     });
     expect(admitPluginEngineSession(body({ agentDeviceId, effort: 'turbo' }), []).effort).toBe('');
   });
@@ -291,6 +294,52 @@ describe('switching an existing task onto a plugin engine', () => {
     }, 'remote-device', target())).rejects.toThrow('插件已停用或卸载');
   });
 
+  it('admits only the speeds the chosen model offers and settles a remembered one', () => {
+    const offered: PluginEngineView = {
+      ...view({ state: 'available' }),
+      models: [
+        { id: 'quick', displayName: 'Quick', speeds: ['standard', 'ultrafast'] },
+        { id: 'plain', displayName: 'Plain' },
+        { id: 'always', displayName: 'Always', speeds: ['fast', 'ultrafast'] },
+      ],
+    };
+    const admit = (model: string, speed: { fastMode?: unknown; carriedFastMode?: unknown }) =>
+      admitPluginEngineSwitchTarget({ providerId: offered.providerId, model, ...speed }, [offered]).fastMode;
+    expect(admit('quick', { fastMode: 'ultrafast' })).toBe('ultrafast');
+    expect(admit('quick', { fastMode: false, carriedFastMode: 'ultrafast' })).toBe(false);
+    expect(() => admit('quick', { fastMode: true })).toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(() => admit('plain', { fastMode: 'ultrafast' })).toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(admit('quick', { carriedFastMode: 'ultrafast' })).toBe('ultrafast');
+    expect(admit('quick', { carriedFastMode: true })).toBe(false);
+    expect(admit('plain', { carriedFastMode: true })).toBe(false);
+    expect(admit('always', { fastMode: false })).toBe(true);
+    expect(admit('always', { carriedFastMode: false })).toBe(true);
+  });
+
+  it('opens a task with an inherited speed at one the model offers', () => {
+    const open = (speed: Partial<SessionOpenBody>) =>
+      admitPluginEngineSession(body({ model: 'deepseek-v4', ...speed }), [harness({ state: 'available' })]);
+    expect(open({ carriedFastMode: true }).fastMode).toBe(false);
+    expect(() => open({ fastMode: true })).toThrow('[ACP_SPEED_UNAVAILABLE]');
+  });
+
+  it('rejects a deliberate Standard choice the model cannot honor', () => {
+    expect(() => assertStandardSpeedHonored(false, true)).toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(() => assertStandardSpeedHonored(false, false)).not.toThrow();
+    expect(() => assertStandardSpeedHonored(undefined, true)).not.toThrow();
+  });
+
+  it.each([
+    ['an effort-only change', { fastMode: false, taskChoice: true as const }, true, undefined, { explicit: false, fastMode: 'ultrafast' }],
+    ['a model change', { fastMode: false, taskChoice: true as const }, false, undefined, { explicit: false, fastMode: false }],
+    ['a chosen speed', { fastMode: true }, true, undefined, { explicit: true, fastMode: true }],
+    ['a deliberate Standard', { fastMode: false, taskChoice: true as const }, true, true, { explicit: true, fastMode: false }],
+    ['an unchanged saved speed', { fastMode: 'ultrafast' as const }, true, undefined, { explicit: false, fastMode: 'ultrafast' }],
+    ['no selection', undefined, true, undefined, { explicit: false, fastMode: 'ultrafast' }],
+  ])('reads the speed intent of %s', (_name, selection, sameModel, explicit, expected) => {
+    expect(pluginEngineSelectionSpeed({ selection, stored: 'ultrafast', sameModel, explicit })).toEqual(expected);
+  });
+
   it('admits Cindy AI host-routed plugin engines only when the provider is allowlisted', () => {
     const routedEngine: PluginEngineView = {
       ...view({ state: 'available' }),
@@ -373,6 +422,7 @@ describe('switching an existing task onto a plugin engine', () => {
     )).toEqual({
       model: 'grok-4.6',
       effort: 'high',
+      fastMode: false,
       permissionMode: 'plan',
       engineName: 'Grok',
     });

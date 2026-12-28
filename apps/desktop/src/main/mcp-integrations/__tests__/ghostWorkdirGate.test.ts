@@ -5598,3 +5598,99 @@ it('appends the host plugin market discovery policy outside the untrusted ghost-
   expect(combined.startsWith(roster)).toBe(true);
   expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
 });
+
+describe('SSH task plugin file handoff', async () => {
+  const { classifyLocalAttachmentPath } =
+    await vi.importActual<typeof import('../../cindy-brain/ghostLocalPathGrant')>('../../cindy-brain/ghostLocalPathGrant');
+  const { isPathInsideDir, DirDepositVault, SaveDepositVault } =
+    await vi.importActual<typeof import('../../cindy-brain/dirDeposit')>('../../cindy-brain/dirDeposit');
+  let workdir: string;
+  let image: string;
+  const depsFor = (remoteHostId: string | null) => {
+    alsSessionContextMock.mockReturnValue({ agentKind: 'pi', sessionId: 'ssh-task', sessionInstanceId: 'ssh-task-instance',
+      workingDir: workdir, vendorOptions: {}, ...(remoteHostId ? { remoteHostId } : {}) });
+    return getCindyGhostsMcpDeps(undefined, { getAppVersion: appVersionMock, getLiveSessionGrantState: liveGrantStateMock });
+  };
+  const handoffs = [
+    ['attachments', () => ({ attachments: [image] })],
+    ['grant_only', () => ({ attachments: [image], grantOnly: true })],
+    ['dir', () => ({ dir: workdir })],
+    ['save_dir', () => ({ saveDir: workdir })],
+  ] as const;
+  const call = (remoteHostId: string | null, input: object) =>
+    depsFor(remoteHostId).callGhostTool({ ghostId: 'art', tool: 'run', args: {}, ...input });
+
+  beforeEach(() => {
+    workdir = fs.realpathSync.native(fs.mkdtempSync(path.join(tmpUserData, 'ssh-workdir-')));
+    image = path.join(workdir, 'photo.png');
+    fs.writeFileSync(image, 'controller-bytes');
+    classifyLocalAttachmentPathMock.mockImplementation(classifyLocalAttachmentPath);
+    isPathInsideDirMock.mockImplementation(isPathInsideDir);
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: 'ssh-1', isCurrent: () => true });
+  });
+  afterEach(() => {
+    isPathInsideDirMock.mockReset();
+    isPathInsideDirMock.mockImplementation(() => false);
+    dirDepositMock.mockReset();
+    dirDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'dir-ticket' } }));
+    saveDepositMock.mockReset();
+    saveDepositMock.mockImplementation(() => ({ ok: true, receipt: { token: 'save-ticket' } }));
+  });
+
+  it.each(handoffs)('does not hand over %s when the user denies the controller path', async (_lane, input) => {
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+    expect(ledgerRefs).toEqual([]);
+    expect(dirDepositMock).not.toHaveBeenCalled();
+    expect(saveDepositMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(handoffs)('hands over %s once the user allows the controller path', async (_lane, input) => {
+    expect(await call('ssh-1', input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(handoffs)('keeps %s inside a local task workdir free of confirmation', async (_lane, input) => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'ask', remoteHostId: null, isCurrent: () => true });
+    expect(await call(null, input())).toMatchObject({ ok: true });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['bypassPermissions', 'auto'] as const)('still asks the user under %s', async (permissionMode) => {
+    const reviewAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+    liveGrantStateMock.mockReturnValue({ permissionMode, remoteHostId: 'ssh-1', isCurrent: () => true,
+      autoReviewOwner: 'native', reviewAction });
+    confirmRequestMock.mockResolvedValue({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    for (const [, input] of handoffs) expect(await call('ssh-1', input())).toMatchObject({ ok: false });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(handoffs.length);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('asks before handing over a non-media conversation file', async () => {
+    const { GhostHandoffStore } = await import('../../cindy-brain/handoffStore');
+    const store = new GhostHandoffStore({ root: () => path.join(tmpUserData, 'ssh-handoff') });
+    handoffHolder.store = store;
+    listMock.mockReturnValue([chipGhost('art', ['tool'], { tools: [{ name: 'run', description: 'd',
+      parameters: { type: 'object', properties: { cindy_handoff_files: { type: 'array' } } } }] })]);
+    const report = path.join(workdir, 'report.csv');
+    fs.writeFileSync(report, 'a,b');
+    confirmRequestMock.mockResolvedValueOnce({ confirmed: false, allowDirs: false, reason: 'cancelled' });
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: false });
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(await call('ssh-1', { attachments: [report] })).toMatchObject({ ok: true });
+    expect(confirmRequestMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['dir', 'saveDir'] as const)('explains that a missing %s must be on the controller', async (field) => {
+    dirDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof DirDepositVault>['deposit']>[0]) =>
+      new DirDepositVault().deposit(params)) as never);
+    saveDepositMock.mockImplementation(((params: Parameters<InstanceType<typeof SaveDepositVault>['deposit']>[0]) =>
+      new SaveDepositVault().deposit(params)) as never);
+    expect(await call('ssh-1', { [field]: path.join(workdir, 'only-on-host') })).toMatchObject({
+      ok: false, errorCode: 'DIR_INVALID', message: expect.stringContaining('远程主机') });
+    expect(confirmRequestMock).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+});

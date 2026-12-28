@@ -940,6 +940,34 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
+  it('keeps group avatar requests pending for the in-chat preview after queued approvals', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
+    syncEnabledForTest(service, publish);
+    const resolver = vi.fn(() => true);
+    service.setPermissionResolver(resolver);
+    const meta = { sessionId: 'lane' };
+    handleInteractionRequestForTest(service, meta, {
+      kind: 'permission', requestId: 'first', toolName: 'Bash', input: { command: 'pwd' },
+    });
+    handleInteractionRequestForTest(service, meta, {
+      kind: 'permission', requestId: 'avatar', toolName: 'cindy.group.avatar',
+      description: 'Change group picture · Product', input: { preview: 'data:image/jpeg;base64,YQ==' },
+    });
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.permissionAction?.requestId).toBe('first');
+    service.handleInteractionDismissed('lane', 'first');
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'permission', attention: true,
+      detail: 'Change group picture · Product', permissionAction: null,
+    });
+    service.handlePermissionAction({ requestId: 'avatar', action: 'allow' });
+    service.handlePermissionAction({ requestId: 'avatar', action: 'allowForSession' });
+    expect(resolver).not.toHaveBeenCalled();
+    expect(service.handleInteractionDismissedByRequestId('avatar')).toBe(true);
+    service.resetRuntimeState();
+  });
+
   it('keeps group lane approvals but lets chat unread own the successful reply reminder', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
