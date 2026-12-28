@@ -1482,6 +1482,7 @@ import {
 } from './voice-input/global.js';
 import { ensureMainAppPresence } from './appPresence.js';
 import {
+  mayRegisterWithOs,
   registerDeepLinkProtocol,
   handleIncomingDeepLink,
   handleIncomingOpenFolder,
@@ -6398,6 +6399,7 @@ const startupGate = runSingleInstanceStartupGate({
     }
   },
   registerPackagedOsIntegrations: () => {
+    if (!mayRegisterWithOs()) return;
     void registerFolderContextMenu();
     registerCindyFileAssociation();
     void healWindowsShortcuts();

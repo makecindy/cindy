@@ -49,7 +49,7 @@ import {
 import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
 import { resolveProviderShareClientBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
-import { isDeviceAgentTask } from './send-preflight.js';
+import { assertNoProviderGroupBinding, isDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
 import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
@@ -800,6 +800,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const { agentDeviceId } = input.runtimeStatus;
       if (!agentDeviceId || !isDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
         throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
+      assertNoProviderGroupBinding(deps, input.sessionId);
       const assertAccess = await deps.agentLocation.prepareAccess(agentDeviceId);
       input.assertRuntimeOwnerCurrent();
       const apply = isProviderShareAgentDeviceId(agentDeviceId) ? applyShareRuntimeSelection : applyAgentDeviceRuntimeSelection;
@@ -1672,7 +1673,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     switchAgent(params: Parameters<typeof performSessionAgentSwitch>[1]) {
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
       const assertSelectionCurrent = () => { assertRequestCurrent(); guard.admit(); };
-      const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent });
+      const run = async () => {
+        const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
+        const agentDeviceId = params.agentDeviceId === undefined && sessionId
+          ? await readSessionAgentDeviceId(sessionId) : params.agentDeviceId;
+        if (agentDeviceId) assertNoProviderGroupBinding(deps, sessionId);
+        return performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent });
+      };
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },
     providerGroupSessionSwitch: providerGroupSessionSwitch(params => performSessionAgentSwitch({
