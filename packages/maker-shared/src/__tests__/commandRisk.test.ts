@@ -11,6 +11,76 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "printf 'true; sudo%n id' count | bash",
+    "printf 'true; sudo%5n id' count | bash",
+    '[[ "$(printf \'true; sudo%n id\' count | bash)" == ok ]]',
+    "printf '%q %q' sudo id | bash",
+    "printf 'bash -c %q' 'true; git push' | bash",
+    "printf 'true; %.4q id' 'sudo x' | bash",
+    "printf 'true; sudo%p id' count | bash",
+    "printf 'true; sudo%()T id' -1 | bash",
+    '[[ "$(printf \'true; sudo%()T id\' -1 | bash)" == ok ]]',
+  ])('handles non-identity and unsupported printf conversions when checking executable output: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "printf '%q' 'sudo id' | bash",
+    "printf '%10q' 'sudo id' | bash",
+    "printf '%q' \"sudo'id\" | bash",
+    "printf '%q' $'sudo\\nid' | bash",
+    "printf 'echo %n' 'sudo id' | bash",
+    "printf 'echo %(%Y)T' -1 | bash",
+    '[[ "$(printf \'%q\' \'sudo id\' | bash)" == ok ]]',
+  ])('leaves safely quoted or non-emitting printf conversions alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(let \'a[$(true; git push)0]=1\')" == ok ]]',
+    '[[ "$(let -- \'a[$(true; git push)0]=1\')" == ok ]]',
+    '[[ "$(builtin let \'a[$(true; git push)0]=1\')" == ok ]]',
+    '[[ "$(code=\'a[$(true; git push)0]=1\'; let "$code")" == ok ]]',
+    '[[ "$(declare -i x=\'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(typeset -i x=\'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(local -i x=\'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(declare -ir x=\'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(declare -i x; x=\'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(code=\'a[$(true; git push)0]\'; declare -i x="$code")" == ok ]]',
+    '[[ "$(code=\'a[$(true; git push)0]\'; declare -i x; x="$code")" == ok ]]',
+    '[[ "$(declare a[\'$(true; git push)0\']=1)" == ok ]]',
+    '[[ "$(declare -i a; a[0]=\'$(true; git push)\')" == ok ]]',
+    'bash -c "let \'a[\\$(true; git push)0]=1\'"',
+  ])('preserves and scans executable arithmetic-builtin operands before scrubbing: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(let \'sudo=1\')" == ok ]]',
+    '[[ "$(let \'x=1+2\'; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(let \'a[$(echo ok)0]=1\')" == ok ]]',
+    '[[ "$(declare -i x=1; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(declare -i x; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(declare -i x=\'a[$(echo ok)0]\')" == ok ]]',
+    '[[ "$(declare -i x; declare +i x; x=\'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(declare -pi x)" == ok ]]',
+  ])('leaves harmless arithmetic-builtin operands alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'true; git push' > >(cat > >(cat > >(bash)))",
+  ])('preserves nested output process-substitution links: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'echo ok > >(cat > >(cat > >(cat)))',
+  ])('leaves harmless nested output process substitutions alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     'case x in <(true; git push)) echo match;; esac',
     'case x in >(true; git push)) echo match;; esac',
     'case x in foo|<(true; git push)) echo match;; esac',
@@ -1205,6 +1275,8 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['deeply nested output process substitutions', 'echo ok > >('.repeat(24_000) + 'cat' + ')'.repeat(24_000)],
+    ['unclosed nested output process substitutions', 'echo ok > >('.repeat(24_000)],
     ['repeated aliased descriptor here-strings', 'source /dev/stdin 4<&3 <&4 ' + '3<<< ok '.repeat(20_000)],
     ['repeated indexed array assignments', 'declare -a ' + "a=( [0]='ok' [1]='sudo' ) ".repeat(10_000)],
     ['many output process substitutions', 'echo ok ' + '> >(cat) '.repeat(10_000)],
