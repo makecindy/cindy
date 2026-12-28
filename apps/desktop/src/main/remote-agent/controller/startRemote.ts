@@ -1209,6 +1209,7 @@ async function prepareAndStartRemoteAgentSession(
           if (!restart) controller.onState({ turnRunning: false, preparing: false });
           deps.log?.info('remote agent connection released by the other computer', { kind, runId: client.runId, reason });
           if (restart) {
+            if (accessLost) controller.onState({ backgroundTasks: [], pendingWake: 0 });
             controller.onInterrupted({
               reason,
               runId: client.runId,

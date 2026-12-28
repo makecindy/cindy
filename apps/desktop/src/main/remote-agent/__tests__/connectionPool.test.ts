@@ -626,6 +626,42 @@ afterEach(async () => {
 });
 
 describe('remote connection pool with a real host', () => {
+  it.each(['idle', 'running'])('drops stale remote work after access revocation while the foreground is %s', async phase => {
+    scenario.backgroundTasks = [{ taskId: 'remote-agent', taskType: 'local_agent', outputFile: 'remote.log' }];
+    scenario.pendingWake = 1;
+    const localTasks = phase === 'running' ? [{ taskId: 'controller-job' }] : [];
+    const listLocal = vi.spyOn(RemoteExecutor.prototype, 'listActiveBackgroundTasks').mockReturnValue(localTasks);
+    const onRunEnded = vi.fn(() => true);
+    const open = vi.spyOn(RemoteAgentRunClient.prototype, 'open');
+    try {
+      const handle = await startRemoteAgentSession('claude-code', {
+        sessionId: randomUUID(), workingDir: project, model: 'm1',
+      }, { ...deps(), remoteRunRecovery: true, onRunEnded });
+      opened.push(handle);
+      const watcher = watch(handle);
+      const sending = phase === 'running' ? handle.send({ type: 'user', content: 'hold' }) : undefined;
+      if (sending) await vi.waitFor(() => expect(scenario.releaseHold).not.toBeNull());
+      expect(handle.listBackgroundTasks?.()).toEqual([...scenario.backgroundTasks, ...localTasks]);
+      expect(handle.findBackgroundTaskOutputFile?.('remote-agent')).toBe('remote.log');
+      expect(handle.countPendingWakeContinuations?.()).toBe(1);
+      const client = open.mock.contexts[0] as RemoteAgentRunClient;
+      client.onData(Buffer.from(JSON.stringify({ t: 'closed', reason: 'access-revoked' }) + '\n'), true);
+      if (sending) {
+        await sending;
+        const failure = await watcher.until(event => event.type === 'error');
+        expect(failure.data).toMatchObject({ isTerminal: true, reason: REMOTE_RUN_MANUAL_RECOVERY_REASON });
+      }
+      expect(handle.listBackgroundTasks?.()).toEqual(localTasks);
+      expect(handle.findBackgroundTaskOutputFile?.('remote-agent')).toBeUndefined();
+      expect(handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(onRunEnded).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+      listLocal.mockRestore();
+    }
+  });
+
   it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'])('requires manual retry when a shared poll ends with %s', async code => {
     const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] the shared provider is not available right now';
     let refused = false;
