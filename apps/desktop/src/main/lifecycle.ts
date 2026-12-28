@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { app, BrowserWindow, Notification, session } from 'electron';
+import { MAX_MESSAGE_CHARS, redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import {
@@ -33,6 +34,7 @@ import { isCaptureWindowWebContents } from './remote-desktop/captureWindowRegist
 import { findLiveSecondaryWindowByContents, isSecondaryAppWindow } from './secondaryWindowRegistry.js';
 import { t } from './i18n.desktop.js';
 import { showLocalDesktopNotification } from './localDesktopNotification.js';
+import { describeErrorChain } from './utils/errorChain.js';
 import { createGpuCrashTracker, GPU_CRASH_LOOP_WINDOW_MS, recordGpuCrashLoopFallback } from './gpuRenderingPolicy.js';
 import {
   flushAttachedClientStorageSafely,
@@ -803,6 +805,19 @@ function recoverMainRendererAfterCrash(
 const SECONDARY_OOM_NOTICE_INTERVAL_MS = 30_000;
 let lastSecondaryOomNoticeAt = -Infinity;
 
+function formatSecondaryOomNoticeError(err: unknown): string {
+  try {
+    const normalized = describeErrorChain(err)
+      .replace(/\p{Bidi_Control}/gu, '')
+      .replace(/[\s\p{Cc}]+/gu, ' ')
+      .trim();
+    const redacted = redactDiagnosticText(normalized, MAX_MESSAGE_CHARS).trim();
+    return redacted || '[error details unavailable]';
+  } catch {
+    return '[error details unavailable]';
+  }
+}
+
 function notifySecondaryWindowOom(): void {
   const now = performance.now();
   if (now - lastSecondaryOomNoticeAt < SECONDARY_OOM_NOTICE_INTERVAL_MS) return;
@@ -814,8 +829,8 @@ function notifySecondaryWindowOom(): void {
       body: t('rendererOomRecovery.secondaryClosed'),
       silent: true,
     }));
-  } catch {
-    log.warn('failed to show secondary window OOM notice');
+  } catch (err) {
+    log.warn(`failed to show secondary window OOM notice: ${formatSecondaryOomNoticeError(err)}`);
   }
 }
 

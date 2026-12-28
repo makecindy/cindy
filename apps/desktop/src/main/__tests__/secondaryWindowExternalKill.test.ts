@@ -399,12 +399,25 @@ describe('secondary session window renderer exits', () => {
 
   it('keeps OOM containment independent of notification availability', async () => {
     const { open, expectAlive } = await boot();
-    state.notify.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    const rootCause = Object.assign(
+      new Error('dbus unavailable at /Users/alice/private token=secret-value\nforged-line'),
+      { code: 'ECONNREFUSED' },
+    );
+    state.notify.mockImplementationOnce(() => {
+      throw new Error('notification failed', { cause: rootCause });
+    });
     const target = open('synthetic-a');
     gone(target, 'oom');
     await nextTurn();
     expect(target.destroyCalls).toBe(1);
-    expect(state.log.warn).toHaveBeenCalledWith('failed to show secondary window OOM notice');
+    const warned = state.log.warn.mock.calls.at(-1)?.[0] as string;
+    expect(warned).toContain('failed to show secondary window OOM notice:');
+    expect(warned).toContain('notification failed <- dbus unavailable');
+    expect(warned).toContain('ECONNREFUSED');
+    expect(warned).toContain('/Users/<user>/private');
+    expect(warned).not.toContain('alice');
+    expect(warned).not.toContain('secret-value');
+    expect(warned).not.toMatch(/[\r\n]/);
     expectAlive();
   });
 
