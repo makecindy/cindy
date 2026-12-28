@@ -1314,11 +1314,15 @@ it('keeps a single optimistic message during a 429 cooldown and hands it off to 
 });
 
 it.each([
-  ['INVALID_PARAMS', false], ['MENTION_UNAVAILABLE', false], ['QUOTE_UNAVAILABLE', false], ['TOPIC_LOCKED', false],
-  ['INVALID_PARAMS', true],
+  ['group', 'INVALID_PARAMS', false],
+  ['group', 'MENTION_UNAVAILABLE', false],
+  ['group', 'QUOTE_UNAVAILABLE', false],
+  ['group', 'TOPIC_LOCKED', false],
+  ['group', 'INVALID_PARAMS', true],
+  ['direct', 'INVALID_PARAMS', false],
 ] as const)(
-  'resumes queued group texts after restart without retrying a %s rejection (attachment=%s)',
-  async (errorCode, withFile) => {
+  'resumes queued %s texts after restart without retrying a %s rejection (attachment=%s)',
+  async (kind, errorCode, withFile) => {
     vi.useFakeTimers();
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-text-'));
     tempRoots.push(root);
@@ -1333,12 +1337,13 @@ it.each([
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
     mocks.send.mockResolvedValueOnce({ ok: false, errorCode, message: 'refused' })
       .mockImplementation(async input => ({ ok: true, messageId: input.clientId }));
+    const conversation = kind === 'direct' ? { conversationKind: kind } : {};
     const files = withFile ? [{ id: 'file', name: 'a.png', url: 'cindy-media://blobs/a.png' } as AttachedFile] : [];
-    await enqueueBotGroupSend(draft({ clientId: 'rejected-text' }, { files }));
+    await enqueueBotGroupSend(draft({ ...conversation, clientId: 'rejected-text' }, { files }));
     await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: false }));
     for (const clientId of ['first-text', 'second-text']) {
       await main.command(sender, { action: 'enqueue', owner, enqueueOperationId: clientId,
-        entry: { ...draft({ clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
+        entry: { ...draft({ ...conversation, clientId }), createdAt: 1, status: 'sending', attachments: [], after: 0 } });
     }
     resetBotGroupOutboxForTests();
     main = open();
@@ -1346,7 +1351,7 @@ it.each([
     vi.stubGlobal('window', new EventTarget());
     const stop = startBotGroupOutbox();
     try {
-      await enqueueBotGroupSend(draft({ groupId: 'g2', clientId: 'control-text' }));
+      await enqueueBotGroupSend(draft({ ...conversation, groupId: 'g2', clientId: 'control-text' }));
       await vi.advanceTimersByTimeAsync(15_000);
       expect(visible('g2', [])).toEqual(['control-text:sent']);
       expect(visible('g1', [])).toEqual(['rejected-text:failed', 'first-text:sent', 'second-text:sent']);

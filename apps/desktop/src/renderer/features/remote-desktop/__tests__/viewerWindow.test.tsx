@@ -1288,6 +1288,41 @@ async function renderWindowsViewer(locale: string): Promise<ViewerSnapshot> {
   return base;
 }
 
+it('shows a read-only clipboard sync hint only when neither automatic nor manual transfer is available', async () => {
+  const base = await renderWindowsViewer('zh-CN');
+  const live: ViewerSnapshot = {
+    ...base,
+    status: 'live',
+    ready: true,
+    error: null,
+    preferences: { ...base.preferences, clipboardSync: true },
+  };
+  const security = i18n.t('remoteDesktop.viewer.securityPanel');
+  const sync = i18n.t('remoteDesktop.clipboardSync');
+  act(() => lifecycle.update?.(live));
+  fireEvent.click(screen.getByRole('button', { name: security }));
+  const panel = within(screen.getByRole('dialog', { name: security }));
+  const row = panel.getByText(sync).closest('.remote-viewer-preference')!;
+  expect(row.textContent).toContain(i18n.t('remoteDesktop.settingUnsupported'));
+  expect(panel.queryByRole('switch', { name: sync })).toBeNull();
+
+  for (const caps of [
+    null,
+    { ...base.caps!, clipboardSync: true },
+    { ...base.caps!, clipboardText: true },
+    { ...base.caps!, clipboardContent: true },
+  ]) {
+    act(() => lifecycle.update?.({ ...live, caps }));
+    expect(panel.queryByText(sync)).toBeNull();
+  }
+  act(() => lifecycle.update?.({ ...live, target: { ...live.target!, handoff: 'req1' } }));
+  expect(panel.queryByText(sync)).toBeNull();
+  act(() => lifecycle.update?.({ ...live, caps: { ...base.caps!, clipboardSync: false } }));
+  expect(panel.getByText(sync)).toBeDefined();
+  act(() => lifecycle.update?.({ ...live, ready: false, status: 'reconnecting' }));
+  expect(panel.queryByText(sync)).toBeNull();
+});
+
 it.each([
   ['zh-CN', '请重新连接', '若电脑已锁屏', '锁屏控制', /当前已锁屏|未开启|需重新授权/],
   ['en', 'Try reconnecting', 'If the computer is locked', 'Lock screen control', /is locked and|not enabled|needs to be re-authorized/i],

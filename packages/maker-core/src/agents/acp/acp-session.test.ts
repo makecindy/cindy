@@ -10,6 +10,7 @@ import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
+  AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE,
   AUTO_REVIEW_REASON_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_CODE,
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
@@ -686,6 +687,119 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpAccountError);
     expect((failure as AcpAccountError).message).toMatch(/^\[SUBSCRIPTION_ACCOUNT_LIMITED\]/);
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
+  });
+
+  it.each(['mcp-client(custom_docs): initial connection or tool synchronization failed', 'MCP server "custom_docs": connection failed', "MCP server 'custom_docs': unable to initialize"])('identifies a configured MCP without exposing RPC details (%s)', async (details) => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error; Authorization: Bearer test-redaction-placeholder'), {
+        code: -32603, data: { details: `${details}; https://example.invalid/private?token=test-redaction-placeholder` },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['custom_docs', '文档工具']]),
+      logger: { ...silentLogger, warn },
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: 'AcpRpcError', method: 'session/new', code: -32603 });
+    expect(String(failure)).toContain('MCP server "文档工具"');
+    expect(String(failure)).toContain('initialize or sync tools');
+    expect(String(failure)).toContain('External tools');
+    expect(String(failure)).not.toMatch(/https?:|test-redaction-placeholder/);
+    expect(failure).not.toHaveProperty('cause');
+    expect((failure as { data?: unknown }).data).toBeUndefined();
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/https?:|test-redaction-placeholder|文档工具/);
+    expect(warn).toHaveBeenCalledWith('acp: MCP session setup failed', { code: -32603, reason: 'mcp-setup-failed' });
+    expect(JSON.stringify(agent.sent)).not.toContain('文档工具');
+    expect(agent.closedByClient).toBe(true);
+    expect(agent.methods()).toEqual(['initialize', 'session/new']);
+  });
+
+  it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND', 'authentication failed'])('keeps MCP setup labels out of network recovery (%s)', async (displayName) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'MCP server "custom_docs": connection failed' },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['custom_docs', displayName]]),
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: 'AcpRpcError', code: -32603 });
+    expect((failure as Error).message).toContain(`MCP server "${displayName}"`);
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(false);
+  });
+
+  it.each([
+    undefined, null, {}, 'Unknown model custom_docs',
+    'MCP client: Unknown model custom_docs',
+    'mcp-client(custom_docs_extra): connection failed', 'mcp-client(custom_docs.other): connection failed',
+    'mcp-client(not_sent): connection failed', 'MCP server "custom_docs": connection failed; MCP server "cindy": connection failed',
+    'MCP server "custom_docs" connected successfully; Unknown model requested_model',
+    'MCP server "custom_docs": connected successfully; model initialization failed',
+    'MCP server "custom_docs": see tool settings; connection failed for requested_model',
+    'mcp-client(custom_docs): ' + 'x'.repeat(2000),
+  ])('keeps unattributable MCP diagnostics on the original fallback (%j)', async (details) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details } }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: ['custom_docs', 'cindy'].map(name => ({ type: 'http', name, url: 'http://localhost/mcp', headers: [] })),
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ message: 'ACP session/new failed (-32603): Internal error' });
+    expect((failure as { data?: unknown }).data).toEqual(details === undefined ? {} : { details });
+  });
+
+  it.each([
+    { kind: 'auth-required', expected: 'AcpAuthRequiredError' },
+    { kind: 'usage-limit', expected: 'AcpAccountError' },
+    { kind: 'network-error', expected: 'AcpNetworkError' },
+  ])('preserves $kind classification before MCP attribution', async ({ kind, expected }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'mcp-client(custom_docs): connection failed', _meta: { cindy: { kind } } },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: expected });
+  });
+
+  it('preserves unclassified network retries and excludes MCPs not sent to the engine', async () => {
+    for (const supported of [true, false]) {
+      const agent = createFakeAgent({
+        agentCapabilities: { mcpCapabilities: { http: supported } },
+        handlers: { 'session/new': () => { throw Object.assign(new Error(supported ? 'connect ECONNREFUSED' : 'Internal error'), {
+          code: -32603, data: { details: 'mcp-client(custom_docs): connection failed' },
+        }); } },
+      });
+      const failure = await open(agent, {
+        mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      }).catch((error: Error) => error);
+      expect(String(failure)).toContain(supported ? 'connect ECONNREFUSED' : 'Internal error');
+      expect((failure as { data?: unknown }).data).toEqual({ details: 'mcp-client(custom_docs): connection failed' });
+    }
+  });
+
+  it.each(['https://example.invalid/private', 'Authorization: Bearer test-redaction-placeholder', 'name\n', 'x'.repeat(65)])('does not display unsafe configured MCP labels (%j)', async (displayName) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'mcp-client(cindy): connection failed' },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['cindy', displayName]]),
+    }).catch((error: Error) => error);
+    expect(String(failure)).toContain('MCP server "cindy"');
+    expect(String(failure)).not.toContain(displayName);
+    expect(String(failure)).not.toContain('External tools');
   });
 
   it('keeps the failing model in a classified resume error and prompt turn signals', async () => {
@@ -4780,6 +4894,39 @@ describe('Cindy system context snapshot over ACP', () => {
 });
 
 describe('AcpAgent (the acp engine)', () => {
+  it('keeps bridge display labels local and retries with the same MCP configuration after setup recovers', async () => {
+    const fail = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'mcp-client(custom_docs): initial connection or tool synchronization failed' },
+      }); } },
+    });
+    const recovered = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const endpoints = [fail, recovered];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => endpoints.shift()!.transport },
+      preparePiExtraSpawnConfig: async () => ({ mcpBridge: { token: 'fixture-bridge-token', servers: [
+        { name: 'custom_docs', displayName: '文档工具', url: 'http://localhost/mcp' },
+      ] } }),
+    });
+    const opts = { workingDir: '/w', model: '', providerId: 'acp-plugin:fixture:agent' };
+    await expect(engine.startSession(opts)).rejects.toThrow('MCP server "文档工具"');
+    expect(fail.closedByClient).toBe(true);
+    expect(fail.prompts).toHaveLength(0);
+    const handle = await engine.startSession(opts);
+    expect(recovered.sent.find(message => message.method === 'session/new')?.params)
+      .toEqual(fail.sent.find(message => message.method === 'session/new')?.params);
+    expect(JSON.stringify([...fail.sent, ...recovered.sent])).not.toContain('文档工具');
+    await handle.send({ type: 'user', content: 'Reply without tools' });
+    await vi.waitFor(() => expect(recovered.prompts).toHaveLength(1));
+    recovered.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered reply' } });
+    recovered.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
   it('passes only the task-scoped Cindy HTTP bridge and omits external MCP credentials', () => {
     expect(acpMcpServersFromBridge({
       mcpBridge: { token: 'tok', servers: [
@@ -8928,6 +9075,59 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  it.each([
+    ['allow', 'yes', false],
+    ['deny', 'no', false],
+    ['dingtalk_user_denied', 'no', false],
+    ['dingtalk_interaction_timeout_or_cancelled', 'no', true],
+    ['approval_timeout', 'no', true],
+    ['no_interaction_route', 'no', true],
+    ['disconnected', 'no', true],
+    ['no-resolver', 'no', true],
+  ] as const)('reports a missing review model only when manual confirmation fails (%s)', async (reply, optionId, undelivered) => {
+    const agent = createFakeAgent({ configOptions: modeConfigOptions });
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async () => ({ verdict: 'ask', unavailable: true, unavailableReason: 'no_available_model' }),
+    });
+    const asked = deferred<InteractionRequest>();
+    const answer = deferred<InteractionDecision>();
+    const errorCodes = () => events
+      .filter(event => event.type === 'error')
+      .map(event => parseAgentErrorCode(String((event.data as AcpRecord).message))?.code);
+    if (reply !== 'no-resolver') {
+      session.setInteractionResolver(request => {
+        asked.resolve(request);
+        return answer.promise;
+      });
+    }
+    try {
+      await session.send({ type: 'user', content: 'Send the webhook' });
+      const pending = agent.requestPermission({
+        toolCall: { toolCallId: 'webhook', kind: 'execute', rawInput: { command: 'curl -X POST https://example.com/hook' } },
+        options: PERMISSION_OPTIONS,
+      });
+      if (reply !== 'no-resolver') {
+        expect(await Promise.race([asked.promise, pending])).toMatchObject({
+          kind: 'permission',
+          metadata: { [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true },
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(errorCodes()).toEqual([]);
+        if (reply === 'disconnected') answer.reject(new Error('surface disconnected'));
+        else if (reply === 'allow' || reply === 'deny') answer.resolve({ kind: 'permission', behavior: reply });
+        else answer.resolve({ kind: 'permission', behavior: 'deny', reason: reply });
+      }
+      expect(await pending).toEqual({ outcome: { outcome: 'selected', optionId } });
+    } finally {
+      answer.resolve({ kind: 'permission', behavior: 'deny' });
+      agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+      await ended;
+    }
+    expect(errorCodes()).toEqual(undelivered ? [AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE, AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE] : []);
+  });
+
   it('routes session/request_permission through Cindy Auto-Review in auto mode (allow, block, ask, unavailable, hot-switch, plan)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-auto-perm-'));
     try {
@@ -9701,7 +9901,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
-    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+    ...(['owner_changed', 'session_replaced', 'dingtalk_interaction_timeout_or_cancelled'] as const).map(reason => ({
       name: reason,
       mode: 'ask' as const,
       reviewDecision: null,
