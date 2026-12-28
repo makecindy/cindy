@@ -13,7 +13,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import {
-  addBotImConnectionRecord, claimIMessageGroup, listBotImConnections, listBotImConnectionsForBot, readBotImConnection, secretKeyPrefixFor,
+  addBotImConnectionRecord, claimIMessageGroup, listBotImConnections, listBotImConnectionsForBot, readBotImConnection, secretKeyPrefixFor, updateBotImConnectionRecord,
 } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
@@ -28,9 +28,11 @@ import { createHostCompanionRemoval } from './companion-removal.js';
 import { createHostTeammateRuntime } from './im-teammate-runtime.js';
 import {
   confirmCompanionDeleted, createCompanionImCleanup, hasOfficialCompanionAssignmentInState,
-  hasOfficialCompanionAssignmentOnDisk, hasResidualCompanionIm,
+  hasOfficialCompanionAssignmentOnDisk, hasResidualCompanionIm, withBoundedTimeout,
 } from './companionImCleanupCore.js';
+import { assembleHostCompanionImCleanup } from '../assembly/companion-im-cleanup.js';
 import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
+import { serializeTeammateChange } from './im-teammate-sources.js';
 import { captureCompanionOfficialAssignments } from './m8/companionOfficialAssignmentsCore.js';
 import { OFFICIAL_SETTINGS_FILE } from '../official-settings-file.js';
 
@@ -46,6 +48,8 @@ type TransportHook = {
   onDisconnect?: (check?: () => void) => Promise<void>;
   onClearCredentials?: (check?: () => void) => Promise<void>;
   onDispose?: () => Promise<void>;
+  onDisposeOneSession?: (sessionId: string) => Promise<void>;
+  onDisposeAllSessions?: () => Promise<void>;
 };
 
 function makeFakeTransport(
@@ -85,8 +89,15 @@ function makeFakeTransport(
     },
     orchestrator: {
       adapter: { connectedChatForLane: () => null },
-      turnRunner: { disposeOneSession: async () => {} },
-      async disposeAllSessions() { current.disposeAllCalls += 1; },
+      turnRunner: {
+        async disposeOneSession(sessionId: string) {
+          await hooks?.get(record.id)?.onDisposeOneSession?.(sessionId);
+        },
+      },
+      async disposeAllSessions() {
+        current.disposeAllCalls += 1;
+        await hooks?.get(record.id)?.onDisposeAllSessions?.();
+      },
       unregister() {},
     },
   };
@@ -204,6 +215,7 @@ async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
     liveRuntime?: () => ReturnType<typeof makeRuntime> | null;
     disconnectTimeoutMs?: number;
     purgeSecrets?: Parameters<typeof createCompanionImCleanup>[0]['purgeSecrets'];
+    archiveLanes?: Parameters<typeof createCompanionImCleanup>[0]['archiveLanes'];
     isHeld?: () => boolean;
   } = {}) => {
     const officialAdmission = { assertCurrent: () => { if (options.isHeld?.()) throw new Error('PROFILE_HELD'); } };
@@ -218,13 +230,13 @@ async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
       encrypt: value => diskCreds.encrypt(value),
       decrypt: value => diskCreds.decrypt(value),
     },
-    archiveLanes: async (routeKeyPrefix, assertCurrent) => {
+    archiveLanes: options.archiveLanes ?? (async (routeKeyPrefix, assertCurrent) => {
       assertCurrent();
       const res = await client.tx<{ archivedSessionIds: string[] }>('bots.archiveChannelLanes',
         { routeKey: null, routeKeyPrefix, now: Date.now() }, undefined, assertCurrent);
       assertCurrent();
       return res.archivedSessionIds;
-    },
+    }),
     liveTeammate: () => {
       const rt = options.liveRuntime?.();
       if (!rt) return null;
@@ -763,6 +775,165 @@ test('Review P1 regressions: hung/throwing dispose does not block purge, disconn
   await holding;
   const skipped = await sweeping;
   assert.equal(skipped.has(lockedConn.id), true);
-  assert.deepEqual(order, ['lock-acquired', 'lock-releasing', `sweep-check:${lockedBot}`]);
+  assert.deepEqual(order, ['lock-acquired', 'lock-releasing', `sweep-check:${lockedBot}`, `sweep-check:${botId}`]);
   assert.equal(readBotImConnection(lockedConn.id), null);
+});
+
+test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions are bounded and startup sweep cleans binding-only residuals', async t => {
+  const f = await setupFixture(t, 'owner-pr-review');
+  const botHangOne = 'bot-hang-one';
+  const botHangAll = 'bot-hang-all';
+  const botOther = 'bot-other-alive';
+  f.insertBot(botHangOne, 'active', 'HangOne');
+  f.insertBot(botHangAll, 'active', 'HangAll');
+  f.insertBot(botOther, 'active', 'OtherAlive');
+
+  const connOne = await addBotImConnectionRecord({ botId: botHangOne, channel: 'feishu', service: 'feishu' });
+  await updateBotImConnectionRecord(connOne.id, { botContextId: 'ctx-hang-one' });
+  const connAll = await addBotImConnectionRecord({ botId: botHangAll, channel: 'telegram' });
+  const connOther = await addBotImConnectionRecord({ botId: botOther, channel: 'imessage' });
+  assert.equal(f.secretStore.secrets.write(secretKeyPrefixFor(connOne.id) + 'feishu_bot_app_secret', 'sec-hang-one'), true);
+  assert.equal(f.secretStore.secrets.write(secretKeyPrefixFor(connAll.id) + 'telegram-bot-token', 'tok-hang-all'), true);
+
+  let oneCalled = 0;
+  let allCalled = 0;
+  f.hooks.set(connOne.id, {
+    onDisposeOneSession: () => { oneCalled += 1; return new Promise<void>(() => {}); },
+  });
+  f.hooks.set(connAll.id, {
+    onDisposeAllSessions: () => { allCalled += 1; return new Promise<void>(() => {}); },
+  });
+
+  const liveRuntime = f.makeRuntime();
+  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  await liveRuntime.startBotImConnections();
+
+  const raceBounded = async (label: string, work: Promise<void>) => {
+    try {
+      await withBoundedTimeout(() => work, 500);
+    } catch (error) {
+      throw new Error(String(error).includes('IM_DISCONNECT_TIMEOUT') ? `${label}_HUNG` : String(error));
+    }
+  };
+
+  const cleanup = f.makeCleanup({
+    liveRuntime: () => liveRuntime,
+    disconnectTimeoutMs: 40,
+    archiveLanes: async () => ['lane-hung-session'],
+  });
+  await raceBounded('disposeOneSession', withBotProfileLocks([botHangOne], () => cleanup.cleanupForBot(botHangOne, () => {})));
+  assert.equal(oneCalled, 1);
+  assert.equal(f.secretStore.secrets.read(secretKeyPrefixFor(connOne.id) + 'feishu_bot_app_secret'), null);
+  assert.equal(readBotImConnection(connOne.id), null);
+
+  await raceBounded('disposeAllSessions', withBotProfileLocks([botHangAll], () => cleanup.cleanupForBot(botHangAll, () => {})));
+  assert.equal(allCalled, 1);
+  assert.equal(f.secretStore.secrets.read(secretKeyPrefixFor(connAll.id) + 'telegram-bot-token'), null);
+  assert.equal(readBotImConnection(connAll.id), null);
+
+  const auth = 'c'.repeat(64);
+  let otherSettingsUpdated = false;
+  await raceBounded('otherBotSettings', withBotProfileLocks([botOther], () => serializeTeammateChange(async () => {
+    await claimIMessageGroup(connOther.id, 'iMessage;+;chat-alive', botOther, `${auth}.${connOther.id}.mention`, 'always', auth, () => {}, () => {});
+    otherSettingsUpdated = readBotImConnection(connOther.id)?.iMessageGroupRoutes?.['iMessage;+;chat-alive']?.botId === botOther;
+  })));
+  assert.equal(otherSettingsUpdated, true);
+
+  const botBindingOnly = 'bot-binding-only';
+  f.insertBot(botBindingOnly, 'deleting', 'BindingOnly');
+  const personalKeepDir = path.join(f.ownerRoot, 'personal-keep');
+  const wechatKeepDir = path.join(f.ownerRoot, 'wechat-keep');
+  const activeKeepDir = path.join(f.ownerRoot, 'active-keep');
+  await mkdir(personalKeepDir, { recursive: true });
+  await mkdir(wechatKeepDir, { recursive: true });
+  await mkdir(activeKeepDir, { recursive: true });
+  await claimIMessageGroup(connOther.id, 'iMessage;+;chat-orphan', botBindingOnly, `${auth}.${connOther.id}.mention`, 'always', auth, () => {}, () => {});
+  writePersonalChannelChoice('feishu', { projectDir: personalKeepDir, companionBotId: botBindingOnly }, f.ownerRoot);
+  writeWechatWorkingDir(wechatKeepDir, f.ownerRoot);
+  writeWechatCompanionBinding(botBindingOnly, f.ownerRoot);
+  f.officialStore.setCompanionBotId('feishu', botBindingOnly);
+  await connectPluginImBinding({
+    channel: 'plugin', pluginId: 'plugin.orphan', botId: botBindingOnly, ownerRouteKey: 'dm:orphan', ownerSenderId: 'owner-1',
+  }, 'OrphanPlugin');
+
+  const botActiveBound = 'bot-active-bound';
+  f.insertBot(botActiveBound, 'active', 'ActiveBound');
+  writePersonalChannelChoice('telegram', { projectDir: activeKeepDir, companionBotId: botActiveBound }, f.ownerRoot);
+
+  const skipped = await f.makeCleanup().sweepConfirmedDeleted((id, check) => confirmCompanionDeleted(id, {
+    readProfileStatus: f.readProfileStatus,
+  }, check), () => {});
+  assert.equal(skipped.size, 0);
+  assert.equal(readBotImConnection(connOther.id)?.iMessageGroupRoutes?.['iMessage;+;chat-orphan'], undefined);
+  assert.equal(readBotImConnection(connOther.id)?.iMessageGroupRoutes?.['iMessage;+;chat-alive']?.botId, botOther);
+  assert.equal(readPersonalChannelChoice('feishu', f.ownerRoot).companionBotId, null);
+  assert.equal(readPersonalChannelChoice('feishu', f.ownerRoot).projectDir, personalKeepDir);
+  assert.equal(readWechatChannelSettings(f.ownerRoot).companionBotId ?? null, null);
+  assert.equal(f.officialStore.get().companionBotIds?.feishu ?? null, null);
+  assert.equal(listPluginImBindings().some(entry => entry.active && entry.botId === botBindingOnly), false);
+  assert.equal(readPersonalChannelChoice('telegram', f.ownerRoot).companionBotId, botActiveBound);
+});
+
+test('PR #27695 review 5071241509: assembly broadcasts imPersonalChannel:changed once on live switch and direct fallback', async t => {
+  const f = await setupFixture(t, 'owner-pr-personal-push');
+  const botLive = 'bot-personal-live';
+  const botFallback = 'bot-personal-fallback';
+  f.insertBot(botLive, 'active', 'LivePersonal');
+  f.insertBot(botFallback, 'active', 'FallbackPersonal');
+
+  const liveDir = path.join(f.ownerRoot, 'personal-live-dir');
+  const fallbackDir = path.join(f.ownerRoot, 'personal-fallback-dir');
+  await mkdir(liveDir, { recursive: true });
+  await mkdir(fallbackDir, { recursive: true });
+  writePersonalChannelChoice('feishu', { projectDir: liveDir, companionBotId: botLive }, f.ownerRoot);
+  writePersonalChannelChoice('telegram', { projectDir: fallbackDir, companionBotId: botFallback }, f.ownerRoot);
+
+  const pushed: Array<{ channel: string; payload: unknown }> = [];
+  let switchCalls = 0;
+  let useLive = true;
+  const assembled = assembleHostCompanionImCleanup({
+    credentials: () => f.diskCreds,
+    officialSettingsFile: () => undefined,
+    officialAdmission: () => null,
+    officialSettings: () => null,
+    liveTeammate: () => useLive ? {
+      live: () => undefined,
+      release: async () => {},
+      broadcast: () => {},
+      switchPersonalReplyTarget: async (_channel, commit) => { switchCalls += 1; commit(); },
+    } : {
+      live: () => undefined,
+      release: async () => {},
+      broadcast: () => {},
+      switchPersonalReplyTarget: async () => { throw new Error('SWITCH_UNAVAILABLE'); },
+    },
+    isCloudConfirmedDeleted: async () => false,
+    publishPluginPush: (channel, payload) => { pushed.push({ channel, payload }); },
+    log: { info: () => {}, warn: () => {} },
+  });
+
+  await assembled.cleanupForBot(botLive, () => {});
+  assert.equal(switchCalls, 1);
+  const liveEvents = pushed.filter(entry => entry.channel === 'imPersonalChannel:changed');
+  assert.equal(liveEvents.length, 1);
+  assert.deepEqual(liveEvents[0].payload, {
+    channel: 'feishu',
+    projectDir: liveDir,
+    companionBotId: null,
+    projects: [],
+    projectModel: null,
+  });
+
+  pushed.length = 0;
+  useLive = false;
+  await assembled.cleanupForBot(botFallback, () => {});
+  const fallbackEvents = pushed.filter(entry => entry.channel === 'imPersonalChannel:changed');
+  assert.equal(fallbackEvents.length, 1);
+  assert.deepEqual(fallbackEvents[0].payload, {
+    channel: 'telegram',
+    projectDir: fallbackDir,
+    companionBotId: null,
+    projects: [],
+    projectModel: null,
+  });
 });

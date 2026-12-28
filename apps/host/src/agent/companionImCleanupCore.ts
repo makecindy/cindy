@@ -4,7 +4,7 @@ import { createSlackHookStore, OFFICIAL_COMPANION_PROVIDERS, type OfficialCompan
 import { removeConnection, type BotImTransportInstance, type ConnectionRemovalDeps } from '../../../desktop/src/main/im/shared/botImConnectionCore.js';
 import { SECRET_KEYS_BY_CHANNEL } from '../../../desktop/src/main/im/shared/botImConnectionRuntimeCore.js';
 import { listBotImConnections, listBotImConnectionsForBot, readBotImConnection, removeBotImConnectionRecord, removeDelegatedIMessageGroups, secretKeyPrefixFor } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
-import { clearPersonalChannelCompanion, listPersonalChannelsForCompanion, type PersonalChannel } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { clearPersonalChannelCompanion, listPersonalChannelsForCompanion, PERSONAL_CHANNELS, readPersonalChannelChoice, type PersonalChannel } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { disconnectPluginImBindings, readPluginImBindings } from '../../../desktop/src/main/im/shared/pluginImConnectionStoreCore.js';
 import { readWechatChannelSettings, writeWechatCompanionBinding, type WechatChannelSettingsState } from '../../../desktop/src/main/im/wechat/channelSettings.js';
 import { clearDirectDeliveries, directDeliveryDirectory } from '../../../desktop/src/main/im/imessage/directDelivery.js';
@@ -32,7 +32,7 @@ export interface CompanionImCleanupPorts {
   archiveLanes(routeKeyPrefix: string, assertCurrent: () => void): Promise<string[]>;
   liveTeammate?(): HostLiveTeammateCleanup | null;
   onWechatSettingsChanged?(settings: WechatChannelSettingsState): void;
-  onPersonalChannelCleared?(channel: Exclude<PersonalChannel, 'wechat'>): Promise<void> | void;
+  onPersonalChannelCleared?(channel: Exclude<PersonalChannel, 'wechat'>, assertCurrent: () => void): Promise<void> | void;
   captureOfficialAssignments?(): { detach(botId: string, check: () => void, undoCheck: () => void): Promise<unknown> } | null;
   hasOfficialAssignment?(botId: string): boolean;
   notifyPluginBindingsChanged?(pluginIds: readonly string[]): void;
@@ -75,7 +75,24 @@ function wrapDisconnectTimeout(transport: BotImTransportInstance, timeoutMs: num
       };
     },
   });
-  return { ...transport, im } as BotImTransportInstance;
+  const wrapRunner = (runner: BotImTransportInstance['orchestrator']['turnRunner']) => new Proxy(runner, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function') return value;
+      if (prop !== 'disposeOneSession') return value.bind(target);
+      return (...args: unknown[]) => withBoundedTimeout(() => Promise.resolve(value.apply(target, args)), timeoutMs);
+    },
+  });
+  const orchestrator = transport.orchestrator ? new Proxy(transport.orchestrator, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === 'turnRunner' && value && typeof value === 'object') return wrapRunner(value as BotImTransportInstance['orchestrator']['turnRunner']);
+      if (typeof value !== 'function') return value;
+      if (prop !== 'disposeAllSessions') return value.bind(target);
+      return (...args: unknown[]) => withBoundedTimeout(() => Promise.resolve(value.apply(target, args)), timeoutMs);
+    },
+  }) : transport.orchestrator;
+  return { ...transport, im, orchestrator } as BotImTransportInstance;
 }
 const isCurrentValid = (assertCurrent: () => void) => { try { assertCurrent(); return true; } catch { return false; } };
 export function createCompanionImCleanup(ports: CompanionImCleanupPorts) {
@@ -149,7 +166,7 @@ export function createCompanionImCleanup(ports: CompanionImCleanupPorts) {
       const switcher = ports.liveTeammate?.()?.switchPersonalReplyTarget;
       if (switcher) await tryBounded(() => switcher(channel, clear, { allowWhileBusy: true }), assertCurrent, 'Live personal channel companion unbind fell back to direct clear', { channel });
       if (!cleared) clear();
-      if (cleared && ports.onPersonalChannelCleared) { try { await ports.onPersonalChannelCleared(channel); } catch {} }
+      if (cleared && ports.onPersonalChannelCleared) { try { await ports.onPersonalChannelCleared(channel, assertCurrent); } catch {} }
     }
     assertCurrent();
     const assignments = ports.captureOfficialAssignments?.() ?? null;
@@ -169,7 +186,19 @@ export function createCompanionImCleanup(ports: CompanionImCleanupPorts) {
   ): Promise<ReadonlySet<string>> {
     assertCurrent();
     const byBot = new Map<string, BotImConnectionRecord[]>();
-    for (const record of listBotImConnections()) (byBot.get(record.botId) ?? byBot.set(record.botId, []).get(record.botId)!).push(record);
+    const addCandidate = (botId: string | null | undefined) => { if (botId && !byBot.has(botId)) byBot.set(botId, []); };
+    for (const record of listBotImConnections()) {
+      (byBot.get(record.botId) ?? byBot.set(record.botId, []).get(record.botId)!).push(record);
+      for (const route of Object.values(record.iMessageGroupRoutes ?? {})) addCandidate(route.botId);
+    }
+    const root = ports.ownerRoot();
+    try { addCandidate(readWechatChannelSettings(root).companionBotId); } catch {}
+    for (const channel of PERSONAL_CHANNELS) {
+      if (channel === 'wechat') continue;
+      try { addCandidate(readPersonalChannelChoice(channel, root).companionBotId); } catch {}
+    }
+    try { for (const entry of readPluginImBindings()) if (entry.active) addCandidate(entry.botId); } catch {}
+    for (const botId of readOfficialCompanionBotIdsOnDisk(root, ports.ownerId()) ?? []) addCandidate(botId);
     const skippedIds = new Set<string>();
     for (const [botId, botRecords] of byBot) {
       await withBotProfileLocks([botId], async () => {
@@ -212,12 +241,17 @@ export function hasResidualCompanionIm(botId: string, ownerRoot: string, hasOffi
 export const hasOfficialCompanionAssignmentInState = (
   companionBotIds: Partial<Record<OfficialCompanionProvider, string | null>> | undefined, botId: string,
 ) => Boolean(companionBotIds && OFFICIAL_COMPANION_PROVIDERS.some(provider => companionBotIds[provider] === botId));
-export function hasOfficialCompanionAssignmentOnDisk(ownerRoot: string, ownerId: string, botId: string): boolean {
+function readOfficialCompanionBotIdsOnDisk(ownerRoot: string, ownerId: string): string[] | null {
   const filePath = path.join(ownerRoot, OFFICIAL_SETTINGS_FILE);
-  if (!fs.existsSync(filePath)) return false;
+  if (!fs.existsSync(filePath)) return [];
   try {
-    return hasOfficialCompanionAssignmentInState(createSlackHookStore({
+    const ids = createSlackHookStore({
       filePath, defaultUrl: () => '', getAccountFingerprint: () => ownerId ? dataOwnerStorageKey(ownerId) : null, log: { info() {}, warn() {} },
-    }).get().companionBotIds, botId);
-  } catch { return true; }
+    }).get().companionBotIds ?? {};
+    return OFFICIAL_COMPANION_PROVIDERS.flatMap(provider => typeof ids[provider] === 'string' && ids[provider] ? [ids[provider]!] : []);
+  } catch { return null; }
+}
+export function hasOfficialCompanionAssignmentOnDisk(ownerRoot: string, ownerId: string, botId: string): boolean {
+  const ids = readOfficialCompanionBotIdsOnDisk(ownerRoot, ownerId);
+  return ids === null || ids.includes(botId);
 }

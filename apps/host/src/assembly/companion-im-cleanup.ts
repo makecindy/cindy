@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { getActiveAppSession, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { createPersonalChannelCore } from '../../../desktop/src/main/im/shared/personalChannelCore.js';
 import { HOOK_CONTROL_EVENT } from '../../../desktop/src/shared/hookControlIpc.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
@@ -8,6 +9,7 @@ import {
   hasOfficialCompanionAssignmentOnDisk, hasResidualCompanionIm,
   type CompanionImCleanupPorts, type HostLiveTeammateCleanup,
 } from '../agent/companionImCleanupCore.js';
+import { createHostPersonalChannelSource } from '../agent/im-personal-sources.js';
 import {
   captureCompanionOfficialAssignments, type CompanionAssignmentSettings,
 } from '../agent/m8/companionOfficialAssignmentsCore.js';
@@ -52,6 +54,12 @@ export function assembleHostCompanionImCleanup(deps: HostCompanionImCleanupAssem
       },
       liveTeammate: deps.liveTeammate,
       onWechatSettingsChanged: payload => deps.publishPluginPush('wechatBot:channel-settings-changed', payload),
+      onPersonalChannelCleared: (channel, assertCurrent) => createPersonalChannelCore(createHostPersonalChannelSource(
+        assertCurrent, assertCurrent, {
+          switchReplyTarget: async () => undefined,
+          emitChanged: state => { assertCurrent(); deps.publishPluginPush('imPersonalChannel:changed', state); },
+        },
+      )).broadcastState(channel),
       captureOfficialAssignments: () => officialAdmission() && deps.officialSettings()
         ? captureCompanionOfficialAssignments({
           admission: officialAdmission,
