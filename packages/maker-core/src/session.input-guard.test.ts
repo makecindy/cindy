@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Session } from './session.js';
-import type { AgentSessionHandle } from './agents/base-agent.js';
+import { AUTO_REVIEW_SOURCE_CONTENT, type AgentSessionHandle } from './agents/base-agent.js';
 import type { Capabilities } from './types/capabilities.js';
-import type { AgentEvent } from './types/events.js';
+import type { AgentEvent, InteractionRequest } from './types/events.js';
 import type { AgentKind, UserMessage } from './types/common.js';
 
 function createLogger() {
@@ -168,4 +168,65 @@ describe('Session assertUserInputSupported lifecycle hook', () => {
     expect(onProviderDispatch).toHaveBeenCalledTimes(1);
     expect(stub.steered).toHaveLength(1);
   });
+});
+
+it.each([{ orcaRole: 'worker' }, { orcaRole: null, orcaRemoteWorker: true }])(
+  'blocks new questions before dispatch, with live release for %j',
+  async vendorOptions => {
+    const stub = createStubHandle('claude-code', 'claude-sonnet-4-6');
+    const attach = vi.fn<AgentSessionHandle['setInteractionResolver']>();
+    stub.handle.setInteractionResolver = attach;
+    stub.handle.setVendorOptions = vi.fn(async () => {});
+    const session = new Session({
+      id: 'question-guard',
+      agentKind: 'claude-code',
+      workDir: '/tmp/work',
+      handle: stub.handle,
+      capabilities: createCapabilities(),
+      logger: createLogger(),
+      vendorOptions,
+    });
+    const listener = vi.fn();
+    session.setInteractionListener(listener);
+    const request: InteractionRequest = { kind: 'ask_user_question', delivery: 'async', requestId: 'question-1',
+      questions: [{ question: 'Which mode?' }] };
+    await expect(attach.mock.calls[0][0]!(request))
+      .resolves.toMatchObject({ dismissed: true, answers: {} });
+    expect(() => session.askUserQuestionAsync([{ question: 'Which mode?' }])).toThrow('ORCA_WORKER_USER_QUESTION_NOT_ALLOWED');
+    expect(listener).not.toHaveBeenCalled();
+    await session.setVendorOptions({ orcaRole: null, orcaRemoteWorker: false });
+    expect(session.askUserQuestionAsync([{ question: 'Which mode?' }])).toMatchObject({ pending_count: 1 });
+    expect(listener).toHaveBeenCalledOnce();
+  },
+);
+
+it('sends the release notice once on the next safe input without changing the original message', async () => {
+  const stub = createStubHandle('claude-code', 'model');
+  const send = vi.spyOn(stub.handle, 'send');
+  stub.handle.setVendorOptions = vi.fn(async () => {});
+  const releaseAbort = Promise.withResolvers<void>();
+  stub.handle.abort = async () => { await releaseAbort.promise; stub.setTurnRunning(false); };
+  const session = new Session({ id: 'released', agentKind: 'claude-code', workDir: '/tmp/work',
+    vendorOptions: { orcaRemoteWorker: true }, handle: stub.handle, capabilities: createCapabilities(), logger: createLogger() });
+  await session.send('first input');
+  const aborting = session.abort();
+  expect(session.getStatus()).toBe('aborting');
+  await session.setVendorOptions({ orcaRemoteWorker: false });
+  expect(session.blocksOrcaUserQuestions()).toBe(false);
+  expect(stub.sent).toHaveLength(1);
+  releaseAbort.resolve();
+  await aborting;
+  await session.send('/compact');
+  expect(stub.sent[1]?.content).toBe('/compact');
+  await session.abort();
+  await session.send('next input');
+  expect(send.mock.lastCall?.[1]?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe('next input');
+  expect(stub.sent[2]?.content).toEqual([
+    { type: 'text', text: 'next input' },
+    { type: 'text', text: expect.stringContaining('earlier restriction on user questions has ended') },
+  ]);
+  await session.abort();
+  await session.send('following input');
+  expect(stub.sent[3]?.content).toBe('following input');
+  await session.close();
 });

@@ -504,6 +504,21 @@ describe('db worker tx handlers', () => {
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
       await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'idle'");
+      const indefiniteSnooze = Date.parse('9999-12-31T23:59:59.999Z');
+      await client.exec(`UPDATE sessions SET snoozed_until = ${indefiniteSnooze}, snoozed_at = 90, user_send_at = 50 WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: indefiniteSnooze, snoozedAt: 90 });
+      const futureSnooze = Date.now() + 60_000;
+      await client.exec(`UPDATE sessions SET snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: futureSnooze, snoozedAt: 90 });
+      await seedSession(client, 'idle-snooze-interrupted', { status: 'active' });
+      await client.exec(`UPDATE sessions SET updated_at = 123, last_activity_at = 100, snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = 100 WHERE id = 'idle-snooze-interrupted'`);
+      await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'idle-snooze-interrupted', status: 'archived', idleArchiveCutoff: 200 }))
+        .resolves.toMatchObject({ sessionId: 'idle-snooze-interrupted', status: 'archived', archivedAt: null });
+      await client.exec("UPDATE sessions SET snoozed_until = 1000, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'");
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });
@@ -1001,6 +1016,158 @@ describe('db worker tx handlers', () => {
         .resolves.toEqual({ removed: 0 });
       await expect(client.tx('sessionImport.execute', { action: 'abort', sessionId: 'imp-x', requestId: 'req-b' }))
         .resolves.toEqual({ removed: 1 });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('sessionImport.execute commit updates workingDir and workspaceKind when recovering a legacy dialogue import (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec(`CREATE TABLE session_imports (
+        session_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        source_session_id TEXT NOT NULL,
+        source_fingerprint TEXT,
+        source_version TEXT,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        issue TEXT,
+        original_cwd TEXT,
+        request_id TEXT,
+        imported_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      await seedSession(client, 'imp-legacy-dialogue');
+      await seedSession(client, 'imp-project');
+      await seedSession(client, 'imp-visible');
+      await client.exec("UPDATE sessions SET working_dir = NULL, workspace_kind = 'project', hidden_at = 1000 WHERE id = 'imp-legacy-dialogue'");
+      await client.exec("UPDATE sessions SET working_dir = '/repo', workspace_kind = 'project', hidden_at = 1000 WHERE id = 'imp-project'");
+      await client.exec("UPDATE sessions SET working_dir = '/managed/dialogues/keep', workspace_kind = 'dialogue', sdk_session_id = 'live-native-id', hidden_at = NULL WHERE id = 'imp-visible'");
+      await client.exec(`INSERT INTO session_imports (session_id, source, source_session_id, mode, status, original_cwd, request_id, imported_at, updated_at) VALUES
+        ('imp-legacy-dialogue', 'claude', 'legacy-1', 'handoff', 'importing', NULL, 'req-1', 1000, 1000),
+        ('imp-project', 'claude', 'proj-1', 'handoff', 'importing', '/repo', 'req-1', 1000, 1000),
+        ('imp-visible', 'claude', 'vis-1', 'native', 'ready', NULL, 'req-0', 900, 900)`);
+      await expect(client.tx('sessionImport.execute', {
+        action: 'begin',
+        now: 2000,
+        session: {
+          id: 'imp-legacy-dialogue',
+          title: 'Recovered dialogue',
+          workingDir: '/managed/dialogues/imp-legacy-dialogue-abc',
+          workspaceKind: 'dialogue',
+          model: 'default',
+          providerId: null,
+          effort: 'high',
+          permissionMode: 'auto',
+          status: 'active',
+          tokensUsed: 0,
+          userSendAt: 1000,
+          agentKind: 'cc',
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+        record: {
+          source: 'claude',
+          sourceSessionId: 'legacy-1',
+          fingerprint: '10:1000',
+          version: null,
+          mode: 'handoff',
+          originalCwd: null,
+          requestId: 'req-1',
+        },
+      })).resolves.toEqual({ created: false });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-legacy-dialogue',
+        now: 2001,
+        status: 'ready',
+        mode: 'handoff',
+        issue: null,
+        unhide: true,
+        sessionPatch: {
+          sdkSessionId: null,
+          workingDir: '/managed/dialogues/imp-legacy-dialogue-abc',
+          workspaceKind: 'dialogue',
+          onlyIfHidden: true,
+        },
+      })).resolves.toEqual({ ok: true });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-project',
+        now: 2002,
+        status: 'ready',
+        mode: 'handoff',
+        issue: null,
+        unhide: true,
+        sessionPatch: { sdkSessionId: null, onlyIfHidden: true },
+      })).resolves.toEqual({ ok: true });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-visible',
+        now: 2003,
+        status: 'action',
+        mode: 'handoff',
+        issue: 'missing-dir',
+        unhide: true,
+        sessionPatch: {
+          sdkSessionId: null,
+          workingDir: '/managed/dialogues/clobber',
+          workspaceKind: 'project',
+          onlyIfHidden: true,
+        },
+        marker: {
+          id: 'marker-late-1',
+          clientId: 'import:imp-visible:marker',
+          content: 'late handoff marker',
+          createdAt: 2003,
+        },
+      })).resolves.toEqual({ ok: true });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, hidden_at FROM sessions WHERE id = ?', ['imp-legacy-dialogue']),
+      ).resolves.toEqual({
+        working_dir: '/managed/dialogues/imp-legacy-dialogue-abc',
+        workspace_kind: 'dialogue',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, hidden_at FROM sessions WHERE id = ?', ['imp-project']),
+      ).resolves.toEqual({
+        working_dir: '/repo',
+        workspace_kind: 'project',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind, sdk_session_id, hidden_at FROM sessions WHERE id = ?', ['imp-visible']),
+      ).resolves.toEqual({
+        working_dir: '/managed/dialogues/keep',
+        workspace_kind: 'dialogue',
+        sdk_session_id: 'live-native-id',
+        hidden_at: null,
+      });
+      await expect(
+        client.queryOne('SELECT mode, status, issue FROM session_imports WHERE session_id = ?', ['imp-visible']),
+      ).resolves.toEqual({
+        mode: 'native',
+        status: 'ready',
+        issue: null,
+      });
+      await expect(
+        client.queryOne('SELECT COUNT(*) AS count FROM messages WHERE session_id = ?', ['imp-visible']),
+      ).resolves.toEqual({ count: 0 });
+      await expect(client.tx('sessionImport.execute', {
+        action: 'commit',
+        sessionId: 'imp-project',
+        now: 2004,
+        status: 'ready',
+        issue: null,
+        unhide: true,
+        sessionPatch: { workingDir: '/relocated-repo' },
+      })).resolves.toEqual({ ok: true });
+      await expect(
+        client.queryOne('SELECT working_dir, workspace_kind FROM sessions WHERE id = ?', ['imp-project']),
+      ).resolves.toEqual({
+        working_dir: '/relocated-repo',
+        workspace_kind: 'project',
+      });
     }, { useInlineWorker });
   });
 
@@ -3049,6 +3216,482 @@ describe('db worker tx handlers', () => {
             fromSdkSessionId: detachAgentSwitchSessions ? null : 'parent-sdk' });
         expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['switch']))
           .toEqual({ content: JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' }) });
+      } finally { current.mockRestore(); }
+    });
+  });
+
+  it.each([
+    { useInlineWorker: false, truncated: true },
+    { useInlineWorker: true, truncated: true },
+    { useInlineWorker: false, truncated: false },
+    { useInlineWorker: true, truncated: false },
+  ])('fork.session preserves deleted refused user anchors without leaking source ids (inline=$useInlineWorker, truncated=$truncated)', async ({ useInlineWorker, truncated }) => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('u0', 'u0', 'src', 'user', 'Earlier normal request.', 1),
+        ('plan', 'plan', 'src', 'plan_review', ?, 2),
+        ('user', 'user', 'src', 'user', 'Deleted refused request.', 2),
+        ('partial', 'partial', 'src', 'assistant', 'Rejected fork fragment.', 2004),
+        ('switch', 'switch', 'src', 'agent_switch', ?, 2005),
+        ('partial-2', 'partial-2', 'src', 'assistant', 'Second rejected fork fragment.', 2006),
+        ('switch-2', 'switch-2', 'src', 'agent_switch', ?, 2007),
+        ('ok', 'ok', 'src', 'assistant', 'Successful retry answer.', 2008)`,
+      [JSON.stringify({ status: 'approved', plan: 'Keep the normal fork plan.' }),
+        JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' }),
+        JSON.stringify({ refusedTurnClientId: 'user', consumed: true, fromSdkSessionId: 'parent-sdk' })]);
+      if (truncated) {
+        await client.exec(`WITH RECURSIVE tools(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM tools WHERE n < 2000)
+          INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+          SELECT 'tool-' || n, 'tool-' || n, 'src', 'tool_result', '"Rejected fork tool fragment"', n + 3 FROM tools`);
+      }
+      await client.tx('message.delete', {
+        sessionId: 'src',
+        clientIds: ['user'],
+        requestedClientId: 'user',
+        updatedAt: 2010,
+        contextMarker: {
+          id: 'del-marker',
+          clientId: 'context-rebuild:del-marker',
+          createdAt: 2010,
+          content: JSON.stringify({ handoff: '', handoffCoverage: 'complete', consumed: false, reason: 'message-deletion' }),
+        },
+      });
+      const source = await client.query<{ client_id: string }>(
+        'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+        ['src'],
+      );
+      const newMessageIds = source.map(row => ({ id: 'child-' + row.client_id, clientId: 'child-' + row.client_id }));
+      await client.tx('fork.session', {
+        sourceSessionId: 'src',
+        targetCreatedAt: 3000,
+        newSession: sessionRow('forked', { parentSessionId: 'src' }),
+        uuidMap: [],
+        newMessageIds,
+        detachAgentSwitchSessions: true,
+      });
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const srcPage = await readAgentHandoffHistoryPage('src', { limit: 2000, role: 'replay' });
+        const srcText = buildHandoffText(srcPage.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(srcText).toContain('Keep the normal fork plan.');
+        expect(srcText).toContain('Successful retry answer.');
+        expect(srcText).not.toMatch(/Rejected fork (tool )?fragment|Second rejected fork fragment/);
+
+        const page = await readAgentHandoffHistoryPage('forked', { limit: 2000, role: 'replay' });
+        const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(page.complete).toBe(!truncated);
+        expect(text).toContain('Keep the normal fork plan.');
+        expect(text).toContain('Successful retry answer.');
+        expect(text).not.toMatch(/Rejected fork (tool )?fragment|Second rejected fork fragment/);
+        const s1 = page.messages.find(row => row.clientId === 'child-switch')?.content as Record<string, unknown>;
+        const s2 = page.messages.find(row => row.clientId === 'child-switch-2')?.content as Record<string, unknown>;
+        expect(s1.refusedTurnClientId).toBeTruthy();
+        expect(s1.refusedTurnClientId).not.toBe('user');
+        expect(s2.refusedTurnClientId).toBe(s1.refusedTurnClientId);
+        expect(s1.fromSdkSessionId).toBeNull();
+        if (!truncated) {
+          const forkedRows = await client.query<{ client_id: string }>(
+            'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+            ['forked'],
+          );
+          await client.tx('fork.session', {
+            sourceSessionId: 'forked',
+            targetCreatedAt: 3000,
+            newSession: sessionRow('grandchild', { parentSessionId: 'forked', source: 'side-chat', createdAt: 500 }),
+            uuidMap: [],
+            newMessageIds: forkedRows.map(row => ({ id: 'gc-' + row.client_id, clientId: 'gc-' + row.client_id })),
+          });
+          const gcPage = await readAgentHandoffHistoryPage('grandchild', { limit: 2000, role: 'replay' });
+          const gcText = buildHandoffText(gcPage.messages, { fromLabel: 'A', toLabel: 'B' });
+          expect(gcText).toContain('Keep the normal fork plan.');
+          expect(gcText).toContain('Successful retry answer.');
+          expect(gcText).not.toMatch(/Rejected fork (tool )?fragment|Second rejected fork fragment/);
+        }
+      } finally { current.mockRestore(); }
+    }, { useInlineWorker });
+  });
+
+  it('fork.session preserves refusal anchor when the deleted refused user was the first message', async () => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('user', 'user', 'src', 'user', 'Deleted first request.', 10),
+        ('partial', 'partial', 'src', 'assistant', 'First rejected fragment.', 11),
+        ('switch', 'switch', 'src', 'agent_switch', ?, 12),
+        ('ok', 'ok', 'src', 'assistant', 'Successful first retry.', 13)`,
+      [JSON.stringify({ refusedTurnClientId: 'user', consumed: true })]);
+      await client.tx('message.delete', {
+        sessionId: 'src',
+        clientIds: ['user'],
+        requestedClientId: 'user',
+        updatedAt: 20,
+        contextMarker: {
+          id: 'del-first',
+          clientId: 'context-rebuild:del-first',
+          createdAt: 20,
+          content: JSON.stringify({ handoff: '', handoffCoverage: 'complete', consumed: false, reason: 'message-deletion' }),
+        },
+      });
+      const source = await client.query<{ client_id: string }>(
+        'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+        ['src'],
+      );
+      await client.tx('fork.session', {
+        sourceSessionId: 'src',
+        targetCreatedAt: 30,
+        newSession: sessionRow('forked', { parentSessionId: 'src' }),
+        uuidMap: [],
+        newMessageIds: source.map(row => ({ id: 'child-' + row.client_id, clientId: 'child-' + row.client_id })),
+      });
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const page = await readAgentHandoffHistoryPage('forked', { limit: 2000, role: 'replay' });
+        const text = buildHandoffText(page.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(text).toContain('Successful first retry.');
+        expect(text).not.toContain('First rejected fragment.');
+        const s1 = page.messages.find(row => row.clientId === 'child-switch')?.content as Record<string, unknown>;
+        expect(s1.refusedTurnClientId).toBe('forked-refusal:child-switch');
+      } finally { current.mockRestore(); }
+    });
+  });
+
+  it.each([
+    { useInlineWorker: false, prevRole: 'plan_review' as const },
+    { useInlineWorker: true, prevRole: 'plan_review' as const },
+    { useInlineWorker: false, prevRole: 'assistant' as const },
+    { useInlineWorker: true, prevRole: 'assistant' as const },
+  ])('fork.session refusal anchors survive session.importShare with new rowids (inline=$useInlineWorker, prev=$prevRole)', async ({ useInlineWorker, prevRole }) => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      const prevContent = prevRole === 'plan_review'
+        ? JSON.stringify({ status: 'approved', plan: 'Keep imported prev content.' })
+        : 'Keep imported prev content.';
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('u0', 'u0', 'src', 'user', 'Earlier request.', 1),
+        ('prev', 'prev', 'src', ?, ?, 2),
+        ('user', 'user', 'src', 'user', 'Deleted refused request.', 10),
+        ('partial', 'partial', 'src', 'assistant', 'Rejected fragment.', 11),
+        ('switch', 'switch', 'src', 'agent_switch', ?, 12),
+        ('ok', 'ok', 'src', 'assistant', 'Successful retry answer.', 13)`,
+      [prevRole, prevContent, JSON.stringify({ refusedTurnClientId: 'user', consumed: true })]);
+      await client.tx('message.delete', {
+        sessionId: 'src',
+        clientIds: ['user'],
+        requestedClientId: 'user',
+        updatedAt: 20,
+        contextMarker: {
+          id: 'del-share',
+          clientId: 'context-rebuild:del-share',
+          createdAt: 20,
+          content: JSON.stringify({ handoff: '', handoffCoverage: 'complete', consumed: false, reason: 'message-deletion' }),
+        },
+      });
+      const source = await client.query<{ client_id: string }>(
+        'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+        ['src'],
+      );
+      await client.tx('fork.session', {
+        sourceSessionId: 'src',
+        targetCreatedAt: 30,
+        newSession: sessionRow('forked', { parentSessionId: 'src' }),
+        uuidMap: [],
+        newMessageIds: source.map(row => ({ id: 'child-' + row.client_id, clientId: 'child-' + row.client_id })),
+      });
+      const forkedRows = await client.query<{
+        client_id: string;
+        role: string;
+        content: string;
+        tool_use_id: string | null;
+        agent_meta: string | null;
+        agent_kind: string | null;
+        created_at: number;
+        rewind_at: number | null;
+      }>(
+        'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM messages WHERE session_id = ? ORDER BY created_at, rowid',
+        ['forked'],
+      );
+      const shareSession = (id: string) => ({
+        id,
+        title: id,
+        workspaceKind: 'project',
+        model: 'fixture',
+        workingDir: null,
+        worktreePath: null,
+        providerId: null,
+        sdkSessionId: null,
+        codexHistoryHasProductPrompt: null,
+        clearedAt: null,
+        userSendAt: null,
+        effort: 'high',
+        permissionMode: 'ask',
+        status: 'active',
+        totalTokenUsage: 0,
+        totalCostUsd: 0,
+        contextTokens: 0,
+        contextWindow: 0,
+        fastMode: false,
+        planModeEnabled: false,
+        agentKind: 'cc',
+        orcaRole: null,
+        source: 'shared',
+        extraDirs: '[]',
+        createdAt: 10,
+        updatedAt: 10,
+      });
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN plan_mode_enabled INTEGER DEFAULT 0');
+      await seedSession(client, 'pad');
+      await client.exec(`WITH RECURSIVE pad(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM pad WHERE n < 20)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'pad-' || n, 'pad-' || n, 'pad', 'assistant', 'pad', n + 1 FROM pad`);
+      await client.tx('session.importShare', {
+        session: shareSession('imported'),
+        messages: forkedRows.map((row, index) => ({
+          id: `imp-${index}-${row.client_id}`,
+          clientId: row.client_id,
+          role: row.role,
+          content: row.content,
+          toolUseId: row.tool_use_id,
+          agentMeta: row.agent_meta,
+          agentKind: row.agent_kind,
+          createdAt: row.created_at,
+          rewindAt: row.rewind_at,
+        })),
+      });
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const importedPage = await readAgentHandoffHistoryPage('imported', { limit: 2000, role: 'replay' });
+        const importedText = buildHandoffText(importedPage.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(importedText).toContain('Keep imported prev content.');
+        expect(importedText).toContain('Successful retry answer.');
+        expect(importedText).not.toContain('Rejected fragment.');
+        const importedSwitch = importedPage.messages.find(row => row.clientId === 'child-switch')?.content as Record<string, unknown>;
+        const importedStart = importedSwitch.refusedTurnStart as Record<string, unknown>;
+        expect(importedStart).not.toHaveProperty('rowid');
+        expect(importedStart.afterClientId).toBe('child-prev');
+
+        const importedOrder = await client.query<{ client_id: string }>(
+          'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+          ['imported'],
+        );
+        await client.tx('fork.session', {
+          sourceSessionId: 'imported',
+          targetCreatedAt: 30,
+          newSession: sessionRow('grandchild', { parentSessionId: 'imported', source: 'side-chat', createdAt: 500 }),
+          uuidMap: [],
+          newMessageIds: importedOrder.map(row => ({ id: 'gc-' + row.client_id, clientId: 'gc-' + row.client_id })),
+        });
+        const gcPage = await readAgentHandoffHistoryPage('grandchild', { limit: 2000, role: 'replay' });
+        const gcText = buildHandoffText(gcPage.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(gcText).toContain('Keep imported prev content.');
+        expect(gcText).toContain('Successful retry answer.');
+        expect(gcText).not.toContain('Rejected fragment.');
+
+        await client.tx('message.delete', {
+          sessionId: 'imported',
+          clientIds: ['child-prev'],
+          updatedAt: 40,
+          contextMarker: {
+            id: 'del-imp-prev',
+            clientId: 'context-rebuild:del-imp-prev',
+            createdAt: 40,
+            content: JSON.stringify({ handoff: '', handoffCoverage: 'complete', consumed: false, reason: 'message-deletion' }),
+          },
+        });
+        const afterPrevDel = await readAgentHandoffHistoryPage('imported', { limit: 2000, role: 'replay' });
+        const afterPrevDelText = buildHandoffText(afterPrevDel.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(afterPrevDelText).toContain('Successful retry answer.');
+        expect(afterPrevDelText).not.toContain('Rejected fragment.');
+
+        const afterPrevDelRows = await client.query<{ client_id: string }>(
+          'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+          ['imported'],
+        );
+        await client.tx('fork.session', {
+          sourceSessionId: 'imported',
+          targetCreatedAt: 45,
+          newSession: sessionRow('grandchild-after-del', { parentSessionId: 'imported' }),
+          uuidMap: [],
+          newMessageIds: afterPrevDelRows.map(row => ({ id: 'gcd-' + row.client_id, clientId: 'gcd-' + row.client_id })),
+        });
+        const gcdPage = await readAgentHandoffHistoryPage('grandchild-after-del', { limit: 2000, role: 'replay' });
+        const gcdText = buildHandoffText(gcdPage.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(gcdText).toContain('Earlier request.');
+        expect(gcdText).toContain('Successful retry answer.');
+        expect(gcdText).not.toContain('Rejected fragment.');
+        const gcdSwitch = gcdPage.messages.find(row => row.clientId === 'gcd-child-switch')?.content as Record<string, unknown>;
+        expect((gcdSwitch.refusedTurnStart as Record<string, unknown>).afterClientId).toBe('gcd-child-u0');
+      } finally { current.mockRestore(); }
+    }, { useInlineWorker });
+  });
+
+  it('fork.session same-ms refusal anchor and deleted-first anchor survive session.importShare with new rowids', async () => {
+    await withClient(async client => {
+      await seedSession(client, 'src');
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('u0', 'u0', 'src', 'user', 'Earlier request.', 1),
+        ('prev', 'prev', 'src', 'assistant', 'Same ms normal reply.', 2),
+        ('user', 'user', 'src', 'user', 'Same ms deleted request.', 2),
+        ('partial', 'partial', 'src', 'assistant', 'Same ms rejected fragment.', 2),
+        ('switch', 'switch', 'src', 'agent_switch', ?, 3),
+        ('ok', 'ok', 'src', 'assistant', 'Same ms retry answer.', 4)`,
+      [JSON.stringify({ refusedTurnClientId: 'user', consumed: true })]);
+      await client.tx('message.delete', {
+        sessionId: 'src',
+        clientIds: ['user'],
+        requestedClientId: 'user',
+        updatedAt: 10,
+        contextMarker: {
+          id: 'del-same-ms',
+          clientId: 'context-rebuild:del-same-ms',
+          createdAt: 10,
+          content: JSON.stringify({ handoff: '', handoffCoverage: 'complete', consumed: false, reason: 'message-deletion' }),
+        },
+      });
+      const source = await client.query<{ client_id: string }>(
+        'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+        ['src'],
+      );
+      await client.tx('fork.session', {
+        sourceSessionId: 'src',
+        targetCreatedAt: 20,
+        newSession: sessionRow('forked-same-ms', { parentSessionId: 'src' }),
+        uuidMap: [],
+        newMessageIds: source.map(row => ({ id: 'ms-' + row.client_id, clientId: 'ms-' + row.client_id })),
+      });
+      const forkedRows = await client.query<{
+        client_id: string;
+        role: string;
+        content: string;
+        tool_use_id: string | null;
+        agent_meta: string | null;
+        agent_kind: string | null;
+        created_at: number;
+        rewind_at: number | null;
+      }>(
+        'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM messages WHERE session_id = ? ORDER BY created_at, rowid',
+        ['forked-same-ms'],
+      );
+      const shareSession = (id: string) => ({
+        id,
+        title: id,
+        workspaceKind: 'project',
+        model: 'fixture',
+        workingDir: null,
+        worktreePath: null,
+        providerId: null,
+        sdkSessionId: null,
+        codexHistoryHasProductPrompt: null,
+        clearedAt: null,
+        userSendAt: null,
+        effort: 'high',
+        permissionMode: 'ask',
+        status: 'active',
+        totalTokenUsage: 0,
+        totalCostUsd: 0,
+        contextTokens: 0,
+        contextWindow: 0,
+        fastMode: false,
+        planModeEnabled: false,
+        agentKind: 'cc',
+        orcaRole: null,
+        source: 'shared',
+        extraDirs: '[]',
+        createdAt: 10,
+        updatedAt: 10,
+      });
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN plan_mode_enabled INTEGER DEFAULT 0');
+      await seedSession(client, 'pad');
+      await client.exec(`WITH RECURSIVE pad(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM pad WHERE n < 20)
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+        SELECT 'pad-' || n, 'pad-' || n, 'pad', 'assistant', 'pad', n + 1 FROM pad`);
+      await client.tx('session.importShare', {
+        session: shareSession('imported-same-ms'),
+        messages: forkedRows.map((row, index) => ({
+          id: `imp-ms-${index}-${row.client_id}`,
+          clientId: row.client_id,
+          role: row.role,
+          content: row.content,
+          toolUseId: row.tool_use_id,
+          agentMeta: row.agent_meta,
+          agentKind: row.agent_kind,
+          createdAt: row.created_at,
+          rewindAt: row.rewind_at,
+        })),
+      });
+
+      await seedSession(client, 'src-first');
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
+        ('f-user', 'f-user', 'src-first', 'user', 'Deleted first.', 10),
+        ('f-partial', 'f-partial', 'src-first', 'assistant', 'First rejected.', 11),
+        ('f-switch', 'f-switch', 'src-first', 'agent_switch', ?, 12),
+        ('f-ok', 'f-ok', 'src-first', 'assistant', 'First retry ok.', 13)`,
+      [JSON.stringify({ refusedTurnClientId: 'f-user', consumed: true })]);
+      await client.tx('message.delete', {
+        sessionId: 'src-first',
+        clientIds: ['f-user'],
+        requestedClientId: 'f-user',
+        updatedAt: 20,
+        contextMarker: {
+          id: 'del-first-share',
+          clientId: 'context-rebuild:del-first-share',
+          createdAt: 20,
+          content: JSON.stringify({ handoff: '', handoffCoverage: 'complete', consumed: false, reason: 'message-deletion' }),
+        },
+      });
+      const firstSource = await client.query<{ client_id: string }>(
+        'SELECT client_id FROM messages WHERE session_id = ? AND rewind_at IS NULL ORDER BY created_at, rowid',
+        ['src-first'],
+      );
+      await client.tx('fork.session', {
+        sourceSessionId: 'src-first',
+        targetCreatedAt: 30,
+        newSession: sessionRow('forked-first', { parentSessionId: 'src-first' }),
+        uuidMap: [],
+        newMessageIds: firstSource.map(row => ({ id: 'ff-' + row.client_id, clientId: 'ff-' + row.client_id })),
+      });
+      const firstRows = await client.query<{
+        client_id: string;
+        role: string;
+        content: string;
+        tool_use_id: string | null;
+        agent_meta: string | null;
+        agent_kind: string | null;
+        created_at: number;
+        rewind_at: number | null;
+      }>(
+        'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM messages WHERE session_id = ? ORDER BY created_at, rowid',
+        ['forked-first'],
+      );
+      await client.tx('session.importShare', {
+        session: shareSession('imported-first'),
+        messages: firstRows.map((row, index) => ({
+          id: `imp-ff-${index}-${row.client_id}`,
+          clientId: row.client_id,
+          role: row.role,
+          content: row.content,
+          toolUseId: row.tool_use_id,
+          agentMeta: row.agent_meta,
+          agentKind: row.agent_kind,
+          createdAt: row.created_at,
+          rewindAt: row.rewind_at,
+        })),
+      });
+
+      const current = vi.spyOn(currentDb, 'getDbClient').mockReturnValue(client);
+      try {
+        const msPage = await readAgentHandoffHistoryPage('imported-same-ms', { limit: 2000, role: 'replay' });
+        const msText = buildHandoffText(msPage.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(msText).toContain('Same ms normal reply.');
+        expect(msText).toContain('Same ms retry answer.');
+        expect(msText).not.toContain('Same ms rejected fragment.');
+
+        const firstPage = await readAgentHandoffHistoryPage('imported-first', { limit: 2000, role: 'replay' });
+        const firstText = buildHandoffText(firstPage.messages, { fromLabel: 'A', toLabel: 'B' });
+        expect(firstText).toContain('First retry ok.');
+        expect(firstText).not.toContain('First rejected.');
       } finally { current.mockRestore(); }
     });
   });

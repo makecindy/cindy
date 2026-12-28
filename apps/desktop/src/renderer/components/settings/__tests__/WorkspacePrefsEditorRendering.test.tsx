@@ -98,6 +98,28 @@ vi.mock('@/components/new-chat/PermissionSelector', () => ({
   ),
 }));
 
+vi.mock('@/components/ui/select', () => ({
+  Select: (props: {
+    label: string;
+    value: string;
+    disabled?: boolean;
+    options?: ReadonlyArray<{ value: string; label: string }>;
+    onValueChange: (value: string) => void;
+  }) => (
+    <select
+      data-testid="worktree-mode-select"
+      aria-label={props.label}
+      value={props.value}
+      disabled={props.disabled}
+      onChange={(event) => props.onValueChange(event.target.value)}
+    >
+      {(props.options ?? []).map((opt) => (
+        <option key={opt.value} value={opt.value}>{opt.label}</option>
+      ))}
+    </select>
+  ),
+}));
+
 const applyPatch = vi.fn();
 
 function stateWith(overrides: Partial<HookWorkspacePrefsState> = {}): HookWorkspacePrefsState {
@@ -373,5 +395,41 @@ describe('WorkspacePrefsEditor 复用标准选择器', () => {
     expect(screen.getByTestId('permission-selector').getAttribute('data-aria-context')).toBe(
       'settings.tina.prefs.permissionLabel · cindy',
     );
+  });
+
+  it('renders worktreeMode selector for project aliases, hides it for chat and modelOnly, and dispatches patches', () => {
+    const { rerender } = render(<WorkspacePrefsEditor alias="cindy" state={stateWith()} />);
+    const select = screen.getByTestId('worktree-mode-select') as HTMLSelectElement;
+    expect(select.getAttribute('aria-label')).toBe('settings.tina.prefs.worktreeModeLabel · cindy');
+    expect(select.value).toBe('on-demand');
+
+    fireEvent.change(select, { target: { value: 'direct' } });
+    expect(applyPatch).toHaveBeenCalledWith('cindy', { worktreeMode: 'direct' });
+
+    applyPatch.mockReset();
+    rerender(
+      <WorkspacePrefsEditor
+        alias="cindy"
+        state={stateWith({
+          prefsFor: () => ({
+            workspace: 'cindy',
+            model: 'claude-opus-4-8',
+            effort: 'high',
+            agentKind: 'claude-code',
+            permissionMode: 'bypassPermissions',
+            worktreeMode: 'direct',
+          }),
+        })}
+      />,
+    );
+    expect((screen.getByTestId('worktree-mode-select') as HTMLSelectElement).value).toBe('direct');
+    fireEvent.change(screen.getByTestId('worktree-mode-select'), { target: { value: 'on-demand' } });
+    expect(applyPatch).toHaveBeenCalledWith('cindy', { worktreeMode: null });
+
+    rerender(<WorkspacePrefsEditor alias="chat" state={stateWith()} />);
+    expect(screen.queryByTestId('worktree-mode-select')).toBeNull();
+
+    rerender(<WorkspacePrefsEditor alias="cindy" state={stateWith()} modelOnly />);
+    expect(screen.queryByTestId('worktree-mode-select')).toBeNull();
   });
 });

@@ -27,10 +27,11 @@ const h = vi.hoisted(() => ({
   pushListeners: new Set<(push: unknown, stamp?: unknown) => void>(),
   relayStatus: null as ((state: { status: 'stopped' | 'connecting' | 'online' }) => void) | null,
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] },
+  t: (key: string) => key,
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({ t: h.t, i18n: { language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('react-router-dom', () => ({
@@ -116,6 +117,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
+import '../BotDmThreadViews';
 import { useBotDmThreadForMessage } from '../botDmThreadsContext';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
 

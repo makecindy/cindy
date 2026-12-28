@@ -15,12 +15,12 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(reso
 
 type PendingAbort = { resolve(): void; reject(error: Error): void };
 
-function harness(t: TestContext, options: { online?: boolean; manualAborts?: boolean } = {}) {
+function harness(t: TestContext, options: { online?: boolean; manualAborts?: boolean; onAbortSettled?: () => void } = {}) {
   const pendingAborts: PendingAbort[] = [];
   const state = {
     online: options.online ?? true, sequence: 0, lastRead: 0, complete: true, nextComplete: true, failNext: 0,
     hold: null as ReturnType<typeof deferred> | null, inner: true,
-    refreshes: 0, aborts: 0, abortFails: 0, reconnects: 0,
+    refreshes: 0, aborts: 0, abortFails: 0, reconnects: 0, abortSettledCalls: 0,
   };
   let reading: Promise<void> | null = null;
   let handles = 0;
@@ -65,6 +65,7 @@ function harness(t: TestContext, options: { online?: boolean; manualAborts?: boo
       if (state.abortFails > 0) { state.abortFails--; throw new Error('abort failed'); }
     },
     reconnected: () => { state.reconnects++; },
+    onAbortSettled: () => { state.abortSettledCalls++; options.onAbortSettled?.(); },
     timers: {
       set(work, ms) { const id = ++handles; timers.set(id, { work, ms }); delays.push(ms); return id; },
       clear(handle) { timers.delete(handle as number); },
@@ -450,4 +451,62 @@ test('an abort that keeps failing keeps the gate shut, backs off to 60 seconds, 
   h.relay(true);
   await settle();
   assert.equal(h.gate.open(), true, 'the next reconnect starts over');
+});
+
+test('onAbortSettled notifies once abort settles online across retry or out-of-order completion, never while offline or stopped, and isolates listener errors', async t => {
+  const h = harness(t);
+  await h.read();
+  h.relay(false);
+  await settle();
+  assert.equal(h.state.abortSettledCalls, 0, 'abort finishing while offline does not notify');
+  h.relay(true);
+  await settle();
+  assert.equal(h.state.abortSettledCalls, 0, 'normal reconnect with no pending abort does not notify');
+
+  h.state.abortFails = 2;
+  h.relay(false);
+  await settle();
+  h.relay(true);
+  await settle();
+  assert.equal(h.state.abortSettledCalls, 0, 'failed retry aborts do not notify');
+  await h.fire();
+  assert.equal(h.state.abortSettledCalls, 1, 'successful retry abort notifies once');
+
+  const outOfOrder = harness(t, { manualAborts: true });
+  await outOfOrder.read();
+  outOfOrder.relay(false);
+  outOfOrder.relay(true);
+  await settle();
+  const [drop, retry] = outOfOrder.pendingAborts.splice(0);
+  retry!.resolve();
+  await settle();
+  assert.equal(outOfOrder.state.abortSettledCalls, 0, 'does not notify while an earlier abort is still running');
+  drop!.resolve();
+  await settle();
+  assert.equal(outOfOrder.state.abortSettledCalls, 1, 'notifies once the last in-flight abort finishes online');
+
+  const stoppedWhileRunning = harness(t, { manualAborts: true });
+  await stoppedWhileRunning.read();
+  stoppedWhileRunning.relay(false);
+  await settle();
+  stoppedWhileRunning.pendingAborts.shift()!.reject(new Error('fail drop'));
+  stoppedWhileRunning.relay(true);
+  await settle();
+  const inFlight = stoppedWhileRunning.pendingAborts.shift()!;
+  stoppedWhileRunning.gate.stop();
+  inFlight.resolve();
+  await settle();
+  assert.equal(stoppedWhileRunning.state.abortSettledCalls, 0, 'stopped gate never notifies when an in-flight abort resolves late');
+
+  const throwing = harness(t, { onAbortSettled() { throw new Error('listener boom'); } });
+  await throwing.read();
+  throwing.state.abortFails = 2;
+  throwing.relay(false);
+  await settle();
+  throwing.relay(true);
+  await settle();
+  await throwing.fire();
+  assert.equal(throwing.state.abortSettledCalls, 1);
+  assert.equal(throwing.gate.open(), true, 'listener error is isolated and gate still opens');
+  assert.deepEqual(throwing.warnings, ['share guest abort after relay loss failed']);
 });

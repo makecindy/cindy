@@ -109,6 +109,7 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
   const scope = useRef({ owner: getDataOwnerGeneration(), alive: true, online });
   scope.current.online = online;
   const operation = useRef<string | null>(null);
+  const begunOperation = useRef<string | null>(null);
   const readRevision = useRef(0);
   const dialog = useRef<AbortController | null>(null);
   const current = useCallback(() => scope.current.alive && isDataOwnerGenerationCurrent(scope.current.owner), []);
@@ -142,7 +143,7 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
     if (!writable() || next.operationId !== operation.current) return;
     setStatus(null);
     if (['succeeded', 'cancelled', 'failed'].includes(next.phase)) {
-      operation.current = null; setBusy(false); onBusy(false);
+      operation.current = null; begunOperation.current = null; setBusy(false); onBusy(false);
       if (next.phase === 'succeeded') onInstalled();
       else if (next.phase === 'failed') onError('settings.ghosts.remote.actionFailed');
       return;
@@ -172,15 +173,23 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
       if (writable() && !abort.signal.aborted && operation.current === next.operationId)
         await invoke('answer', { operationId: next.operationId, requestId: consent.requestId, confirmed,
           ...(confirmed && interruptEngineTurns ? { interruptEngineTurns: true } : {}) });
-    } catch { if (writable()) setStatus('unknown'); }
+    } catch { if (writable() && operation.current === next.operationId) setStatus('unknown'); }
     finally { if (dialog.current === abort) dialog.current = null; }
   }, [confirm, device.name, invoke, onBusy, onError, onInstalled, t, writable]);
   const poll = useCallback(async () => {
     const id = operation.current;
     if (!id || !writable()) return;
+    const begun = begunOperation.current === id;
     try { await acceptReceipt(parsePluginManagementReceipt(await invoke('operation', { operationId: id }), id)); }
-    catch { if (writable() && id === operation.current) setStatus('unknown'); }
-  }, [acceptReceipt, invoke, writable]);
+    catch (cause) {
+      if (!writable() || id !== operation.current) return;
+      if (!begun || extractIpcError(cause)?.code !== 'NOT_FOUND') { setStatus('unknown'); return; }
+      operation.current = null; begunOperation.current = null; setBusy(false); onBusy(false);
+      dialog.current?.abort();
+      onError('settings.ghosts.remote.receiptLost');
+      await refresh();
+    }
+  }, [acceptReceipt, invoke, onBusy, onError, refresh, writable]);
   useEffect(() => {
     if (!online || !busy) return;
     let alive = true;
@@ -197,14 +206,16 @@ function RemoteShareInstall({ snapshot, device, online, onBusy, onError, onInsta
     const id = crypto.randomUUID(); operation.current = id;
     setBusy(true); onBusy(true); onError(null); setStatus(null);
     try {
-      await acceptReceipt(parsePluginManagementReceipt(await invoke('begin', {
+      const response = await invoke('begin', {
         operationId: id, kind: 'install-share', expectedSnapshot: { ...snapshot, icon: null },
-      }), id));
+      });
+      if (id === operation.current) begunOperation.current = id;
+      await acceptReceipt(parsePluginManagementReceipt(response, id));
     } catch (cause) {
       if (!current() || id !== operation.current) return;
       const code = extractIpcError(cause)?.code;
       if (['INVALID_PARAMS', 'NOT_FOUND', 'PRECONDITION_FAILED', 'UNSUPPORTED_CAPABILITY', 'PERMISSION_DENIED'].includes(code ?? '')) {
-        operation.current = null; setBusy(false); onBusy(false); setStatus(null);
+        operation.current = null; begunOperation.current = null; setBusy(false); onBusy(false); setStatus(null);
         onError('settings.ghosts.remote.actionFailed');
       } else setStatus('unknown');
     }

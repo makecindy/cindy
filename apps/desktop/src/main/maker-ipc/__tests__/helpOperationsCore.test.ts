@@ -116,6 +116,7 @@ describe('help ask core', () => {
     expect(prompt).toMatch(/Auto review at most[^\n]*pause until you @mention the bot there or click \*\*Resume\*\*/);
     expect(prompt).toMatch(/buddy's separate connection[^\n]*no \*\*Members can ask too\*\* switch/i);
     expect(prompt).toMatch(/separate Cindy Host/);
+    expect(prompt).not.toMatch(/can't (?:be )?change(?:d)? (?:them )?from this app/i);
     expect(prompt).not.toMatch(/buddy[^\n]*(?:hides[^\n]*Groups and DMs|Groups and DMs[^\n]*hidden)/i);
     if (topic === 'feishu-bot') {
       expect(prompt).not.toMatch(/only the bound user can ask/i);
@@ -125,11 +126,13 @@ describe('help ask core', () => {
     }
   });
 
-  it('explains how a WeCom group gets listed and where a Host still limits members', async () => {
+  it('explains how a WeCom group gets listed without claiming a Host limits buddy-reply members', async () => {
     const prompt = await answerPromptFor('integrations', 'Why can’t other members ask my WeCom bot questions?');
 
     expect(prompt).toMatch(/WeCom[^\n]*bound user must @mention the bot there once/);
-    expect(prompt).toMatch(/separate Cindy Host[^\n]*buddy replies on WeCom, only the bound user/);
+    expect(prompt).toMatch(/separate Cindy Host[^\n]*Host manages the bot and its group settings/);
+    expect(prompt).not.toMatch(/only the bound user can ask/i);
+    expect(prompt).not.toMatch(/can't (?:be )?change(?:d)? from this app/i);
   });
 
   it('never falls back to the session agent for a custom chain', async () => {

@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
   openOverviewSession: vi.fn(), openLocalSession: vi.fn(),
   openDeviceManagement: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
-  pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
+  pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(), poolBackground: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
   pluginAccountListeners: new Set<() => void>(), pluginQuotaModelListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
@@ -110,6 +110,10 @@ vi.mock('../../maker-host/provider-presentation-store.js', () => ({
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPool: (...args: unknown[]) => mocks.poolRead(...args),
+  readSubscriptionPoolInBackground: (providerId: string, resetDue: boolean) => {
+    mocks.poolBackground(providerId, resetDue);
+    return resetDue ? mocks.poolRefresh(providerId, true) : mocks.poolRead(providerId);
+  },
   refreshSubscriptionPool: (...args: unknown[]) => mocks.poolRefresh(...args),
   onSubscriptionAccountsChanged: (listener: () => void) => { mocks.poolListeners.add(listener); return () => mocks.poolListeners.delete(listener); },
 }));
@@ -189,7 +193,7 @@ beforeEach(() => {
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
   mocks.openDeviceManagement.mockReset(); mocks.onHelperMessage = null;
-  mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
+  mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolBackground.mockReset(); mocks.poolListeners.clear();
   mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
@@ -534,6 +538,65 @@ it('coalesces plugin model evidence notifications into one overview and widget u
     expect(mocks.pluginPoolRead).toHaveBeenCalledTimes(readsBefore + 1);
   } finally { stop(); }
   expect(mocks.pluginQuotaModelListeners.size).toBe(0);
+});
+
+it('reads pooled quota as unattended work unless someone is looking at it', async () => {
+  mocks.pool = { providerId: 'anthropic', kind: 'anthropic', configured: true, strategy: 'rotate', accounts: [] };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const reads = () => [mocks.poolBackground.mock.calls.length, mocks.poolRead.mock.calls.length];
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([1, 1]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 400);
+    expect(reads()).toEqual([2, 2]);
+
+    const requested = overview.fresh(1_000, { maxBuildAgeMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    await requested;
+    expect(reads()).toEqual([2, 3]);
+
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([2, 4]);
+    overview.setInteractive(false);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 400);
+    expect(reads()[0]).toBe(3);
+  } finally { release(); }
+});
+
+it('uses reset mode instead of manual force when an attended quota window resets', async () => {
+  const resetsAtSec = Math.floor((Date.now() + 60_000) / 1000);
+  mocks.pool = { providerId: 'anthropic', kind: 'anthropic', configured: true, strategy: 'rotate', accounts: [{
+    id: 'default', paused: false, limit: 4, weight: 1, directory: '/fixture/claude', running: 0,
+    identity: 'claude@example.com', status: 'ready', usage: { claude: {
+      fiveHour: { utilization: 80, resetsAt: resetsAtSec },
+      sevenDay: null,
+      updatedAt: Date.now(),
+      source: 'cli-usage',
+    } },
+  }] };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.poolRefresh.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.poolRefresh.mockClear();
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(mocks.poolRefresh).toHaveBeenCalledWith('anthropic', 'reset');
+  } finally {
+    overview.setInteractive(false);
+    release();
+  }
 });
 
 it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the native refresh button', async providerId => {
@@ -946,6 +1009,8 @@ it('never serves a build read for the previous account', async () => {
     expect(await next).not.toBe(old);
   } finally {
     mocks.auth.dataOwnerId = 'owner';
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    getQuotaOverviewService().acquire()();
   }
 });
 
@@ -1238,6 +1303,103 @@ it.each(['logout', 'owner', 'session-invalidated'])('clears the presented share 
     expect(JSON.stringify(mocks.publish.mock.lastCall?.[0])).not.toContain('Private sharer');
   } finally {
     finishOverview?.(collected);
+    service.stop();
+    releaseBoundary?.();
+  }
+});
+
+function prepareAccountSwitchPanel() {
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.balanceFetch.mockImplementation(async () => creditUsageFixture('7'));
+  mocks.sharedRead.mockImplementation(async () => ({ version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: Date.now(), balance: null,
+      windows: [{ kind: 'week', remainingPercent: 82, resetsAt: Date.now() + 60 * 60_000, windowMinutes: 10080, label: null }] }] },
+  }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+}
+const presentedSourceIds = () => (mocks.publish.mock.lastCall?.[0] as MenubarView).sources.map(source => source.id).sort();
+
+it.each(['idle', 'usage-changed', 'collecting'])('restores the original account quota as soon as a failed account switch rolls back (%s)', async during => {
+  prepareAccountSwitchPanel();
+  const service = new MenubarService({ openNewTask() {}, overview });
+  let releaseBoundary: (() => void) | undefined;
+  try {
+    service.init();
+    await vi.advanceTimersByTimeAsync(0);
+    const original = presentedSourceIds();
+    expect(original).toEqual(['cindy', 'share:share-one']);
+
+    let finishCollect: (() => void) | undefined;
+    if (during === 'collecting') {
+      mocks.collect.mockImplementationOnce(async () => {
+        await new Promise<void>(done => { finishCollect = done; });
+        return emptyMenubarInputs(Date.now(), 'Fixture');
+      });
+      overview.rebuildSoon();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    releaseBoundary = beginAppSessionBoundary();
+    expect(presentedSourceIds()).toEqual([]);
+    if (during === 'usage-changed') for (const listener of mocks.usageListeners) listener();
+    finishCollect?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentedSourceIds()).toEqual([]);
+
+    const collects = mocks.collect.mock.calls.length;
+    releaseBoundary();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(presentedSourceIds()).toEqual(original);
+    expect(mocks.collect).toHaveBeenCalledTimes(collects + 1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(presentedSourceIds()).toEqual(original);
+    expect(mocks.collect).toHaveBeenCalledTimes(collects + 1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+  } finally {
+    service.stop();
+    releaseBoundary?.();
+  }
+});
+
+it('reads the new account once after a successful switch and keeps serving its cached quota', async () => {
+  prepareAccountSwitchPanel();
+  const service = new MenubarService({ openNewTask() {}, overview });
+  let releaseBoundary: (() => void) | undefined;
+  try {
+    service.init();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    releaseBoundary = beginAppSessionBoundary();
+    mocks.auth.dataOwnerId = 'other';
+    mocks.auth.ownerGeneration++;
+    releaseBoundary();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentedSourceIds()).toEqual([]);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+
+    mocks.balanceFetch.mockImplementation(async () => creditUsageFixture('3'));
+    for (const changed of [...mocks.authListeners]) changed({ isAuthenticated: true });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(presentedSourceIds()).toEqual(['cindy', 'share:share-one']);
+    expect(overview.latest()).toMatchObject({ ownerId: 'other' });
+    expect(overview.cachedBalance()?.available).toBe(3);
+    expect(mocks.collect).toHaveBeenCalledTimes(2);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(mocks.collect).toHaveBeenCalledTimes(3);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+  } finally {
     service.stop();
     releaseBoundary?.();
   }
