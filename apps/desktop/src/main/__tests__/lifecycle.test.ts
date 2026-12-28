@@ -2210,7 +2210,7 @@ describe('installQuitHandler', () => {
     }
   });
 
-  describe('child-process-gone: cindy-schedule-hook protocol skip downgrade', () => {
+  describe('child-process-gone', () => {
     async function emitChildProcessGone(
       platformValue: NodeJS.Platform,
       details: {
@@ -2220,6 +2220,7 @@ describe('installQuitHandler', () => {
         name?: string;
         serviceName?: string;
       },
+      dispatch: (emit: () => void) => void = emit => emit(),
     ) {
       const snapshot = snapshotProcessListeners([
         'SIGINT',
@@ -2230,6 +2231,8 @@ describe('installQuitHandler', () => {
       ]);
       const sigbreakBefore = new Set(process.listeners('SIGBREAK'));
       const platformDesc = Object.getOwnPropertyDescriptor(process, 'platform')!;
+      const previousUserData = electronPaths.userData;
+      electronPaths.userData = watchdogTmpDir;
       mocks.logger.info.mockClear();
       mocks.logger.warn.mockClear();
       mocks.logger.error.mockClear();
@@ -2247,8 +2250,9 @@ describe('installQuitHandler', () => {
             [string, (event: unknown, d: typeof details) => void]
           >
         ).find(([event]) => event === 'child-process-gone')!;
-        onChildProcessGone({}, details);
+        dispatch(() => onChildProcessGone({}, details));
       } finally {
+        electronPaths.userData = previousUserData;
         Object.defineProperty(process, 'platform', platformDesc);
         for (const listener of process.listeners('SIGBREAK')) {
           if (!sigbreakBefore.has(listener)) process.removeListener('SIGBREAK', listener);
@@ -2256,6 +2260,77 @@ describe('installQuitHandler', () => {
         snapshot.restore();
       }
     }
+
+    it('arms the next Windows launch after three startup GPU kills with exit code 1', async () => {
+      const { readPersistedGpuRenderingPolicy, configureGpuRenderingPolicy, resetActiveGpuRenderingPolicyForTest } =
+        await import('../gpuRenderingPolicy.js');
+      const uptime = vi.spyOn(process, 'uptime').mockReturnValue(3);
+      try {
+        await emitChildProcessGone('win32', { type: 'GPU', reason: 'killed', exitCode: 1 }, emit => {
+          emit();
+          emit();
+          expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toBeNull();
+          emit();
+          emit();
+          emit();
+        });
+        expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toMatchObject({
+          reason: 'gpu-crash-loop', appVersion: '0.0.0-test', crashCount: 3,
+        });
+        const disableHardwareAcceleration = vi.fn();
+        configureGpuRenderingPolicy({
+          platform: 'win32', env: {}, commandLine: { appendSwitch: vi.fn() },
+          userDataDir: watchdogTmpDir, appVersion: '0.0.0-test', disableHardwareAcceleration,
+        });
+        expect(disableHardwareAcceleration).toHaveBeenCalledOnce();
+      } finally {
+        resetActiveGpuRenderingPolicyForTest();
+        uptime.mockRestore();
+      }
+    });
+
+    it('ignores a Windows GPU kill during shutdown even at the startup threshold', async () => {
+      const { app } = await import('electron');
+      const { readPersistedGpuRenderingPolicy } = await import('../gpuRenderingPolicy.js');
+      const uptime = vi.spyOn(process, 'uptime').mockReturnValue(3);
+      try {
+        await emitChildProcessGone('win32', { type: 'GPU', reason: 'killed', exitCode: 1 }, emit => {
+          emit();
+          emit();
+          const listeners = vi.mocked(app.on).mock.calls as unknown as Array<[string, (event: { preventDefault(): void }) => void]>;
+          const [, quit] = listeners.find(([name]) => name === 'before-quit')!;
+          quit({ preventDefault: vi.fn() });
+          emit();
+        });
+        await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0));
+        expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toBeNull();
+      } finally {
+        uptime.mockRestore();
+      }
+    });
+
+    it.each([
+      ['win32', 'GPU', 'killed', 1, 121],
+      ['win32', 'GPU', 'killed', 0, 3],
+      ['win32', 'GPU', 'killed', 143, 3],
+      ['win32', 'GPU', 'clean-exit', 1, 3],
+      ['win32', 'Utility', 'killed', 1, 3],
+      ['darwin', 'GPU', 'killed', 1, 3],
+      ['linux', 'GPU', 'killed', 1, 3],
+    ] as const)('does not arm a GPU fallback for %s %s %s exit %i at %is', async (platform, type, reason, exitCode, seconds) => {
+      const { readPersistedGpuRenderingPolicy } = await import('../gpuRenderingPolicy.js');
+      const uptime = vi.spyOn(process, 'uptime').mockReturnValue(seconds);
+      try {
+        await emitChildProcessGone(platform, { type, reason, exitCode }, emit => {
+          emit();
+          emit();
+          emit();
+        });
+        expect(readPersistedGpuRenderingPolicy(watchdogTmpDir)).toBeNull();
+      } finally {
+        uptime.mockRestore();
+      }
+    });
 
     it.each([
       {
