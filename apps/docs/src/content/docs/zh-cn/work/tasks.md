@@ -56,6 +56,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
   - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
@@ -70,6 +72,8 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/mobile/src/session/AgentMessageView.tsx"
+  - "apps/mobile/src/settings/ReadingAppearanceSettings.tsx"
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
@@ -89,8 +93,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-26
-verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
+verified: 2026-12-27
+verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -145,6 +149,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在已打开的桌面任务里，输入框下方的存储提示会显示后台估算的占用和可清理空间。首次估算前会显示 **未估算**。悬停可查看估算时间，在面板里点击刷新可以优先重新估算。磁盘空间告警根据磁盘剩余空间显示。
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
+
+在电脑或手机上打开 **设置 → 外观 → Worker 汇报**，选择 **仅一行**，每条汇报就只显示发送方一行。异常终止的汇报仍有红色警告标记。点发送方可展开全文，再点一次收起。选回 **预览** 即可恢复默认显示。每台设备分别保存选择。
 
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 

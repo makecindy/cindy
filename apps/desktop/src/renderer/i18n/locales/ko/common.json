@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "사용 불가"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 보고",
+        "preview": "미리보기",
+        "oneLine": "한 줄만"
+      },
       "userBubble": {
         "title": "내 메시지 말풍선 색상",
         "presets": "색상",
