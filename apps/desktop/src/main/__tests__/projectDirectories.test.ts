@@ -5,7 +5,13 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ClaudeCodeAgent, Maker, sanitizeClaudeProjectKey, type CreateSessionOptions, type Logger, type Session, type SessionMeta } from '@cindy/maker-core';
 const sdk = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: sdk.query, forkSession: vi.fn() }));
-const h = vi.hoisted(() => ({ root: '', owner: 'a', row: null as Record<string, unknown> | null }));
+const h = vi.hoisted(() => ({
+  root: '',
+  owner: 'a',
+  row: null as Record<string, unknown> | null,
+  warn: vi.fn(),
+  info: vi.fn(),
+}));
 vi.mock('../appSessionState.js', () => ({
   activeOwnerScopeKey: () => h.owner,
   getDataOwnerLifetime: () => h.owner === 'a' ? 0 : 1,
@@ -14,7 +20,7 @@ vi.mock('../appSessionState.js', () => ({
   isAppSessionBoundaryPending: () => false,
 }));
 vi.mock('../logger.js', () => ({
-  createLogger: () => ({ info() {}, warn() {}, debug() {}, error() {} }),
+  createLogger: () => ({ info: h.info, warn: h.warn, debug() {}, error() {} }),
 }));
 vi.mock('../localDb/client/current.js', () => ({
   getDbClient: () => ({
@@ -59,6 +65,8 @@ afterAll(async () => {
 });
 beforeEach(() => {
   h.owner = 'a';
+  h.warn.mockClear();
+  h.info.mockClear();
   h.row = {
     workspaceKind: 'project',
     source: 'desktop',
@@ -336,21 +344,49 @@ it('rechecks grants removed between worker startup and first input without promo
   expect(h.row!.writableDirs).toBe('[]');
 });
 
-it('refuses stale paths and a worker whose account changed before its first turn', async () => {
+it('refuses redirected paths and a worker whose account changed before its first turn', async () => {
   const start = workerStart();
   const granted = await mkdtemp(path.join(h.root, 'worker-access-'));
+  const moved = granted + '-moved';
   await setProjectDirectories('local:' + main, [{ path: granted, access: 'read' }], () => {});
   await prepareClaudeWorkerProjectDirectories('worker', start);
   const session = { id: 'worker', workDir: main, capabilities, setExtraDirs: vi.fn(), setWritableDirs: vi.fn() };
-  await rename(granted, granted + '-moved');
-  await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).rejects.toThrow();
-  const retry = workerStart();
-  await expect(prepareClaudeWorkerProjectDirectories('worker', retry)).rejects.toThrow();
-  expect(retry.extraDirs).toEqual([reference]);
-  h.owner = 'b';
-  await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).rejects.toThrow('account changed');
-  expect(session.setExtraDirs).not.toHaveBeenCalled();
-  expect(session.setWritableDirs).not.toHaveBeenCalled();
+  await rename(granted, moved);
+  await symlink(moved, granted, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).rejects.toThrow('TARGET_CHANGED');
+    const retry = workerStart();
+    await expect(prepareClaudeWorkerProjectDirectories('worker', retry)).rejects.toThrow('TARGET_CHANGED');
+    expect(retry.extraDirs).toEqual([reference]);
+    h.owner = 'b';
+    await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).rejects.toThrow('account changed');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+    expect(session.setWritableDirs).not.toHaveBeenCalled();
+  } finally {
+    await rm(granted, { recursive: true, force: true });
+    await rm(moved, { recursive: true, force: true });
+  }
+});
+
+it('revokes a pre-granted worker directory when it disappears before the first turn instead of blocking the turn', async () => {
+  const start = workerStart();
+  const granted = await mkdtemp(path.join(h.root, 'worker-missing-'));
+  const moved = granted + '-moved';
+  await setProjectDirectories('local:' + main, [{ path: granted, access: 'read' }], () => {});
+  await prepareClaudeWorkerProjectDirectories('worker', start);
+  expect(start.extraDirs).toEqual([reference, granted]);
+  const session = { id: 'worker', workDir: main, capabilities, setExtraDirs: vi.fn(), setWritableDirs: vi.fn() };
+  await rename(granted, moved);
+  try {
+    await expect(applyProjectDirectoriesForTurn(session as unknown as Session, start)).resolves.toBeUndefined();
+    expect(session.setWritableDirs).toHaveBeenCalledWith([], undefined);
+    expect(session.setExtraDirs).toHaveBeenCalledWith([reference], null, undefined);
+    const retry = workerStart();
+    await expect(prepareClaudeWorkerProjectDirectories('worker', retry)).resolves.toBeUndefined();
+    expect(retry.extraDirs).toEqual([reference]);
+  } finally {
+    await rm(moved, { recursive: true, force: true });
+  }
 });
 
 it('leaves task grants intact without defaults or when starting a different route', async () => {
@@ -667,3 +703,254 @@ it.skipIf(process.platform !== 'darwin')(
     expect((await scan(project)).success).toBe(true);
   },
 );
+
+it('skips missing additional project directories on turn while granting valid ones and logging a deduplicated warning', async () => {
+  const missingDir = await mkdtemp(path.join(h.root, 'missing-dir-'));
+  const movedDir = `${missingDir}-moved`;
+  h.row = { ...h.row, extraDirs: '[]', writableDirs: '[]' };
+  await setProjectDirectories(
+    `local:${main}`,
+    [
+      { path: reference, access: 'read' },
+      { path: missingDir, access: 'write' },
+    ],
+    () => {},
+  );
+  await rename(missingDir, movedDir);
+  const observed = { read: [] as string[], write: [] as string[] };
+  const session = {
+    id: 'turn-missing-one',
+    capabilities,
+    setExtraDirs: async (dirs: string[]) => {
+      observed.read = dirs;
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      observed.write = dirs;
+    },
+  } as unknown as Session;
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [reference], write: [] });
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenLastCalledWith(
+      'Skipping missing project directories for session turn',
+      expect.objectContaining({
+        sessionId: 'turn-missing-one',
+        remote: false,
+        skippedCount: 1,
+        skipped: [expect.objectContaining({ access: 'write', code: 'ENOENT' })],
+      }),
+    );
+
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(h.warn).toHaveBeenCalledTimes(1);
+
+    await rename(movedDir, missingDir);
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [reference], write: [missingDir] });
+    expect(h.info).toHaveBeenCalledWith('Previously missing project directories restored for session turn', {
+      sessionId: 'turn-missing-one',
+      remote: false,
+    });
+  } finally {
+    await rm(missingDir, { recursive: true, force: true });
+    await rm(movedDir, { recursive: true, force: true });
+  }
+});
+
+it('skips additional directories whose ancestor became a regular file (ENOTDIR) during turn', async () => {
+  const parentDir = await mkdtemp(path.join(h.root, 'enotdir-parent-'));
+  const nestedDir = path.join(parentDir, 'nested');
+  await mkdir(nestedDir);
+  h.row = { ...h.row, extraDirs: '[]', writableDirs: '[]' };
+  await setProjectDirectories(
+    `local:${main}`,
+    [
+      { path: reference, access: 'read' },
+      { path: nestedDir, access: 'read' },
+    ],
+    () => {},
+  );
+  await rm(parentDir, { recursive: true, force: true });
+  await writeFile(parentDir, 'regular-file');
+  const observed = { read: [] as string[], write: [] as string[] };
+  const session = {
+    id: 'turn-enotdir',
+    capabilities,
+    setExtraDirs: async (dirs: string[]) => {
+      observed.read = dirs;
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      observed.write = dirs;
+    },
+  } as unknown as Session;
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [reference], write: [] });
+    expect(h.warn).toHaveBeenCalledWith(
+      'Skipping missing project directories for session turn',
+      expect.objectContaining({
+        sessionId: 'turn-enotdir',
+        skippedCount: 1,
+        skipped: [expect.objectContaining({ access: 'read', code: expect.stringMatching(/^E(?:NOENT|NOTDIR)$/) })],
+      }),
+    );
+  } finally {
+    await rm(parentDir, { recursive: true, force: true });
+  }
+});
+
+it('allows sending when the sole additional directory is missing and still blocks conflicting legacy writes', async () => {
+  const parent = await mkdtemp(path.join(h.root, 'legacy-parent-'));
+  const child = path.join(parent, 'readonly-child');
+  await mkdir(child);
+  h.row = {
+    ...h.row,
+    extraDirs: JSON.stringify([reference]),
+    writableDirs: JSON.stringify([parent]),
+  };
+  await setProjectDirectories(`local:${main}`, [{ path: child, access: 'read' }], () => {});
+  await rm(child, { recursive: true, force: true });
+  const observed = { read: [] as string[], write: [] as string[] };
+  const session = {
+    id: 'turn-sole-missing',
+    capabilities,
+    setExtraDirs: async (dirs: string[]) => {
+      observed.read = dirs;
+    },
+    setWritableDirs: async (dirs: string[]) => {
+      observed.write = dirs;
+    },
+  } as unknown as Session;
+
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [reference], write: [] });
+
+    h.row = { ...h.row, extraDirs: JSON.stringify([reference]), writableDirs: '[]' };
+    await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+    expect(observed).toEqual({ read: [reference], write: [] });
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+});
+
+it('still rejects missing project root, symlink redirection, dangling symlinks, non-directory files, overlapping paths, and strict save validation', async () => {
+  const savedMissing = await mkdtemp(path.join(h.root, 'strict-missing-'));
+  await rm(savedMissing, { recursive: true, force: true });
+  await expect(
+    validateProjectDirectories(`local:${main}`, [
+      { path: reference, access: 'read' },
+      { path: savedMissing, access: 'write' },
+    ]),
+  ).rejects.toThrow();
+
+  const tempMain = await mkdtemp(path.join(h.root, 'missing-root-'));
+  await setProjectDirectories(`local:${tempMain}`, [{ path: reference, access: 'read' }], () => {});
+  await rm(tempMain, { recursive: true, force: true });
+  h.row = { ...h.row, projectDir: tempMain, workingDir: tempMain, extraDirs: '[]', writableDirs: '[]' };
+  const session = {
+    id: 'security-boundaries',
+    capabilities,
+    setExtraDirs: vi.fn(),
+    setWritableDirs: vi.fn(),
+  } as unknown as Session;
+  await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow();
+  expect(session.setExtraDirs).not.toHaveBeenCalled();
+
+  h.row = { ...h.row, projectDir: main, workingDir: main, extraDirs: '[]', writableDirs: '[]' };
+  const replaced = await mkdtemp(path.join(h.root, 'symlink-replaced-'));
+  const redirected = await mkdtemp(path.join(h.root, 'symlink-target-'));
+  await setProjectDirectories(`local:${main}`, [{ path: replaced, access: 'read' }], () => {});
+  await rm(replaced, { recursive: true, force: true });
+  await symlink(redirected, replaced, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+
+    await rm(redirected, { recursive: true, force: true });
+    await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+  } finally {
+    await rm(replaced, { recursive: true, force: true });
+    await rm(redirected, { recursive: true, force: true });
+  }
+
+  const fileReplacement = await mkdtemp(path.join(h.root, 'file-replaced-'));
+  await setProjectDirectories(`local:${main}`, [{ path: fileReplacement, access: 'read' }], () => {});
+  await rm(fileReplacement, { recursive: true, force: true });
+  await writeFile(fileReplacement, 'not-a-dir');
+  try {
+    await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('Not a directory');
+    expect(session.setExtraDirs).not.toHaveBeenCalled();
+  } finally {
+    await rm(fileReplacement, { recursive: true, force: true });
+  }
+
+  const file = path.join(h.root, h.owner, 'project-directories.json');
+  await writeFile(
+    file,
+    JSON.stringify({
+      directories: {
+        [`local:${main}`]: [{ path: path.join(main, 'missing-child'), access: 'read' }],
+      },
+    }),
+  );
+  await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('overlap');
+  expect(session.setExtraDirs).not.toHaveBeenCalled();
+});
+
+it('skips missing remote SSH additional directories on turn while rejecting remote files and missing roots', async () => {
+  const key = 'remote:ssh-missing:/srv/project';
+  const state: Record<string, string | Error> = {
+    '/srv/project': '/srv/project',
+    '/srv/reference': '/srv/reference',
+    '/srv/gone': Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' }),
+  };
+  configureProjectDirectoryProbe(async (_host, target) => {
+    const entry = state[target];
+    if (entry instanceof Error) throw entry;
+    return entry ?? target;
+  });
+  await setProjectDirectories(
+    key,
+    [
+      { path: '/srv/reference', access: 'read' },
+      { path: '/srv/gone', access: 'write' },
+    ],
+    () => {},
+  );
+  h.row = {
+    ...h.row,
+    projectDir: '/srv/project',
+    workingDir: '/srv/project',
+    remoteHostId: 'ssh-missing',
+    extraDirs: '[]',
+    writableDirs: '[]',
+  };
+  const setExtraDirs = vi.fn(async () => {});
+  const setWritableDirs = vi.fn(async () => {});
+  const session = { id: 'remote-missing', capabilities, setExtraDirs, setWritableDirs } as unknown as Session;
+
+  await expect(applyProjectDirectoriesForTurn(session)).resolves.toBeUndefined();
+  expect(setExtraDirs).toHaveBeenLastCalledWith(['/srv/reference'], null, {
+    hostId: 'ssh-missing',
+    directories: ['/srv/reference'],
+  });
+  expect(setWritableDirs).toHaveBeenLastCalledWith([], {
+    hostId: 'ssh-missing',
+    directories: [],
+  });
+
+  state['/srv/gone'] = new Error('Remote working directory is unavailable');
+  setExtraDirs.mockClear();
+  await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('unavailable');
+  expect(setExtraDirs).not.toHaveBeenCalled();
+
+  state['/srv/gone'] = Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
+  state['/srv/project'] = Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
+  await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('unavailable');
+  expect(setExtraDirs).not.toHaveBeenCalled();
+});

@@ -1,6 +1,9 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { validateProjectDirectories } from './projectDirectoryValidation.js';
+import {
+  validateProjectDirectoriesForRuntime,
+  type SkippedProjectDirectory,
+} from './projectDirectoryValidation.js';
 import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { eq } from 'drizzle-orm';
 import { LIBRARY_READ_ROOT, LOCAL_AGENT_CLIENT, type CreateSessionOptions, type Session } from '@cindy/maker-core';
@@ -14,11 +17,33 @@ import {
   directoryGrantsForRuntime,
   excludeDirectoryGrantConflictsWithSlots,
 } from './maker-ipc/extraDirsValidator.js';
+import { createLogger } from './logger.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 type LocalTurnWrites = { activeDirs: string[]; projectDirs: Set<string> };
+const log = createLogger('project-directories');
 const inheritedStartOwners = new WeakMap<Readonly<CreateSessionOptions>, number>();
 const inheritedSessions = new WeakMap<Session, LocalTurnWrites | null>();
+const reportedSkippedBySession = new WeakMap<Session, string>();
+
+function maskDirectoryPath(dir: string): string {
+  const sep = dir.includes('\\') ? '\\' : '/';
+  const parts = dir.split(sep).filter((segment) => segment.length > 0);
+  if (parts.length <= 2) return dir;
+  return `...${sep}${parts.slice(-2).join(sep)}`;
+}
+
+function skippedDirectoriesSignature(skipped: readonly SkippedProjectDirectory[]): string {
+  return skipped.map((item) => `${item.access}:${item.code}:${item.path}`).join('\0');
+}
+
+function summarizeSkippedDirectories(skipped: readonly SkippedProjectDirectory[]) {
+  return skipped.map((item) => ({
+    path: maskDirectoryPath(item.path),
+    access: item.access,
+    code: item.code,
+  }));
+}
 
 export function createTaskWritableDirsUpdater(session: Session) {
   let turn: LocalTurnWrites | null | undefined;
@@ -87,7 +112,11 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
       )
     : undefined;
   if (!defaults && !inherited) return;
-  const projectDefaults = await validateProjectDirectories(key, row.workspaceKind === 'project' ? (defaults ?? []) : []);
+  const { directories: projectDefaults, skipped: skippedProjectDefaults } =
+    await validateProjectDirectoriesForRuntime(
+      key,
+      row.workspaceKind === 'project' ? (defaults ?? []) : [],
+    );
   const legacyRead = parseLegacy(row.extraDirs);
   const legacyWrite = parseLegacy(row.writableDirs);
   if (start && (!isDeepStrictEqual(directoryGrantsForRuntime(legacyRead).extraDirs, start.extraDirs ?? [])
@@ -99,11 +128,17 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
       ...projectDefaults.filter((item) => item.access === 'read').map((item) => item.path),
     ]),
   ];
+  const skippedReadPaths = skippedProjectDefaults
+    .filter((item) => item.access === 'read')
+    .map((item) => item.path);
+  const blockedForWrite = skippedReadPaths.length
+    ? [...new Set([...read, ...skippedReadPaths])]
+    : read;
   const projectWrites = new Set(projectDefaults.filter(item => item.access === 'write').map(item => item.path));
   const write = row.remoteHostId
     ? [...new Set([...legacyWrite, ...projectWrites])].filter(
         (item) =>
-          !read.some((blocked) => {
+          !blockedForWrite.some((blocked) => {
             const within = (parent: string, child: string) => {
               const relative = path.posix.relative(parent, child);
               return (
@@ -116,7 +151,7 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
             return within(item, blocked) || within(blocked, item);
           }),
       )
-    : await excludeDirectoryGrantConflictsWithSlots([...new Set(legacyWrite)], read, [...projectWrites]);
+    : await excludeDirectoryGrantConflictsWithSlots([...new Set(legacyWrite)], blockedForWrite, [...projectWrites]);
   const assertCurrent = () => {
     const current = getActiveDataOwnerPushStamp();
     if (
@@ -126,7 +161,7 @@ async function resolveSessionDirectories(sessionId: string, inherited: boolean, 
     )
       throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   };
-  return { row, read, write, projectDefaults, projectWrites, assertCurrent };
+  return { row, read, write, projectDefaults, skippedProjectDefaults, projectWrites, assertCurrent };
 }
 
 export async function prepareClaudeWorkerProjectDirectories(sessionId: string, start: CreateSessionOptions) {
@@ -137,6 +172,14 @@ export async function prepareClaudeWorkerProjectDirectories(sessionId: string, s
     || start.imProjectQuery || start.botRuntimeProfile || start[LOCAL_AGENT_CLIENT]
     || start.vendorOptions?.forkSession || start.vendorOptions?.resumeSessionAt) return;
   const grants = await resolveSessionDirectories(sessionId, false, start);
+  if (grants?.skippedProjectDefaults.length) {
+    log.warn('Skipping missing project directories for session startup', {
+      sessionId,
+      remote: false,
+      skippedCount: grants.skippedProjectDefaults.length,
+      skipped: summarizeSkippedDirectories(grants.skippedProjectDefaults),
+    });
+  }
   if (!grants?.projectDefaults.length) return;
   grants.assertCurrent();
   Object.assign(start, directoryGrantsForRuntime(grants.read), { writableDirs: grants.write });
@@ -155,8 +198,25 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
     || grants.row.workingDir !== session.workDir))
     throwIpcError('PRECONDITION_FAILED', 'Project session changed');
   if (!grants) return;
-  const { row, read, write, projectDefaults, projectWrites, assertCurrent } = grants;
+  const { row, read, write, projectDefaults, skippedProjectDefaults, projectWrites, assertCurrent } = grants;
   assertCurrent();
+  if (skippedProjectDefaults.length > 0) {
+    const signature = skippedDirectoriesSignature(skippedProjectDefaults);
+    if (reportedSkippedBySession.get(session) !== signature) {
+      reportedSkippedBySession.set(session, signature);
+      log.warn('Skipping missing project directories for session turn', {
+        sessionId: session.id,
+        remote: Boolean(row.remoteHostId),
+        skippedCount: skippedProjectDefaults.length,
+        skipped: summarizeSkippedDirectories(skippedProjectDefaults),
+      });
+    }
+  } else if (reportedSkippedBySession.delete(session)) {
+    log.info('Previously missing project directories restored for session turn', {
+      sessionId: session.id,
+      remote: Boolean(row.remoteHostId),
+    });
+  }
   const runtime = directoryGrantsForRuntime(read);
   if (session.capabilities.writableDirs?.supported)
     await session.setWritableDirs(write, row.remoteHostId ? {

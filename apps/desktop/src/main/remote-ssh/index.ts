@@ -1780,6 +1780,8 @@ export function registerRemoteSshIpc(): void {
 export async function probeRemoteWorkingDirectory(hostId: string, inputPath: string): Promise<string> {
   await ensureRemoteHostReady(hostId);
   const result = await statRemotePath(requireConnectedHost(hostId), inputPath);
+  if (result.kind === 'missing')
+    throw Object.assign(new Error('Remote working directory is unavailable'), { code: 'ENOENT' });
   if (result.kind !== 'dir') throw new Error('Remote working directory is unavailable');
   return result.resolvedPath;
 }

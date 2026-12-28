@@ -464,6 +464,29 @@ describe('remote SSH mutation runtime semantics', () => {
     }
   });
 
+  it('marks missing remote directories with ENOENT while keeping non-directory files untagged', async () => {
+    await getRemoteSshPool().hydrate([host('worker-dir')]);
+    const remote = getRemoteSshPool().get('worker-dir')!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const exec = vi.spyOn(remote, 'exec');
+    try {
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'missing /remote/gone\n', stderr: '' });
+      await expect(probeRemoteWorkingDirectory('worker-dir', '/remote/gone')).rejects.toMatchObject({
+        message: 'Remote working directory is unavailable',
+        code: 'ENOENT',
+      });
+
+      exec.mockResolvedValueOnce({ exitCode: 0, signal: null, stdout: 'file /remote/not-dir\n', stderr: '' });
+      const fileError = await probeRemoteWorkingDirectory('worker-dir', '/remote/not-dir').catch((err) => err);
+      expect(fileError).toBeInstanceOf(Error);
+      expect(fileError.message).toBe('Remote working directory is unavailable');
+      expect((fileError as NodeJS.ErrnoException).code).toBeUndefined();
+    } finally {
+      exec.mockRestore();
+      status.mockRestore();
+    }
+  });
+
   it('returns a cold-start diagnostic instead of making the host list look valid and empty', () => {
     expect(initialListResult).toMatchObject({
       hosts: [],
