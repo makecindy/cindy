@@ -1,5 +1,5 @@
 import type { DiscoveredModel, ProviderModelDiscoveryFailureView } from '@cindy/model-providers';
-import type { ResultFields } from '../ipc-bindings/index.js';
+import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { ProviderModelsFetchResult } from '../../../desktop/src/main/maker-host/providerModelFetchCore.js';
 import type { ModelAccessStatus } from '../../../desktop/src/shared/modelAccess.js';
 import type { LocalProviderImportScan, LocalProviderImportItem } from '../../../desktop/src/shared/localProviderImport.js';
@@ -9,7 +9,7 @@ import type { DeploymentDetectionResult, DetectionCatalog } from '../../../deskt
 import type { ProviderModelRefreshResult, ProviderModelAutoRefreshResult } from '../../../desktop/src/shared/providerModelRefresh.js';
 import { PI_MODEL_APIS, isLoopbackProviderUrl, isProviderRequestPath } from '@cindy/model-providers';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostFamilyAssembly } from './context.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import type { wireWave4ModelProviders } from './wiring/wave4-model-providers.js';
 
 type Source = ReturnType<typeof wireWave4ModelProviders>;
@@ -44,7 +44,8 @@ function checkEndpoint(spec: Catalog) {
 const req = 'required', opt = 'optional';
 const okFields = { ok: req } satisfies ResultFields<ProviderModelAutoRefreshResult>;
 const selectedFields = { baseUrl: req, wireProtocol: req } satisfies ResultFields<NonNullable<ProviderConnectionTestResult['selected']>>;
-const catalogFields = { ok: req, models: opt, code: opt, status: opt } satisfies ResultFields<DetectionCatalog>;
+const catalogFields = { ok: req, models: opt, code: opt, status: opt } satisfies ResultFields<Omit<DetectionCatalog, 'complete'>>;
+const extendedCatalogFields = { ...catalogFields, complete: opt } satisfies ResultFields<DetectionCatalog>;
 const itemFields = {
   importId: req, source: req, name: req, issue: opt, disabled: opt, endpoints: req,
 } satisfies ResultFields<LocalProviderImportItem>;
@@ -53,13 +54,15 @@ const endpointFields = {
 } satisfies ResultFields<LocalProviderImportItem['endpoints'][number]>;
 type Cost = NonNullable<DiscoveredModel['discoveredCost']>;
 type Metadata = NonNullable<DiscoveredModel['discoveredMetadata']>;
-function modelFields(path: string) {
+function modelFields(path: string, imageCatalog: boolean) {
   const prices = { input: opt, output: opt, cacheRead: opt, cacheWrite: opt } satisfies ResultFields<Omit<Cost, 'tiers'>>;
+  const model = {
+    id: req, name: req, opaqueModelId: opt, discoverySnapshotId: opt, discoveredSource: opt,
+    supportsUltrafastMode: opt, contextWindow: opt, discoveredCost: opt, discoveredMetadata: opt,
+  } satisfies ResultFields<Omit<DiscoveredModel, 'openRouterTextOnly'>>;
+  const extended = { ...model, openRouterTextOnly: opt } satisfies ResultFields<DiscoveredModel>;
   return {
-    [path]: {
-      id: req, name: req, opaqueModelId: opt, discoverySnapshotId: opt, discoveredSource: opt,
-      supportsUltrafastMode: opt, contextWindow: opt, discoveredCost: opt, discoveredMetadata: opt,
-    } satisfies ResultFields<DiscoveredModel>,
+    [path]: imageCatalog ? extended : model,
     [path + '.discoveredSource']: {
       kind: req, providerId: req, label: opt, discoveredName: opt, snapshotId: opt,
     } satisfies ResultFields<NonNullable<DiscoveredModel['discoveredSource']>>,
@@ -75,15 +78,80 @@ function modelFields(path: string) {
   };
 }
 
+function detectFields(imageCatalog: boolean) {
+  return {
+    result: { candidates: req, reason: req, catalog: opt } satisfies ResultFields<DeploymentDetectionResult>,
+    'result.catalog': imageCatalog ? extendedCatalogFields : catalogFields,
+    ...modelFields('result.catalog.models[]', imageCatalog),
+  };
+}
+function fetchFields(imageCatalog: boolean) {
+  return {
+    result: { ...extendedCatalogFields, glmFlashProbe: opt, listingReceipt: opt, detail: opt } satisfies ResultFields<ProviderModelsFetchResult>,
+    ...modelFields('result.models[]', imageCatalog),
+  };
+}
+
+function detect(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBinding {
+  return async ([raw], caller) => {
+    const input = raw as Parameters<Diagnostics['detect']>[1];
+    checkId(input.requestId);
+    if (!('cancel' in input)) checkEndpoint(input);
+    const result = await ctx.providerDocument(caller).diagnostics.detect(caller, input, imageCatalog);
+    if (imageCatalog || !result.catalog) return result;
+    const { complete, ...catalog } = result.catalog;
+    return { ...result, catalog };
+  };
+}
+function fetchModels(ctx: HostAssemblyContext, imageCatalog: boolean): HostIpcBinding {
+  return ([raw], caller) => {
+    const input = raw as Catalog;
+    checkEndpoint(input);
+    return ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input, imageCatalog);
+  };
+}
+
+function testConnection(ctx: HostAssemblyContext): HostIpcBinding {
+  return ([raw], caller) => {
+    const input = raw as Parameters<Diagnostics['testConnection']>[1];
+    checkId(input.requestId);
+    if (input.kind === 'adhoc') {
+      const { spec } = input;
+      checkEndpoint(spec);
+      if (input.savedProviderId !== undefined
+          && (typeof input.savedProviderId !== 'string' || !/^[a-z0-9_-]+$/.test(input.savedProviderId)))
+        invalid();
+      if ((spec.api !== undefined && !PI_MODEL_APIS.includes(spec.api)) ||
+          (spec.requestPath !== undefined && !isProviderRequestPath(spec.requestPath))) invalid();
+      if (input.strategy && (!input.requestId || spec.agent !== 'pi' || spec.catalogPresetId || spec.api ||
+          spec.requestPath || spec.authMethod === 'oauth')) invalid();
+      if (spec.agent === 'pi') delete spec.requestPath;
+    }
+    return ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
+  };
+}
+
+const connectionFields = {
+  result: {
+    ok: req, code: opt, billingCode: opt, retryAt: opt, status: opt, latencyMs: req, detail: opt,
+    modelId: opt, decision: opt, selected: opt, attempts: opt,
+  } satisfies ResultFields<ProviderConnectionTestResult>,
+  'result.selected': selectedFields,
+  'result.attempts[]': { ...selectedFields, code: opt, status: opt, decision: req } satisfies ResultFields<ProtocolProbeAttempt>,
+};
+
+const quotaFields = { result: { kind: req, value: opt, ticket: opt, binding: opt, plan: opt, generation: opt } } as const;
+
 export const wave4ModelProvidersFamily = {
   family: 'wave4-model-providers',
   ports: { providerDocument: 'lazy', modelProviderCommand: 'lazy' },
   nativeOwnerPushChannels: ['maker:new-maker-draft:changed', 'provider-share:received-notes-changed'],
   resultFields: {
-    'maker:provider:detect': {
-      result: { candidates: req, reason: req, catalog: opt } satisfies ResultFields<DeploymentDetectionResult>,
-      'result.catalog': catalogFields, ...modelFields('result.catalog.models[]'),
-    },
+    'maker:provider:account-usage': quotaFields,
+    'maker:provider:bailian-quota-connection': quotaFields,
+    'maker:provider:qianfan-quota-connection': quotaFields,
+    'maker:provider:detect': detectFields(false),
+    'maker:provider:detect:v2': detectFields(true),
     'maker:provider:import:cancel': { result: okFields },
     'maker:provider:import:local-edit': { result: itemFields, 'result.endpoints[]': endpointFields },
     'maker:provider:import:local-scan': {
@@ -104,35 +172,26 @@ export const wave4ModelProvidersFamily = {
       'result.oauth': { flow: req, authorizeHost: req, tokenHost: req } satisfies ResultFields<NonNullable<ProviderImportPreview['oauth']>>,
     },
     'maker:provider:models-auto-refresh': { result: okFields },
-    'maker:provider:models-fetch': {
-      result: { ...catalogFields, complete: opt, glmFlashProbe: opt, listingReceipt: opt, detail: opt } satisfies ResultFields<ProviderModelsFetchResult>,
-      ...modelFields('result.models[]'),
-    },
+    'maker:provider:models-fetch': fetchFields(false),
+    'maker:provider:models-fetch:v2': fetchFields(true),
     'maker:provider:models-rediscover': {
       'result|0': okFields,
       'result|1': { ok: req, failure: req } satisfies ResultFields<{ ok: false; failure: ProviderModelDiscoveryFailureView }>,
       'result|1.failure': { kind: req, at: req } satisfies ResultFields<ProviderModelDiscoveryFailureView>,
     },
     'maker:provider:models-refresh': { result: { ok: req, providerId: req } satisfies ResultFields<ProviderModelRefreshResult> },
-    'maker:provider:test-connection': {
-      result: {
-        ok: req, code: opt, billingCode: opt, retryAt: opt, status: opt, latencyMs: req, detail: opt,
-        modelId: opt, decision: opt, selected: opt, attempts: opt,
-      } satisfies ResultFields<ProviderConnectionTestResult>,
-      'result.selected': selectedFields,
-      'result.attempts[]': { ...selectedFields, code: opt, status: opt, decision: req } satisfies ResultFields<ProtocolProbeAttempt>,
-    },
+    'maker:provider:test-connection': connectionFields,
+    'maker:provider:test-connection:v2': connectionFields,
     'model-access:rotate': {
       result: { state: req, errorCode: opt, source: req, endpoint: req, accountTier: req } satisfies ResultFields<ModelAccessStatus>,
     },
   },
   bind: ctx => ({
-    'maker:provider:detect': ([raw], caller) => {
-      const input = raw as Parameters<Diagnostics['detect']>[1];
-      checkId(input.requestId);
-      if (!('cancel' in input)) checkEndpoint(input);
-      return ctx.providerDocument(caller).diagnostics.detect(caller, input);
-    },
+    'maker:provider:account-usage': (args, caller) => ctx.providerDocument(caller).quota(caller, 'usage', args),
+    'maker:provider:bailian-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'bailian', args),
+    'maker:provider:qianfan-quota-connection': (args, caller) => ctx.providerDocument(caller).quota(caller, 'qianfan', args),
+    'maker:provider:detect': detect(ctx, false),
+    'maker:provider:detect:v2': detect(ctx, true),
     'maker:provider:import:cancel': ([id], caller) => {
       ctx.providerDocument(caller).imports().cancel(caller, id as string);
       return { ok: true };
@@ -143,27 +202,12 @@ export const wave4ModelProvidersFamily = {
     'maker:provider:import:preview': ([id, target], caller) =>
       ctx.providerDocument(caller).imports().preview(caller, id as string, target ?? undefined),
     'maker:provider:models-auto-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-auto-refresh', args),
-    'maker:provider:models-fetch': ([raw], caller) => {
-      const input = raw as Catalog;
-      checkEndpoint(input);
-      return ctx.providerDocument(caller).diagnostics.modelsFetch(caller, input);
-    },
+    'maker:provider:models-fetch': fetchModels(ctx, false),
+    'maker:provider:models-fetch:v2': fetchModels(ctx, true),
     'maker:provider:models-rediscover': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-rediscover', args),
     'maker:provider:models-refresh': (args, caller) => ctx.modelProviderCommand(caller, 'maker:provider:models-refresh', args),
-    'maker:provider:test-connection': ([raw], caller) => {
-      const input = raw as Parameters<Diagnostics['testConnection']>[1];
-      checkId(input.requestId);
-      if (input.kind === 'adhoc') {
-        const { spec } = input;
-        checkEndpoint(spec);
-        if ((spec.api !== undefined && !PI_MODEL_APIS.includes(spec.api)) ||
-            (spec.requestPath !== undefined && !isProviderRequestPath(spec.requestPath))) invalid();
-        if (input.strategy && (!input.requestId || spec.agent !== 'pi' || spec.catalogPresetId || spec.api ||
-            spec.requestPath || spec.authMethod === 'oauth')) invalid();
-        if (spec.agent === 'pi') delete spec.requestPath;
-      }
-      return ctx.providerDocument(caller).diagnostics.testConnection(caller, input);
-    },
+    'maker:provider:test-connection': testConnection(ctx),
+    'maker:provider:test-connection:v2': testConnection(ctx),
     'maker:sync-provider-model-memory': ([snapshot], caller) => ctx.providerDocument(caller).memory(caller, snapshot),
     'model-access:rotate': (args, caller) => ctx.modelProviderCommand(caller, 'model-access:rotate', args),
     'model-groups:apply-switch-offer': (args, caller) => ctx.modelProviderCommand(caller, 'model-groups:apply-switch-offer', args),

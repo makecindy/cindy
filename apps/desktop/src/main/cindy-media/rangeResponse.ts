@@ -2,8 +2,10 @@ import { parseRangeHeader } from '../httpRange.js';
 import type { FileHandle } from 'node:fs/promises';
 import { addAbortSignal, Readable } from 'node:stream';
 
-function toArrayBuffer(buf: Buffer): ArrayBuffer {
-  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+export function mediaResponseBody(bytes: Buffer): Uint8Array<ArrayBuffer> {
+  return bytes.buffer instanceof ArrayBuffer
+    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    : new Uint8Array(bytes);
 }
 
 export function buildRangedMediaResponse(params: {
@@ -30,7 +32,7 @@ export function buildRangedMediaResponse(params: {
 
   if (range && range.kind === 'range') {
     const slice = buffer.subarray(range.start, range.end + 1);
-    return new Response(toArrayBuffer(slice), {
+    return new Response(mediaResponseBody(slice), {
       status: 206,
       headers: {
         'Content-Type': mimeType,
@@ -42,7 +44,7 @@ export function buildRangedMediaResponse(params: {
     });
   }
 
-  return new Response(toArrayBuffer(buffer), {
+  return new Response(mediaResponseBody(buffer), {
     status: 200,
     headers: {
       'Content-Type': mimeType,

@@ -1,9 +1,11 @@
+import type { ConnectionCounts } from '@cindy/maker-shared/recap-connections';
 import type { Story, StoryPage } from './recapStory';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 
 export interface YearRecap {
   year: number;
   story?: Story;
+  desk?: { computers?: number; usedProviders?: number; connections?: ConnectionCounts; partial: boolean };
   first: string;
   through: string;
   days: { day: string; tokens: number; ordinal: number }[];

@@ -8,6 +8,7 @@ import type { CreateWorkerForm } from './CreateWorkerPopover';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
 import {
   isOrcaCreationTeamEnded,
+  isOrcaCreationTeamEndedByLead,
   readOrcaActiveTeamCreationState,
   readOrcaCreationRoster,
   type OrcaActiveTeamCreationState,
@@ -504,6 +505,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       });
     },
     stop,
+    isStopped: () => stopReason !== null,
     reconcileUncertain,
     async confirmUncertainRemoteTeam() {
       if (!input.remoteFirstTeam || snapshot.status !== 'finished' || !canSend()
@@ -512,10 +514,18 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       return canSend() && !!state?.teamId;
     },
     async confirmTeamEnded(expectedDeviceId: string | null) {
-      const first = snapshot.members[0]?.progress;
-      if (!isDataOwnerGenerationCurrent(owner) || !teamId || first?.status !== 'created'
-        || snapshot.leadSessionId !== first.leadSessionId) return false;
-      return isOrcaCreationTeamEnded(first.leadSessionId, first.workerSessionId, teamId, expectedDeviceId);
+      if (!isDataOwnerGenerationCurrent(owner) || !teamId) return false;
+      const created = input.expectedTeamId !== undefined
+        ? snapshot.members.find(({ progress }) => progress.status === 'created'
+            && snapshot.leadSessionId === progress.leadSessionId)?.progress
+        : snapshot.members[0]?.progress;
+      if (created?.status === 'created' && snapshot.leadSessionId === created.leadSessionId) {
+        return isOrcaCreationTeamEnded(created.leadSessionId, created.workerSessionId, teamId, expectedDeviceId);
+      }
+      if (input.expectedTeamId !== undefined && snapshot.leadSessionId !== null) {
+        return isOrcaCreationTeamEndedByLead(snapshot.leadSessionId, teamId, expectedDeviceId);
+      }
+      return false;
     },
   };
 }

@@ -30,9 +30,10 @@ const mockState = vi.hoisted(() => ({
     _sessionInstanceId: string | undefined,
   ) => ({ ok: true as const })),
   capturedProvidersConfig: null as null | Record<string, unknown>,
+  capturedBreakerConfig: null as null | { limits?: { maxDelegationDepth?: number | (() => number) } },
   afterSelectCompanion: null as null | (() => void),
   invitationSession: null as null | { instanceId: string; stablePermissionModeState: { mode: string; generation: number } },
-  invitationInput: null as null | { key: string; boundary: string; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
+  invitationInput: null as null | { key: string; boundary: string; ownerInput?: boolean; accountScoped?: boolean; permission: { isCurrent(): boolean; planModeEnabled: boolean; permissionMode: string } },
   invitationOwner: true,
   directSend: vi.fn(async () => ({ messageId: 'bridge-guid' })),
   personalFeishu: {
@@ -87,7 +88,10 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
   return {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
-    createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
+    createSendToSessionCreateBreaker: vi.fn((options: Record<string, unknown>) => {
+      mockState.capturedBreakerConfig = options as { limits?: { maxDelegationDepth?: number | (() => number) } };
+      return actual.createSendToSessionCreateBreaker(options as never);
+    }),
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
@@ -196,6 +200,9 @@ import {
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
 import { admitTaskAction, TaskActionAuthorizationError, type TaskActionScope } from '../../maker-ipc/taskActionAuthorization.js';
+import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
+import * as deviceSettings from '../../device-link/settings-store.desktop.js';
+import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
 import { getDeviceId } from '../../authManager.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createDesktopMcpProviders } from '../mcp-providers.js';
@@ -464,6 +471,43 @@ describe('collab send outcome semantics', () => {
     mockState.invitationInput = null;
     mockState.invitationOwner = true;
     vi.clearAllMocks();
+  });
+
+  it('uses the same guest delegation setting for task authorization and dispatch', async () => {
+    const db = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+    const release = markSharedGuestSteer({ id: 'source', instanceId: 'instance' });
+    const settings = vi.spyOn(deviceSettings, 'readDeviceLinkSettings');
+    try {
+      commitVolatileAppSession('cloud', 'delegation-owner');
+      setCurrentDbClient(db, 'delegation-owner');
+      await db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, source TEXT, cleared_at INTEGER, remote_host_id TEXT)');
+      await db.exec('CREATE TABLE bot_session_links(session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)');
+      await db.exec('CREATE TABLE bot_profiles(id TEXT PRIMARY KEY, status TEXT)');
+      await db.exec("INSERT INTO sessions VALUES ('source','active','desktop',NULL,NULL)");
+      mockState.invitationInput = {
+        key: 'guest-input', boundary: 'instance:1', accountScoped: false, ownerInput: false,
+        permission: { isCurrent: () => true, planModeEnabled: false, permissionMode: 'auto' },
+      };
+      const { helper, send } = movedDelivery({});
+      const accepted = { ok: true, targetSessionId: 'target', agentKind: 'codex', wakeKind: 'already-active' };
+      send.mockResolvedValue(accepted);
+      const dispatch = () => withToolCallAuthority(helper.authorizeCall, {
+        sessionId: 'source', server: 'cindy_helper', tool: 'send_to_session',
+        args: { target_session_id: 'target', message: 'hello' },
+      }, () => helper.sendToSession!({ dispatcherSessionId: 'source', targetSessionId: 'target', message: 'hello' }));
+      settings.mockReturnValue(deviceSettings.__testing.normalize({ sharedTaskGuestDelegation: false }));
+      expect(await dispatch()).toMatchObject({ isError: true });
+      expect(send).not.toHaveBeenCalled();
+      settings.mockReturnValue(deviceSettings.__testing.normalize({ sharedTaskGuestDelegation: true }));
+      expect(await dispatch()).toEqual(accepted);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      settings.mockRestore();
+      release();
+      commitVolatileAppSession('signed-out');
+      clearCurrentDbClient(db);
+      await db.dispose();
+    }
   });
 
   it('preserves genuine authorization errors from local send_to_session', async () => {
@@ -1365,12 +1409,27 @@ it('admits only a live owner input targeting its own active private lane', async
     await db.exec("UPDATE bot_session_links SET archived_at = 1 WHERE session_id = 'dm'");
     await expectDenied('dm', 'PRIVATE_CHAT_NOT_CONNECTED');
     await db.exec("UPDATE bot_session_links SET archived_at = NULL WHERE session_id = 'dm'");
+    const originalQueryOne = db.queryOne.bind(db);
+    let steerDuringQuery = true;
+    const permission = { isCurrent: () => true, planModeEnabled: false, permissionMode: 'auto' };
+    mockState.invitationInput = { key: 'owner-turn-1', ownerInput: true, accountScoped: true, boundary: 'runtime-1', permission };
+    vi.spyOn(db, 'queryOne').mockImplementation(async (...args) => {
+      const result = await originalQueryOne(...args);
+      if (steerDuringQuery) {
+        steerDuringQuery = false;
+        mockState.invitationInput = { key: 'steered-handoff-2', ownerInput: false, accountScoped: true, boundary: 'runtime-1', permission };
+      }
+      return result;
+    });
+    await expectDenied('dm', 'OWNER_INPUT_REQUIRED');
+    mockState.invitationInput = null;
     expect((await deliver('dm')).content).toEqual([{ type: 'text',
       text: JSON.stringify({ target_session_id: 'dm', messageId: 'bridge-guid', status: 'accepted_by_bridge' }) }]);
     expect(mockState.directSend).toHaveBeenCalledOnce();
   } finally {
     await client.close();
     await server?.close();
+    mockState.invitationInput = null;
     mockState.invitationOwner = true;
     mockState.invitationSession = null;
     clearCurrentDbClient(db);
@@ -1523,5 +1582,90 @@ it('orca.readReport enforces collab service wrap, restricted-surface check, and 
     commitVolatileAppSession('signed-out');
     userData.mockRestore();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('reads max delegation depth dynamically from agent resource settings for desktop creates', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-breaker-'));
+  let previous: string | null = null;
+  try {
+    previous = userDataPath.getUserDataDir();
+  } catch {}
+  userDataPath.configureUserDataDir(root);
+  try {
+    createDesktopMcpProviders({
+      botCapabilities,
+      getMakerMemoryManager: vi.fn(),
+      lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
+      invokeRemote: vi.fn(),
+    });
+    const readDepth = mockState.capturedBreakerConfig?.limits?.maxDelegationDepth;
+    expect(typeof readDepth).toBe('function');
+    const depth = readDepth as () => number;
+    const settingsFile = path.join(root, 'agent-resource-settings.json');
+    let stampSeconds = Math.floor(Date.now() / 1000) + 5;
+    const writeSettings = (value: unknown) => {
+      fs.writeFileSync(settingsFile, JSON.stringify(value));
+      const stamp = new Date(stampSeconds++ * 1000);
+      fs.utimesSync(settingsFile, stamp, stamp);
+    };
+    expect(depth()).toBe(4);
+    writeSettings({ maxDelegationDepth: 7 });
+    expect(depth()).toBe(7);
+    writeSettings({ maxDelegationDepth: 0 });
+    expect(depth()).toBe(0);
+    writeSettings({ maxDelegationDepth: 'invalid' });
+    expect(depth()).toBe(4);
+  } finally {
+    if (previous) userDataPath.configureUserDataDir(previous);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('detects live WeChat companion turns in Desktop scheduler.isWechatCaller without vendorOptions', () => {
+  createDesktopMcpProviders({
+    botCapabilities,
+    getMakerMemoryManager: vi.fn(),
+    lspPool: {} as never,
+    pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never,
+    invokeRemote: vi.fn(),
+  });
+  const scheduler = mockState.capturedProvidersConfig?.scheduler as
+    | { isWechatCaller?: (ctx: { agentKind: string; workingDir: string; sessionId?: string; sessionInstanceId?: string }) => boolean }
+    | undefined;
+  expect(scheduler?.isWechatCaller).toBeTypeOf('function');
+  const prevSession = mockState.invitationSession;
+  mockState.invitationSession = { instanceId: 'inst-live', stablePermissionModeState: { mode: 'auto', generation: 1 } };
+  const release = beginChannelToolScope({
+    sessionId: 'canonical-bot',
+    sessionInstanceId: 'inst-live',
+    scope: {
+      channel: 'wechat',
+      botId: 'bot-1',
+      laneUserId: 'wx-peer',
+      chatId: 'wx-peer',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      companion: true,
+    },
+  });
+  try {
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot',
+    })).toBe(true);
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-stale',
+    })).toBe(false);
+    release();
+    expect(scheduler!.isWechatCaller!({
+      agentKind: 'claude-code', workingDir: '/tmp', sessionId: 'canonical-bot', sessionInstanceId: 'inst-live',
+    })).toBe(false);
+  } finally {
+    release();
+    mockState.invitationSession = prevSession;
   }
 });

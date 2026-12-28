@@ -68,6 +68,8 @@ const LOCALIZABLE_REMOTE_ERROR_CODES: ReadonlySet<string> = new Set([
   'REMOTE_AGENT_RESUME_REJECTED',
   'REMOTE_AGENT_INVALID',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
+  'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED',
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_FORK_FAILED',
   'REMOTE_AGENT_SHARE_PAUSED',
@@ -110,6 +112,7 @@ const REMOTE_AGENT_ROUTE_SWITCH_CODES: ReadonlySet<string> = new Set([
   'REMOTE_AGENT_UNAVAILABLE',
   'REMOTE_AGENT_UNSUPPORTED',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_SHARE_PAUSED',
   'REMOTE_AGENT_SHARE_REMOVED',
@@ -467,6 +470,10 @@ export function createTurnRetryNotices(
       toolLoopFailureNotice(data) ??
       overloadFailureNotice(message, errorStatus, codexErrorInfo) ??
       (options ? subscriptionAccountErrorNotice(data, engine) : null) ??
+      (extractRemoteAgentErrorCode(data) === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'
+        || extractRemoteAgentErrorCode(data) === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED'
+        ? remoteAgentFailureNotice(data, options)
+        : null) ??
       (options ? quotaFailureNotice(data, options) : null) ??
       remoteAgentFailureNotice(data, options) ??
       (data && typeof data === 'object' && 'reason' in data

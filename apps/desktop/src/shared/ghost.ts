@@ -24,7 +24,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, isMessageAction, messageActionApproval, type GhostHostUi } from '@cindy/plugin-protocol';
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -736,27 +736,32 @@ export interface GhostManualNeeds {
   items: GhostManualItem[];
 }
 
-export function ghostPreviewUrlAllowed(manifest: GhostManifest, rawUrl: string): boolean {
+export function parseGhostPreviewUrl(rawUrl: unknown): URL | null {
   if (
     typeof rawUrl !== 'string' ||
     rawUrl.length === 0 ||
     rawUrl.length > GHOST_PREVIEW_URL_MAX_CHARS
   ) {
-    return false;
+    return null;
   }
-  const hosts = manifest.preview?.hosts ?? [];
-  if (hosts.length === 0) return false;
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
-    return false;
+    return null;
   }
-  if (url.username !== '' || url.password !== '') return false;
+  if (url.username !== '' || url.password !== '') return null;
   const hostname = url.hostname.toLowerCase();
   const isLoopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return false;
-  return hosts.some((pattern) => ghostNetworkHostMatches(pattern, hostname));
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) return null;
+  return url;
+}
+
+export function ghostPreviewUrlAllowed(manifest: GhostManifest, rawUrl: string): boolean {
+  const url = parseGhostPreviewUrl(rawUrl);
+  return url !== null && (manifest.preview?.hosts ?? []).some(
+    (pattern) => ghostNetworkHostMatches(pattern, url.hostname.toLowerCase()),
+  );
 }
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -1078,6 +1083,8 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
   return ghost.publishingSource?.kind === 'public-market' ? null : ghost.manifest.author ?? null;
 }
 
+export type DesktopInstalledGhost = InstalledGhost & { restartRequired?: true };
+
 export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
@@ -1107,6 +1114,7 @@ export interface InstalledGhost {
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
@@ -1298,13 +1306,25 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
   })) : [];
 }
 
+export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
+  return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
+    (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history') &&
+    (item.kind === 'status' || item.kind === 'button' && (
+      typeof item.tool === 'string' && item.tool.length > 0 ||
+      item.presentation === 'popover' && typeof item.view === 'string' && item.view.length > 0
+    ));
+}
+
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {
   if (!ghost.enabled || ghost.approval.state !== 'approved') return;
   const host = getPluginHostUi(ghost.manifest);
   if (!host) return;
+  const messages = !!ghost.approvedMessageActions && messageActionApproval(host) === ghost.approvedMessageActions;
   const projected = { ...host,
     ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
-    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)) } : {}),
+    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)).map(item =>
+      item.messageAccess === undefined || messages && isMessageAction(item) ? item : { ...item, messageAccess: undefined }) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
       ...(host.appearance.fields ? { fields: host.appearance.fields.filter(field => PLUGIN_APPEARANCE_FIELDS.some(known => known === field)) } : {}),
@@ -1987,6 +2007,10 @@ export function ghostPermissionBaselineKey(manifest: GhostManifest): string {
   return ghostPermissionProjectionFingerprint(manifest);
 }
 
+export function ghostMayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
+  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
+}
+
 export function diffGhostPermissionItems(
   prev: GhostManifest,
   next: GhostManifest,
@@ -2020,6 +2044,10 @@ function compareGhostPermissionItems(
     }
     if (item.key === 'file-opener' && ghostFileOpenerWithinCap(next.fileOpener, prev.fileOpener)) {
       unchanged.push(item);
+      continue;
+    }
+    if (item.key === 'agent:tasks' && ghostMayStartUnrestrictedTask(next) && !ghostMayStartUnrestrictedTask(prev)) {
+      added.push(item);
       continue;
     }
     if (!prevKeys.has(item.key)) {
@@ -2111,7 +2139,8 @@ export function diffInstalledGhostPermissionItems(
         : installed.manifest.agent ? { ...installed.manifest.agent, checks: undefined, checkSources: undefined } : undefined,
     };
     const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
-      item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
+      item.key.startsWith('ui:host:messageAccess:') ? item.detailArgs?.access === installed.approvedMessageActions :
+        item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
     const previousItems = [...hostItems, ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     const legacyGithub = installed.manifest.id === 'cindy-github' && installed.namespace == null &&
@@ -6447,6 +6476,8 @@ export interface GhostPipePreviewRequest {
   url: string;
   sessionId?: string;
   reuseExisting?: boolean;
+  slot?: string;
+  reload?: boolean;
 }
 
 export type GhostPipePreviewResult =
@@ -7139,6 +7170,7 @@ export type GhostDidEventName =
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
+  | 'did-session-updated'
   | GhostActivityEventName;
 
 export interface GhostEventTurnStartData {
@@ -7188,6 +7220,12 @@ export interface GhostEventSessionData {
   workdir?: string;
 }
 
+export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
+  changes: {
+    title?: string;
+  };
+}
+
 export interface GhostEventThinkingData {
   sessionId: string;
   blockId: string;
@@ -7201,8 +7239,8 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
-  GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventSessionUpdatedData |
+  GhostEventActivityData | GhostTaskEventData | GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
   engine: 'claude-code' | 'codex' | 'pi';

@@ -34,6 +34,7 @@ import {
   getReviewCommitDropdownCompletionEffect,
   getReviewCommitActionDisabledReason,
   getReviewToolbarLayout,
+  getTurnReviewPartialNotice,
   LastTurnEmptyState,
   lastTurnDiscardableDiffs,
   lastTurnStageableTargets,
@@ -572,6 +573,36 @@ describe('ReviewTabBody refresh control', () => {
     view.rerender(createElement(LastTurnEmptyState, { ...actions, partial: false }));
     fireEvent.click(screen.getByRole('button', { name: 'rightSidebar.review.lastTurnEmpty.action' }));
     expect(actions.onBranch).toHaveBeenCalledTimes(1);
+    view.rerender(createElement(LastTurnEmptyState, { ...actions, partial: false, outsideWorkspace: true }));
+    expect(screen.getByText('chat.turnChanges.outsideWorkingDirectory')).toBeTruthy();
+    expect(screen.queryByText('rightSidebar.review.lastTurnEmpty.desc')).toBeNull();
+  });
+
+  it('classifies turn review partial notices by actual reason and failure severity', () => {
+    expect(getTurnReviewPartialNotice('last-turn', [])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: true,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['opaque-tool'])).toEqual({
+      key: 'rightSidebar.review.turn.partialNotice',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['outside-workspace'])).toEqual({
+      key: 'chat.turnChanges.outsideWorkingDirectory',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['concurrent-workspace'])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: false,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['outside-workspace', 'turn-failed'])).toEqual({
+      key: 'chat.turnChanges.partial',
+      isWarning: true,
+    });
+    expect(getTurnReviewPartialNotice('turn', ['opaque-tool', 'read-failed'])).toEqual({
+      key: 'rightSidebar.review.turn.partialNotice',
+      isWarning: true,
+    });
   });
 
   it('uses a descriptive aria label and shows pending state', () => {

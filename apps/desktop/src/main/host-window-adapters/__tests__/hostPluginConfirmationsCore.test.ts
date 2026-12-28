@@ -15,7 +15,7 @@ interface FakeWindow {
   documentId: string | null;
   trusted: boolean;
   destroyed: boolean;
-  readonly sent: Array<{ channel: string; payload: unknown }>;
+  readonly sent: Array<{ channel: string; payload: unknown; ownerStamp?: HostIpcOwnerStamp }>;
   cancel(): void;
 }
 
@@ -72,8 +72,8 @@ function createHarness() {
       const win = [...windows.values()].find(candidate => candidate.sender === sender);
       return win && !win.destroyed ? win.documentId : null;
     },
-    sendToWindow: (win, channel, payload) => {
-      win.sent.push({ channel, payload });
+    sendToWindow: (win, channel, payload, ownerStamp) => {
+      win.sent.push({ channel, payload, ...(ownerStamp !== undefined ? { ownerStamp } : {}) });
     },
     watchWindow: (win, onCancel) => {
       watchCallbacks.get(win)?.(onCancel);
@@ -110,6 +110,7 @@ describe('hostPluginConfirmationsCore', () => {
     ['ghosts:install-consent:request', 'ghosts:install-consent:dismissed'],
     ['ghosts:form-request', 'ghosts:form-dismissed'],
     ['ghosts:model-picker:request', 'ghosts:model-picker:dismissed'],
+    ['forge-oidc-install:confirm-request', 'forge-oidc-install:confirm-dismissed'],
     ['plugin-publisher:confirm', 'plugin-publisher:confirm'],
   ] as const)('routes document-bound %s only to its original live window and dismisses it', (channel, dismissChannel) => {
     const h = createHarness();
@@ -199,12 +200,39 @@ describe('hostPluginConfirmationsCore', () => {
     expect(winB.sent).toEqual([]);
   });
 
+  it('delivers GitHub release progress only to the original document window with ownerStamp and rejects mismatched frames', () => {
+    const h = createHarness();
+    const winA = h.addWindow('a', 'doc-a');
+    const winB = h.addWindow('b', 'doc-b');
+    const progress = {
+      instanceId: 'install:11111111-1111-1111-1111-111111111111',
+      progress: { phase: 'downloading', loaded: 50, total: 100, percent: 50 },
+    };
+    const routed = { ...progress, document: 'doc-a', streamId: 'stream-1', ownerStamp: h.owner };
+
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', routed)).toBe(true);
+    expect(winA.sent).toEqual([
+      { channel: 'ghosts:github-release:progress', payload: progress, ownerStamp: h.owner },
+    ]);
+
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', progress)).toBe(false);
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', { ...routed, streamId: 'wrong-stream' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', { ...routed, document: 'doc-missing' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', {
+      ...routed,
+      ownerStamp: { dataOwnerId: 'owner-2', ownerGeneration: 3 },
+    })).toBe(false);
+    expect(winA.sent).toHaveLength(1);
+    expect(winB.sent).toEqual([]);
+  });
+
   it('forbids documentless prompts for form, model-picker and publisher while allowing global confirm/install fallback', () => {
     const h = createHarness();
     const winA = h.addWindow('a', 'doc-a');
 
     expect(h.bridge.handleHostPrompt('ghosts:form-request', { requestId: 'f1' })).toBe(false);
     expect(h.bridge.handleHostPrompt('ghosts:model-picker:request', { requestId: 'm1' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('forge-oidc-install:confirm-request', { requestId: 'fo1' })).toBe(false);
     expect(h.bridge.handleHostPrompt('plugin-publisher:confirm', { requestId: 'p1' })).toBe(false);
     expect(winA.sent).toEqual([]);
 
@@ -274,6 +302,12 @@ describe('hostPluginConfirmationsCore', () => {
       streamId: 'stream-1',
       ownerStamp: h.owner,
     })).toBe(true);
+    expect(h.bridge.handleHostPrompt('forge-oidc-install:confirm-request', {
+      requestId: 'doc-forge',
+      document: 'doc-a',
+      streamId: 'stream-1',
+      ownerStamp: h.owner,
+    })).toBe(true);
     expect(h.bridge.handleHostPrompt('plugin-publisher:confirm', {
       requestId: 'doc-pub',
       document: 'doc-a',
@@ -310,6 +344,7 @@ describe('hostPluginConfirmationsCore', () => {
       { channel: 'ghosts:confirm-dismissed', payload: { requestId: 'global-confirm' } },
       { channel: 'ghosts:form-dismissed', payload: { requestId: 'doc-form' } },
       { channel: 'ghosts:model-picker:dismissed', payload: { requestId: 'doc-picker' } },
+      { channel: 'forge-oidc-install:confirm-dismissed', payload: { requestId: 'doc-forge' } },
       { channel: 'plugin-publisher:confirm', payload: { dismissed: 'doc-pub' } },
     ]);
     expect(winB.sent).toHaveLength(1);

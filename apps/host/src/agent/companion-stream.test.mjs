@@ -764,6 +764,7 @@ test('companion-entry handles roster pin action idempotently and enforces access
   assert.equal(second.pinned, true);
   assert.equal(pinWrites, 1);
 
+  assert.equal(entry.collection.actions, undefined);
   const listed = await entry.list(context, { client, collectionId: 'teammates' });
   assert.equal(listed.items[0]?.display.pinned, true);
   assert.equal(listed.items[0]?.display.pinnedAt, 1_725_000_010_000);
@@ -781,4 +782,110 @@ test('companion-entry handles roster pin action idempotently and enforces access
     }, () => { throw new Error('ACCESS_DENIED'); }),
     /ACCESS_DENIED/,
   );
+});
+
+test('companion-entry serves the remote create form and creates one buddy per request id', async t => {
+  const Database = (await import('better-sqlite3')).default;
+  const { drizzle } = await import('drizzle-orm/better-sqlite3');
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-companion-create-'));
+  const sqlite = new Database(':memory:');
+  sqlite.exec(`
+    CREATE TABLE bot_profiles (
+      id TEXT PRIMARY KEY, display_name TEXT NOT NULL, description TEXT NOT NULL, avatar TEXT NOT NULL,
+      avatar_color TEXT NOT NULL, status TEXT NOT NULL, current_version INTEGER NOT NULL, hidden_at INTEGER,
+      pinned_at INTEGER, attention_at INTEGER, attention_reason TEXT, canonical_session_id TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+    );
+  `);
+  configureHostOwner({ userDataDir: profile, ownerId: 'companion-create-fixture' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  setCurrentDbClient({ drizzle: drizzle(sqlite) }, 'companion-create-fixture');
+  t.after(() => {
+    clearCurrentDbClient();
+    sqlite.close();
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  let held = false;
+  let failure;
+  const created = [];
+  const entry = createHostCompanionEntry({
+    selfDeviceId: () => 'host-1',
+    profileHoldGeneration: () => 0,
+    profileHeld: () => held,
+    async request(route) { throw new Error(`Unexpected route ${route}`); },
+    async createCompanion(input, assertAccess) {
+      assertAccess();
+      if (failure) throw failure;
+      created.push(input);
+      sqlite.prepare(`INSERT INTO bot_profiles VALUES (?, ?, '', '', 'violet', 'active', 1, NULL, NULL, NULL, NULL, NULL, 1, 1)`)
+        .run(input.id, input.name);
+    },
+  });
+  t.after(() => entry.dispose());
+
+  const context = { controllerDeviceId: 'laptop-1' };
+  const client = { protocolVersion: 1, primitives: ['form', 'action'], locale: 'zh-CN' };
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'create' };
+  const submit = async (input, assertAccess = () => {}) => {
+    const form = await entry.get(context, { ref, client });
+    return entry.invokeSettingsAction(context, {
+      client, collectionId: 'teammates', actionId: form.actions[0].id, resourceRef: ref, input,
+    }, assertAccess);
+  };
+
+  assert.deepEqual(entry.collection.actions?.map(action => action.id), ['open-create']);
+  const form = await entry.get(context, { ref, client });
+  assert.equal(form.blocks[0].id, 'create');
+  assert.equal(form.blocks[0].primitive, 'form');
+  assert.deepEqual(form.actions[0].fields.map(field => field.id), ['name', 'avatarImageBase64']);
+  assert.equal(form.blocks[0].data.actionId, form.actions[0].id);
+  await assert.rejects(entry.get(context, { ref, client: { ...client, primitives: ['action'] } }),
+    err => err?.code === 'NOT_FOUND');
+
+  const input = { name: ' Mochi ', avatarImageBase64: 'aW1n', requestId: 'request-0123456789ab' };
+  const first = await submit(input);
+  assert.equal(created.length, 1);
+  assert.deepEqual({ ...created[0], id: undefined }, { id: undefined, name: 'Mochi', avatarImageBase64: 'aW1n', locale: 'zh-CN' });
+  assert.match(created[0].id, /^bot_mobile_[a-f0-9]{40}$/);
+  assert.deepEqual(first.effects, [
+    { kind: 'refresh-collection', collectionId: 'teammates' },
+    { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'teammates', kind: 'bot', id: created[0].id } } },
+  ]);
+
+  const retried = await submit(input);
+  assert.equal(created.length, 1);
+  assert.deepEqual(retried.effects, first.effects);
+
+  for (const bad of [
+    { ...input, requestId: 'short' },
+    { ...input, name: '   ' },
+    { ...input, avatarImageBase64: '' },
+    { ...input, modelChain: '[]' },
+  ]) await assert.rejects(submit(bad), err => err?.code === 'INVALID_PARAMS');
+  await assert.rejects(submit({ ...input, requestId: 'request-access-denied-1' }, () => { throw new Error('ACCESS_DENIED'); }),
+    /ACCESS_DENIED/);
+
+  failure = new Error('[INVALID_PARAMS] Model route unavailable');
+  await assert.rejects(submit({ ...input, requestId: 'request-model-missing-1' }),
+    err => err?.code === 'INVALID_PARAMS' && err.message === 'Model route unavailable');
+  failure = new Error('[ALREADY_EXISTS] 已有同名伙伴，请换一个名字');
+  await assert.rejects(submit({ ...input, requestId: 'request-duplicate-name' }), err => err?.code === 'ALREADY_EXISTS');
+  failure = new Error('[PRECONDITION_FAILED] Companion database is not ready');
+  await assert.rejects(submit({ ...input, requestId: 'request-db-not-ready-1' }), /PRECONDITION_FAILED/);
+  assert.equal(created.length, 1);
+  failure = undefined;
+
+  const fetchedBeforeBlock = await entry.get(context, { ref, client });
+  entry.setIdentityBlocked(true);
+  await assert.rejects(entry.invokeSettingsAction(context, {
+    client, collectionId: 'teammates', actionId: fetchedBeforeBlock.actions[0].id, resourceRef: ref,
+    input: { ...input, requestId: 'request-identity-blocked' },
+  }, () => {}), err => err?.code === 'PRECONDITION_FAILED');
+  assert.equal(created.length, 1);
+  await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
+  entry.setIdentityBlocked(false);
+
+  held = true;
+  await assert.rejects(entry.get(context, { ref, client }), err => err?.code === 'NOT_FOUND');
 });

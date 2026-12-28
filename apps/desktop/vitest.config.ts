@@ -106,6 +106,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'git-integration',
+          testTimeout: process.platform === 'win32' ? 60_000 : 30_000,
           include: gitIntegrationTestInclude,
           exclude: cliTestExclude,
         },

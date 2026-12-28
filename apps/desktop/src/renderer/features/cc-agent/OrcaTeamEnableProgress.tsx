@@ -8,7 +8,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
-import { getWorkerCreationErrorMessage } from './collaborationErrors';
+import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
 import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableRun } from './orcaTeamEnableRun';
 import { useWorkerProjection } from './hooks/workerProjectionStore';
@@ -25,7 +25,7 @@ export interface WorkerTeamCreationProgress {
   memberStatus: ReadonlyMap<string, ReactNode>;
   memberDisplay?: ReadonlyMap<string, ReturnType<typeof getTeamEnableDisplay>['members'][number]>;
   existingNames?: ReadonlyMap<string, string>;
-  details: (onOpenLimitSettings?: () => void) => ReactNode;
+  details: (onOpenLimitSettings?: (runningRunId?: string) => void) => ReactNode;
   actions: ReactNode;
   onClose: () => void;
   onEscape: () => void;
@@ -117,6 +117,8 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   if (!run || !queue || !snapshot) return;
 
   const { members, draft, canvas } = run;
+  const leadComputer = canvas?.lead.computer;
+  const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
   const running = snapshot.status !== 'finished';
   const uncertain = snapshot.members.some(({ progress }) => progress.status === 'uncertain');
   const createdCount = snapshot.members.filter(({ progress }) => progress.status === 'created').length;
@@ -153,7 +155,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
       }
     }
   };
-  const details = (onOpenLimitSettings?: () => void) => <>
+  const details = (onOpenLimitSettings?: (runningRunId?: string) => void) => <>
     <h2 className="text-14 font-semibold">{t('orca.teamProgress.title')}</h2>
     <p className="mt-1 text-12 tabular-nums text-[var(--text-secondary)]" aria-live="polite">{summary}</p>
     <div
@@ -172,7 +174,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
         <Button type="button" size="xs" variant="secondary" compact disabled={completing} onClick={() => {
           if (running) {
             onBackground();
-            onOpenLimitSettings();
+            onOpenLimitSettings(run.id);
           } else {
             void finish(onOpenLimitSettings);
           }
@@ -188,11 +190,17 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
           : canvas?.lead.computer?.name ?? t('orca.createWorker.thisComputer');
         const model = usesCompanionModel(form) ? t('orca.teamView.companionModel') : modelName;
         const detail = [device, model].filter(Boolean).join(' · ');
-        const failureMessage = progress.status === 'not-created' || progress.status === 'uncertain'
-          ? appending && extractIpcError(progress.error.cause)?.code === 'INVALID_PARAMS'
-            ? t('orca.teamProgress.configurationUnavailable')
-            : getWorkerCreationErrorMessage(progress.error.cause, t, form, Boolean(form.executionDeviceId))
-          : undefined;
+        let failureMessage: string | undefined;
+        if (progress.status === 'not-created' || progress.status === 'uncertain') {
+          const cause = progress.error.cause;
+          if (run.leadDeviceId && remoteWorkerProjectFailure(cause, form) === 'directory') {
+            failureMessage = t('orca.createWorker.errors.dirRejected', { device: leadComputerName || t('orca.createWorker.leadComputer') });
+          } else if (appending && extractIpcError(cause)?.code === 'INVALID_PARAMS') {
+            failureMessage = t('orca.teamProgress.configurationUnavailable');
+          } else {
+            failureMessage = getWorkerCreationErrorMessage(cause, t, form, Boolean(form.executionDeviceId || run.leadDeviceId));
+          }
+        }
         const candidate = snapshot.reconciliation?.find(match => match.memberId === id);
         const outcome = progress.status === 'created' ? progress.dispatchOutcome : undefined;
         const accepted = (index === 0 && firstAssignmentConfirmed)

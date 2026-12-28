@@ -19,6 +19,8 @@ import { messages as transportMessages } from './messages.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
 const ws_SLOT = Symbol('feishu.ws');
+class DirectTopicUnavailableError extends Error {}
+
 function createWsState() {
   return {
     client: null as Lark.WSClient | null,
@@ -419,7 +421,11 @@ export async function start(
   opts: StartOptions = {},
 ): Promise<'connected' | 'conflict' | 'error'> {
   const scope = getScope();
-  scope.requestGuard?.assertCurrent();
+  const checkCurrent = () => {
+    scope.requestGuard?.assertCurrent();
+    opts.assertWritable?.();
+  };
+  checkCurrent();
   const log = getLog();
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
@@ -436,15 +442,16 @@ export async function start(
         S().pendingStartAccount = null;
         return 'error';
       }
-      scope.requestGuard?.assertCurrent();
+      checkCurrent();
     }
     if (S().client) {
       await stop({
         announceOffline: opts.announceLifecycle !== false,
         reason: `${opts.reason ?? 'start'}:replace-existing-client`,
       });
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
     }
-    scope.requestGuard?.assertCurrent();
+    checkCurrent();
   } catch (err) {
     if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
@@ -517,6 +524,7 @@ export async function start(
             data as RawMessageEvent,
           );
         } catch (err) {
+          if (err instanceof DirectTopicUnavailableError) throw err;
           const msg = err instanceof Error ? err.message : String(err);
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
         }
@@ -580,6 +588,7 @@ export async function start(
 interface StartOptions {
   announceLifecycle?: boolean;
   reason?: string;
+  assertWritable?: () => void;
 }
 
 type ClosingSocket = { readyState: number };
@@ -1076,6 +1085,27 @@ async function processClaimedMessage(
     }
   }
 
+  const { root_id: root, thread_id: thread } = data.message ?? {};
+  let directScope: string | undefined;
+  const directTopics = getScope().directTopics;
+  if (!isGroup && senderIsOwner && directTopics && /^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
+    const initial = !root && !thread && !parentMessageId;
+    const rootId = initial ? messageId : isFeishuTopicId(thread) ? root : undefined;
+    if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
+      const key = 'feishu-root:' + rootId + ':' + chatId;
+      const lane = [botAppId, senderOpenId, key].join(':');
+      const route = storage.resolveDirectTopic(lane, rootId, initial);
+      if (route === 'unavailable') {
+        if (initial || directTopics() || storage.hasKnownDirectTopic(lane, rootId)) {
+          abandonInboundTurn(botAppId, messageId);
+          throw new DirectTopicUnavailableError('FEISHU_DIRECT_TOPIC_UNAVAILABLE');
+        }
+      } else if (route === 'root') {
+        directScope = key;
+      }
+    }
+  }
+
   feishuEvents.emit('message', {
     channelName: 'feishu',
     invoked: isGroup,
@@ -1085,6 +1115,7 @@ async function processClaimedMessage(
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
           ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
+    ...(directScope ? { scopeKey: directScope } : {}),
     chatId,
     contextId: botAppId,
     messageId,
@@ -1094,6 +1125,8 @@ async function processClaimedMessage(
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
       : { verifiedOwnerRespondentId: senderOpenId }),
+    ...(incomingThreadId && isFeishuMessageId(parentMessageId) && parentMessageId !== messageId
+      ? { feishuTopicParentId: parentMessageId } : {}),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),
@@ -1123,13 +1156,17 @@ async function handleCardAction(data: unknown, generation: number, appId: string
     const event = parseCardAction({ raw: data });
     if (event) {
       const lane = outbound.resolveCardLane(event.messageId, event.chatId);
-      if (lane) {
+      if (lane?.startsWith('feishu-root:')) {
+        if (!event.actorIsOwner || !isActiveConnection(generation, appId)) return {};
+        event.scopeKey = lane;
+      } else if (lane) {
         event.senderId = lane;
         log.info(
           `[feishu/wsClient] card action sender normalized to lane ...${lane.slice(-8)}`,
         );
       }
       setImmediate(() => {
+        if (event.scopeKey && (!isActiveConnection(generation, appId) || !ownerGuard.check(event.senderId))) return;
         feishuEvents.emit('cardAction', event);
       });
       parsedOk = true;

@@ -23,7 +23,17 @@ export interface ChatReceiptTransport {
 
 const text = z.string().min(1);
 const issued = z.object({ token: text, expiresAt: text.nullable(), reusable: z.boolean().optional() });
-const managed = z.object({ listState: z.object({ conversationId: text, hidden: z.boolean(), revision: z.number().int() }).optional() });
+const accepted = z.object({
+  groupId: text,
+  status: z.enum(['joined', 'pending']).optional(),
+  requestId: text.optional(),
+  expiresAt: text.nullable().optional(),
+});
+const managed = z.object({
+  listState: z.object({ conversationId: text, hidden: z.boolean(), revision: z.number().int() }).optional(),
+  decidedBy: text.nullable().optional(),
+  finalStatus: text.optional(),
+});
 
 export function bindChatInviteReceipts(auth: RoomAuthority, transport: ChatReceiptTransport) {
   function bind(recover: boolean): Commands {
@@ -59,9 +69,9 @@ export function bindChatInviteReceipts(auth: RoomAuthority, transport: ChatRecei
         return run('shareInvite', id, room, [room, actor, token], value => text.parse(value),
           c => c.shareInvite(room, token, actor, check, id));
       },
-      accept(target, id, check) {
-        return run('accept', id, undefined, target, value => z.object({ groupId: text }).parse(value),
-          c => c.accept(target, id, check));
+      accept(target, id, check, options) {
+        return run('accept', id, undefined, options ? [target, options] : target, value => accepted.parse(value),
+          c => c.accept(target, id, check, options));
       },
       revoke(room, token, id, actor, check) {
         return run('revoke', id, room, [room, actor, token], value => z.object({ revoked: z.literal(true) }).parse(value),

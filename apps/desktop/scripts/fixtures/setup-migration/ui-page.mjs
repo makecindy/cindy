@@ -45,6 +45,7 @@ const plan = {
     { key: 'skill:release-notes', state: 'ready', name: 'release-notes', version: '1.2.0', catalogScope: 'market', enabledOnSource: true },
     { key: 'skill:team-review', state: 'ready', name: 'team-review', version: '0.4.0', catalogScope: 'team', enabledOnSource: true },
     { key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true },
+    { key: 'skill:conflict-notes', state: 'kept', name: 'conflict-notes', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
   ],
   settings: [
     { key: 'settings:appearance', id: 'appearance', changeCount: 3, keptCount: 0, state: 'ready' },
@@ -255,7 +256,14 @@ export default {
     await next(page, ui);
     if (ui.case === 'default') {
       assert.equal(await page.getByText('GitHub', { exact: true }).count(), 0);
-      await ui.capture('scrolled', {});
+      await page.getByText('conflict-notes', { exact: true }).waitFor();
+      const conflictMeta = page.getByText(await ui.t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED'), { exact: true });
+      await conflictMeta.waitFor();
+      const conflictCheckbox = page.getByRole('checkbox', { name: 'conflict-notes', exact: true });
+      assert.equal(await conflictCheckbox.isDisabled(), true);
+      assert.equal(await conflictCheckbox.isChecked(), false);
+      await conflictMeta.scrollIntoViewIfNeeded();
+      await ui.capture('skills', {});
       await page.getByText(await ui.t('setupMigration.review.groups.ssh'), { exact: true }).scrollIntoViewIfNeeded();
       await ui.capture('keys-and-ssh', {});
       return;

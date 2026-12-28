@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type {
-  ClipboardSyncIntent,
-  RemoteDesktopCapabilities,
-  RemoteDesktopLease,
-  RemoteDesktopRequest,
+import {
+  supportsRemoteDesktopPrivacyStart,
+  type ClipboardSyncIntent,
+  type RemoteDesktopCapabilities,
+  type RemoteDesktopLease,
+  type RemoteDesktopRequest,
 } from "@cindy/device-link";
 import { remotePresentation } from "../../modules/cindy-remote-presentation/src";
 import { useRemoteDesktopPreference } from "./useLockOnExitPreference";
@@ -374,7 +375,9 @@ export function useRemoteDesktopSafety(
     privacy,
     requirePrivacy,
     privacyActive: protectedDesktop ? lease?.privacyActive === true : privacyActive,
-    privacyAvailable: privacyLoaded && caps?.privacyScreen === true,
+    privacyAvailable: privacyLoaded && (protectedDesktop
+      ? supportsRemoteDesktopPrivacyStart(caps)
+      : caps?.privacyScreen === true),
     onPrivacy: setPrivacy,
     clipboardSyncSupported: syncSupported,
     syncClipboardNow,

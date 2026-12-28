@@ -10,7 +10,7 @@ import { sshHostPrefsPath } from '../../../desktop/src/main/remote-ssh/sshHostPr
 import { createOwnedProxy } from './owned-proxy.ts';
 import { createOwnedSshRuntime } from './owned-runtime.ts';
 
-async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, writeMarker = () => 0, beforeStop = () => {} } = {}) {
+async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, writeMarker = () => 0, beforeStop = () => {}, stopGate } = {}) {
   const profileDir = await mkdtemp(path.join(os.tmpdir(), 'owned-ssh-proxy-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const config = { id: 'fixture', hostname: 'fixture.invalid' };
@@ -38,7 +38,7 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
       } };
     },
     async exec(_command, options) {
-      if (options.label === 'kill-codex-daemon') beforeStop();
+      if (options.label === 'kill-codex-daemon') { beforeStop(); await stopGate?.(); }
       options.beforeDispatch?.();
       let exitCode = 0;
       if (options.label === 'write-agent-proxy-marker') {
@@ -74,15 +74,19 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
   return {
     agentProxy, trace, admissions, statuses, markerWrites, writePrefs,
     afterTurnSettled: runtime.afterTurnSettled,
+    restartCodex: () => runtime.restartCodex(host),
     async connect() {
       status = 'ready';
       onStatus(host.snapshot());
       await setImmediate();
     },
-    async reconnect() {
-      status = 'reconnecting';
+    interrupt(next) {
+      status = next;
       onStatus(host.snapshot());
       epoch++;
+    },
+    async reconnect() {
+      this.interrupt('reconnecting');
       await this.connect();
     },
   };
@@ -129,6 +133,32 @@ test('owned SSH proxy restores an unchanged forward after reconnect during a liv
   fixture.admissions[2].assertCurrent();
   assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
 });
+
+for (const scenario of ['unchanged', 'changed port', 'explicit disconnect']) {
+  test('owned SSH proxy handles a failed reconnect during a live turn: ' + scenario, async t => {
+    let live = false;
+    const fixture = await ownedProxyFixture(t, { live: () => live });
+    await fixture.connect();
+    live = true;
+    fixture.interrupt('reconnecting');
+    fixture.interrupt('connecting');
+    fixture.interrupt('failed');
+    if (scenario === 'changed port') await fixture.writePrefs({ ...fixture.agentProxy, localPort: 7891 });
+    if (scenario === 'explicit disconnect') {
+      fixture.interrupt('disconnected');
+      await fixture.connect();
+    } else {
+      await fixture.reconnect();
+    }
+
+    assert.equal(fixture.admissions[0].signal.aborted, true);
+    assert.deepEqual(fixture.trace, scenario === 'unchanged' ? ['open', 'close', 'open'] : ['open', 'close']);
+    live = false;
+    await fixture.afterTurnSettled();
+    assert.deepEqual(fixture.trace, ['open', 'close', 'open']);
+    fixture.admissions[1].assertCurrent();
+  });
+}
 
 test('owned SSH proxy rolls back its marker when stopping Codex throws', async t => {
   const fixture = await ownedProxyFixture(t, { stopDaemon() { throw new Error('remote stop timed out'); } });
@@ -300,4 +330,66 @@ test('owned SSH proxy processes the only settle event when it arrives during rol
   assert.equal(stops, 2);
   assert.deepEqual(fixture.markerWrites, [17894, 17893, 17894].map(proxyMarker));
   assert.deepEqual(fixture.trace, ['open']);
+});
+
+test('Codex login sync restarts the daemon at once without a live turn and merges syncs that are still queued', async t => {
+  let stops = 0;
+  let gate;
+  let entered;
+  const fixture = await ownedProxyFixture(t, {
+    stopDaemon() { stops++; }, beforeStop() { entered?.resolve(); }, stopGate: () => gate?.promise,
+  });
+  await fixture.connect();
+  assert.equal(stops, 0);
+
+  assert.deepEqual(await fixture.restartCodex(), { ok: true });
+  assert.equal(stops, 1);
+
+  const burst = [fixture.restartCodex(), fixture.restartCodex(), fixture.restartCodex()];
+  assert.deepEqual(await Promise.all(burst), [{ ok: true }, { ok: true }, { ok: true }]);
+  assert.equal(stops, 2);
+
+  gate = Promise.withResolvers();
+  entered = Promise.withResolvers();
+  const running = fixture.restartCodex();
+  await entered.promise;
+  const queued = [fixture.restartCodex(), fixture.restartCodex()];
+  gate.resolve();
+  assert.deepEqual(await running, { ok: true });
+  assert.deepEqual(await Promise.all(queued), [{ ok: true }, { ok: true }]);
+  assert.equal(stops, 4);
+  assert.deepEqual(fixture.trace, ['open']);
+});
+
+test('Codex login sync never interrupts a live turn and restarts once after the turn settles', async t => {
+  let live = false;
+  let stops = 0;
+  const fixture = await ownedProxyFixture(t, { live: () => live, stopDaemon() { stops++; } });
+  await fixture.connect();
+  live = true;
+
+  for (let i = 0; i < 3; i++) assert.deepEqual(await fixture.restartCodex(), { ok: true, deferred: true });
+  await fixture.afterTurnSettled();
+  assert.equal(stops, 0);
+  assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
+
+  live = false;
+  await Promise.all([fixture.afterTurnSettled(), fixture.afterTurnSettled()]);
+  assert.equal(stops, 1);
+  await fixture.afterTurnSettled();
+  assert.equal(stops, 1);
+  assert.deepEqual(fixture.trace, ['open']);
+});
+
+test('Codex login sync reports a failed daemon stop and retries it after the next turn', async t => {
+  let stops = 0;
+  const fixture = await ownedProxyFixture(t, { stopDaemon: () => ++stops === 1 ? 3 : 0 });
+  await fixture.connect();
+
+  assert.deepEqual(await fixture.restartCodex(), { ok: false, reason: 'pkill_failed' });
+  assert.equal(stops, 1);
+  await fixture.afterTurnSettled();
+  assert.equal(stops, 2);
+  await fixture.afterTurnSettled();
+  assert.equal(stops, 2);
 });

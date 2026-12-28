@@ -176,7 +176,11 @@
     },
     {
       "file": "extension/src/browser/server-context.availability.ts",
-      "desc": "register verified Windows Chrome before using the managed route"
+      "desc": "verify Windows launch ownership and retire failed managed Chrome restarts"
+    },
+    {
+      "file": "extension/src/browser/server-context.availability.ts",
+      "desc": "retry transient local macOS CDP failures before replacing a managed browser"
     },
     {
       "file": "extension/src/browser/server-context.selection.ts",
@@ -208,7 +212,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "c3b567ab21e650a4fa4e9bf1f46b963119608d7078f268e71764c0067a1a2758",
+  "contentHash": "3e1b49b6345a8dffc34af4e6ec5057c2c4c8262e183f3b932f1f42f95efeef16",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

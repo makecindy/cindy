@@ -1,6 +1,7 @@
 import { pickModelMetadata, MODEL_METADATA_FIELDS, PROVIDER_VIDEO_APIS, isProviderVideoApi, validDiscoveredModelSource } from '@cindy/model-providers';
 import {
   mergeDiscoveredRuntimeModels,
+  openRouterDiscoveryCatalogUrl,
   validModelMetadata,
   type DiscoveredModel,
 } from '@cindy/model-providers';
@@ -690,6 +691,7 @@ function normalizeConfig(config: CustomProviderConfig): CustomProviderConfig {
 function invalidateEditedProviderMetadata(
   previous: CustomProviderConfig,
   next: CustomProviderConfig,
+  freshSourceModels?: ReadonlyMap<AgentKind, ReadonlySet<string>>,
 ): CustomProviderConfig {
   const routeKey = (runtime: CustomProviderRuntimeConfig, model: ProviderRuntimeModelConfig) => JSON.stringify([
     (model.route?.baseUrl ?? runtime.baseUrl).replace(/\/+$/, ''),
@@ -703,16 +705,19 @@ function invalidateEditedProviderMetadata(
     const context = (runtime: CustomProviderRuntimeConfig, auth: CustomProviderConfig['auth']) =>
       JSON.stringify([runtime.baseUrl, runtime.modelsUrl, runtime.headers, runtime.wireProtocol, runtime.requestPath,
         auth?.method === 'apiKey' || !auth ? null : auth]);
-    if (context(before, previous.auth) !== context(after, next.auth)) {
-      after.models = after.models.map(({ discoveredSource: _source, listedUpstream: _listed, missingUpstream: _missing, ...model }) => model);
-    }
+    const contextChanged = context(before, previous.auth) !== context(after, next.auth);
     after.models = after.models.map(model => {
       const old = before.models.find(row => row.id === model.id);
-      if (old && routeKey(before, old) !== routeKey(after, model) && model.discoveredSource) {
+      const routeChanged = !!old && routeKey(before, old) !== routeKey(after, model);
+      if (contextChanged) {
+        const { listedUpstream: _listed, missingUpstream: _missing, ...rest } = model;
+        model = rest;
+      }
+      if ((contextChanged || routeChanged) && model.discoveredSource && !freshSourceModels?.get(agent)?.has(model.id)) {
         const { discoveredSource: _source, ...rest } = model;
         model = rest;
       }
-      if (!old?.discoveredCost || routeKey(before, old) === routeKey(after, model) ||
+      if (!old?.discoveredCost || !routeChanged ||
           JSON.stringify(old.discoveredCost) !== JSON.stringify(model.discoveredCost)) return model;
       const copy = { ...model };
       delete copy.discoveredCost;
@@ -773,7 +778,8 @@ export function mergeDiscoveredModelsIntoConfig(
 ): CustomProviderConfig | null {
   const rt = config.runtimes[agent];
   if (!rt) return null;
-  const models = mergeDiscoveredRuntimeModels(rt.models, discovered);
+  const catalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, config.auth?.oauth?.modelsDiscoveryUrl);
+  const models = mergeDiscoveredRuntimeModels(rt.models, discovered, false, !!catalog);
   return JSON.stringify(models) === JSON.stringify(rt.models)
     ? null
     : {
@@ -996,7 +1002,11 @@ export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
   now: number = Date.now(),
-  options?: { assertWritable?: () => void; expectedRow?: CustomProviderRowIdentity },
+  options?: {
+    assertWritable?: () => void;
+    expectedRow?: CustomProviderRowIdentity;
+    freshSourceModels?: ReadonlyMap<AgentKind, ReadonlySet<string>>;
+  },
 ): Promise<CustomProviderConfig | null> {
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
@@ -1007,7 +1017,7 @@ export async function updateCustomProvider(
     if (!existing) return null;
     options?.assertWritable?.();
     const previous = rowToConfig(existing);
-    const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
+    const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }), options?.freshSourceModels);
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';
     if (nativeAccount && c.runtimes.codex) {
       const models = new Map(previous.runtimes.codex?.models.map(model => [model.id, model]));

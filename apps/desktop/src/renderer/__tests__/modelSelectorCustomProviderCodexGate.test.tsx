@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { __resetForTest as resetRecent, recordRecentModel } from '../state/recentModels';
 import { __resetForTest as resetFavorites, addModelFavorite } from '../state/modelFavorites';
@@ -314,17 +314,19 @@ it('keeps a paid-model cancellation on the current route, then confirms the bill
   }
 });
 
+const upstreamGuide = { hint: 'Complete model training', description: 'Review the training guide.\nThen submit the application.' };
 it.each([
-  ['directory', 'https://apply.example.test/22'],
-  ['provider', undefined],
-  ['recent', 'https://apply.example.test/22'],
-  ['favorites', 'https://apply.example.test/22'],
-  ['recommended', 'https://apply.example.test/22'],
-  ['mixed', 'https://apply.example.test/22'],
-  ['legacy', 'https://apply.example.test/22'],
+  ['directory', 'https://apply.example.test/22', undefined],
+  ['provider', undefined, undefined],
+  ['recent', 'https://apply.example.test/22', upstreamGuide],
+  ['favorites', 'https://apply.example.test/22', upstreamGuide],
+  ['favorites', undefined, { hint: undefined, description: upstreamGuide.description }],
+  ['current-in-all', 'https://apply.example.test/22', undefined],
+  ['mixed', 'https://apply.example.test/22', undefined],
+  ['legacy', 'https://apply.example.test/22', upstreamGuide],
 ] as const)(
   'shows the application guide in %s (%s)',
-  async (view, applyUrl) => {
+  async (view, applyUrl, customGuide) => {
     const originalHref = window.location.href;
     const openExternal = vi.fn(async () => ({ success: true }));
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
@@ -346,6 +348,7 @@ it.each([
           efforts: ['high'],
           defaultEffort: 'high',
           availability: 'requires_payment',
+          upstreamGuide: customGuide,
           upstreamAccess: {
             state: 'requires_application', reason: 'not_listed', ...(applyUrl ? { applyUrl } : {}),
           },
@@ -354,6 +357,7 @@ it.each([
         }] : [])],
       },
     }];
+    const opensOnlyDescriptionFromFavorites = view === 'favorites' && !applyUrl && Boolean(customGuide?.description);
     const saved = { providerId: 'byok-pool', modelId: 'codex/gpt-pool', agent: 'codex' as const };
     try {
       if (view === 'recent') recordRecentModel(saved);
@@ -361,18 +365,27 @@ it.each([
       renderSelector({
         onModelChange,
         ...(view === 'legacy' ? { unifiedPanel: false } : {}),
-        ...(view === 'recommended' ? { actualRoute: true, modelId: saved.modelId, currentProviderId: saved.providerId } : {}),
+        ...(opensOnlyDescriptionFromFavorites ? { useMorphPopover: true } : {}),
+        ...(view === 'current-in-all' ? { actualRoute: true, modelId: saved.modelId, currentProviderId: saved.providerId } : {}),
       }, true);
       await openDropdown();
+      const trigger = opensOnlyDescriptionFromFavorites ? screen.getByRole('button', { name: /Select model/ }) : undefined;
       if (view === 'provider') fireEvent.click(document.querySelector('[data-rail-item="provider:byok-pool"]')!);
       if (view === 'recent' || view === 'favorites') fireEvent.click(document.querySelector('[data-picker-sub-tab=":' + view + '"]')!);
-      if (view === 'recommended') fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
+      if (view === 'current-in-all') fireEvent.click(document.querySelector('[data-rail-item="all"]')!);
       const option = screen.getByRole('option', { name: /Pool model/ });
-      const grouped = view === 'directory' || view === 'provider' || view === 'legacy';
-      if (view === 'recommended') expect(within(screen.getByRole('group', { name: 'newChat.modelSelector.unified.recommended' })).getByRole('option', { name: /Pool model/ })).toBe(option);
+      const grouped = view === 'directory' || view === 'provider' || view === 'current-in-all' || view === 'legacy';
+      if (view === 'current-in-all') {
+        const providerGroup = screen.getByRole('group', { name: 'Pool' });
+        expect(within(providerGroup).getByRole('option', { name: /Pool model/ })).toBe(option);
+      }
       if (view === 'mixed') expect(screen.getByRole('option', { name: /Available model/ })).toBeTruthy();
       const guide = document.querySelector('[data-upstream-application-guide="' + (grouped ? 'group' : 'row') + '"]') as HTMLElement;
       expect(guide).toBeTruthy();
+      if (customGuide?.hint) expect(within(guide).getByText(customGuide.hint)).toBeTruthy();
+      if (opensOnlyDescriptionFromFavorites) {
+        expect(within(guide).getByText('newChat.modelSelector.upstreamApplication.customHint')).toBeTruthy();
+      }
       expect(option.querySelector('[data-upstream-application-guide]') !== null).toBe(!grouped);
       expect(option.querySelector('[data-payment-required-badge]')).toBeNull();
       const action = within(guide).queryByRole('button', { name: 'newChat.modelSelector.upstreamApplication.action' });
@@ -386,11 +399,21 @@ it.each([
         expect(action).toBeNull();
       }
       await act(async () => {
-        fireEvent.keyDown(option, { key: 'Enter' });
+        if (opensOnlyDescriptionFromFavorites) fireEvent.click(option);
+        else fireEvent.keyDown(option, { key: 'Enter' });
       });
       const dialog = screen.getByRole('alertdialog');
-      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.title')).toBeTruthy();
-      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.' + (applyUrl ? 'description' : 'descriptionNoLink') + ' Pool model')).toBeTruthy();
+      expect(within(dialog).getByText('newChat.modelSelector.upstreamApplication.' + (customGuide ? 'customTitle' : 'title'))).toBeTruthy();
+      const description = customGuide?.description
+        ?? 'newChat.modelSelector.upstreamApplication.' + (applyUrl ? 'description' : 'descriptionNoLink') + ' Pool model';
+      expect(dialog.querySelector('[aria-live]')?.textContent ?? dialog.textContent).toContain(description);
+      if (opensOnlyDescriptionFromFavorites) {
+        const dismiss = within(dialog).getByRole('button', { name: 'newChat.modelSelector.upstreamApplication.dismiss' });
+        await waitFor(() => {
+          expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+          expect(document.activeElement).toBe(dismiss);
+        });
+      }
       const buttons = within(dialog).getAllByRole('button').map((button) => button.textContent);
       expect(buttons).toEqual(applyUrl
         ? ['newChat.modelSelector.upstreamApplication.dismiss', 'newChat.modelSelector.upstreamApplication.action']
@@ -441,6 +464,115 @@ describe.each([true, false])('SSH model picker hints (unified = %s)', (unifiedPa
       expect(notice.textContent).toContain(`settings.remote.startSession.${messageKey}`);
       expect(within(notice).getByRole('button', { name: 'newChat.modelSelector.retryRemoteModels' })).toBeTruthy();
       expect(listCodexModels).toHaveBeenCalledWith('fixture');
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe('SSH non-Codex model selector isolation (#25472)', () => {
+  const codeagentProvider = {
+    id: 'codeagent',
+    name: 'Remote Codeagent',
+    source: 'user',
+    agents: ['claude-code'],
+    auth: { method: 'api-key' },
+    routing: { 'claude-code': {} },
+    connected: true,
+    models: {
+      'claude-code': [
+        {
+          id: 'codeagent/maas-qwen4-max-aliyun-codeagent',
+          name: 'Qwen4 Max',
+          contextWindow: 200000,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'high',
+        },
+        {
+          id: 'codeagent/claude-sonnet-4-6',
+          name: 'Claude Sonnet 4.6',
+          contextWindow: 200000,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'high',
+        },
+      ],
+    },
+  };
+
+  it.each([
+    [true, ['claude-code'] as const],
+    [false, undefined],
+  ] as const)(
+    'skips remote Codex refresh and hides its error banner when Codex is not selectable (unified=%s)',
+    async (unifiedPanel, unifiedAgents) => {
+      const refresh = vi.fn();
+      const onProviderChange = vi.fn(async () => true);
+      providersRef.providers = [codeagentProvider];
+      try {
+        renderSelector({
+          modelId: 'codeagent/maas-qwen4-max-aliyun-codeagent',
+          vendorKey: 'cc',
+          currentProviderId: 'codeagent',
+          unifiedPanel,
+          ...(unifiedAgents ? { unifiedAgents: [...unifiedAgents] } : {}),
+          sshCodex: { providers: [], status: 'error', refresh },
+          onProviderChange,
+          actualRoute: true,
+        });
+        await openDropdown();
+        const popover = screen.getByTestId('model-options-popover');
+        expect(refresh).not.toHaveBeenCalled();
+        expect(within(popover).queryByRole('alert')).toBeNull();
+        const option = within(popover).getAllByRole('option').find((row) =>
+          within(row).queryByText('Claude Sonnet 4.6'),
+        );
+        expect(option).toBeTruthy();
+        expect(option?.getAttribute('aria-disabled')).not.toBe('true');
+        await act(async () => {
+          fireEvent.click(option!);
+        });
+        expect(onProviderChange).toHaveBeenCalledWith(
+          'codeagent',
+          'codeagent/claude-sonnet-4-6',
+          'high',
+          ...(unifiedPanel ? [false] : []),
+        );
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it('keeps Codex failure alert non-blocking and commits Claude Code selection when Codex is also in the unified picker', async () => {
+    const refresh = vi.fn();
+    const onUnifiedSelect = vi.fn(async () => true);
+    providersRef.providers = [codeagentProvider];
+    try {
+      renderSelector({
+        modelId: 'codeagent/maas-qwen4-max-aliyun-codeagent',
+        vendorKey: 'cc',
+        currentProviderId: 'codeagent',
+        unifiedPanel: true,
+        unifiedAgents: ['claude-code', 'codex', 'pi'],
+        sshCodex: { providers: [], status: 'error', refresh },
+        onUnifiedSelect,
+      });
+      await openDropdown();
+      const popover = screen.getByTestId('model-options-popover');
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(within(popover).getByRole('alert')).toBeTruthy();
+      const option = within(popover).getAllByRole('option').find((row) =>
+        within(row).queryByText('Claude Sonnet 4.6'),
+      );
+      expect(option).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(option!);
+      });
+      expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
+        providerId: 'codeagent',
+        modelId: 'codeagent/claude-sonnet-4-6',
+        engine: 'cc',
+      }));
     } finally {
       cleanup();
     }

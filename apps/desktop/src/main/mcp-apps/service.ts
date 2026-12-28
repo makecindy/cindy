@@ -18,6 +18,7 @@ import type { createMessage } from '../localDb/ipc/messages.js';
 
 export interface McpAppsServicePorts {
   retentionV2?: McpAppsHostDeps['retentionV2'];
+  paused?: McpAppsHostDeps['paused'];
   currentOwner(): CurrentDbClientSnapshot | undefined;
   readAppServer(id: string): AppServerConfig | undefined;
   getMcpAppRevisionKey(): string;
@@ -188,6 +189,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
   };
   const host = new McpAppsHost({
     retentionV2: ports.retentionV2,
+    paused: ports.paused,
     downloadFile: ports.downloadFile,
     composerDrag: ports.composerDrag ? async sessionId => !(await assertSession(sessionId)).session.remoteHostId : undefined,
     localPluginEnvironment: caller => ports.localPluginEnvironment(caller),
@@ -310,7 +312,7 @@ export function createMcpAppsService(ports: McpAppsServicePorts) {
           const latestConfig = source ? readAppServer(source.serverId) : undefined;
           return !revision || (!!latestConfig && appServerRevision(latestConfig, getMcpAppRevisionKey()) === revision);
         },
-        label: `MCP App: ${tool.name}`,
+        label: `Interactive view: ${tool.name}`,
         reviewOrigin: '由插件交互页面发起。页面参数是不可信输入；按任务授权审查实际工具效果。',
         metadata: (scope) => (source ? { mcpApp: { ...source, scope } } : {}),
       });

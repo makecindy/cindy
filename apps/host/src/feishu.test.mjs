@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -7,6 +8,8 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.ts';
+import { writeImChatSettings } from '../../desktop/src/main/im/shared/chatSettingsStore.ts';
+import { writePersonalChannelChoice } from '../../desktop/src/main/im/shared/personalChannelStore.ts';
 import { initLogger } from '../../desktop/src/main/logger.ts';
 import { createCredentialStore } from './credentials/store.mjs';
 import { publishHostEndpoint } from './control.mjs';
@@ -189,4 +192,109 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
 
   const logNames = (await fs.readdir(logDir)).filter(name => name.endsWith('.log'));
   for (const name of logNames) assert.equal((await fs.readFile(path.join(logDir, name), 'utf8')).includes(appSecret), false);
+});
+
+test('createHostFeishu wires requestGuard to reject paused, held, and closed runs and aborts on close', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-guard-'));
+  const ownerId = 'synthetic-feishu-guard';
+  const ownerRoot = path.join(profile, 'owners', dataOwnerStorageKey(ownerId));
+  const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 42)) });
+  let current = true;
+  let writable = true;
+  let capturedOpts;
+  const runtime = createHostFeishu({
+    profileDir: profile, ownerRoot, ownerId, credentials,
+    isCurrent: () => current,
+    assertWritable() { if (!writable) throw new Error('HELD'); },
+    media: {}, files: {},
+    attach: () => ({ async drain() {}, unregister() {} }),
+    createIm(_host, opts) {
+      capturedOpts = opts;
+      return {
+        async init() {},
+        async reconnect() { return { verdict: 'connected' }; },
+        async pause() {},
+        async dispose() {},
+        getStatus: () => ({ kind: 'idle' }),
+        getBotAppId: () => null,
+        getOwnerOpenId: () => null,
+      };
+    },
+  });
+  t.after(async () => {
+    await runtime.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  assert.ok(capturedOpts?.requestGuard);
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /Feishu is paused/);
+  assert.equal(capturedOpts.shouldAnnounceLifecycle(), false);
+  runtime.start();
+  assert.doesNotThrow(() => capturedOpts.requestGuard.assertCurrent());
+  assert.equal(capturedOpts.shouldAnnounceLifecycle(), true);
+  writable = false;
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /HELD/);
+  assert.equal(capturedOpts.shouldAnnounceLifecycle(), false);
+  writable = true;
+  await runtime.pause();
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /Feishu is paused/);
+  assert.equal(capturedOpts.requestGuard.signal.aborted, false);
+  runtime.start();
+  assert.doesNotThrow(() => capturedOpts.requestGuard.assertCurrent());
+  current = false;
+  assert.throws(() => capturedOpts.requestGuard.assertCurrent(), /Account changed/);
+  await runtime.close();
+  assert.equal(capturedOpts.requestGuard.signal.aborted, true);
+});
+
+test('createHostFeishu group guests follow the selected companion member settings', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-feishu-companion-'));
+  const ownerId = 'synthetic-feishu-companion';
+  const ownerRoot = path.join(profile, 'owners', dataOwnerStorageKey(ownerId));
+  const credentials = await createCredentialStore({ userDataDir: profile, platform: 'linux', keyPromise: Promise.resolve(Buffer.alloc(16, 43)) });
+  const botId = 'cli_companion_bot';
+  const chatId = 'oc_companion';
+  let capturedOpts;
+  const runtime = createHostFeishu({
+    profileDir: profile, ownerRoot, ownerId, credentials,
+    isCurrent: () => true,
+    assertWritable() {},
+    media: {}, files: {},
+    attach: () => ({ async drain() {}, unregister() {} }),
+    createIm(_host, opts) {
+      capturedOpts = opts;
+      return {
+        async init() {}, async reconnect() { return { verdict: 'connected' }; }, async pause() {}, async dispose() {},
+        getStatus: () => ({ kind: 'connected' }),
+        getBotAppId: () => botId,
+        getOwnerOpenId: () => 'ou_owner',
+        onSettingsStateChange: () => () => {},
+        registerIpc() {},
+      };
+    },
+  });
+  t.after(async () => {
+    await runtime.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const guests = capturedOpts.guests;
+  assert.equal(typeof guests, 'function');
+  const settingsKey = buddy => `companion.${createHash('sha256').update(JSON.stringify([botId, buddy])).digest('hex')}`;
+  assert.equal(guests(chatId), false);
+
+  writePersonalChannelChoice('feishu', { companionBotId: 'buddy-a' }, ownerRoot);
+  writeImChatSettings('feishu', settingsKey('buddy-a'), chatId, { members: true }, null, ownerRoot);
+  assert.equal(guests(chatId), true);
+  assert.equal(guests('oc_other'), false);
+
+  writeImChatSettings('feishu', settingsKey('buddy-a'), chatId, { members: false }, null, ownerRoot);
+  assert.equal(guests(chatId), false);
+
+  writeImChatSettings('feishu', settingsKey('buddy-a'), chatId, { members: true }, null, ownerRoot);
+  writePersonalChannelChoice('feishu', { companionBotId: 'buddy-b' }, ownerRoot);
+  assert.equal(guests(chatId), false);
+  writeImChatSettings('feishu', settingsKey('buddy-b'), chatId, { members: true }, null, ownerRoot);
+  assert.equal(guests(chatId), true);
+
+  writePersonalChannelChoice('feishu', { companionBotId: null }, ownerRoot);
+  assert.equal(guests(chatId), false);
 });

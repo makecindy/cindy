@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 import { makerChatStore } from '@/lib/makerChatStore';
 import * as sessionService from '@/lib/sessionService';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 
 export function BotGroupPendingInteraction({
@@ -22,6 +23,7 @@ export function BotGroupPendingInteraction({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const subscribe = useCallback(
     (listener: () => void) => makerChatStore.subscribeLight(sessionId, listener),
     [sessionId],
@@ -57,12 +59,13 @@ export function BotGroupPendingInteraction({
     makerChatStore.ensureInitialMessages(sessionId);
   }, [missedCard, sessionId]);
 
-  if (light.pendingPermission) {
+  const permission = light.pendingPermission;
+  if (permission) {
     return (
       <PermissionPrompt
-        permission={light.pendingPermission}
+        permission={permission}
         companion={bot}
-        onRespond={(result) => makerChatStore.respondToPermission(sessionId, result)}
+        onRespond={(result) => makerChatStore.respondToPermission(sessionId, result, { requestId: permission.requestId })}
       />
     );
   }
@@ -112,7 +115,7 @@ export function BotGroupPendingInteraction({
           variant="secondary"
           size="sm"
           compact
-          onClick={() => navigate(standardSessionRoute(sessionId))}
+          onClick={() => viewSession ? viewSession(sessionId, 'local') : navigate(standardSessionRoute(sessionId))}
         >
           {t('bots.groupChat.progress.viewProcess')}
         </Button>

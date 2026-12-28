@@ -118,6 +118,7 @@ mountPage({
       onEvent: subscription('file-browser'),
     },
     readTextFilePreview: async () => ({ success: true, data: markdown, size: markdown.length }),
+    canRevealChatFile: async (filePath: string) => filePath === ARCHIVE_CACHE,
     showItemInFolder: async () => ({ success: false }),
     openPath: async () => '',
     cindyFiles: { open: async (filePath: string) => {

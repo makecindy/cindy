@@ -8,6 +8,7 @@ import {
   type Matcher,
 } from '@cindy/file-browser-core';
 
+import { REVEALABLE_IGNORE_DIR_NAMES } from '../../shared/ignoreNames.js';
 import { createLogger } from '../logger.js';
 import type { WatchedFsEvent } from '../watcher-host/protocol.js';
 import type {
@@ -56,20 +57,8 @@ interface WatcherEntry {
   graceTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const PREFILTER_ALWAYS: string[] = ['.git', '.svn', '.hg', ...WATCH_ALWAYS_IGNORE];
-
-const PREFILTER_REVEALABLE = [
-  'Temp',
-  'Logs',
-  'obj',
-  'bin',
-  '.vs',
-  '.idea',
-  'dist',
-  'build',
-  '.next',
-  '.turbo',
-];
+const PREFILTER_ALWAYS = ['.git', '.svn', '.hg', ...WATCH_ALWAYS_IGNORE].map((name) => name.toLowerCase());
+const PREFILTER_DEFAULT = [...new Set([...PREFILTER_ALWAYS, ...REVEALABLE_IGNORE_DIR_NAMES, '.turbo'])];
 
 const caseInsensitiveName = (name: string): string =>
   [...name]
@@ -83,10 +72,7 @@ const ignoreGlobsForDirs = (names: readonly string[]): string[] =>
   });
 
 function buildIgnoreList(opts: { showIgnoredDirs: boolean }): string[] {
-  const always = ignoreGlobsForDirs(PREFILTER_ALWAYS);
-  return opts.showIgnoredDirs
-    ? always
-    : [...always, ...ignoreGlobsForDirs(PREFILTER_REVEALABLE)];
+  return ignoreGlobsForDirs(opts.showIgnoredDirs ? PREFILTER_ALWAYS : PREFILTER_DEFAULT);
 }
 
 export class WatcherManager {

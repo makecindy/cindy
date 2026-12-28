@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ scope: 'owner-a', boundaryPending: false, owned: [] as unknown[] }));
 const clipboard = vi.hoisted(() => ({ remember: vi.fn() }));
@@ -22,12 +22,15 @@ vi.mock('../providerShareApi.js', () => ({
   providerShareApi: { listOwned: async () => state.owned },
 }));
 
+import * as initialWindows from '../providerShareApprovalWindows';
+import * as initialHost from '../providerShareHost';
+
 type Host = typeof import('../providerShareHost');
 let dir: string;
 let ownerA: string;
 let ownerB: string;
-let host: Host;
-let windows: typeof import('../providerShareApprovalWindows');
+let host: Host = initialHost;
+let windows: typeof import('../providerShareApprovalWindows') = initialWindows;
 const events = () => ({ changed: vi.fn(), requested: vi.fn(), watchedRequested: vi.fn(), revoked: vi.fn(), reconcile: vi.fn() });
 const request = { requestId: 'request-1', displayName: 'Guest', avatarUrl: null, region: 'global' as const,
   pairingCode: '0123', createdAt: '2026-10-15T08:00:00Z', expiresAt: '2026-10-16T08:00:00Z' };
@@ -46,11 +49,6 @@ async function loadProcess() {
   windows.configureProviderShareApprovalWindows({ filePath, scopeKey: () => state.scope });
   host = await import('../providerShareHost');
 }
-
-beforeAll(async () => {
-  windows = await import('../providerShareApprovalWindows');
-  host = await import('../providerShareHost');
-});
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-share-approval-window-'));

@@ -9,6 +9,9 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/desktop/src/shared/macControlPermission.ts"
+  - "apps/desktop/src/renderer/features/remote-desktop/RemoteDesktopHost.tsx"
+  - "apps/desktop/native/computer-permission-guide/macos-computer-permission-guide-helper.swift"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
@@ -23,6 +26,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
+  - "apps/desktop/src/main/device-link/power-blocker.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
+  - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopDropTargetCore.ts"
   - "apps/desktop/src/main/remote-desktop/desktopFileWindowCore.ts"
@@ -33,9 +41,12 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
-verified: 2026-12-18
-verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
+verified: 2026-12-20
+verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -43,23 +54,34 @@ verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
 ## 从手机或电脑打开远程桌面
 
 1. 用手机时，先完成[手机连接电脑](/docs/zh-cn/devices/mobile/)。用另一台电脑时，在两台电脑上登录同一个账号，在被控电脑的 **设置 → 远程连接** 里开启 **允许同账号设备控制本机**。确认能打开目标电脑上的任务。
-2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导在系统设置中授予屏幕录制与辅助功能权限。
+2. 在被控制的电脑上打开 **设置 → 远程连接**，开启 **允许远程桌面**。在 Mac 上，按引导授予屏幕录制和键鼠控制权限。
 3. 在手机或另一台电脑的设备列表中选中这台电脑，打开 **远程桌面**。能看到画面后，试着滚动一个窗口来确认输入权限。
 4. 用完后点 **断开连接**。如需撤销访问权限，在被控电脑上打开 **设置 → 远程连接 → 我的设备**，找到刚才用来连接的手机或电脑，在它的 **它可以** 一栏关闭 **控制本机**。
 
-在 Mac 上，**Cindy 远程桌面** 需要单独授权。点击缺少权限的那一项旁的 **去授权**。在系统设置中找到 **Cindy 远程桌面** 并打开开关。如果列表中没有它，将引导浮窗里的应用拖入对应列表，也可以点击 **在访达中显示 Cindy 远程桌面** 后从访达拖入。录屏要选 **录屏与系统录音**，不要选下方的 **仅系统录音**。授权后 Cindy 会自动检测。如果 macOS 提示重新打开，请按系统提示操作。
+在被控 Mac 上，**Cindy 远程桌面** 是独立 App，与 Cindy 不共用权限。点缺少权限那一项旁的 **打开系统设置**，按浮窗里的 App 名称查找。录屏请选上方的 **录屏与系统录音**。
+
+在 **macOS 27.3 及以后版本**，根据缺少的权限操作。
+
+- 授予**屏幕录制**权限时，如果 App 已在列表里，打开它的开关。找不到时，点录屏列表下方的 **＋**，把浮窗里的 App 拖到弹出的文件选择窗口。核对选中的 App，点 **打开**，按系统提示授权。
+- 授予**键鼠控制**权限时，点 **＋** 选择 App。已在列表里时，点 App 右侧的 **ⓘ** 查看权限。远程键鼠需要控制整台 Mac，只允许部分 App 时无法操作。请先核对访问范围，再决定是否允许。
+
+在 **macOS 27.2 及以前版本**，找到录屏或辅助功能列表中的 App，打开它旁边的开关。如果列表里没有这个 App，把浮窗里高亮的应用卡片拖入列表，再按提示授权。
+
+如果拖动没有反应，点浮窗上的 **复制 App 路径**，用列表下方的 **＋** 打开文件选择窗口。按 **⇧⌘G**，粘贴路径并按回车，核对后点 **打开**。Cindy 会自动检测授权状态。如果 macOS 提示重新打开 App，请按提示操作。
 
 能查看任务但看不到画面时，回到被控电脑检查远程桌面开关和屏幕权限。能看见但无法点击时，先检查输入权限。
 
-从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
+从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、长时间无操作断开、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。点窗口里的 **重新连接**（其他设备已连接时点 **接管连接**）即可直接重连，无需先关闭窗口。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
 
 ## 在 Windows 上选择是否开启锁屏控制
 
+如果查看端提示暂时无法控制 Windows 电脑，请先重新连接。Cindy 无法确认锁屏状态时也可能显示这条提示。若电脑确实已锁屏，可先在本机解锁，或检查锁屏控制授权。
+
 操作普通桌面无需额外授权。若要操作锁屏界面或管理员提示，在被控电脑打开 **设置 → 远程连接 → 远程桌面 → 锁屏控制**，点 **授权开启**，在本机确认 Windows 管理员提示。取消后普通桌面仍可使用。重启或更新 Cindy 后需再次授权。
 
-状态暂时无法确认时，点 **重新检测**。不再需要时点 **移除服务**，确认状态已恢复为未开启。
+授权仅在本次运行期间有效。服务仍可能保留在 Windows 中。如果服务已停止、版本不匹配或未接受连接，可以再次点 **授权开启**，也可以直接点 **移除服务** 并确认管理员提示。状态暂时无法确认时，点 **重新检测**。
 
 ## 在两台电脑之间传文件
 
@@ -85,11 +107,21 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 
 Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行受管 Node 运行时 `daemon-node.exe` 和媒体程序 `cindy-remote-media.exe`，后续更新会沿用这些位置。首次使用或从旧版迁移时，Windows 仍可能询问一次（已有安装会在下一次待命服务重启后切到固定的 Node 路径）。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
 
+## 离开电脑时保持唤醒
+
+在要远程连接的电脑上打开 **设置 → 通用 → 离开电脑时**。如果 Cindy 在 Mac 或 Windows 电脑上检测到电池，可以选择接通电源时的睡眠策略，并单独设置 **使用电池时保持唤醒**。供电方式切换后，Cindy 会应用对应设置。未检测到电池的电脑使用同一项睡眠设置。
+
+开启离开电脑时的隐私屏后，两种供电状态下电脑都会保持唤醒。关闭隐私屏后，Cindy 会恢复使用已保存的睡眠设置。
+
+在 Mac 上，隐私屏开启后还可以选择 **隐私屏外观**：**默认画面** 显示插画、标志和状态提示，**纯黑** 只显示黑屏，**自定义图片** 会在所有显示器上全屏显示你选择的本地图片。选择自定义图片后可以预览、更换或清除；清除后恢复默认画面，图片文件缺失或损坏时也会回退到默认画面。
+
 ## 连接 Windows 时提示隐私屏未开启
 
 勾选 **连接时打开隐私屏** 后，Cindy 会先检查被控电脑能否在连接前遮住所有显示器。如果不支持，连接会停止。如果看到 **正在开启隐私屏**，请等被控电脑确认遮挡完成。确认后才会显示远程画面并接受输入。等待超时会停止连接，重连时也会重新检查。
 
-当前版本的 Windows 被控端尚未开放这项连接保护。如果需要保护，请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
+Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮住所有显示器，隐私屏开关会显示为不可用，当前连接会继续。隐私屏开启期间，现场人员可以在电脑的实体键盘上**连按两次 Esc** 断开连接。此时手机不能使用画中画。
+
+如果之前已勾选隐私屏，但电脑无法确认遮挡，需要隐私保护时请保持断开。只有在允许现场的人看到屏幕内容时，才选择以下操作。
 
 - 从电脑连接时，点 **关闭隐私屏并连接**。
 - 从手机连接时，先点 **关闭隐私屏选项**，再点 **连接**。
@@ -112,3 +144,13 @@ Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务
 4. 在任务里说明验收步骤，例如「先报告电脑名和实际提交号，再构建扩展，检查安装后能否打开弹窗。逐项写出结果、失败信息和产物路径」。在 Mac 打开这个任务就能看回复。路径指向 Windows 上的文件。
 
 如果需要 Cindy 在 Windows 上点击或输入，在那台电脑的 **设置 → 自动操作** 中开启 **自动操作电脑**，按提示完成驱动安装，让要测试的窗口保持可见。暂时不启用也能先跑命令行测试，再通过远程桌面自己检查界面。
+
+## 打开另一台电脑上的本地网页
+
+Cindy 在另一台电脑上启动网页服务后，会在回复里给出 `http://localhost:3000` 这样的地址。在手边的电脑上打开这个任务，直接点链接，网页就会在本机打开，远程桌面可以保持关闭。
+
+1. 两台电脑登录同一账号，都更新到支持此功能的 Cindy，并在运行网页服务的电脑上开启 **允许同账号设备控制本机**。
+2. 等回复写完，点其中以 `http://localhost` 或 `http://127.0.0.1` 开头的链接。提示会写明正在打开哪台电脑上的网页。
+3. 看到 **页面已关闭** 时，回到任务再点一次链接。任务关闭、设备断开、远程控制被关闭，或网页闲置 30 分钟后，连接都会自动收回。
+
+每次点击只打开这一个地址。网页如果还要访问另一个本地端口，那部分内容可能加载不出来。暂不支持 `https://localhost` 地址、手机，以及在 SSH 远程主机上运行的任务。

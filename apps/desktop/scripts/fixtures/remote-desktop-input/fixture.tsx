@@ -2,6 +2,7 @@ import '../../../src/renderer/features/remote-desktop/viewerWindow.css';
 import { RemoteDesktopViewerWindow } from '../../../src/renderer/features/remote-desktop/RemoteDesktopViewerWindow';
 import { mountPage } from '../../ui-page/harness';
 
+const windowsHost = (scenario: string) => scenario.startsWith('file-') || scenario.startsWith('privacy-');
 const noop = async () => {};
 const subscription = () => () => {};
 void mountPage({
@@ -10,7 +11,7 @@ void mountPage({
       state: async () => ({
         generation: 1,
         active: true,
-        target: { deviceId: 'fixture', name: ctx.case.startsWith('file-') ? 'Windows PC' :
+        target: { deviceId: 'fixture', name: windowsHost(ctx.case) ? 'Windows PC' :
           ['saved-unlock', 'multi-display'].includes(ctx.case) ? 'Mac' : 'Linux computer' },
       }),
       onActive: subscription,
@@ -18,7 +19,7 @@ void mountPage({
       onCloseRequested: subscription,
       onHidden: subscription,
       onChannelRequest: undefined,
-      preferences: async () => ctx.case.startsWith('file-') ? { privacyScreen: false } : {},
+      preferences: async () => windowsHost(ctx.case) ? { privacyScreen: ctx.case === 'privacy-active' } : {},
       safety: ctx.case.startsWith('file-') ? async () => ({
         privacyActive: false, notice: null, clipboardProgress: null,
         ...(ctx.case === 'file-progress' ? { fileProgress: 0.45 } : { filePaused: 0.45 }),
@@ -35,17 +36,22 @@ void mountPage({
       fullscreen: noop,
       resize: noop,
       request: async (_generation: number, request: { op: string }) => {
-        if (ctx.case === 'multi-display' || ctx.case.startsWith('file-')) {
-          const transfer = ctx.case.startsWith('file-');
-          const displays = transfer ? [{ id: 'one', name: 'Display', width: 1920, height: 1080 }] : [
+        if (ctx.case === 'multi-display' || windowsHost(ctx.case)) {
+          const privacy = ctx.case.startsWith('privacy-');
+          const displays = windowsHost(ctx.case) ? [{ id: 'one', name: 'Display', width: 1920, height: 1080 }] : [
             { id: 'one', name: 'Studio Display', width: 3008, height: 1692 },
             { id: 'two', name: 'MacBook Pro', width: 1736, height: 1133 },
           ];
           if (request.op === 'capabilities')
-            return { version: 1, enabled: true, canControl: true, displays, ...(transfer
+            return { version: 1, enabled: true, canControl: true, displays, ...(privacy
+              ? { platform: 'win32', privacyScreen: true, autoControl: true, privacyScreenOnStart: ctx.case === 'privacy-active' }
+              : windowsHost(ctx.case)
               ? { platform: 'win32', desktopFiles: true, desktopFileStream: true }
               : { platform: 'darwin', windowDisplay: true }) };
-          if (request.op === 'start') return { lease: 'fixture', display: displays[0], controlling: true };
+          if (request.op === 'start') return {
+            lease: 'fixture', display: displays[0], controlling: true,
+            ...(ctx.case === 'privacy-active' && { privacyActive: true }),
+          };
           if (request.op === 'heartbeat' || request.op === 'control') return { controlling: true };
           if (request.op === 'offer') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           if (request.op === 'frame') {

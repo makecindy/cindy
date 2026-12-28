@@ -15,9 +15,10 @@ import {
   type ModelGroupRouteNote,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
+import { ScheduledModelSelectionBusyError } from '../maker-ipc/modelSelectionBusyError.js';
 import { createLogger } from '../logger.js';
 import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
-import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
+import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, readModelGroupSessionBinding, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
   ModelGroupTurnContext,
@@ -138,13 +139,14 @@ export interface RunModelGroupBeforeSendPorts {
   releaseForeignProviderGroup?(sessionId: string, target: { agentDeviceId: string | null; providerId: string }): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
+  onSwitchCandidateFailed?(target: ModelGroupTurnDecisionSwitch['target'], error: unknown): void;
   commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
 }
 
 const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string> = {
   'preflight-unavailable': 'Current source unavailable before send',
-  'source-disabled': 'Source turned off in the route',
+  'source-disabled': 'Source disabled',
   'image-input': 'Switched to a vision-capable source for images',
   'cache-expired': 'Re-evaluated after prompt cache expired',
   alignment: 'Adjusted to match the route ratio',
@@ -164,13 +166,13 @@ export function describeModelGroupTurnSwitchCause(
   if (cause === 'preflight-unavailable') return translate('modelGroups.turnSwitch.preflightUnavailable');
   if (cause === 'image-input') return translate('modelGroups.turnSwitch.imageInput');
   if (cause === 'cache-expired') return translate('modelGroups.turnSwitch.cacheExpired');
-  const key = detail?.usesCredits
-    ? 'modelGroups.turnSwitch.sourceDisabledCredits'
-    : 'modelGroups.turnSwitch.sourceDisabled';
+  const key = detail?.disabledModel
+    ? (detail.usesCredits ? 'modelGroups.turnSwitch.modelDisabledCredits' : 'modelGroups.turnSwitch.modelDisabled')
+    : (detail?.usesCredits ? 'modelGroups.turnSwitch.sourceDisabledCredits' : 'modelGroups.turnSwitch.sourceDisabled');
   return translate(key).replaceAll('{{source}}', detail?.source ?? '');
 }
 
-type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits'> & {
+type ModelGroupSwitchNote = Pick<ModelGroupTurnDecisionSwitch, 'cause' | 'groupName' | 'fromLabel' | 'toLabel' | 'fromSource' | 'toSource' | 'usesCredits' | 'disabledModel'> & {
   target: Pick<ModelGroupTurnDecisionSwitch['target'], 'effort'>;
 };
 
@@ -187,6 +189,7 @@ function describeSwitchReason(
   if (decision.cause === 'source-disabled' && ports.describeCause) {
     return ports.describeCause(decision.cause, {
       source: decision.fromSource ?? decision.groupName,
+      ...(decision.disabledModel ? { disabledModel: true } : {}),
       ...(decision.usesCredits ? { usesCredits: true } : {}),
     });
   }
@@ -231,6 +234,8 @@ export async function runModelGroupBeforeSend(
     scheduled?: boolean;
     fallbackSelection?: ModelGroupSelection;
     forceCurrentUnavailable?: boolean;
+    hardDisabledOnly?: boolean;
+    expectedScheduledBaseline?: string;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
@@ -240,12 +245,38 @@ export async function runModelGroupBeforeSend(
   let hardBlocked = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
     const row = await ports.readSession(sessionId);
-    const binding = ports.resolveDeferredSelection || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
+    const expectedBaseline = options.expectedScheduledBaseline;
+    const restoringDisabledBaseline = options.hardDisabledOnly === true && expectedBaseline !== undefined;
+    const baselineConflict = () => new ScheduledModelSelectionBusyError('Scheduled model selection changed during source recovery');
+    if (expectedBaseline !== undefined && expectedBaseline !== row?.scheduledModelBaseline) throw baselineConflict();
+    const binding = ports.resolveDeferredSelection || restoringDisabledBaseline || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
       ? await readModelGroupBindingForDispatch(sessionId) : null;
-    const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
+    const stored = (ports.resolveDeferredSelection || restoringDisabledBaseline) ? await ports.readDeferredChoice?.(sessionId) : null;
+    if (restoringDisabledBaseline && stored) throw baselineConflict();
+    if (options.hardDisabledOnly && stored) return { switched: false };
+    const readRestorationState = async () => {
+      try {
+        const current = await ports.readSession(sessionId);
+        return { current, pending: await ports.readDeferredChoice?.(sessionId) };
+      } catch {
+        throw baselineConflict();
+      }
+    };
+    const assertRestorationBindingCurrent = () => {
+      const saved = readModelGroupSessionBinding(sessionId, { repair: false });
+      if (!binding || !saved || saved.at !== binding.at || saved.pickedKey !== binding.pickedKey
+        || saved.manualChoiceRevision !== binding.manualChoiceRevision
+        || saved.selection.type !== binding.selection.type || saved.selection.id !== binding.selection.id
+        || (saved.selection.deviceId ?? null) !== (binding.selection.deviceId ?? null)) throw baselineConflict();
+    };
+    const assertRestorationCurrent = async () => {
+      const { current, pending } = await readRestorationState();
+      if (current?.scheduledModelBaseline !== expectedBaseline || pending) throw baselineConflict();
+      assertRestorationBindingCurrent();
+    };
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
-    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable) {
+    if (row?.scheduledModelBaseline && options.scheduled && !options.forceCurrentUnavailable && !restoringDisabledBaseline) {
       applyingDeferredChoice = false;
       return { switched: false };
     }
@@ -365,7 +396,10 @@ export async function runModelGroupBeforeSend(
         : undefined;
       const pickedKey = modelGroupCandidateKey(resolved.route);
       const savedPermission = parseScheduledModelBaseline(row.scheduledModelBaseline)?.permissionMode;
-      if (targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
+      const override = getSessionRuntimeControlSnapshot(sessionId).effectiveOverride;
+      const runtimeMatches = !override || (targetMatchesPickedKey(pickedKey, override)
+        && override.effort === current.effort && override.fastMode === current.fastMode);
+      if (runtimeMatches && targetMatchesPickedKey(pickedKey, { ...current, accountId: currentAccountId }) &&
           (target.accountId ?? null) === (currentAccountId ?? null) &&
           (savedPermission === undefined || savedPermission === row.permissionMode) &&
           (!target.effort || target.effort === current.effort) &&
@@ -403,6 +437,7 @@ export async function runModelGroupBeforeSend(
         overrideSelection,
         ...(excludedCandidateKeys.size > 0 ? { excludedCandidateKeys } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+        ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
       });
     }
 
@@ -456,27 +491,25 @@ export async function runModelGroupBeforeSend(
       const routeChangeAttribution: Required<SessionRuntimeRouteChangeAttribution> = modelChoiceCommit
         ? { by: 'user', reason: 'explicit' }
         : { by: 'model-group', reason: switchDecision.cause };
+      const committedTarget = () => ({
+        agentKind: makerToDbEngineKind(targetMakerAgent),
+        providerId: committedProviderId,
+        model: committedModel,
+        agentDeviceId: switchDecision.target.agentDeviceId,
+        accountId: switchDecision.target.accountId,
+      });
       let routeCommitted = false;
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
         routeCommitted = bindModelGroupSession(
-          sessionId,
-          switchDecision.selection,
-          modelGroupCandidateKey({
-            agentKind: makerToDbEngineKind(targetMakerAgent),
-            providerId: committedProviderId,
-            model: committedModel,
-            agentDeviceId: switchDecision.target.agentDeviceId || undefined,
-            accountId: switchDecision.target.accountId,
-          }),
-          Date.now(),
+          sessionId, switchDecision.selection, modelGroupCandidateKey(committedTarget()), Date.now(),
           switchDecision.alignment ? { completeAlignment: switchDecision.alignment } : undefined,
         );
       };
       const localRoute = switchDecision.target.agentDeviceId ? {} : {
         ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
         ...(effectiveCrossAccount || localSourceChanges ? { accountChanges: true } : {}),
-        ...(!modelChoiceCommit ? { commitLocalRoute: commitRoute } : {}),
+        ...(!modelChoiceCommit && !restoringDisabledBaseline ? { commitLocalRoute: commitRoute } : {}),
       };
       const fallbackEffort = recoveringScheduledBaseline
         ? (savedScheduledBaseline.effort ?? row.effort ?? null)
@@ -491,6 +524,7 @@ export async function runModelGroupBeforeSend(
           return { switched: false, stopRetry: true };
         }
         if (!switchDecision.target.agentDeviceId && ports.pinLocalSource) {
+          if (restoringDisabledBaseline) await assertRestorationCurrent();
           await ports.pinLocalSource(sessionId, {
             providerId: switchDecision.target.providerId,
             ...(switchDecision.target.accountId ? { accountId: switchDecision.target.accountId } : {}),
@@ -498,6 +532,7 @@ export async function runModelGroupBeforeSend(
         }
         let sameRes: Awaited<ReturnType<RunModelGroupBeforeSendPorts['applySameEngineRoute']>>;
         try {
+          if (restoringDisabledBaseline) await assertRestorationCurrent();
           sameRes = await ports.applySameEngineRoute({
             ...choiceOptions,
             sessionId,
@@ -533,6 +568,7 @@ export async function runModelGroupBeforeSend(
           }
         }
       } else {
+        if (restoringDisabledBaseline) await assertRestorationCurrent();
         const crossRes = await ports.performCrossSwitch({
           ...choiceOptions,
           sessionId,
@@ -554,20 +590,46 @@ export async function runModelGroupBeforeSend(
         return { switched: false, ...(stopRetry ? { stopRetry: true } : {}) };
       }
 
-      commitRoute();
-
-      if (recoveringScheduledBaseline && row.scheduledModelBaseline) {
-        await ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, {
-          agentKind: makerToDbEngineKind(targetMakerAgent),
-          providerId: committedProviderId,
-          model: committedModel,
-          agentDeviceId: switchDecision.target.agentDeviceId,
-        }).catch((error) => {
-          log.warn('model group failed to retire scheduled baseline after switch', {
-            sessionId,
-            error: error instanceof Error ? error.message : String(error),
+      if (restoringDisabledBaseline) {
+        const target = committedTarget();
+        const pickedKey = modelGroupCandidateKey(target);
+        const { current: landed, pending: landedPending } = await readRestorationState();
+        if (!landed || !targetMatchesPickedKey(pickedKey, landed) || landedPending
+          || (landed.scheduledModelBaseline && landed.scheduledModelBaseline !== expectedBaseline)) throw baselineConflict();
+        assertRestorationBindingCurrent();
+        if (landed.scheduledModelBaseline === expectedBaseline) {
+          let retired = false;
+          try {
+            retired = (await ports.retireScheduledBaseline?.(sessionId, expectedBaseline, target)) === true;
+          } catch {
+          }
+          if (!retired) {
+            const { current, pending } = await readRestorationState();
+            if (!current || current.scheduledModelBaseline || pending
+              || !targetMatchesPickedKey(pickedKey, current)) throw baselineConflict();
+          }
+          assertRestorationBindingCurrent();
+        }
+        try {
+          commitRoute();
+        } catch {
+        }
+        if (!routeCommitted) {
+          const saved = await readModelGroupBindingForDispatch(sessionId).catch(() => { throw baselineConflict(); });
+          if (!saved || saved.pickedKey !== pickedKey
+            || saved.selection.type !== switchDecision.selection.type || saved.selection.id !== switchDecision.selection.id
+            || (saved.selection.deviceId ?? null) !== (switchDecision.selection.deviceId ?? null)) throw baselineConflict();
+        }
+      } else {
+        commitRoute();
+        if (recoveringScheduledBaseline && row.scheduledModelBaseline) {
+          await ports.retireScheduledBaseline?.(sessionId, row.scheduledModelBaseline, committedTarget()).catch((error) => {
+            log.warn('model group failed to retire scheduled baseline after switch', {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
           });
-        });
+        }
       }
 
       if (applyingDeferredChoice) {
@@ -622,6 +684,7 @@ export async function runModelGroupBeforeSend(
               overrideSelection,
               excludedCandidateKeys,
               ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
+              ...(options.hardDisabledOnly ? { hardDisabledOnly: true } : {}),
             });
       } catch (error) {
         if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
@@ -648,6 +711,7 @@ export async function runModelGroupBeforeSend(
             const applied = await applySwitchDecision(currentDecision);
             if (applied.switched) return applied;
           } catch (error) {
+            if (error instanceof ScheduledModelSelectionBusyError) throw error;
             log.warn('model group alignment could not be applied', {
               sessionId, error: error instanceof Error ? error.name : 'unknown',
             });
@@ -673,11 +737,12 @@ export async function runModelGroupBeforeSend(
           return applied;
         }
       } catch (error) {
-        if (hardBlocked) throw error;
+        if (hardBlocked || error instanceof ScheduledModelSelectionBusyError) throw error;
         if (!canRetryNextCandidate) {
           if (mustBlockOnSwitchFailure) throwReserveBlocked(blockGroupName);
           throw error;
         }
+        ports.onSwitchCandidateFailed?.(currentDecision.target, error);
         log.warn('model group pre-send switch candidate failed; trying next candidate', {
           sessionId,
           cause: currentDecision.cause,
@@ -700,7 +765,7 @@ export async function runModelGroupBeforeSend(
   try {
     return ports.runAsOwner ? await ports.runAsOwner(execute) : await execute();
   } catch (error) {
-    if (applyingDeferredChoice || hardBlocked) throw error;
+    if (applyingDeferredChoice || hardBlocked || error instanceof ScheduledModelSelectionBusyError) throw error;
     log.warn('model group pre-send evaluation skipped after error', {
       sessionId,
       error: error instanceof Error ? error.message : String(error),

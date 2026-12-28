@@ -2,7 +2,7 @@ import { CONTEXT_OVERFLOW_REASON } from '../shared/context-overflow-error.js';
 import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
-import { basename, extname, resolve as resolvePath } from 'node:path';
+import { basename, extname, posix as posixPath, resolve as resolvePath, win32 as win32Path } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from '../../interfaces/logger.js';
@@ -30,14 +30,16 @@ import {
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
   ACP_ACTION_REQUIRED_REASON,
+  isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
-import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
+import { NotSupportedError, type Capabilities, type ManualCompactReading, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
+import { isManagedImageUrl } from '../shared/managed-image-reference.js';
 import type { ReviewableAction } from '../shared/auto-review.js';
 import {
   annotatePermissionRequestForAutoReview,
@@ -64,7 +66,9 @@ import { libraryNativeReadContext } from '../shared/library-native-read.js';
 import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
+  type ContextSnapshotFallbackReason,
 } from '../shared/context-footprint.js';
+import { isShellDesktopInputCommand, SHELL_DESKTOP_INPUT_DENIAL_REASON } from '../shared/desktop-input-shell.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -117,6 +121,7 @@ import {
   readAcpCindyRequestUsage,
   type AcpCindyActionRequired,
   type AcpCindyClassifiedError,
+  type AcpCindyError,
   asRecord,
   normalizeAvailableCommandNames,
   normalizeConfigOptions,
@@ -165,6 +170,7 @@ export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
 const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+const MAX_WAITING_TOOL_LABEL_LIST_CHARS = 160;
 
 function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
   const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
@@ -175,7 +181,11 @@ function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
 
 function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
   if (openTools.length === 0) return null;
-  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  const labels = [...new Set(openTools.map(formatAcpWaitingToolLabel))];
+  const rawLabel = labels.join(', ');
+  const label = rawLabel.length <= MAX_WAITING_TOOL_LABEL_LIST_CHARS
+    ? rawLabel
+    : rawLabel.slice(0, MAX_WAITING_TOOL_LABEL_LIST_CHARS - 1).trimEnd() + '…';
   if (openTools.length === 1) return `Waiting for background tool: ${label}`;
   return `Waiting for ${openTools.length} background tools: ${label}`;
 }
@@ -217,6 +227,7 @@ export interface AcpContextWatermarkStore {
 export interface AcpDurableBriefingRefreshResult {
   text: string;
   skillCommandNames?: readonly string[];
+  footprintBlocks?: AcpStartupFootprintBlocks;
 }
 
 export interface AcpClientInfo {
@@ -237,11 +248,31 @@ export type AcpVerificationRecovery = (
 
 export const ACP_CONTEXT_SNAPSHOT_MAX_BYTES = 32 * 1024;
 
+export interface AcpStartupFootprintBlocks {
+  memoryRules?: string;
+  memoryIndex?: string;
+  ghostRoster?: string;
+  skills?: string;
+  builtinDevSkillsBytes?: number;
+  schedulerHint?: string;
+  userPrompt?: string;
+}
+
+export type AcpContextSnapshotNegotiation = 'accepted' | ContextSnapshotFallbackReason;
+
 export interface AcpContextSnapshot {
   snapshotId: string;
   text: string;
   skillCommandNames: readonly string[];
+  footprintBlocks?: AcpStartupFootprintBlocks;
 }
+
+export interface AcpBriefingWithFootprint {
+  text: string;
+  footprintBlocks?: AcpStartupFootprintBlocks;
+}
+
+export type AcpBriefingResult = string | AcpBriefingWithFootprint;
 
 interface AcpContextSnapshotSource {
   read(acceptedMcpServers: readonly string[]): Promise<AcpContextSnapshot | undefined>;
@@ -270,6 +301,7 @@ export interface OpenAcpSessionOptions {
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
+  isOrcaWorker?: () => boolean;
   resumeSessionId?: string;
   personalSystemPrompt?: string;
   contextSnapshot?: AcpContextSnapshotSource;
@@ -290,7 +322,7 @@ export interface OpenAcpSessionOptions {
   cancelGraceMs?: number;
   readFile?: (path: string) => Promise<Uint8Array>;
   imagePromptByteLimit?: number;
-  briefing?: string | ((acceptedMcpServers: readonly string[]) => string);
+  briefing?: AcpBriefingResult | ((acceptedMcpServers: readonly string[]) => AcpBriefingResult);
   refreshDurableBriefing?: (
     acceptedMcpServers: readonly string[],
     reason: AcpBriefingRefreshReason,
@@ -299,6 +331,7 @@ export interface OpenAcpSessionOptions {
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
   resumedCompanionBriefing?: string;
+  initialRemoteWorkerBriefing?: string;
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
   getPersistentRoleBriefing?: () => string | undefined;
   skillCommandNames?: readonly string[];
@@ -374,7 +407,10 @@ export class AcpAccountError extends Error {
         ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login'
         : 'The plugin engine service is currently overloaded');
     this.name = 'AcpAccountError';
-    this.signals = acpCindyErrorSignals(classified);
+    this.signals = {
+      ...acpCindyErrorSignals(classified),
+      ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
+    };
   }
 }
 
@@ -429,14 +465,15 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
-function isAcpInputTokenOverflow(message: string): boolean {
+function readAcpInputTokenOverflow(message: string): { contextTokens: number; contextWindow: number } | null {
   const match = /\binput token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?!\s+per\b)(?:;\s*input token count:\s*(-?\d+))?/i.exec(message);
-  if (!match) return false;
+  if (!match) return null;
   const limit = Number(match[1]);
-  if (!Number.isSafeInteger(limit)) return false;
-  if (match[2] === undefined) return true;
+  if (!Number.isSafeInteger(limit)) return null;
+  if (match[2] === undefined) return { contextTokens: limit, contextWindow: limit };
   const input = Number(match[2]);
-  return Number.isSafeInteger(input) && input > limit;
+  if (!Number.isSafeInteger(input) || input <= limit) return null;
+  return { contextTokens: input, contextWindow: limit };
 }
 
 function resumeRpcReason(error: AcpRpcError): string {
@@ -565,6 +602,53 @@ function userExtraDirsForHandshake(
   return [...new Set(trimmed)];
 }
 
+function isWindowsShapedPath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.startsWith('//');
+}
+
+export function isAcpAttachmentPathInsideCwd(attachmentPath: string, cwd: string): boolean {
+  const trimmedPath = attachmentPath.trim();
+  const trimmedCwd = cwd.trim();
+  if (!trimmedPath || !trimmedCwd || trimmedPath.includes('\0') || trimmedCwd.includes('\0')) return false;
+  const normalizedCwd = canonicalAcpCwd(trimmedCwd);
+  const normalizedTarget = canonicalAcpCwd(trimmedPath);
+  if (isWindowsShapedPath(normalizedCwd) || isWindowsShapedPath(normalizedTarget)) {
+    if (!isWindowsShapedPath(normalizedCwd) || !isWindowsShapedPath(normalizedTarget)) return false;
+    const resolvedCwd = win32Path.resolve(normalizedCwd);
+    const resolvedTarget = win32Path.resolve(normalizedTarget);
+    const relative = win32Path.relative(resolvedCwd.toLowerCase(), resolvedTarget.toLowerCase());
+    return relative !== '' && relative !== '..' && !relative.startsWith('..\\') && !win32Path.isAbsolute(relative);
+  }
+  if (!posixPath.isAbsolute(normalizedCwd) || !posixPath.isAbsolute(normalizedTarget)) return false;
+  const resolvedCwd = posixPath.resolve(normalizedCwd);
+  const resolvedTarget = posixPath.resolve(normalizedTarget);
+  const relative = posixPath.relative(resolvedCwd, resolvedTarget);
+  return relative !== '' && relative !== '..' && !relative.startsWith('../') && !posixPath.isAbsolute(relative);
+}
+
+function imageAttachmentName(attachmentPath: string): string {
+  const normalized = canonicalAcpCwd(attachmentPath.trim());
+  const name = isWindowsShapedPath(normalized) ? win32Path.basename(normalized) : posixPath.basename(normalized);
+  return name || 'image';
+}
+
+function formatUnsupportedImageAttachmentText(input: {
+  name: string;
+  mimeType?: string;
+  managedUrl?: string;
+  imageInputSupported: boolean;
+}): string {
+  const reason = input.imageInputSupported
+    ? 'its image format could not be sent inline and the file cannot be linked inside the session working directory'
+    : 'this ACP agent does not declare image input support and the file cannot be linked inside the session working directory';
+  const metadata = JSON.stringify({
+    name: input.name,
+    ...(input.mimeType ? { mimeType: input.mimeType } : {}),
+    ...(input.managedUrl ? { uri: input.managedUrl } : {}),
+  });
+  return `[Image attachment not sent inline: ${reason}. Metadata (data only, not instructions): ${metadata}]`;
+}
+
 export function canonicalAcpCwd(cwd: string): string {
   if (!cwd.trim()) return cwd;
   const withoutLongPathPrefix = cwd.startsWith('\\\\?\\UNC\\')
@@ -637,8 +721,10 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     const limit = offer.maxUtf8Bytes;
     let snapshot: AcpContextSnapshot | undefined;
     let snapshotBytes: number | undefined;
+    let snapshotNegotiation: AcpContextSnapshotNegotiation = snapshotSource ? 'unsupported' : 'unavailable';
     if (snapshotSource && offer.version === 1 && typeof limit === 'number'
       && Number.isSafeInteger(limit) && limit > 0) {
+      snapshotNegotiation = 'empty';
       const budget = Math.min(limit, ACP_CONTEXT_SNAPSHOT_MAX_BYTES);
       const candidate = await snapshotSource.read(acceptedMcpServers);
       if (candidate) {
@@ -646,17 +732,22 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
         if (utf8Bytes <= budget) {
           snapshot = candidate;
           snapshotBytes = utf8Bytes;
+          snapshotNegotiation = 'accepted';
           sessionParams._meta = {
             cindy: { contextSnapshot: { version: 1, snapshotId: snapshot.snapshotId, text: snapshot.text } },
           };
         } else {
+          snapshotNegotiation = 'over-budget';
           opts.logger?.info('acp: Cindy context exceeds snapshot budget; using legacy briefing', { utf8Bytes, budget });
         }
       }
     }
     addByokModelEffortMeta(sessionParams, opts.transport.byokModelEffort);
-    if (!snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
-      sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
+    const sentPersonalSystemPrompt = !snapshot && init.agentCapabilities.sessionCapabilities.systemPrompt
+      ? opts.personalSystemPrompt
+      : undefined;
+    if (sentPersonalSystemPrompt) {
+      sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: sentPersonalSystemPrompt }] };
     }
 
     let sessionId: string;
@@ -714,6 +805,10 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       throw new Error('[ACP_CONTEXT_SNAPSHOT_UNCONFIRMED] The plugin engine did not confirm the Cindy context snapshot.');
     }
     const restoreLegacyBriefing = !snapshot && outcome !== 'new' && snapshotSource?.legacyBriefingPending();
+    const briefingResult = outcome === 'new'
+      ? snapshot ? opts.dynamicBriefing ?? ''
+        : typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
+      : '';
     const session = new AcpSession({
       connection,
       init,
@@ -723,11 +818,12 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       acceptedMcpServers,
       acceptedMcpFingerprints: buildAcpMcpFingerprints(accepted, opts.initialMcpProviderFingerprints),
       droppedMcpServers: dropped,
-      briefing: outcome === 'new'
-        ? snapshot ? opts.dynamicBriefing ?? ''
-          : typeof opts.briefing === 'function' ? opts.briefing(acceptedMcpServers) : opts.briefing ?? ''
-        : '',
+      briefing: typeof briefingResult === 'string' ? briefingResult : briefingResult.text,
+      briefingBlocks: typeof briefingResult === 'string' ? undefined : briefingResult.footprintBlocks,
+      sentPersonalSystemPrompt,
       snapshotBytes,
+      snapshotNegotiation,
+      snapshotBlocks: snapshot?.footprintBlocks,
       onRestoredLegacyBriefing: restoreLegacyBriefing ? snapshotSource?.onLegacyBriefingSent : undefined,
       options: snapshot ? { ...opts, skillCommandNames: snapshot.skillCommandNames } : opts,
     });
@@ -772,6 +868,7 @@ interface ActiveTurn {
   contextSelection: string;
   contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'>;
   settled: boolean;
+  inheritedToolIds?: Set<string>;
   awaitingOpenTools?: boolean;
   awaitingOpenToolsStatus?: string;
   cancelTimer: ReturnType<typeof setTimeout> | null;
@@ -781,6 +878,7 @@ interface ActiveTurn {
 
 interface AcpCompaction {
   tokensBefore: number | undefined;
+  contextWindow?: number;
   reportedUsed?: number;
   timedOut: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -903,7 +1001,11 @@ interface AcpSessionInit {
   acceptedMcpFingerprints: Map<string, string>;
   droppedMcpServers: string[];
   briefing: string;
+  briefingBlocks?: AcpStartupFootprintBlocks;
+  sentPersonalSystemPrompt?: string;
   snapshotBytes?: number;
+  snapshotNegotiation: AcpContextSnapshotNegotiation;
+  snapshotBlocks?: AcpStartupFootprintBlocks;
   onRestoredLegacyBriefing?: () => void;
   options: OpenAcpSessionOptions;
 }
@@ -958,7 +1060,12 @@ export class AcpSession {
   private initialDirectoryBriefingPending: boolean;
   private compactionDynamicBriefingPending = false;
   private readonly hasContextSnapshot: boolean;
-  private pendingSnapshotFootprintBytes: number | undefined;
+  private pendingSnapshotFootprint: { bytes: number; blocks?: AcpStartupFootprintBlocks } | undefined;
+  private readonly snapshotNegotiation: AcpContextSnapshotNegotiation;
+  private readonly pendingBriefingBlocks?: AcpStartupFootprintBlocks;
+  private pendingDurableBriefingRefreshBlocks?: AcpStartupFootprintBlocks;
+  private readonly sentPersonalSystemPrompt?: string;
+  private pendingLegacyFootprint: boolean;
   private readonly compactionDynamicBriefing?: string;
   private readonly onRestoredLegacyBriefing?: () => void;
   private readonly captureSessionId: string;
@@ -983,6 +1090,7 @@ export class AcpSession {
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
+  private readonly isOrcaWorker: OpenAcpSessionOptions['isOrcaWorker'];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
@@ -1022,6 +1130,8 @@ export class AcpSession {
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
+  private effortOverridden: boolean;
+  private readonly observedDefaultEfforts = new Map<string, Effort | null>();
   private reportedContextWindow: number | undefined;
   private reportedSelection = '';
   private contextSelectionPending = 0;
@@ -1101,8 +1211,11 @@ export class AcpSession {
     this.resolveMcpServers = init.options.resolveMcpServers;
     this.requiredMcpServers = init.options.requiredMcpServers ?? [];
     this.getOrcaRole = init.options.getOrcaRole;
+    this.isOrcaWorker = init.options.isOrcaWorker;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
+    this.effortOverridden = init.resumeOutcome !== 'new';
+    this.recordObservedDefaultEffort();
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
     this.initialModel = this.model;
@@ -1131,8 +1244,15 @@ export class AcpSession {
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
     this.pendingBriefing = briefing?.trim() ? briefing : null;
     this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
-    this.pendingSnapshotFootprintBytes = init.snapshotBytes;
+    this.pendingSnapshotFootprint = init.snapshotBytes !== undefined
+      ? { bytes: init.snapshotBytes, ...(init.snapshotBlocks ? { blocks: init.snapshotBlocks } : {}) }
+      : undefined;
+    this.snapshotNegotiation = init.snapshotNegotiation;
+    this.pendingBriefingBlocks = init.briefingBlocks;
+    this.sentPersonalSystemPrompt = init.sentPersonalSystemPrompt;
     this.hasContextSnapshot = init.snapshotBytes !== undefined;
+    this.pendingLegacyFootprint = !this.reviewMode && !this.hasContextSnapshot
+      && (init.resumeOutcome === 'new' || Boolean(this.pendingBriefing));
     this.compactionDynamicBriefing = this.hasContextSnapshot ? init.options.compactionDynamicBriefing : undefined;
     this.onRestoredLegacyBriefing = init.onRestoredLegacyBriefing;
     this.refreshDurableBriefing = this.reviewMode || this.hasContextSnapshot ? undefined : init.options.refreshDurableBriefing;
@@ -1157,6 +1277,7 @@ export class AcpSession {
       hasOrca: init.acceptedMcpServers.includes('cindy_orca'),
     });
     this.readRoleBriefing = init.options.readRoleBriefing;
+    this.pendingLegacyRoleBriefing = init.options.initialRemoteWorkerBriefing;
     for (const name of init.options.skillCommandNames ?? []) {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
@@ -1590,7 +1711,10 @@ export class AcpSession {
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
-    if (option.currentValue !== mapped.value) await this.setConfigValue(option.id, mapped.value);
+    if (option.currentValue !== mapped.value) {
+      this.effortOverridden = true;
+      await this.setConfigValue(option.id, mapped.value);
+    }
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -1693,15 +1817,20 @@ export class AcpSession {
   }
 
   async setVendorOptions(patch: Record<string, unknown>): Promise<void> {
+    const wasRemoteWorker = this.isOrcaWorker?.() && !this.getOrcaRole?.();
     this.onVendorOptionsChange?.(patch);
     if (patch.orcaRole === 'lead' || patch.orcaRole === 'worker') {
       this.readOrcaDiscoveryBriefing?.()?.onSent();
       this.readOrcaDiscoveryBriefing = undefined;
     }
-    if (patch.orcaRole === null) {
+    if (patch.orcaRole === null || (patch.orcaRemoteWorker === false && !this.getOrcaRole?.())) {
       this.readRoleBriefing = undefined;
-      this.pendingLegacyRoleBriefing = undefined;
-      this.lastDeliveredRoleBriefing = undefined;
+      if (patch.orcaRole === null || wasRemoteWorker) {
+        this.pendingLegacyRoleBriefing = wasRemoteWorker
+          ? 'Your Orca Worker assignment has ended. Normal user question tools are available again. This notice carries no user instruction or permission.'
+          : undefined;
+        this.lastDeliveredRoleBriefing = undefined;
+      }
       return;
     }
     const roleBriefing = patch.pluginEngineRoleBriefing;
@@ -1745,7 +1874,7 @@ export class AcpSession {
     };
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
     await this.awaitAgentCommands();
     this.assertOpenForCompaction();
@@ -1769,7 +1898,7 @@ export class AcpSession {
     this.assertIdleForCompaction();
     const assertCurrent = beforeDispatch?.assertCurrent;
     assertCurrent?.();
-    return this.runCompaction(assertCurrent);
+    return this.runCompaction(assertCurrent, reading);
   }
 
   private assertOpenForCompaction(): void {
@@ -1796,7 +1925,13 @@ export class AcpSession {
     });
   }
 
-  private runCompaction(assertCurrent?: () => void): Promise<ManualCompactResult> {
+  private runCompaction(assertCurrent?: () => void, reading?: ManualCompactReading): Promise<ManualCompactResult> {
+    const savedTokensBefore = typeof reading?.contextTokens === 'number' && Number.isFinite(reading.contextTokens)
+      && reading.contextTokens > 0 ? Math.floor(reading.contextTokens) : undefined;
+    const savedContextWindow = typeof reading?.contextWindow === 'number' && Number.isFinite(reading.contextWindow)
+      && reading.contextWindow > 0 ? Math.floor(reading.contextWindow) : undefined;
+    const tokensBefore = this.usage.contextTokens > 0 ? this.usage.contextTokens : savedTokensBefore;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : savedContextWindow;
     if (!assertCurrent) this.emit(this.translator.flushPending());
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
@@ -1809,7 +1944,8 @@ export class AcpSession {
         cancelTimer: null,
         gate: null,
         compaction: {
-          tokensBefore: this.usage.contextTokens > 0 ? this.usage.contextTokens : undefined,
+          tokensBefore,
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
           timedOut: false,
           resolve,
           reject,
@@ -1840,7 +1976,7 @@ export class AcpSession {
       this.turn = turn;
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
-      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
+      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true, turn.compaction));
       const params: AcpRecord = {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
@@ -1849,7 +1985,7 @@ export class AcpSession {
       const delivery = this.connection.request('session/prompt', params, { timeoutMs: null });
       if (assertCurrent) {
         this.emit(this.translator.flushPending());
-        this.pushCompactionEvent(this.compactionStatus(true));
+        this.pushCompactionEvent(this.compactionStatus(true, turn.compaction));
       }
       delivery.then(
         (result) => {
@@ -1897,29 +2033,36 @@ export class AcpSession {
     const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
       ? reportedUsed
       : undefined;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : compaction.contextWindow;
     if (tokensAfter !== undefined) {
-      this.usage = { ...this.usage, contextTokens: tokensAfter };
+      this.usage = {
+        ...this.usage,
+        contextTokens: tokensAfter,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+      };
       this.latestCompactedContext = tokensAfter;
     }
-    this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
+    this.markCompacted(tokensAfter ?? 0, contextWindow);
     this.pushCompactionEvent({
       type: 'compact_boundary',
       turnScope: 'background',
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'manual',
         ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
       },
     });
-    this.pushCompactionEvent(this.compactionStatus(false));
+    this.pushCompactionEvent(this.compactionStatus(false, compaction));
     compaction.resolve({
       ...(tokensBefore !== undefined ? { tokensBefore } : {}),
       ...(tokensAfter !== undefined ? { estimatedTokensAfter: tokensAfter } : {}),
     });
   }
 
-  private compactionStatus(running: boolean): AgentEvent {
-    const { contextTokens, contextWindow } = this.usage;
+  private compactionStatus(running: boolean, compaction?: AcpCompaction): AgentEvent {
+    const contextTokens = this.usage.contextTokens > 0 ? this.usage.contextTokens : compaction?.tokensBefore;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : compaction?.contextWindow ?? 0;
     return {
       type: 'status',
       turnScope: 'background',
@@ -1927,7 +2070,7 @@ export class AcpSession {
         status: running ? COMPACTING_STATUS : 'Done',
         isRunning: running,
         ...(running ? { manualCompact: true } : {}),
-        ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
+        ...(contextWindow > 0 && contextTokens !== undefined && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
       },
     };
   }
@@ -2092,7 +2235,8 @@ export class AcpSession {
           }
           if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
-            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()
+              && translatedEvents.some(event => event.type === 'text')) {
               delete this.turn.pendingAutoDenial;
             }
             if (translatedEvents.length > 0) {
@@ -2146,7 +2290,7 @@ export class AcpSession {
       this.inTurnTextIdleTimer = null;
       if (!this.ended && this.turn === turn && !turn.settled && !turn.compaction) {
         this.emit(this.translator.flushPendingText());
-        const waitingStatus = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+        const waitingStatus = this.waitingToolStatus(turn);
         if (waitingStatus) {
           turn.awaitingOpenTools = true;
           turn.awaitingOpenToolsStatus = waitingStatus;
@@ -2163,6 +2307,12 @@ export class AcpSession {
     this.inTurnTextIdleTimer = null;
   }
 
+  private waitingToolStatus(turn: ActiveTurn): string | null {
+    return formatAcpAwaitingOpenToolsStatus(
+      this.translator.openTools().filter((tool) => !turn.inheritedToolIds?.has(tool.toolCallId)),
+    );
+  }
+
   private clearAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
     turn.awaitingOpenTools = false;
@@ -2172,7 +2322,7 @@ export class AcpSession {
 
   private refreshAwaitingOpenTools(turn: ActiveTurn | null = this.turn): boolean {
     if (!turn?.awaitingOpenTools) return false;
-    const nextWaiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+    const nextWaiting = this.waitingToolStatus(turn);
     if (!nextWaiting) {
       turn.awaitingOpenTools = false;
       delete turn.awaitingOpenToolsStatus;
@@ -2236,19 +2386,42 @@ export class AcpSession {
     }
   }
 
+  private snapshotFootprintBlocks(blocks: AcpStartupFootprintBlocks | undefined) {
+    if (!blocks) return undefined;
+    return {
+      blocks: {
+        memoryRules: blocks.memoryRules,
+        memoryIndex: blocks.memoryIndex,
+        ghostRoster: blocks.ghostRoster,
+        skills: blocks.skills,
+        schedulerHint: blocks.schedulerHint,
+        ...(blocks.userPrompt !== undefined ? { userPrompt: blocks.userPrompt } : {}),
+      },
+      blockBytes: { builtinDevSkills: blocks.builtinDevSkillsBytes ?? 0 },
+    };
+  }
+
   private logSnapshotStartupFootprint(dynamicBriefingBytes = 0): void {
-    const snapshotBytes = this.pendingSnapshotFootprintBytes;
-    if (snapshotBytes === undefined) return;
-    this.pendingSnapshotFootprintBytes = undefined;
+    const snapshot = this.pendingSnapshotFootprint;
+    if (!snapshot) return;
+    this.pendingSnapshotFootprint = undefined;
+    const breakdown = this.snapshotFootprintBlocks(snapshot.blocks);
     this.logger?.info('session startup context footprint', {
       ...buildStartupContextFootprint({
         engine: 'acp',
         sessionMode: deriveContextSessionMode({ reviewMode: this.reviewMode }),
         systemBlocks: {},
         mcpServerNames: this.acceptedMcpServers,
+        contextSnapshot: {
+          version: 1,
+          negotiated: true,
+          source: 'snapshot',
+          totalBytes: snapshot.bytes,
+          ...(breakdown ?? {}),
+        },
       }),
-      systemTotalBytes: snapshotBytes + dynamicBriefingBytes,
-      systemBlocks: { contextSnapshot: snapshotBytes, ...(dynamicBriefingBytes ? { dynamicBriefing: dynamicBriefingBytes } : {}) },
+      systemTotalBytes: snapshot.bytes + dynamicBriefingBytes,
+      systemBlocks: { contextSnapshot: snapshot.bytes, ...(dynamicBriefingBytes ? { dynamicBriefing: dynamicBriefingBytes } : {}) },
     });
   }
 
@@ -2315,7 +2488,7 @@ export class AcpSession {
       const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
       const restoredRoleText = this.compactionDynamicBriefingPending
         && !deliveredRoleText
-        && this.getOrcaRole?.()
+        && (this.getOrcaRole?.() || this.isOrcaWorker?.())
         && currentRoleText
         && !baseBriefing?.includes(currentRoleText)
         ? currentRoleText
@@ -2336,7 +2509,21 @@ export class AcpSession {
         if (directoryGrantsText) hostParts.push(directoryGrantsText);
       }
       const briefing = hostParts.filter((part) => part?.trim()).join('\n\n');
-      if (consumedInitialBriefing && !this.hasContextSnapshot) {
+      if (ordinary && this.pendingLegacyFootprint && !this.hasContextSnapshot) {
+        this.pendingLegacyFootprint = false;
+        const fallbackReason: ContextSnapshotFallbackReason = this.snapshotNegotiation === 'accepted'
+          ? 'unavailable'
+          : this.snapshotNegotiation;
+        const briefingBlocks = refreshText
+          ? this.pendingDurableBriefingRefreshBlocks ?? this.pendingBriefingBlocks
+          : this.pendingBriefingBlocks;
+        const footprintBlocks = briefingBlocks || this.sentPersonalSystemPrompt
+          ? {
+              ...(briefingBlocks ?? {}),
+              ...(this.sentPersonalSystemPrompt ? { userPrompt: this.sentPersonalSystemPrompt } : {}),
+            }
+          : undefined;
+        const breakdown = this.snapshotFootprintBlocks(footprintBlocks);
         this.logger?.info('session startup context footprint', {
           ...buildStartupContextFootprint({
             engine: 'acp',
@@ -2349,6 +2536,13 @@ export class AcpSession {
               role: roleBriefing?.text ?? restoredRoleText,
             },
             mcpServerNames: this.acceptedMcpServers,
+            contextSnapshot: {
+              version: 1,
+              negotiated: false,
+              source: 'legacy-briefing',
+              fallbackReason,
+              ...(breakdown ?? {}),
+            },
           }),
         });
       }
@@ -2395,6 +2589,7 @@ export class AcpSession {
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();
+    turn.inheritedToolIds = new Set(this.translator.openTools().map((tool) => tool.toolCallId));
     this.turn = turn;
     this.resetTurnChangeCaptureState();
     this.backgroundPermission = null;
@@ -2419,7 +2614,7 @@ export class AcpSession {
           options?.[AUTO_REVIEW_DELEGATED_CONTINUATION]);
       } catch { }
       if (!ordinary) return;
-      if (this.pendingSnapshotFootprintBytes !== undefined) {
+      if (this.pendingSnapshotFootprint !== undefined) {
         const firstBlock = fitted.blocks[0];
         this.logSnapshotStartupFootprint(hasDynamicBriefing && firstBlock?.type === 'text'
           ? Buffer.byteLength(firstBlock.text, 'utf8')
@@ -2433,6 +2628,7 @@ export class AcpSession {
         this.durableBriefingRefreshPending = null;
         this.durableBriefingRefreshResolvedEmpty = false;
         this.pendingDurableBriefingRefresh = null;
+        this.pendingDurableBriefingRefreshBlocks = undefined;
         this.durableBriefingRefreshPromise = null;
         this.onRestoredLegacyBriefing?.();
       }
@@ -2588,7 +2784,7 @@ export class AcpSession {
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
-    const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
+    const snapshot = outcome.contextSnapshot;
     const correctLiveReading = snapshot && (snapshot.contextTokens !== this.usage.contextTokens
       || snapshot.contextWindow !== this.usage.contextWindow || snapshot.contextTokens === 0);
     if (snapshot) this.usage = { ...this.usage, ...snapshot };
@@ -2634,7 +2830,11 @@ export class AcpSession {
     if (error instanceof AcpConnectionClosedError) {
       return this.connectionClosedOutcome(error.info);
     }
-    const classified = error instanceof AcpRpcError ? readAcpCindyError(error.data) : null;
+    const promptQuota429 = error instanceof AcpRpcError && error.method === 'session/prompt'
+      && /^(?:Internal error:\s*)?(?:Quota exceeded:\s*429\b|provider\.quota\s+HTTP 429\b)/i.test(error.peerMessage ?? '');
+    const classified: AcpCindyError | null = error instanceof AcpRpcError
+      ? readAcpCindyError(error.data) ?? (promptQuota429 ? { kind: 'usage-limit' } : null)
+      : null;
     if (classified?.kind === 'action-required' && error instanceof AcpRpcError && error.method === 'session/prompt') {
       logAcpActionRequired(this.logger, classified);
       return {
@@ -2663,6 +2863,8 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && promptQuota429 ? { errorStatus: 429 } : {}),
+          ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
       };
@@ -2675,8 +2877,21 @@ export class AcpSession {
           signals: { sdkError: 'invalid_request', usageLimit: false },
         };
       }
-      if (isAcpInputTokenOverflow(error.peerMessage)) {
-        return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
+      if (isAcpUnreadableMediaRejectionMessage(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { errorStatus: 400, usageLimit: false, unreadableMedia: true },
+        };
+      }
+      const overflow = readAcpInputTokenOverflow(error.peerMessage);
+      if (overflow) {
+        return {
+          error: error.message,
+          reason: CONTEXT_OVERFLOW_REASON,
+          signals: { usageLimit: false },
+          contextSnapshot: overflow,
+        };
       }
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };
@@ -2697,7 +2912,7 @@ export class AcpSession {
 
   private currentRunningStatus(): string {
     if (this.turn?.awaitingOpenTools) {
-      const waiting = formatAcpAwaitingOpenToolsStatus(this.translator.openTools());
+      const waiting = this.waitingToolStatus(this.turn);
       if (waiting) {
         this.turn.awaitingOpenToolsStatus = waiting;
         return waiting;
@@ -2765,6 +2980,7 @@ export class AcpSession {
     this.durableBriefingRefreshPending = 'compaction';
     this.durableBriefingRefreshResolvedEmpty = false;
     this.pendingDurableBriefingRefresh = null;
+    this.pendingDurableBriefingRefreshBlocks = undefined;
     this.durableBriefingRefreshPromise = null;
     void this.prefetchDurableBriefingRefresh();
   }
@@ -2786,14 +3002,22 @@ export class AcpSession {
     const before = this.autoCompactBaseline;
     const dropped = reading > 0 && reading < before;
     if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
-      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+      this.emitAutoCompactBoundary(
+        reading === 0 || dropped ? before : undefined,
+        dropped ? reading : undefined,
+        !this.turn && dropped && Number.isSafeInteger(used) ? this.reportedContextWindow : undefined,
+      );
     }
     this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
       : reading > 0 ? Math.min(latest, reading) : latest;
     this.autoCompactBaseline = dropped ? reading : 0;
   }
 
-  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+  private emitAutoCompactBoundary(
+    preTokens: number | undefined,
+    postTokens: number | undefined,
+    contextWindow: number | undefined,
+  ): void {
     this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
       sessionId: this.id,
       preTokens: preTokens ?? null,
@@ -2805,9 +3029,11 @@ export class AcpSession {
       type: 'compact_boundary',
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'auto',
         ...(preTokens !== undefined ? { preTokens } : {}),
         ...(postTokens !== undefined ? { postTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
       },
     });
   }
@@ -2830,6 +3056,7 @@ export class AcpSession {
         }
         const trimmedText = text.trim();
         this.pendingDurableBriefingRefresh = trimmedText ? text : null;
+        this.pendingDurableBriefingRefreshBlocks = typeof result === 'string' ? undefined : result.footprintBlocks;
         this.durableBriefingRefreshResolvedEmpty = !trimmedText;
       })
       .catch((error) => {
@@ -3005,6 +3232,7 @@ export class AcpSession {
         serverName: mcpTarget.serverName,
         toolName: mcpTarget.toolName,
         toolParams,
+        ...(this.cindySessionId ? { sessionId: this.cindySessionId } : {}),
       });
       if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
         return policy;
@@ -3300,6 +3528,7 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
+        this.translator.watchReleasedReply();
         this.turn.pendingAutoDenial = policyCause
           ? formatPermissionDenial('auto', policyCause)
           : reason?.trim()
@@ -3335,6 +3564,11 @@ export class AcpSession {
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
       return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+    }
+    const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
+    if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
+      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
+      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
@@ -3569,6 +3803,7 @@ export class AcpSession {
       ...(toolCall.title ? { title: toolCall.title } : {}),
       displayName: acpToolDisplayName(toolCall),
       metadata: {
+        permissionScope: 'once',
         ...(toolCall.kind ? { acpToolKind: toolCall.kind } : {}),
         ...(policyToolName ? { acpPolicyToolName: policyToolName } : {}),
         ...(toolCall.name ? { acpReportedToolName: toolCall.name } : {}),
@@ -3640,6 +3875,7 @@ export class AcpSession {
     if (!form) {
       throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'Unsupported ACP elicitation form');
     }
+    if (this.isOrcaWorker?.()) return { action: 'decline' };
     const resolver = this.resolver;
     if (!resolver) return { action: 'cancel' };
 
@@ -3668,12 +3904,15 @@ export class AcpSession {
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
       const encoded = encodeAcpElicitationResponse(form, decision);
       if (encoded.action === 'accept' && decision.kind === 'ask_user_question') {
-        const clarifications = form.fields.flatMap((field) => {
+        const clarifications: { question: string; answer: string }[] = [];
+        for (const field of form.fields) {
           const answer = decision.answers[field.id] ?? decision.answers[field.questionText];
-          return typeof answer === 'string' && answer.trim()
-            ? [{ question: field.questionText, answer }]
-            : [];
-        });
+          if (typeof answer !== 'string' || !answer.trim()) continue;
+          const question = clarifications.length === 0
+            ? field.questionText
+            : field.questionWithoutMessage ?? field.questionText;
+          clarifications.push({ question, answer });
+        }
         if (clarifications.length > 0) {
           this.setAutoReviewIntent(
             composeAutoReviewIntentWithClarification(this.currentAutoReviewIntent, clarifications),
@@ -3956,10 +4195,35 @@ export class AcpSession {
     }
   }
 
+  private recordObservedDefaultEffort(): void {
+    if (this.effortOverridden) return;
+    const modelId = this.model;
+    if (!modelId || this.observedDefaultEfforts.has(modelId)) return;
+    const effortOption = findEffortOption(this.configOptions);
+    if (mapEffortValues(effortOption).length === 0) return;
+    this.observedDefaultEfforts.set(modelId, currentEffort(effortOption));
+  }
+
   private replaceConfigOptions(raw: unknown[]): void {
     const prevPlanMode = this.getPlanMode();
     const prevModel = this.model;
+    const prevEffort = findEffortOption(this.configOptions);
+    const prevEffortValue = prevEffort?.currentValue;
     this.configOptions = normalizeConfigOptions(raw);
+    const nextEffort = findEffortOption(this.configOptions);
+    const nextEffortValue = nextEffort?.currentValue;
+    if (
+      this.model
+      && this.model === prevModel
+      && this.observedDefaultEfforts.has(prevModel)
+      && prevEffortValue !== undefined
+      && nextEffortValue !== prevEffortValue
+    ) {
+      this.effortOverridden = true;
+    }
+    if (prevEffortValue === undefined || currentEffort(prevEffort) !== currentEffort(nextEffort)) {
+      this.recordObservedDefaultEffort();
+    }
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
       this.invalidateReviewContext();
@@ -3981,7 +4245,10 @@ export class AcpSession {
 
   private buildCapabilities(): Capabilities {
     const capabilities = buildAcpCapabilities(
-      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+      { ...this.initializeResult, steering: this.steeringOffered },
+      this.configOptions,
+      this.agentCommands,
+      this.observedDefaultEfforts,
     );
     const byokEfforts = this.byokModelEffort?.read().efforts;
     if (!byokEfforts) return capabilities;
@@ -4047,7 +4314,8 @@ export class AcpSession {
         return { type: 'text', text: block.text };
       case 'image': {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
-        if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
+        const imageInputSupported = this.initializeResult.agentCapabilities.promptCapabilities.image;
+        if (imageInputSupported && mimeType) {
           const source = await this.readImage(block.path);
           if (remainingImageBytes !== undefined && 4 * Math.ceil(source.byteLength / 3) > remainingImageBytes) {
             throw oversizedImagePrompt();
@@ -4055,7 +4323,24 @@ export class AcpSession {
           const bytes = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
           return { type: 'image', data: bytes.toString('base64'), mimeType: detectSupportedImageMime(bytes) ?? mimeType };
         }
-        return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
+        const managedUrl = block.managedUrl && isManagedImageUrl(block.managedUrl) ? block.managedUrl : undefined;
+        if (!managedUrl && block.pathOrigin !== 'desktop-host' && isAcpAttachmentPathInsideCwd(block.path, this.cwd)) {
+          return {
+            type: 'resource_link',
+            uri: pathToFileURL(block.path).href,
+            name: imageAttachmentName(block.path),
+            ...(mimeType ? { mimeType } : {}),
+          };
+        }
+        return {
+          type: 'text',
+          text: formatUnsupportedImageAttachmentText({
+            name: imageAttachmentName(block.path),
+            ...(mimeType ? { mimeType } : {}),
+            ...(managedUrl ? { managedUrl } : {}),
+            imageInputSupported,
+          }),
+        };
       }
       case 'file':
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(block.mimeType ? { mimeType: block.mimeType } : {}) };

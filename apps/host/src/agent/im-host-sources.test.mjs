@@ -24,7 +24,7 @@ import { pluginEngineProviderId } from '../../../desktop/src/shared/pluginEngine
 import { IM_DEFAULT_SETTINGS } from '../../../desktop/src/shared/imDefaultSettings.ts';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.ts';
 import { setControlProjectCatalogSource } from '../../../desktop/src/main/im/shared/controlProjects.ts';
-import { addBotImConnectionRecord, updateBotImConnectionRecord, secretKeyPrefixFor, setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
+import { addBotImConnectionRecord, readBotImConnection, updateBotImConnectionRecord, secretKeyPrefixFor, setBotImConnectionFeishuReplySetting } from '../../../desktop/src/main/im/shared/botImConnectionStore.ts';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../assembly/im-personal.ts';
 import { IM_TEAMMATE_STAGE5_CHANNELS } from '../assembly/im-teammate-stage5.ts';
 import { createHostFeishuRegistrationSource } from './im-personal-sources.ts';
@@ -122,6 +122,14 @@ test('Host sources share one add winner across instances and use real group, acc
   const groups = [{ chatId: '-7', chatName: 'Group', activation: 'mention' }];
   assert.deepEqual((await f.call('botImConnection:list-groups', { id })).groups, groups);
   assert.deepEqual((await f.call('telegramBot:list-groups')).groups, groups);
+  const broadcasts = f.events.filter(e => e === 'broadcast').length;
+  assert.deepEqual(await f.call('botImConnection:set-group-activation', { id, chatId: '-7', mode: 'always' }),
+    { connectionId: id, groups: [{ ...groups[0], activation: 'always' }] });
+  assert.deepEqual(readBotImConnection(id).groupActivation, { '-7': 'always' });
+  assert.equal(f.events.filter(e => e === 'broadcast').length, broadcasts + 1);
+  await assert.rejects(f.call('botImConnection:set-group-activation', { id: '000000000001', chatId: '-7', mode: 'always' }), { code: 'NOT_FOUND' });
+  await assert.rejects(f.call('botImConnection:set-group-activation', { id, chatId: 'general', mode: 'always' }), { code: 'INVALID_PARAMS' });
+  assert.deepEqual((await f.call('botImConnection:set-group-activation', { id, chatId: '-7', mode: 'mention' })).groups, groups);
   assert.equal((await f.call('botImConnection:list-adoptable')).bots[0].identity, 'fixture');
   const discord = await addBotImConnectionRecord({ botId: 'bot', channel: 'discord' });
   const access = { channels: [{ guildId: '123456789012345678', channelId: '223456789012345678' }] };

@@ -35,7 +35,18 @@ const scan = {
   },
 } as const;
 
+const outboxWrite = { ...local, awaitsAcceptedWork: 'write' } as const;
+const outboxSession = { ...text, nonBlank: true, maxLength: 160 } as const;
+const outboxRemoval = { type: 'object', properties: {
+  sessionId: outboxSession, clientId: { ...text, nonBlank: true, maxLength: 128 },
+  kind: { ...text, enum: ['message', 'creation'], optional: true },
+} } as const;
+
 export const WAVE4_SESSION_RECORDS_IPC = [
+  { ...local, channel: 'desktop:remote-outbox:list', params: [], result: { type: 'array', items: { type: 'json' } } },
+  { ...outboxWrite, channel: 'desktop:remote-outbox:remove', params: [outboxRemoval], result: bool },
+  { ...outboxWrite, channel: 'desktop:remote-outbox:remove-session', params: [outboxSession], result: { ...number, integer: true } },
+  { ...outboxWrite, channel: 'desktop:remote-outbox:upsert', params: [{ type: 'json' }], result: { type: 'json' } },
   { ...local, channel: 'local-db:session-import:cancel',
     params: [{ type: 'object', properties: { requestId: id } }], result: bool },
   { ...local, channel: 'local-db:session-import:relocate',

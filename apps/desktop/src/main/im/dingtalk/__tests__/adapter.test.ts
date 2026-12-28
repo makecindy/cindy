@@ -160,13 +160,11 @@ describe('dingtalk teammate-owned connection', () => {
     const personalGuestPolicy = personal.turnPermissionPolicyFor?.(guestEvent);
     expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
     expect(companionGuestPolicy).toBeDefined();
-    expect(personalOwnerPolicy).toBeDefined();
+    expect(personalOwnerPolicy).toBeUndefined();
     expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
-    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalOwnerPolicy!)).toBe(true);
-    expect(personal.turnPolicyOptionalForMode?.('auto', personalOwnerPolicy!)).toBe(false);
-    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!)).toBe(false);
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!) ?? false).toBe(false);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!) ?? false).toBe(false);
   });
 
   it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {

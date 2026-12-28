@@ -71,7 +71,7 @@ describe('NewMakerDraftRoute local first-message send', () => {
     expect(fifoRestore).toBeLessThan(catchRestore);
     expect(saveDraft).toBe(-1);
     expect(source.slice(localSend, fifoRestore)).toContain(
-      'const preNavDraftDoc = opts?.recoveryDraftDoc ?? preNavDraft?.text ?? null;',
+      'const preNavDraftDoc = opts?.recoveryDraftDoc ?? sourceDraft?.text ?? null;',
     );
     expect(source.slice(fifoRestore, catchRestore)).toContain(
       'text: preNavDraftDoc ?? plainTextToTiptapDoc(builtInSkillIntent ? builtInSkillDraftMessage : message)',

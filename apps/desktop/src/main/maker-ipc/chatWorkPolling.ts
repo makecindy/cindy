@@ -127,10 +127,12 @@ export function createChatWorkPolling<E>(deps: {
         transport.failures = 0;
         transport.retryAt = 0;
       }
+      const actorsById = new Map<string, WorkActor>();
+      for (const actor of deps.actors()) if (!actorsById.has(actor.id)) actorsById.set(actor.id, actor);
       for (const item of items) {
-        const actor = deps.actors().find(actor => actor.id === item.botId);
+        const actor = actorsById.get(item.botId);
         const value = state(item.botId);
-        if (!actor || !actor.ready || value.revision !== revisions.get(actor.id)) continue;
+        if (!actor || !actor.ready || value.revision !== revisions.get(item.botId)) continue;
         if (actor.busy) {
           value.probeFailures = 0; value.probeAfter = 0;
           if (actor.probeWhileBusy && item.enabled && item.pending) deps.unnoticed(actor.id);
@@ -205,9 +207,10 @@ export function createChatWorkPolling<E>(deps: {
       schedule(Date.now() + 250);
     },
     reset(connectionChanged = false) {
-      if (connectionChanged) transport = { failures: 0, retryAt: 0 };
+      if (connectionChanged) transport = { failures: transport.failures, retryAt: 0 };
       for (const value of states.values()) {
-        value.revision++; value.misses = 0; value.available = false;
+        value.revision++; value.available = false;
+        if (!connectionChanged) value.misses = 0;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;
       }
       if (deps.canProbe()) schedule();

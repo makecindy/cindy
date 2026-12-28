@@ -7,6 +7,7 @@ export const HOOK_CONTROL_INVOKE = {
   SET_ENABLED: 'maker:hook-control:set-enabled',
   SET_LIFECYCLE_ANNOUNCEMENT: 'maker:hook-control:set-lifecycle-announcement',
   ADD_PROJECT: 'maker:hook-control:add-project',
+  REMOVE_PROJECT: 'maker:hook-control:remove-project',
   SET_PROVIDER_DEFAULT_WORKSPACE: 'maker:hook-control:set-provider-default-workspace',
   SET_X_COMPANION: 'maker:hook-control:set-x-companion',
   SET_PROVIDER_COMPANION: 'maker:hook-control:set-provider-companion',
@@ -24,6 +25,8 @@ export const HOOK_CONTROL_INVOKE = {
   PROVIDER_BIND_REVOKE: 'maker:hook-control:provider-bind-revoke',
   PROVIDER_BIND_SELECT: 'maker:hook-control:provider-bind-select',
   PROVIDER_OPEN_ACTION: 'maker:hook-control:provider-open-action',
+  FEISHU_GROUPS_LIST: 'maker:hook-control:feishu-groups-list',
+  FEISHU_GROUP_SETTINGS_SET: 'maker:hook-control:feishu-group-settings-set',
   TELEGRAM_BEHAVIOR_GET: 'maker:hook-control:telegram-behavior-get',
   TELEGRAM_BEHAVIOR_SET: 'maker:hook-control:telegram-behavior-set',
   TELEGRAM_GROUPS_LIST: 'maker:hook-control:telegram-groups-list',
@@ -86,6 +89,8 @@ export interface FeishuAppView {
 }
 
 export interface ProviderHookView {
+  feishuGroupSettingsAvailable?: boolean;
+  feishuGroupSettings?: Record<string, import('./feishuGroupSettings').FeishuGroupSettings>;
   applications?: FeishuAppView[];
   companionBotId?: string | null;
   enabled: boolean;
@@ -168,6 +173,7 @@ export interface SlackHookView {
   lifecycleAnnouncement: boolean;
   url: string;
   workspaces: Record<string, string>;
+  removedProjects?: Record<string, string>;
   status: HookConnectionStatus;
   lastError: string | null;
   binding: HookBindingView | null;
@@ -197,12 +203,15 @@ export interface HookWorkspaceProviderSourceEntry {
   modelGroup?: string;
 }
 
+export type HookWorkspaceWorktreeMode = 'on-demand' | 'direct';
+
 export interface HookWorkspacePrefs {
   workspace: string;
   model: string | null;
   effort: string | null;
   agentKind: string | null;
   permissionMode: string | null;
+  worktreeMode?: HookWorkspaceWorktreeMode | null;
   teamId?: string | null;
 }
 
@@ -251,4 +260,5 @@ export interface HookPrefsPatch {
   effort?: string | null;
   agentKind?: string | null;
   permissionMode?: string | null;
+  worktreeMode?: HookWorkspaceWorktreeMode | null;
 }

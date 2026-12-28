@@ -60,7 +60,12 @@ export function createHostGroupTaskTool(ports: {
       return { ok: false, errorCode: 'REQUEST_CANCELLED', message: 'Task creation cancelled by caller.' } as const;
     }
     const unavailable = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Group task handoff is unavailable.' } as const;
-    if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
+    if (!dispatcherSessionId) return unavailable;
+    if (device && device !== 'local' && device !== ports.deviceId()) {
+      if (target) return unavailable;
+      return { ok: false, errorCode: 'REMOTE_UNSUPPORTED',
+        message: '当前宿主尚不支持作为发起端在其它电脑上创建任务。任务没有创建，重连或升级目标电脑均无效。' } as const;
+    }
     const input = ports.activeInput(dispatcherSessionId);
     const handoff = ports.handoff();
     if (!handoff || target === dispatcherSessionId) return unavailable;
@@ -140,7 +145,7 @@ export function createHostGroupTaskTool(ports: {
           botId: senderBotId,
           botName: senderBotName,
           groupId: senderBotId ? undefined : proof?.sourceGroup?.groupId,
-          groupName: senderBotId ? undefined : proof?.sourceGroup?.name,
+          groupName: proof?.sourceGroup?.name,
           messageClientId: senderMessageClientId,
         }) ?? undefined,
         ...(signal ? { signal } : {}),

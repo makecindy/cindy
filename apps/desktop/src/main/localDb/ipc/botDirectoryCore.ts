@@ -88,6 +88,7 @@ export async function readBotDirectoryChatPreview(
   clearedAt: number | null,
   running: boolean,
   repliesOnly = false,
+  assertCurrent?: () => void,
 ): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
   if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
   let offset = 0;
@@ -116,6 +117,7 @@ export async function readBotDirectoryChatPreview(
       )
       .orderBy(desc(messages.createdAt))
       .limit(limit).offset(offset);
+    assertCurrent?.();
     for (const row of rows) {
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) continue;
       const preview = extractMessagePreview(row.content, row.role);

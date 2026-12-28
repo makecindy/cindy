@@ -20,7 +20,8 @@ export interface HistoryReadRuntimePorts {
   profile: string;
   admission(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
   readOwner(): HostIpcOwnerStamp | null;
-  isDocumentCurrent(document: string): boolean;
+  isDocumentCurrent(document: string, ctx: HostIpcHandlerContext): boolean;
+  isReplyTransportCurrent?(document: string, ctx: HostIpcHandlerContext): boolean;
   holdGeneration(): number;
   getMaker(): HistoryMaker | null;
   executor(): HistoryReadExecutor | null;
@@ -28,13 +29,17 @@ export interface HistoryReadRuntimePorts {
   contextRecovery(): { resolveHandoffWindow(id: string, route: HandoffRoute): Promise<number | null> } | null;
 }
 
+export type HistoryNavigationPublisher = NonNullable<Parameters<typeof bindSessionHistoryTreeSource>[0]['navigation']>;
+
 type HandoffRoute = { agentKind: string; model: string; providerId: string | null; agentDeviceId?: string | null };
 
 function unsupported(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Guarded local task history unavailable');
 }
 
-export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
+type HistoryRuntimeBase = Omit<HistoryReadRuntimePorts, 'isDocumentCurrent' | 'isReplyTransportCurrent'>;
+
+function historyRuntime(ports: HistoryRuntimeBase) {
   let bound: { maker: HistoryMaker; executor: HistoryReadExecutor; view: HistoryMaker } | null = null;
   const starting = new Map<string, Session | null>();
   function current() {
@@ -56,13 +61,19 @@ export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
     }
     return bound;
   }
-  const source = bindSessionHistoryTreeSource({
+  return (
+    isDocumentCurrent: HistoryReadRuntimePorts['isDocumentCurrent'],
+    navigation?: HistoryNavigationPublisher,
+    isReplyTransportCurrent?: HistoryReadRuntimePorts['isReplyTransportCurrent'],
+  ) => bindSessionHistoryTreeSource({
     profile: ports.profile,
     admission: () => ports.admission(),
     readOwner: () => ports.readOwner(),
-    isDocumentCurrent: document => ports.isDocumentCurrent(document),
+    isDocumentCurrent,
+    isReplyTransportCurrent,
     holdGeneration: () => ports.holdGeneration(),
     getMaker: () => current()?.view ?? null,
+    navigation,
     async restoreHistory(id, _purpose, beforeStart) {
       const pair = current() ?? unsupported();
       beforeStart();
@@ -90,8 +101,29 @@ export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
       (current() ?? unsupported()).executor.autoResumeHistory(id).setLastAssistantTranscriptUuid(id, uuid);
     },
   });
+}
+
+export function createHistoryReadRuntime(ports: HistoryReadRuntimePorts) {
+  const source = historyRuntime(ports)(
+    (document, ctx) => ports.isDocumentCurrent(document, ctx),
+    undefined,
+    ports.isReplyTransportCurrent ? (document, ctx) => ports.isReplyTransportCurrent!(document, ctx) : undefined,
+  );
   return {
     'maker:get-session-tree': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:get-session-tree'](args, ctx),
     'maker:rewind:preview': (args: readonly unknown[], ctx: HostIpcHandlerContext) => source['maker:rewind:preview'](args, ctx),
+  };
+}
+
+export function createHistoryNavigationRuntime(ports: HistoryRuntimeBase & { navigation: HistoryNavigationPublisher }) {
+  const bind = historyRuntime(ports);
+  return {
+    'maker:navigate-session-tree': (
+      args: readonly unknown[],
+      ctx: HostIpcHandlerContext,
+      isDocumentCurrent: (document: string) => boolean,
+      isReplyTransportCurrent?: (document: string) => boolean,
+    ) =>
+      bind(isDocumentCurrent, ports.navigation, isReplyTransportCurrent)['maker:navigate-session-tree'](args, ctx),
   };
 }

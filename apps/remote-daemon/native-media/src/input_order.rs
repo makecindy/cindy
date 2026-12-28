@@ -5,10 +5,17 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex, Notify};
 use webrtc::data_channel::RTCDataChannel;
 
 use crate::protocol::{HostEvent, MAX_DATACHANNEL_MESSAGE_BYTES, MAX_INPUT_EVENTS_PER_BATCH};
+use crate::video_flight::VideoFlight;
+
+pub struct CaptureActivity {
+    pub interacting: bool,
+    pub draining: bool,
+    pub refresh: bool,
+}
 
 const MAX_SEQUENCE: i64 = 9_007_199_254_740_991;
 const MOVE_LIFETIME: Duration = Duration::from_millis(100);
@@ -26,6 +33,9 @@ pub struct InputOrder {
     pending: Option<PendingMove>,
     move_channel: bool,
     last_interaction: Option<Instant>,
+    refresh_after: Option<Instant>,
+    burst_probe: Option<Instant>,
+    pub interaction_started: Arc<Notify>,
 }
 
 fn sequence(value: &Value) -> Option<i64> {
@@ -73,8 +83,88 @@ impl InputOrder {
             });
             return Ok(None);
         }
-        self.last_interaction = Some(now);
+        self.record_interaction(now);
         Ok(Some(event))
+    }
+
+    fn record_interaction(&mut self, now: Instant) {
+        if !self.interacting(now) {
+            self.interaction_started.notify_one();
+        }
+        self.last_interaction = Some(now);
+        self.refresh_after = None;
+        self.burst_probe = None;
+    }
+
+    pub fn capture_activity(
+        &mut self,
+        now: Instant,
+        flight: &VideoFlight,
+        suspended: bool,
+    ) -> CaptureActivity {
+        let draining = flight.draining(now);
+        let frame = if draining || (self.refresh_after.is_none() && self.burst_probe.is_none()) {
+            None
+        } else {
+            flight.unconfirmed_frame()
+        };
+        let refresh = if self.take_tail_refresh(now, frame, suspended) {
+            self.burst_probe = flight.burst_protection(now).then_some(now);
+            true
+        } else {
+            self.take_burst_probe(now, frame, suspended || draining) && flight.burst_protection(now)
+        };
+        CaptureActivity {
+            interacting: self.interacting(now),
+            draining,
+            refresh,
+        }
+    }
+
+    fn take_burst_probe(&mut self, now: Instant, frame: Option<Instant>, blocked: bool) -> bool {
+        let Some(first) = self.burst_probe else {
+            return false;
+        };
+        let age = now.saturating_duration_since(first);
+        if blocked || age > Duration::from_millis(350) {
+            self.burst_probe = None;
+            return false;
+        }
+        if age < Duration::from_millis(150) {
+            return false;
+        }
+        self.burst_probe = None;
+        frame.is_some_and(|sent| {
+            sent >= first && now.saturating_duration_since(sent) >= Duration::from_millis(100)
+        })
+    }
+
+    fn take_tail_refresh(
+        &mut self,
+        now: Instant,
+        last_frame: Option<Instant>,
+        suspended: bool,
+    ) -> bool {
+        let Some(end) = self.refresh_after else {
+            return false;
+        };
+        let age = now.saturating_duration_since(end);
+        if suspended || age > Duration::from_millis(350) {
+            self.refresh_after = None;
+            return false;
+        }
+        let Some(frame) = last_frame else {
+            return false;
+        };
+        if end.saturating_duration_since(frame) > Duration::from_millis(150)
+            || frame.saturating_duration_since(end) > Duration::from_millis(150)
+            || age < Duration::from_millis(60)
+            || now.saturating_duration_since(frame) < Duration::from_millis(75)
+        {
+            return false;
+        }
+        self.refresh_after = None;
+        true
     }
 
     pub fn interacting(&self, now: Instant) -> bool {
@@ -87,21 +177,33 @@ impl InputOrder {
             return None;
         }
         self.reliable = seq;
-        if events.iter().any(|e| {
+        if let Some(event) = events.iter().rev().find(|e| {
             matches!(
                 e["kind"].as_str(),
                 Some("move" | "scroll" | "button" | "touch")
             )
         }) {
-            self.last_interaction = Some(now);
+            self.record_interaction(now);
+            let closing = match event["kind"].as_str() {
+                Some("button") => event["down"] == false,
+                Some("scroll") => true,
+                Some("touch") => event["touches"].as_array().is_some_and(|touches| {
+                    !touches.is_empty() && touches.iter().all(|t| t["phase"] == "ended")
+                }),
+                _ => false,
+            };
+            self.refresh_after = closing.then_some(now);
         }
         let pending = self.pending.as_ref()?;
         if pending.after > seq {
             return None;
         }
         let pending = self.pending.take()?;
-        (pending.after == seq && now.duration_since(pending.arrived) < MOVE_LIFETIME)
-            .then_some(pending.event)
+        if pending.after != seq || now.duration_since(pending.arrived) >= MOVE_LIFETIME {
+            return None;
+        }
+        self.record_interaction(now);
+        Some(pending.event)
     }
 
     pub async fn attach(
@@ -202,6 +304,31 @@ mod tests {
         assert!(order.pending.is_none());
     }
 
+    #[tokio::test]
+    async fn capture_wakes_once_per_burst_and_only_after_the_ordering_barrier() {
+        let mut order = InputOrder::default();
+        let start = Instant::now();
+        let wake = order.interaction_started.clone();
+        let notified = || async {
+            tokio::select! {
+                biased;
+                _ = wake.notified() => true,
+                _ = std::future::ready(()) => false,
+            }
+        };
+        order.movement("a", movement(1, 1), start).unwrap();
+        assert!(!notified().await);
+        order.reliable(1, &[], start);
+        assert!(notified().await);
+        order.movement("a", movement(2, 1), start).unwrap();
+        assert!(!notified().await);
+        let later = start + Duration::from_secs(2);
+        order.reliable(1, &[json!({"kind":"button"})], later);
+        assert!(!notified().await);
+        order.reliable(2, &[json!({"kind":"button"})], later);
+        assert!(notified().await);
+    }
+
     #[test]
     fn only_fresh_interactions_extend_the_fast_capture_window() {
         let mut order = InputOrder::default();
@@ -219,6 +346,90 @@ mod tests {
         let idle = later + Duration::from_secs(2);
         order.reliable(2, &[json!({"kind":"release"})], idle);
         assert!(!order.interacting(idle));
+    }
+
+    #[test]
+    fn tail_refresh_requires_a_recent_frame_and_a_quiet_input_boundary() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for end in [
+            json!({"kind":"scroll","dy":12}),
+            json!({"kind":"button","down":false}),
+            json!({"kind":"touch","touches":[{"phase":"ended"}]}),
+        ] {
+            let mut order = InputOrder::default();
+            order.reliable(1, &[end], at(200));
+            assert!(!order.take_tail_refresh(at(250), Some(at(160)), false));
+            assert!(!order.take_tail_refresh(at(280), None, false));
+            assert!(!order.take_tail_refresh(at(280), Some(start), false));
+            assert!(!order.take_tail_refresh(at(280), Some(at(215)), false));
+            assert!(order.take_tail_refresh(at(290), Some(at(215)), false));
+            assert!(!order.take_tail_refresh(at(390), Some(at(300)), false));
+        }
+    }
+
+    #[test]
+    fn only_an_unconfirmed_refresh_can_trigger_one_more_probe_after_a_burst() {
+        let first = Instant::now();
+        let at = |ms| first + Duration::from_millis(ms);
+        let mut order = InputOrder::default();
+        for (frame, blocked) in [
+            (None, false),
+            (Some(first), true),
+            (Some(first - Duration::from_millis(1)), false),
+            (Some(at(100)), false),
+        ] {
+            order.burst_probe = Some(first);
+            assert!(!order.take_burst_probe(at(150), frame, blocked));
+            assert!(order.burst_probe.is_none());
+        }
+        order.burst_probe = Some(first);
+        assert!(!order.take_burst_probe(at(149), Some(at(10)), false));
+        assert!(order.take_burst_probe(at(150), Some(at(10)), false));
+        assert!(!order.take_burst_probe(at(310), Some(at(160)), false));
+        order.burst_probe = Some(first);
+        order.record_interaction(at(90));
+        assert!(!order.take_burst_probe(at(150), Some(at(10)), false));
+        order.burst_probe = Some(first);
+        assert!(!order.take_burst_probe(at(351), Some(at(10)), false));
+    }
+
+    #[test]
+    fn a_brief_hold_defers_the_refresh_until_the_queue_has_drained() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut order = InputOrder::default();
+        let flight = VideoFlight::default();
+        flight.sent(10, start);
+        flight.acknowledge(10, at(8));
+        flight.sent(20, at(16));
+        flight.sent(30, at(32));
+        flight.sent(40, at(48));
+        order.reliable(1, &[json!({"kind":"scroll","dy":12})], at(50));
+        flight.acknowledge(20, at(90));
+        let held = order.capture_activity(at(130), &flight, false);
+        assert!(held.draining && !held.refresh);
+        let resumed = order.capture_activity(at(170), &flight, false);
+        assert!(!resumed.draining && resumed.refresh);
+        assert!(!order.capture_activity(at(190), &flight, false).refresh);
+    }
+
+    #[test]
+    fn suppression_and_new_input_cancel_a_tail_without_rearming_on_stale_events() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut order = InputOrder::default();
+        let up = json!({"kind":"button","down":false});
+        order.reliable(1, std::slice::from_ref(&up), start);
+        assert!(!order.take_tail_refresh(at(10), Some(start), true));
+        order.reliable(1, std::slice::from_ref(&up), at(10));
+        assert!(!order.take_tail_refresh(at(100), Some(start), false));
+        order.reliable(2, std::slice::from_ref(&up), at(110));
+        order.movement("a", movement(3, 2), at(130)).unwrap();
+        assert!(!order.take_tail_refresh(at(220), Some(at(140)), false));
+        order.reliable(3, &[up], at(250));
+        assert!(!order.take_tail_refresh(at(505), Some(at(420)), false));
+        assert!(!order.take_tail_refresh(at(601), Some(at(300)), false));
     }
 
     #[test]

@@ -51,6 +51,10 @@ export class PluginTaskWriter {
     this.uncertain = true;
   }
 
+  assertRetired() {
+    if (!this.retired || !this.closing || this.active || this.uncertain) throw new Error('HANDOVER_UNVERIFIED');
+  }
+
   retire() {
     this.closing = true;
     return this.retired ??= new Promise<void>(resolve => {

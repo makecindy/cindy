@@ -11,12 +11,15 @@ const upstreamAccess: ByokUpstreamAccess = {
   state: 'requires_application', reason: 'not_listed',
   ...(ctx.case.endsWith('no-link') ? {} : { applyUrl: 'https://console.example.com/#/work-orders/apply/22' }),
 };
+const upstreamGuide = ctx.case === 'custom-copy'
+  ? { hint: 'Complete the model training before you apply.', description: 'Read the onboarding checklist.\nThen apply for access at the destination below.' }
+  : ctx.case === 'settings-custom-no-link' ? { description: 'Read the onboarding checklist.\nThen contact your organization.' } : undefined;
 const provider = (id: string, name: string, modelIds: string[], extra: Record<string, unknown> = {}, locked = false) => ({
   id, name, source: 'builtin', agents: ['codex'], auth: { method: 'api-key' }, connected: true, routing: { codex: {} },
   models: { codex: modelIds.map((modelId, sortOrder) => ({
     id: modelId, name: modelId.split('/').pop()!.toUpperCase(), group: 'gpt', sortOrder, contextWindow: 400000,
     efforts: EFFORTS, defaultEffort: 'medium', supportsFastMode: true,
-    ...(locked ? { availability: 'requires_payment', icon: 'codex', upstreamAccess } : {}),
+    ...(locked ? { availability: 'requires_payment', icon: 'codex', upstreamAccess, upstreamGuide } : {}),
   })) },
   ...extra,
 }) as unknown as ProviderView;

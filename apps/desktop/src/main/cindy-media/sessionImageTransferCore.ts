@@ -93,17 +93,21 @@ export async function cleanExpiredSessionImageTransfers(profileDir: string) {
 }
 
 export async function withSessionImageTransfer<T>(profileDir: string, image: { buffer: Buffer; mimeType: string; name: string; ext: string },
-  sessionId: string, invoke: (transfer: SessionImageTransfer) => Promise<T>): Promise<T> {
+  sessionId: string, invoke: (transfer: SessionImageTransfer) => Promise<T>,
+  bind?: (transfer: SessionImageTransfer) => string): Promise<T> {
   const transferId = randomUUID();
+  const digest = createHash('sha256').update(image.buffer).digest('hex');
+  const transfer = { sessionId, transferId, digest, name: image.name, ext: image.ext, mimeType: image.mimeType };
+  const filename = bind ? bind(transfer) : transferId;
+  if (!transferIdPattern.test(filename)) throwIpcError('INVALID_PARAMS', 'Invalid transfer identity');
   const directory = await transferDirectory(profileDir, true);
-  const file = path.join(directory.path, transferId);
+  const file = path.join(directory.path, filename);
   const handle = await fs.open(file, 'wx', 0o600);
   let created: BigIntStats | undefined;
   try {
     created = await handle.stat({ bigint: true });
     await handle.writeFile(image.buffer);
-    const digest = createHash('sha256').update(image.buffer).digest('hex');
-    return await invoke({ sessionId, transferId, digest, name: image.name, ext: image.ext, mimeType: image.mimeType });
+    return await invoke(transfer);
   } finally {
     try {
       if (created) await removeTransfer(directory, file, created, 'created');

@@ -196,18 +196,19 @@ emit "INSTALL_DIR $INSTALL_DIR"
 # ── ensure bundled Node ────────────────────────────────────────────────────
 # Always use our own Node. System node is ignored entirely — too many ways
 # for it to be missing / broken / version-mismatched / hidden behind shell
-# init. Cached binary is reused; only download on first install (or after
-# we wiped the cache because the cached binary stopped running).
+# init.
+
+check_node() {
+  local bin="$1/bin" npm_version
+  [ -x "$bin/node" ] && [ -x "$bin/npm" ] &&
+    V="$("$bin/node" -p 'process.versions.node' 2>/dev/null)" && [ -n "$V" ] &&
+    npm_version="$(PATH="$bin:$PATH" "$bin/npm" --version 2>/dev/null)" && [ -n "$npm_version" ]
+}
 
 ensure_node() {
-  if [ -x "$NODE_BIN" ]; then
-    V="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || echo '')"
-    if [ -n "$V" ]; then
-      emit "NODE_CACHED $V"
-      return 0
-    fi
-    # Cache exists but binary won't run (corrupted? OS upgrade?). Wipe & redo.
-    rm -rf "$NODE_DIR"
+  if check_node "$NODE_DIR"; then
+    emit "NODE_CACHED $V"
+    return 0
   fi
 
   emit "NODE_INSTALL_START $NODE_VER"
@@ -228,7 +229,9 @@ ensure_node() {
 
   BASE="node-v${'$'}{NODE_VER}-${'$'}{OS_TAG}-${'$'}{ARCH_TAG}"
   URL="${'$'}{NODE_BASE_URL}/v${'$'}{NODE_VER}/${'$'}{BASE}.tar.gz"
-  TMP="$INSTALL_DIR/.node-dl-$$.tar.gz"
+  STAGE="$(mktemp -d "$INSTALL_DIR/.node-stage.XXXXXXXX")" || { emit "ERROR cannot stage Node"; exit 7; }
+  trap 'rm -rf "$STAGE"' EXIT
+  TMP="$STAGE/node.tar.gz"
 
   # Need a downloader. curl ships with every macOS & most Linux; wget is
   # the common fallback. Bail clearly if neither is present.
@@ -260,8 +263,8 @@ ensure_node() {
   fi
 
   emit "NODE_EXTRACT $BASE"
-  mkdir -p "$NODE_DIR"
-  if ! tar -xzf "$TMP" -C "$NODE_DIR" --strip-components=1 2>&1 \
+  mkdir "$STAGE/new" || { emit "ERROR cannot stage Node"; exit 7; }
+  if ! tar -xzf "$TMP" -C "$STAGE/new" --strip-components=1 2>&1 \
       | while IFS= read -r line; do emit "INSTALL_LOG [tar] $line"; done; then
     rm -f "$TMP"
     emit "ERROR failed to extract tarball $BASE"
@@ -269,12 +272,22 @@ ensure_node() {
   fi
   rm -f "$TMP"
 
-  if [ ! -x "$NODE_BIN" ]; then
-    emit "ERROR node binary missing after extract at $NODE_BIN"
+  if ! check_node "$STAGE/new"; then
+    emit "ERROR node or npm unusable after extracting $BASE"
     exit 7
   fi
-
-  V="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || echo '?')"
+  if [ -e "$NODE_DIR" ] || [ -L "$NODE_DIR" ]; then
+    mv "$NODE_DIR" "$STAGE/old" || { emit "ERROR cannot replace bundled Node"; exit 7; }
+  fi
+  if ! mv "$STAGE/new" "$NODE_DIR"; then
+    if { [ -e "$STAGE/old" ] || [ -L "$STAGE/old" ]; } && ! mv "$STAGE/old" "$NODE_DIR"; then
+      trap 'rm -rf "$STAGE/new"' EXIT
+      emit "ERROR cannot restore bundled Node; backup at $STAGE/old"
+      exit 7
+    fi
+    emit "ERROR cannot install bundled Node"
+    exit 7
+  fi
   emit "NODE_INSTALL_DONE $V"
 }
 
@@ -381,7 +394,62 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     printf '%s\n' '{"name":"xdt-server","private":true}' > package.json
   fi
 
-  # Detect & nuke stale "claude.exe placeholder" state. Background: when a
+  QUARANTINE_ROOT=""
+  QUARANTINE_COUNT=0
+  QUARANTINE_HAS_NFS=0
+  quarantine_anthropic_tree() {
+    local force="${'$'}{1:-0}"
+    local package_root="node_modules/@anthropic-ai"
+    local stale_temp=""
+    local stale_nfs=""
+    local candidate=""
+    local suffix=0
+    if [ ! -d "$package_root" ]; then return 1; fi
+    for candidate in node_modules/@anthropic-ai/.claude-code-*; do
+      if [ -e "$candidate" ] || [ -L "$candidate" ]; then stale_temp="$candidate"; break; fi
+    done
+    stale_nfs="$(find "$package_root" -name '.nfs*' -print 2>/dev/null | awk 'NR == 1 { first = $0 } END { if (first != "") print first }')"
+    if [ "$force" != "1" ] && [ -z "$stale_temp" ] && [ -z "$stale_nfs" ]; then return 1; fi
+    if [ -n "$stale_nfs" ]; then
+      if [ "$QUARANTINE_HAS_NFS" != "1" ]; then
+        emit "INSTALL_LOG stale .nfs files detected in the remote runtime directory: on an NFS home directory, an old process still holding binaries can leave .nfs files and cause directory rename conflicts during upgrade; when possible, deploy the runtime directory on a local disk"
+      fi
+      QUARANTINE_HAS_NFS=1
+    fi
+    if [ -z "$QUARANTINE_ROOT" ]; then
+      candidate="$INSTALL_DIR/.anthropic-ai-retired-$$"
+      while [ -e "$candidate" ]; do
+        suffix=$((suffix + 1))
+        candidate="$INSTALL_DIR/.anthropic-ai-retired-$$-$suffix"
+      done
+      if ! mkdir "$candidate" 2>/dev/null; then return 1; fi
+      QUARANTINE_ROOT="$candidate"
+    fi
+    QUARANTINE_COUNT=$((QUARANTINE_COUNT + 1))
+    if ! mv "$package_root" "$QUARANTINE_ROOT/tree-$QUARANTINE_COUNT" 2>/dev/null; then return 1; fi
+    emit "INSTALL_LOG stale @anthropic-ai tree quarantined"
+    return 0
+  }
+  cleanup_anthropic_quarantine() {
+    if [ -n "$QUARANTINE_ROOT" ]; then
+      if [ "$QUARANTINE_HAS_NFS" = "1" ]; then
+        emit "INSTALL_LOG stale @anthropic-ai tree retained because files are still in use"
+        return 0
+      fi
+      if ! rm -rf "$QUARANTINE_ROOT" 2>/dev/null; then
+        emit "INSTALL_LOG stale @anthropic-ai tree retained because files are still in use"
+      fi
+    fi
+  }
+  is_npm_rename_conflict() {
+    awk '
+      /^npm (error|ERR!) code / { conflict = ($0 ~ /^npm (error|ERR!) code ENOTEMPTY$/) }
+      /^npm (error|ERR!) syscall / { rename = ($0 ~ /^npm (error|ERR!) syscall rename$/) }
+      END { exit !(conflict && rename) }
+    ' "$1"
+  }
+
+  # Detect & quarantine stale "claude.exe placeholder" state. Background: when a
   # previous install ran without --include=optional (or with a host npmrc
   # that suppressed optional deps), @anthropic-ai/claude-code's
   # @anthropic-ai/claude-cli-<plat>-<arch> native CLI optional dep didn't
@@ -389,19 +457,23 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   # bin/claude.exe (a sh script that just prints "Error: claude native binary
   # not installed"). npm's idempotent install sees node_modules "satisfying"
   # package.json and won't re-resolve the optional even when --include=optional
-  # is now passed. Solution: wipe @anthropic-ai/ to force a fresh resolve.
-  # Keeps bundled node + npm metadata, only clears ~80MB under @anthropic-ai/.
+  # is now passed. Solution: quarantine @anthropic-ai/ to force a fresh resolve.
   if [ -L "node_modules/.bin/claude" ]; then
     _LINK_TARGET="$(readlink "node_modules/.bin/claude" 2>/dev/null || echo '')"
     case "$_LINK_TARGET" in
       *.exe)
         if dd if="node_modules/.bin/claude" bs=512 count=1 2>/dev/null | grep -q "claude native binary not installed"; then
-          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
-          rm -rf "node_modules/@anthropic-ai"
+          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); quarantining node_modules/@anthropic-ai for fresh install"
+          if ! quarantine_anthropic_tree 1; then
+            emit "ERROR cannot quarantine placeholder @anthropic-ai tree"
+            exit 4
+          fi
         fi
         ;;
     esac
   fi
+
+  quarantine_anthropic_tree || true
 
   emit "INSTALL_START $NPM_PKG"
   # Absolute path to bundled npm — don't rely on PATH inside npm's child
@@ -423,14 +495,23 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   # masking the actual install failure for ~6 months on macOS hosts.
   # Capture npm's exit status before capping log output. A direct pipe to head
   # reports the pipe status, which can hide npm failures on repair paths.
-  NPM_LOG="$INSTALL_DIR/.npm-install-$$.log"
-  "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
-  NPM_EXIT=$?
-  if [ "$NPM_EXIT" -ne 0 ] && awk '
-    /^npm (error|ERR!) code / { conflict = ($0 ~ /^npm (error|ERR!) code ENOTEMPTY$/) }
-    /^npm (error|ERR!) syscall / { rename = ($0 ~ /^npm (error|ERR!) syscall rename$/) }
-    END { exit !(conflict && rename) }
-  ' "$NPM_LOG"; then
+  NPM_ATTEMPT=1
+  NPM_LOG="$INSTALL_DIR/.npm-install-$$-$NPM_ATTEMPT.log"
+  while :; do
+    "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
+    NPM_EXIT=$?
+    if [ "$NPM_EXIT" -eq 0 ] || [ "$NPM_ATTEMPT" -ge 2 ] || ! is_npm_rename_conflict "$NPM_LOG"; then
+      break
+    fi
+    if ! quarantine_anthropic_tree; then
+      break
+    fi
+    emit "INSTALL_LOG npm rename conflict recovered; retrying once"
+    rm -f "$NPM_LOG"
+    NPM_ATTEMPT=$((NPM_ATTEMPT + 1))
+    NPM_LOG="$INSTALL_DIR/.npm-install-$$-$NPM_ATTEMPT.log"
+  done
+  if [ "$NPM_EXIT" -ne 0 ] && is_npm_rename_conflict "$NPM_LOG"; then
     rm -f "$NPM_LOG"
     emit "ERROR npm install failed (exit $NPM_EXIT): ${NPM_RENAME_CONFLICT}"
     exit 4
@@ -439,6 +520,7 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     emit "INSTALL_LOG $line"
   done
   rm -f "$NPM_LOG"
+  cleanup_anthropic_quarantine
   if [ "$NPM_EXIT" -ne 0 ]; then
     emit "ERROR npm install failed (exit $NPM_EXIT)"
     exit 4

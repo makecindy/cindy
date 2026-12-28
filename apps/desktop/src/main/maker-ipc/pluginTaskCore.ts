@@ -335,6 +335,7 @@ function referenceMoneyForTurnTokenEntries(
   registry: ModelRegistry | null | undefined,
   at: Date,
   maxRequestInputTokens?: number,
+  requireStandardOnly = false,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const inputByModel = new Map<string, number>();
   for (const entry of entries) {
@@ -353,7 +354,18 @@ function referenceMoneyForTurnTokenEntries(
     const price = entry.model ? resolveCatalogModelReferencePrice(entry.model, registry, {
       at,
       aggregateInputTokens,
+      ...(requireStandardOnly ? { requireStandardOnly: true } : {}),
     }) : undefined;
+    if (
+      requireStandardOnly &&
+      price &&
+      entry.cacheCreate > 0 &&
+      price.cacheWrite1hPerMtok !== undefined &&
+      price.cacheWrite1hPerMtok !== price.cacheWritePerMtok
+    ) {
+      unpriced = true;
+      continue;
+    }
     const money = price
       ? computeReferencePriceTokensMoney(price, [entry.input, entry.output, entry.cacheRead, entry.cacheCreate])
       : undefined;
@@ -376,6 +388,7 @@ function fallbackReferenceMoneyForTurnDetails(
   registry: ModelRegistry | null | undefined,
   at: Date,
   sessionMaxRequestInputTokens?: number,
+  requireStandardOnly = false,
 ): { rows: UsageCostMoney[]; unpriced: boolean } {
   const { entries, complete } = extractTurnTokenEntries(details);
   const resolved = referenceMoneyForTurnTokenEntries(
@@ -384,6 +397,7 @@ function fallbackReferenceMoneyForTurnDetails(
     at,
     maxRequestInputTokensFromDetails(details)
       ?? (entries.length === 1 ? sessionMaxRequestInputTokens : undefined),
+    requireStandardOnly,
   );
   return { rows: resolved.rows, unpriced: !complete || resolved.unpriced };
 }
@@ -580,17 +594,23 @@ export function summarizePluginSessionMessages(
     const costRows = messageUsageCostRows(meta, row.role);
     const at = new Date(row.createdAt);
     let monies: UsageCostMoney[] = costRows.map(entry => entry.money);
-    if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+    const hasExplicitUnpricedUsage = row.role === 'assistant' && details?.hasUnpricedUsage === true;
+    const recordedAgentKind = normalizeRecordedAgentKind(row.agentKind);
+    const isClaudeCodeRow = recordedAgentKind === 'cc';
+    const isAcpRow = recordedAgentKind === 'acp';
+    if (hasExplicitUnpricedUsage && (monies.length > 0 || turnTokens <= 0 || isClaudeCodeRow)) {
+      hasUnpricedTurn = true;
+    } else if (monies.length === 0 && row.role === 'assistant' && details && turnTokens > 0) {
+      const requireStandardOnly = hasExplicitUnpricedUsage && !isAcpRow;
       const fallback = fallbackReferenceMoneyForTurnDetails(
         details,
         registry,
         at,
-        sessionMaxRequestInputTokens,
+        requireStandardOnly ? undefined : sessionMaxRequestInputTokens,
+        requireStandardOnly,
       );
       monies = fallback.rows;
       if (fallback.unpriced) hasUnpricedTurn = true;
-    } else if (row.role === 'assistant' && details?.hasUnpricedUsage === true) {
-      hasUnpricedTurn = true;
     } else if (row.role === 'assistant' && costRows.length > 0) {
       const hasGatewayRow = isGatewayBilling(details) || costRows.some(entry => isGatewayBilling(entry));
       if (hasGatewayRow) monies = restoreGatewayRowDiscounts(costRows, details, gatewayPricing, catalogDiscounts);

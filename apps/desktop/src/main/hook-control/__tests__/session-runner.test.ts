@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
-import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
+import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState, UserContentBlock, UserMessage } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { HOOK_SESSION_BUSY_BEFORE_DISPATCH, type HookRunOutcome } from '../dispatcher';
 import { imText } from '../../im/shared/imText';
@@ -152,6 +152,8 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    buildReviewReadGrants: actual.buildReviewReadGrants,
+    confineReadOnlyMessageContent: actual.confineReadOnlyMessageContent,
     withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
@@ -468,7 +470,10 @@ vi.mock('../../im/shared/sessionProviderLabel.js', () => ({
 import { createDesktopHookSessionRunner as createSessionRunner, resolveSharedImProjectConfig } from '../session-runner.desktop.js';
 import { extractToolResultMediaUrls } from '../session-runner.js';
 import { resolveLenientSessionRoute } from '../../maker-host/model-route-guard-live.js';
-import { MAIN_OWNED_SEND_CONTEXT, Session, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
+import {
+  MAIN_OWNED_SEND_CONTEXT, Session, buildReviewReadGrants, confineReadOnlyMessageContent,
+  type AgentSessionHandle, type Capabilities,
+} from '@cindy/maker-core';
 import { observeHookTurn } from '../turnObserver.js';
 import { buildHookPromptNote, SLACK_HOOK_PROMPT_NOTE } from '../outbound.js';
 import { resolveSafe as resolveXdtImage } from '../../imageCacheStore.desktop.js';
@@ -646,6 +651,7 @@ describe('hook task model selection on next send', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -4444,7 +4450,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
-  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+  it.each(['remote_agent_lost', 'remote_agent_restarted'])('官方 Hook 零产出命中 %s 等已受理中断时强制发送续跑指令而不重放原文', async (reason) => {
     setMainLocale('zh-CN');
     const sentMessages: unknown[] = [];
     const firstSession = makeManualSession('sess-new');
@@ -4479,7 +4485,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
 
     h.eventCbs.get('sess-new')!({
       type: 'error',
-      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      data: { reason, message: 'remote agent disconnected mid-turn', isTerminal: true },
     });
     await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
 
@@ -5353,6 +5359,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5384,6 +5391,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5416,6 +5424,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5439,6 +5448,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(),
       dispatched: vi.fn(),
     };
@@ -5872,6 +5882,28 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));
     } finally { snapshot.mockRestore(); read.mockRestore(); }
+  });
+
+  it('delivers a cindy-media audio link on a legacy Slack continuation without a task source', async () => {
+    const url = `cindy-media://blobs/${'e'.repeat(64)}.mp3`;
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.from('mp3 bytes'));
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ isFile: () => true, size: 9 } as never);
+    try {
+      fakeMaker.getSession.mockReturnValueOnce(makeManualSession('sess-live'));
+      const onEnd = vi.fn();
+      createMakerHookSessionRunner({ log }).watchContinuation!(watchReq({ onEnd }).req as never);
+      const emit = h.eventCbs.get('sess-live')!;
+      emit({ type: 'text', data: { text: `配乐：[音频](${url})`, isFinal: true } });
+      emit({ type: 'done', data: null });
+      await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+      const outcome = onEnd.mock.calls[0]![0];
+      expect(outcome.finalText).toBe('配乐：音频');
+      expect(outcome.attachments).toEqual([{
+        name: 'e'.repeat(64) + '.mp3',
+        mimeType: 'audio/mpeg',
+        dataBase64: Buffer.from('mp3 bytes').toString('base64'),
+      }]);
+    } finally { read.mockRestore(); stat.mockRestore(); }
   });
 
   it('returns the continuation process record so official final delivery keeps the plan', async () => {
@@ -6627,6 +6659,147 @@ describe('official hook plugin engine (acp) sessions', () => {
     );
   });
 
+  describe('new IM tasks with ordered shared ACP sources', () => {
+    const providerId = 'acp-plugin:agy-acp:agy';
+    const model = 'gemini-4-neon';
+    const request = () => baseReq({ source: { im: 'feishu', channelId: 'channel' } as never });
+    const unavailable = () => new Error('No subscription account is available');
+
+    async function setup({ autoSwitch = true, generated = false } = {}) {
+      const { createModelGroupResolver } = await import('../../model-groups/resolver.js');
+      const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(false);
+      h.readImDefaultSettings.mockReturnValue({ ...IM_DEFAULT_SETTINGS, modelGroup: 'ordered' });
+      const devices = ['share:A', 'share:B'];
+      const resolver = createModelGroupResolver({
+        config: () => ({ routes: [{
+          id: 'ordered', name: 'Ordered', strategy: 'order', ...(!autoSwitch ? { autoSwitch: false as const } : {}),
+          ...(generated ? { parent: { id: 'auto:acp', name: 'ACP', model } } : {}),
+          candidates: devices.map(agentDeviceId => ({ agentKind: 'acp' as const, providerId, model, agentDeviceId })),
+        }] }),
+        views: async () => [], agents: () => [], harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(), scope: () => 'owner', now: () => 1000,
+        locations: async () => ({ locations: devices.map(agentDeviceId => ({ agentDeviceId })) }),
+        remotePluginEngines: async () => [{
+          key: 'agy-acp:agy', providerId, ghostId: 'agy-acp', harnessId: 'agy', name: 'ACP',
+          availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+          models: [{ id: model, displayName: 'Neon', efforts: ['high'] }],
+          permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask',
+        } as never],
+      });
+      const bind = vi.fn();
+      const commit = vi.fn(resolver.commit);
+      const writeNote = vi.fn();
+      const start = createModelGroupSessionStart({
+        resolve: resolver.resolve, discardDecision: resolver.discard, commit, bind, writeNote,
+        t: key => key, locale: () => 'en', locationName: id => id,
+        now: () => 1000, createToken: () => 'prepared',
+      });
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve });
+      return { runner: createMakerHookSessionRunner({ log }), bind, commit, writeNote, start, resolver };
+    }
+
+    afterEach(() => registerModelGroupStartBridge(null));
+
+    it.each(['legacy', 'remote'] as const)('starts on B after a %s rejection, dispatches once and keeps A first', async kind => {
+      const { runner, bind, commit, writeNote, resolver } = await setup();
+      const live = { ...makeFakeSession('sess-new'), agentKind: 'acp' as const };
+      const rejection = kind === 'legacy' ? unavailable() : Object.assign(unavailable(), {
+        phase: 'start', name: 'AgentStartupStoppedError',
+      });
+      fakeMaker.createSession.mockRejectedValueOnce(rejection).mockResolvedValueOnce(live);
+      const outcome = await runner.run(request());
+      expect(outcome.status).toBe('ok');
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => opts)).toEqual(
+        ['share:A', 'share:B'].map(agentDeviceId => expect.objectContaining({
+          id: 'sess-new', agentKind: 'acp', agentDeviceId, providerId, model,
+        })),
+      );
+      expect(live.send).toHaveBeenCalledOnce();
+      expect(h.calls.filter(call => call === 'created:sess-new')).toHaveLength(1);
+      expect(bind).toHaveBeenCalledExactlyOnceWith('sess-new', { type: 'route', id: 'ordered' }, expect.stringContaining('share:B'));
+      expect(commit).toHaveBeenCalledOnce();
+      expect(writeNote).toHaveBeenCalledOnce();
+      expect(await resolver.resolve({ selection: { type: 'route', id: 'ordered' } })).toMatchObject({
+        outcome: 'routed', route: { agentDeviceId: 'share:A' },
+      });
+    });
+
+    it.each([
+      { generated: true, client: null, workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: null, expected: undefined },
+      { generated: false, client: null, workspace: 'low', expected: 'high' },
+    ] as const)('keeps the effective effort across shared sources %j', async ({ generated, client, workspace, expected }) => {
+      const { runner } = await setup({ generated });
+      const { openSession } = await import('../../localDb/sessionOpening.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(true);
+      h.getWorkspacePref.mockReturnValue({ workspace: 'repo', effort: workspace });
+      fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+      const outcome = await runner.run({ ...request(), workspaceAlias: 'repo', effort: client });
+      expect(outcome.status).toBe('ok');
+      expect(vi.mocked(openSession).mock.calls.map(([input]) => input.body.effort)).toEqual([expected, expected]);
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => 'effort' in opts ? opts.effort : undefined))
+        .toEqual([expected, expected]);
+    });
+
+    it('reports each fallback failure stage once without exposing diagnostics or replaying the request', async () => {
+      const { runner, start, resolver, bind, commit } = await setup();
+      const retrySharedAcp = vi.fn(start.retrySharedAcp);
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve, retrySharedAcp });
+      const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+      const failure = Object.assign(new Error('private-detail'), { code: 'PRIVATE_CODE', cause: 'private-cause' });
+      for (const stage of ['abort', 'read', 'read', 'resolve', 'resolve']) {
+        fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        if (stage === 'read') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(failure);
+        else retrySharedAcp.mockRejectedValueOnce(stage === 'abort'
+          ? Object.assign(new Error('cancelled'), { name: 'AbortError' }) : 'private-route');
+        const outcome = await runner.run(request());
+        expect(outcome).toMatchObject({ status: 'error', errorMessage: imText('chat.subscriptionAccountError.poolUnavailable') });
+      }
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(5);
+      expect(bind).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(h.createMessage).not.toHaveBeenCalled();
+      expect(log.warn.mock.calls.filter(([message]) => message.startsWith('hook shared ACP startup fallback'))).toEqual([
+        ['hook shared ACP startup fallback failed stage=read-session code=SESSION_SNAPSHOT_FAILED'],
+        ['hook shared ACP startup fallback failed stage=resolve-route code=ROUTE_RESOLUTION_FAILED'],
+      ]);
+      expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-|PRIVATE_CODE/);
+    });
+
+    it.each(['disabled', 'exhausted', 'cancelled', 'persisted', 'unknown', 'dispatched', 'unconfirmed', 'live', 'unsettled', 'race', 'timeout'] as const)(
+      'does not replay or bind a failed start when %s', async scenario => {
+        const { runner, bind, commit, start } = await setup({ autoSwitch: scenario !== 'disabled' });
+        const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+        const controller = new AbortController();
+        fakeMaker.createSession.mockImplementationOnce(async () => {
+          if (scenario === 'cancelled') controller.abort();
+          if (scenario === 'persisted') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unknown') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(new Error('unreadable'));
+          if (scenario === 'race') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unsettled') throw Object.assign(unavailable(), { phase: 'start', name: 'AgentStartupCleanupPendingError' });
+          if (scenario === 'timeout') throw new Error('[REMOTE_AGENT_TIMEOUT] timed out');
+          if (scenario === 'dispatched') throw Object.assign(unavailable(), { dispatched: true });
+          if (scenario === 'unconfirmed') throw Object.assign(unavailable(), { name: 'TurnDispatchUnconfirmedError' });
+          if (scenario === 'live') fakeMaker.getSession.mockReturnValueOnce(makeFakeSession('sess-new'));
+          throw unavailable();
+        });
+        if (scenario === 'exhausted') fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        const outcome = await runner.run({ ...request(), cancelSignal: controller.signal });
+        expect(outcome.status).toBe('error');
+        expect(fakeMaker.createSession).toHaveBeenCalledTimes(scenario === 'exhausted' ? 2 : 1);
+        start.attach('sess-new', 'prepared');
+        start.dispatched('sess-new', 'message');
+        expect(bind).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+        expect(h.createMessage).not.toHaveBeenCalled();
+        expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('attaches Smart Routing modelGroupStart for new and createOnly acp hook sessions before startSession', async () => {
     const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     h.isWorkspacePrefsMigrated.mockReturnValue(false);
@@ -6638,6 +6811,7 @@ describe('official hook plugin engine (acp) sessions', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn((sessionId: string, token: string) => {
         order.push(`attach:${sessionId}:${token}`);
       }),
@@ -7288,6 +7462,119 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
   });
 
+  it.each([
+    { failure: undefined, code: undefined },
+    { failure: new Error('ACP endpoint did not exit'), code: 'endpoint_exit_timeout' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'ERR_IPC_CHANNEL_CLOSED' }), code: 'ipc_channel_closed' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'private-code' }), code: 'unknown' },
+  ])('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted in hook runs ($code)', async ({ failure, code }) => {
+    vi.useFakeTimers();
+    try {
+      const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+      const staleCatalogError = {
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+        reason: 'acp-request-failed',
+        isTerminal: true,
+      };
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: agyProvider, model: 'gemini-4-neon', effort: 'high', agentDeviceId: null },
+        },
+      });
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+      h.prepareUnhealthy.mockResolvedValue(false);
+
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }> = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = Object.assign(makeManualSession(id), {
+          agentKind: 'acp' as const,
+          resumedFromNativeSession: false,
+          hasStartedClosing: () => false,
+        });
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+
+      const sid = 'sess-hook-agy-catalog-exhausted';
+      const firstSession = makeAttemptAcpSession(sid);
+      const secondSession = makeAttemptAcpSession(sid);
+      const thirdSession = makeAttemptAcpSession(sid);
+      let liveSession: ReturnType<typeof makeAttemptAcpSession> | undefined;
+      let createCount = 0;
+      const seq = [firstSession, secondSession, thirdSession];
+      fakeMaker.getSession.mockImplementation(() => liveSession);
+      fakeMaker.createSession.mockImplementation(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        const next = seq[createCount] ?? thirdSession;
+        createCount += 1;
+        liveSession = next;
+        return next;
+      });
+      fakeMaker.closeSession.mockImplementation(async () => {
+        const terminal = liveSession === thirdSession;
+        liveSession = undefined;
+        if (terminal && failure) throw failure;
+      });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValue({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        providerId: agyProvider,
+        sdkSessionId: null,
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const run = runner.run(baseReq({
+        sessionId: sid,
+        isNew: true,
+        prompt: 'first beat catalog test',
+        source: { im: 'slack', userText: 'first beat catalog test' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createdOpts).toHaveLength(1);
+
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(createdOpts).toHaveLength(2);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(1);
+      expect(String((sentMessages[1] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      secondSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(createdOpts).toHaveLength(3);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(2);
+      expect(String((sentMessages[2] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      thirdSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const outcome = await run;
+      expect(outcome.status).toBe('error');
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(3);
+      expect(fakeMaker.closeSession).toHaveBeenLastCalledWith(sid, 'runtime-refresh');
+      expect(liveSession).toBeUndefined();
+      if (code) {
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`stage=closeSession code=${code}`));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-detail|private-code/);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
@@ -7607,6 +7894,14 @@ describe('official hook external-IM cindy-ui degradation', () => {
 });
 
 describe('on-demand official project runner', () => {
+  const group = {
+    source: { im: 'feishu' },
+    laneKind: 'group',
+    workspaceAlias: 'repo',
+    origin: { connectionId: 'feishu', connectionName: 'Feishu', externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1' },
+  } as const;
+  const fullAccess = { workspace: 'repo', model: null, agentKind: null, effort: null, permissionMode: 'bypassPermissions' };
+
   function access() {
     return {
       root: 'D:/repo', scratch: async () => 'D:/dialogue/2026-01-01/sess-new',
@@ -7615,11 +7910,11 @@ describe('on-demand official project runner', () => {
     };
   }
 
-  function querySession(requestCheckout: boolean) {
+  function querySession(requestCheckout: boolean, workDir = 'D:/dialogue/2026-01-01/sess-new') {
     fakeMaker.createSession.mockImplementationOnce(async opts => {
       const query = (opts as { imProjectQuery: { requested: boolean } }).imProjectQuery;
       const session = makeFakeSession('sess-new');
-      session.workDir = 'D:/dialogue/2026-01-01/sess-new';
+      session.workDir = workDir;
       const send = session.send.getMockImplementation()!;
       session.send.mockImplementation(async (...args) => {
         query.requested = requestCheckout;
@@ -7641,6 +7936,187 @@ describe('on-demand official project runner', () => {
     expect(projectAccess.prepare).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('starts a group with explicit project full access in an isolated checkout (shared provider %s)', async shared => {
+    h.useActualDefaults = true;
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    if (shared) {
+      h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+      h.getWorkspaceProviderSource.mockReturnValue('owner-provider');
+      h.agentDeviceId = 'provider-share:owner';
+    }
+    const projectAccess = access();
+    const checkout = 'D:/repo/.cindy-worktrees/feature';
+    fakeMaker.createSession.mockImplementationOnce(async () => ({ ...makeFakeSession('sess-new'), workDir: checkout }));
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ ...group, workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
+    expect(projectAccess.activated).toHaveBeenCalledWith(checkout);
+    const options = fakeMaker.createSession.mock.calls[0]?.[0];
+    expect(options).toMatchObject({ workingDir: checkout, permissionMode: 'bypassPermissions' });
+    expect(options).not.toHaveProperty('readOnlyTools');
+    expect(options).not.toHaveProperty('imProjectQuery');
+    if (shared) expect(options).toMatchObject({ agentDeviceId: 'provider-share:owner' });
+  });
+
+  it.each(['implicit', 'dispatch', 'auto', 'ask', 'direct'] as const)('keeps the read-only start for %s permissions or chat', async scenario => {
+    h.useActualDefaults = true;
+    h.isWorkspacePrefsMigrated.mockReturnValue(scenario !== 'dispatch');
+    if (scenario === 'direct') h.getWorkspacePref.mockReturnValue(fullAccess);
+    if (scenario === 'auto' || scenario === 'ask') h.getWorkspacePref.mockReturnValue({ ...fullAccess, permissionMode: scenario });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+      ...group, workingDir: projectAccess.root, projectAccess,
+      ...(scenario === 'dispatch' ? { permissionMode: 'bypassPermissions' } : {}),
+      ...(scenario === 'direct' ? { laneKind: 'dm' as const, origin: { ...group.origin, externalKey: 'feishu:dm:cli_app:ou_user:g1' } } : {}),
+    }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ readOnlyTools: true }));
+  });
+
+  it('never launches a group in the shared root if the explicit checkout fails', async () => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    projectAccess.prepare.mockRejectedValueOnce(new Error('checkout failed'));
+    await expect(createMakerHookSessionRunner({ log }).run(baseReq({ ...group, workingDir: projectAccess.root, projectAccess })))
+      .rejects.toThrow('checkout failed');
+    expect(fakeMaker.createSession).not.toHaveBeenCalled();
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+
+  it('discards the checkout if the project permission is withdrawn during preparation', async () => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    projectAccess.prepare.mockImplementationOnce(async () => {
+      h.getWorkspacePref.mockReturnValue({ ...fullAccess, permissionMode: 'auto' });
+      return { path: 'D:/repo/.cindy-worktrees/feature', cleanup };
+    });
+    await expect(createMakerHookSessionRunner({ log }).run(baseReq({ ...group, workingDir: projectAccess.root, projectAccess })))
+      .rejects.toThrow(imText('imBot.text.hook.dispatch.worktreeRetry'));
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['slack:T1:C1:1700000000.000100', true],
+    ['team-slack:G1:1.1', true],
+    ['T1:C1:1.1', true],
+    ['slack:dm:T1:U1:g0', false],
+    ['slack:T1:D1:1.1', false],
+    ['slack:unknown', false],
+  ] as const)('only prepares explicitly authorized Slack channel threads for %s', async (externalKey, checkout) => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    if (checkout) {
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'), workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+    } else {
+      querySession(false);
+    }
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+      workingDir: projectAccess.root, projectAccess, workspaceAlias: 'repo',
+      source: { im: 'slack', teamId: 'T1' }, origin: { connectionId: 'slack', connectionName: 'Slack', externalKey },
+    }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).toHaveBeenCalledTimes(checkout ? 1 : 0);
+  });
+
+  it('lets a read-only project task open the files and images sent with the message', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-readonly-')));
+    try {
+      const scratch = path.join(root, 'scratch');
+      const repo = path.join(root, 'repo');
+      const attachmentRoot = path.join(root, 'hook-attachments');
+      const otherTask = path.join(attachmentRoot, 'sess-other', 'private.md');
+      const blob = (char: string) => path.join(root, 'blobs', char.repeat(2), `${char.repeat(64)}.png`);
+      await Promise.all([scratch, repo, path.dirname(otherTask), path.dirname(blob('a')), path.dirname(blob('b'))]
+        .map((dir) => fs.mkdir(dir, { recursive: true })));
+      await Promise.all([otherTask, blob('a'), blob('b')].map((file) => fs.writeFile(file, 'fixture')));
+      cindyMock.resolveSafe.mockReturnValueOnce({ absPath: blob('a'), mimeType: 'image/png', hash: 'a'.repeat(64) });
+      const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+      querySession(false, scratch);
+
+      const result = await createSessionRunner({ log, attachmentRoot: () => attachmentRoot }).run(baseReq({
+        workingDir: repo,
+        projectAccess,
+        attachments: [
+          { name: 'plan.md', mimeType: 'text/markdown', dataBase64: Buffer.from('# plan').toString('base64') },
+          { name: 'shot.png', mimeType: 'image/png', dataBase64: Buffer.from('png').toString('base64') },
+        ],
+        contextImages: [{ absPath: blob('b'), originalName: 'earlier.png', mimeType: 'image/png', author: 'Tom' }],
+      }));
+
+      expect(result.status).toBe('ok');
+      const { extraDirs } = fakeMaker.createSession.mock.calls[0][0] as { extraDirs: string[] };
+      expect(extraDirs).toEqual([repo, path.join(attachmentRoot, 'sess-new')]);
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: UserMessage['content'] };
+      const grants = await buildReviewReadGrants(scratch, extraDirs);
+      const confined = await confineReadOnlyMessageContent(
+        [...(content as UserContentBlock[]), { type: 'file', path: otherTask }],
+        scratch,
+        grants,
+      ) as UserContentBlock[];
+      const files = confined.flatMap((block) => (block.type === 'file' ? [block.path] : []));
+      expect(files).toHaveLength(1);
+      expect(await fs.readFile(files[0]!, 'utf8')).toBe('# plan');
+      expect(confined.flatMap((block) => (block.type === 'image' ? [block.path] : []))).toEqual([blob('a'), blob('b')]);
+      expect(confined.at(-1)).toEqual({ type: 'text', text: expect.stringContaining('1 attachment(s) omitted') });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not grant an attachment directory that points outside the attachment root', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-readonly-')));
+    try {
+      const attachmentRoot = path.join(root, 'hook-attachments');
+      const elsewhere = path.join(root, 'elsewhere');
+      await fs.mkdir(attachmentRoot);
+      await fs.mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.join(attachmentRoot, 'sess-new'));
+      const projectAccess = access();
+      querySession(false);
+
+      const result = await createSessionRunner({ log, attachmentRoot: () => attachmentRoot })
+        .run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+
+      expect(result.status).toBe('ok');
+      expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        extraDirs: ['D:/repo'], readOnlyTools: true,
+      }));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts a shared-provider project query read only in scratch without preparing a worktree', async () => {
+    h.useActualDefaults = true;
+    h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+    h.readImDefaultSettings.mockReturnValue({
+      agentKind: 'claude-code', agents: {
+        'claude-code': {
+          providerId: 'owner-provider', model: 'test-model', effort: 'high',
+          agentDeviceId: 'provider-share:owner',
+        },
+      },
+    });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'provider-share:owner',
+      workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ imLazyWorktree: true }),
+    }));
+  });
+
   it('enables group history in project query only when groupHistoryAccess is provided', async () => {
     const projectAccess = access();
     querySession(false);
@@ -7655,15 +8131,56 @@ describe('on-demand official project runner', () => {
     }));
   });
 
-  async function persistedQuery() {
+  async function persistedQuery(permissionMode?: 'ask' | 'bypassPermissions') {
     const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     const workDir = 'D:/dialogue/2026-01-01/sess-new';
-    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+    const row = {
       status: 'active', workingDir: workDir, workspaceKind: 'project', projectDir: 'D:/repo',
-      title: null, userSendAt: null, providerId: null,
-    });
-    fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir });
+      title: null, userSendAt: null, providerId: null, permissionMode,
+    };
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce(row);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir, permissionMode });
+    return row;
   }
+
+  it('keeps a more restrictive task read only despite full project access', async () => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    await persistedQuery('ask');
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ ...group, isNew: false, workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ readOnlyTools: true, permissionMode: 'ask' }));
+  });
+
+  it.each([false, true])('rechecks an existing group task before binding its checkout (downgraded %s)', async downgraded => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const projectAccess = access();
+    const previous = dbAccount.current;
+    const set = vi.fn(() => ({ where: () => ({ run: async () => ({ changes: 1 }) }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    try {
+      h.getWorkspacePref.mockReturnValue(fullAccess);
+      const row = await persistedQuery('bypassPermissions');
+      vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ ...row, permissionMode: downgraded ? 'ask' : 'bypassPermissions' });
+      const checkout = 'D:/repo/.cindy-worktrees/feature';
+      if (!downgraded) fakeMaker.createSession.mockImplementationOnce(async () => ({ ...makeFakeSession('sess-new'), workDir: checkout }));
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({ ...group, isNew: false, workingDir: projectAccess.root, projectAccess }));
+      if (downgraded) {
+        await expect(run).rejects.toThrow(imText('imBot.text.hook.dispatch.worktreeRetry'));
+        expect(set).not.toHaveBeenCalled();
+        expect(fakeMaker.createSession).not.toHaveBeenCalled();
+      } else {
+        await expect(run).resolves.toMatchObject({ status: 'ok' });
+        expect(set).toHaveBeenCalledWith(expect.objectContaining({ sdkSessionId: null, workingDir: checkout, worktreePath: checkout }));
+        expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'sess-new', workingDir: checkout, resumeSessionId: undefined }));
+      }
+      expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      dbAccount.current = previous;
+    }
+  });
 
   it('relaunches after a typed checkout request without replaying user history or acknowledging twice', async () => {
     const projectAccess = access();
@@ -7736,5 +8253,49 @@ describe('on-demand official project runner', () => {
       .rejects.toThrow('not enough space');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+
+  it('reuses a Telegram download when a read-only project task continues in a checkout', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-download-reuse-')));
+    const projectAccess = access();
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    try {
+      querySession(true);
+      await persistedQuery();
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'), workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const ref = { size: 2_000_000_000, id: 'example' };
+      let downloads = 0;
+      const read = vi.fn(async (_requestId: string, _item: typeof ref, target: string) => {
+        downloads += 1;
+        if (downloads > 1) throw new Error('TELEGRAM_DISK_FULL');
+        await fs.writeFile(target, 'sample');
+      });
+      const outcome = await createSessionRunner({ log, attachmentRoot: () => root }).run(baseReq({
+        workingDir: projectAccess.root,
+        projectAccess,
+        source: { im: 'telegram', userText: 'change the file' },
+        telegramDownload: { requestId: 'dispatch', read },
+        attachmentPreparationKey: {},
+        attachments: [{ name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: '', telegramDownload: ref }],
+      }));
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).not.toContain('Incoming attachment processing incomplete');
+      expect(read).toHaveBeenCalledOnce();
+      const first = await fakeMaker.createSession.mock.results[0]!.value;
+      const second = await fakeMaker.createSession.mock.results[1]!.value;
+      const fileOf = (session: typeof first) => (session.send.mock.calls[0]![0] as {
+        content: Array<{ type: string; path?: string }>;
+      }).content.find(block => block.type === 'file')?.path;
+      expect(fileOf(second)).toBe(fileOf(first));
+      expect(await fs.readFile(fileOf(second)!, 'utf8')).toBe('sample');
+    } finally {
+      dbAccount.current = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

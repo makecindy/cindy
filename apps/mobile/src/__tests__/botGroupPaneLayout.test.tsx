@@ -10,7 +10,8 @@ import { sessionPaneLayout } from '../session/sessionPaneLayout';
 import BotGroupChatRoute from '../../app/companions/groups/[groupId]';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const state = vi.hoisted(() => ({ width: 1000, mounts: 0, unmounts: 0, drawer: null as any }));
+const state = vi.hoisted(() => ({ width: 1000, mounts: 0, unmounts: 0, drawer: null as any, setOptions: vi.fn(), backToTaskList: vi.fn(), nativeBackMatchesHome: true, screenOptions: null as any }));
+const route = vi.hoisted(() => ({ sessionEntry: undefined as string | undefined, chatEntry: undefined as string | undefined }));
 const geometry = (): WindowGeometry => ({
   width: state.width, height: 800, insets: { top: 0, right: 0, bottom: 0, left: 0 },
   regularWidth: state.width >= 600, regularHeight: true, barEdge: 'none', regions: [], reservedRegionsSupported: false,
@@ -32,14 +33,23 @@ vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => geometry(), PaneViewportProvider: ({ children }: any) => children }));
 vi.mock('@/session/useSessionHeaderHeight', () => ({ useSessionHeaderHeight: () => 44 }));
-vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => ({ groupId: 'g1', deviceId: 'mac', deviceName: 'Mac' }) }));
+vi.mock('@/utils/useTaskListBack', () => ({
+  useTaskListBack: () => state.backToTaskList,
+  useTaskListNativeBackMatchesHome: (enabled = true) => !enabled || state.nativeBackMatchesHome,
+}));
+vi.mock('expo-router', () => ({
+  Stack: { Screen: ({ options }: any) => { state.screenOptions = options; return null; } },
+  useLocalSearchParams: () => ({ groupId: 'g1', deviceId: 'mac', deviceName: 'Mac', sessionEntry: route.sessionEntry }),
+  useNavigation: () => ({ setOptions: state.setOptions }),
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/session/ResidentHomeList', () => ({ useSessionSidebarWidthPreference: () => ({ width: null, setWidth() {} }), useSessionPaneLayout: () => sessionPaneLayout(geometry()) }));
 vi.mock('@/session/RecentMessageHistories', () => ({ MessageHistoryOverlay: ({ children }: any) => children }));
 vi.mock('@/session/SessionListDrawer', () => ({ useSessionListDrawerMotion: () => ({}), useSessionListDrawerOpenGesture: () => ({}), SessionListDrawer: (props: any) => { state.drawer = props; return null; } }));
 vi.mock('@/session/BotGroupChatScreen', async () => {
   const React = await import('react');
-  return { BotGroupChatScreen: () => {
+  return { BotGroupChatScreen: ({ sessionEntry }: { sessionEntry?: string }) => {
+    route.chatEntry = sessionEntry;
     React.useEffect(() => { state.mounts += 1; return () => { state.unmounts += 1; }; }, []);
     return React.createElement('section', { 'data-group': 'g1' });
   } };
@@ -49,6 +59,26 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach(root => root.unmount()));
   state.width = 1000; state.mounts = 0; state.unmounts = 0; state.drawer = null;
+  state.nativeBackMatchesHome = true; state.screenOptions = null;
+  route.sessionEntry = undefined; route.chatEntry = undefined;
+  state.setOptions.mockReset(); state.backToTaskList.mockReset();
+});
+
+it('keeps native source-link back in docked and single-pane layouts', () => {
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  route.sessionEntry = 'drillDown';
+  state.nativeBackMatchesHome = false;
+  const render = () => act(() => root.render(<BotGroupChatRoute />));
+
+  render();
+  expect(route.chatEntry).toBe('drillDown');
+  expect(state.screenOptions).toEqual({ gestureEnabled: true });
+  state.width = 430;
+  render();
+  expect(state.screenOptions).toEqual({ gestureEnabled: true });
+  state.width = 669;
+  render();
+  expect(state.drawer.resize?.home).toBeUndefined();
 });
 
 it('places the routed group chat beside a persistent sidebar and keeps it mounted through fold and unfold', () => {
@@ -78,9 +108,20 @@ it('places the routed group chat beside a persistent sidebar and keeps it mounte
   state.width = 669; state.drawer = null; render();
   expect(state.drawer).toMatchObject({ persistent: false, open: false });
   expect(state.drawer.retainedHeight).toBeGreaterThan(0);
+  expect(state.drawer.resize?.home?.width).toBe(669);
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  try {
+    act(() => state.drawer.resize.home.open());
+    expect(state.setOptions).toHaveBeenCalledExactlyOnceWith({ animation: 'none' });
+    act(() => frames.shift()!(0));
+    expect(state.backToTaskList).toHaveBeenCalledOnce();
+  } finally { vi.unstubAllGlobals(); }
 
-  state.width = 1000; render();
+  state.width = 1000; state.nativeBackMatchesHome = false; render();
   expect(Number(pane().getAttribute('data-margin-left'))).toBe(wide.detail.x);
+  expect(state.screenOptions).toEqual({ gestureEnabled: false });
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });

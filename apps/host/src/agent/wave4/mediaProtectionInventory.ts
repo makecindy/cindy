@@ -6,6 +6,8 @@ import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-s
 import { createMediaPublicationLock } from '../../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { groupAttachmentLinks } from '../../../../desktop/src/main/maker-ipc/botGroupAttachmentUseCore.js';
+import { storedGroupOutboxLinks } from '../../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
 import { composerDraftMediaUrls } from '../../../../desktop/src/main/maker-host/composerDraftsCore.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { readBoundedFileNoFollowSyncWithStat } from '../../../../desktop/src/main/utils/readBoundedFile.js';
@@ -15,7 +17,7 @@ import { captureSenderOutbox, type MediaDocument, type MediaDraftPorts } from '.
 
 const queue = 'desktop-remote-outbox.json';
 const composer = 'composer-drafts.json';
-type Source = Readonly<{ path: string; revision: string | null; kind: 'root' | 'outbox' | 'composer' | 'publication' }>;
+type Source = Readonly<{ path: string; revision: string | null; kind: 'root' | 'outbox' | 'composer' | 'publication' | 'group' | 'journal' }>;
 type Inputs = Pick<MediaDraftPorts, 'profile' | 'authority' | 'admission' | 'captureDocument'> & {
   activeDocuments(): { revision: number; documents: readonly MediaDocument[] };
 };
@@ -44,10 +46,27 @@ function discover(profile: string, publication: string) {
     sources.push(Object.freeze({ path: file, kind, revision }));
     return revision;
   }
+  function groupDirectory(directory: string, kind: 'group' | 'journal' | 'endpoints') {
+    if (!add(directory, 'root')) return;
+    const pin = pinDirectory(directory, directory, { allowChildChanges: true });
+    try {
+      const names = fs.readdirSync(pin.path).sort();
+      if (sources.length + names.length > 2048) stale();
+      for (const name of names) {
+        const file = path.join(directory, name);
+        if (kind === 'endpoints') {
+          if (!/^[a-f0-9]{64}$/.test(name)) stale();
+          groupDirectory(file, 'journal');
+        } else if (!/^[a-f0-9]{64}\.json(?:\.bak)?$/.test(name) || !add(file, kind)) stale();
+      }
+    } finally { pin.close(); }
+  }
   function visit(root: string) {
     if (!add(root, 'root')) stale();
     add(path.join(root, queue), 'outbox');
     add(path.join(root, composer), 'composer');
+    groupDirectory(path.join(root, 'bot-group-outbox'), 'group');
+    groupDirectory(path.join(root, 'chat-send-journal'), 'endpoints');
   }
   visit(profile);
   add(publication, 'publication');
@@ -77,9 +96,26 @@ function collect(sources: readonly Source[], ownerFile: string) {
   const saved = captureSenderOutbox(queues);
   const urls = new Set(saved.urls);
   const stagedPaths = new Set(saved.stagedPaths);
+  const groupLinks = new Set<string>();
+  let remaining = 8 * 1024 * 1024;
   for (const source of sources) {
     if (!source.revision) continue;
     if (source.kind === 'publication' && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(read(source, 36))) stale();
+    if (source.kind === 'group' || source.kind === 'journal') {
+      const text = read(source, remaining);
+      remaining -= Buffer.byteLength(text);
+      const row = JSON.parse(text);
+      if (source.kind === 'group') {
+        for (const link of storedGroupOutboxLinks(path.basename(source.path, '.bak'), row)) groupLinks.add(link);
+      } else {
+        if (row?.version !== 1 || typeof row.signature !== 'string' || !row.signature) stale();
+        if ('intent' in row) {
+          if ('receipt' in row || !Array.isArray(row.intent?.attachments)) stale();
+          for (const link of groupAttachmentLinks(row.intent.attachments)) groupLinks.add(link);
+        } else if (typeof row.receipt !== 'string' || !row.receipt) stale();
+      }
+      continue;
+    }
     if (source.kind !== 'composer') continue;
     const raw = JSON.parse(read(source, 64 * 1024 * 1024));
     for (const url of composerDraftMediaUrls(raw)) urls.add(url);
@@ -92,7 +128,7 @@ function collect(sources: readonly Source[], ownerFile: string) {
       }
     }
   }
-  return { saved, urls, stagedPaths, found: saved.complete && queues.includes(ownerFile) };
+  return { saved, urls, stagedPaths, groupLinks, found: saved.complete && queues.includes(ownerFile) };
 }
 
 function same(a: MediaDocument, b: MediaDocument) {
@@ -167,7 +203,7 @@ export function createMediaProtectionInventory(ports: Inputs) {
     const reportsRevision = revision;
     const file = publication.revisionPath();
     const sources = discover(profile, file);
-    const { saved, urls, stagedPaths, found } = collect(sources, ownerFile);
+    const { saved, urls, stagedPaths, groupLinks, found } = collect(sources, ownerFile);
     let complete = found && before.entries.size > 0 && before.entries.size === reports.size;
     for (const [identity, doc] of before.entries) {
       const report = reports.get(identity);
@@ -185,6 +221,7 @@ export function createMediaProtectionInventory(ports: Inputs) {
     };
     verify();
     return Object.freeze({
+      groupLinks: Object.freeze([...groupLinks]),
       complete, sources, reportsRevision, windowsRevision: before.revision,
       urls: Object.freeze([...urls]), stagedPaths: Object.freeze([...stagedPaths]),
       assertCurrent() {

@@ -17,12 +17,13 @@ vi.mock('react-i18next', async (importOriginal) => ({
 const authUser = vi.hoisted(() => ({ value: null as { membershipKind: 'personal' | 'org' } | null }));
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
-  useAuth: () => ({ isAuthenticated: false, dataOwnerId: null, dataOwnerGeneration: 0, user: authUser.value }),
+  useAuth: () => ({ isAuthenticated: Boolean(authUser.value), dataOwnerId: null, dataOwnerGeneration: 0, user: authUser.value }),
 }));
 
 import { MarketPluginDetailView } from '../MarketPluginDetailView';
 import type { GhostManifest } from '../../../../shared/ghost';
-import type { PluginMarketDetail, PluginMarketItem, PluginMarketPage, PluginMarketQuery } from '../../../../shared/pluginMarket';
+import type { PluginMarketDetail, PluginMarketItem, PluginMarketLocalIconRequest, PluginMarketLocalIconResult, PluginMarketPage, PluginMarketQuery } from '../../../../shared/pluginMarket';
+import { LEGACY_SCAFFOLD_ICON_SHA256 } from './fixtures/legacyScaffoldIcon';
 import { relatedPluginCatalogCache, removeUnavailableRelatedPlugin, type PluginRelatedCatalog } from '../PluginMoreDetails';
 import { marketDetailCacheFor, marketItemSummary } from '../lib/marketDetailCache';
 import { PLUGIN_CATALOG_REFRESH_MS } from '../lib/pluginBrowserCache';
@@ -387,6 +388,37 @@ describe('MarketPluginDetailView', () => {
     expect(screen.getAllByText('settings.ghosts.perm.networkSecretOrganizationIdentity').length).toBeGreaterThan(0);
   });
 
+  it.each([
+    { remote: true, installedVersion: '1.0.0', reads: 0 },
+    { remote: false, installedVersion: undefined, reads: 0 },
+    { remote: false, installedVersion: '1.0.0', reads: 1 },
+  ])('only loads a share review for a local install (remote=$remote, version=$installedVersion)', async ({ remote, installedVersion, reads }) => {
+    const reviewTarget = vi.fn().mockResolvedValue({ pluginId: detail.pluginId, serverRoot: 'https://plugins.invalid',
+      ownerKey: 'share-review', installedVersion: '1.0.0' });
+    const prepareShare = vi.fn().mockResolvedValue({ title: 'Plugin', url: 'https://share.example.test/s/test', imageSvg: '<svg />' });
+    authUser.value = { membershipKind: 'personal' };
+    const onReviewChanged = vi.fn();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const putMyReview = vi.fn().mockResolvedValue({ review: { stars: 3, text: '' }, summary: { average: 3, count: 1 } });
+    vi.stubGlobal('electronAPI', { pluginMarket: { prepareShare, reviewTarget, putMyReview, myReview: vi.fn().mockResolvedValue({ review: null }) } });
+    try {
+      render(<MemoryRouter><MarketPluginDetailView remote={remote} installedVersion={installedVersion} onReviewChanged={onReviewChanged}
+        detail={{ ...detail, installState: installedVersion ? 'installed' : 'not-installed' }}
+        busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'sharing.title' })); });
+      expect(prepareShare).toHaveBeenCalledOnce();
+      expect(reviewTarget).toHaveBeenCalledTimes(reads);
+      if (reads) {
+        fireEvent.click((await screen.findAllByRole('radio'))[2]);
+        fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.reviews.submit' }));
+        await waitFor(() => expect(onReviewChanged).toHaveBeenCalledOnce());
+      }
+    } finally {
+      authUser.value = null;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps the remote marketplace from offering a local review entry', () => {
     render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
       busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
@@ -426,7 +458,7 @@ describe('MarketPluginDetailView', () => {
       const score = screen.getByRole('button', { name: '4.0 settings.ghosts.reviews.score' });
       const title = screen.getByRole('heading', { name: detail.name, level: 1 });
       const action = screen.getByRole('button', { name: 'settings.ghosts.market.install' });
-      const reviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tab' });
+      const reviewTab = screen.getByRole('tab', { name: 'settings.ghosts.reviews.tabWithCount' });
       expect(reviews).not.toHaveBeenCalled();
       const detailKey = router.state.location.key;
       fireEvent.click(score);
@@ -434,7 +466,7 @@ describe('MarketPluginDetailView', () => {
       expect(document.activeElement).toBe(reviewTab);
       expect(screen.getByRole('heading', { name: detail.name, level: 1 })).toBe(title);
       expect(screen.getByRole('button', { name: 'settings.ghosts.market.install' })).toBe(action);
-      const panel = screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' });
+      const panel = screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' });
       expect(await within(panel).findByText('First public comment')).toBeTruthy();
       expect(within(panel).getByText('Third public comment')).toBeTruthy();
       expect(within(panel).queryByText('Hidden')).toBeNull();
@@ -445,7 +477,7 @@ describe('MarketPluginDetailView', () => {
       expect(router.state.location.key).toBe(detailKey);
       expect(document.activeElement).toBe(score);
       await act(() => router.navigate(1));
-      expect(screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tab' })).toBeTruthy();
+      expect(screen.getByRole('tabpanel', { name: 'settings.ghosts.reviews.tabWithCount' })).toBeTruthy();
       fireEvent.click(screen.getByRole('tab', { name: 'settings.ghosts.market.details' }));
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'settings.ghosts.market.details' })));
     } finally {
@@ -713,14 +745,15 @@ describe('MarketPluginDetailView', () => {
 
   it('caps the latest notes at four lines and keeps older notes closed even as the only block', () => {
     const latestNotes = Array.from({ length: 14 }, (_, i) => `Update detail ${i + 1}`).join('\n');
+    const publishedAt = new Date('2026-07-10T00:00').toISOString();
     renderDetail({ updates: [
-      { version: '1.2.0', publishedAt: '2026-07-10T12:00:00Z', releaseNotes: latestNotes },
+      { version: '1.2.0', publishedAt, releaseNotes: latestNotes },
       { version: '1.1.0', publishedAt: '2026-07-02T12:00:00Z', releaseNotes: 'Earlier changes' },
     ] });
     const section = screen.getByRole('region', { name: 'settings.ghosts.detail.recentUpdates' });
     const notes = section.querySelector('p')!;
     expect(within(section).getByText('v1.2.0')).toBeTruthy();
-    expect(within(section).getByText('Jul 10').getAttribute('datetime')).toBe('2026-07-10T12:00:00Z');
+    expect(within(section).getByText('Jul 10').getAttribute('datetime')).toBe(publishedAt);
     expect(notes.textContent).toBe(latestNotes);
     expect(notes.classList.contains('line-clamp-4')).toBe(true);
     expect(within(section).queryByText('Earlier changes')).toBeNull();
@@ -959,5 +992,101 @@ describe('MarketPluginDetailView', () => {
     );
     const installedButton = screen.getByRole('button', { name: 'settings.ghosts.market.installed' });
     expect(installedButton.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('clears the retained market detail icon when the refreshed detail has no icon', async () => {
+    const iconUrl = 'https://plugins.example.test/removed-icon.png?sig=1';
+    const icon = {
+      mimeType: 'image/png',
+      sha256: 'a'.repeat(64),
+      sizeBytes: 1234,
+      url: iconUrl,
+      expiresAt: '2099-12-07T12:00:00.000Z',
+    };
+    const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    rerender(<MemoryRouter>{marketDetailElement({ icon: null })}</MemoryRouter>);
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
+  it('clears the retained market detail icon when the refreshed detail uses the legacy scaffold icon', async () => {
+    const iconUrl = 'https://plugins.example.test/current-icon.png?sig=1';
+    const icon = {
+      mimeType: 'image/png',
+      sha256: 'b'.repeat(64),
+      sizeBytes: 1234,
+      url: iconUrl,
+      expiresAt: '2099-12-07T12:00:00.000Z',
+    };
+    const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    rerender(<MemoryRouter>{marketDetailElement({
+      icon: { ...icon, url: 'https://plugins.example.test/legacy-scaffold.png?sig=2', sha256: LEGACY_SCAFFOLD_ICON_SHA256 },
+    })}</MemoryRouter>);
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
+  it('clears the retained market detail icon when a refreshed custom marketplace icon is missing', async () => {
+    const firstKey = `1${'a'.repeat(63)}`;
+    const nextKey = `2${'b'.repeat(63)}`;
+    const iconDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+    const localIcons = vi.fn(async (requests: PluginMarketLocalIconRequest[]): Promise<PluginMarketLocalIconResult[]> =>
+      requests.map((request) => request.expectedIconKey === firstKey
+        ? { ...request, status: 'loaded' as const, dataUrl: iconDataUrl }
+        : { ...request, status: 'missing' as const }));
+    vi.stubGlobal('electronAPI', { pluginMarket: { localIcons } });
+    try {
+      const customDetail = { sourceType: 'local-market' as const, sourceMarketName: 'team-lib', icon: null, customIconKey: firstKey };
+      const { rerender } = render(<MemoryRouter>{marketDetailElement(customDetail)}</MemoryRouter>);
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')?.getAttribute('src')).toBe(iconDataUrl));
+      fireEvent.load(document.querySelector('.plugin-detail-identity-icon img')!);
+
+      rerender(<MemoryRouter>{marketDetailElement({ ...customDetail, customIconKey: nextKey })}</MemoryRouter>);
+      await waitFor(() => expect(localIcons).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+      expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears the retained market detail icon when a sha256-only server icon lookup misses', async () => {
+    const sha256 = 'c'.repeat(64);
+    const iconUrl = 'https://plugins.example.test/hash-only-icon.png?sig=1';
+    const cachedServerIcon = vi.fn(async () => null);
+    vi.stubGlobal('electronAPI', { pluginMarket: { cachedServerIcon } });
+    try {
+      const icon = {
+        mimeType: 'image/png',
+        sha256,
+        sizeBytes: 1234,
+        url: iconUrl,
+        expiresAt: '2099-12-07T12:00:00.000Z',
+      };
+      const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')?.getAttribute('src')).toBe(iconUrl));
+      fireEvent.load(document.querySelector('.plugin-detail-identity-icon img')!);
+
+      const shaOnlyIcon = {
+        mimeType: icon.mimeType,
+        sha256,
+        sizeBytes: icon.sizeBytes,
+        expiresAt: icon.expiresAt,
+      } as unknown as NonNullable<PluginMarketDetail['icon']>;
+      rerender(<MemoryRouter>{marketDetailElement({ icon: shaOnlyIcon })}</MemoryRouter>);
+      await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+      expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+      expect(cachedServerIcon).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -84,17 +84,13 @@ export function extractRemotePrChannelRefusal(
   error: unknown,
   channel: string,
 ): RemotePrChannelRefusal | null {
-  if (!REMOTE_PR_READ_CHANNELS.has(channel)) return null;
+  if (!REMOTE_PR_READ_CHANNELS.has(channel) || !isRemoteChannelRefusal(error, channel)) return null;
+  return { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${channel}' not allowed remotely` };
+}
+
+export function isRemoteChannelRefusal(error: unknown, channel: string): boolean {
   const parts = normalizeErrorParts(error);
-  if (!parts) return null;
-  const { code, message } = parts;
-  if (
-    code === 'CHANNEL_NOT_ALLOWED'
-    && message === `channel '${channel}' not allowed remotely`
-  ) {
-    return { code: 'CHANNEL_NOT_ALLOWED', message };
-  }
-  return null;
+  return parts?.code === 'CHANNEL_NOT_ALLOWED' && parts.message === `channel '${channel}' not allowed remotely`;
 }
 
 function linkAcceptOfferKey(

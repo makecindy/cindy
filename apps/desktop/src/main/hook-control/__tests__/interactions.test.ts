@@ -122,6 +122,27 @@ describe('composeInteractionCard', () => {
     });
   });
 
+  it('permission: 一次性 ACP 权限请求只渲染允许一次和拒绝', () => {
+    const composed = composeInteractionCard({
+      kind: 'permission',
+      requestId: 'int-acp-once',
+      toolName: 'Run shell command',
+      input: { command: 'ls' },
+      metadata: {
+        permissionScope: 'once',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow', kind: 'allow_always' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    })!;
+    expect(composed.card.buttons.map((b) => b.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(composed.decisions.has('perm:always')).toBe(false);
+    expect(composed.decisions.get('perm:allow')).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
   it('permission: 标题优先级 displayName > title > toolName; 入参摘要截断', () => {
     const byTitle = composeInteractionCard({
       kind: 'permission',
@@ -146,6 +167,20 @@ describe('composeInteractionCard', () => {
       input: { content: 'x'.repeat(5000) },
     })!;
     expect(huge.card.body.length).toBeLessThan(700);
+  });
+
+  it('permission: 多文件改动先列全文件，并写明没显示的字数', () => {
+    const { card } = composeInteractionCard({
+      kind: 'permission',
+      requestId: 'int-files',
+      toolName: 'file_change',
+      input: { changes: [
+        { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(2000) },
+        { path: '备份.sql', kind: { type: 'delete' }, diff: '-x' },
+      ] },
+    })!;
+    expect(card.body).toContain('共 2 个文件：\n修改 README.md\n删除 备份.sql');
+    expect(card.body).toMatch(/还有 \d+ 个字没有显示/);
   });
 
   it('permission: 超时按默认拒绝并回调 fallback', async () => {
@@ -232,7 +267,7 @@ describe('挂起注册表', () => {
 });
 
 it.each(['once', 'session'])('page scope %s controls the existing Hook answer choices', scope => {
-  const result = composeInteractionCard({ kind: 'permission', requestId: 'page', toolName: 'MCP App: edit', input: {},
+  const result = composeInteractionCard({ kind: 'permission', requestId: 'page', toolName: 'Interactive view: edit', input: {},
     metadata: { mcpApp: { scope } }, suggestions: scope === 'session' ? [{ destination: 'session' }] : undefined })!;
   expect(result.card.buttons.some(button => button.id === 'perm:always')).toBe(scope === 'session');
   expect(result.decisions.has('perm:always')).toBe(scope === 'session');

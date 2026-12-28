@@ -24,6 +24,9 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
   IM_CHAT_MEMBER_BREAKER_LIMIT,
+  IM_CHAT_MEMBER_LIMITS,
+  IM_CHAT_MEMBER_UNLIMITED,
+  isImChatMemberLimit,
   isWiderPermissionMode,
   type ImChatRoute,
   type ImChatSettingsChannel,
@@ -76,7 +79,7 @@ function permissionModesFor(
 }
 
 function hasOverrides(chat: ImChatSettingsView): boolean {
-  return Boolean(chat.project || chat.route || chat.permissionMode || chat.members);
+  return Boolean(chat.project || chat.route || chat.permissionMode || chat.members || chat.receiveTopicVideos);
 }
 
 function overriddenIds(chats: readonly ImChatSettingsView[]): ReadonlySet<string> {
@@ -305,7 +308,7 @@ export function ImChatSettingsCard({ channel, companionId }: {
       {searching && matched.length === 0 && (
         <p className="text-12 text-[var(--text-secondary)]">{t(`${K}.noMatch`, { query: query.trim() })}</p>
       )}
-      {groups.length === 0 && (list.connected || !remoteList) && (
+      {groups.length === 0 && !list.listError && (list.connected || !remoteList) && (
         <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
           {t(channels ? `${K}.emptyChannels` : channel === 'feishu' ? `${K}.empty` : `${K}.emptyLocal`)}
         </p>
@@ -336,7 +339,7 @@ function ChatAvatar({ chat, name }: { chat: ImChatSettingsView; name: string }) 
 function statusOf(t: (key: string, vars?: Record<string, unknown>) => string, chat: ImChatSettingsView): { text: string; warning: boolean } {
   const parts = [
     chat.project ? (chat.project.available ? chat.project.name : t(`${K}.project.missing`, { name: chat.project.name })) : null,
-    chat.route || chat.permissionMode ? t(`${K}.statusCustom`) : null,
+    chat.route || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
     chat.members ? t(chat.membersPaused ? `${K}.members.pausedChip` : `${K}.members.chip`) : null,
   ].filter((part): part is string => Boolean(part));
   return {
@@ -418,8 +421,19 @@ function ChatRow({
                   disabled={disabled} onSave={onSave} />
               )}
               {chat.kind !== 'dm' && (
-                <ChatMembersField channel={channel} chat={chat} disabled={disabled} permissionOnly={permissionOnly}
+                <ChatMembersField channel={channel} chat={chat} name={name} disabled={disabled} permissionOnly={permissionOnly}
                   onSave={onSave} onResume={onResume} />
+              )}
+              {!permissionOnly && channel === 'feishu' && chat.kind === 'group' && typeof chat.receiveTopicVideos === 'boolean' && (
+                <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
+                  <Checkbox data-setting-id={imBotSettings.feishuGroups.id} className="mt-0.5"
+                    checked={chat.receiveTopicVideos === true} disabled={disabled}
+                    onChange={(event) => void onSave({ receiveTopicVideos: event.currentTarget.checked })} />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.topicVideos.label`)}</span>
+                    <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.topicVideos.hint`)}</span>
+                  </span>
+                </label>
               )}
               {!permissionOnly && chat.kind !== 'dm' && (
                 <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>
@@ -720,11 +734,32 @@ function CompanionGroupPermissionField({
 }
 
 function ChatMembersField({
-  channel, chat, disabled, permissionOnly, onSave, onResume,
-}: Pick<Parameters<typeof ChatRow>[0], 'channel' | 'chat' | 'disabled' | 'permissionOnly' | 'onSave' | 'onResume'>) {
+  channel, chat, name, disabled, permissionOnly, onSave, onResume,
+}: Pick<Parameters<typeof ChatRow>[0], 'channel' | 'chat' | 'name' | 'disabled' | 'permissionOnly' | 'onSave' | 'onResume'>) {
   const { t } = useTranslation();
   const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
-  const vars = { limit: IM_CHAT_MEMBER_BREAKER_LIMIT };
+  const { confirm } = useConfirmDialog();
+  const limit = chat.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
+  const unlimited = limit === IM_CHAT_MEMBER_UNLIMITED;
+  const vars = { limit };
+  const limitOptions: SelectOption[] = IM_CHAT_MEMBER_LIMITS.map((value) => ({
+    value: String(value),
+    label: value === IM_CHAT_MEMBER_UNLIMITED
+      ? t(`${K}.members.limit.unlimited`)
+      : t(value === IM_CHAT_MEMBER_BREAKER_LIMIT ? `${K}.members.limit.default` : `${K}.members.limit.times`, { limit: value }),
+  }));
+  const changeLimit = async (value: string) => {
+    const next = Number(value);
+    if (!isImChatMemberLimit(next) || next === limit) return;
+    if (next === IM_CHAT_MEMBER_UNLIMITED && !(await confirm({
+      title: t(`${K}.members.unlimitedConfirm.title`, { name }),
+      description: t(`${K}.members.unlimitedConfirm.description`),
+      confirmText: t(`${K}.members.unlimitedConfirm.confirm`),
+      cancelText: t(`${K}.members.unlimitedConfirm.cancel`),
+      confirmVariant: 'destructive',
+    }))) return;
+    await onSave({ memberLimit: next });
+  };
   return (
     <>
       <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
@@ -734,10 +769,18 @@ function ChatMembersField({
           <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.members.label`)}</span>
           <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(permissionOnly ? `${K}.companion.membersHint` : `${K}.members.hint`)}</span>
           {(!permissionOnly || chat.members) && (
-            <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.members.guard`, vars)}</span>
+            <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(unlimited ? `${K}.members.guardUnlimited` : `${K}.members.guard`, vars)}</span>
           )}
         </span>
       </label>
+      {chat.members && (
+        <div className="col-span-full max-w-[280px] pl-6">
+          <Field label={t(`${K}.members.limit.label`)}>
+            <Select data-setting-id={setting.id} label={t(`${K}.members.limit.label`)} value={String(limit)} options={limitOptions}
+              width="full" disabled={disabled} onValueChange={(value) => void changeLimit(value)} />
+          </Field>
+        </div>
+      )}
       {chat.members && chat.membersPaused && (
         <div className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-2 pl-6">
           <span className="min-w-[200px] flex-1 text-12 leading-[1.5] text-[var(--warning-fg)]" role="status">

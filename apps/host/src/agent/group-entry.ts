@@ -32,8 +32,8 @@ import { RequestNotSentError } from '../../../desktop/src/main/serverApiClient.j
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import {
-  botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature, readBotGroupThreadShareCard,
-  type BotGroupDetail, type BotGroupThreadUnread,
+  BOT_GROUP_PERSONAL_REPLIES_ENABLED, botGroupStopRunEpoch, botGroupThreadMutationSignature, botGroupThreadReadSignature,
+  readBotGroupThreadShareCard, type BotGroupDetail, type BotGroupThreadUnread,
 } from '@cindy/maker-shared/botGroupChat';
 import { botGroupListMessage, readBotGroupListMessagePage } from '@cindy/maker-shared/botGroupPresentation';
 import { createConversationListState, InvalidConversationListReceipt } from '@cindy/maker-shared/chatConversationList';
@@ -341,7 +341,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     return () => endpoint === ports.endpoint?.() && !disposed && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()
       && db === getCurrentDbClientSnapshot() && (!checkHold || generation === ports.profileHoldGeneration()) && auth === authGeneration;
   };
-  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false): Promise<T> => {
+  const request = async <T>(route: string, method = 'GET', body?: unknown, actorId?: string, readOnly = false, preparingReply = false): Promise<T> => {
     const current = captureScope();
     const authority = writeAuthority.getStore();
     if (method !== 'GET' && !authority) throwIpcError('PERMISSION_DENIED', 'Group write requires controller authorization');
@@ -366,13 +366,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (authority?.native && dispatched) {
         dispatched = false;
         commit?.();
-        authority.native.committed = true;
-        authority.native.assertReceipt();
+        if (preparingReply) assertCurrent();
+        else {
+          authority.native.committed = true;
+          authority.native.assertReceipt();
+        }
       } else if (authority?.native || !beforeDispatch || authority?.preserveWriteError) assertCurrent();
       return result;
     } catch (error) {
       if (error instanceof RequestNotSentError) throw error.cause ?? error;
-      if (dispatched && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
+      if (dispatched && !preparingReply && !authority?.preserveWriteError && !(error instanceof ChatResponseError && error.status >= 400 && error.status < 500 && error.status !== 408)) {
         if (authority?.native) authority.native.uncertain = true;
         throwIpcError('RESULT_UNKNOWN', 'The group write was dispatched without a receipt');
       }
@@ -468,6 +471,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const projection = createChatGroupProjection({
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
+      supportsTopicLock: () => capabilities.supportsTopicLock === true,
+      supportsTopicRename: () => capabilities.supportsTopicRename === true,
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
@@ -710,11 +715,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const page = summaryOnly ? [] : roomCache ? await roomCache.page<Message>(id, query) : await readChatMessages(request, id, query);
     if (!Array.isArray(page)) throw new Error('INVALID_CHAT_RESPONSE');
     const visible = projection.shownMessages(page, s.members, assistantDevice);
-    const messages = projection.messageViews(id, visible, s.members, direct ? [] : s.members, assistantDevice)
+    const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(member => !projection.isAssistant(member)) : s.members;
+    const messages = projection.messageViews(id, visible, s.members, ownerMembers, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode)
       .filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     const sourceRead = !summaryOnly && roomCache ? await roomCache.projection<Message>(id, [...window.sourceMessageIds ?? []]) : undefined;
     const sourceVisible = sourceRead ? projection.shownMessages(sourceRead.messages, s.members, assistantDevice) : [];
-    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, direct ? [] : s.members, assistantDevice) : undefined;
+    const messageUpdates = sourceRead ? projection.messageViews(id, sourceVisible, s.members, ownerMembers, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode) : undefined;
     if (!summaryOnly) receipts.mark([...messages, ...messageUpdates ?? []],
       receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s, [...visible, ...sourceRead?.messages ?? []]));
     const g2 = includeExecution && !direct ? activeExecution() : undefined;
@@ -731,8 +739,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const decorated = summaryOnly || direct ? undefined : threadDecorations.decorate(person.self, id, {
       views: [...messages, ...messageUpdates ?? []], page: [...visible, ...sourceVisible], snapshot: s.messages,
       complete: value.messages.length < MAX_MESSAGES, shownShares: window.shownShares, versioned: window.shareVersions === true,
-      view: message => projection.messageView(message, s.members),
-      shareable: rows => projection.messageViews(id, projection.shownMessages(rows, s.members, assistantDevice), s.members),
+      view: message => projection.messageView(message, s.members, ownerMembers),
+      shareable: rows => projection.messageViews(id, projection.shownMessages(rows, s.members, assistantDevice), s.members, ownerMembers),
       sharer: sharerId => [...person.directory.values()].find(actor => actor.externalId === sharerId)?.id ?? sharerId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
     });
@@ -1028,8 +1036,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const s = projection.shownSnapshot(live);
     const previous = saved?.historyRevision === live.cacheGeneration ? saved : null;
     const assistantDevice = s.room.assistant_device_id ?? null;
+    const ownerMembers = s.room.assistant === false ? s.members.filter(member => !projection.isAssistant(member)) : s.members;
     const visible = projection.shownMessages(s.messages, s.members, assistantDevice);
-    const projected = projection.messageViews(id, visible, s.members, s.members, assistantDevice);
+    const projected = projection.messageViews(id, visible, s.members, ownerMembers, assistantDevice,
+      undefined, undefined, undefined, s.room.chat_mode);
     const messages = projected.filter(message => !message.threadRootId).sort((a, b) => a.sequence - b.sequence);
     receipts.mark(messages, receipts.positions(person.self, chatGroupCapabilities(person.me).supportsMessageReaders, id, s));
     const reads = s.reads
@@ -1039,7 +1049,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if ((view.replyCount ?? 0) > 0) view.threadUnread = threadUnread(view.id, s.messages, reads, person.self, s.mentionReadIds);
     }
     const sources = new Map<string, Message | null>(s.messages.map(message => [message.id, message]));
-    const shareable = new Map(projection.messageViews(id, projection.shownMessages(s.messages.filter(isShareableThreadReply), s.members, assistantDevice), s.members)
+    const shareable = new Map(projection.messageViews(id, projection.shownMessages(s.messages.filter(isShareableThreadReply), s.members, assistantDevice), s.members, ownerMembers)
       .map(view => [view.id, view]));
     const byId = new Map(messages.map(message => [message.id, message]));
     for (const message of visible) {
@@ -1189,7 +1199,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (message.id !== id || (message.conversationId !== undefined && message.conversationId !== room)) throw new Error('INVALID_CHAT_RESPONSE');
       return message;
     };
-    const media = createHostCompanionMedia(request, () => { assertController(); return active.current(); }, endpoint,
+    const media = createHostCompanionMedia(
+      (route, method, body, actorId) => request(route, method, body, actorId, false, true),
+      () => { assertController(); return active.current(); }, endpoint,
       (url, init) => hostOutbound.outboundFetch(url, init, assertController));
     const thread = createGroupThreadWrites({
       self: () => person.self, groupRoom: resolve, resolveGroup: resolve,
@@ -1205,14 +1217,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       },
       publicMemberName: person.projection.publicMemberName,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      async resolveReply(room, selection, rootId, info, quoteId) {
+      async resolveReply(room, selection, rootId, info, quoteId, skipRootAuthorInference) {
         const { members, messages } = await roomSnapshot(room);
         if (quoteId) {
           const quote = await createChatGroupQuote(request, person.projection)(room, quoteId, Promise.resolve(members), false, rootId);
           const recipients = mentions.resolveMentions(members, mentions.withReplyRecipient(members, selection, quote.recipientActorId));
           return { recipients, quote };
         }
-        const infer = mentions.namesNobody(selection);
+        const infer = !skipRootAuthorInference && mentions.namesNobody(selection);
         if (infer && info?.chat_mode === 'topic') return { recipients: [] };
         const root = infer ? messages.find(row => row.id === rootId) ?? await readMessage(room, rootId) : undefined;
         const recipient = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
@@ -1363,6 +1375,26 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             await operations.manage(id, action);
             emitChanged(id);
             break;
+          case 'lockTopic':
+          case 'renameTopic':
+            await operations.manage(id, action);
+            emitChanged(id);
+            break;
+          case 'listJoinRequests': {
+            const listed = await operations.manage(id, action) as { joinRequests?: import('@cindy/maker-shared/botGroupChat').ChatJoinRequestPage };
+            return listed.joinRequests ? { joinRequests: listed.joinRequests } : {};
+          }
+          case 'withdrawJoinRequest':
+            await operations.manage(id, action);
+            return {};
+          case 'decideJoinRequest': {
+            const decided = await operations.manage(id, action) as { decidedBy?: string | null; finalStatus?: string } | undefined;
+            emitChanged(id);
+            return {
+              ...(decided?.decidedBy !== undefined ? { decidedBy: decided.decidedBy } : {}),
+              ...(decided?.finalStatus !== undefined ? { finalStatus: decided.finalStatus } : {}),
+            };
+          }
           default: throw new Error('CHAT_UNAVAILABLE');
         }
         return {};
@@ -1534,6 +1566,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
+    topicLockManagement: true,
+    topicRenameManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');
@@ -1566,7 +1600,42 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       if (!disposed && endpoint) return readChatGroupSendReceipt(endpoint, input, assertCurrent);
     },
     captureConnectionLifetime,
-    retainRoomGrant(room: string | undefined, invalidate: (change?: ChatChange) => void, kind?: 'group' | 'direct') {
+    knownPersonalMask: () => BOT_GROUP_PERSONAL_REPLIES_ENABLED && (activeIdentity ?? latestIdentity)?.me?.capabilities?.personalMask === 1,
+    personalList: () => personalList,
+    emitChanged: (groupId: string) => { clearGroupReads(groupId); ports.changed?.(groupId); },
+    subscribeRoom(groupId: string) {
+      const actor = (activeIdentity ?? latestIdentity)?.self;
+      if (actor) changes?.watchRoom(actor, groupId, '0');
+    },
+    async cleanupDetachedRoom(groupId: string) {
+      clearGroupReads();
+      if (execution?.current()) await execution.cleanupDetachedRoom(groupId).catch(() => undefined);
+    },
+    cancelMessageEdits(groupId: string, messageId: string | null | undefined) {
+      if (execution?.current() && messageId) execution.cancelMessageEdits(groupId, messageId);
+    },
+    checkRoomLeases(groupId: string, scope?: 'own') {
+      if (execution?.current()) execution.checkRoomLeases(groupId, scope);
+    },
+    companionCanClaim: (botId: string) => ports.execution?.companionCanClaim?.(botId) ?? true,
+    async retryAttachment(groupId: string, mediaId: string, name: string, assertWritable: () => void) {
+      const endpoint = ports.endpoint?.();
+      if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      const current = captureScope();
+      const check = () => { assertWritable(); if (!current()) throw new Error('OWNER_CHANGED'); };
+      const api: ChatRequest = <T>(route: string, method = 'GET', body?: unknown, actorId?: string) =>
+        ports.request<T>(route, new AbortController().signal, method, body, actorId, check, method === 'GET', undefined, check);
+      const media = createHostCompanionMedia(api, () => { try { check(); return true; } catch { return false; } }, endpoint,
+        (url, init) => hostOutbound.outboundFetch(url, init, check));
+      try {
+        const attachment = await media.download(groupId, mediaId, { forceRetry: true, assertWritable: check });
+        return { ...attachment, ...(name && !attachment.name ? { name } : {}) };
+      } finally {
+        await media.dispose();
+      }
+    },
+    retainRoomGrant(room: string | undefined, invalidate: (change?: ChatChange) => void,
+      options?: { kind?: 'group' | 'direct'; detail?: boolean }) {
       if (!changes) throw Error('CHAT_UNAVAILABLE');
       const initial = captureScope(false);
       const hold = ports.profileHoldGeneration();
@@ -1581,8 +1650,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       };
       return {
         ...pin, check, assertWritable,
-        async prefetch(signal: AbortSignal, authorize: () => void) {
-          const before = () => { signal.throwIfAborted(); authorize(); assertWritable(); };
+        async prefetch(signal: AbortSignal, authorize: () => void, writable = true) {
+          const before = () => { signal.throwIfAborted(); authorize(); if (writable) assertWritable(); else check(); };
           const get: ChatRequest = async <T>(route: string) => {
             before();
             const value = await ports.request<T>(route, signal, 'GET', undefined, undefined, before, true, undefined, before);
@@ -1596,8 +1665,9 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
               !owner || !session || session.subject !== owner || actor.externalId !== `${session.issuer}#${session.subject}`)
             throwIpcError('PERMISSION_DENIED', 'Chat identity does not match the active account');
           if (!room) return;
-          const snapshot = await validatedSnapshot(get, chatId.parse(room), kind ?? 'group', kind ? 'NOT_A_GROUP' : undefined);
-          if (kind && (departedSnapshot(snapshot, pin.self) || !snapshot.members.some(member => member.id === pin.self))) {
+          const detail = options?.detail === true;
+          const snapshot = await validatedSnapshot(get, chatId.parse(room), options?.kind ?? 'group', detail ? 'NOT_A_GROUP' : undefined);
+          if (detail && (departedSnapshot(snapshot, pin.self) || !snapshot.members.some(member => member.id === pin.self))) {
             before();
             await forgetDeparted(pin.self, chatId.parse(room));
             return snapshot;

@@ -1,3 +1,4 @@
+import type { YearRecap } from '../components/settings/usage/yearRecap';
 import type { Story, Words } from '../components/settings/usage/recapStory';
 import { plotBounds, turn } from '../components/settings/usage/recapGestures';
 import type { Brush } from './recapCharts';
@@ -93,18 +94,27 @@ export function drawDuet(
   type(money(combo.tokens), L, 220, 17, 740, paper, W * 0.51);
   type(share + '   ' + pct(combo.tokens / total), R, 220, 16, 680, paper, W * 0.46, 'right');
 }
-export function drawDesk(b: Brush, title: string, words: Words, story: Story, ms: number) {
+export function drawDesk(b: Brush, title: string, words: Words, desk: NonNullable<YearRecap['desk']>, ms: number) {
   const { c, theme, w, accent, paper, muted, ink, line, type, rect, dot } = b;
   const { margin: L, width: W } = plotBounds(w);
   const R = w - L,
     C = w / 2;
-  const { connections, computers } = story;
+  const { connections, computers, usedProviders } = desk;
   const live = !!connections?.providers;
   const center = 'center';
   const soft = theme === 'orbit' || theme === 'prism';
   type(title, L, 89, 26, 760, paper);
   c.save();
-  if (computers) {
+  if (usedProviders) {
+    const y = live ? 152 : 212;
+    if (computers) rect(C, y - 40, 1, 66, line);
+    for (const [i, n] of [computers, usedProviders].entries()) {
+      if (!n) continue;
+      const x = computers ? L + W * (i ? 0.755 : 0.245) : C;
+      type(String(n), x, y + 5 * (1 - ease(ms / 540)), 48, 840, accent, W * 0.43, center);
+      type(i ? words.usedProviders : words.computers, x, y + 25, 15, 610, muted, W * 0.46, center);
+    }
+  } else if (computers) {
     const y = live ? 134 : 195;
     const count = Math.min(12, computers);
     const spacing = Math.min(38, (W * 0.6) / count);
@@ -141,7 +151,7 @@ export function drawDesk(b: Brush, title: string, words: Words, story: Story, ms
     if (computers > count) type('+', first + spacing * count, y + 2, 16, 650, muted, 12);
   }
   if (live) {
-    const pad = computers ? 0 : -58;
+    const pad = computers || usedProviders ? 0 : -58;
     c.translate(0, pad);
     const cols = connections.accounts ? 2 : 1;
     const left = cols === 2 ? L + W * 0.245 : C;

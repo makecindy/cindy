@@ -1,3 +1,4 @@
+import { acquireHostAdmission } from '../../../../packages/maker-core/src/handover-gate.js';
 import { createHostAttachments } from '../attachments.js';
 import { hostBlobStore } from '../media-store.js';
 import { pluginMessageText } from '../../../desktop/src/shared/pluginMessage.js';
@@ -166,7 +167,12 @@ async function setup(t: TestContext) {
   const dispatch = createPluginTaskDispatch();
   let execution: HostPluginTaskExecutionPorts;
   let detach: (() => void) | undefined;
+  const occupancy = await acquireHostAdmission(profile, {
+    async verifyRetirement() {}, async fenceDatabases() {},
+  }, true);
+  cleanup.after(occupancy.release);
   const runtime = {
+    profileDir: profile,
     bindTaskExecutionPorts(ports: HostPluginTaskExecutionPorts) {
       detach?.();
       dispatch.reset();
@@ -176,7 +182,10 @@ async function setup(t: TestContext) {
     },
   };
   let generation = 1;
+  const published: unknown[] = [];
   const bind = () => bindPluginTaskCreation({
+    profileDir: profile, admission: occupancy.admission,
+    eventHub: { publish: (event: unknown) => { published.push(event); } } as never,
     inputQueue: queue,
     taskWriteAdmission: {
       readOwnerStamp: () => ({ dataOwnerId: ownerId, ownerGeneration: generation }),
@@ -210,7 +219,7 @@ async function setup(t: TestContext) {
       },
     };
   };
-  const common = { pluginId, client: dbClient, readSession, modelRouteSources };
+  const common = { pluginId, client: dbClient, readSession, modelRouteSources, getGhost: () => null };
   const create = () => preparePluginTaskCreation({
     ...common, check: execution.capture(), execution,
     request: { type: 'tasks-request', kind: 'create', title: 'Local', requestKey: 'create-local', route },
@@ -242,7 +251,8 @@ async function setup(t: TestContext) {
   };
   const message = db.prepare('SELECT role, content FROM messages WHERE session_id = ? AND client_id = ?');
   return {
-    taskId, create, created, submit, cancel, receipt, observe, waitFor, bind, maker, rejectedPaths,
+    taskId, create, created, submit, cancel, receipt, observe, waitFor, bind, maker, rejectedPaths, published,
+    patch: (id: string, patch: Record<string, unknown>) => execution.sessionPatched!(id, patch),
     sends: () => sends, queue: () => queue,
     message: (id: string) => message.get(taskId, id) as { role: string; content: string } | undefined,
     async reopen() {
@@ -284,6 +294,11 @@ test('plugin queue creates once without dispatch, separates context and settles 
   assert.equal((await f.create()).taskId, taskId);
   assert.deepEqual(f.created, [taskId]);
   assert.equal(f.sends(), 0);
+  f.patch(taskId, { title: 'Page title' });
+  assert.deepEqual(f.published, [{
+    type: 'session_changed', action: 'update', sessionId: taskId, patch: { title: 'Page title' },
+    ownerStamp: { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 },
+  }]);
   assert.equal(f.queue().hasPendingQueuedWork(taskId), false);
   const attempts = await Promise.allSettled([f.submit('first'), f.submit('first')]);
   const accepted = attempts.filter(result => result.status === 'fulfilled');

@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { modelOperation } from './ipc/modelProgressCore.ts';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from './ipc/document-lifetime.ts';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_SEQUENCE_HEADER } from '../../desktop/src/shared/officialModelPaging.js';
@@ -24,6 +26,30 @@ import {
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
+import { runHostRequest } from './agent/profile-hold.ts';
+
+function matchesPickedProjectPath(channel, args, pickedPath) {
+  if (typeof pickedPath !== 'string' || !pickedPath) return false;
+  if (channel === 'maker:worker:project-context') return pickedPath === args[1];
+  if (channel === 'maker:worker:create') {
+    const opts = args[0] && typeof args[0] === 'object' ? args[0] : null;
+    const requested = opts?.workingDir ?? opts?.projectPath;
+    return typeof requested === 'string' && pickedPath === requested;
+  }
+  if (channel === 'maker:session:enable-orca') {
+    const opts = args[1] && typeof args[1] === 'object' ? args[1] : null;
+    const requested = opts?.workingDir ?? opts?.projectPath;
+    return typeof requested === 'string' && pickedPath === requested;
+  }
+  if (channel === 'create-project-from-task:create') {
+    const parentDir = args[0] && typeof args[0] === 'object' ? args[0].parentDir : undefined;
+    if (typeof parentDir !== 'string' || !parentDir) return false;
+    const a = path.normalize(pickedPath);
+    const b = path.normalize(parentDir);
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  }
+  return false;
+}
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
 
@@ -123,7 +149,7 @@ export function createHostIpcRoute(deps) {
           (body.operation === 'retire' || body.operation === 'release') && !ownerIsCurrent(body.owner);
         if (!revokeOnly) assertCallerAuthorized?.();
         const result = documents.control({ instance, stream, document: documentId, owner: body.owner },
-          body.operation, body.born, body.ticket, body.sent, revokeOnly);
+          body.operation, body.born, body.ticket, body.sent, revokeOnly, body.captureRetireProof);
         return { status: 200, body: { ok: true, result } };
       } catch (error) { return handlerFailure(error, callerSignal); }
     }
@@ -171,13 +197,14 @@ export function createHostIpcRoute(deps) {
       ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
-      ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
+      ...(trustedNativeClient && callerDocument && matchesPickedProjectPath(channel, body.args, body.pickedProject?.path)
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
       ...(trustedNativeClient === true && stream && validDocument &&
         (channel === 'appearance-settings:ensure-wallpaper-image' || channel === 'appearance-settings:ensure-wallpaper-video') &&
         typeof body.downloadId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.downloadId)
         ? { wallpaperDownloadId: body.downloadId } : {}),
+      ...(trustedNativeClient && stream && validDocument && modelOperation(channel, body.downloadId)),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
@@ -214,15 +241,18 @@ export function createHostIpcRoute(deps) {
       if (scope !== null) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
+        const writable = channel === 'maker:set-writable-dirs';
+        const relocate = channel === 'local-db:session-import:relocate';
         settlement = documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
           () => {
             assertCallerAuthorized?.();
             return ownerIsCurrent(ctx.owner) && !signal.aborted;
-          }, channel === 'maker:set-writable-dirs', body.args, body.writableSelections, confirm ? {
+          }, writable, body.args, body.writableSelections, confirm ? {
             ...deletionTransport,
             next: () => deps.instanceId === instance && ownerIsCurrent({ dataOwnerId: null,
               ownerGeneration: ctx.owner.ownerGeneration + 1 }) && deletionTransport.next(),
-          } : undefined);
+          } : undefined, relocate);
+        documents.assertChannelAllowed(ctx, channel);
         if (stream) {
           const signal = getHostDocumentLifetime(ctx);
           let handle = handles.get(signal);
@@ -239,7 +269,7 @@ export function createHostIpcRoute(deps) {
       }
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
-      result = await deps.bindings[channel](body.args, ctx);
+      result = await runHostRequest(() => deps.bindings[channel](body.args, ctx));
     } catch (error) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
@@ -276,11 +306,13 @@ export function createHostIpcRoute(deps) {
       return documents.authenticated(streamId, documentId, stamp, () => ownerIsCurrent(stamp));
     },
     manifest() {
+      const relocate = 'local-db:session-import:relocate';
       return {
         protocol: HOST_IPC_PROTOCOL,
         instanceId: deps.instanceId ?? '',
         ...(byChannel.has(HOST_IPC_FOCUS_CHANNEL) && !unsupported.has(HOST_IPC_FOCUS_CHANNEL)
           ? { focusConfirmation: true } : {}),
+        ...(byChannel.has(relocate) && !unsupported.has(relocate) ? { relocationSelections: true } : {}),
         entries: entries
           .filter(entry => !unsupported.has(entry.channel) && entry.audience.includes('local'))
           .map(entry => ({ channel: entry.channel, fingerprint: fingerprints.get(entry.channel) })),

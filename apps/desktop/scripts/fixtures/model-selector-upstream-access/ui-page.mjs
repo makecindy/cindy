@@ -16,10 +16,24 @@ export default {
     hide: { about: 'The v3 directory omits the locked provider' },
     'provider-no-link': { about: 'Supplier requires an application without an external link' },
     settings: { about: 'Model settings group the locked rows under one application link' },
-    'settings-no-link': { about: 'Model settings show the in-company application instructions' },
+    'settings-no-link': { about: 'Model settings show the organization’s application instructions' },
+    'custom-copy': { about: 'Custom application text and a verified destination in the model selector' },
+    'settings-custom-no-link': { about: 'Model settings open a multiline custom description without a link' },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    const dialog = page.getByRole('alertdialog');
+    if (ui.case === 'settings-custom-no-link') {
+      const guide = page.locator('[data-upstream-application-guide="group"]');
+      await guide.getByRole('button').click();
+      await dialog.waitFor();
+      assert.match(await dialog.innerText(), /Read the onboarding checklist\.\s+Then contact your organization\./);
+      assert.match(await dialog.innerText(), /OpenAI-Codex/);
+      assert.equal(await dialog.getByRole('button').count(), 1);
+      assert.equal(await dialog.getByRole('link').count(), 0);
+      await ui.capture('settings-custom-guide');
+      return;
+    }
     if (ui.case.startsWith('settings')) {
       const settings = page.locator('[data-upstream-settings]');
       const guide = settings.locator('[data-upstream-application-guide="group"]');
@@ -50,9 +64,22 @@ export default {
     await rowGuide.first().waitFor({ state: 'hidden' });
     assert.equal(await groupGuide.count(), 1);
     assert.equal(await rowGuide.count(), 0);
-    assert.equal(await groupGuide.getByRole('button').count(), ui.case === 'default' ? 1 : 0);
+    assert.equal(await groupGuide.getByRole('button').count(), ui.case === 'provider-no-link' ? 0 : 1);
     await ui.capture('provider-group');
     if (ui.case === 'provider-no-link') return;
+    if (ui.case === 'custom-copy') {
+      assert.match(await groupGuide.innerText(), /Complete the model training/);
+      const action = groupGuide.getByRole('button');
+      assert.equal(await action.getAttribute('title'), (await action.innerText()) + ' (console.example.com)');
+      await listbox.getByRole('option', { name: /GPT-6-SOL/ }).click();
+      await dialog.waitFor();
+      assert.match(await dialog.innerText(), /Read the onboarding checklist\.\s+Then apply for access/);
+      assert.match(await dialog.innerText(), /OpenAI-Codex/);
+      assert.match(await dialog.innerText(), /console\.example\.com/);
+      assert.equal(await dialog.getByRole('link').count(), 0);
+      await ui.capture('custom-guide-dialog');
+      return;
+    }
 
     await page.locator('[data-rail-item="all"]').click();
     await page.locator('[data-picker-sub-tab=":all"]').click();
@@ -79,14 +106,15 @@ export default {
     assert.equal(await groupGuide.count(), 0);
     assert.equal(await rowGuide.getByRole('button').count(), 1);
     await ui.capture('favorite-row-guides');
+    assert.equal(await rowGuide.getByRole('button').getAttribute('title'), null);
     await rowGuide.getByRole('button').click();
-    const dialog = page.getByRole('alertdialog');
     assert.equal(await dialog.count(), 0);
     assert.equal((await page.evaluate(() => window.upstreamAccessFixture.calls.external)).length, 1);
     const row = page.getByRole('option').filter({ hasText: 'GPT-6-SOL' }).first();
     await row.getByText('GPT-6-SOL', { exact: true }).click();
     await dialog.waitFor();
     assert.match(await dialog.innerText(), /GPT-6-SOL/);
+    assert.doesNotMatch(await dialog.innerText(), /OpenAI-Codex|console\.example\.com/);
     await ui.capture('apply-dialog');
     assert.deepEqual(await page.evaluate(() => window.upstreamAccessFixture.calls.unified), []);
   },

@@ -38,6 +38,10 @@ vi.mock('../../windowHiddenBroadcast.js', () => ({
 
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../../../shared/mcpAppRetentionFlag';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../../../shared/windowSlashCommands';
+import {
+  createVoiceGlobalShortcutSupportedArgument,
+  supportsGlobalVoiceShortcut,
+} from '../../../shared/voiceInputData';
 import { setHostClientMode } from '../../host-client-mode';
 import { createRightSidebarWindow } from '../window';
 import { createSidebarTabWindow } from '../../sidebar-tab-window/window';
@@ -65,8 +69,11 @@ describe('createRightSidebarWindow window state', () => {
   it.each([true, false])('passes the desktop mode to the sidebar preload (%s)', client => {
     setHostClientMode(client);
     createRightSidebarWindow();
+    const voiceShortcut = createVoiceGlobalShortcutSupportedArgument(
+      supportsGlobalVoiceShortcut(process.platform, process.env),
+    );
     expect(mocks.options.mock.lastCall?.[0].webPreferences.additionalArguments)
-      .toEqual(client ? [HOST_CLIENT_MODE_ARGUMENT] : []);
+      .toEqual(client ? [voiceShortcut, HOST_CLIENT_MODE_ARGUMENT] : [voiceShortcut]);
   });
 
   it.each([false, true])('passes retention v2 to the sidebar and detached tab preloads (%s)', enabled => {
@@ -79,7 +86,10 @@ describe('createRightSidebarWindow window state', () => {
     for (const [options] of mocks.options.mock.calls) {
       expect(options.webPreferences).toMatchObject({
         preload: expect.stringMatching(/(?:^|[/\\])sidebarWindowPreload\.js$/),
-        additionalArguments: enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : [],
+        additionalArguments: [
+          createVoiceGlobalShortcutSupportedArgument(supportsGlobalVoiceShortcut(process.platform, process.env)),
+          ...(enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
+        ],
       });
     }
   });

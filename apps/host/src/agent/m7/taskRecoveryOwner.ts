@@ -3,6 +3,7 @@ import type { Session } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../../../desktop/src/shared/agentKindConversion.js';
 import { PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../../desktop/src/shared/pluginTasks.js';
 import type { PluginTaskReceipt } from '../../../../desktop/src/main/maker-ipc/pluginTaskService.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbClient.js';
 import { withBotPermissionChange } from '../../../../desktop/src/main/maker-ipc/botPermissionDispatch.js';
 import { withSessionPermissionChange } from '../../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -11,6 +12,7 @@ import { createTaskWriteRecovery, type TaskRecoveryPorts } from '../../../../des
 import { recoverWindowTask } from '../../assembly/credentials-preferences-stage5.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { captureLocalWindow, type LocalWindowAuthority } from './localPreferencesOwner.js';
+import type { ColdTaskWriter } from './coldTaskWriterCore.js';
 
 type Mode = Parameters<TaskRecoveryPorts['confirm']>[2];
 type Database = NonNullable<ReturnType<TaskRecoveryPorts['database']>> & Pick<DbClient, 'query'>;
@@ -35,6 +37,7 @@ export interface TaskRecoveryRuntime {
 
 export interface TaskRecoveryOwnerPorts extends LocalWindowAuthority {
   runtime(): TaskRecoveryRuntime | null;
+  coldOrigin?(ctx: HostIpcHandlerContext, id: string, initial: boolean): ColdTaskWriter | undefined;
   assertOriginCurrent?(ctx: HostIpcHandlerContext): void;
   assertOriginReceipt?(ctx: HostIpcHandlerContext, receipt: PluginTaskReceipt): void;
   confirm(document: object, plugin: string, id: string, mode: Mode, check: () => void, ctx: HostIpcHandlerContext): Promise<boolean>;
@@ -51,7 +54,7 @@ interface TaskRow {
 }
 
 function deny(): never {
-  throw new Error('[PERMISSION_DENIED] Plugin task changed');
+  throwIpcError('PERMISSION_DENIED', 'Plugin task changed');
 }
 
 const rank = new Map([['plan', 0], ['ask', 1], ['default', 1], ['acceptEdits', 2], ['auto', 3], ['bypassPermissions', 4]]);
@@ -104,6 +107,7 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
     if (!runtime || runtime.userId !== ctx.owner.dataOwnerId) deny();
     const { client, clientEpoch, userId, gate } = runtime;
     const original = runtime.session(id);
+    let cold: ColdTaskWriter | undefined;
     const initialPermission = original?.permissionModeState;
     const installation = (plugin: string) => {
       const revision = runtime.approvedInstallRevision(plugin);
@@ -119,11 +123,19 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
       scope.assertStorageWritable();
       if (!sameRuntime()) deny();
     };
-    const deliver = () => {
+    const assertReplyAuthority = () => {
       scope.assertDelivery();
-      if (!sameRuntime() || runtime.gate !== gate || runtime.session(id) !== original ||
-          (original && (original.id !== id || original.getStatus() !== 'active')) ||
+      if (!sameRuntime() || runtime.gate !== gate ||
           (approved && installation(approved.plugin) !== approved.identity)) deny();
+    };
+    const deliver = () => {
+      assertReplyAuthority();
+      if (runtime.session(id) !== original) {
+        cold?.invalidate();
+        deny();
+      }
+      if (original && (original.id !== id || original.getStatus() !== 'active')) deny();
+      cold?.assertCurrent();
     };
     const write = () => {
       deliver();
@@ -136,8 +148,9 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
     let appliedMode: string | undefined;
     const check = () => (retry || initial !== undefined) && !committed ? write() : deliver();
     check();
+    let checkOuterReply = deliver;
     ctx.registerReplyCheck?.(() => {
-      try { deliver(); return true; } catch { return false; }
+      try { checkOuterReply(); return true; } catch { return false; }
     });
     const read = async (plugin: string) => {
       check();
@@ -168,7 +181,7 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
       write();
       await runtime.ensureQueueRestored(task);
       write();
-      if (mode === 'acceptEdits') {
+      if (cold || mode === 'acceptEdits') {
         if (await runtime.hasRuns(plugin, task)) deny();
         write();
         await runtime.drainPersistQueue(task);
@@ -178,9 +191,10 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
         if (input.length) deny();
       }
       const row = await read(plugin);
-      if (!original || !runtime.queueReadyAndEmpty(task) || original.isTurnRunning() ||
-          original.getTurnControlSnapshot().pendingInteractionCount || original.stablePermissionModeState?.mode !== row.permissionMode ||
-          (mode === 'acceptEdits' && (row.started !== null || row.ended !== null))) deny();
+      if (!runtime.queueReadyAndEmpty(task) || (!original && !cold)) deny();
+      if (original && (original.isTurnRunning() || original.getTurnControlSnapshot().pendingInteractionCount ||
+          original.stablePermissionModeState?.mode !== row.permissionMode)) deny();
+      if ((cold || mode === 'acceptEdits') && (row.started !== null || row.ended !== null)) deny();
     };
     const allowed = (mode: string, ceiling: string) => (rank.get(mode) ?? Infinity) <= (rank.get(ceiling) ?? -1);
     let persisted = false;
@@ -188,6 +202,10 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
       async tx(name, args, options, preSend) {
         if (persisted) {
           assertCompensationWritable();
+          if (cold) return cold.persist(args.mode, true, () => {
+            assertCompensationWritable();
+            preSend?.();
+          });
           return client.tx(name, args, options, () => {
             assertCompensationWritable();
             preSend?.();
@@ -197,7 +215,11 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
         if (!approved) deny();
         const config = runtime.configuration(approved.plugin);
         const needsConfig = config !== null && !allowed(args.mode, config.mode);
-        const result = await client.tx(name, args, options, () => {
+        const result = cold ? cold.persist(args.mode, false, () => {
+          write();
+          if (!runtime.queueReadyAndEmpty(id)) deny();
+          preSend?.();
+        }) : await client.tx(name, args, options, () => {
           write();
           if (!original || !initialPermission || original.permissionModeState.mode !== args.mode ||
               original.permissionModeState.generation !== initialPermission.generation + 1) deny();
@@ -211,6 +233,7 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
     };
     const task = createTaskWriteRecovery({
       gate, database: () => sameRuntime() ? database : null,
+      hasColdOrigin: () => !!cold,
       async receipt(taskId) {
         const [item] = await client.query<PluginTaskReceipt>(
           `SELECT id, plugin_id AS pluginId, operation, target_id AS targetId, request_key AS requestKey,
@@ -224,16 +247,19 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
         if (initial) ports.assertOriginReceipt?.(ctx, item);
         const identity = installation(item.pluginId);
         if (!identity) deny();
+        if (!original && ports.coldOrigin && !cold && gate.recoverable(JSON.stringify([item.pluginId, taskId]), identity))
+          throwIpcError('PERMISSION_DENIED', 'Task permission request changed');
         approved = { plugin: item.pluginId, identity, receipt: item };
         return { operation: 'create', pluginId: item.pluginId };
       },
       observation(task) {
-        if (!approved || !original || !initialPermission || ports.profileHoldGeneration() !== hold) deny();
+        const target = original ?? cold;
+        if (!approved || !target || (original && !initialPermission) || ports.profileHoldGeneration() !== hold) deny();
         const config = runtime.configuration(approved.plugin);
         return {
-          document: scope.document, bindings: [client, original, runtime, lease],
+          document: scope.document, bindings: [client, target, runtime, lease],
           receipt: approved.receipt, revision: task.revision,
-          generation: [ctx.nativeHostInstance, ctx.callerDocument, ctx.owner.ownerGeneration, hold, initialPermission.generation,
+          generation: [ctx.nativeHostInstance, ctx.callerDocument, ctx.owner.ownerGeneration, hold, initialPermission?.generation ?? 'cold',
             config?.revision, config?.mode],
         };
       },
@@ -259,14 +285,26 @@ function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
         runtime.publish(taskId, mode);
       },
     });
-    if (initial) {
-      await initial.checkTask();
-      write();
+    try {
+      if (!original) {
+        cold = ports.coldOrigin?.(ctx, id, !!initial);
+        if (cold && cold.client !== client) deny();
+        cold?.assertCurrent();
+      }
+      if (initial) {
+        await initial.checkTask();
+        write();
+      }
+      const result = initial
+        ? await task(id, false, check, deliver, initial)
+        : await recoverWindowTask(task, { ...scope, assertCurrent: check, assertDelivery: deliver }, id, retry);
+      deliver();
+      if (result.granted || (initial && !result.available)) cold?.retire();
+      if (initial && cold && (result.granted || result.available)) checkOuterReply = assertReplyAuthority;
+      return result;
+    } catch (error) {
+      if (initial || persisted) cold?.retire();
+      throw error;
     }
-    const result = initial
-      ? await task(id, false, check, deliver, initial)
-      : await recoverWindowTask(task, { ...scope, assertCurrent: check, assertDelivery: deliver }, id, retry);
-    deliver();
-    return result;
   };
 }

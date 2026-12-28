@@ -28,6 +28,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { findMcpAppBackdropColor } from './mcpAppBackdrop';
 import { createMcpAppIframeShell, type McpAppSandboxShell } from './mcpAppIframeShell';
+import { bindMcpAppCardRetention, createMcpAppCardVisibilityDelivery } from './mcpAppCardRetention';
 import {
   mcpAppSandboxCommand,
   mcpAppSandboxNotice,
@@ -35,8 +36,23 @@ import {
   type McpAppSandboxNotification,
 } from '../../../shared/mcpAppSandboxNotifications';
 import { getDraft } from '@/lib/composerDraftStore';
-import { getDataOwnerGeneration, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
+
+function mcpInitializeFailureKey(error: unknown):
+  | 'mcpApps.unauthorized'
+  | 'mcpApps.httpClientError'
+  | 'mcpApps.httpServerError'
+  | 'mcpApps.networkError'
+  | undefined {
+  const text = String(error);
+  if (!text.includes('MCP_APP_INITIALIZE_FAILED')) return undefined;
+  if (/\b401\b|unauthorized/.test(text)) return 'mcpApps.unauthorized';
+  if (text.includes('network_error')) return 'mcpApps.networkError';
+  if (text.includes('http_server_error')) return 'mcpApps.httpServerError';
+  if (/http_client_error|http_redirect/.test(text)) return 'mcpApps.httpClientError';
+  return undefined;
+}
 
 const appFailureCodes = new Set([
   'MCP_APP_FILES_LOCAL_ONLY', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'MCP_APP_REQUEST_FAILED', 'MCP_APP_SANDBOX_FAILED',
@@ -50,7 +66,7 @@ const appFailureCodes = new Set([
   'MCP_APP_OWNER_ONLY', 'MCP_APP_OWNER_UNAVAILABLE', 'MCP_APP_CONNECTION_CLOSED',
   'MCP_APP_CONNECTION_LIMIT', 'MCP_APP_INVALID_POLL', 'MCP_APP_CHANNEL_NOT_ALLOWED',
   'MCP_APP_INVALID_CSP_DOMAIN', 'MCP_PLUGIN_UNAVAILABLE', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED',
-  'CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_FOUND', 'UNKNOWN_CHANNEL', 'NOT_FOUND',
+  'MCP_APP_REMOTE_DEVICE_UNSUPPORTED', 'CHANNEL_NOT_ALLOWED', 'CHANNEL_NOT_FOUND', 'UNKNOWN_CHANNEL', 'NOT_FOUND',
 ]);
 const MCP_APP_DEFAULT_HEIGHT = 320;
 const MCP_APP_SIDEBAR_LOADING_HEIGHT = 48;
@@ -199,6 +215,9 @@ interface McpAppCardProps {
   sizing?: 'content' | 'fill' | 'sidebar-section';
   source?: McpAppResourceSource | 'session';
   pageSessionDeviceId?: string | null;
+  deviceId?: string | null;
+  targetDeviceId?: string | null;
+  remoteSessionDeviceId?: string | null;
   petSurface?: ComposerPetSurface;
   onPageReady?(ready: boolean): void;
   onManagePlugin?(): void;
@@ -222,15 +241,49 @@ export interface ComposerPetSurface {
   visibility(visible: boolean): void;
 }
 
+const noopSubscribe = () => () => {};
+const initialOwner: DataOwnerGeneration = { dataOwnerId: null, generation: 0 };
+const getInitialOwner = () => initialOwner;
+
 export function McpAppCard(props: McpAppCardProps) {
   const { t } = useTranslation();
-  const deviceId = useSyncExternalStore(
+  const stickyDeviceId = useSyncExternalStore(
     remoteProjectsStore.subscribe,
     () => props.source === 'session' ? props.pageSessionDeviceId ?? undefined
       : props.sessionId === null ? undefined : getStickySessionDeviceId(props.sessionId),
     () => undefined,
   );
-  if (isSharedTaskPeer(deviceId) && props.source !== 'session') {
+  const explicitTargetDeviceId = props.targetDeviceId || props.remoteSessionDeviceId || props.deviceId || undefined;
+  const deviceId = explicitTargetDeviceId ? undefined : stickyDeviceId;
+  const declaredSource = props.source === 'session' ? undefined : props.source;
+  const composerActionId = declaredSource?.composerAction?.id;
+  const retentionV2 = typeof window !== 'undefined' && window.electronAPI?.mcpAppRetentionV2 === true &&
+    deviceId === undefined && !composerActionId;
+  const owner = useSyncExternalStore(
+    retentionV2 ? subscribeDataOwnerGeneration : noopSubscribe,
+    retentionV2 ? getDataOwnerGeneration : getInitialOwner,
+    getInitialOwner,
+  );
+  const ownerGate = useRef<{ sourceKey: string; ownerId: string | null; invalidated: boolean }>({
+    sourceKey: '', ownerId: null, invalidated: false,
+  });
+  let nextGate: typeof ownerGate.current | undefined;
+  let ownerKey: string | undefined = '';
+  if (retentionV2) {
+    const sourceKey = JSON.stringify([props.sessionId, props.clientId, deviceId,
+      ...(explicitTargetDeviceId ? [explicitTargetDeviceId] : []),
+      declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
+    const previous = ownerGate.current.sourceKey === sourceKey ? ownerGate.current : { ownerId: null, invalidated: false };
+    const ownerId = previous.ownerId ?? owner.dataOwnerId;
+    const invalidated = previous.invalidated || (owner.dataOwnerId !== null && owner.dataOwnerId !== ownerId);
+    nextGate = { sourceKey, ownerId, invalidated };
+    const waitingForOwner = owner.dataOwnerId === null && (owner.generation !== 0 || ownerId !== null);
+    ownerKey = invalidated || waitingForOwner ? undefined : JSON.stringify([owner.dataOwnerId, owner.generation]);
+  }
+  useLayoutEffect(() => {
+    if (nextGate) ownerGate.current = nextGate;
+  }, [nextGate]);
+  if ((isSharedTaskPeer(deviceId) || explicitTargetDeviceId && isSharedTaskPeer(explicitTargetDeviceId)) && props.source !== 'session') {
     const title = props.title ? t('mcpApps.cardTitle', { title: props.title }) : t('mcpApps.appName');
     return (
       <section className="my-3 overflow-hidden rounded-xl border border-border" aria-label={title}>
@@ -244,10 +297,11 @@ export function McpAppCard(props: McpAppCardProps) {
       </section>
     );
   }
-  return <InteractiveMcpAppCard {...props} deviceId={deviceId} />;
+  if (ownerKey === undefined) return null;
+  return <InteractiveMcpAppCard key={ownerKey} {...props} deviceId={deviceId} targetDeviceId={explicitTargetDeviceId} retentionV2={retentionV2} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content' }: McpAppCardProps & { deviceId?: string }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, targetDeviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', retentionV2 }: McpAppCardProps & { deviceId?: string; targetDeviceId?: string; retentionV2: boolean }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -255,22 +309,30 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const declaredSource = isPageSession ? undefined : source;
   const composerActionId = declaredSource?.composerAction?.id;
   const localPlugin = deviceId === undefined && Boolean(plugin || source);
+  const retentionDisplay = useRef<ReturnType<typeof bindMcpAppCardRetention> | undefined>(undefined);
   const pageReady = useRef(onPageReady); pageReady.current = onPageReady;
   const card = useRef<HTMLDialogElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<McpAppController | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
   const navigationRecovery = useRef<{ key: string; at: number; stopped?: true; reopenFullscreen?: boolean } | undefined>(undefined);
-  const navigationRecoveryKey = JSON.stringify([sessionId, clientId, deviceId, declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
-  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
+  const navigationRecoveryKey = JSON.stringify([sessionId, clientId, deviceId,
+    ...(targetDeviceId ? [targetDeviceId] : []), declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
+  const mountedNavigationKey = useRef<string | undefined>(undefined);
+  const pendingNavigationClose = useRef<{ key: string; controller: McpAppController } | undefined>(undefined);
+  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer' | 'mcpApps.remoteDeviceUnsupported' | 'mcpApps.unauthorized' | 'mcpApps.httpClientError' | 'mcpApps.httpServerError' | 'mcpApps.networkError'>();
   const [loading, setLoading] = useState(true);
   const heights = desktopMcpAppHeights;
-  const heightKey = JSON.stringify([deviceId ?? null, sessionId, clientId]);
+  const heightKey = JSON.stringify(targetDeviceId
+    ? [deviceId ?? null, targetDeviceId, sessionId, clientId]
+    : [deviceId ?? null, sessionId, clientId]);
   const rememberLayout = !source && sizing === 'content' && chrome === 'card';
   const sidebarSection = sizing === 'sidebar-section';
   const sidebarHeights = sidebarSection ? desktopSidebarMcpAppHeights : undefined;
   const sidebarHeightKey = sidebarSection
-    ? JSON.stringify([deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
+    ? JSON.stringify(targetDeviceId
+      ? [deviceId ?? null, targetDeviceId, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement]
+      : [deviceId ?? null, sessionId, clientId, declaredSource?.instanceId, declaredSource?.viewId, composerPlacement])
     : undefined;
   const [height, setHeight] = useState<number>();
   const [mode, setMode] = useState('inline');
@@ -319,6 +381,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       const wasVisible = visibleRef.current;
       visibleRef.current = next;
       if (next) retainedWindowToClose.current = undefined;
+      if (retentionV2) {
+        retentionDisplay.current?.observe({
+          windowVisible, regionVisible, intersecting, wasVisible, localPlugin,
+          revealed: revealedRef.current, eligible: !petSurface && !composerActionId, resource: !!source,
+        }, lastInteractionAt.current);
+        setVisible(next);
+        return;
+      }
       const entry = retainedLocalViews.get(retentionKey);
       const retainHiddenWindow = localPlugin && !windowVisible && revealedRef.current && (wasVisible || entry !== undefined);
       if (!petSurface && (wasVisible || entry) && !composerActionId && !next && (windowVisible || retainHiddenWindow) && !(windowVisible && entry?.windowHidden) && regionVisible && deviceId === undefined && controllerRef.current?.document) {
@@ -352,16 +422,26 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       document.removeEventListener('visibilitychange', update);
       stopWindowHidden?.();
       stopRegions();
-      forgetRetainedLocalView(retentionKey);
+      if (!retentionV2) forgetRetainedLocalView(retentionKey);
       visibleRef.current = false;
     };
-  }, [deviceId, retentionKey, composerActionId, petSurface, localPlugin, !!source]);
+  }, [deviceId, retentionKey, composerActionId, petSurface, localPlugin, !!source, retentionV2]);
+
+  useLayoutEffect(() => {
+    if (!retentionV2) return;
+    mountedNavigationKey.current = navigationRecoveryKey;
+    return () => {
+      mountedNavigationKey.current = undefined;
+      pendingNavigationClose.current = undefined;
+    };
+  }, [navigationRecoveryKey, retentionV2]);
 
   useLayoutEffect(() => {
     const element = root.current;
     if (!element || !enabled ||
         (navigationRecovery.current?.key === navigationRecoveryKey && navigationRecovery.current.stopped)) return;
-    if (!visibleRef.current) { setRetained(false); return; }
+    if (retentionV2 && pendingNavigationClose.current?.key === navigationRecoveryKey) return;
+    if (!visibleRef.current) { setRetained(false); setVisible(false); return; }
     const recovery = navigationRecovery.current;
     const restoreFullscreen = recovery?.key === navigationRecoveryKey && recovery.reopenFullscreen && mode === 'fullscreen';
     if (recovery?.reopenFullscreen) recovery.reopenFullscreen = false;
@@ -372,6 +452,12 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     setCanFullscreen(false);
     let disposed = false;
     let closeRetainedWindow = false;
+    let navigationLost = false;
+    let sandboxWindowPaused = false;
+    let pausedResumeEpoch = 0;
+    let pausedResumeSucceeded = false;
+    let ordinaryClosing = false;
+    let closeHandshakeSent = false;
     let revealedFrame = false;
     let initialized = false;
     let resultDelivered = Boolean(source || sessionId === null);
@@ -421,6 +507,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const heightGuard = new McpAppHeightGuard(() => createLogger('mcp-apps').warn('App height feedback loop bounded'));
     heightGuard.resize(openingWidth);
     let shell: McpAppSandboxShell | undefined;
+    let displayRetention: ReturnType<typeof bindMcpAppCardRetention> | undefined;
     let localViewId: string | undefined;
     let disconnectPet: (() => void) | undefined;
     const connectPet = () => {
@@ -428,9 +515,18 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       disconnectPet = petSurface.connect(event => {
         if (!disposed && visibleRef.current) shell?.send({ type: mcpAppSandboxCommand.composerPet, version: 1, event });
       });
-      pageReady.current?.(true);
     };
-    setSandboxWindowPaused.current = paused => shell?.send({ type: mcpAppSandboxCommand.windowPaused, paused });
+    const invalidatePausedResume = () => {
+      pausedResumeEpoch++;
+      pausedResumeSucceeded = false;
+    };
+    const pauseSandboxWindow = (paused: boolean) => {
+      invalidatePausedResume();
+      if (!shell) return;
+      sandboxWindowPaused = paused;
+      shell.send({ type: mcpAppSandboxCommand.windowPaused, paused });
+    };
+    setSandboxWindowPaused.current = pauseSandboxWindow;
     const paintFrameBackdrop = () => {
       if (!petSurface) shell?.paintBackdrop(findMcpAppBackdropColor(element));
     };
@@ -440,7 +536,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     };
     const draftResourceKey = (key: string) => composerPlacement ? JSON.stringify([composerPlacement, key]) : key;
     const draftOwner = getDataOwnerGeneration();
-    const stopComposerAttachment = !isPageSession && deviceId === undefined && sessionId !== null
+    const stopComposerAttachment = !isPageSession && deviceId === undefined && targetDeviceId === undefined && sessionId !== null
       ? window.electronAPI?.maker?.onMcpAppComposerAttachment?.((payload) => {
           if (payload.sessionId !== sessionId || payload.viewId !== localViewId) return;
           const sameOwner = isDataOwnerIdCurrent(draftOwner);
@@ -456,17 +552,50 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           });
         })
       : undefined;
-    const invoke: AppInvoker = (id, input) =>
-      window.electronAPI.maker.mcpApps(id, deviceId ? { ...input, deviceId }
+    const finishPausedResumeClose = () => {
+      if (!ordinaryClosing || !pausedResumeSucceeded || closeHandshakeSent || closeRetainedWindow ||
+          !sandboxWindowPaused || !shell || navigationLost || !isDataOwnerGenerationCurrent(draftOwner)) return;
+      closeHandshakeSent = true;
+      pausedResumeSucceeded = false;
+      shell.send({ type: mcpAppSandboxCommand.closeRetained });
+    };
+    const invoke: AppInvoker = (id, input) => {
+      if (input.op === 'suspend') invalidatePausedResume();
+      const epoch = input.op === 'resume' && sandboxWindowPaused && shell ? pausedResumeEpoch : undefined;
+      const result = window.electronAPI.maker.mcpApps(id,
+        targetDeviceId && input.op === 'open-resource' ? { ...input, deviceId: targetDeviceId }
+        : deviceId ? { ...input, deviceId }
         : localPlugin && input.op === 'wait-for-view-slot' ? { ...input, yieldRetainedPluginView: true }
         : closeRetainedWindow && input.op === 'teardown' ? { ...input, retentionRelease: true } : input);
+      if (epoch === undefined) return result;
+      return result.then(value => {
+        if (epoch === pausedResumeEpoch && sandboxWindowPaused && shell) {
+          pausedResumeSucceeded = true;
+          finishPausedResumeClose();
+        }
+        return value;
+      });
+    };
+    const visibilityDelivery = retentionV2 ? createMcpAppCardVisibilityDelivery(invoke) : undefined;
     const fail = (error: unknown) => {
-      if (!disposed && !composerActionId && error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') {
+      const lost = error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED';
+      if (lost) navigationLost = true;
+      if (!disposed && !composerActionId && lost) {
+        if (retentionV2) {
+          if (pendingNavigationClose.current?.controller === controller) return;
+          pendingNavigationClose.current = { key: navigationRecoveryKey, controller };
+          displayRetention?.dispose();
+          if (retentionDisplay.current === displayRetention) retentionDisplay.current = undefined;
+        }
         const now = performance.now();
         const previous = navigationRecovery.current;
         const available = previous?.key !== navigationRecoveryKey || now - previous.at >= 30_000;
         void controller.close().then(() => true, confirmsMcpAppViewGone).then(released => {
-          if (disposed || !isDataOwnerIdCurrent(draftOwner)) return;
+          if (retentionV2) {
+            if (pendingNavigationClose.current?.controller !== controller) return;
+            pendingNavigationClose.current = undefined;
+            if (mountedNavigationKey.current !== navigationRecoveryKey || !isDataOwnerGenerationCurrent(draftOwner)) return;
+          } else if (disposed || !isDataOwnerIdCurrent(draftOwner)) return;
           if (released && available && visibleRef.current) {
             navigationRecovery.current = { key: navigationRecoveryKey, at: now, reopenFullscreen: modeRef.current === 'fullscreen' };
             dispose();
@@ -476,7 +605,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           }
           if (!released || !available) {
             navigationRecovery.current = { key: navigationRecoveryKey, at: now, stopped: true };
-            failView(error);
+            failView(error, retentionV2);
           } else {
             dispose();
           }
@@ -486,21 +615,22 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       failView(error);
     };
-    const failView = (error: unknown) => {
-      if (!disposed) {
+    const failView = (error: unknown, confirmedNavigationFailure = false) => {
+      if (!disposed || confirmedNavigationFailure) {
         logAppFailure(error, phase, sessionId, clientId);
         setLoading(false);
         if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
         else if (isPageSession && /MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) setError('mcpApps.sessionUninstalled');
         else if (/\bMCP_APP_INVALID_CSP_DOMAIN\b/.test(String(error))) setError('mcpApps.invalidCspDomain');
-        else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error));
+        else if (/\bMCP_APP_REMOTE_DEVICE_UNSUPPORTED\b/.test(String(error))) setError('mcpApps.remoteDeviceUnsupported');
+        else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpInitializeFailureKey(error) ?? mcpAppFailureKey(error));
         setMode('inline');
         dispose();
         unavailableRef.current?.();
       }
     };
     const controller = new McpAppController(
-      invoke,
+      visibilityDelivery?.invoke ?? invoke,
       sessionId,
       clientId,
       message => shell?.postProxyRpc(message),
@@ -508,7 +638,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (disposed) return;
         if (message.method === mcpAppSandboxNotice.handshakeStarted) {
           if (composerActionId && handshakeStarted) { fail(new Error('MCP_APP_VIEW_UNAVAILABLE')); return; }
-          if (petSurface) { disconnectPet?.(); disconnectPet = undefined; initialized = false; pageReady.current?.(false); }
+          if (petSurface) { disconnectPet?.(); disconnectPet = undefined; initialized = false; }
           handshakeStarted = true;
           if (isPageSession) initialized = false;
         }
@@ -557,11 +687,17 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     setError(undefined);
     if (!restoreFullscreen) setMode('inline');
     const receiveNotification = (message: McpAppSandboxNotification) => {
+      if (message.method === mcpAppSandboxNotice.failed && message.params?.code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED')
+        navigationLost = true;
       if (message.method === mcpAppSandboxNotice.interaction) {
         if (localPlugin && !disposed && visibleRef.current && revealedRef.current) lastInteractionAt.current = Date.now();
         return;
       }
       if (message.method === mcpAppSandboxNotice.hiddenActivity) {
+        if (retentionV2) {
+          displayRetention?.hiddenActivity();
+          return;
+        }
         const entry = retainedLocalViews.get(retentionKey);
         if (entry?.windowHidden) {
           forgetRetainedLocalView(retentionKey);
@@ -606,10 +742,20 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       if (isPageSession && sessionReady) pageReady.current?.(true);
       setLoading(false);
     };
-    const readContext = () => ({ ...hostContext(localeRef.current, element, fixedRef.current),
-      ...(contextSourceRef.current || petSurface ? { cindy: {
-        ...contextSourceRef.current?.read(), ...(petSurface ? { composerPet: true } : {}),
-      } } : {}) });
+    const readContext = () => {
+      const source = contextSourceRef.current?.read() as Record<string, unknown> | undefined;
+      const sourceContext = source?.context && typeof source.context === 'object' && !Array.isArray(source.context)
+        ? source.context as Record<string, unknown> : undefined;
+      const cindy = targetDeviceId
+        ? { ...(source ?? {}), context: { ...(sourceContext ?? {}),
+            ...(sessionId !== null && sourceContext?.sessionId === undefined ? { sessionId } : {}),
+            deviceId: targetDeviceId } }
+        : source;
+      return { ...hostContext(localeRef.current, element, fixedRef.current),
+        ...(cindy || petSurface ? { cindy: {
+          ...cindy, ...(petSurface ? { composerPet: true } : {}),
+        } } : {}) };
+    };
     let lastContext = '';
     let queued = false;
     let sending = false;
@@ -718,6 +864,22 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           onProxyReady: resourceUrl => controller.sandboxReady(resourceUrl),
           onProxyRpc: message => controller.receive(message),
         });
+        if (visibilityDelivery) {
+          displayRetention = bindMcpAppCardRetention({
+            controller, viewId: localViewId, owner: draftOwner, setRetained,
+            deliverVisibility: visibilityDelivery.deliver,
+            isVisible: () => visibleRef.current,
+            pauseWindow: pauseSandboxWindow,
+            waitForRelease: entry => window.electronAPI.maker.mcpApps(sessionId, {
+              op: 'wait-for-retention-release', viewId: entry.viewId, offscreenSince: entry.offscreenSince,
+              lastInteractionAt: entry.lastInteractionAt, ...(entry.windowHidden ? { windowHidden: true } : {}),
+            }),
+            onResumed: () => updateContextRef.current?.(),
+            onResumeFailed: () => { setRetained(false); setVisible(false); },
+            onRetainedClose: () => { retainedWindowToClose.current = controller; },
+          });
+          retentionDisplay.current = displayRetention;
+        }
         shell.mount(element);
         maxTimer = setTimeout(reveal, 1_500);
       })
@@ -732,7 +894,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     });
     const sizeObserver = new ResizeObserver(update);
     sizeObserver.observe(element);
-    function dispose() {
+    function dispose(ordinaryCleanup = false) {
       if (disposed) return;
       disposed = true;
       disconnectPet?.();
@@ -740,7 +902,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       pageReady.current?.(false);
       waitingObserver?.disconnect();
       firstIntersection?.(false);
-      forgetRetainedLocalView(retentionKey);
+      if (retentionV2) {
+        displayRetention?.dispose();
+        retentionDisplay.current = undefined;
+      } else forgetRetainedLocalView(retentionKey);
       updateContextRef.current = undefined;
       setSandboxWindowPaused.current = undefined;
       clearTimeout(revealTimer); clearTimeout(staticTimer); clearTimeout(maxTimer); clearTimeout(heightFallbackTimer);
@@ -748,8 +913,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       controllerRef.current = undefined;
       if (retainedWindowToClose.current === controller) {
         retainedWindowToClose.current = undefined;
-        closeRetainedWindow = true;
-        shell?.send({ type: mcpAppSandboxCommand.closeRetained });
+        if (!retentionV2 || isDataOwnerGenerationCurrent(draftOwner)) {
+          closeRetainedWindow = true;
+          shell?.send({ type: mcpAppSandboxCommand.closeRetained });
+        }
+      }
+      if (ordinaryCleanup && !closeRetainedWindow) {
+        ordinaryClosing = true;
+        finishPausedResumeClose();
       }
       controller.prepareNativeClose();
       unsubscribeContext?.();
@@ -763,15 +934,20 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         .catch(() => {})
         .finally(() => {
           stopComposerAttachment?.();
+          invalidatePausedResume();
           shell?.dispose();
           shell = undefined;
         });
     }
-    return dispose;
-  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, petSurface, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey, navigationRecoveryKey]);
+    return () => dispose(true);
+  }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, targetDeviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, petSurface, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey, navigationRecoveryKey, retentionV2]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
+    if (retentionV2) {
+      retentionDisplay.current?.commitVisibility(visible);
+      return;
+    }
     if (!controller || deviceId !== undefined || !enabled) return;
     if (retained && !visible) {
       const entry = retainedLocalViews.get(retentionKey);
@@ -792,12 +968,16 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }).catch(() => release());
     } else {
       void controller.resume().then(() => {
-        if (visibleRef.current) { setSandboxWindowPaused.current?.(false); updateContextRef.current?.(); }
+        if (controllerRef.current === controller && visibleRef.current) {
+          setSandboxWindowPaused.current?.(false);
+          updateContextRef.current?.();
+        }
       }).catch(() => {
+        if (controllerRef.current !== controller) return;
         forgetRetainedLocalView(retentionKey); setRetained(false); setVisible(false);
       });
     }
-  }, [enabled, retained, visible, deviceId, localPlugin, sessionId, retentionKey]);
+  }, [enabled, retained, visible, deviceId, localPlugin, sessionId, retentionKey, retentionV2]);
 
   useEffect(() => {
     if (visibleRef.current) updateContextRef.current?.();
@@ -824,13 +1004,14 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     void controllerRef.current?.displayMode('inline').catch((error) => logAppFailure(error, 'exit-fullscreen', sessionId, clientId));
   };
   const retry = () => {
+    if (retentionV2) pendingNavigationClose.current = undefined;
     navigationRecovery.current = undefined;
     setAttempt(value => value + 1);
   };
   const showSpinner = loading && visible && !revealed;
   const pluginUnavailable = isPageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
-  const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer';
+  const canRetryHere = error && error !== 'mcpApps.openOnPluginComputer' && error !== 'mcpApps.remoteDeviceUnsupported';
   const frameHeight = height ?? (rememberLayout ? mcpAppInitialHeight(initialHeight) : undefined) ?? MCP_APP_DEFAULT_HEIGHT;
   const sidebarHeight = height ?? MCP_APP_SIDEBAR_LOADING_HEIGHT;
   const frameMount = (

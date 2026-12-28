@@ -146,8 +146,11 @@ export function collectMobileMessageGalleryImages(
       case 'agent_task':
         break;
       case 'fork_origin':
+      case 'history_gap':
         break;
       case 'bot_started_tasks':
+        break;
+      case 'turn_changes':
         break;
       case 'pending_send':
         item.thumbs.forEach((thumb, slot) => {
@@ -259,7 +262,7 @@ export function collectMobileMessageAttachmentPayloads(
           ),
         ),
       );
-    for (const file of message.files ?? []) payloads.push(buildFilePayload(file.title, file.url));
+    for (const file of message.files ?? []) payloads.push(buildFilePayload(file.name ?? file.title, file.url));
     for (const media of message.media ?? [])
       payloads.push(
         buildMediaPayload(
@@ -273,7 +276,7 @@ export function collectMobileMessageAttachmentPayloads(
       visitMessage(row.message);
     else if (row.type === "tool_media") {
       const files = new Map(row.tools.flatMap(tool => tool.files ?? []).map(file => [file.url, file]));
-      for (const file of files.values()) payloads.push(buildFilePayload(file.title, file.url));
+      for (const file of files.values()) payloads.push(buildFilePayload(file.name ?? file.title, file.url));
       const media = new Map(row.tools.flatMap(tool => tool.media ?? []).map(value => [value.url, value]));
       for (const value of media.values()) payloads.push(buildMediaPayload(value, value.title ?? payloadMediaKindLabel(value.kind)));
     } else if (row.type === "tool_group") row.tools.forEach(visitMessage);

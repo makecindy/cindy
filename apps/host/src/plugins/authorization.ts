@@ -8,7 +8,7 @@ import { GhostSetupCoordinator } from '../../../desktop/src/main/cindy-brain/gho
 import { GhostSetupInteractionBridge } from '../../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { withGhostOauthMutationLock } from '../../../desktop/src/main/cindy-brain/ghostOauthMutationLock.js';
 import { cancelActiveGhostOauthFlow } from '../../../desktop/src/main/cindy-brain/ghostOauthFlow.js';
-import { createGhostOauthBrokerClient } from '../../../desktop/src/main/cindy-brain/ghostOauthBroker.js';
+import { createGhostOauthBrokerClient, UPSTREAM_REJECTION_CODES } from '../../../desktop/src/main/cindy-brain/ghostOauthBroker.js';
 import { parseOauthConnectSecretKey } from '../../../desktop/src/main/cindy-brain/ghostSetupStatus.js';
 import { mapGhostOauthConnectError } from '../../../desktop/src/main/cindy-brain/ghostOauthSetupError.js';
 import { executeGhostSetupInlineSubmission } from '../../../desktop/src/main/cindy-brain/ghostSetupInlineExecutorCore.js';
@@ -102,7 +102,7 @@ export function createHostPluginAuthorization(options: {
       apiPost: (path, body) => {
         assertCurrent();
         if (held()) throw heldCredentialError(heldWhat);
-        return account.post('oauthBrokerApiBaseUrl', path, body);
+        return account.post('oauthBrokerApiBaseUrl', path, body, [...UPSTREAM_REJECTION_CODES]);
       }, logger: log,
     }),
     resolveBrokerPublicUrl: brokerPublicUrl,
@@ -140,7 +140,7 @@ export function createHostPluginAuthorization(options: {
     };
   };
   const connections = new GhostConnectionManager({ vault: {
-    read: secret.readGhostSecret, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
+    read: secret.readGhostSecret, readStrict: secret.readGhostSecretStrict, store: secret.storeGhostSecret, remove: secret.removeGhostSecret,
     revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });

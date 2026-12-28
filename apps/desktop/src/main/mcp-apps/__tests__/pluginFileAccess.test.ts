@@ -1,9 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, open, writeFile, rm, symlink } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 vi.mock('../../cindy-media/ledger.js', () => ({ ghostCanRead: vi.fn(async () => false) }));
+import { ghostCanRead } from '../../cindy-media/ledger.js';
 import { createPluginFileAccess } from '../pluginFileAccess.js';
+import { createPluginFileAccessCore } from '../pluginFileAccessCore.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -54,6 +56,21 @@ it('does not read another plugin, an arbitrary URL or an unowned media hash', as
     expect(await access.describe(instance, uri)).toBeNull();
     expect((await access.read(instance, uri, new Request('https://card/file'))).status).toBe(404);
   }
+});
+it('hands a stored SVG original to a card without scripts or network access', async () => {
+  const { file } = await fixture();
+  vi.mocked(ghostCanRead).mockResolvedValueOnce(true);
+  const access = createPluginFileAccessCore({
+    resolveSafe: () => ({ hash: 'b'.repeat(64) }),
+    openBlobFile: async () => ({ file: await open(file, 'r'), totalSize: 10, mimeType: 'image/svg+xml' }),
+  }, { libraryPath: async () => file, libraryMime: () => 'image/svg+xml' });
+  const read = (uri: string) => access.read('plugin', uri, new Request('https://card/file'));
+  const stored = await read(`cindy-media://blobs/${'b'.repeat(64)}.svg`);
+  expect(await stored.text()).toBe('0123456789');
+  expect(stored.headers.get('Content-Security-Policy')).toMatch(/^sandbox; default-src 'none';/);
+  const own = await read('library:drawing.svg');
+  expect(await own.text()).toBe('0123456789');
+  expect(own.headers.has('Content-Security-Policy')).toBe(false);
 });
 it('rejects deleted files and symlink replacements instead of following them', async () => {
   const { access, root, file } = await fixture();

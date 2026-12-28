@@ -108,6 +108,30 @@ export function ShareMemberMenu({
   );
 }
 
+export function ShareOwnerMenu({ onOpen, disabled }: { onOpen: (trigger: HTMLButtonElement | null) => void; disabled?: boolean }) {
+  const { t } = useTranslation();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const label = t('providerShare.manage.members.moreAria', { name: t('providerShare.insights.you') });
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Tip text={label}>
+          <button ref={triggerRef} type="button" aria-label={label} disabled={disabled}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50">
+            <MoreHorizontal size={18} />
+          </button>
+        </Tip>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem disabled={disabled} onClick={() => onOpen(triggerRef.current)}>
+          <Gauge size={18} className="mr-2.5" />
+          {t('providerShare.memberTokenLimit.menuItem')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function ShareMemberReshares({
   member,
   actions,

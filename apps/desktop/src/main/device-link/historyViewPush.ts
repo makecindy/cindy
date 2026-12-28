@@ -15,7 +15,7 @@ export function isDeferredHistoryPush(channel: string, payload: unknown, toolNam
     if (!row) return false;
     if (row.role === 'thinking') return true;
     const content = record(row.content);
-    if (row.role === 'tool_use') return isHistoryDetailTool(String(content?.toolName ?? ''));
+    if (row.role === 'tool_use') return isHistoryDetailTool(String(content?.toolName ?? ''), content?.input);
     if (row.role !== 'tool_result' || hasVisibleHistoryResult(row.content) || typeof row.toolUseId !== 'string') return false;
     const name = toolName(row.toolUseId);
     return isHistoryDetailTool(name) && !showsGeneratedImages(name, row.content);
@@ -25,7 +25,7 @@ export function isDeferredHistoryPush(channel: string, payload: unknown, toolNam
   const data = record(event?.data);
   if (!event || !data || data.isError === true) return false;
   if (event.type === 'thinking') return true;
-  if (event.type === 'tool_use') return isHistoryDetailTool(String(data.toolName ?? ''));
+  if (event.type === 'tool_use') return isHistoryDetailTool(String(data.toolName ?? ''), data.input);
   if (event.type !== 'tool_result' && event.type !== 'tool_result_full') return false;
   if ([push.resolvedContent, data.summary, data.fullText].some(hasVisibleHistoryResult)) return false;
   const ids = typeof data.toolUseId === 'string' ? [data.toolUseId] : data.toolUseIds;

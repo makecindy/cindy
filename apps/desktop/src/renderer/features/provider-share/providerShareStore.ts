@@ -7,7 +7,11 @@ import {
   type ProviderShareReceived,
 } from '@cindy/device-link';
 
-import { hasDeviceProvidersInterest, hasSubscriptionShareCatalog, isSubscriptionShareCatalogStale } from '@/hooks/useDeviceProviders';
+import {
+  hasDeviceProvidersInterest,
+  hasSubscriptionShareCatalog,
+  isSubscriptionShareCatalogStale,
+} from '@/hooks/useDeviceProviders';
 import { hasDeviceCapabilitiesInterest } from '@/hooks/useAgentCapabilities';
 import {
   evictRemotePluginEngines,
@@ -16,6 +20,7 @@ import {
   prefetchRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
 import { refreshRemoteCatalogSnapshot, wasShareCatalogRecovered } from '@/lib/remoteCatalogSnapshot';
+import { clearRoutedCatalogNegativeCacheForAgentDevice } from '@/lib/routedCatalogAvailability';
 import { createLogger } from '@/lib/logger';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { getProviderShareFavoriteRegions, reconcileProviderShareFavorites } from '@/state/providerShareFavorites';
@@ -285,8 +290,10 @@ function invalidateShareCatalogs(
       continue;
     }
     if (options?.retireShareIds?.has(shareId)) void refreshRemoteCatalogSnapshot(deviceId, revokedCatalog, { retireOnly: true }).catch(() => undefined);
-    else if (mustClear || !recovered(deviceId)) void refreshRemoteCatalogSnapshot(deviceId, mustClear ? revokedCatalog : undefined)
-      .catch(() => undefined);
+    else if (mustClear || !recovered(deviceId)) {
+      if (!mustClear) clearRoutedCatalogNegativeCacheForAgentDevice(deviceId);
+      void refreshRemoteCatalogSnapshot(deviceId, mustClear ? revokedCatalog : undefined).catch(() => undefined);
+    }
   }
   for (const shareId of removed) {
     const deviceId = providerShareAgentDeviceId(shareId);

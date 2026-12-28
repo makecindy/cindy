@@ -11,7 +11,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { chromium } from 'playwright-core';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, HOST_WINDOW_KEY_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, HOST_WINDOW_KEY_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -19,6 +19,8 @@ import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { HOST_PLUGIN_UI_ALIAS, createHostPluginUiWindowRelay } from '../../../desktop/src/main/host-window-adapters/hostPluginUiWindowCore.js';
 import { createHostWindowRoles, nativeWindowPublicKeySpki } from '../../../desktop/src/main/hostWindowRoleCore.js';
+import { isMcpAppHostBusy } from '../../../desktop/src/main/mcp-apps/ipcFailure.js';
+import { localAgentRegistration } from '../../../desktop/src/main/local-agent/attachedCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
@@ -31,6 +33,7 @@ import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIde
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWindowKeyBinding, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
+import { createHostWriteAdmission, markProfileHold } from '../agent/profile-hold.js';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostGhostManager } from '../plugins-installed.js';
@@ -40,9 +43,11 @@ import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { pluginUiFamily } from './plugin-ui.js';
-import { createPluginUiSubscriber } from './wiring/plugins.js';
+import { createPluginUiAppInvoker, createPluginUiSubscriber } from './wiring/plugins.js';
+import type { PluginAppWindow } from '../plugins/pluginWindowAppsCore.js';
 
 const CHANNEL = 'plugin-ui:native-interest';
+const APP_CHANNEL = 'plugin-ui:views';
 const entries = HOST_IPC_FAMILIES['plugin-ui']!;
 const lifetime = 'internal:document-lifetime';
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
@@ -148,12 +153,14 @@ async function createFixture(context: TestContext) {
   assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
 
-  const state = { held: false };
+  let held = false;
+  const admission = createHostWriteAdmission(() => held ? 'HOST_PROFILE_IN_USE_BY_DESKTOP: plugin ui fixture hold' : null, () => false);
+  const state = { refused: 0, get held() { return held; }, set held(next) { if (next && !held) markProfileHold(); held = next; } };
   const delivered: unknown[] = [];
   let bridge: ReturnType<typeof createGhostPageBridge> | undefined;
   const pages = installPageSubstitute(context, message => { delivered.push(message); bridge?.deliver(message); });
   const eventHub = createEventHub();
-  const assertWritable = () => { if (state.held) throw new Error('HOST_PROFILE_IN_USE_BY_DESKTOP: plugin ui fixture hold'); };
+  const assertWritable = () => { if (admission.reason()) state.refused += 1; admission.assertWritable(); };
   const runtime = await createHostPluginRuntime({
     profileDir: profile, ownerId, manager, log: silentLog, isProfileHeld: () => state.held, assertWritable,
     assets: { bridgeSource: '', executablePath: undefined, nodeWorker: '', libraryWorker: '', close: async () => {} },
@@ -180,21 +187,33 @@ async function createFixture(context: TestContext) {
   await attachPage();
 
   const token = randomUUID();
-  const hostCalls = { subscribe: 0, hold: undefined as Promise<void> | undefined };
+  const hostCalls = { subscribe: 0, hold: undefined as Promise<void> | undefined, app: undefined as Promise<void> | undefined };
+  const appCalls: Array<{ window: PluginAppWindow; request: { action: string } }> = [];
   let instanceId = 'plugin-ui-fixture';
   let server!: ReturnType<typeof createHostServer>;
   let port = 0;
   async function boot(nextInstance: string, keyMode: 'paired' | 'header') {
     instanceId = nextInstance;
     const confirmations = createHostConfirmations({ current: () => true, onRegistered() {} });
-    const lease = { assertCurrent() { if (state.held) throw new Error('held'); } };
+    const lease = { assertCurrent() { if (admission.reason()) throw new Error('held'); } };
     const services = {
       plugins: runtime,
-      targetedConfirmations: confirmations,
-      captureDocument: (request: never) => state.held ? null : confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
+      get targetedConfirmations() { return admission.reason() ? null : confirmations; },
+      hostWriteRefusal: admission.reason,
+      pluginGateway: { windowApps: { async invoke(window: PluginAppWindow, request: unknown) {
+        window.assertCurrent();
+        appCalls.push({ window, request: request as { action: string } });
+        const gate = hostCalls.app;
+        hostCalls.app = undefined;
+        await gate;
+        window.assertCurrent();
+        return { calls: appCalls.length };
+      } } },
+      captureDocument: (request: never) => admission.reason() ? null : confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
     };
     const subscribe = createPluginUiSubscriber(services as never);
     const sources = {
+      invokePluginUiApp: createPluginUiAppInvoker(services as never),
       subscribePluginUi(args: readonly unknown[], request: never) {
         hostCalls.subscribe += 1;
         const gate = hostCalls.hold;
@@ -263,6 +282,7 @@ async function createFixture(context: TestContext) {
       sendToWindow: (_win, channel, payload) => { assert.equal(channel, 'plugin-ui:state'); received.push(payload as Frame); },
     });
     const frames: Array<Record<string, unknown>> = [];
+    const pushes: Array<{ channel: string; payload: Record<string, unknown> }> = [];
     const ready = Promise.withResolvers<void>();
     const events = startHostEventStream({
       confirmations: true, pluginUi: options.pluginUi ?? true,
@@ -270,6 +290,7 @@ async function createFixture(context: TestContext) {
       open: (query, signal) => fetch(`${baseUrl}/events${query}`, { headers, signal }),
       onError: ready.reject,
       onEvent(event) {
+        if (event.type === 'plugin_push') pushes.push(event as never);
         if (event.type !== 'plugin_ui_state') return;
         frames.push(event);
         relay(event as never);
@@ -301,6 +322,12 @@ async function createFixture(context: TestContext) {
       get docId() { return docId; },
       received,
       frames,
+      pushes,
+      streamId: stream.id,
+      app: (action: string, input: Record<string, unknown> = {}, document?: string, sideWindow = false) => post(APP_CHANNEL, { documentTicket: ticket, args: [{
+        action, sessionId: 'sess-a', input: { op: action, ...input }, sideWindow,
+        environment: { region: 'global', window: { visible: true, focused: true } },
+      }] }, document),
       subscribe: (epoch: string, interests: unknown[], document?: string, extra?: Record<string, string>) =>
         post(CHANNEL, { args: [{ epoch, entries: interests }], documentTicket: ticket }, document, extra),
       retire: () => post(lifetime, { operation: 'retire', ticket }),
@@ -379,8 +406,9 @@ async function createFixture(context: TestContext) {
     type Listener = Parameters<Registration['ipcMain']['handle']>[1];
     const handlers = new Map<string, Listener>();
     const trusted = new Set<unknown>(windows.map(w => w.sender));
+    const localAgent = localAgentRegistration(HOST_IPC_ENTRIES, true).control!;
     registerHostIpcProxies({
-      entries: [entry], proxy, aliases: [HOST_PLUGIN_UI_ALIAS],
+      entries: [entry, localAgent], proxy, aliases: [HOST_PLUGIN_UI_ALIAS], nativeControls: [localAgent],
       ipcMain: { removeHandler: name => { handlers.delete(name); }, handle: (name, fn) => { handlers.set(name, fn); } },
       admit: {
         'trusted-app-renderer': event => { if (!trusted.has(event.sender)) throw new Error('[PERMISSION_DENIED] untrusted renderer'); },
@@ -389,6 +417,8 @@ async function createFixture(context: TestContext) {
       },
       trackWebContents(fn) { track = fn as never; for (const w of windows) fn(w.sender as never); },
     });
+    assert.equal(handlers.has(localAgent.channel), false);
+    assert.equal(handlers.has(MCP_APPS_INVOKE), true);
     state.stream = await connect();
     const renderer = async (index: number, epoch: string, interests: unknown[], sender: unknown = windows[index]!.sender): Promise<unknown> =>
       handlers.get(MCP_APPS_INVOKE)!({ sender, senderFrame: windows[index]!.frame } as never, null, { op: 'native-interest', epoch, entries: interests });
@@ -413,7 +443,7 @@ async function createFixture(context: TestContext) {
   return {
     id, manager, runtime, state, delivered, archive, attachPage,
     get bridge() { return bridge!; },
-    openWindow, openDesktop, restartHost, settle, until, hostCalls,
+    openWindow, openDesktop, restartHost, settle, until, hostCalls, appCalls,
     raw: (payload: unknown) => page.send('send', payload),
   };
 }
@@ -580,6 +610,142 @@ test('an install generation, account generation, hold, reload and disconnect eac
     { ok: true, observed: [false] }, 'an account generation change retires the window subscription');
   await f.settle();
   assert.equal(d.received.length, 1);
+});
+
+test('plugin card calls reach the Host only from a current proven window and writes stop during a hold', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const b = await f.openWindow('secondary');
+  assert.equal((await a.app('open')).status, 200);
+  assert.equal((await a.app('poll')).status, 200);
+  assert.equal((await b.app('open')).status, 200);
+  const [first, second, other] = f.appCalls;
+  assert.equal(first!.window.key, second!.window.key, 'one document is one caller');
+  assert.notEqual(first!.window.key, other!.window.key, 'another window is another caller');
+  assert.equal((await a.app('message', { message: 'x'.repeat(3 * 1024 * 1024) })).status, 200, 'a large page message fits');
+  assert.equal(f.appCalls.length, 4);
+
+  assert.notEqual((await a.app('open', {}, b.docId)).status, 200, 'a window cannot speak for another document');
+  const unproven = await f.openWindow('main', { unproven: true });
+  assert.notEqual((await unproven.app('open')).status, 200);
+  f.state.held = true;
+  for (const action of ['open', 'open-resource', 'message', 'teardown', 'resume', 'host-result', 'save-result'])
+  {
+    const refused = f.state.refused;
+    const reply = await a.app(action);
+    assert.notEqual(reply.status, 200, action);
+    assert.equal(isMcpAppHostBusy(reply.body.error?.message), true, `${action} reports a busy Host`);
+    assert.equal(f.state.refused, refused + 1, `${action} is stopped by the write gate`);
+  }
+  const refused = f.state.refused;
+  const waiting = await a.app('poll');
+  assert.match(waiting.body.error?.message ?? '', /MCP_APP_HOST_BUSY/, 'an open card is told to wait, not that it is gone');
+  assert.equal(f.state.refused, refused, 'a read does not ask for the write right');
+  f.state.held = false;
+  assert.equal(f.appCalls.length, 4, 'nothing above reached the plugin service');
+  assert.equal((await a.app('poll')).status, 200, 'the same card continues after the hold');
+  const overtaken = async (action: string, ended: boolean) => {
+    const release = Promise.withResolvers<void>();
+    f.hostCalls.app = release.promise;
+    const count = f.appCalls.length;
+    const inFlight = a.app(action);
+    await f.until(() => f.appCalls.length === count + 1, `${action} reached the plugin service`);
+    f.state.held = true;
+    if (ended) f.state.held = false;
+    release.resolve();
+    const reply = await inFlight;
+    f.state.held = false;
+    assert.notEqual(reply.status, 200, `${action} overtaken by a hold is not delivered`);
+    return { busy: isMcpAppHostBusy(reply.body.error?.message), closes: /MCP_APP_(?!HOST_BUSY)/.test(JSON.stringify(reply.body)) };
+  };
+  assert.equal((await overtaken('poll', false)).closes, false, 'the desktop asks again instead of closing the card');
+  assert.deepEqual(await overtaken('poll', true), { busy: true, closes: false }, 'a hold that has already ended does not close the card');
+  assert.equal((await overtaken('message', true)).busy, false, 'a message that already ran is never offered for a retry');
+  assert.equal((await a.app('poll')).status, 200);
+
+  const c = await f.openWindow('main');
+  assert.equal((await c.app('open')).status, 200);
+  await c.retire();
+  await f.settle();
+  const retired = f.appCalls.at(-1)!.window;
+  assert.throws(() => retired.assertCurrent());
+  assert.equal(retired.signal.aborted, true);
+  assert.notEqual((await c.app('poll')).status, 200, 'a refreshed page cannot use its earlier document');
+
+  const d = await f.openWindow('main');
+  assert.equal((await d.app('open')).status, 200);
+  const before = f.appCalls.length;
+  const live = f.appCalls.at(-1)!.window;
+  commitVolatileAppSession('cloud', 'plugin-ui-owner', true);
+  assert.notEqual((await d.app('poll')).status, 200, 'an account change refuses the old window');
+  assert.throws(() => live.assertCurrent());
+  assert.equal(live.send('plugin-ui:action', { kind: 'draft', requestId: 'late' }), false);
+  assert.equal(f.appCalls.length, before);
+});
+
+test('a detached sidebar window opens plugin pages without gaining any other window right', async t => {
+  const f = await createFixture(t);
+  const main = await f.openWindow('main');
+  const side = await f.openWindow('main', { unproven: true });
+  assert.match((await side.app('open')).body.error?.message ?? '', /MCP_APP_VIEW_UNAVAILABLE/, 'an unproven window that is no sidebar stays refused');
+  assert.equal(f.appCalls.length, 0);
+  assert.equal((await side.app('open', {}, undefined, true)).status, 200);
+  assert.equal((await side.app('poll', {}, undefined, true)).status, 200);
+  const { window } = f.appCalls[0]!;
+  assert.equal(window.send('plugin-ui:action', { kind: 'save-file', requestId: 'save' }), true);
+  await f.until(() => side.pushes.length === 1, 'the sidebar window received its own action');
+  assert.deepEqual(main.pushes, []);
+  const interest = await side.subscribe('1', [{ instanceId: f.id, id: 'status', sessionId: null }]);
+  assert.notEqual(interest.status, 200, 'the sidebar window is still no proven window elsewhere');
+  assert.notEqual((await side.app('open', {}, main.docId, true)).status, 200, 'it cannot speak for the main window');
+  await side.retire();
+  await f.settle();
+  assert.throws(() => window.assertCurrent());
+  assert.equal(window.send('plugin-ui:action', { kind: 'save-file', requestId: 'late' }), false);
+  assert.notEqual((await side.app('poll', {}, undefined, true)).status, 200);
+  assert.equal(f.appCalls.length, 2);
+});
+
+test('a capture stream document stays refused even when it calls itself a sidebar window', async () => {
+  const owner = { dataOwnerId: 'capture-owner', ownerGeneration: 1 };
+  const confirmations = createHostConfirmations({ current: () => true, onRegistered() {}, onCaptureTrafficRegistered() {} });
+  const calls: unknown[] = [];
+  const invoke = createPluginUiAppInvoker({
+    plugins: { current: () => true }, targetedConfirmations: confirmations, hostWriteRefusal: () => null,
+    captureDocument: (request: never) => confirmations.captureDocument(request, () => owner, { assertCurrent() {} }),
+    pluginGateway: { windowApps: { async invoke(_window: unknown, request: unknown) { calls.push(request); return {}; } } },
+  } as never);
+  const connection = confirmations.connect('local', () => true)!;
+  const open = async (document: string, capture: boolean) => {
+    const send = Object.assign(() => true, capture ? { bindCaptureTrafficWindow: () => ({}) } : {});
+    const request = { caller: 'local', nativeHostInstance: 'host', callerDocument: document, owner, signal: new AbortController().signal,
+      assertCallerAuthorized() {}, registerReplyCheck() {}, onReplyFinished() {} };
+    assert.equal(connection.registerDocument(document, owner, send as never)!.bindAuthenticatedRequest(request as never), true);
+    return invoke([{ action: 'open', sideWindow: true }], request as never);
+  };
+  await assert.rejects(open('capture-document', true), /MCP_APP_VIEW_UNAVAILABLE/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await open('sidebar-document', false), {});
+  assert.equal(calls.length, 1);
+});
+
+test('a page action reaches only the window that asked, including a long draft', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const b = await f.openWindow('secondary');
+  await a.app('open');
+  await b.app('open');
+  const { window } = f.appCalls[0]!;
+  const text = 'long draft '.repeat(11_000);
+  for (let index = 0; index < 4; index += 1)
+    assert.equal(window.send('plugin-ui:action', { kind: 'draft', requestId: `request-${index}`, text }), true, 'a slow reader is still a delivery');
+  await f.until(() => a.pushes.length === 4, 'the asking window received every action');
+  assert.deepEqual({ ...a.pushes[0]!.payload, text: undefined }, { kind: 'draft', requestId: 'request-0', text: undefined,
+    document: a.docId, streamId: a.streamId, ownerStamp: getActiveDataOwnerPushStamp() });
+  assert.equal(a.pushes[0]!.channel, 'plugin-ui:action');
+  assert.equal(a.pushes[0]!.payload.text, text);
+  assert.deepEqual(b.pushes, []);
+  assert.equal((await a.app('poll')).status, 200, 'the stream stayed connected');
 });
 
 test('a window stream that did not negotiate plugin UI frames cannot subscribe', async t => {

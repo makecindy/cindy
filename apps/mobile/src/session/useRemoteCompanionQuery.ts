@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { remotePrStatuses, prStatusKey, type PrStatusResult } from '@cindy/maker-shared';
-import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { useAuth } from '@/auth/AuthContext';
 import {
   getMobileAuthOwner,
@@ -175,6 +175,7 @@ export function useRemoteCompanionQuery<T>(
     identity: string;
     binding: string;
     value: T | null;
+    missing?: boolean;
     error: boolean;
     cause?: unknown;
   }>(() => {
@@ -191,6 +192,7 @@ export function useRemoteCompanionQuery<T>(
     return { identity, binding, value: null, error: false };
   });
   const [revision, setRevision] = useState(0);
+  const [settledRevision, setSettledRevision] = useState(0);
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const currentBinding = useRef(binding);
   currentBinding.current = binding;
@@ -269,7 +271,7 @@ export function useRemoteCompanionQuery<T>(
       let timer: ReturnType<typeof setTimeout> | undefined;
       let generation = 0;
       const load = () => {
-        if (AppState.currentState !== 'active') return;
+        if (getEffectiveAppState() !== 'active') return;
         const expected = ++generation;
         const ownerAtStart = getMobileAuthOwner();
         const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
@@ -315,11 +317,12 @@ export function useRemoteCompanionQuery<T>(
             })
             .catch(() => undefined);
         }
-        entry.consumers.add(() => !disposed && currentBinding.current === binding && AppState.currentState === 'active');
+        entry.consumers.add(() => !disposed && currentBinding.current === binding && getEffectiveAppState() === 'active');
         void entry.promise
           .then((value) => {
             if (!disposed && generation === expected && currentBinding.current === binding) {
-              const failed =
+              const missing = channel === 'local-db:sessions:get' && value === null;
+              const failed = missing ||
                 value && typeof value === 'object' && 'ok' in value && value.ok === false;
               if (!failed && value != null) {
                 rememberSwrQuery(ownerAtStart, relayKeyAtStart, relayGenAtStart, swrKey, value);
@@ -350,8 +353,9 @@ export function useRemoteCompanionQuery<T>(
                 const publish = (next: T | null, error: boolean) => {
                   const shared = reuseJsonSnapshot(prior, next);
                   return previous.identity === identity && previous.binding === binding
-                    && previous.value === shared && previous.error === error && previous.cause === undefined
-                    ? previous : { identity, binding, value: shared, error };
+                    && previous.value === shared && Boolean(previous.missing) === missing
+                    && previous.error === error && previous.cause === undefined
+                    ? previous : { identity, binding, value: shared, missing, error };
                 };
                 if (channel === 'git-context:pr-status' && Array.isArray(value)) {
                   const oldStatuses = new Map(
@@ -366,12 +370,14 @@ export function useRemoteCompanionQuery<T>(
                         : (oldStatuses.get(prStatusKey(status)) ?? status),
                     ) as T, statuses.some((status) => !status.ok));
                 }
+                if (missing) return publish(null, false);
                 return publish(failed ? prior : (value as T), Boolean(failed));
               });
+              setSettledRevision((n) => n + 1);
             }
           })
           .catch((cause: unknown) => {
-            if (!disposed && generation === expected && currentBinding.current === binding)
+            if (!disposed && generation === expected && currentBinding.current === binding) {
               setState((previous) => ({
                 identity,
                 binding,
@@ -379,6 +385,8 @@ export function useRemoteCompanionQuery<T>(
                 error: true,
                 cause,
               }));
+              setSettledRevision((n) => n + 1);
+            }
           });
       };
       load();
@@ -414,7 +422,7 @@ export function useRemoteCompanionQuery<T>(
           load();
         }, 300);
       });
-      const appState = AppState.addEventListener('change', (state) => {
+      const appState = subscribeAppForegroundState((state) => {
         generation += 1;
         if (state === 'active') load();
       });
@@ -459,8 +467,10 @@ export function useRemoteCompanionQuery<T>(
     value: resolvedValue,
     error: state.identity === identity && (state.error || state.binding !== binding),
     cause: state.identity === identity && state.binding === binding ? state.cause : undefined,
+    missing: options.enabled !== false && state.identity === identity && state.binding === binding && state.missing === true,
     online,
     hostOffline,
     refresh,
+    settledRevision,
   };
 }

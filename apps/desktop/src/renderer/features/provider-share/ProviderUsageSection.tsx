@@ -55,6 +55,7 @@ import {
 import { ShareAvatar } from './ShareAvatar';
 import {
   ShareMemberMenu,
+  ShareOwnerMenu,
   ShareMemberReshares,
   ShareMemberStatus,
   type ProviderShareMemberActions,
@@ -92,6 +93,7 @@ export function ProviderUsageSection({
   legacyOwn,
   members,
   memberActions,
+  ownerActions,
   selfDeviceName,
   ownerDeviceId,
   groupConfig,
@@ -104,6 +106,7 @@ export function ProviderUsageSection({
   legacyOwn: ProviderOwnUsageView | null;
   members: readonly ProviderShareMemberView[];
   memberActions?: ProviderShareMemberActions;
+  ownerActions?: { disabled?: boolean; onOpen: (trigger: HTMLButtonElement | null) => void };
   selfDeviceName: string | null;
   ownerDeviceId?: string;
   groupConfig?: ProviderGroupConfig | null;
@@ -460,6 +463,7 @@ export function ProviderUsageSection({
               selected={party}
               onToggle={toggleParty}
               memberActions={memberActions}
+              ownerActions={ownerActions}
               time={time}
             />
           ) : breakdown === 'computer' ? (
@@ -576,6 +580,7 @@ function PartyTable({
   selected,
   onToggle,
   memberActions,
+  ownerActions,
   time,
 }: {
   parties: readonly UsageParty[];
@@ -588,6 +593,7 @@ function PartyTable({
   selected: string;
   onToggle: (key: string) => void;
   memberActions?: ProviderShareMemberActions;
+  ownerActions?: { disabled?: boolean; onOpen: (trigger: HTMLButtonElement | null) => void };
   time: ShareTimeFormat;
 }) {
   const { t } = useTranslation();
@@ -605,7 +611,7 @@ function PartyTable({
     };
   });
   const total = items.reduce((sum, item) => sum + item.totals.tokens, 0);
-  const actionColumn = parties.some((party) => party.member);
+  const actionColumn = parties.some((party) => party.member) || Boolean(ownerActions && parties.some((party) => party.key === SELF_PARTY));
   const columns = 6 + (showToday ? 1 : 0) + (showComputers ? 1 : 0) + (actionColumn ? 1 : 0);
   return (
     <>
@@ -734,6 +740,9 @@ function PartyTable({
                             onModelAccess={memberActions.onModelAccess ? (trigger) => memberActions.onModelAccess!(member, trigger) : undefined}
                             onTokenLimit={memberActions.onTokenLimit ? (trigger) => memberActions.onTokenLimit!(member, trigger) : undefined}
                           />
+                        )}
+                        {!member && party.key === SELF_PARTY && ownerActions && (
+                          <ShareOwnerMenu disabled={ownerActions.disabled} onOpen={ownerActions.onOpen} />
                         )}
                       </td>
                     )}

@@ -97,8 +97,10 @@ export function ProviderShareManagePage({
   const [noteMemberId, setNoteMemberId] = useState<string | null>(null);
   const [modelMemberId, setModelMemberId] = useState<string | null>(null);
   const [tokenLimitMemberId, setTokenLimitMemberId] = useState<string | null>(null);
+  const [ownerLimitOpen, setOwnerLimitOpen] = useState(false);
   const modelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const tokenLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const ownerLimitTriggerRef = useRef<HTMLButtonElement | null>(null);
   const noteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadErrorKey, setLoadErrorKey] = useState<string | null>(null);
@@ -369,6 +371,10 @@ export function ProviderShareManagePage({
     onTokenLimit: (member, trigger) => { tokenLimitTriggerRef.current = trigger; setTokenLimitMemberId(member.memberId); },
     onReshare: (member, reshare, decision) => void decideReshare(reshare, providerShareMemberName(member), decision),
   }), [busy, decideReshare, loadFailed, providerClassificationReady, removeMember, setMember]);
+  const ownerActions = useMemo(() => ({
+    disabled: loadFailed || busy.has('owner-token-limit'),
+    onOpen: (trigger: HTMLButtonElement | null) => { ownerLimitTriggerRef.current = trigger; setOwnerLimitOpen(true); },
+  }), [busy, loadFailed]);
   const noteMember = members.find((member) => member.memberId === noteMemberId);
   const modelMember = members.find((member) => member.memberId === modelMemberId);
   const tokenLimitMember = members.find((member) => member.memberId === tokenLimitMemberId);
@@ -630,6 +636,7 @@ export function ProviderShareManagePage({
         legacyOwn={legacyOwn}
         members={members}
         memberActions={memberActions}
+        ownerActions={ownerActions}
         selfDeviceName={selfDeviceName}
         ownerDeviceId={deviceId}
         groupConfig={deviceId ? remoteGroup : undefined}
@@ -669,6 +676,17 @@ export function ProviderShareManagePage({
         providerId={providerId} deviceId={deviceId} memberId={modelMember.memberId}
         memberName={providerShareMemberName(modelMember)} returnFocusTo={modelTriggerRef.current}
         onClose={() => setModelMemberId(null)} />}
+      {ownerLimitOpen && <ProviderShareMemberTokenLimitDialog
+        key={`${deviceId ?? 'local'}:${providerId}:owner-limit`}
+        providerId={providerId} deviceId={deviceId} owner memberName={t('providerShare.insights.you')}
+        returnFocusTo={ownerLimitTriggerRef.current}
+        onClose={() => setOwnerLimitOpen(false)}
+        onSaved={() => {
+          setOwnerLimitOpen(false);
+          loadSeq.current += 1;
+          remoteLoading.current = false;
+          void load();
+        }} />}
       {tokenLimitMember && <ProviderShareMemberTokenLimitDialog key={`${deviceId ?? 'local'}:${tokenLimitMember.memberId}`}
         providerId={providerId} deviceId={deviceId} memberId={tokenLimitMember.memberId}
         memberName={providerShareMemberName(tokenLimitMember)} returnFocusTo={tokenLimitTriggerRef.current}

@@ -132,6 +132,8 @@ export async function handleRoutineRequest(
       occurredAt: event.occurredAt,
       ...(event.subject !== undefined ? { subject: event.subject } : {}),
       data: event.data,
+    }, () => {
+      if (!isCurrent()) throw new Error('Routine request retired before persistence');
     });
     return { ok: true, accepted, duplicate };
   } catch (error) {

@@ -96,6 +96,83 @@ describe('historical schedule failure notice', () => {
       preRunHookResult: { decision: 'skip', checkSucceeded: true } });
     expect([...activeScheduleFailures(rows)]).toEqual(['execution', 'projected-execution']);
   });
+  it('recovers legacy plugin-gate and PR-lookup failures on matching healthy checks and tracks all failedScheduleIds per session', () => {
+    const legacyRows: RemoteScheduleRun[] = [
+      { id: 'plugin-stop', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 1, errorMsg: 'Stopped by plugin "Gate": quiet hours' },
+      { id: 'plugin-down', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 2, errorMsg: 'Plugin "Gate" was unavailable or did not answer; handled by this task\'s failure setting' },
+      { id: 'pr-lookup', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 3, errorMsg: 'PR status lookup is unavailable on this host' },
+      { id: 'fallback-skip', scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt: 4 },
+      { id: 'exec-fail', scheduleId: 'b', sessionId: 's', status: 'failed', firedAt: 5, errorMsg: 'agent crashed' },
+      { id: 'newer-ok', scheduleId: 'c', sessionId: 's', status: 'success', firedAt: 6, readAt: 6 },
+    ];
+    const before = buildSessionScheduleIndex([], new Map([
+      ['a', legacyRows.filter((r) => r.scheduleId === 'a')],
+      ['b', legacyRows.filter((r) => r.scheduleId === 'b')],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(before?.scheduleId).toBe('c');
+    expect(before?.failedScheduleIds).toEqual(['a', 'b']);
+
+    const priorChecks = legacyRows.filter((r) => r.scheduleId === 'a');
+    const healthy = (id: string, firedAt: number, checkSource?: 'plugin' | 'pr-status'): RemoteScheduleRun => ({
+      id, scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, checkSource },
+    });
+    const afterScript = [...priorChecks, healthy('healthy-script', 7)];
+    expect(activeScheduleFailures(afterScript)).toEqual(new Set(['plugin-stop', 'plugin-down', 'pr-lookup']));
+    const afterPlugin = [...afterScript, healthy('healthy-plugin', 8, 'plugin')];
+    expect(activeScheduleFailures(afterPlugin)).toEqual(new Set(['pr-lookup']));
+    const afterLookup = [...afterPlugin, healthy('healthy-pr', 9, 'pr-status')];
+    expect(activeScheduleFailures(afterLookup)).toEqual(new Set());
+
+    const afterAllRecovered = buildSessionScheduleIndex([], new Map([
+      ['a', afterLookup],
+      ['b', [...legacyRows.filter((r) => r.scheduleId === 'b'), {
+        id: 'success-b', scheduleId: 'b', sessionId: 's', status: 'success', firedAt: 10, readAt: 10,
+      }]],
+      ['c', legacyRows.filter((r) => r.scheduleId === 'c')],
+    ])).get('s');
+    expect(afterAllRecovered?.failedScheduleIds).toBeUndefined();
+    expect(afterAllRecovered?.latestFailedRun).toBeUndefined();
+  });
+  it('recovers legacy primary-host plugin-gate and PR-lookup failures that persisted the host-only verification result', () => {
+    const hostOnly = { decision: 'run', automationHost: { hostOnly: true } };
+    const rows: RemoteScheduleRun[] = [
+      { id: 'host-plugin', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 1,
+        errorMsg: 'Stopped by plugin "Gate": quiet hours', preRunHookResult: hostOnly },
+      { id: 'host-pr', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 2,
+        errorMsg: 'PR status lookup is unavailable on this host', preRunHookResult: hostOnly },
+      { id: 'host-exec', scheduleId: 'a', sessionId: 's', status: 'failed', firedAt: 3,
+        errorMsg: 'agent crashed', preRunHookResult: hostOnly },
+    ];
+    const healthy = (id: string, firedAt: number, checkSource?: 'plugin' | 'pr-status'): RemoteScheduleRun => ({
+      id, scheduleId: 'a', sessionId: 's', status: 'skipped', firedAt,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, checkSource, automationHost: { hostOnly: true } },
+    });
+    const afterScript = [...rows, healthy('healthy-script', 4)];
+    expect(activeScheduleFailures(afterScript)).toEqual(new Set(['host-plugin', 'host-pr', 'host-exec']));
+    const afterPlugin = [...afterScript, healthy('healthy-plugin', 5, 'plugin')];
+    expect(activeScheduleFailures(afterPlugin)).toEqual(new Set(['host-pr', 'host-exec']));
+    const afterLookup = [...afterPlugin, healthy('healthy-pr', 6, 'pr-status')];
+    expect(activeScheduleFailures(afterLookup)).toEqual(new Set(['host-exec']));
+  });
+  it('recovers an unbound interrupted app-restart row that persisted only the host-only verification result', () => {
+    const hostOnly = { decision: 'run', automationHost: { hostOnly: true } };
+    const rows: RemoteScheduleRun[] = [
+      { id: 'host-restart', scheduleId: 'a', status: 'interrupted', firedAt: 1,
+        errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: hostOnly },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2,
+        errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 3,
+        errorMsg: 'app restarted', costAttribution: 'unavailable',
+        preRunHookResult: { decision: 'run', checkSucceeded: true } },
+    ];
+    const healthy: RemoteScheduleRun = {
+      id: 'healthy-script', scheduleId: 'a', status: 'skipped', firedAt: 4,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, automationHost: { hostOnly: true } },
+    };
+    expect(activeScheduleFailures([...rows, healthy])).toEqual(new Set(['script-restart', 'post-check-restart']));
+  });
   it.each(['readOnly', 'tailError', 'interrupted', 'continuationPending', 'error', 'credentialWait', 'streaming', 'running'])(
     'yields to %s', (field) => {
       expect(shouldShowFailedScheduleNotice(visible)).toBe(true);

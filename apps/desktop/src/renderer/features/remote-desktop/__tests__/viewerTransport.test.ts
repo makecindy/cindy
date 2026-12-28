@@ -385,6 +385,9 @@ it('rebuilds media without stopping the lease when connectionRoute changes betwe
     clipboardSync: false,
     lockOnExit: false,
     connectionRoute: (patch?.connectionRoute as 'auto' | 'direct' | 'relay') ?? 'auto',
+    localIme: false,
+    smartKeyMapping: true,
+    captureSystemShortcuts: true,
   }));
   api = {
     ...api,
@@ -527,6 +530,9 @@ it('authorizes direct-route offers through RemoteViewerConnection without hittin
       clipboardSync: false,
       lockOnExit: false,
       connectionRoute: savedRoute,
+      localIme: false,
+      smartKeyMapping: true,
+      captureSystemShortcuts: true,
     }),
     savePreferences: async (_device, patch) => {
       if (patch.connectionRoute) savedRoute = patch.connectionRoute;
@@ -538,6 +544,9 @@ it('authorizes direct-route offers through RemoteViewerConnection without hittin
         clipboardSync: false,
         lockOnExit: false,
         connectionRoute: savedRoute,
+        localIme: false,
+        smartKeyMapping: true,
+        captureSystemShortcuts: true,
       };
     },
   });

@@ -37,6 +37,7 @@ export interface ProviderGroupDirectoryDeps {
   captureCatalogAccess?(agentDeviceId: string): (() => void) | undefined;
   readDevicePluginEngines?(agentDeviceId: string, options?: { live: true }): Promise<PluginEngineView[]>;
   listReceivedShares(options?: { retainUnavailable?: true }): readonly ProviderShareReceived[];
+  receivedShareRemoved?(shareId: string): boolean;
   isMobilePlatform(platform: string | null): boolean;
   captureCandidateScope?(): () => boolean;
   onCandidateReadFailed?(agentDeviceId: string, error: unknown): void;
@@ -80,6 +81,7 @@ export interface ResolvedProviderGroupMember {
 }
 
 export interface ResolveMembersOptions {
+  pluginModel?: string;
   skipUsage?: boolean;
   quickMs?: number;
   enough?(resolved: ResolvedProviderGroupMember): boolean;
@@ -285,14 +287,19 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
     const shareId = agentDeviceId.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length);
     const share = deps.listReceivedShares().find((s) => s.shareId === shareId);
     if (!share) {
+      const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
+      const ownerName = retained?.owner.displayName;
+      const known = ownerName ? { label: ownerName, ownerName } : { label: member.label ?? '' };
       if (options?.live) {
-        const retained = deps.listReceivedShares({ retainUnavailable: true }).find((s) => s.shareId === shareId);
-        if (retained?.status === 'active') {
-          const ownerName = retained.owner.displayName;
-          return { member, label: ownerName, ownerName, state: 'offline' };
-        }
+        return retained?.status === 'active'
+          ? { member, ...known, state: 'offline' }
+          : { member, label: '', state: 'unavailable', reason: 'share-removed' };
       }
-      return { member, label: '', state: 'unavailable', reason: 'share-removed' };
+      if (deps.receivedShareRemoved?.(shareId)) {
+        return { member, ...known, state: 'unavailable', reason: 'share-removed' };
+      }
+      if (retained?.status === 'paused') return { member, ...known, state: 'unavailable', reason: 'share-paused' };
+      return { member, ...known, state: 'offline' };
     }
     const ownerName = share.owner.displayName;
     const label = ownerName;
@@ -391,7 +398,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
           for (const member of config.members) if (member.agentDeviceId) pluginGroups.invalidate(member.agentDeviceId);
         }
         const peers = config.members.some(member => member.kind === 'device') ? await readDevices().catch(() => []) : [];
-        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true);
+        return pluginGroups.resolve(_providerId, config, peers, options?.skipUsage === true, options?.pluginModel);
       }
       if (options?.fresh) {
         devices = null;

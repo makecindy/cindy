@@ -18,7 +18,7 @@ export default {
       'export const CCAgentSessionView=()=>{throw new Error("No ready runtime in this fixture")};',
     'src/renderer/lib/makerChatStore': {
       partial:
-        'export const makerChatStore={subscribe:()=>()=>{},getSnapshot:()=>window.__threadRoot,getAgentSwitchIntent:()=>null,getAgentSwitchIntentRev:()=>0};',
+        'export const makerChatStore={subscribe:()=>()=>{},getSnapshot:()=>window.__threadRoot,getAgentSwitchIntent:()=>null,getAgentSwitchIntentRev:()=>0,onAgentSwitchIntentPush:()=>()=>{}};',
     },
     'src/renderer/voice-input/workletUrl':
       'export const getVoiceInputWorkletUrl=()=>{throw new Error("not covered")};',

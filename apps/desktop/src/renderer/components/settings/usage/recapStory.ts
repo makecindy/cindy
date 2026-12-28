@@ -1,27 +1,7 @@
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
-import type { ProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import type { ConnectionCounts } from '@cindy/maker-shared/recap-connections';
 import type { YearRecap, RecapScene } from './yearRecap';
 import { formatRecapTokens, RECAP_PAGE_MS } from './yearRecap';
-
-export function currentConnections(snapshot: ProvidersSnapshot | null) {
-  if (!snapshot || snapshot.byokReadUnavailable) return;
-  const ids = new Set<string>(),
-    accounts = new Set<string>();
-  for (const p of snapshot.providers) {
-    if (
-      !p.connected ||
-      p.removed ||
-      p.subscriptionPoolAlias ||
-      p.suspended ||
-      p.subscriptionReadUnavailable ||
-      p.subscriptionReadUnreachable
-    )
-      continue;
-    ids.add(p.id);
-    for (const k of p.subscriptionAccountKeys ?? []) if (k) accounts.add(k);
-  }
-  return { providers: ids.size, accounts: accounts.size };
-}
 
 type Rollup = Map<string, number>;
 const add = (map: Rollup, id: string, n: number) => map.set(id, (map.get(id) ?? 0) + n);
@@ -32,7 +12,7 @@ const postcardDays = 7;
 const publicName = (str?: string) =>
   str && /^[\p{L}\d][\p{L}\d ._()+:-]{0,46}$/u.test(str) && !/[a-f0-9]{16}/i.test(str) ? str : undefined;
 
-type StoryHistory = Pick<UsageHistoryPayload, 'activeComputersByYear'> & {
+type StoryHistory = Pick<UsageHistoryPayload, 'activeComputersByYear' | 'providersByYear'> & {
   modelDaily?: Array<
     Pick<
       UsageHistoryPayload['modelDaily'][number],
@@ -40,11 +20,29 @@ type StoryHistory = Pick<UsageHistoryPayload, 'activeComputersByYear'> & {
     >
   >;
 };
-export function analyzeYear(
+export function prepareYearRecap(
   data: YearRecap,
   history: StoryHistory,
-  connections?: ReturnType<typeof currentConnections>,
-) {
+  connections?: ConnectionCounts,
+  single = false,
+): YearRecap {
+  const computers = single ? 1 : history.activeComputersByYear?.[data.year];
+  const used = history.providersByYear?.[data.year];
+  return {
+    ...data,
+    story: analyzeYear(data, history),
+    desk: {
+      connections,
+      usedProviders:
+        used && Number.isSafeInteger(used.count) && used.count > 0 ? used.count : undefined,
+      computers:
+        computers && Number.isSafeInteger(computers) && computers > 0 ? computers : undefined,
+      partial: !!used?.partial,
+    },
+  };
+}
+
+export function analyzeYear(data: YearRecap, history: StoryHistory) {
   const models: Rollup = new Map(),
     engines: Rollup = new Map(),
     pairs: Rollup = new Map(),
@@ -121,11 +119,14 @@ export function analyzeYear(
         rank: sorted.findIndex(([, value]) => value === tokens) + 1,
         tied: sorted[i - 1]?.[1] === tokens || sorted[i + 1]?.[1] === tokens,
       })),
-      shares: ranked.map(([id]) => (total ? (sums.get(id) ?? 0) / total : 0)),
+      modelTokens: ranked.map(([id]) => sums.get(id) ?? 0),
       leaders: sorted.filter(([, n]) => n === top).map(([id]) => indices.get(id)!),
     };
   }
   const timeline = dates.map((_, i) => snapshot(daily ? i : Math.max(0, i - 6), i));
+  const peak = Math.max(1, ...timeline.map((d) => d.top[0]?.tokens ?? 0));
+  const step = 2 * 10 ** Math.max(0, Math.floor(Math.log10(peak)) - 1);
+  const timelineMax = Math.ceil(peak / step) * step;
   const offset = (new Date(first).getUTCDay() + 6) % 7;
   const periods = daily
     ? timeline
@@ -153,7 +154,6 @@ export function analyzeYear(
   const modelRoll = planModelRoll(ranked.length);
   const [combo, comboTokens] = rank(pairs)[0];
   const [model, engine] = JSON.parse(combo) as [string, string];
-  const computers = history.activeComputersByYear?.[data.year];
   return {
     models: ranked.map(([, tokens], i) => ({ name: modelNames[i], tokens })),
     engines: rank(engines).map(([name, tokens]) => ({ name, tokens })),
@@ -171,13 +171,12 @@ export function analyzeYear(
           })
         : undefined,
     timeline,
+    timelineMax,
     modelRoll,
     dayTimes: planDayTimes(timeline, modelRoll.durationMs),
     daily,
     changes,
     longest,
-    connections,
-    computers: computers && Number.isSafeInteger(computers) && computers > 0 ? computers : undefined,
   };
 }
 export type Story = NonNullable<ReturnType<typeof analyzeYear>>;
@@ -222,7 +221,8 @@ function planModelRoll(count: number) {
   const start = 1500,
     end = durationMs - 950;
   const ramp = Math.min(4, travel / 2);
-  const edgeTime = (distance: number) => (distance < ramp ? 2 * Math.sqrt(distance * ramp) : distance + ramp);
+  const edgeTime = (distance: number) =>
+    distance < ramp ? 2 * Math.sqrt(distance * ramp) : distance + ramp;
   const times = Array.from({ length: travel + 1 }, (_, i) => {
     const t = edgeTime(Math.min(i, travel - i)) / (travel + 2 * ramp);
     return start + (end - start) * (i <= travel / 2 ? t : 1 - t);
@@ -293,11 +293,13 @@ export const storyKeys = [
   'providers',
   'accounts',
   'connected',
+  'usedProviders',
   'rest',
   'empty',
   'tie',
   'changes',
   'share',
+  'tokenUsage',
 ] as const;
 export type Words = Record<(typeof storyKeys)[number], string>;
 export const storyWords = (t: (key: string) => string) =>
@@ -320,7 +322,9 @@ export function storyFrames(
 ): RecapScene[] {
   const story = data.story;
   const short = data.days.length <= postcardDays;
-  if (!story && !short) return base;
+  const { computers, connections, usedProviders } = data.desk ?? {};
+  const hasDesk = connections?.providers || usedProviders || (computers ?? 0) > (short ? 1 : 0);
+  if (!story && !short && !hasDesk) return base;
   const format = (n: number) => formatRecapTokens(n, language);
   const pages: RecapScene[] = [];
   let startMs = 0;
@@ -339,6 +343,33 @@ export function storyFrames(
       chapter: { kind, language, words, startMs, durationMs, visits },
     });
     startMs += durationMs;
+  }
+  function addDesk() {
+    push(
+      'setup',
+      words.setup,
+      [
+        computers ? words.computers + ' · ' + computers : '',
+        usedProviders ? words.usedProviders + ' · ' + usedProviders : '',
+      ]
+        .filter(Boolean)
+        .join('   /   '),
+      connections
+        ? words.connected +
+            ' · ' +
+            words.providers +
+            ' ' +
+            connections.providers +
+            (connections.accounts ? ' · ' + words.accounts + ' ' + connections.accounts : '')
+        : '',
+      3500,
+    );
+  }
+  if (!story && !short) {
+    startMs = (base.length - 1) * RECAP_PAGE_MS;
+    addDesk();
+    pages[0].chapter!.totalMs = startMs + RECAP_PAGE_MS;
+    return [...base.slice(0, -1), pages[0], base[4]];
   }
   const single = data.days.length === 1;
   const title = !short ? base[0].title : single ? words.oneDay : words.fewDays;
@@ -368,7 +399,7 @@ export function storyFrames(
         to: day,
         tokens,
         top: [],
-        shares: [],
+        modelTokens: [],
         leaders: [],
         changes: 0,
       }));
@@ -382,13 +413,13 @@ export function storyFrames(
     push(
       'timeline',
       story.daily ? words.daily : words.weekly,
-      words.share,
+      words.tokenUsage,
       words.changes + ' · ' + story.changes,
       story.dayTimes[story.dayTimes.length - 1],
     );
   }
   if (story) {
-    const { models, engines, combo, daily, computers, connections } = story;
+    const { models, engines, combo, daily } = story;
     const { longest } = story;
     if (!short && models.length > 1 && longest.length >= 2) {
       const duration = daily
@@ -410,22 +441,8 @@ export function storyFrames(
       );
     if (!short && (models.length > 1 || engines.length > 1))
       push('pair', words.pair, combo.model, combo.engine + ' · ' + format(combo.tokens), 2500);
-    if (short ? (computers ?? 0) > 1 : computers || connections?.providers)
-      push(
-        'setup',
-        words.setup,
-        computers ? words.computers + ' · ' + computers : '',
-        connections
-          ? words.connected +
-              ' · ' +
-              words.providers +
-              ' ' +
-              connections.providers +
-              (connections.accounts ? ' · ' + words.accounts + ' ' + connections.accounts : '')
-          : '',
-        3500,
-      );
   }
+  if (hasDesk) addDesk();
   const final = base[4];
   const stats = short ? (single ? [] : final.stats!.filter((_, i) => i !== 1)) : final.stats;
   pages.push({
