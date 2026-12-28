@@ -19638,7 +19638,6 @@
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
-      "sharedAntigravityMemoryHint": "Shared Antigravity doesn’t automatically access this computer’s project memory. To use it, switch to a local model that supports Cindy memory.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",
       "modelSwitchContextGuard": {
         "warnToast": "This conversation already uses {{used}} — about {{pct}}% of the new model's {{total}} capacity",

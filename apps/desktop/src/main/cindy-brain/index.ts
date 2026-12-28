@@ -779,7 +779,7 @@ import {
   reassignGhostCards,
   RENAMED_BUILTIN_GHOSTS,
   updateGhostCardHeight,
-  upsertGhostCard,
+  upsertReplyCard,
 } from './cardStoreDb.js';
 import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { buildAssistantRenderCard } from './assistantRenderCard.js';
@@ -3913,12 +3913,14 @@ async function applyGhostAssistantRenderCard(
     });
     return;
   }
-  await upsertGhostCard(built.row).catch((err) => {
+  const stays = await upsertReplyCard(built.row).catch((err) => {
     log.warn('ghost assistant render card persist failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+    return true;
   });
+  if (!stays) return;
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
   trackCardPrRefs(built.row);
   broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, built.update, ownerStamp);
@@ -3948,7 +3950,7 @@ export function runGhostAssistantReplyHook(
       },
       persistRewrite: async (sid, cid, t) => {
         if (!isCurrent()) return;
-        await updateMessageContent(sid, cid, t);
+        await updateMessageContent(sid, cid, t, undefined, undefined, true);
       },
       applyRenderCard: (sid, cid, cardArg) =>
         applyGhostAssistantRenderCard(sid, cid, cardArg, ownerStamp),
