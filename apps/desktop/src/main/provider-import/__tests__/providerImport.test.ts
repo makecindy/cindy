@@ -904,6 +904,43 @@ it('accepts a discovered catalog larger than the inline-link limit', () => {
     ({ id: `model-${index}`, name: `Model ${index}` })))).not.toThrow();
 });
 
+it.each(['pi', 'claude-code'])('rejects Codex-only reasoning levels for an import targeting only %s', (agent) => {
+  const payload = customPayload({ endpoints: [{
+    protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', targets: [agent],
+    models: [{ id: 'new-model', reasoning: true, reasoningEfforts: ['ultra', 'persistent'] }],
+  }] });
+  expect(createProviderImportDraftFromRest(importRest(payload))).toBeNull();
+});
+
+it.each(['ultra', 'persistent'] as const)('keeps an explicit %s default only on Codex during import and fill', (effort) => {
+  const efforts = ['minimal', 'high', 'ultra', 'persistent'];
+  const importId = createDraft(customPayload({ endpoints: [{
+    protocol: 'openai-responses', baseUrl: 'https://relay.example/v1', targets: ['claude-code', 'codex', 'pi'],
+    models: [{ id: 'new-model', reasoning: true, reasoningEfforts: efforts, reasoningDefaultEffort: effort }],
+  }] }));
+  previewProviderImport(importId, SCOPE, []);
+  const { draft } = beginProviderImportConfirm(importId, SCOPE, []);
+  if (draft.kind !== 'custom') throw new Error('wrong import kind');
+  expect(validateCustomProviderConfig(draft.config)).toEqual({ ok: true });
+  const codex = draft.config.runtimes.codex!;
+  expect(codex.models[0].reasoningEfforts).toEqual(['high', 'ultra', 'persistent']);
+  expect(codex.models[0].reasoningDefaultEffort).toBe(effort);
+  const source: RuntimeFillDraft = {
+    baseUrl: codex.baseUrl, wireProtocol: 'openai-responses', requestPath: '', apiKey: '',
+    headers: [], modelsUrl: '', models: codex.models,
+  };
+  for (const targetAgent of ['codex', 'claude-code', 'pi'] as const) {
+    const imported = draft.config.runtimes[targetAgent]!.models[0];
+    const filled = applyRuntimeFillFields({ ...source, models: [] }, source, ['models'], {
+      sourceAgent: 'codex', targetAgent,
+    }).models[0];
+    expect(filled.reasoningEfforts).toEqual(targetAgent === 'codex' ? ['high', 'ultra', 'persistent'] : ['high']);
+    expect(filled.reasoningDefaultEffort).toBe(targetAgent === 'codex' ? effort : undefined);
+    expect(imported.reasoningEfforts).toEqual(targetAgent === 'pi' ? ['minimal', 'high'] : filled.reasoningEfforts);
+    expect(imported.reasoningDefaultEffort).toBe(filled.reasoningDefaultEffort);
+  }
+});
+
 it.each([
   [['minimal', 'low', 'high'], 'minimal', ['low', 'high'], undefined],
   [['minimal', 'low', 'high'], 'high', ['low', 'high'], 'high'],
@@ -928,11 +965,11 @@ it.each([
 
 
 it.each([
-  { efforts: ['minimal', 'low', 'ultra', 'max'], defaultEffort: 'ultra', fixed: ['low', 'max'], fixedDefault: undefined },
+  { efforts: ['minimal', 'low', 'ultra', 'max'], defaultEffort: 'ultra', fixed: ['low', 'max'], fixedDefault: undefined, codex: ['low', 'ultra', 'max'] },
   { efforts: ['minimal', 'high'], defaultEffort: 'high', fixed: ['high'], fixedDefault: 'high' },
   { efforts: [], defaultEffort: null, fixed: [], fixedDefault: null },
   { defaultEffort: 'minimal', fixedDefault: undefined },
-])('filters canonical imported efforts at both metadata layers: %j', ({ fixed, fixedDefault, ...metadata }) => {
+])('filters canonical imported efforts at both metadata layers: %j', ({ fixed, fixedDefault, codex, ...metadata }) => {
   const importId = createDraft(customPayload({ endpoints: [{ protocol: 'openai-responses',
     baseUrl: 'https://relay.example/v1', targets: ['claude-code', 'codex', 'pi'],
     models: [{ id: 'new-model', ...metadata, discoveredMetadata: metadata }],
@@ -944,13 +981,14 @@ it.each([
   for (const agent of ['claude-code', 'codex', 'pi'] as const) {
     const model = draft.config.runtimes[agent]!.models[0];
     for (const layer of [model, model.discoveredMetadata!]) {
-      expect(layer.efforts).toEqual(agent === 'pi' ? metadata.efforts : fixed);
-      expect(layer.defaultEffort).toBe(agent === 'pi' ? metadata.defaultEffort : fixedDefault);
+      const keepCodex = agent === 'codex' && codex;
+      expect(layer.efforts).toEqual(agent === 'pi' ? metadata.efforts : keepCodex || fixed);
+      expect(layer.defaultEffort).toBe(agent === 'pi' || keepCodex ? metadata.defaultEffort : fixedDefault);
     }
     if (agent !== 'pi') {
       const projected = buildUserProvider(draft.config).models[agent]![0];
       expect(projected.efforts).not.toContain('minimal');
-      expect(projected.efforts).not.toContain('ultra');
+      expect(projected.efforts.includes('ultra')).toBe(agent === 'codex' && !!codex);
     }
   }
 });
@@ -975,10 +1013,11 @@ it.each(['claude-code', 'codex'] as const)('saves Pi models filled into %s with 
   } } };
   expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
   expect(filled.models.map(model => model.id)).toEqual(['future', 'empty', 'sparse']);
-  expect(filled.models[0]).toMatchObject({ reasoningEfforts: ['high'], efforts: ['high'], discoveredMetadata: { efforts: ['high'] } });
+  const canonical = agent === 'codex' ? ['high', 'ultra'] : ['high'];
+  expect(filled.models[0]).toMatchObject({ reasoningEfforts: ['high'], efforts: canonical, discoveredMetadata: { efforts: canonical } });
   expect(filled.models[0].reasoningDefaultEffort).toBeUndefined();
-  expect(filled.models[0].defaultEffort).toBeUndefined();
-  expect(filled.models[0].discoveredMetadata!.defaultEffort).toBeUndefined();
+  expect(filled.models[0].defaultEffort).toBe(agent === 'codex' ? 'ultra' : undefined);
+  expect(filled.models[0].discoveredMetadata!.defaultEffort).toBe(agent === 'codex' ? 'ultra' : undefined);
   expect(filled.models[1]).toMatchObject({ reasoningEfforts: [], efforts: [], defaultEffort: null,
     discoveredMetadata: { efforts: [], defaultEffort: null } });
   expect(filled.models[2]).toMatchObject({ reasoningEfforts: ['low'], efforts: ['low'], defaultEnabled: true });

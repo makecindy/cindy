@@ -1010,6 +1010,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
+  async getRun(id: string): Promise<ScheduleRun | null> {
+    const [row] = await this.getDb().select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
+    return row ? scheduleRunToCamel(row) : null;
+  }
+
   async listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]> {
     const db = this.getDb();
     const cap = typeof limit === 'number' && limit > 0 ? Math.floor(limit) : 50;
