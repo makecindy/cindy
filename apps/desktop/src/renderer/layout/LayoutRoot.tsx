@@ -1715,6 +1715,9 @@ export function LayoutRoot({
         }
       }
 
+      const share = liveFractions?.[entry.node.id] ?? entry.share;
+      const fillsColumnRoot =
+        isColumnRoot && (isMaximizedEntry || (suppressNonChatPanels && rendered.length === 1));
       let wrapperClassName: string;
       let wrapperStyle: CSSProperties | undefined;
       if (collapsed) {
@@ -1722,11 +1725,14 @@ export function LayoutRoot({
           content.direction === 'column'
             ? 'flex h-0 min-h-0 w-full min-w-0 flex-none overflow-hidden'
             : 'flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden';
-      } else if (isMaximizedEntry) {
+      } else if (isMaximizedEntry || fillsColumnRoot) {
         wrapperClassName =
           content.direction === 'column'
             ? 'flex w-full min-h-0 min-w-0 flex-1 overflow-hidden'
             : 'flex h-full min-h-0 min-w-0 flex-1 overflow-hidden';
+      } else if (isColumnRoot) {
+        wrapperClassName = 'flex w-full min-h-0 min-w-0 shrink overflow-hidden';
+        wrapperStyle = { flexBasis: `${share * 100}%` };
       } else if (isRowSplit) {
         const elastic = containsChat(entry.node);
         wrapperClassName = elastic
@@ -1761,12 +1767,12 @@ export function LayoutRoot({
         >
           <NodeView
             node={entry.node}
-            fillPane={isRowSplit || isMaximizedEntry}
+            fillPane={isRowSplit || isColumnRoot || isMaximizedEntry}
             atWindowTop={childAtWindowTop}
             atWindowLeft={childAtWindowLeft}
             liveFractions={liveFractions}
             maximizedKind={isMaximizedEntry ? maximizedKind : null}
-            chatOnly={isRowSplit ? suppressNonChatPanels : undefined}
+            chatOnly={isRowSplit || isColumnRoot ? suppressNonChatPanels : undefined}
             onLive={setLiveFractions}
             onCommitted={handleColumnDividerCommitted}
           />

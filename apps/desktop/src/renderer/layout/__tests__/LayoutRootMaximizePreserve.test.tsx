@@ -82,6 +82,11 @@ function StatefulPaneProbe({
       data-testid={`pane-${name}`}
       data-window-left={String(atWindowLeft)}
       data-window-top={String(atWindowTop)}
+      className={
+        name === 'chat'
+          ? 'relative flex flex-1 flex-col overflow-hidden'
+          : 'relative flex shrink flex-col min-w-0 max-w-full overflow-hidden'
+      }
     >
       {withEditor && (
         <textarea
@@ -122,6 +127,11 @@ function registerMaximizableTabGroup(
           data-fill={String(fill)}
           data-window-left={String(atWindowLeft)}
           data-window-top={String(atWindowTop)}
+          className={
+            fill || isMaximized
+              ? 'relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden'
+              : 'relative flex h-full min-h-0 min-w-0 shrink flex-col overflow-hidden'
+          }
         >
           <button
             type="button"
@@ -417,7 +427,7 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(rightWrapper.hasAttribute('inert')).toBe(false);
   });
 
-  it('根 split 为 column 方向时，根容器沿列轴排列，最大化与还原标签组时按列轴收起且不卸载其他面板', () => {
+  it('根 split 为 column 方向时，非最大化态按比例分配有界高度并传递 fillPane，最大化与还原按列轴收起且不卸载其他面板', () => {
     const counts = createCounts();
     registerMaximizableTabGroup('bottom', counts);
     currentLayout = {
@@ -439,9 +449,27 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(rootContent.className).toContain('flex-col');
     const chatEl = screen.getByTestId('pane-chat');
     const rightEl = screen.getByTestId('pane-right');
+    const bottomSection = screen.getByTestId('group-bottom');
+    const chatWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat"]')!;
+    const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
+    const bottomWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="tab-group-bottom"]')!;
+    expect(chatWrapper.className).not.toBe('contents');
+    expect(rightWrapper.className).not.toBe('contents');
+    expect(bottomWrapper.className).not.toBe('contents');
+    expect(chatWrapper.style.flexBasis).toBe('45%');
+    expect(rightWrapper.style.flexBasis).toBe('30%');
+    expect(bottomWrapper.style.flexBasis).toBe('25%');
+    for (const cell of [chatWrapper, rightWrapper, bottomWrapper]) {
+      expect(cell.className).toContain('w-full');
+      expect(cell.className).toContain('min-h-0');
+      expect(cell.className).toContain('overflow-hidden');
+    }
+    expect(bottomSection.getAttribute('data-fill')).toBe('true');
+    expect(bottomSection.className).toContain('flex-1');
+    expect(bottomSection.className).toContain('w-full');
     expect(chatEl.getAttribute('data-window-top')).toBe('true');
-    expect(screen.getByTestId('group-bottom').getAttribute('data-window-top')).toBe('false');
-    expect(screen.getByTestId('group-bottom').getAttribute('data-window-left')).toBe('true');
+    expect(bottomSection.getAttribute('data-window-top')).toBe('false');
+    expect(bottomSection.getAttribute('data-window-left')).toBe('true');
     const editor = screen.getByLabelText<HTMLTextAreaElement>('right-editor');
     fireEvent.change(editor, { target: { value: 'unsaved-column-root-edit' } });
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
@@ -464,13 +492,11 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     );
     expect(screen.queryAllByTestId('layout-divider')).toHaveLength(0);
 
-    const chatWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat"]')!;
-    const rightWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="right"]')!;
-    const bottomWrapper = document.querySelector<HTMLElement>('[data-layout-root-child-id="tab-group-bottom"]')!;
     expect(bottomWrapper.getAttribute('aria-hidden')).toBeNull();
     expect(bottomWrapper.hasAttribute('inert')).toBe(false);
     expect(bottomWrapper.className).toContain('flex-1');
     expect(bottomWrapper.className).toContain('w-full');
+    expect(bottomWrapper.style.flexBasis).toBe('');
     expect(screen.getByTestId('group-bottom').getAttribute('data-window-top')).toBe('true');
     expect(screen.getByTestId('group-bottom').getAttribute('data-window-left')).toBe('true');
     for (const hidden of [chatWrapper, rightWrapper]) {
@@ -479,6 +505,7 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
       expect(hidden.className).toContain('h-0');
       expect(hidden.className).toContain('flex-none');
       expect(hidden.className).toContain('overflow-hidden');
+      expect(hidden.style.flexBasis).toBe('');
     }
 
     act(() => {
@@ -499,10 +526,18 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(2);
     expect(screen.getByTestId('pane-chat').getAttribute('data-window-top')).toBe('true');
     expect(screen.getByTestId('group-bottom').getAttribute('data-window-top')).toBe('false');
+    expect(screen.getByTestId('group-bottom').getAttribute('data-fill')).toBe('true');
+    expect(screen.getByTestId('group-bottom').className).toContain('flex-1');
+    expect(chatWrapper.style.flexBasis).toBe('45%');
+    expect(rightWrapper.style.flexBasis).toBe('30%');
+    expect(bottomWrapper.style.flexBasis).toBe('25%');
     for (const restored of [chatWrapper, rightWrapper, bottomWrapper]) {
       expect(restored.getAttribute('aria-hidden')).toBeNull();
       expect(restored.hasAttribute('inert')).toBe(false);
-      expect(restored.className).toBe('contents');
+      expect(restored.className).not.toBe('contents');
+      expect(restored.className).toContain('w-full');
+      expect(restored.className).toContain('min-h-0');
+      expect(restored.className).toContain('overflow-hidden');
     }
   });
 });
