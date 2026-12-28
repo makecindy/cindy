@@ -3,6 +3,7 @@ import { isProviderDisabled, type ProviderView } from '@cindy/model-providers';
 import { createProviderModelRefreshCoordinator } from '../../../../desktop/src/main/maker-host/provider-model-auto-refresh.js';
 import { getProviderRouteCredentialRevision } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { isBuiltinRefreshableProviderId } from '../../../../desktop/src/shared/providerModelRefresh.js';
+import { isManagedLocalProviderId } from '../../../../desktop/src/shared/localModelRuntime.js';
 import { getHostModelAccessStore, readModelDisableOverrides } from '../../../../desktop/src/main/maker-host/model-disable-store.js';
 import { readCreatedSubscriptionProvidersIfReadable, resolveSubscriptionPoolProvider } from '../../../../desktop/src/main/subscription-accounts/placement.js';
 import { readOpenAiLegacyAccountsIfReadable } from '../../../../desktop/src/main/subscription-accounts/store.js';
@@ -25,6 +26,7 @@ export interface OwnerRefreshPorts extends Pick<Execution, 'maker' | 'subscripti
   readRecovery: Execution['offers']['readRecovery'];
   projection: Omit<Execution['projection'], 'projectModelGroupBinding'>;
   refreshProvider(id: 'anthropic' | 'openai' | 'xai', scope: CredentialsRotationScope): Promise<void>;
+  refreshCustomProvider?(id: string, scope: CredentialsRotationScope): Promise<boolean | void>;
   refreshCatalog?(scope: CredentialsRotationScope): ReturnType<NonNullable<Execution['refresh']['refreshCatalog']>>;
   onCodexModels(id: string, models: Parameters<Execution['onCodexModels']>[1], scope: CredentialsRotationScope): Promise<void>;
   onClaudeModels: Execution['onClaudeModels'];
@@ -74,6 +76,7 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
     const rediscovery = named && !isBuiltinRefreshableProviderId(input) ? active.get(input)!.signal : null;
     if (rediscovery) rediscovering.add(rediscovery);
     const standalone = new Map<string, AbortController | undefined>();
+    const custom = new Set<string>();
     function claimChild(id: string) {
       const child = claim(id, signal);
       children.set(id, child);
@@ -139,7 +142,18 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
               revisions.set(id, revision);
               standalone.set(id, active.get(id));
             }
-            return providers.filter(p => standalone.has(p.id) ||
+            for (const provider of providers) {
+              if (!provider.connected || provider.suspended || provider.source !== 'user'
+                || provider.auth?.native || provider.subscriptionAccountPool || provider.subscriptionPool
+                || children.has(provider.id)) continue;
+              const method = provider.auth?.method;
+              if (method !== 'apiKey' && method !== 'none') continue;
+              if (isBuiltinRefreshableProviderId(provider.id) || isManagedLocalProviderId(provider.id)) continue;
+              if (previous && active.get(provider.id) !== previous.get(provider.id)) continue;
+              claimChild(provider.id);
+              custom.add(provider.id);
+            }
+            return providers.filter(p => standalone.has(p.id) || custom.has(p.id) ||
               children.has(p.subscriptionAccountPool ?? p.subscriptionPool ?? p.id));
           },
           async refreshProvider(id) {
@@ -156,6 +170,16 @@ export function createOwnerRefreshBridge(context: Context, ownerId: string, port
             }
             guard.signal.throwIfAborted();
           },
+          ...(ports.refreshCustomProvider ? {
+            async refreshCustomProvider(id: string, assertCurrent: () => void) {
+              const guard = scope(children.get(id));
+              const assertRefresh = () => { guard.assertBeforeCommit(); assertCurrent(); };
+              assertRefresh();
+              const applied = await ports.refreshCustomProvider!(id, { ...guard, assertBeforeCommit: assertRefresh });
+              assertRefresh();
+              return applied;
+            },
+          } : {}),
           refreshCatalog: ports.refreshCatalog && (() => ports.refreshCatalog!(scope())),
         },
       };

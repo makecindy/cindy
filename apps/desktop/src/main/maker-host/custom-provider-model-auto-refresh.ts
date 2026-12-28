@@ -206,16 +206,16 @@ export function createCustomProviderModelAutoRefresh(
     }
     assertRefreshCurrent();
     let codexHostPrepared = false;
-    if (signatureChanged) {
-      if (!deps.prepareCodexCustomProviderHostChange || !deps.finalizeCodexCustomProviderHostChange) {
-        throw new Error('local Codex Host reload is unavailable');
-      }
-      await deps.prepareCodexCustomProviderHostChange();
-      assertRefreshCurrent();
-      codexHostPrepared = true;
-    }
     let applied = false;
     try {
+      if (signatureChanged) {
+        if (!deps.prepareCodexCustomProviderHostChange || !deps.finalizeCodexCustomProviderHostChange) {
+          throw new Error('local Codex Host reload is unavailable');
+        }
+        await deps.prepareCodexCustomProviderHostChange();
+        codexHostPrepared = true;
+        assertRefreshCurrent();
+      }
       applied = await deps.updateCustomProviderIfUnchanged(storageProviderId, config, next, {
         assertWritable: assertRefreshCurrent,
       });

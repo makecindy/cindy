@@ -746,7 +746,8 @@ export function batchOneSources(s: BatchSource, source: {
       };
     },
     models: graph ? {
-      agentGraph: graph, config: source.config, modelAccess: source.modelAccess,
+      agentGraph: graph, config: source.config, codexHostChange: graph.codexCustomProviderHostChange ?? null,
+      modelAccess: source.modelAccess,
       modelGroups: source.modelGroups, runtimeSelection: { fallback: source.fallback },
       listProviders: options => s.listProviders(options), readRecovery: id => s.inputQueue.projection(id).recovery,
       projection: { observeControl: source.observeControl,

@@ -300,6 +300,26 @@ describe('createCustomProviderModelAutoRefresh', () => {
     expect(deps.refreshCatalog).toHaveBeenCalledOnce();
   });
 
+  it('cancels the prepared Codex host change when revalidation fails', async () => {
+    let revision = 1;
+    const prepare = vi.fn(async () => { revision = 2; });
+    const finalize = vi.fn(async () => undefined);
+    const cancel = vi.fn();
+    const { deps, refresh } = setup({
+      codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
+      listBusyLocalCodexSessionIds: () => [],
+      getProviderRouteCredentialRevision: () => revision,
+      prepareCodexCustomProviderHostChange: prepare,
+      finalizeCodexCustomProviderHostChange: finalize,
+      cancelCodexCustomProviderHostChange: cancel,
+    });
+    await expect(refresh('magpie', () => undefined)).rejects.toThrow('Provider changed during model discovery');
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(finalize).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(deps.updateCustomProviderIfUnchanged).not.toHaveBeenCalled();
+  });
+
   it('cancels the prepared Codex host change when the config CAS misses', async () => {
     const prepare = vi.fn(async () => undefined);
     const finalize = vi.fn(async () => undefined);

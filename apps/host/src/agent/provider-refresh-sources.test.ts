@@ -103,6 +103,27 @@ test('one authorized refresh commits once and a repeated receipt observes the sa
   assert.deepEqual(f.calls, ['dispatch', 'publish']);
 });
 
+test('automatic refresh includes connected custom API-key providers', async t => {
+  const calls: string[] = [];
+  const customProvider = {
+    id: 'magpie', source: 'user', connected: true, suspended: false,
+    auth: { method: 'apiKey' }, agents: ['codex'], models: {}, routing: {},
+  } as unknown as ProviderView;
+  const f = await fixture(t, {
+    refresh: {
+      listProviders: async () => [customProvider],
+      refreshProvider: async () => assert.fail('unexpected builtin refresh'),
+      refreshCustomProvider: async (id, assertCurrent) => {
+        calls.push(id);
+        assertCurrent();
+        return true;
+      },
+    },
+  });
+  assert.deepEqual(await f.capture('maker:provider:models-auto-refresh', 'model-selector-open', f.caller)(), { ok: true });
+  assert.deepEqual(calls, ['magpie']);
+});
+
 test('a revoked queued manual refresh does not dispatch after the earlier auto refresh', async t => {
   const f = await fixture(t);
   const auto = f.capture('maker:provider:models-auto-refresh', 'providers-open', f.caller)();

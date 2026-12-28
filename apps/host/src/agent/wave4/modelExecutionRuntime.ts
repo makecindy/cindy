@@ -3,6 +3,13 @@ import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/mak
 import { isDeviceLinkInvoke } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { refreshBuiltinProviderModels } from '../../../../desktop/src/main/maker-host/provider-model-refresh.js';
+import { createCustomProviderModelAutoRefresh } from '../../../../desktop/src/main/maker-host/custom-provider-model-auto-refresh.js';
+import { getCustomProvider, updateCustomProviderIfUnchanged } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
+import { codexCustomProviderConfigSignature } from '../../../../desktop/src/main/maker-host/codex-custom-provider-route.js';
+import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
+import { createProviderModelFetch } from '../../../../desktop/src/main/maker-host/providerModelFetchCore.js';
+import { createGenericOAuthService } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
+import { hostOutbound } from '../../outbound.mjs';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { CredentialsRotationScope } from '../../../../desktop/src/main/model-access/credentialsSync.js';
 import type { createRequestDocumentRegistry } from '../../assembly/request-document.js';
@@ -57,7 +64,11 @@ export function createExecutionOwner(ports: ExecutionOwnerPorts) {
 type Publication<T> = (scope: CredentialsRotationScope) => Promise<() => T>;
 type ModelExecutionPorts = ExecutionOwnerPorts &
   Pick<OwnerRefreshPorts, 'modelAccess' | 'modelGroups' | 'listProviders' | 'projection' | 'subscription' | 'prepareCodexRediscovery' | 'onClaudeModels'> & {
-    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter' | 'codexAccounts' | 'list'>;
+    config: Pick<ReturnType<typeof createHostProviderConfig>, 'builtinApiKeyWriter' | 'codexAccounts' | 'list' | 'readKey' | 'readHeaders'>;
+    codexHostChange?: {
+      prepare(assertWritable: () => void): Promise<{ finalize(): Promise<void>; cancel(): void } | undefined>;
+      listBusyLocalSessionIds(): string[];
+    } | null;
     agentGraph: Pick<OwnerRefreshPorts, 'maker'>;
     runtimeSelection: Pick<OwnerRefreshPorts, 'fallback'>;
     readRecovery: NonNullable<OwnerRefreshPorts['readRecovery']>;
@@ -86,6 +97,11 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
   }
   const maker = ports.agentGraph.maker;
   const prepareCodexRediscovery = ports.prepareCodexRediscovery;
+  const oauth = createGenericOAuthService({ fetchImpl: hostOutbound.outboundFetch });
+  const { fetchProviderModels } = createProviderModelFetch({
+    ...oauth,
+    outboundFetch: hostOutbound.outboundFetch,
+  });
   const execution: OwnerRefreshPorts = {
     modelAccess: ports.modelAccess, modelGroups: ports.modelGroups, projection: ports.projection,
     readRecovery: ports.readRecovery, maker,
@@ -120,6 +136,78 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
       prepareCodexRediscovery(id, () => { current().admit(); admit(); })),
     onCodexModels: (id, models, scope) => publish(s => ports.prepareCodexModels(id, models, s), scope),
     onClaudeModels(id, models) { current().admit(); ports.onClaudeModels(id, models); },
+    async refreshCustomProvider(id, scope) {
+      const assertRefresh = () => {
+        scope.assertBeforeCommit();
+        current().admit();
+      };
+      assertRefresh();
+      const hostChange = ports.codexHostChange;
+      let prepared: { finalize(): Promise<void>; cancel(): void } | undefined;
+      const refresh = createCustomProviderModelAutoRefresh({
+        getCustomProvider: async (providerId) => {
+          assertRefresh();
+          const config = await getCustomProvider(providerId);
+          assertRefresh();
+          return config;
+        },
+        updateCustomProviderIfUnchanged: async (providerId, expected, next, options) => {
+          assertRefresh();
+          const applied = await updateCustomProviderIfUnchanged(providerId, expected, next, undefined, {
+            ...options,
+            assertWritable: () => {
+              assertRefresh();
+              options?.assertWritable?.();
+            },
+          });
+          if (applied) current().published = true;
+          return applied;
+        },
+        fetchProviderModels: async (spec) => {
+          assertRefresh();
+          const result = await fetchProviderModels({
+            ...spec,
+            isCurrent: () => {
+              try { assertRefresh(); return true; } catch { return false; }
+            },
+          });
+          assertRefresh();
+          return result;
+        },
+        readCustomProviderKey: (providerId, agent) => {
+          assertRefresh();
+          return ports.config.readKey(providerId, agent);
+        },
+        readCustomProviderHeaders: (providerId, agent) => {
+          assertRefresh();
+          return ports.config.readHeaders(providerId, agent);
+        },
+        getProviderRouteCredentialRevision,
+        isProviderRouteMutationInProgress,
+        codexCustomProviderConfigSignature,
+        listBusyLocalCodexSessionIds: () => hostChange?.listBusyLocalSessionIds() ?? [],
+        prepareCodexCustomProviderHostChange: async () => {
+          assertRefresh();
+          prepared = await hostChange?.prepare(() => assertRefresh());
+        },
+        finalizeCodexCustomProviderHostChange: async () => {
+          const currentPrepared = prepared;
+          prepared = undefined;
+          await currentPrepared?.finalize();
+        },
+        cancelCodexCustomProviderHostChange: () => {
+          const currentPrepared = prepared;
+          prepared = undefined;
+          currentPrepared?.cancel();
+        },
+        refreshCatalog: async () => {
+          assertRefresh();
+          await ports.config.list({ migrate: false, assertWritable: () => assertRefresh() });
+          current().published = true;
+        },
+      });
+      return refresh(id, () => scope.assertBeforeCommit());
+    },
     refreshCatalog: scope => publish(ports.catalog, scope),
     refreshProvider(id, scope) {
       const discover = (kind: keyof typeof ports.discovery) => publish(ports.discovery[kind], scope);
