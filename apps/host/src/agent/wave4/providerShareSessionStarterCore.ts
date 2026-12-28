@@ -414,7 +414,8 @@ export function createProviderShareSessionStarterCore(deps: ProviderShareSession
             transport.release('closed');
           }
         }),
-        startupSignal: startupController.signal,
+        startupSignal: input.options.startupSignal
+          ? AbortSignal.any([startupController.signal, input.options.startupSignal]) : startupController.signal,
         assertStartupCurrent: assertScopeCurrent,
         reconnectAuthorization: async (isCurrent) => {
           if (!isCurrent()) {
