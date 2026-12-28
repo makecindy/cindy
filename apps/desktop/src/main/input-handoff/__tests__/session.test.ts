@@ -141,7 +141,7 @@ describe('InputHandoffSession', () => {
     const values = Object.fromEntries(texts.map((control, i) => [control.id, i === 0 ? '18600000000' : '123456']));
     await session.submit({ expectedRevision: step.revision, values, action: { kind: 'submit' } });
     expect(page.acts.filter((act) => act.kind === 'text').map((act) => act.ref)).toEqual(typed);
-    expect(['press', 'key']).toContain(page.acts.at(-1)?.kind);
+    expect(page.acts.at(-1)?.kind).toBe('press');
     session.cancel();
   });
 
@@ -200,7 +200,7 @@ describe('InputHandoffSession', () => {
     expect(texts).toHaveLength(1);
     await session.submit({ expectedRevision: step.revision, values: { [texts[0].id]: '123456' }, action: { kind: 'submit' } });
     expect(page.acts.filter((act) => act.kind === 'text').map((act) => act.ref)).toEqual(['0.2']);
-    expect(['press', 'key']).toContain(page.acts.at(-1)?.kind);
+    expect(page.acts.at(-1)?.kind).toBe('press');
     session.cancel();
   });
 
@@ -537,6 +537,58 @@ describe('InputHandoffSession', () => {
     const step = latest();
     await session.submit({ expectedRevision: step.revision, values: { [field(step).id]: 'owner@example.test' }, action: { kind: 'submit' } });
     expect(desktop.acts.map((act) => [act.kind, act.value === 'return' ? 'return' : undefined])).toEqual([['text', undefined], ['key', 'return']]);
+  });
+
+  it('presses a Chinese submit button instead of falling back to Return', async () => {
+    const chrome = { pid: 20, app: 'Google Chrome', bundleId: 'com.google.Chrome' };
+    const acts: Array<{ kind: string; ref?: string; value?: string }> = [];
+    let signedIn = false;
+    const n = (ref: string, role: string, extra: Record<string, unknown> = {}) =>
+      ({ ref, role, depth: 1, fp: `${role}|${(extra.title as string) ?? ''}`, enabled: true, ...extra });
+    const driver: HandoffDriver = {
+      permission: async () => 'granted',
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 20,
+        apps: [{ ...chrome, windows: [{ index: 0, title: '登录', frame: [0, 0, 1200, 900], focused: true, minimized: false }] }],
+      }),
+      snapshot: async () => ({
+        ...chrome,
+        frontmost: true,
+        window: { index: 0, title: '登录', frame: [0, 0, 1200, 900] },
+        nodes: signedIn
+          ? [
+              n('0', 'AXWebArea', { url: 'https://example.test/home', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXStaticText', { value: '登录成功', frame: [100, 120, 200, 24] }),
+            ]
+          : [
+              n('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+              n('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+              n('0.2', 'AXTextField', { title: '密码', secure: true, frame: [100, 250, 300, 30] }),
+              n('0.3', 'AXButton', { title: '登录', frame: [100, 300, 120, 36] }),
+            ],
+      }),
+      commandLine: async () => '',
+      act: async (request) => {
+        acts.push({ kind: request.kind, ref: request.ref, value: request.value });
+        if (request.kind === 'press' && request.ref === '0.3') signedIn = true;
+        return { ok: true };
+      },
+    };
+    const { session, latest, finished } = harness(driver, { target: { app: 'Google Chrome', windowTitle: '登录' } });
+    await session.start();
+    const step = latest();
+    const texts = step.controls.filter((control) => control.kind === 'text');
+    expect(texts.map((control) => control.label)).toEqual(['手机号', '密码']);
+    await session.submit({
+      expectedRevision: step.revision,
+      values: { [texts[0].id]: '18600000000', [texts[1].id]: 'synthetic-secret' },
+      action: { kind: 'submit' },
+    });
+    expect(acts.map((act) => [act.kind, act.ref])).toEqual([['text', '0.1'], ['text', '0.2'], ['press', '0.3']]);
+    expect(signedIn).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveLength(1));
+    expect(finished[0]).toMatchObject({ status: 'succeeded' });
   });
 
   it('rejects stale or foreign submissions', async () => {

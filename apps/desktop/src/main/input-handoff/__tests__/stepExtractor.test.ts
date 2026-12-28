@@ -325,6 +325,63 @@ describe('extractStep', () => {
     expect(step.controls[0]).toMatchObject({ kind: 'note', tone: 'error', text: 'Wrong password' });
     expect(step.shown.map((control) => control.kind)).toEqual(['note', 'text']);
   });
+
+  it('recognizes Chinese submit buttons while preserving English word boundaries and ignoring links', () => {
+    const primaryOf = (button: NativeAxNode) => extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '账号', frame: [100, 200, 300, 30] }),
+      button,
+    ])).controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []));
+
+    for (const label of [
+      '下一步', '继续', '登录', '登入', '登陆', '提交', '确认', '确定',
+      '允许', '授权', '同意', '验证', '完成', '发送', '进入',
+      '  登录  ', '登录账号', '登录GitHub', '发送验证码', 'Sign in', 'Submit',
+    ]) {
+      expect(primaryOf(node('0.2', 'AXButton', { title: label }))).toEqual([label.trim()]);
+    }
+
+    for (const label of ['NextGen', 'Confirming', 'LoginHelp', 'login_help', 'Donee', '取消提交', '暂不登录', '拒绝授权']) {
+      expect(primaryOf(node('0.2', 'AXButton', { title: label }))).toEqual([]);
+    }
+
+    for (const label of ['登录', '登录帮助', '确认协议']) {
+      expect(primaryOf(node('0.2', 'AXLink', { title: label }))).toEqual([]);
+    }
+  });
+
+  it.each(['登录', '提交', '确定', '确认'])(
+    'splits a second offscreen form after Chinese submit button %s',
+    (submitLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: '密码', secure: true, frame: [100, 900, 300, 0] }),
+        node('0.3', 'AXButton', { title: submitLabel, frame: [100, 900, 120, 0] }),
+        node('0.4', 'AXTextField', { title: '订阅邮箱', frame: [100, 900, 300, 0] }),
+        node('0.5', 'AXButton', { title: '发送', frame: [420, 900, 80, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '密码']);
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([submitLabel]);
+    },
+  );
+
+  it.each(['发送验证码', '验证', '验证手机号', '继续', '下一步'])(
+    'keeps offscreen fields across Chinese intermediate action %s',
+    (action) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: action }),
+        node('0.3', 'AXTextField', { title: '密码', secure: true, frame: [100, 900, 300, 0] }),
+        node('0.4', 'AXButton', { title: '登录', frame: [100, 900, 100, 0] }),
+        node('0.5', 'AXTextField', { title: '订阅邮箱', frame: [100, 900, 300, 0] }),
+        node('0.6', 'AXButton', { title: '发送', frame: [100, 900, 100, 0] }),
+      ]));
+      expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '密码']);
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['登录']);
+    },
+  );
 });
 
 describe('contentTypeFor', () => {

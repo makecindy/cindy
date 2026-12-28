@@ -51,7 +51,7 @@ const SIGN_IN_ACCOUNTS = new Set<InputHandoffContentType>(['username', 'email'])
 const LOGIN_WORDS = /\b(?:sign ?in|log ?in|log ?on)\b|登录|登入|登陆/i;
 const LOGIN_ADDRESS = /(?:^|[./_-])(?:login|log-in|signin|sign-in|sso|auth|oauth\d*|passport|accounts?)(?=$|[./_-])/i;
 const PRIMARY_LABEL =
-  /^(next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed|下一步|继续|登录|登入|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)\b/i;
+  /^(?:(?:next|continue|sign ?in|log ?in|login|submit|confirm|allow|authori[sz]e|accept|approve|ok|done|verify|send|proceed)\b|下一步|继续|登录|登入|登陆|提交|确认|确定|允许|授权|同意|验证|完成|发送|进入)/i;
 
 const clip = (text: string) =>
   text.replace(/\s+/g, ' ').trim().slice(0, INPUT_HANDOFF_LABEL_MAX_CHARS);
@@ -459,7 +459,7 @@ function isSubmitAction(control: ScreenControl): control is Extract<ScreenContro
 
 function isFormEndAction(control: ScreenControl): boolean {
   return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
-    !/^(?:next|continue|verify|proceed)$/i.test(control.label);
+    !/^(?:next|continue|verify|proceed|下一步|继续|验证)$/i.test(control.label);
 }
 
 function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
