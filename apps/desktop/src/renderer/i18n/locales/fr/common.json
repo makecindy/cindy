@@ -914,7 +914,7 @@
       "detailNote": "L'Agent s'exécute sur l'ordinateur de {{name}} ou sur un autre ordinateur choisi par {{name}}, avec sa connexion et son quota. Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche. Pour l'utiliser, choisissez-le dans la liste des modèles lorsque vous démarrez une tâche.",
       "credentialConsent": {
         "label": "Faire confiance à {{name}}",
-        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, comme pour vos propres fournisseurs. S'applique uniquement à cet ordinateur.",
+        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, et les projets ordinaires peuvent utiliser la mémoire locale du projet (sans mémoire personnelle ni d'autres projets). S'applique uniquement à cet ordinateur.",
         "ariaLabel": "Faire confiance à {{name}} ({{provider}})",
         "writeFailed": "Impossible d'enregistrer le paramètre de confiance"
       },
@@ -11528,6 +11528,7 @@
         "heroUsage": "Total des utilisations",
         "heroWeeklyUsage": "Appels sur 7 jours",
         "heroWeeklyUsageExplanation": "Appels aux fonctions de l’extension enregistrés par Cindy sur 7 jours, toutes versions confondues, y compris les appels automatiques et ceux qui ont échoué.",
+        "pendingUpdate": "La version {{value}} a été téléchargée. Pour éviter toute interruption, le plugin se mettra à jour automatiquement dès qu’il ne sera plus utilisé.",
         "heroInstalledVersion": "Version installée",
         "heroListedVersion": "Version publiée",
         "heroLatestUpdate": "Dernière mise à jour",
@@ -11868,6 +11869,8 @@
         "managingDeviceCaption": "Gestion à distance",
         "managingCloudCaption": "Gestion de Cloud Cindy",
         "managingDescription": "Les modifications sont enregistrées sur cet ordinateur.",
+        "accountReconnect": "Le compte doit peut-être être reconnecté sur {{device}}",
+        "accountReconnectInSource": "Le compte doit peut-être être reconnecté sur {{device}}, dans le plugin qui le fournit",
         "viewingTarget": "Installé sur {{device}}",
         "unsupported": "La version de Cindy sur {{device}} ne prend pas encore en charge la gestion à distance. Vous pouvez voir ici ses plugins installés. Pour installer, mettre à jour, désinstaller, activer, désactiver ou configurer des plugins et gérer les paramètres des projets, mettez à jour Cindy sur cet ordinateur.",
         "refresh": "Actualiser les plugins",
@@ -16396,6 +16399,8 @@
         "readersFailed": "Impossible de charger qui a lu ce message",
         "readersHeading": "Lu",
         "readersOfTotal": "Lu {{read}}/{{total}}",
+        "readersUnreadHeading": "Non lu",
+        "readersRelevantNote": "Mentions, participants et admins uniquement",
         "readerUnknown": "Membre inconnu",
         "invite": "Inviter dans le groupe",
         "groupCreated": "Conversation de groupe créée",
@@ -19945,7 +19950,7 @@
       "sessionApprovalHint": "Ignore les confirmations d’identifiants suivantes dans cette tâche. Changer de mode d’autorisation ou de mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
       "trustHint": "Faire confiance à {{name}} pour ne plus demander à chaque fois",
       "trustHintWithProvider": "Faire confiance à {{name}} ({{provider}}) pour ne plus demander à chaque fois",
-      "trustScope": "S’applique uniquement à ce partage sur cet ordinateur. Modifiable à tout moment dans Paramètres → Fournisseurs.",
+      "trustScope": "Autorise aussi la mémoire locale du projet pour les projets ordinaires (sans mémoire personnelle). S’applique uniquement à ce partage sur cet ordinateur ; modifiable à tout moment dans Paramètres → Fournisseurs.",
       "trustAction": "Faire confiance et autoriser"
     },
     "mediaDownload": {
@@ -20444,6 +20449,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Utiliser le Texte Original",
     "rateLimited": "Trop de requêtes vocales. Patientez un instant, puis réessayez.",
+    "localModelUnavailable": "Le modèle de reconnaissance sur cet ordinateur est indisponible. Téléchargez-le à nouveau dans les réglages de voix ou désactivez « Toujours reconnaître sur cet ordinateur ».",
     "status": {
       "listening": "Saisie vocale",
       "submitting": "Finalisation",
@@ -23832,6 +23838,7 @@
         "menuSave": "Enregistrer",
         "menuInsertTable": "Insérer un tableau",
         "externalChangeBlocked": "Le fichier a été modifié sur le disque. Enregistrement automatique suspendu ; enregistrez manuellement pour l'écraser.",
+        "accessAcl": "Impossible de conserver les droits d’accès au fichier. Copiez votre brouillon, vérifiez les droits et les outils ACL, puis réessayez.",
         "targetChanged": "Le fichier pointe désormais vers un autre emplacement. Votre brouillon est toujours dans l’éditeur. Copiez-le avant de rouvrir le fichier.",
         "notUtf8": "Ce fichier n’est pas encodé en UTF-8. Il n’a pas été enregistré pour éviter d’en abîmer le contenu. Copiez uniquement le texte que vous avez ajouté, puis modifiez le fichier dans un éditeur compatible avec son encodage.",
         "tableMenu": {
@@ -26456,6 +26463,11 @@
     "noEvents": "Aucun événement pour l'instant. Créez une tâche et envoyez un message pour voir le flux."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Aucune demande de votre part ne couvre cette étape.",
+      "guestNoRequest": "Quelqu'un d'autre a lancé cette action, et son message ne dit pas quoi faire.",
+      "guestMemory": "Quelqu'un d'autre veut lire ou modifier votre mémoire enregistrée."
+    },
     "toasts": {
       "googleConnected": "Google connecté",
       "codexConnected": "Compte ChatGPT connecté",
