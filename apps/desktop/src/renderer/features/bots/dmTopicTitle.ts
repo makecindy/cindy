@@ -7,6 +7,7 @@ import {
   isDataOwnerPushCurrent,
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { Session } from '@/lib/ccAgent.types';
 import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
@@ -23,6 +24,7 @@ interface TopicTitleEntry {
   pending?: { title: string };
   revision: number;
   readers: number;
+  retryRead?: boolean;
   reading?: Promise<void>;
   writing?: Promise<void>;
   listeners: Set<() => void>;
@@ -58,12 +60,13 @@ function isIdle(entry: TopicTitleEntry): boolean {
   return entry.listeners.size === 0 && !entry.pending;
 }
 
-function releaseEntry(entry: TopicTitleEntry): void {
-  const key = entryKey(entry.sessionId, entry.deviceId);
-  if (!isIdle(entry) || entries.get(key) !== entry) return;
-  entries.delete(key);
-  if (entry.title === undefined) return;
-  entries.set(key, entry);
+function releaseEntries(released: readonly TopicTitleEntry[]): void {
+  for (const entry of released) {
+    const key = entryKey(entry.sessionId, entry.deviceId);
+    if (!isIdle(entry) || entries.get(key) !== entry) continue;
+    entries.delete(key);
+    if (entry.title !== undefined) entries.set(key, entry);
+  }
   const idle = [...entries].filter(([, candidate]) => isIdle(candidate));
   for (const [idleKey] of idle.slice(0, -MAX_IDLE_TITLES)) entries.delete(idleKey);
 }
@@ -93,17 +96,27 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
     if (entry.reading !== request || entry.revision !== revision || !isDataOwnerGenerationCurrent(owner)) return;
     if (row?.id === entry.sessionId && typeof row.title === 'string') applyTitle(entry, row.title);
   };
-  const request: Promise<void> = read().catch(() => undefined).finally(() => {
-    if (entry.reading === request) entry.reading = undefined;
+  const request: Promise<void> = read().then(() => false, () => true).then((failed) => {
+    if (entry.reading !== request) return;
+    entry.reading = undefined;
+    if (failed && entry.retryRead && entry.readers > 0) return readTitle(entry);
   });
   entry.reading = request;
+  entry.retryRead = false;
   return request;
+}
+
+function dropRemoteReads(deviceId?: string): void {
+  for (const entry of entries.values()) {
+    if (entry.deviceId && (!deviceId || entry.deviceId === deviceId)) entry.reading = undefined;
+  }
 }
 
 function recoverRemoteTitles(deviceId?: string): void {
   for (const [key, entry] of entries) {
     if (!entry.deviceId || (deviceId && entry.deviceId !== deviceId)) continue;
-    if (entry.readers > 0) void readTitle(entry, true);
+    if (entry.reading) entry.retryRead = true;
+    else if (entry.readers > 0) void readTitle(entry);
     else if (isIdle(entry)) entries.delete(key);
   }
 }
@@ -144,15 +157,19 @@ export function startDmTopicTitleSync(): void {
     link?.onStatusChanged?.(({ status }) => {
       const recovered = status === 'online' && linkStatus !== 'online';
       linkStatus = status;
+      if (status !== 'online') dropRemoteReads();
       if (recovered) recoverRemoteTitles();
     }),
     link?.onPresenceChanged?.(({ deviceId, online }) => {
-      if (!online) onlineDevices.delete(deviceId);
-      else if (!onlineDevices.has(deviceId)) {
+      if (!online) {
+        onlineDevices.delete(deviceId);
+        dropRemoteReads(deviceId);
+      } else if (!onlineDevices.has(deviceId)) {
         onlineDevices.add(deviceId);
         recoverRemoteTitles(deviceId);
       }
     }),
+    link?.onPeerLinkReset?.(({ deviceId }) => dropRemoteReads(deviceId)),
     link?.onPeerLinkReopened?.(({ deviceId }) => recoverRemoteTitles(deviceId)),
   ];
   unbind = () => stops.forEach((stop) => stop?.());
@@ -186,48 +203,43 @@ function getShownTitle(sessionId: string | null | undefined, deviceId?: string):
   return entry?.pending?.title ?? entry?.title;
 }
 
-function subscribeTitle(listener: () => void, sessionId: string, deviceId?: string): () => void {
+function subscribeTitles(listener: () => void, sessionIds: readonly string[], deviceId?: string): () => void {
   startDmTopicTitleSync();
-  const entry = entryFor(sessionId, deviceId);
-  entry.listeners.add(listener);
+  const subscribed = sessionIds.map((sessionId) => entryFor(sessionId, deviceId));
+  for (const entry of subscribed) entry.listeners.add(listener);
   return () => {
-    entry.listeners.delete(listener);
-    releaseEntry(entry);
+    for (const entry of subscribed) entry.listeners.delete(listener);
+    releaseEntries(subscribed);
   };
 }
 
-function useTitleStore(
+function useTitle(
   select: typeof getShownTitle,
   sessionId: string | null | undefined,
   deviceId?: string,
 ): string | undefined {
-  const subscribe = useCallback((listener: () => void) => (
-    sessionId ? subscribeTitle(listener, sessionId, deviceId) : () => {}
-  ), [deviceId, sessionId]);
-  return useSyncExternalStore(subscribe, () => select(sessionId, deviceId));
-}
-
-function useTitleReader(sessionId: string | null | undefined, deviceId?: string): void {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const windowShown = useWindowShown();
+  const subscribe = useCallback((listener: () => void) => (
+    subscribeTitles(listener, sessionId ? [sessionId] : [], deviceId)
+  ), [deviceId, sessionId]);
+  const title = useSyncExternalStore(subscribe, () => select(sessionId, deviceId));
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !windowShown) return;
     const entry = entryFor(sessionId, deviceId);
     entry.readers += 1;
     void readTitle(entry);
     return () => { entry.readers -= 1; };
-  }, [deviceId, owner, sessionId]);
+  }, [deviceId, owner, sessionId, windowShown]);
+  return title;
 }
 
 export function useDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
-  const title = useTitleStore(getShownTitle, sessionId, deviceId);
-  useTitleReader(sessionId, deviceId);
-  return title;
+  return useTitle(getShownTitle, sessionId, deviceId);
 }
 
 export function useConfirmedDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
-  const title = useTitleStore(getConfirmedDmTopicTitle, sessionId, deviceId);
-  useTitleReader(sessionId, deviceId);
-  return title;
+  return useTitle(getConfirmedDmTopicTitle, sessionId, deviceId);
 }
 
 export function useListedDmTopics<T extends { sessionId: string; title: string }>(
@@ -235,10 +247,9 @@ export function useListedDmTopics<T extends { sessionId: string; title: string }
   deviceId?: string,
 ): readonly T[] {
   const ids = JSON.stringify(topics.map((topic) => topic.sessionId).sort());
-  const subscribe = useCallback((listener: () => void) => {
-    const stops = (JSON.parse(ids) as string[]).map((sessionId) => subscribeTitle(listener, sessionId, deviceId));
-    return () => stops.forEach((stop) => stop());
-  }, [deviceId, ids]);
+  const subscribe = useCallback((listener: () => void) => (
+    subscribeTitles(listener, JSON.parse(ids) as string[], deviceId)
+  ), [deviceId, ids]);
   const titles = useSyncExternalStore(subscribe, () => JSON.stringify(
     topics.map((topic) => getShownTitle(topic.sessionId, deviceId) ?? topic.title),
   ));
@@ -288,7 +299,7 @@ export async function renameDmTopic({ sessionId, deviceId, title }: {
     if (entry.pending === pending) {
       entry.pending = undefined;
       notify(entry);
-      releaseEntry(entry);
+      releaseEntries([entry]);
     }
   }
 }

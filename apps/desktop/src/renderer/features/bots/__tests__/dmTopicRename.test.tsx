@@ -16,6 +16,9 @@ const h = vi.hoisted(() => ({
   local: new Set<(payload: unknown, stamp?: unknown) => void>(),
   remote: new Set<(payload: unknown, stamp?: unknown) => void>(),
   status: new Set<(payload: { status: string }) => void>(),
+  presence: new Set<(payload: { deviceId: string; online: boolean }) => void>(),
+  reopened: new Set<(payload: { deviceId: string }) => void>(),
+  hidden: new Set<(hidden: boolean) => void>(),
   rootMessage: 'Original question',
   t: (key: string) => key,
   threadList: { threads: new Map(), unavailable: false, reload: () => undefined, readVersion: 0 },
@@ -103,6 +106,9 @@ function reconnect() {
   act(() => h.status.forEach((listener) => listener({ status: 'connecting' })));
   act(() => h.status.forEach((listener) => listener({ status: 'online' })));
 }
+function setWindowHidden(hidden: boolean) {
+  act(() => h.hidden.forEach((listener) => listener(hidden)));
+}
 
 beforeEach(() => {
   owner += 1;
@@ -115,7 +121,7 @@ beforeEach(() => {
   h.invoke.mockReset().mockImplementation(async (_device: string, _channel: string, [id]: [string]) => ({ id, title: 'Old name' }));
   h.local.clear();
   h.remote.clear();
-  h.status.clear();
+  for (const set of [h.status, h.presence, h.reopened, h.hidden]) set.clear();
   const subscribe = <T,>(set: Set<T>) => (listener: T) => { set.add(listener); return () => set.delete(listener); };
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: {
@@ -123,7 +129,9 @@ beforeEach(() => {
       sessionsPush: { onPatched: subscribe(h.local) },
       bots: { get: h.getProfile },
     },
-    deviceLink: { invoke: h.invoke, onRemotePush: subscribe(h.remote), onStatusChanged: subscribe(h.status) },
+    deviceLink: { invoke: h.invoke, onRemotePush: subscribe(h.remote), onStatusChanged: subscribe(h.status),
+      onPresenceChanged: subscribe(h.presence), onPeerLinkReopened: subscribe(h.reopened) },
+    onWindowHiddenChange: subscribe(h.hidden),
   } });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
 });
@@ -340,6 +348,47 @@ describe('an opened topic title', () => {
     h.invoke.mockResolvedValue({ id: 'topic', title: 'Renamed while away' });
     reconnect();
     await waitFor(() => expect(pillTitle()).toBe('Renamed while away'));
+  });
+
+  it('waits for a hidden window to be shown again and then reads once', async () => {
+    render(<><Pill state={{ ...localTab, deviceId: 'home' }} />
+      <DmThreadTabBody state={{ ...localTab, deviceId: 'home' }} ctx={tabCtx(h.patchState)} active={false} /></>);
+    await waitFor(() => expect(pillTitle()).toBe('Old name'));
+    h.invoke.mockClear();
+    setWindowHidden(true);
+    reconnect();
+    await settle();
+    expect(h.invoke).not.toHaveBeenCalled();
+    remotePatched('home', 'topic', 'Renamed while hidden');
+    expect(pillTitle()).toBe('Renamed while hidden');
+    h.invoke.mockResolvedValue({ id: 'topic', title: 'Renamed while away' });
+    setWindowHidden(false);
+    await settle();
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith('home', 'local-db:sessions:get', ['topic']);
+    expect(pillTitle()).toBe('Renamed while away');
+  });
+
+  it('shares one read between recovery signals that arrive together and tries again only if it fails', async () => {
+    render(<Pill state={{ ...localTab, deviceId: 'home' }} />);
+    await waitFor(() => expect(pillTitle()).toBe('Old name'));
+    const reads = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    let sent = 0;
+    h.invoke.mockReset().mockImplementation(() => reads[sent++]!.promise);
+    setWindowHidden(true);
+    setWindowHidden(false);
+    expect(sent).toBe(1);
+    reconnect();
+    act(() => h.presence.forEach((listener) => listener({ deviceId: 'home', online: true })));
+    act(() => h.reopened.forEach((listener) => listener({ deviceId: 'home' })));
+    expect(sent).toBe(2);
+    await act(async () => reads[0]!.resolve({ id: 'topic', title: 'From before the drop' }));
+    expect(pillTitle()).toBe('Old name');
+    await act(async () => reads[1]!.reject(new Error('not connected yet')));
+    expect(sent).toBe(3);
+    await act(async () => reads[2]!.resolve({ id: 'topic', title: 'Renamed while away' }));
+    expect(pillTitle()).toBe('Renamed while away');
+    await settle();
+    expect(sent).toBe(3);
   });
 
   it('forgets names when the account changes', async () => {
