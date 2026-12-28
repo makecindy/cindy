@@ -65,6 +65,7 @@ const timeout = () => new Error('[DEVICE_LINK_INVOKE_TIMEOUT] projection');
 let persisting: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let stopReply: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
 let held = false;
+let releaseOnEnqueue = false;
 let sessionId: string;
 let serial = 0;
 let first: ReturnType<typeof Promise.withResolvers<unknown>>;
@@ -104,7 +105,10 @@ async function invoke(target: string, channel: string, args: unknown[]) {
     requests.push([target, args[0], channel, (args[1] as AgentInputQueuedMessage)?.text].join('/'));
     if (!available || !online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
     if (channel === 'maker:input:stop' && stopReply) return stopReply.promise;
-    if (channel === 'maker:input:enqueue') host.push(args[1] as AgentInputQueuedMessage);
+    if (channel === 'maker:input:enqueue') {
+      host.push(args[1] as AgentInputQueuedMessage);
+      if (releaseOnEnqueue) paused = false;
+    }
     return projection();
   }
   if (channel === 'maker:session-in-turn') return false;
@@ -122,7 +126,7 @@ beforeEach(async () => {
   first = Promise.withResolvers<unknown>();
   reads = sequence = 0;
   second = persisting = stopReply = undefined;
-  held = false;
+  held = releaseOnEnqueue = false;
   host.length = requests.length = 0;
   online = available = true;
   paused = false;
@@ -426,3 +430,106 @@ it.each(['saving', 'probe', 'early reply', 'resume', 'new message', 'account', '
     expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(false);
   },
 );
+
+it('sends after a reconnect although the session list refresh left the device marked disconnected', async () => {
+  await link(false);
+  await peer(false);
+  act(() => remoteProjectsStore.markDeviceDisconnected(device));
+  await queueTwo();
+  await link(true);
+  await peer(true);
+  first.reject(timeout());
+  await expectDelivered();
+});
+
+async function recoverIntoPausedHost() {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  paused = true;
+  first.reject(timeout());
+  await advance(60_000);
+  expect(requests).toEqual([]);
+}
+
+const send = async (text: string, via: 'sendMessage' | 'steerMessage' = 'sendMessage') => {
+  await act(async () => {
+    await makerChatStore[via](sessionId, text, 'claude', '', 'default', '/synthetic');
+  });
+  await advance(60_000);
+};
+
+it.each(['restore pause', 'user pause'] as const)(
+  'hands recovered inputs to the Host in order when the user sends a new message into a %s',
+  async (mode) => {
+    await recoverIntoPausedHost();
+    releaseOnEnqueue = mode === 'restore pause';
+    await send('three');
+    expect(host.map((row) => row.text)).toEqual(['one', 'two', 'three']);
+    expect(requests).toHaveLength(3);
+    expect(makerChatStore.getSnapshot(sessionId).queuePaused).toBe(mode === 'user pause');
+  },
+);
+
+it('holds a newly sent message behind recovered inputs while the peer is offline again', async () => {
+  await recoverIntoPausedHost();
+  await peer(false);
+  await send('three');
+  expect(requests).toEqual([]);
+  releaseOnEnqueue = true;
+  await peer(true);
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two', 'three']);
+  expect(requests).toHaveLength(3);
+});
+
+it('reports a stopped recovery as paused rather than queued', async () => {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  persisting = Promise.withResolvers<void>();
+  first.reject(timeout());
+  await advance(5000);
+  act(() => {
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+  });
+  persisting.resolve();
+  await advance(60_000);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  expect(makerChatStore.hasPausedQueue(sessionId)).toBe(true);
+  expect(makerChatStore.hasQueuedInput(sessionId)).toBe(false);
+  act(() => makerChatStore.resumeQueue(sessionId));
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(false);
+  expect(makerChatStore.hasPausedQueue(sessionId)).toBe(false);
+  expect(makerChatStore.hasQueuedInput(sessionId)).toBe(true);
+});
+
+it('releases recovered inputs for a steered new message too', async () => {
+  await recoverIntoPausedHost();
+  releaseOnEnqueue = true;
+  await send('three', 'steerMessage');
+  expect(requests).toEqual(
+    [
+      ['maker:input:enqueue', 'one'],
+      ['maker:input:enqueue', 'two'],
+      ['maker:input:steer', 'three'],
+    ].map((request) => [device, sessionId, ...request].join('/')),
+  );
+});
+
+it('holds everything again when the user stops after releasing recovered inputs', async () => {
+  await recoverIntoPausedHost();
+  await peer(false);
+  await send('three');
+  act(() => {
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+  });
+  await advance(60_000);
+  requests.length = 0;
+  releaseOnEnqueue = true;
+  await peer(true);
+  await advance(60_000);
+  expect(requests).toEqual([]);
+  expect(host).toEqual([]);
+  expect(makerChatStore.hasPausedQueue(sessionId)).toBe(true);
+});

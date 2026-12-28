@@ -953,7 +953,7 @@ interface RemoteOptimisticSendRecord {
   clearGeneration: number;
   clearBoundaryProbeInFlight: boolean;
   clearBoundaryProbeCompleted: boolean;
-  timeoutRecovery?: 'ready' | 'stopped';
+  timeoutRecovery?: 'ready' | 'stopped' | 'released';
   clearBoundaryRecoveryAttempted: boolean;
   forceClearBoundaryProbe: boolean;
   deliveryMode: MessageDeliveryMode;
@@ -3436,10 +3436,28 @@ function noteRemoteInputProjectionSuccess(
   });
 }
 
-function setTimeoutRecoveryStopped(sessionId: string, stopped: boolean): void {
+function setTimeoutRecoveryState(sessionId: string, next: 'ready' | 'stopped' | 'released'): void {
+  let pauseChanged = false;
   for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
-    if (record.timeoutRecovery) record.timeoutRecovery = stopped ? 'stopped' : 'ready';
+    if (!record.timeoutRecovery) continue;
+    pauseChanged ||= (record.timeoutRecovery === 'stopped') !== (next === 'stopped');
+    record.timeoutRecovery = next;
   }
+  if (!pauseChanged) return;
+  lightSnapshotCache.delete(sessionId);
+  shellLightSnapshotCache.delete(sessionId);
+  emitStateNotifications(sessionId);
+  emitLightStateNotifications(sessionId);
+  markStatusSnapshotDirty();
+  globalListeners.forEach(listener => listener());
+}
+
+function withTimeoutRecoveryPause(sessionId: string, state: SessionChatState): SessionChatState {
+  if (state.queuePaused) return state;
+  const records = remoteOptimisticSendRecords(sessionId);
+  return records && state.pendingQueue.some(item => records.get(item.clientId)?.timeoutRecovery === 'stopped')
+    ? { ...state, queuePaused: true }
+    : state;
 }
 
 function markInterruptedInputQueries(deviceId?: string): void {
@@ -10973,7 +10991,6 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
 }
 
 function selectLightState(state: SessionChatState, sessionId: string): SessionChatLightState {
-  const records = remoteOptimisticSendRecords(sessionId);
   const queueHead = state.inputRecovery?.kind === 'queue-head'
     ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return {
@@ -11043,7 +11060,7 @@ function selectLightState(state: SessionChatState, sessionId: string): SessionCh
     steeringQueueClientIds: state.steeringQueueClientIds,
     steerUnsupported: state.steerUnsupported,
     queueHoldPerMessage: state.queueHoldPerMessage,
-    queuePaused: state.queuePaused || (!!records && state.pendingQueue.some(item => records.get(item.clientId)?.timeoutRecovery === 'stopped')),
+    queuePaused: withTimeoutRecoveryPause(sessionId, state).queuePaused,
     queueEditLocks: state.queueEditLocks,
     queueInteractionLocks: state.queueInteractionLocks,
     queueAbortPending: state.queueAbortPending,
@@ -11246,7 +11263,7 @@ function getSnapshot(sessionId: string): SessionChatState {
 
 function hasPausedQueue(sessionId: string): boolean {
   const state = sessions.get(sessionId);
-  return state ? isQueuePausedWithPending(state) : false;
+  return state ? isQueuePausedWithPending(withTimeoutRecoveryPause(sessionId, state)) : false;
 }
 
 function hasQueuedInput(sessionId: string): boolean {
@@ -11256,7 +11273,7 @@ function hasQueuedInput(sessionId: string): boolean {
     ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return hasUnpausedQueuedInput({
     queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
-    queuePaused: state.queuePaused,
+    queuePaused: withTimeoutRecoveryPause(sessionId, state).queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,
     queueHeadBlocked: resolveWorkdirBlockedQueueHeadClientId({
       inputRecovery: state.inputRecovery,
@@ -12654,8 +12671,7 @@ async function dispatchRemoteOptimisticSend(
   if (record.dispatching) return { kind: 'deferred' };
   const recoveryBlocked = () => record.timeoutRecovery && (record.timeoutRecovery === 'stopped' || remoteOutboxRelayUnavailable
     || remotePresenceOnlineByDevice.get(record.deviceId) === false
-    || isRemoteDeviceMarkedDisconnected(record.deviceId)
-    || isQueueEffectivelyPaused(getOrCreateState(sessionId)));
+    || (record.timeoutRecovery !== 'released' && isQueueEffectivelyPaused(getOrCreateState(sessionId))));
   if (recoveryBlocked()) {
     markRemoteOptimisticSendWaiting(sessionId, record.queued.clientId);
     return { kind: 'deferred' };
@@ -15571,7 +15587,7 @@ function setQueueExpanded(sessionId: string, expanded: boolean): void {
 
 function resumeQueue(sessionId: string): void {
   if (!sessionId) return;
-  setTimeoutRecoveryStopped(sessionId, false);
+  setTimeoutRecoveryState(sessionId, 'ready');
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
     preResumeState && isQueueEffectivelyPaused(preResumeState)
@@ -16491,7 +16507,7 @@ async function sendMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
-  if (remoteRecord) setTimeoutRecoveryStopped(sessionId, false);
+  if (remoteRecord) setTimeoutRecoveryState(sessionId, 'released');
   if (remoteRecord?.outboxPersistence) {
     const persisted = await remoteRecord.outboxPersistence;
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
@@ -16941,6 +16957,7 @@ async function steerMessageCore(
       )
     : undefined;
   if (deviceLinkRemote && !remoteRecord) return false;
+  if (remoteRecord) setTimeoutRecoveryState(sessionId, 'released');
   if (remoteRecord?.outboxPersistence) {
     const persisted = await remoteRecord.outboxPersistence;
     if (!persisted || !isRemoteOptimisticSendRegistered(sessionId, remoteRecord) ||
@@ -17211,7 +17228,7 @@ function stopSession(
   const stopRequestId = crypto.randomUUID().slice(0, 8);
   const stopOpts = { ...opts, ...clearBoundaryOpts, stopRequestId };
   if (remoteDeviceId) {
-    setTimeoutRecoveryStopped(sessionId, true);
+    setTimeoutRecoveryState(sessionId, 'stopped');
     const head = firstUnacceptedRemoteOptimisticSend(sessionId);
     if (head?.timeoutRecovery === 'stopped' && !head.localDelivery) showRemoteQueueDelivery(sessionId, head);
   }
