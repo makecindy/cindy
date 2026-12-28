@@ -48,7 +48,7 @@ import { isBotAuthorizationSession } from '../../../desktop/src/main/maker-ipc/b
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
-import { hostBlobStore, hostChatAttachments } from '../media-store.js';
+import { hostBlobStore, hostChatAttachments, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { MaintenanceDrain } from '../maintenance-drain.js';
 import type { createHostPluginRuntime } from './runtime.js';
@@ -59,6 +59,12 @@ import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src
 import { hostEnterpriseMedia } from '../agent/byok-media.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
 import { createHostEnterpriseMediaGate } from '../agent/wave4/hostEnterpriseMediaCore.js';
+import { sensitivePaths } from '../agent/deviceFileBrowserCore.js';
+import { isInsideProfilePath } from '../agent/deviceProfileBoundary.js';
+import { createHostImageImport } from '../agent/mediaImportCore.js';
+import { unsupportedHostMediaNote, unsupportedHostMediaSource } from '../assembly/provider-media.js';
+import { createMediaDownloadContextWith } from '../../../desktop/src/main/cindy-media/mediaDownloadApprovalCore.js';
+import { isSharedGuestTurnActive } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 
 interface GatewayOptions {
   maintenance?: Pick<MaintenanceDrain, 'closed' | 'assertAccepting'>;
@@ -276,15 +282,16 @@ export function createHostPluginGateway(options: GatewayOptions) {
   const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
       (id, instanceId) => hostDeps.getLiveSessionGrantState?.(id, instanceId));
+  const captureMediaWriter = (assertMediaWritable?: () => void) =>
+    captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0, assertMediaWritable);
   const enterpriseMedia = createHostEnterpriseMediaGate({
     invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
     readBinding: (invocationId, context) => readMediaInvocationBinding(invocationId, context),
     enterprise: hostEnterpriseMedia,
-    captureWriter: () => captureHostMediaWriter(() => options.profileHoldGeneration?.() ?? 0),
-    assertWritable: () => {
-      runtime.assertCurrent();
-      options.assertWritable?.();
-    },
+    unsupportedSource: unsupportedHostMediaSource,
+    unsupportedNote: unsupportedHostMediaNote,
+    captureWriter: () => captureMediaWriter(),
+    assertWritable,
   });
   const remoteGhostCallTracker = options.remotePlugins?.tracker;
   const gateway = createGhostGateway({
@@ -311,6 +318,14 @@ export function createHostPluginGateway(options: GatewayOptions) {
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
     resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, imageCache),
     callCindyMedia: enterpriseMedia,
+    publishImage: createHostImageImport({
+      mimeForExt: hostBlobStore.mimeForExt,
+      ingestMedia: hostMediaIngest.ingestMedia,
+      captureMediaRefCompensationScope: hostMediaJournal.captureMediaRefCompensationScope,
+      isGuestTurn: isSharedGuestTurnActive,
+      captureWriter: () => captureMediaWriter(assertWritable),
+      isSensitivePath: async file => (await sensitivePaths()).some(entry => isInsideProfilePath(entry, file)),
+    }),
     ...(runtime.evaluation ? {
       callEvaluate: runtime.evaluation.callEvaluate,
       readEvaluationImageFile: runtime.evaluation.readEvaluationImageFile,
@@ -328,6 +343,15 @@ export function createHostPluginGateway(options: GatewayOptions) {
     getAppVersion: () => options.version,
     requestHostPermission: options.requestHostPermission,
     pluginDevices: options.pluginDevices,
+    createMediaDownloadContext(id, instanceId) {
+      const session = options.getSession(id);
+      if (!session || session.instanceId !== instanceId) return undefined;
+      return createMediaDownloadContextWith({
+        t: runtime.authorization.i18n.t,
+        requestHostInteraction: async (_session, request, signal) =>
+          (request.kind === 'permission' && await options.requestHostPermission?.(id, instanceId, request, signal)) || { kind: 'permission', behavior: 'deny' },
+      }, session, () => runtime.current() && options.getSession(id) === session);
+    },
     getLiveSessionGrantState(id, instanceId) {
       const snapshot = resolveGhostFsSessionSnapshot(options.getSession, id, instanceId);
       if (!snapshot || !runtime.current()) return null;

@@ -123,7 +123,7 @@ async function sessionFolders(files: string[]) {
 const SYSTEM_ALIASES = process.platform === 'darwin' ? ['/System/Volumes', '/.nofollow', '/.resolve', '/.vol'] : [];
 const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
 
-async function sensitivePaths() {
+export async function sensitivePaths() {
   const homes = [homedir(), await resolveRealTarget(homedir())].map(fold);
   return [...getSensitiveMediaBlocklist().filter(entry => !homes.includes(fold(entry))), ...SYSTEM_ALIASES];
 }

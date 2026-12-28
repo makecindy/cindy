@@ -117,8 +117,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     gatewayPosts: 0, guideReads: [] as string[], rejectNext: false, taskPolls: [] as Array<{ path: string; authorization?: string }> };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
-    const json = (status: number, body: unknown) => {
-      res.writeHead(status, { 'content-type': 'application/json' });
+    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
       res.end(JSON.stringify(body));
     };
     if (req.method === 'GET' && url.pathname === '/api/model-access/models') {
@@ -143,7 +143,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
         if (url.pathname === '/images/generations') {
           state.gatewayPosts += 1;
-          return json(200, { image: png.toString('base64') });
+          return json(200, { image: png.toString('base64') }, { 'X-Nova-AIGateway-Billing':
+            Buffer.from(JSON.stringify({ cost: 0.25, model: gatewayModel })).toString('base64url') });
         }
         state.enterprisePosts.push({ path: url.pathname, authorization: req.headers.authorization, body });
         if (state.rejectNext) {
@@ -201,6 +202,8 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
     invoke: (request, context, sessionId) => callCindyMedia(request, context, sessionId),
     readBinding: (id, context) => readMediaInvocationBinding(id, context),
     enterprise: hostEnterpriseMedia,
+    unsupportedSource: () => null,
+    unsupportedNote: () => null,
     captureWriter: () => captureHostMediaWriter(() => 0),
     assertWritable: () => {},
   });
@@ -224,12 +227,13 @@ async function fixture(t: TestContext, options: SnapshotOptions = {}) {
 
 const validBody = { prompt: '一只红苹果放在白色桌面上', size: '1024x1024', response_format: 'b64_json' };
 
-test('the Host media tool lists only enterprise models and runs them through the shared Guide executor with the member key', async t => {
+test('the Host media tool lists enterprise models beside Cindy ones and runs them through the shared Guide executor with the member key', async t => {
   const f = await fixture(t);
   const listed = await f.call({ action: 'list_models', capability: 'image.generate' });
   assert.equal(listed.ok, true, JSON.stringify(listed));
-  assert.deepEqual(listed.models, [{ id: enterpriseModel, provider_id: providerId, source_agent: 'pi', source_agents: ['pi'],
-    name: 'Seedream', mode: 'image_generation' }]);
+  assert.deepEqual((listed.models as Array<{ provider_id: string }>).map(model => model.provider_id), ['xd', providerId]);
+  assert.deepEqual((listed.models as unknown[])[1], { id: enterpriseModel, provider_id: providerId, source_agent: 'pi', source_agents: ['pi'],
+    name: 'Seedream', mode: 'image_generation' });
   assert.equal((await f.call({ action: 'list_models', capability: 'audio.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
 
   const prepared = await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel });
@@ -255,30 +259,32 @@ test('the Host media tool lists only enterprise models and runs them through the
   assert.equal((f.opened.db.prepare('SELECT * FROM daily_spend').all() as unknown[]).length, 0, 'enterprise media is billed by the server, not the Host');
 });
 
-test('the gate refuses gateway models, invocations prepared elsewhere and local media paths', async t => {
+test('a Cindy model runs once through the tool, is recorded as spend, and cannot stand in for an enterprise receipt', async t => {
   const f = await fixture(t);
-  const gatewayPrepare = await f.call({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: gatewayModel });
-  assert.equal(gatewayPrepare.errorCode, 'MODEL_NOT_AVAILABLE');
-  const avatarCall = f.avatar.bind(() => {});
-  assert.equal((await avatarCall({ action: 'list_models', capability: 'image.generate' })).ok, true);
-  const avatarPrepared = await avatarCall({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: gatewayModel });
-  assert.equal(avatarPrepared.ok, true, JSON.stringify(avatarPrepared));
-  const foreign = String(avatarPrepared.invocation_id);
-  for (const request of [{ action: 'request', invocationId: foreign, body: { prompt: 'x' } }, { action: 'poll', invocationId: foreign }] as const) {
-    assert.equal((await f.call(request)).errorCode, 'UNSUPPORTED_CAPABILITY');
-  }
+  const prepared = await f.call({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: gatewayModel });
+  assert.equal(prepared.ok, true, JSON.stringify(prepared));
+  const invocationId = String(prepared.invocation_id);
   assert.equal((await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel,
-    sourceInvocationId: foreign })).errorCode, 'INVOCATION_NOT_FOUND');
+    sourceInvocationId: invocationId })).errorCode, 'INVOCATION_NOT_FOUND');
   assert.equal(f.state.gatewayPosts, 0);
+  const result = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(result.status, 'complete', JSON.stringify(result));
+  await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(f.state.gatewayPosts, 1);
+  assert.equal(f.state.enterprisePosts.length, 0);
+  assert.equal((f.opened.db.prepare('SELECT * FROM daily_spend').all() as unknown[]).length, 1);
   assert.equal((await f.call({ action: 'poll', invocationId: 'missing' })).errorCode, 'INVOCATION_NOT_FOUND');
-  assert.equal((await f.call({ action: 'resolve_local_path', url: 'cindy-media://blobs/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
-  assert.equal((await f.call({ action: 'import_image', path: '/tmp/a.png' })).errorCode, 'UNSUPPORTED_CAPABILITY');
+  const [url] = result.xdt_image_urls as string[];
+  assert.equal((await f.call({ action: 'resolve_local_path', url })).local_path, hostBlobStore.resolveSafe(url).absPath);
+  assert.equal((await f.call({ action: 'resolve_local_path', url: '/etc/hosts' })).ok, false);
 });
 
 test('disabled models and a missing snapshot remove enterprise media, and a rejected key reads the snapshot again', async t => {
   const f = await fixture(t);
   f.disabled.add(enterpriseModel);
-  assert.equal((await f.call({ action: 'list_models', capability: 'image.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+  const rows = async (request: { action: 'list_models'; capability?: 'image.generate' }) =>
+    ((await f.call(request)).models as Array<{ provider_id: string }>).map(model => model.provider_id);
+  assert.deepEqual(await rows({ action: 'list_models', capability: 'image.generate' }), ['xd']);
   assert.equal((await f.call({ action: 'prepare', capability: 'image.generate', providerId, modelId: enterpriseModel })).errorCode,
     'MODEL_NOT_AVAILABLE');
   const target = { providerId, agent: 'pi' as const, modelId: enterpriseModel };
@@ -303,7 +309,7 @@ test('disabled models and a missing snapshot remove enterprise media, and a reje
   f.removeSnapshot();
   await f.projection.refreshMedia();
   assert.equal(await f.projection.readMedia(), null);
-  assert.equal((await f.call({ action: 'list_models' })).errorCode, 'CAPABILITY_NOT_SUPPORTED');
+  assert.deepEqual(await rows({ action: 'list_models' }), ['xd']);
 });
 
 test('a paused enterprise model only takes paid recovery after a refresh or a restart', async t => {
@@ -322,7 +328,7 @@ test('a paused enterprise model only takes paid recovery after a refresh or a re
     assert.equal((await f.projection.readMedia())?.connections[0]?.provider.mediaModels?.find(model => model.id === videoModel)?.paused, true, phase);
     assert.equal((await f.call({ action: 'list_models', capability: 'video.generate' })).errorCode, 'CAPABILITY_NOT_SUPPORTED', phase);
     const listed = await f.call({ action: 'list_models' });
-    assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [enterpriseModel], phase);
+    assert.deepEqual((listed.models as Array<{ id: string }>).map(model => model.id), [gatewayModel, enterpriseModel], phase);
     for (const request of [
       { action: 'prepare', capability: 'video.generate', providerId, modelId: videoModel },
       { action: 'prepare', capability: 'video.generate', modelId: videoModel },

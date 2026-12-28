@@ -28,7 +28,7 @@ export interface HostPluginCindyImageSources {
   assertWritable(): void;
 }
 
-export function hostPluginCatalogSources(modelAccess: () => HostPluginModelAccessSource | null): HostPluginImageCatalogSources {
+export function hostPluginCatalogSources(modelAccess: () => { gateway: { endpoint: string } } | null): HostPluginImageCatalogSources {
   return {
     disableOverrides: () => readModelDisableOverrides(),
     providers: () => getActiveCatalog().providers,

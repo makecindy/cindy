@@ -328,6 +328,8 @@ function mediaGate() {
     assertWritable: () => {},
     captureWriter: () => () => {},
     readBinding: async () => null,
+    unsupportedSource: () => null,
+    unsupportedNote: () => null,
     invoke: async request => {
       invoked.push(request.action);
       if (request.action === 'prepare') {
@@ -416,6 +418,8 @@ for (const mode of ['account switch', 'logout'] as const) {
       },
       captureWriter: () => () => {},
       readBinding: async () => null,
+      unsupportedSource: () => null,
+      unsupportedNote: () => null,
       invoke: async () => assert.fail('the retired request must not invoke downstream'),
     });
     const pending = Promise.all([call(listImages), call(prepareImage('first'))]);

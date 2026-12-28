@@ -14,7 +14,8 @@ import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionS
 
 export type PublishImagePorts = Pick<ReturnType<typeof createBlobStore>, 'mimeForExt'>
   & Pick<ReturnType<typeof createMediaIngest>, 'ingestMedia'>
-  & Pick<ReturnType<typeof createMediaRefCompensationJournal>, 'captureMediaRefCompensationScope'>;
+  & Pick<ReturnType<typeof createMediaRefCompensationJournal>, 'captureMediaRefCompensationScope'>
+  & { refuseSource?(absPath: string): Promise<string | null> };
 
 const MAX_IMAGE_BYTES = 48 * 1024 * 1024;
 const referenceLocks = new Map<string, Promise<void>>();
@@ -34,7 +35,7 @@ async function withReferenceLock<T>(key: string, perform: () => Promise<T>): Pro
 }
 
 export async function publishImageWith(
-  { mimeForExt, ingestMedia, captureMediaRefCompensationScope }: PublishImagePorts,
+  { mimeForExt, ingestMedia, captureMediaRefCompensationScope, refuseSource }: PublishImagePorts,
   sourcePath: string,
   context: { sessionId: string; workingDir: string; remoteHostId?: string },
   deps: {
@@ -51,6 +52,8 @@ export async function publishImageWith(
   if (source.kind === 'not-local') return { ok: false, errorCode: 'MEDIA_SOURCE_MISSING', message: '图片源文件不存在或不是普通文件。请提供实际生成的文件。' };
   if (source.kind === 'unsupported-type' || !source.mimeType.startsWith('image/')) return { ok: false, errorCode: 'INVALID_INPUT', message: '只支持图片文件。' };
   if (source.size > MAX_IMAGE_BYTES) return { ok: false, errorCode: 'MEDIA_TOO_LARGE', message: '图片超过 48 MB，请先缩小图片。' };
+  const refused = await refuseSource?.(source.absPath);
+  if (refused) return { ok: false, errorCode: 'PERMISSION_DENIED', message: refused };
   const grant = source.kind === 'outside-workdir' ? await deps.authorize(source.absPath) : { allowed: true as const };
   if (!grant.allowed) return { ok: false, errorCode: 'PERMISSION_DENIED', message: grant.reason };
   const isCurrent = () => {
