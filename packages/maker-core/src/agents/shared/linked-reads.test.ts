@@ -197,6 +197,18 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     it('项目目录本身经过链接时，命令里的绝对路径算项目内', () => {
       expect(command(`cat ${work}/readme.txt`, { root: path.join(home, 'repo-link') })).toEqual([]);
     });
+
+    it('前一段命中解码后的凭据字样时，仍继续收集后续软链接读取', () => {
+      const cmd = "find readme.txt -exec echo $'a\\n.env' \\; ; cat memo.txt";
+      const linked = find({ kind: 'exec', command: cmd });
+      expect(linked.map((item) => item.resolvedPath)).toEqual([outside]);
+      expect(reviewAction({ kind: 'exec', command: cmd, linkedReads: linked }, [work], {
+        cwd: work,
+        platform: process.platform,
+      })).toBe('prompt-each-time');
+      expect(command("find readme.txt -exec echo $'a\\n.env' \\; ; cat $'memo.txt'")).toEqual([outside]);
+      expect(command(`find readme.txt -exec sh -c 'echo .env; cat ${work}/memo.txt' \\;`)).toEqual([outside]);
+    });
   });
 
   it('简单的读取命令按实际位置判断', () => {

@@ -1833,14 +1833,56 @@ function wrapperOperandsAreClear(tokens: readonly string[], command: readonly st
   return !/^-[^-=\d][^=\d]*$|^--[^=\d]+$/.test(skipped.at(-1) ?? '') || /^(?:env|command|exec)$/.test(wrapper);
 }
 
+function xargsReplacementPlaceholders(command: readonly string[], optionsEnd: number): string[] {
+  const placeholders: string[] = [];
+  for (let i = 1; i < optionsEnd; i += 1) {
+    const token = command[i];
+    if (token === '--') break;
+    if (token === '-I') {
+      placeholders.push(command[i + 1] ?? '{}');
+      i += 1;
+    } else if (/^-I./.test(token)) {
+      placeholders.push(token.slice(2));
+    } else if (token === '-J') {
+      const value = command[i + 1] ?? '';
+      if (value) placeholders.push(value);
+      i += 1;
+    } else if (/^-J./.test(token)) {
+      placeholders.push(token.slice(2));
+    } else if (token === '-i' || token === '--replace') {
+      placeholders.push('{}');
+    } else if (/^-i./.test(token)) {
+      placeholders.push(token.slice(2));
+    } else if (token.startsWith('--replace=')) {
+      placeholders.push(token.slice('--replace='.length) || '{}');
+    }
+  }
+  return placeholders;
+}
+
+function xargsReplacementMayDriveNestedShell(command: string[], nested: string[]): boolean {
+  const placeholders = xargsReplacementPlaceholders(command, command.length - nested.length);
+  if (placeholders.length === 0) return false;
+  const matches = (token: string): boolean => placeholders.some((placeholder) => token.includes(placeholder));
+  if (!nested.some(matches)) return false;
+  const unwrapped = stripPrivilegeWrappers(unwrapCommand(nested).tokens);
+  if (!wrapperOperandsAreClear(nested, unwrapped)) return true;
+  const skipped = nested.slice(0, nested.length - unwrapped.length);
+  if (skipped.some(matches) || matches(nested[0] ?? '') || matches(unwrapped[0] ?? '')) return true;
+  const bin = programName(unwrapped[0] ?? '');
+  return bin !== 'printf'
+    && (!SAFE_READONLY_BINS.has(bin) || bin === 'find'
+      || (bin === 'rg' && unwrapped.some((token) => token === '--pre' || token.startsWith('--pre='))));
+}
+
 function executedCommand(tokens: string[]): string[] | null {
   let current = stripShellControlTokens(tokens);
   for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
     const command = stripPrivilegeWrappers(unwrapCommand(current).tokens);
     if (!wrapperOperandsAreClear(current, command)) return null;
     if (programName(command[0]) === 'xargs') {
-      const nested = xargsReplacementDrivesCommand(command) ? null : xargsCommandTokens(command);
-      if (!nested?.length) return null;
+      const nested = xargsCommandTokens(command);
+      if (!nested?.length || xargsReplacementMayDriveNestedShell(command, nested)) return null;
       current = nested;
     } else if (command.length === current.length) {
       return command;
@@ -5084,7 +5126,15 @@ function shellReadingReadsDotenv(
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
   const readings = shellQuoteReadings(command, opts.budget);
-  if (!readings || readings.some((reading) => shellCommandReadsDotenv(reading, workspaceRoots, opts, depth))) return true;
+  if (!readings) return true;
+  const collectAll = opts.fileReadRequiresConsent !== undefined;
+  let matched = false;
+  for (const reading of readings) {
+    if (shellCommandReadsDotenv(reading, workspaceRoots, opts, depth)) {
+      if (!collectAll || opts.budget.remaining < 0) return true;
+      matched = true;
+    }
+  }
   const credentialText = opts.credentialTextTransform ?? ((text: string) => text);
   const selectorMatcher = opts.sourceFileSelectors ? shareSelectorCouldMatchCredential : selectorCouldMatchCredential;
   const selectorCouldMatch = (value: string) => selectorMatcher(credentialText(value));
@@ -5102,7 +5152,10 @@ function shellReadingReadsDotenv(
       previousMayMutateFiles ||= previous.mayMutateFiles;
     }
     const inputRedirections = parseShellInputRedirections(segment);
-    if (inputRedirections.hasUnresolvedTarget) return true;
+    if (inputRedirections.hasUnresolvedTarget) {
+      if (!collectAll) return true;
+      matched = true;
+    }
     const inspectionCommand = inputRedirections.targets.length > 0
       ? parseShellInputRedirections(segment, true).command
       : inputRedirections.command;
@@ -5172,8 +5225,14 @@ function shellReadingReadsDotenv(
 
     if (sharesGitCredentialChecks || opts.fileReadRequiresConsent) {
       for (const payload of nestedCredentialPayloads) {
-        if (inlinePayloadMentionsCredentialPath(opts.fileReadRequiresConsent ? payload : credentialText(payload))) return true;
-        if (shellCommandReadsCredentials(payload, workspaceRoots, opts, depth + 1)) return true;
+        if (inlinePayloadMentionsCredentialPath(opts.fileReadRequiresConsent ? payload : credentialText(payload))) {
+          if (!collectAll) return true;
+          matched = true;
+        }
+        if (shellCommandReadsCredentials(payload, workspaceRoots, opts, depth + 1)) {
+          if (!collectAll || opts.budget.remaining < 0) return true;
+          matched = true;
+        }
       }
     }
 
@@ -5196,7 +5255,10 @@ function shellReadingReadsDotenv(
       const credentialArgs = invocation.args.map(credentialText);
       if (readsCredentialInput) return true;
       if (invocation.sub === 'grep') {
-        if (gitGrepExpandsSearchScope(invocation.args)) return true;
+        if (gitGrepExpandsSearchScope(invocation.args)) {
+          if (!collectAll) return true;
+          matched = true;
+        }
         if (readerArgumentsReadDotenv('grep', fileReadRequiresConsent ? invocation.args : credentialArgs,
           (operand) => isGitDotenvOperand(credentialText(operand)), opts.platform ?? process.platform,
           selectorCouldMatch, fileReadRequiresConsent, false)) return true;
@@ -5205,7 +5267,8 @@ function shellReadingReadsDotenv(
         || ((invocation.sub === 'log' || invocation.sub === 'whatchanged' || invocation.sub === 'show')
           && gitLineRangeReadsDotenv(credentialArgs))
         || gitArgumentsReadDotenv(credentialArgs)) {
-        return true;
+        if (!collectAll) return true;
+        matched = true;
       }
       const probesShowObject = opts.gitContentRead !== undefined && invocation.sub === 'show'
         && !gitShowHasOnlySafeObjectPaths(invocation.args);
@@ -5241,7 +5304,7 @@ function shellReadingReadsDotenv(
     }
 
     if (!DOTENV_FILE_READER_BINS.has(bin)) {
-      if (fileReadRequiresConsent && credentialText(segment) !== segment) return true;
+      if (fileReadRequiresConsent && credentialText(segment) !== segment) matched = true;
       continue;
     }
     if (readsCredentialInput) return true;
@@ -5253,15 +5316,18 @@ function shellReadingReadsDotenv(
       && args[0] !== '--no-config') return true;
     const readerArgs = opts.sourceFileSelectors && bin === 'rg' && args[0] === '--no-config'
       ? args.slice(1) : args;
-    if (grepRecursesIntoPotentialDotenv(bin, args, selectorCouldMatch)) return true;
-    if (bin === 'ag' && agSearchesPotentialCredential(args)) return true;
-    if (bin === 'rg' && rgSearchesPotentialDotenv(args, selectorCouldMatch)) return true;
+    if (grepRecursesIntoPotentialDotenv(bin, args, selectorCouldMatch)
+      || (bin === 'ag' && agSearchesPotentialCredential(args))
+      || (bin === 'rg' && rgSearchesPotentialDotenv(args, selectorCouldMatch))) {
+      if (!collectAll) return true;
+      matched = true;
+    }
     if (readerArgumentsReadDotenv(
       bin, readerArgs, (operand) => hasUndecodedText(operand) || isDotenvCredentialPath(operand),
       opts.platform ?? process.platform,
       selectorCouldMatch, fileReadRequiresConsent)) return true;
   }
-  return false;
+  return matched;
 }
 
 function shellCommandReadsDotenv(
@@ -5277,15 +5343,20 @@ function shellCommandReadsDotenv(
   const files = rememberChecks(opts.fileReadRequiresConsent);
   const gitContent = rememberChecks(opts.gitContentRead);
   const gitConfig = rememberChecks(opts.gitConfigRead);
-  return readings.some((reading, index) => {
+  let matched = false;
+  for (const [index, reading] of readings.entries()) {
     const checks = index === 0 ? 'record' : 'reuse';
-    return shellReadingReadsDotenv(reading, workspaceRoots, {
+    if (shellReadingReadsDotenv(reading, workspaceRoots, {
       ...opts,
       fileReadRequiresConsent: files?.[checks],
       gitContentRead: gitContent?.[checks],
       gitConfigRead: gitConfig?.[checks],
-    }, depth);
-  });
+    }, depth)) {
+      if (!opts.fileReadRequiresConsent || opts.budget.remaining < 0) return true;
+      matched = true;
+    }
+  }
+  return matched;
 }
 
 function rememberChecks<Read>(check: ((read: Read) => boolean) | undefined) {

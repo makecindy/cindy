@@ -469,6 +469,24 @@ rm -rf *`,
     expect(deleteReason(S`env -u X ${names} sh -c "echo \\'; rm -rf ~ #'"`)).toBe('home-dir');
   });
 
+  it('bounds xargs replacement analysis with many shell-named arguments', () => {
+    const names = 'sh '.repeat(8_000);
+    const withoutPlaceholder = S`printf row | xargs -I '{}' printf '%s\n' ${names}-c`;
+    const withPlaceholder = S`printf row | xargs -I '{}' printf '%s\n' ${names}-c '{}'`;
+    const slices = vi.spyOn(Array.prototype, 'slice');
+    try {
+      const checkWithout = () => deleteReason(withoutPlaceholder);
+      expect(runInNewContext('checkWithout()', { checkWithout }, { timeout: 2_000 })).toBeUndefined();
+      const checkWith = () => deleteReason(withPlaceholder);
+      expect(runInNewContext('checkWith()', { checkWith }, { timeout: 2_000 })).toBeUndefined();
+      expect(slices.mock.calls.length).toBeLessThan(2_000);
+    } finally {
+      slices.mockRestore();
+    }
+    expect(classifyShellCommand(S`printf dir | xargs -I '{}' sh -c "echo \\'; rm -rf ~ #'"`, roots)).toBe('prompt-each-time');
+    expect(classifyShellCommand(S`printf sh | xargs -I '{}' '{}' -c "echo \\'; rm -rf ~ #'"`, roots)).toBe('prompt-each-time');
+  });
+
   it.each([
     S`printf $'a\nb'`,
     S`sh -c "echo \"a; b\""`,
