@@ -1833,35 +1833,42 @@ function wrapperOperandsAreClear(tokens: readonly string[], command: readonly st
   return !/^-[^-=\d][^=\d]*$|^--[^=\d]+$/.test(skipped.at(-1) ?? '') || /^(?:env|command|exec)$/.test(wrapper);
 }
 
-function xargsReplacementPlaceholders(command: readonly string[], optionsEnd: number): string[] {
-  const placeholders: string[] = [];
+const MAX_XARGS_PLACEHOLDERS = 8;
+
+function xargsReplacementPlaceholders(command: readonly string[], optionsEnd: number): string[] | null {
+  const placeholders = new Set<string>();
+  const add = (value: string): boolean => {
+    if (!value) return true;
+    placeholders.add(value);
+    return placeholders.size <= MAX_XARGS_PLACEHOLDERS;
+  };
   for (let i = 1; i < optionsEnd; i += 1) {
     const token = command[i];
     if (token === '--') break;
     if (token === '-I') {
-      placeholders.push(command[i + 1] ?? '{}');
+      if (!add(command[i + 1] ?? '{}')) return null;
       i += 1;
     } else if (/^-I./.test(token)) {
-      placeholders.push(token.slice(2));
+      if (!add(token.slice(2))) return null;
     } else if (token === '-J') {
-      const value = command[i + 1] ?? '';
-      if (value) placeholders.push(value);
+      if (!add(command[i + 1] ?? '')) return null;
       i += 1;
     } else if (/^-J./.test(token)) {
-      placeholders.push(token.slice(2));
+      if (!add(token.slice(2))) return null;
     } else if (token === '-i' || token === '--replace') {
-      placeholders.push('{}');
+      if (!add('{}')) return null;
     } else if (/^-i./.test(token)) {
-      placeholders.push(token.slice(2));
+      if (!add(token.slice(2))) return null;
     } else if (token.startsWith('--replace=')) {
-      placeholders.push(token.slice('--replace='.length) || '{}');
+      if (!add(token.slice('--replace='.length) || '{}')) return null;
     }
   }
-  return placeholders;
+  return [...placeholders];
 }
 
 function xargsReplacementMayDriveNestedShell(command: string[], nested: string[]): boolean {
   const placeholders = xargsReplacementPlaceholders(command, command.length - nested.length);
+  if (!placeholders) return true;
   if (placeholders.length === 0) return false;
   const matches = (token: string): boolean => placeholders.some((placeholder) => token.includes(placeholder));
   if (!nested.some(matches)) return false;
@@ -6331,6 +6338,61 @@ function xargsUnreadableTextMayExecute(tokens: readonly string[]): boolean {
   return command === null || command.some(hasUndecodedText);
 }
 
+const SHELL_PAYLOAD_READS_POSITIONAL = /[$`]|\b(?:eval|argv|source)\b|(?:^|[\s;|&(])\.(?:\s|$)/i;
+
+function shellUnreadableTextMayDelete(tokens: readonly string[]): boolean {
+  if (!tokens.some(hasUndecodedText)) return false;
+  const bin = programName(tokens[0] ?? '');
+  let hasCommandFlag = false;
+  let inlineCommandOption = false;
+  let payload: string | undefined;
+  let positionalStart = tokens.length;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i] as string;
+    if (hasUndecodedText(token)) return true;
+    if (token === '--') {
+      if (!hasCommandFlag) return true;
+      payload = tokens[i + 1];
+      positionalStart = i + 2;
+      break;
+    }
+    if (token === '--command') {
+      hasCommandFlag = true;
+      continue;
+    }
+    if (token.startsWith('--command=')) {
+      payload = token.slice('--command='.length);
+      positionalStart = i + 1;
+      hasCommandFlag = true;
+      inlineCommandOption = true;
+      break;
+    }
+    if (token.startsWith('--')) {
+      if (SHELL_VALUELESS_LONG_OPTIONS.has(token)) continue;
+      return true;
+    }
+    if (/^[-+][A-Za-z]+$/.test(token)) {
+      const chars = token.slice(1).split('');
+      const hasC = token.startsWith('-') && chars.includes('c');
+      if (chars.every((ch) => (hasC && ch === 'c') || SHELL_VALUELESS_SHORT_FLAGS.has(ch))) {
+        if (hasC) hasCommandFlag = true;
+        continue;
+      }
+      return true;
+    }
+    if (token.startsWith('-')) return true;
+    if (!hasCommandFlag) return true;
+    payload = token;
+    positionalStart = i + 1;
+    break;
+  }
+  if (!hasCommandFlag || payload === undefined || hasUndecodedText(payload)) return true;
+  const positional = tokens.slice(positionalStart);
+  if (!positional.some(hasUndecodedText)) return false;
+  if ((bin === 'fish' || inlineCommandOption) && positional.some((token) => token.startsWith('-'))) return true;
+  return SHELL_PAYLOAD_READS_POSITIONAL.test(payload);
+}
+
 function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
   const program = tokens[0] ?? '';
   if (hasUndecodedText(program)) return true;
@@ -6347,6 +6409,7 @@ function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
     return false;
   }
   if (bin === 'xargs') return xargsUnreadableTextMayExecute(tokens);
+  if (SHELL_EXECUTORS.has(bin)) return shellUnreadableTextMayDelete(tokens);
   if (!DELETE_COMMANDS.has(bin)) return false;
   if (bin !== 'find') return tokens.some(hasUndecodedText);
   for (let index = 1; index < tokens.length; index += 1) {

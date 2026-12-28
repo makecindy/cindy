@@ -360,10 +360,28 @@ describe('shell quoted text', () => {
     S`rm $'\x2drf' build`,
     S`$'\x72m' -rf build`,
     S`bash -c $'\x72m -rf build'`,
+    S`bash -c -- $'\x72m -rf ~'`,
+    S`bash -c -e $'\x72m -rf ~'`,
+    S`bash $'\x2dc' 'rm -rf ~'`,
+    S`bash $'\x2fscript.sh'`,
+    S`bash -s $'\x41'`,
+    S`bash -c 'rm -rf "$1"' _ $'\x2fhome'`,
+    S`bash -c 'rm -rf "$0"' $'\x2fhome'`,
+    S`bash -c 'eval "$@"' _ $'\x72m'`,
+    S`bash -c 'source helper.sh' _ $'\x2fhome'`,
+    S`bash -c '. helper.sh' _ $'\x2fhome'`,
+    S`fish -c true -c $'\x72m -rf ~'`,
     S`find . $'\x2ddelete'`,
     S`echo $'\x2fhome' | xargs rm -rf`,
   ])('confirms a possible delete it cannot read in %s', (command) => {
     expect(deleteReason(command)).toBe('unreadable-text');
+  });
+
+  it('does not treat unused shell positional data as a protected delete', () => {
+    expect(deleteReason(S`bash -c true _ $'\x41'`)).toBeUndefined();
+    expect(deleteReason(S`bash -lc 'echo ok' _ $'\x41'`)).toBeUndefined();
+    expect(deleteReason(S`sh -c -- true _ $'\x41'`)).toBeUndefined();
+    expect(deleteReason(S`bash -c 'rm -rf ~' _ $'\x41'`)).toBe('home-dir');
   });
 
   it('does not treat an unreadable cd target as a deletion', () => {
@@ -485,6 +503,30 @@ rm -rf *`,
     }
     expect(classifyShellCommand(S`printf dir | xargs -I '{}' sh -c "echo \\'; rm -rf ~ #'"`, roots)).toBe('prompt-each-time');
     expect(classifyShellCommand(S`printf sh | xargs -I '{}' '{}' -c "echo \\'; rm -rf ~ #'"`, roots)).toBe('prompt-each-time');
+  });
+
+  it('bounds comparisons across many xargs replacement options', () => {
+    const smallRepeated = S`printf row | xargs ${'-I XYZ '.repeat(500)}printf '%s\n' sh -c ${'q '.repeat(500)}`;
+    const smallDistinct = S`printf row | xargs ${Array.from({ length: 500 }, (_unused, index) => `-I P${index}`).join(' ')} printf '%s\n' sh -c ${'q '.repeat(500)}`;
+    const includes = vi.spyOn(String.prototype, 'includes');
+    try {
+      expect(deleteReason(smallRepeated)).toBeUndefined();
+      expect(deleteReason(smallDistinct)).toBeUndefined();
+      expect(includes.mock.calls.length).toBeLessThan(10_000);
+    } finally {
+      includes.mockRestore();
+    }
+
+    const repeatedFlags = '-I XYZ '.repeat(14_000);
+    const operands = 'q '.repeat(14_000);
+    const repeatedCommand = S`printf row | xargs ${repeatedFlags}printf '%s\n' sh -c ${operands}`;
+    const checkRepeated = () => deleteReason(repeatedCommand);
+    expect(runInNewContext('checkRepeated()', { checkRepeated }, { timeout: 2_000 })).toBeUndefined();
+
+    const distinctFlags = Array.from({ length: 14_000 }, (_unused, index) => `-I P${index}`).join(' ');
+    const distinctCommand = S`printf row | xargs ${distinctFlags} printf '%s\n' sh -c ${operands}`;
+    const checkDistinct = () => deleteReason(distinctCommand);
+    expect(runInNewContext('checkDistinct()', { checkDistinct }, { timeout: 2_000 })).toBeUndefined();
   });
 
   it.each([
