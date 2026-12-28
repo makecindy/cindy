@@ -39,7 +39,8 @@ vi.mock('../providerShareAvailabilityGuests.js', () => ({
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => f.group }));
 vi.mock('../../provider-group/fastPolicyStore.js', () => ({ groupFastPolicyStore: { receive: async () => {}, requireOrigin: () => {}, outgoing: () => ({ group: f.fast }) } }));
 vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupDirectory: () => ({ resolveMembers: async () => f.members }) }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: () => ({ listProviders: async () => [{ id: 'group', auth: { method: f.subscription ? 'oauth' : 'api-key', native: 'codex' }, connected: f.connected, models: { codex: [{ id: 'allowed' }] } }] }) }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allowsDelegatedExecution: (_p: string, model: string) => !f.budget && model === 'allowed' } }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ remoteControlEnabled: f.remote, disabledControlDeviceIds: [], revokedControllers: [] }) }));
@@ -371,7 +372,7 @@ describe('standby client production entry points (all identities/providers are l
     fs.writeFileSync(history, 'fake native history');
     fs.writeFileSync(index, JSON.stringify({ [digest]: { controller: peer, hostSessionIds: [], nativeIds: ['fake-native'] } }));
     const purge = vi.fn(async () => {});
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       startHosted: async () => { throw new Error('no engine in cleanup regression'); },
       isAgentAvailable: () => true, isControllerAuthorized: () => false,
       captureOwner: () => f.scope, isOwnerCurrent: owner => owner === f.scope,

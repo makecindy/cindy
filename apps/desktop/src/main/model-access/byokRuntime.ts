@@ -19,86 +19,19 @@ import { beginProviderRouteMutation } from '../maker-host/provider-route.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createByokSync, type ByokConnection, type ByokDirectoryProvider } from './byokSync.js';
-import { buildByokProvider, byokProviderPresentation } from './byokProvider.js';
+import {
+  BYOK_ERROR_CODES,
+  byokCodexHostState,
+  byokCredentialRevisionState,
+  byokDispatchState,
+  projectByokProviders,
+} from './byokProvider.js';
 import { buildByokPricing, setByokPricing } from './byokPricing.js';
 import { cindyAutoModelIdsChanged } from './modelsSyncRefresh.js';
 import { reconcilePluginHarnesses } from '../cindy-brain/pluginHarnesses.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('byokRuntime');
-const BYOK_ERROR_CODES = [
-  'ORG_AI_GATEWAY_ERROR',
-  'BYOK_UNAVAILABLE',
-  'ORG_AI_MANAGEMENT_DISABLED',
-  'ORG_AI_NOT_ENABLED',
-  'ORG_AI_UNSUPPORTED',
-  'ORG_NOT_SUPPORTED',
-  'ORGANIZATION_BASELINE_NOT_READY',
-  'ORGANIZATION_SEAT_REQUIRED',
-  'MEMBERSHIP_INACTIVE',
-  'INVALID_PARAMS',
-  'UNAUTHORIZED',
-  'TOKEN_EXPIRED',
-  'INVALID_TOKEN',
-  'ACCOUNT_UNAVAILABLE',
-  'FORBIDDEN',
-  'RATE_LIMITED',
-  'INTERNAL_ERROR',
-] as const;
-
-function credentialRevisionState(state: ReturnType<typeof dispatchState>[number] | undefined) {
-  if (!state) return undefined;
-  return {
-    providerId: state.providerId,
-    credential: state.credential,
-    responseModels: state.chatModels.filter((model) => model.agents.includes('codex')).map((model) => model.id),
-    imageBinding: state.imageBinding,
-  };
-}
-
-function dispatchState(entries: readonly ByokProvider[], ready: readonly ByokConnection[]) {
-  return entries
-    .map((provider) => {
-      const connection = ready.find((entry) => entry.provider.id === provider.id);
-      const chatModels = provider.models
-        .filter((model) => !isByokImageMode(model.mode))
-        .map((model) => {
-          const agents = [...(model.agents ?? [])].sort();
-          return {
-            id: model.id,
-            agents,
-            protocols: Object.fromEntries(
-              agents.map((agent) => [agent, model.perAgent[agent]?.wireProtocol]),
-            ),
-          };
-        })
-        .sort((left, right) => left.id.localeCompare(right.id));
-      const imageModels = provider.models
-        .filter((model) => isByokImageMode(model.mode))
-        .map((model) => model.id)
-        .sort();
-      return {
-        providerId: provider.id,
-        credential: connection
-          ? {
-              connectionRevision: connection.credential.connectionRevision,
-              endpoint: connection.credential.endpoint.replace(/\/+$/, '').replace(/\/v1$/, ''),
-              apiKey: connection.credential.apiKey,
-            }
-          : null,
-        chatModels,
-        imageModels,
-        imageBinding: provider.imageBinding
-          ? {
-              wireModel: provider.imageBinding.wireModel,
-              litellmModel: provider.imageBinding.litellmModel,
-              supportsEdit: provider.imageBinding.supportsEdit,
-            }
-          : null,
-      };
-    })
-    .sort((left, right) => left.providerId.localeCompare(right.providerId));
-}
 
 export function createByokRuntime(
   onPricingChanged?: () => void,
@@ -168,21 +101,7 @@ export function createByokRuntime(
   const project = (
     entries: readonly ByokDirectoryProvider[],
     ready: readonly ByokConnection[],
-  ): Provider[] =>
-    entries.map((provider) => {
-      const connection = ready.find((entry) => entry.provider.id === provider.id);
-      return connection
-        ? buildByokProvider(connection, pausedPluginProviderIds.has(provider.id))
-        : {
-            ...byokProviderPresentation(provider, pausedPluginProviderIds.has(provider.id)),
-            source: 'organization',
-            auth: { method: 'managed' },
-            access: { kind: 'managed' },
-            agents: [],
-            routing: {},
-            models: {},
-          };
-    });
+  ): Provider[] => projectByokProviders(entries, ready, pausedPluginProviderIds);
   const notifyBindingProjectionChanged = () => {
     try { onBindingProjectionChanged?.(); }
     catch { log.warn('BYOK Plugin detail refresh failed'); }
@@ -198,21 +117,6 @@ export function createByokRuntime(
       }
     }
   });
-  const codexHostState = (entries: readonly ByokProvider[], ready: readonly ByokConnection[]) =>
-    dispatchState(entries, ready).flatMap((provider) => {
-      const responseModels = provider.chatModels
-        .filter((model) => model.agents.includes('codex'))
-        .map((model) => model.id);
-      if (!provider.credential || !provider.imageBinding || responseModels.length === 0) return [];
-      return [
-        {
-          providerId: provider.providerId,
-          credential: provider.credential,
-          responseModels,
-          imageBinding: provider.imageBinding,
-        },
-      ];
-    });
   const sync = createByokSync({
     capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_MEDIA_PASSTHROUGH_CAPABILITY],
     cache,
@@ -259,9 +163,9 @@ export function createByokRuntime(
         installedDirectory.flatMap((provider) => provider.models),
         directory.flatMap((provider) => provider.models),
       );
-      const previousDispatchState = dispatchState(installedDirectory, installed);
-      const nextDispatchState = dispatchState(directory, connections);
-      const previousCodexState = codexHostState(installedDirectory, installed);
+      const previousDispatchState = byokDispatchState(installedDirectory, installed);
+      const nextDispatchState = byokDispatchState(directory, connections);
+      const previousCodexState = byokCodexHostState(installedDirectory, installed);
       const nextProviders = project(directory, connections);
       const nextPricing = buildByokPricing(directory);
 
@@ -286,8 +190,8 @@ export function createByokRuntime(
         for (const [index, gate] of gates.entries()) {
           const id = changedIds[index]!;
           if (!isDeepStrictEqual(
-            credentialRevisionState(previousDispatchById.get(id)),
-            credentialRevisionState(nextDispatchById.get(id)),
+            byokCredentialRevisionState(previousDispatchById.get(id)),
+            byokCredentialRevisionState(nextDispatchById.get(id)),
           )) gate.commit();
         }
       } catch (error) {
@@ -309,7 +213,7 @@ export function createByokRuntime(
         }
       } finally {
         for (const gate of gates) gate();
-        if (!isDeepStrictEqual(previousCodexState, codexHostState(installedDirectory, installed))) {
+        if (!isDeepStrictEqual(previousCodexState, byokCodexHostState(installedDirectory, installed))) {
           try {
             onCodexRoutesChanged?.();
           } catch {

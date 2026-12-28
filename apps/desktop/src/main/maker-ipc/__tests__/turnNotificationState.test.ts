@@ -52,6 +52,19 @@ describe('createTurnNotificationRegistry', () => {
     expect(stampTurnCompletionPolicy(registry, 'task', done).agentMeta)
       .toEqual({ silentCompletion: true, turnInboxPolicy: 'silent' });
   });
+  it('cancels silent rearchive when an old hold is released or a new input arrives during the reply', () => {
+    for (const change of ['release', 'new', 'new-held']) {
+      const queue: Array<Pick<AgentInputQueuedMessage, 'clientId' | 'held'>> = [{ clientId: 'old', held: true }];
+      const registry = createTurnNotificationRegistry({ pendingQueue: () => queue });
+      registry.beginTurn('task', {
+        mode: 'silent', presetSilent: true, quietArchive: { startedAtMs: 1000, createdForSilentDispatch: false },
+      });
+      if (change === 'release') delete queue[0].held;
+      else queue.push({ clientId: 'new', ...(change === 'new-held' ? { held: true } : {}) });
+      expect(registry.settleTurn('task', 'done').quietArchive).toBeUndefined();
+    }
+  });
+
   it('tracks preset-silent turns with quiet archive and settles cleanly on done', () => {
     const events: string[] = [];
     const reg = createTurnNotificationRegistry(() => 'tok-1');

@@ -34,6 +34,9 @@ vi.mock('../../../../main/maker-host/createDesktopProviderService.js', () => ({
 }));
 vi.mock('../../../../main/maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true,
+  isProviderShareSourceBlocked: () => false,
+  blockedProviderShareSources: () => [],
   onRemoteProviderAccessChanged: () => () => undefined,
 }));
 vi.mock('../../../../main/i18n.desktop.js', () => ({ t: (key: string) => key }));
@@ -41,7 +44,7 @@ vi.mock('../../../../main/textClipboard.js', () => ({ rememberIssuedClipboardTex
 vi.mock('../../../../main/localDb/ipc/taskTags.js', () => ({
   TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
 }));
-vi.mock('../../../../main/device-link/mediaFetch', () => ({}));
+vi.mock('../../../../main/device-link/mediaFetch.desktop', () => ({}));
 vi.mock('../../../../main/task-migration/service', () => ({}));
 vi.mock('../../../../main/device-link/filePeer', () => ({}));
 vi.mock('../../../../main/remote-desktop', () => ({}));

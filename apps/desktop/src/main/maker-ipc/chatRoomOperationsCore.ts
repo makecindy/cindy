@@ -109,6 +109,14 @@ export class ChatOperationReceipts {
     lifetime.addEventListener('abort', () => this.entries.delete(key), { once: true });
     return stages;
   }
+
+  deleteIfEmpty(auth: RoomAuthority, id: string, method: string, stages: Map<string, Stage>) {
+    const key = JSON.stringify([auth.principal, id, method]);
+    const existing = this.entries.get(key);
+    if (existing && existing.lifetime === auth.receiptLifetime && existing.stages === stages && stages.size === 0) {
+      this.entries.delete(key);
+    }
+  }
 }
 
 export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthority, receipts: ChatOperationReceipts) {
@@ -253,7 +261,7 @@ export function createChatRoomOperations(ports: ChatRoomPorts, auth: RoomAuthori
       return {};
     },
     async manage(i: Input<'manage'>) {
-      const e = effects('manage', i, i.groupId);
+      const e = effects('manage', i, i.action.type === 'withdrawJoinRequest' ? undefined : i.groupId);
       if (i.action.type === 'listJoinRequests') {
         return deliver(e, ports.manage(i, auth.requestId, e.read, e));
       }

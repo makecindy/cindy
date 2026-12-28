@@ -62,6 +62,7 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: guestWarning, i
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://device-link.cindy.app' }));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: (id: string) => state.allowed.has(id),
+  isProviderShareInvocationAllowed: (id: string) => state.allowed.has(id),
   remoteProviderAccessEpoch: () => '1',
 }));
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => true } }));
@@ -1388,6 +1389,18 @@ describe('provider share guest routing', () => {
     });
     await expect(receiveRemoteProviderShare({ operation: 'preview', link })).resolves.toEqual({ status: 'invalid' });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('reports an unavailable invitation as invalid instead of a retryable failure', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    const link = 'https://device-link.cindy.app/provider-share/join#' + 'D'.repeat(43);
+    vi.mocked(providerShareApi.preview).mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'NOT_FOUND' }));
+    await expect(receiveRemoteProviderShare({ operation: 'preview', link })).resolves.toEqual({ status: 'invalid' });
+    vi.mocked(providerShareApi.preview).mockResolvedValueOnce({
+      ...received('active'), state: 'unused', expiresAt: '2027-01-01T00:00:00Z',
+    });
+    vi.mocked(providerShareApi.sendRequest).mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'NOT_FOUND' }));
+    await expect(receiveRemoteProviderShare({ operation: 'accept', link })).resolves.toEqual({ status: 'invalid' });
   });
 
   it.each(['preview', 'send'] as const)('reads the current membership after a same-region %s reports already joined', async (action) => {

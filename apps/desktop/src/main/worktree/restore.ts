@@ -577,7 +577,9 @@ export async function prepareMissingWorkspaceRestore(sessionId: string): Promise
     worktreePath,
     `card-workspace-stat:${worktreeSendProbeScope(sessionId, worktreeKey)}`,
   );
-  return state === 'enoent' ? () => ensureImWorktreeReady(sessionId, workingDir) : null;
+  return state === 'enoent' || restoreInFlight.has(sessionId)
+    ? () => ensureImWorktreeReady(sessionId, workingDir)
+    : null;
 }
 
 export async function ensureImWorktreeReady(sessionId: string, workingDir: string): Promise<boolean> {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useRef, useState } from 'react';
+import { act, createElement, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -18,6 +18,7 @@ vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 
 let root: Root;
 let container: HTMLDivElement;
+const permissionsWhenReady: string[] = [];
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,6 +47,11 @@ function Probe({
   selectedDeviceId = 'pc-a',
   preferredDefaultDevice = null,
   newSessionPreferences = null,
+  newSessionPreferencesLoaded = true,
+  touchedRuntime = false,
+  permissionMode = DEFAULT_NEW_SESSION_DRAFT.permissionMode,
+  carryPermissionToPluginEngine = () => {},
+  restoredPermission,
   settleRuntime,
 }: {
   hostDraftDefaults: NewSessionHostDefaults | null;
@@ -53,10 +59,15 @@ function Probe({
   selectedDeviceId?: string;
   preferredDefaultDevice?: { deviceId: string } | null;
   newSessionPreferences?: NewSessionStoredPreferences | null;
+  newSessionPreferencesLoaded?: boolean;
+  touchedRuntime?: boolean;
+  permissionMode?: string;
+  carryPermissionToPluginEngine?: (mode: string) => void;
+  restoredPermission?: string;
   settleRuntime: (source: string, deviceId: string) => void;
 }) {
-  const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind });
-  const userTouchedRuntimeRef = useRef(false);
+  const [draft, setDraft] = useState<NewSessionDraft>({ ...DEFAULT_NEW_SESSION_DRAFT, agentKind, permissionMode });
+  const userTouchedRuntimeRef = useRef(touchedRuntime);
   const provider = {
     id: 'anthropic',
     name: 'Anthropic',
@@ -87,12 +98,21 @@ function Probe({
   const autoDefaultDeviceRef = useRef<string | null>(null);
   const appliedPermissionMemoryRef = useRef(false);
   const runtimeActionSeqRef = useRef(0);
+  const prePlanPermissionModeRef = useRef<string | null>('auto');
   const selectedDeviceRef = useRef(selectedDeviceId);
   selectedDeviceRef.current = selectedDeviceId;
 
-  useNewSessionDefaultSelection({
+  useEffect(() => {
+    if (!restoredPermission) return;
+    userTouchedRuntimeRef.current = true;
+    appliedPermissionMemoryRef.current = true;
+    prePlanPermissionModeRef.current = restoredPermission;
+    setDraft((current) => ({ ...current, permissionMode: restoredPermission }));
+  }, []);
+
+  const { startingPermissionPending } = useNewSessionDefaultSelection({
     newSessionPreferences,
-    newSessionPreferencesLoaded: true,
+    newSessionPreferencesLoaded,
     userTouchedRuntimeRef,
     preferredDefaultDevice,
     selectedDeviceId,
@@ -122,9 +142,13 @@ function Probe({
     capabilities: null,
     modelRows,
     modelSections: { connected: [provider], activeSourceId: 'anthropic' } as any,
+    prePlanPermissionModeRef,
+    carryPermissionToPluginEngine,
   });
 
-  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind });
+  useLayoutEffect(() => { if (!startingPermissionPending) permissionsWhenReady.push(draft.permissionMode); });
+  useEffect(() => { container.dataset.returnTo = prePlanPermissionModeRef.current ?? ''; });
+  return createElement('span', { 'data-model': draft.model, 'data-agent': draft.agentKind, 'data-permission': draft.permissionMode, 'data-pending': String(startingPermissionPending) });
 }
 
 describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () => {
@@ -361,5 +385,98 @@ describe('useNewSessionDefaultSelection per-agent snapshot deduplication', () =>
     expect(settleRuntime).toHaveBeenCalledTimes(1);
     expect(settleRuntime).toHaveBeenCalledWith('host-default', 'pc-b');
     expect(container.querySelector('span')?.getAttribute('data-model')).toBe('claude-sonnet-4');
+  });
+});
+
+describe('starting permission', () => {
+  const preferences: NewSessionStoredPreferences = {
+    agentKind: null,
+    device: null,
+    workspaceKind: null,
+    lastPermissionMode: 'bypassPermissions',
+    permissionModeByAgent: {},
+    workingDirByDevice: {},
+    workspaceKindByDevice: {},
+    remoteAgentByDevice: {},
+  };
+  const hostDraftDefaults: NewSessionHostDefaults = {
+    deviceId: 'pc-a',
+    byAgent: {
+      'claude-code': { agentKind: 'claude-code', model: 'claude-opus-4', providerId: 'anthropic', effort: 'high' },
+      codex: { agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', effort: 'medium' },
+    },
+  };
+
+  const cases = [null, 'codex' as const].flatMap((storedAgent) => [false, true].flatMap((touchedRuntime) =>
+    [null, hostDraftDefaults].flatMap((defaults) => ['pc-a', 'pc-b'].flatMap((preferredDevice) =>
+      [false, true].map((cached) => ({ storedAgent, touchedRuntime, defaults, preferredDevice, cached }))))));
+
+  async function open({ storedAgent, touchedRuntime, defaults, preferredDevice, cached }: (typeof cases)[number], permissionMode: string) {
+    const carryPermissionToPluginEngine = vi.fn();
+    const props = {
+      hostDraftDefaults: defaults, touchedRuntime, permissionMode, carryPermissionToPluginEngine,
+      preferredDefaultDevice: { deviceId: preferredDevice }, settleRuntime: vi.fn(),
+    };
+    permissionsWhenReady.length = 0;
+    if (!cached) {
+      await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+      expect(container.querySelector('span')!.dataset.pending).toBe('true');
+    }
+    await act(async () => {
+      root.render(createElement(Probe, { ...props, newSessionPreferences: { ...preferences, agentKind: storedAgent } }));
+    });
+    expect(container.querySelector('span')!.dataset.pending).toBe('false');
+    expect(new Set(permissionsWhenReady)).toEqual(new Set([permissionMode === 'plan' ? 'plan' : 'bypassPermissions']));
+    expect(carryPermissionToPluginEngine).toHaveBeenCalledExactlyOnceWith('bypassPermissions');
+    const { permission, agent } = container.querySelector('span')!.dataset;
+    if (touchedRuntime) expect(agent).toBe('claude-code');
+    return permission;
+  }
+
+  it.each(cases)('applies whatever else is being restored: %j', async (state) => {
+    expect(await open(state, 'auto')).toBe('bypassPermissions');
+  });
+
+  it.each([
+    { saved: { 'claude-code': 'bypassPermissions', codex: 'auto' }, expected: 'auto' },
+    { saved: { 'claude-code': 'auto', codex: 'bypassPermissions' }, expected: 'bypassPermissions' },
+    { saved: { 'claude-code': 'bypassPermissions' }, expected: 'auto' },
+  ].flatMap((state) => [null, hostDraftDefaults].flatMap((defaults) => ['auto', 'plan'].map((mode) => ({ ...state, defaults, mode })))),
+  )('uses the restored agent\'s own permission when there is no shared one: %j', async ({ saved, expected, defaults, mode }) => {
+    const { lastPermissionMode: _shared, ...rest } = preferences;
+    const props = { hostDraftDefaults: defaults, permissionMode: mode, preferredDefaultDevice: { deviceId: 'pc-a' }, settleRuntime: vi.fn() };
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    await act(async () => {
+      root.render(createElement(Probe, { ...props, newSessionPreferences: { ...rest, agentKind: 'codex', permissionModeByAgent: saved } }));
+    });
+    expect(container.querySelector('span')!.dataset).toMatchObject({ agent: 'codex', permission: mode === 'plan' ? 'plan' : expected });
+    if (mode === 'plan') expect(container.dataset.returnTo).toBe(expected);
+  });
+
+  it('stops waiting when no preferences could be read', async () => {
+    const props = { hostDraftDefaults, settleRuntime: vi.fn(), touchedRuntime: true };
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+    expect(container.querySelector('span')!.dataset.pending).toBe('true');
+    await act(async () => { root.render(createElement(Probe, props)); });
+    expect(container.querySelector('span')!.dataset).toMatchObject({ pending: 'false', permission: 'auto' });
+  });
+
+  it.each([true, false])('leaves a reopened draft and its plugin engine alone (cached preferences: %s)', async (cached) => {
+    const carryPermissionToPluginEngine = vi.fn();
+    const props = { hostDraftDefaults, carryPermissionToPluginEngine, restoredPermission: 'ask', settleRuntime: vi.fn() };
+    if (!cached) {
+      await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferencesLoaded: false })); });
+      expect(container.querySelector('span')!.dataset.pending).toBe('false');
+    }
+    await act(async () => { root.render(createElement(Probe, { ...props, newSessionPreferences: preferences })); });
+    expect(container.querySelector('span')!.dataset.pending).toBe('false');
+    expect(carryPermissionToPluginEngine).not.toHaveBeenCalled();
+    expect(container.querySelector('span')!.dataset.permission).toBe('ask');
+    expect(container.dataset.returnTo).toBe('ask');
+  });
+
+  it.each(cases)('keeps plan mode and updates what it returns to: %j', async (state) => {
+    expect(await open(state, 'plan')).toBe('plan');
+    expect(container.dataset.returnTo).toBe('bypassPermissions');
   });
 });

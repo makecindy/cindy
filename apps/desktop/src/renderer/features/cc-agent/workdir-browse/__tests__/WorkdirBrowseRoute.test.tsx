@@ -21,8 +21,15 @@ const state = vi.hoisted(() => ({
   refreshInBackground: vi.fn(),
   sessions: [{ id: 'file-task', title: 'file-task', status: 'active', workingDir: '/synthetic-project', workspaceKind: 'project' }] as Session[],
   empty: [] as never[],
+  autosaveReady: true,
+  editorAutosaveReady: undefined as boolean | undefined,
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate, useParams: () => ({ sessionId: 'file-task' }), useSearchParams: () => [new URLSearchParams(), vi.fn()] }));
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-router-dom')>()),
+  useNavigate: () => state.navigate,
+  useParams: () => ({ sessionId: 'file-task' }),
+  useSearchParams: () => [new URLSearchParams(), vi.fn()],
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ sessions: state.sessions, patchLocal: vi.fn(), refreshSessions: vi.fn(), createSession: state.createSession }) }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { refreshInBackground: state.refreshInBackground } }));
@@ -41,11 +48,13 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({ CCAgentSessionView: (
 vi.mock('@/features/cc-agent/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/features/cc-agent/OrcaSplitView', () => ({ OrcaSplitView: () => null }));
 vi.mock('@/components/interaction-portal', () => ({ InteractionPromptSlot: () => null }));
-vi.mock('../hooks/useFileContent', () => ({ useFileContent: () => ({ content: null, setLocal: vi.fn() }) }));
+vi.mock('../hooks/useFileContent', () => ({ useFileContent: () => ({ content: null, autosaveReady: state.autosaveReady, setLocal: vi.fn() }) }));
 vi.mock('../hooks/useChatRailResize', () => ({ useChatRailResize: () => ({ width: 400 }) }));
 vi.mock('../hooks/useChatRailCollapsed', () => ({ useChatRailCollapsed: () => ({ collapsed: false }) }));
 vi.mock('../hooks/useConfirmSwitchAwayIfDirty', () => ({ useConfirmSwitchAwayIfDirty: () => state.confirmSwitchAway }));
-vi.mock('../FileBodyView', () => ({ FileBodyView: () => null }));
+vi.mock('../FileBodyView', () => ({ FileBodyView: ({ autosaveReady }: { autosaveReady?: boolean }) => {
+  state.editorAutosaveReady = autosaveReady; return null;
+} }));
 vi.mock('../FileTabsBar', () => ({ FileTabsBar: () => null }));
 vi.mock('../SessionTabsBar', () => ({ SessionTabsBar: ({ sessions, onClose, onCreateNew }: {
   sessions: Session[]; onClose: typeof state.onClose; onCreateNew: typeof state.onCreateNew;
@@ -98,6 +107,12 @@ it.each(['unchanged', 'changed', 'returned'] as const)(
     }
   },
 );
+it.each([false, true])('tells the editor whether the disk was checked before autosaving (%s)', (ready) => {
+  state.autosaveReady = ready;
+  render(<WorkdirBrowseRoute />);
+  expect(state.editorAutosaveReady).toBe(ready);
+});
+
 describe('file-view session tab archive', () => {
   it('keeps the task when unsaved edits block moving to a neighbor in another folder', async () => {
     const [current] = state.sessions;
@@ -117,6 +132,27 @@ describe('file-view session tab archive', () => {
       await act(async () => { await state.onClose!('file-task', 'same-folder'); });
       expect(state.confirmSwitchAway).toHaveBeenCalledOnce();
       expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
+    } finally {
+      state.confirmSwitchAway.mockReset().mockResolvedValue(true);
+    }
+  });
+
+  it('prompts before archiving the last task when unsaved edits exist', async () => {
+    state.confirmSwitchAway.mockResolvedValue(false);
+    try {
+      render(<WorkdirBrowseRoute />);
+      await act(async () => { await state.onClose!('file-task', null); });
+      expect(state.confirmSwitchAway).toHaveBeenCalledOnce();
+      expect(state.confirm).not.toHaveBeenCalled();
+      expect(state.setStatus).not.toHaveBeenCalled();
+      expect(state.navigate).not.toHaveBeenCalled();
+
+      state.confirmSwitchAway.mockResolvedValue(true);
+      await act(async () => { await state.onClose!('file-task', null); });
+      expect(state.confirmSwitchAway).toHaveBeenCalledTimes(2);
+      expect(state.confirm).toHaveBeenCalledOnce();
+      expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
+      expect(state.navigate).toHaveBeenCalledWith('/cc-agent', { replace: true });
     } finally {
       state.confirmSwitchAway.mockReset().mockResolvedValue(true);
     }

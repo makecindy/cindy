@@ -163,6 +163,7 @@ import {
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, type GroupMaskMention } from './groupMaskPresentation';
+import { groupReadingPosition, saveGroupReadingPosition } from './botGroupReadingPosition';
 import { locateGroupMessage } from './groupMessageLocate';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxBlockedIds, getBotGroupOutboxClaims,
@@ -410,6 +411,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     resumeFollow();
   }, [resumeFollow]);
   const [nearBottom, setNearBottom] = useState(true);
+  const [locatingPersonalMention, setLocatingPersonalMention] = useState(false);
   const previousScrollTop = useRef(0);
   const jumpDown = useJumpToBottomVisibility();
   const indicatorBottomOffset = resolveMessageStreamIndicatorBottomOffset({ bottomCenterClearanceOffset: 0 });
@@ -422,6 +424,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     resumeBottomFollow();
     setJumpTarget(null);
     quoteLocateGeneration.current += 1;
+    setLocatingPersonalMention(false);
     prependAnchorRef.current = null;
     if (start !== null) reading.showLatest();
     else element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
@@ -531,7 +534,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [localBots, navigate]);
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const [mentionListOpen, setMentionListOpen] = useState(false);
-  const [locatingPersonalMention, setLocatingPersonalMention] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const mentionJump = useRef<{ messageId: string; generation: number } | null>(null);
@@ -1027,7 +1029,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     : !state.olderHasMore && !state.group.hasMoreBefore ? null
     : state.older.length > 0 ? (state.olderBeforeSequence ?? state.older[0]?.sequence)
     : state.group.pageOldestSequence;
-  const start = direct || notificationTarget ? null : reading.start(group, group?.readSequence, verified, tailFloor);
+  const savedPosition = useMemo(() => direct || notificationTarget ? undefined : groupReadingPosition(owner, groupId, historyRevision),
+    [direct, notificationTarget, owner, groupId, historyRevision]);
+  const start = direct || notificationTarget ? null
+    : reading.start(group, group?.readSequence, verified, tailFloor, savedPosition?.sequence);
   const separate = start !== null && !reading.reachesTail(tailMessages, tailFloor);
   const refusalScope = refusedReadScope(owner, groupId, direct, historyRevision);
   const accessRefused = useSyncExternalStore(subscribeRefusedReads, () => refusedReads.has(refusalScope));
@@ -1151,6 +1156,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           clientId: entry.input.clientId, text: entry.input.text, mentions: entry.input.mentions,
           attachments: [...entry.attachments], quote: entry.quote ?? null,
           createdAt: entry.createdAt, afterSequence: entry.after,
+          messageId: entry.status === 'sent' ? entry.messageId : undefined,
         }), outbox: entry, ...(blockedIds.has(entry.input.clientId) ? { outboxBlocked: true as const } : {}) };
       }
       const local = localAttachments.get(row.message.id);
@@ -1227,11 +1233,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }
   const cachedReadSequence = awaitingServerBoundary ? state.group.readSequence : undefined;
   const unreadBoundary = unreadBoundaryRef.current.boundary;
-  const firstUnreadId = useMemo(
-    () => findFirstUnreadBotGroupMessageId(rows, cachedReadSequence === undefined ? unreadBoundary
-      : { kind: 'sequence', sequence: cachedReadSequence, throughSequence: BigInt(latestSequence) }, undefined, start !== null && start !== '0'),
-    [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
-  );
+  const canLoadEarlier = start !== null && !showTail
+    ? reading.before !== null : state.kind === 'ready' && timelineHasMoreBefore(state);
+  const firstSequence = realMessages[0]?.serverSequence ?? realMessages[0]?.sequence;
+  const firstUnreadId = useMemo(() => {
+    const boundary = cachedReadSequence === undefined ? unreadBoundary
+      : { kind: 'sequence' as const, sequence: cachedReadSequence, throughSequence: BigInt(latestSequence) };
+    const fromBoundary = !showTail && boundary?.kind === 'sequence' && start === boundary.sequence;
+    let earlierRead = fromBoundary && start !== '0';
+    if (savedPosition && canLoadEarlier && !fromBoundary && firstSequence !== undefined
+      && boundary?.kind === 'sequence' && /^\d+$/.test(boundary.sequence)) {
+      const read = BigInt(boundary.sequence);
+      const first = BigInt(firstSequence);
+      if (first > read + 1n) return null;
+      earlierRead = first === read + 1n && read > 0n;
+    }
+    return findFirstUnreadBotGroupMessageId(rows, boundary, undefined, earlierRead);
+  }, [rows, unreadBoundary, cachedReadSequence, latestSequence, start, savedPosition, canLoadEarlier, firstSequence, showTail]);
   const messageNavigationVisible = !sharing && !accessRefused && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<{ groupId: string; messageId: string } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
@@ -1295,8 +1313,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),
     [state, page.plans],
   );
-  const hasMoreBefore =
-    state.kind === 'ready' && timelineHasMoreBefore(state);
 
   const openSettings = useCallback(() => {
     if (direct) return;
@@ -1559,9 +1575,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [t, refuseThreadEntry, useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     const generation = ++quoteLocateGeneration.current;
+    setLocatingPersonalMention(false);
     if (mentionJump.current) setJumpTarget(null);
     if (entry.threadRootId) {
-      setLocatingPersonalMention(false);
       onOpenThread(entry.threadRootId, entry.messageId, true);
     } else {
       setThreadFocus(previous => previous?.personalMention ? null : previous);
@@ -1586,7 +1602,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const actions = (
       <div className="ml-auto flex shrink-0 items-center gap-0.5 text-[hsl(var(--titlebar-icon))]">
         {showInviteMenu &&
-          <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
+          <ChatGroupInviteMenu key={headerGroup.id} group={{
+            id: headerGroup.id, members, canInvite: headerGroup.canInvite,
+            canInviteBots: headerGroup.canInviteBots, supportsJoinControl: headerGroup.supportsJoinControl,
+            joinScope: headerGroup.joinScope, joinVerification: headerGroup.joinVerification,
+          }}
             variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
         {(headerGroup.supportsPersonalMentionHistory || mentionHistory) && !direct && (
           <GroupMentionHistoryButton
@@ -1665,7 +1685,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       </div>
     );
     return { header, contentActions: actionsInContent ? actions : null };
-  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.avatarUrl, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, mentionHistory, mentionListOpen, locateMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
+  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.avatarUrl, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.canInviteBots, headerGroup?.supportsJoinControl, headerGroup?.joinScope, headerGroup?.joinVerification, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, mentionHistory, mentionListOpen, locateMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
   useRegisterContentHeader(header);
 
   const running = group?.round.status === 'running';
@@ -1682,7 +1702,16 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     prependAnchorRef.current = null;
     element.scrollTop = anchor.top + (element.scrollHeight - anchor.height);
   }, [firstRealSequence]);
+  useLayoutEffect(() => () => {
+    const current = stateRef.current;
+    const element = scrollRef.current;
+    if (direct || !element || current.kind !== 'ready' || !entryScroll.current.settled || !isDataOwnerGenerationCurrent(owner)) return;
+    saveGroupReadingPosition(owner, current.group, readMessages.current, element, stickToBottomRef.current);
+  }, [direct, owner]);
+
   const entryBoundaryReady = unreadBoundaryRef.current.finalized;
+  const resumeId = !entryScroll.current.settled && savedPosition ? savedPosition.messageId : undefined;
+  const initialAnchor = resumeId ?? firstUnreadId;
   const { pinToBottom } = processScroll;
   useLayoutEffect(() => {
     const element = scrollRef.current;
@@ -1690,19 +1719,24 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const entry = entryScroll.current;
     if (!entry.settled && !notificationTarget && !direct) {
       const divider = unreadDividerRef.current;
-      if (divider && firstUnreadId !== entry.messageId) {
-        element.scrollTop += divider.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      const target = resumeId && [...(itemsRef.current?.querySelectorAll<HTMLElement>('[data-bot-group-message-id]') ?? [])]
+        .find(row => row.dataset.botGroupMessageId === resumeId);
+      const anchor = target || (firstUnreadId !== entry.messageId ? divider : null);
+      if (anchor) {
+        const bounds = anchor.getBoundingClientRect();
+        const offset = target && savedPosition && savedPosition.offset > -bounds.height ? savedPosition.offset : 0;
+        element.scrollTop += bounds.top - element.getBoundingClientRect().top - offset;
         stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
       } else if (!divider && entry.messageId) {
         stickToBottomRef.current = true;
       }
-      entry.messageId = firstUnreadId;
+      entry.messageId = target ? resumeId : firstUnreadId;
       entry.settled = entryBoundaryReady && (!separate || page.loaded);
     }
     if (separate) stickToBottomRef.current = false;
     if (stickToBottomRef.current) pinToBottom(element);
     setNearBottom(element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX);
-  }, [lastRowKey, speakingKey, rows.length, firstUnreadId, entryBoundaryReady, notificationTarget, direct, separate, page.loaded, start, pinToBottom]);
+  }, [lastRowKey, speakingKey, rows.length, firstUnreadId, resumeId, savedPosition, entryBoundaryReady, notificationTarget, direct, separate, page.loaded, start, pinToBottom]);
 
   const ready = state.kind === 'ready';
   useEffect(() => {
@@ -1886,8 +1920,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
       return settle(undefined);
     } finally {
-      if (locatingRef.current === request) locatingRef.current = null;
-      if (personalMention && isCurrent()) setLocatingPersonalMention(false);
+      if (locatingRef.current === request) {
+        locatingRef.current = null;
+        if (personalMention) setLocatingPersonalMention(false);
+      }
     }
   };
 
@@ -2178,7 +2214,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (entry.kind === 'work') return { key: `work:${entry.value.executionId ?? `${entry.value.member.botId}:${entry.value.activity}`}`, retain: true };
     const message = entry.value;
     return { key: adoptedKeysRef.current.get(message.id) ?? message.id,
-      retain: !!message.pending || !!message.outbox || message.id === firstUnreadId
+      retain: !!message.pending || !!message.outbox || message.id === firstUnreadId || message.id === resumeId
         || message.id === jumpTarget || message.id === highlightId || message.id === effectiveThreadRootId || (!!message.planId && message.planId === openPlan?.id) };
   });
   const orderedSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
@@ -2362,7 +2398,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       >
         <div ref={contentRef} className="mx-auto flex w-full max-w-[var(--cindy-message-width)] flex-col">
           {separate && page.failed || accessRefused ? <Button onClick={retryForward}>{t('bots.retry')}</Button> : null}
-          {!accessRefused && (start !== null && !showTail ? reading.before !== null : hasMoreBefore) ? (
+          {!accessRefused && canLoadEarlier ? (
             <div className="mb-2 flex justify-center">
               <Button
                 variant="secondary"
@@ -2387,7 +2423,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             </div>
           ) : null}
           <MessageViewport apiRef={viewportRef} options={{ entries: viewportEntries, scrollRef, itemsRef,
-            followRef: stickToBottomRef, initialAnchor: firstUnreadId ? adoptedKeysRef.current.get(firstUnreadId) ?? firstUnreadId : undefined, disabled: sharing, ownerPositionsEntry: true, minimumEntries: 13 }}>
+            followRef: stickToBottomRef, initialAnchor: initialAnchor ? adoptedKeysRef.current.get(initialAnchor) ?? initialAnchor : undefined, disabled: sharing, ownerPositionsEntry: true, minimumEntries: 13 }}>
             {viewport => <div ref={itemsRef} className="flex flex-col">{liveEntries.map((entry, timelineIndex, timeline) => {
             const item = viewportEntries[timelineIndex]!;
             if (!viewport.shouldMount(item)) return <div key={item.key} data-render-item-key={item.key}
@@ -2473,10 +2509,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 {syntheticModeBoundary ? <BotGroupChatModeDivider chatMode={messageEntryMode} /> : null}
                 {message.id === firstUnreadId ? <BotGroupUnreadDivider ref={unreadDividerRef} /> : null}
                 <BotGroupTimelineItem
+                  pluginShares={!direct}
                   mentionReadGroupId={!mentionListOpen && !locatingPersonalMention && !editingMessageId && !new URLSearchParams(location.search).has(BOT_GROUP_SETTINGS_PARAM) && group.serverBacked && !direct && focused && !sharing && !waitingForServerRead
                     && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
                   topicMode={messageEntryMode === 'topic'}
+                  initialTopicExpanded={savedPosition?.topicExpanded && message.id === savedPosition.messageId}
                   message={message}
                   firstRow={timelineIndex === 0}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}

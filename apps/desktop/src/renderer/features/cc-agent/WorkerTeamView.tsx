@@ -206,7 +206,7 @@ function AppendTeamSubtitle({ lead, existing, pending }: { lead: string; existin
         <span className="min-w-0 truncate" title={lead}>{lead}</span>
         <span className="shrink-0" aria-hidden>·</span>
       </>}
-      <span ref={counts} className="min-w-0 tabular-nums">{existing}{pending ? ` · ${pending}` : ''}</span>
+      <span ref={counts} className="shrink-0 tabular-nums">{existing}{pending ? ` · ${pending}` : ''}</span>
     </p>
   );
 }
@@ -734,16 +734,16 @@ export function WorkerTeamView({
     && availableDevices.length === 0
     && !draft.members.some(({ values }) => values.executionDeviceId !== null)
     && !existingDeviceIds.some((deviceId) => deviceId !== null);
-  const addDevice = addDeviceId == null ? undefined : deviceById.get(addDeviceId);
+  const displayedDeviceById = new Map(displayedDevices.map((device) => [device.deviceId, device]));
+  const addDevice = addDeviceId == null ? undefined : displayedDeviceById.get(addDeviceId);
   const canKeepAddOpen = canAdd && (addDeviceId === null || (
     addDeviceId !== undefined && visibleIds.has(addDeviceId) && addDevice?.online === true && addDevice.supported
   ));
   useEffect(() => {
     if (addDeviceId !== undefined && !canKeepAddOpen) setAddDeviceId(undefined);
   }, [addDeviceId, canKeepAddOpen]);
-  const displayedDeviceIds = new Set(displayedDevices.map(({ deviceId }) => deviceId));
   const unavailableDevices: WorkerTeamDevice[] = [...visibleIds]
-    .filter((deviceId): deviceId is string => deviceId !== null && !displayedDeviceIds.has(deviceId))
+    .filter((deviceId): deviceId is string => deviceId !== null && !displayedDeviceById.has(deviceId))
     .map((deviceId) => ({
       deviceId, name: t('orca.rolePill.unknownDevice'), platform: null, supported: false, online: false,
     }));
@@ -1093,7 +1093,7 @@ export function WorkerTeamView({
     const sourceAgent = values.pluginEngine || (values.modelGroup && !isExpandedModelGroupId(values.modelGroup)) ? 'acp' : values.agent;
     const sourceDeviceId = values.pluginEngine ? values.pluginEngine.deviceId : values.agentDeviceId;
     const sourceDevice = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
-    const sourceReadable = !values.executionDeviceId || !!(sourceDevice?.online && sourceDevice.supported);
+    const sourceReadable = !sshFavorites && (!values.executionDeviceId || !!(sourceDevice?.online && sourceDevice.supported));
 
     return (
       <div key={id} className="group/member relative flex min-w-0 flex-col">
@@ -1228,6 +1228,7 @@ export function WorkerTeamView({
       portalContainer={dialogContent}
       description={device ? <DeviceStatus status={status} /> : subtitle}
       label={device && !residents.length ? t('orca.teamView.addToComputer', { name }) : t('orca.teamView.addMember')}
+      refreshing={deviceId !== null && loadingDevices}
       open={canAddHere && addDeviceId === deviceId}
       onOpenChange={(next) => setAddMemberOpen(deviceId, next)}
       triggerRef={deviceId === null ? localAddTriggerRef : undefined}
@@ -1523,7 +1524,7 @@ export function WorkerTeamView({
                         identityReadOnlyReason={identityReadOnlyReason}
                         leadDeviceId={existingMemberHostId}
                         deviceName={existing.executionDeviceId
-                          ? deviceById.get(existing.executionDeviceId)?.name ?? t('orca.rolePill.unknownDevice') : localName}
+                          ? displayedDeviceById.get(existing.executionDeviceId)?.name ?? t('orca.rolePill.unknownDevice') : localName}
                         headingRef={editorHeadingRef} onReturn={() => returnToCanvas(existing.id)}
                         liveLeadSessionId={existingLeadSessionId}
                         onOpenSession={onOpenExistingMemberSession && (() => requestLeaveExisting(() => onOpenExistingMemberSession(existing.id)))} />
@@ -1968,7 +1969,7 @@ function DisabledTeamActionTip({ label, reason, children }: {
 }
 
 function TeamAddMember({
-  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer, removeRole,
+  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, refreshing, onAddRole, onAddCompanion, portalContainer, removeRole,
 }: {
   label: string;
   name: string;
@@ -1980,6 +1981,7 @@ function TeamAddMember({
   onOpenChange: (next: boolean) => void;
   triggerRef?: Ref<HTMLButtonElement>;
   blockedReason?: string;
+  refreshing: boolean;
   portalContainer: HTMLElement | null;
   onAddRole: TeamRoleOptionsProps['onChoose'];
   removeRole?: TeamRoleOptionsProps['removeRole'];
@@ -2032,17 +2034,20 @@ function TeamAddMember({
             </span>
           </div>
         )}
-        {companionKey !== null ? (
-          <Button type="button" size="sm" variant="secondary" className="mb-4" disabled={!selectedCompanion?.supported} onClick={() => {
-            if (!selectedCompanion?.supported) return;
+        <fieldset disabled={refreshing} className="min-w-0">
+          {companionKey !== null ? (
+            <Button type="button" size="sm" variant="secondary" className="mb-4" disabled={refreshing || !selectedCompanion?.supported} onClick={() => {
+              if (refreshing || !selectedCompanion?.supported) return;
+              onOpenChange(false);
+              onAddCompanion(selectedCompanion);
+            }}>{t('orca.teamView.addMember')}</Button>
+          ) : <TeamRoleOptions roles={roles} roleLabel={roleLabel} removeRole={removeRole} onChoose={(role, customRole) => {
+            if (refreshing) return;
             onOpenChange(false);
-            onAddCompanion(selectedCompanion);
-          }}>{t('orca.teamView.addMember')}</Button>
-        ) : <TeamRoleOptions roles={roles} roleLabel={roleLabel} removeRole={removeRole} onChoose={(role, customRole) => {
-          onOpenChange(false);
-          onAddRole(role, customRole);
-        }} />}
-        <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.addMemberHint')}</p>
+            onAddRole(role, customRole);
+          }} />}
+        </fieldset>
+        <p className="text-12 text-[var(--text-secondary)]">{t(refreshing ? 'bots.cloud.loadingDevices' : 'orca.teamView.addMemberHint')}</p>
       </PopoverContent>
     </Popover>
   );

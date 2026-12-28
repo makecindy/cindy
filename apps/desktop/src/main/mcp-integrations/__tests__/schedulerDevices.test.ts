@@ -188,6 +188,76 @@ describe('desktop scheduler cross-device transport', () => {
       .toEqual(['maker:get-capabilities', ...(ok ? ['maker:schedule:update'] : [])]);
   });
 
+  it('allows plugin event triggers on a target that supports plugin events without generic webhooks', async () => {
+    const s = setup();
+    s.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'maker:get-capabilities' ? {
+        supportsRemoteScheduleDirectoryCheck: true,
+        supportsSchedulePluginEventTrigger: true,
+        supportsScheduleWebhookMaxRuns: true,
+      } : { id: 's1' },
+    }));
+    const patch = {
+      webhookTrigger: {
+        source: { preset: 'plugin', sources: [{ plugin: 'public/chat' }] },
+        maxRuns: 5,
+      },
+    };
+    expect((await s.remote.invoke('mac', 'create', [patch])).ok).toBe(true);
+    expect((await s.remote.invoke('mac', 'update', ['s1', patch])).ok).toBe(true);
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+      'maker:get-capabilities', 'maker:schedule:create',
+      'maker:get-capabilities', 'maker:schedule:update',
+    ]);
+  });
+
+  it.each([
+    { op: 'create' as const, patch: { webhookTrigger: null }, ok: true },
+    { op: 'update' as const, patch: { webhookTrigger: { maxRuns: 10 } }, ok: true },
+    { op: 'update' as const, patch: { webhookTrigger: { maxRuns: null } }, ok: true },
+    { op: 'update' as const, patch: { webhookTrigger: null }, ok: true },
+    { op: 'create' as const, patch: { webhookTrigger: {} }, ok: false },
+    { op: 'create' as const, patch: { webhookTrigger: { maxRuns: 10 } }, ok: false },
+    { op: 'update' as const, patch: { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }, ok: false },
+  ])('negotiates plugin event trigger updates without a source on a plugin-only target: $op $patch', async ({ op, patch, ok }) => {
+    const s = setup();
+    s.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'maker:get-capabilities' ? {
+        supportsRemoteScheduleDirectoryCheck: true,
+        supportsSchedulePluginEventTrigger: true,
+        supportsScheduleWebhookMaxRuns: true,
+      } : { id: 's1' },
+    }));
+    const args = op === 'create' ? [patch] : ['s1', patch];
+    const result = await s.remote.invoke('mac', op, args);
+    expect(result.ok).toBe(ok);
+    if (!ok) expect(result).toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel))
+      .toEqual(['maker:get-capabilities', ...(ok ? [`maker:schedule:${op}`] : [])]);
+  });
+
+  it.each([
+    { op: 'update' as const, patch: { webhookTrigger: { maxRuns: 10 } } },
+    { op: 'update' as const, patch: { webhookTrigger: null } },
+  ])('refuses event trigger updates when the target supports neither webhooks nor plugin events: $op $patch', async ({ op, patch }) => {
+    const s = setup();
+    s.invoke.mockResolvedValue({ ok: true, result: { supportsRemoteScheduleDirectoryCheck: true } });
+    const result = await s.remote.invoke('mac', op, ['s1', patch]);
+    expect(result).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
+  });
+
+  it('refuses a partial maxRuns update when the plugin-only target does not support maxRuns', async () => {
+    const s = setup();
+    s.invoke.mockResolvedValueOnce({ ok: true, result: {
+      supportsRemoteScheduleDirectoryCheck: true,
+      supportsSchedulePluginEventTrigger: true,
+    } });
+    const result = await s.remote.invoke('mac', 'update', ['s1', { webhookTrigger: { maxRuns: 10 } }]);
+    expect(result).toMatchObject({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual(['maker:get-capabilities']);
+  });
+
   it.each([
     { op: 'create' as const, maxRuns: 5, supported: true, ok: true },
     { op: 'create' as const, maxRuns: 5, supported: false, ok: false },

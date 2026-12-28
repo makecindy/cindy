@@ -14,6 +14,7 @@ import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource } from '../../sha
 
 export { AUTO_REVIEW_DELEGATED_CONTINUATION };
 export const AUTO_REVIEW_INTERRUPTED_CONTINUATION = Symbol('autoReviewInterruptedContinuation');
+export const AUTO_REVIEW_COMPOSER_QUOTES = Symbol('autoReviewComposerQuotes');
 
 export type { AutoReviewHistoryMessage } from '@cindy/maker-shared/auto-review-intent';
 export type AutoReviewHistory =
@@ -227,6 +228,34 @@ export function restoreAutoReviewUserIntent(
 ) {
   if (!('messages' in history)) return intentProjection.restore(history, current);
   return intentProjection.withOmission(intentProjection.restore(history.messages, current), !history.complete);
+}
+
+export interface AgentRequestReceiptLike {
+  autoReviewUserText?: unknown;
+  origin?: { kind?: unknown; dispatchReceipt?: unknown } | null;
+  sourcePlugin?: unknown;
+  sharedTaskAuthor?: unknown;
+  feishuGuestScope?: unknown;
+  peerInbox?: unknown;
+  botTaskCoordination?: unknown;
+  channelGuestInput?: unknown;
+}
+
+export function isSessionAgentRequestReceipt(source: AgentRequestReceiptLike, sessionId: string): boolean {
+  const receipt = source.autoReviewUserText;
+  const origin = source.origin;
+  if (!receipt || typeof receipt !== 'object'
+    || (receipt as { kind?: unknown }).kind !== 'agent-request'
+    || origin?.kind !== 'session'
+    || !origin.dispatchReceipt
+    || isUntrustedInputSource(source)
+    || intentProjection.verifiedOwnerRequestText(receipt) !== undefined) return false;
+  const request = readForwardedRequestSource((receipt as { request?: unknown }).request);
+  return !!request?.plainBody
+    && request.delegatedText === undefined
+    && request.sessionId === sessionId
+    && typeof request.clientId === 'string'
+    && request.clientId.length > 0;
 }
 
 function readPlainBodyAgentRequestSource(receipt: unknown): { sessionId: string; clientId: string } | null {

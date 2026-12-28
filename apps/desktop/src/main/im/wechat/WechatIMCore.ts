@@ -508,7 +508,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const generation = this.#deps.captureAccountGeneration();
     if (generation === null) throw new Error('WECHAT_ACCOUNT_SCOPE_CLOSED');
     scope?.assertCurrent();
-    this.cancelAuthorization();
+    this.#authorizationScope = undefined;
+    this.#authorizationAbort?.abort();
+    this.#authorizationAbort = null;
     const abort = new AbortController();
     this.#authorizationAbort = abort;
     this.#authorizationScope = scope;
@@ -599,7 +601,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       const next = deferred
         ? { ...this.#state, phase: deferred.phase, errorCode: deferred.errorCode }
         : { ...this.#state, phase: authorizationCancelPhase(Boolean(this.#epoch), this.#hasBinding) };
-      try { original?.assertCurrent(); } catch { this.#state = next; return; }
+      try {
+        if (request) {
+          request.assertCurrent();
+          this.#instance?.assertCurrent();
+        } else {
+          (this.#instance ?? original)?.assertCurrent();
+        }
+      } catch {
+        this.#state = next;
+        return;
+      }
       this.#setState(next);
     }
   }
@@ -785,16 +797,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       resolvePending(decision);
     });
     try {
-      await this.sendText(userId, formatWechatInteractionPrompt(request, words));
+      for (const part of chunkWechatText(formatWechatInteractionPrompt(request, words))) {
+        if (this.#pendingInteractions.get(userId) !== entry) break;
+        await this.sendText(userId, part);
+      }
       if (shared) void shared.result.then((decision) => this.sendText(userId,
         permissionOutcomeText(decision, request.kind === 'permission' ? request.toolName : undefined),
       )).catch(() => {});
     } catch {
-      const pending = this.#pendingInteractions.get(userId);
-      if (pending?.request.requestId === request.requestId) {
-        clearTimeout(pending.timer);
-        this.#pendingInteractions.delete(userId);
-      }
+      if (this.#pendingInteractions.get(userId) !== entry) return result;
+      clearTimeout(timer);
+      this.#pendingInteractions.delete(userId);
       return shared ? shared.result : withSource(defaultWechatInteractionDecision(request, 'wechat_interaction_send_failed'));
     }
     return result;
@@ -813,8 +826,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return true;
   }
 
-  sendMarkdownText(userId: string, markdown: string): Promise<{ messageId: string }> {
-    return this.sendText(userId, filterWechatMarkdown(markdown));
+  async sendMarkdownText(userId: string, markdown: string): Promise<{ messageId: string }> {
+    const epoch = this.#epoch;
+    const assertCurrent = () => {
+      if (this.#epoch !== epoch) throw new Error('WECHAT_NO_ACTIVE_CONTEXT');
+    };
+    const text = filterWechatMarkdown(markdown);
+    const [first = '', ...rest] = Array.from(text).length <= MAX_WECHAT_TEXT_CODE_POINTS
+      ? [text] : chunkWechatText(text);
+    let sent = await this.sendText(userId, first, { assertCurrent });
+    for (const chunk of rest) sent = await this.sendText(userId, chunk, { assertCurrent });
+    return sent;
   }
 
   async sendFile(
@@ -1205,17 +1227,22 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           ),
         );
         scope?.assertCurrent();
-        const interactionIndexes = new Set(
-          result.messages
-            .map((message, index) =>
-              (this.#pendingInteractions.has(message.senderId) || findImQuestionReply(this, message)) &&
-              message.text.trim() !== '/stop' &&
-              message.text.trim() !== '/stop all'
-                ? index
-                : -1,
-            )
-            .filter((index) => index >= 0),
-        );
+        const interactionIndexes = new Set<number>();
+        const answeredSenders = new Set<string>();
+        for (const [index, message] of result.messages.entries()) {
+          const text = message.text.trim();
+          if (text === '/stop' || text === '/stop all') continue;
+          if (findImQuestionReply(this, message)) {
+            interactionIndexes.add(index);
+            continue;
+          }
+          const pending = this.#pendingInteractions.get(message.senderId);
+          if (!pending || answeredSenders.has(message.senderId)) continue;
+          interactionIndexes.add(index);
+          if (parseWechatInteractionReply(pending.request, message.text, pending.words)) {
+            answeredSenders.add(message.senderId);
+          }
+        }
         const normalPreparedInputs = preparedInputs.filter(
           (_input, index) => !interactionIndexes.has(index),
         );
@@ -1587,18 +1614,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
             .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
         },
-        ...(requesterIsOwner
-          ? {}
-          : {
-              turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
-                isOwner: requesterIsOwner,
-                onInteractionStateChange: (state) => {
-                  if (signal.aborted) return;
-                  void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
-                    .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
-                },
-              }),
-            }),
+        ...(() => {
+          const turnPermissionPolicy = createWechatTurnPermissionPolicy(task.id, {
+            isOwner: requesterIsOwner,
+            onInteractionStateChange: (state) => {
+              if (signal.aborted) return;
+              void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+                .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+            },
+          });
+          return turnPermissionPolicy ? { turnPermissionPolicy } : {};
+        })(),
       });
     } catch (error) {
       if (error instanceof PluginEngineUnsupportedError) {
@@ -2114,7 +2140,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               : undefined,
           });
           if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
-            this.#setState({
+            this.#setPollState({
               ...this.#state,
               phase: 'needs_reauth',
               errorCode: failure.code.toLowerCase(),
@@ -2481,6 +2507,7 @@ function acceptedPollTaskIds(
   return new Set(result.insertedTaskIds.filter((taskId) => !rejected.has(taskId)));
 }
 
+const MAX_WECHAT_TEXT_CODE_POINTS = 3_500;
 export const MAX_REPLY_IMAGES = 4;
 
 const PERMANENT_OUTBOX_ERROR_CODES = new Set([
@@ -2744,10 +2771,10 @@ function defaultWechatInteractionDecision(
   reason: string,
 ): InteractionDecision {
   if (request.kind === 'ask_user_question') {
-    return { kind: 'ask_user_question', answers: {} };
+    return { kind: 'ask_user_question', answers: {}, dismissed: true };
   }
   if (request.kind === 'plan_review') {
-    return { kind: 'plan_review', behavior: 'deny', reason };
+    return { kind: 'plan_review', behavior: 'deny', reason, dismissed: true };
   }
   return { kind: 'permission', behavior: 'deny', reason };
 }
@@ -2775,7 +2802,7 @@ function parseWechatInteractionReply(
       return { kind: 'plan_review', behavior: 'allow' };
     }
     if (is(['拒绝', '取消', 'deny', 'no', 'n'], words.deny)) {
-      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied' };
+      return { kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true };
     }
     return null;
   }
