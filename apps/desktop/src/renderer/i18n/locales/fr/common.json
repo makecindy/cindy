@@ -16439,7 +16439,7 @@
           "member": "Membre",
           "guest": "Invité",
           "companionOf": "Ami de {{name}}",
-          "toolsHint": "Les membres peuvent utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes s'appliquent toujours. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions déjà effectuées.",
+          "toolsHint": "Les membres peuvent utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d'approbation existantes s'appliquent toujours. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "ownerOnly": "Seul le propriétaire de cet ami peut modifier cette autorisation.",
           "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
           "makeAdmin": "Nommer administrateur",
@@ -16550,12 +16550,12 @@
           "accessChatTitle": "Conversation de groupe uniquement",
           "accessChatHint": "Répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
           "accessToolsTitle": "Outils et informations",
-          "accessToolsHint": "Peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+          "accessToolsHint": "Peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "ownedMemberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
-          "ownedMemberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+          "ownedMemberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "memberAccessNoneHint": "Seul son propriétaire peut lui demander de répondre ici.",
           "memberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à la mémoire ni aux informations privées de son propriétaire, et aucun outil.",
-          "memberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser ses outils existants et les informations privées de son propriétaire. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer.",
+          "memberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser ses outils existants et les informations privées de son propriétaire. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
           "capabilitiesRow": "Outils et accès de {{name}}",
           "accessMenu": "Autorisations ici",
           "assistantComputer": "Ordinateur d’exécution",
@@ -16631,23 +16631,23 @@
               "chatTitle": "Conversation uniquement",
               "chatHint": "Répond uniquement selon la personnalité et les règles de l’ami ainsi que le prompt du groupe, sans appeler d’outils ni lire de fichiers.",
               "readOnlyTitle": "Projet lié en lecture seule",
-              "readOnlyHint": "Peut lire et rechercher les fichiers et la documentation du projet lié pour répondre avec précision. L’écriture de fichiers, les commandes modificatrices et les outils privés sont bloqués.",
+              "readOnlyHint": "Peut lire et rechercher les fichiers et la documentation du projet lié pour répondre avec précision. L’écriture de fichiers, les commandes modificatrices et les outils privés sont bloqués. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
               "readOnlyNoProjectHint": "Aucun projet lié n’est encore disponible. Choisissez un projet ci-dessus ou liez un projet à cet ami ; sinon, les réponses basculeront en mode conversation uniquement.",
               "autoTitle": "Jusqu’à l’approbation automatique",
-              "autoHint": "Peut utiliser les outils de {{name}} dans les limites de l’approbation automatique ; les actions destructrices restent protégées et votre profil privé reste masqué.",
+              "autoHint": "Peut utiliser les outils de {{name}} dans les limites de l’approbation automatique ; les actions destructrices restent protégées et votre profil privé reste masqué. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
               "sameAsOwnerTitle": "Même accès que moi",
-              "sameAsOwnerHint": "Les demandes des membres autorisés du groupe s’exécutent avec le niveau d’autorisation propre à {{name}}, comme vos propres demandes.",
+              "sameAsOwnerHint": "Les demandes des membres autorisés du groupe s’exécutent avec le niveau d’autorisation propre à {{name}}. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres.",
               "sameAsOwnerWarning": "Attention : les membres autorisés du groupe peuvent amener {{name}} à exécuter des commandes ou à modifier des fichiers sur cet ordinateur selon son propre niveau d’autorisation."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Autoriser les membres du groupe à utiliser les outils de {{name}} ?",
-                "description": "Les membres du groupe pourront appeler les outils de {{name}} dans les limites de l’approbation automatique, et les résultats seront visibles par tout le groupe."
+                "description": "Les membres du groupe pourront appeler les outils de {{name}} dans les limites de l’approbation automatique, et les résultats seront visibles par tout le groupe. Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres."
               },
               "same-as-owner": {
                 "title": "Donner aux membres du groupe votre propre niveau d’autorisation ?",
-                "description": "Les demandes des membres autorisés du groupe s’exécuteront avec le niveau d’autorisation complet de {{name}} sur cet ordinateur (y compris la lecture/écriture de fichiers ou l’exécution de commandes sans nouvelle confirmation si {{name}} est en Accès complet)."
+                "description": "Les demandes des membres autorisés du groupe s’exécuteront avec le niveau d’autorisation complet de {{name}} sur cet ordinateur (y compris la lecture/écriture de fichiers ou l’exécution de commandes sans nouvelle confirmation si {{name}} est en Accès complet). Même avec accès aux outils, il ne peut pas envoyer de messages à d’autres tâches à la demande des autres membres."
               }
             },
             "idleLimit": {
