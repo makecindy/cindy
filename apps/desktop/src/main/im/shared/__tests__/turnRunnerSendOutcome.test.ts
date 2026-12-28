@@ -9931,7 +9931,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           turnPermissionPolicy: createFeishuGroupTurnPermissionPolicy(id, false),
           channelToolScope: {
             channel: 'feishu', botId: 'bot', laneUserId: 'g/oc_group', chatId: 'oc_group',
-            chatKind: 'group', threadId: '', respondent, requesterIsOwner: false, companion: false,
+            chatKind: 'group', threadId: '', respondent, requesterIsOwner: extra.requesterIsOwner === true, companion: false,
             triggerMessageId: id, im: groupIm as never,
           },
           ...extra,
@@ -9993,6 +9993,93 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(primary)).toBeNull());
     });
 
+    it.each(['dispose', 'closed', 'all'])('retires the transferred approval with its parent (%s)', async mode => {
+      const { primary, member, otherGroup, local, send, permission, decisions, scope, groupIm } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const b = permission(member, 'b');
+      await waitForAssertion(() => expect(decisions.has('b')).toBe(true));
+      decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      await a;
+      primary.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(primary.releaseTurnLease).toHaveBeenCalledOnce());
+      if (mode === 'closed') {
+        emitMakerEvent({ type: 'session:closed', sessionId: primary.session.id, session: primary.session, reason: 'requested' });
+      } else if (mode === 'all') {
+        await local.disposeAllSessions();
+      } else {
+        await local.disposeOneSession(primary.session.id);
+      }
+      await local.disposeOneSession(primary.session.id);
+      expect(scope(member)).toBeNull();
+      expect(member.listenerCount()).toBe(0);
+      expect(mode === 'all' ? member.abort : member.session.close).toHaveBeenCalledOnce();
+      expect(otherGroup.session.close).not.toHaveBeenCalled();
+      await expect(b).resolves.toMatchObject({ behavior: 'deny' });
+      expect(decisions.get('b')!({ kind: 'permission', behavior: 'allow' })).toBe(false);
+      member.emit({ type: 'text', data: { text: 'late', isFinal: true } });
+      member.emit({ type: 'done', data: {} });
+      expect(groupIm.startStreamingText).not.toHaveBeenCalledWith('g/oc_group', undefined,
+        expect.objectContaining({ turn: 'om_b' }));
+    });
+
+    it('closes a transferred stream that starts after the parent was disposed', async () => {
+      const { primary, member, local, send, permission, decisions, scope, groupIm } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const handle = makeStreamHandle('om_b');
+      const pending = deferred<typeof handle>();
+      vi.mocked(groupIm.startStreamingText).mockReturnValueOnce(pending.promise);
+      member.emit({ type: 'text', data: { text: 'partial', isFinal: false } });
+      await local.disposeOneSession(primary.session.id);
+      pending.resolve(handle);
+      await a;
+      await flushMicrotasks();
+      expect(handle.close).toHaveBeenCalledOnce();
+      expect(handle.replace).not.toHaveBeenCalled();
+      expect(handle.finalize).not.toHaveBeenCalled();
+    });
+
+    it('pins the owner reply ahead of a transferred member without transferring the owner', async () => {
+      const { primary, member, send, permission, decisions, scope, groupIm, forMember } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_owner', 'om_owner', { requesterIsOwner: true });
+      expect(forMember).not.toHaveBeenCalled();
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      await a;
+      primary.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(scope(primary)).toMatchObject({ respondent: 'ou_owner' }));
+      for (const [session, id] of [[primary, 'om_owner'], [member, 'om_b']] as const) {
+        session.emit({ type: 'text', data: { text: 'answer', isFinal: true } });
+        expect(groupIm.startStreamingText).toHaveBeenLastCalledWith('g/oc_group', undefined, expect.objectContaining({ turn: id }));
+        session.emit({ type: 'done', data: {} });
+      }
+    });
+
+    it('does not transfer a member while the owner awaits approval', async () => {
+      const { primary, send, permission, decisions, forMember } = groupQueueHarness();
+      await send('ou_owner', 'om_owner', { requesterIsOwner: true });
+      const waiting = permission(primary, 'owner');
+      await waitForAssertion(() => expect(decisions.has('owner')).toBe(true));
+      await send('ou_b', 'om_b');
+      expect(forMember).not.toHaveBeenCalled();
+      decisions.get('owner')!({ kind: 'permission', behavior: 'deny' });
+      await waiting;
+      primary.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      primary.emit({ type: 'done', data: {} });
+    });
+
     it.each([true, false])('stops the transferred turn with the group (primary running %s)', async running => {
       const { primary, member, send, permission, decisions, local, scope } = groupQueueHarness();
       await send('ou_a', 'om_a');
@@ -10026,7 +10113,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(primary.send).toHaveBeenCalledOnce();
     });
 
-    it('drops a transferred input paused before claim without aborting an unrelated session', async () => {
+    it.each(['stop', 'dispose'])('drops a transferred input paused before claim (%s)', async action => {
       const { primary, member, local, send, permission, decisions } = groupQueueHarness();
       await send('ou_a', 'om_a');
       const waiting = permission(primary, 'request-a');
@@ -10037,11 +10124,19 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       try {
         await send('ou_b', 'om_b');
         await waitForAssertion(() => expect(unavailable).toHaveBeenCalled());
-        const stopped = await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
-        expect(stopped).toEqual({ stopped: true, droppedQueued: 1 });
+        if (action === 'dispose') {
+          await local.disposeOneSession(primary.session.id);
+        } else {
+          const stopped = await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
+          expect(stopped).toEqual({ stopped: true, droppedQueued: 1 });
+          primary.emit({ type: 'done', data: {} });
+        }
         expect(member.abort).not.toHaveBeenCalled();
-        primary.emit({ type: 'done', data: {} });
+        expect(member.session.close).not.toHaveBeenCalled();
         await expect(waiting).resolves.toMatchObject({ behavior: 'deny' });
+        delete runtime.claimQueuedInput;
+        member.emit({ type: 'done', data: {} });
+        await flushMicrotasks();
         expect(member.send).not.toHaveBeenCalled();
       } finally {
         delete runtime.claimQueuedInput;

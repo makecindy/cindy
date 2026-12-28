@@ -1752,14 +1752,16 @@ export function createTurnRunner(
       args.channelToolScope,
     );
     const scope = args.channelToolScope;
-    const groupMember = channel === 'feishu' && guestCapped && !target.botOwned && !target.attached
+    const groupRespondent = channel === 'feishu' && !target.botOwned && !target.attached
       && args.queueMode === 'internal' && !scopeKey && !args.notificationSessionId
       && scope?.channel === 'feishu' && scope.chatKind === 'group' && !scope.companion && !scope.threadId
       && scope.botId === botContextId && scope.laneUserId === userId && userId === `g/${scope.chatId}`
-      && scope.triggerMessageId === userMessageId && userMessageId && !scope.requesterIsOwner
+      && scope.triggerMessageId === userMessageId && userMessageId
       && scope.respondent && scope.respondent === args.questionRespondentId ? scope.respondent : undefined;
+    const groupMember = guestCapped && !scope?.requesterIsOwner ? groupRespondent : undefined;
     const hasGroupParent = args.hasFeishuParent || !!args.replyContext || (scope?.channel === 'feishu' && !!scope.parentMessageId);
-    if (groupMember) turn.groupTrigger = userMessageId;
+    if (groupRespondent && (effectiveRequesterIsOwner || groupMember)) turn.groupTrigger = userMessageId;
+    if (groupMember) turn.pendingGroupPermissions = new Set();
     const item: QueuedSend = {
       ...(hasGroupParent ? { hasGroupParent: true } : {}),
       ...(groupMember && !hasGroupParent && !args.prePersistedUserMessage && !args.protectedContent
@@ -5365,7 +5367,7 @@ export function createTurnRunner(
 
   function ensureStreamingHandle(turn: TurnState): Promise<StreamingTextHandle | null> {
     if (turn.streamingHandle) return Promise.resolve(turn.streamingHandle);
-    if (turn.streamingStartFailed) return Promise.resolve(null);
+    if (turn.streamingStartFailed || turn.streamingOutputInvalidated) return Promise.resolve(null);
     if (turn.streamingHandlePromise) return turn.streamingHandlePromise;
     turn.streamingHandlePromise = (async () => {
       try {
@@ -5378,11 +5380,15 @@ export function createTurnRunner(
                   threadTs: turn.scopeKey,
                   ...(turn.groupTrigger ? { turn: turn.groupTrigger } : turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
                 });
+        if (turn.streamingOutputInvalidated) {
+          handle.close();
+          return null;
+        }
         turn.streamingHandle = handle;
         return handle;
       } catch (err) {
         turn.streamingStartFailed = true;
-        turn.streamingOutputInvalidated =
+        turn.streamingOutputInvalidated ||=
           typeof err === 'object' && err !== null &&
           'code' in err && err.code === 'IM_OUTPUT_INVALIDATED';
         log.warn(
@@ -6438,8 +6444,8 @@ export function createTurnRunner(
         output.im.routesOwnerDmCard?.(userId) === true &&
         !(userId.startsWith('g/') && adapter.ui.cards.permission.dmRoutedNotice);
       if (req.kind === 'permission' && sharedPermission) {
-        if (sessionState && activeTurn?.groupTrigger && !activeTurn.done && !sharedPermission.decision) {
-          const pending = activeTurn.pendingGroupPermissions ??= new Set();
+        if (sessionState && activeTurn?.pendingGroupPermissions && !activeTurn.done && !sharedPermission.decision) {
+          const pending = activeTurn.pendingGroupPermissions;
           pending.add(sharedPermission);
           void sharedPermission.result.then(() => pending.delete(sharedPermission));
           maybeDispatchNextQueued(sessionState, userId);
@@ -6900,30 +6906,38 @@ export function createTurnRunner(
       await stopRunningTurn(state);
       return { stopped: true, droppedQueued: removed.length };
     }
-    const dispatch = state.memberDispatch;
-    const member = dispatch?.movedFromGroup ? sessionStates.get(dispatch.rowId) : undefined;
-    const running = state.queue.length > 0 || state.sendQueue.length > 0
+    const dropped = state.sendQueue.length;
+    const running = state.queue.length > 0 || dropped > 0
       || getMaker().getSession(state.makerSession.id)?.isTurnRunning();
-    let droppedQueued = state.sendQueue.length;
-    const stops: Promise<void>[] = [];
-    if (running) {
-      clearPendingSends(state);
-      stops.push(stopRunningTurn(state));
+    if (running) clearPendingSends(state);
+    const member = cancelMemberDispatch(state, 'stop');
+    await Promise.all([running ? stopRunningTurn(state) : undefined, member?.pending]);
+    return {
+      stopped: stoppedBeforeWiring || !!running || !!member,
+      droppedQueued: dropped + (member?.droppedQueued ?? 0),
+    };
+  }
+
+  function cancelMemberDispatch(state: SessionState, action: 'stop' | 'dispose') {
+    const dispatch = state.memberDispatch;
+    if (!dispatch?.movedFromGroup) return;
+    const { turn, rowId } = dispatch;
+    if (action === 'dispose') {
+      turn.streamingOutputInvalidated = true;
+      turn.streamingHandle?.close();
+      if (state.disposalIntent === 'observation') return;
     }
-    if (dispatch && member && member !== state) {
-      if (member.queue[0] === dispatch.turn) {
-        stops.push(stopRunningTurn(member));
-      } else {
-        const index = member.sendQueue.indexOf(dispatch);
-        if (index >= 0) {
-          member.sendQueue.splice(index, 1);
-          dropPendingSend(dispatch);
-          droppedQueued++;
-        }
-      }
+    const member = sessionStates.get(rowId);
+    if (!member || member === state) return;
+    if (member.queue[0] === turn) {
+      const pending = action === 'stop' ? stopRunningTurn(member) : disposeOneSession(rowId, member.makerSession);
+      return { pending, droppedQueued: 0 };
     }
-    await Promise.all(stops);
-    return { stopped: stoppedBeforeWiring || stops.length > 0 || droppedQueued > 0, droppedQueued };
+    const index = member.sendQueue.indexOf(dispatch);
+    if (index < 0) return;
+    member.sendQueue.splice(index, 1);
+    dropPendingSend(dispatch);
+    return { droppedQueued: 1 };
   }
 
   async function stopRunningTurn(state: SessionState): Promise<void> {
@@ -6943,7 +6957,7 @@ export function createTurnRunner(
     log.info(`!stop aborted turn for session=...${state.makerSession.id.slice(-8)}`);
   }
 
-  async function disposeOneSession(sessionId: string): Promise<void> {
+  async function disposeOneSession(sessionId: string, transferredSession?: MakerSession): Promise<void> {
     for (const turn of preWireTurns) {
       if (turn.sessionId === sessionId) turn.cancelled = true;
     }
@@ -6951,14 +6965,15 @@ export function createTurnRunner(
     if (!state) return;
     state.disposalIntent = 'runtime';
     sessionStates.delete(sessionId);
-    cleanupSessionState(state);
+    const memberClose = cleanupSessionState(state);
     settleDetachDrain(state, 'cancelled');
     try {
-      await getMaker().getSession(sessionId)?.close();
+      await (transferredSession ?? getMaker().getSession(sessionId))?.close();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       log.warn(`disposeOneSession close failed (non-fatal): ${msg}`);
     }
+    await memberClose;
   }
 
   function forgetIfClosedAndIdle(state: SessionState, reason: string): boolean {
@@ -6983,7 +6998,7 @@ export function createTurnRunner(
     log.info(`forgot cached ${channel} session=${sessionId.slice(-8)} after ${reason}`);
   }
 
-  function cleanupSessionState(state: SessionState): void {
+  function cleanupSessionState(state: SessionState): Promise<void> | undefined {
     for (const [item, owner] of claimedInputs) if (owner === state) void rejectRetiredInput(item);
     clearPendingSends(state, true);
     clearQueuedTurnTimers(state);
@@ -7007,6 +7022,7 @@ export function createTurnRunner(
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }
+    return cancelMemberDispatch(state, 'dispose')?.pending;
   }
 
   return {
