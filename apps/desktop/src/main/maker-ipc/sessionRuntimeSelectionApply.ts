@@ -155,7 +155,7 @@ export interface SessionRuntimeSelectionPorts {
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
-  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null, repicked?: boolean) => Promise<unknown>;
   updateRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;

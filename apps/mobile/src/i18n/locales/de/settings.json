@@ -95,6 +95,11 @@
       "followAppHint": "Gilt für die gesamte App mit diesem Freund. Folgt derzeit dem App-Hintergrundbild: {{name}}.",
       "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren."
     },
+    "workerReports": {
+      "title": "Worker-Berichte",
+      "preview": "Vorschau",
+      "oneLine": "Eine Zeile"
+    },
     "userBubble": {
       "title": "Farbe meiner Nachrichtenblasen",
       "presets": "Farbe",

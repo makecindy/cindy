@@ -701,7 +701,12 @@ function isToolResultBlock(
 }
 
 const UNPARSED_TOOL_INPUT_KEY = '__unparsedToolInput';
-const UNPARSED_TOOL_INPUT_VALIDATION_RE = /InputValidationError:[\s\S]*could not be parsed as JSON/;
+
+function isToolInputParseFailure(text: string): boolean {
+  const marker = 'InputValidationError:';
+  const start = text.indexOf(marker);
+  return start !== -1 && text.includes('could not be parsed as JSON', start + marker.length);
+}
 
 function hasUnparsedToolInput(input: unknown): boolean {
   return isPlainObject(input) && Object.prototype.hasOwnProperty.call(input, UNPARSED_TOOL_INPUT_KEY);
@@ -745,7 +750,7 @@ function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record
     } else if (msg.role === 'user') {
       keptContent = msg.content.filter((block) => {
         if (!isToolResultBlock(block) || !unparsedIds.delete(block.tool_use_id)) return true;
-        return block.is_error !== true || !UNPARSED_TOOL_INPUT_VALIDATION_RE.test(toolResultBlockText(block));
+        return block.is_error !== true || !isToolInputParseFailure(toolResultBlockText(block));
       });
     } else {
       keptMessages.push(msg);
