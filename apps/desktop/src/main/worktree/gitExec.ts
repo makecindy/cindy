@@ -666,7 +666,7 @@ function execSelectedGit(
         output.forEach((chunks) => { chunks.length = 0; });
       };
       child.once('exit', (code, signal) => {
-        if (settled || timedOut) return;
+        if (settled || timedOut || signal !== null) return;
         settlingAfterExit = true;
         clearTimeout(timer);
         clearTimeout(idleTimer);

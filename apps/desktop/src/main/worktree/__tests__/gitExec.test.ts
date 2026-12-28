@@ -2231,3 +2231,52 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
   });
 });
+
+describe('gitExec settleAfterExit', () => {
+  function installSettlingGit(): FakeGit {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    for (const pipe of [state.child.stdout, state.child.stderr]) {
+      Object.assign(pipe, { readableLength: 0, isPaused: () => false });
+    }
+    return state;
+  }
+
+  it.each([0, 3])('settles a normal exit %s without waiting for held output pipes', async (code) => {
+    const state = installSettlingGit();
+    const pending = gitExec(['worktree', 'add'], '/repo', { settleAfterExit: true });
+    const observed = probe(pending);
+    state.child.emit('exit', code, null);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(observed.settled).toBe(true);
+    if (code === 0) await expect(pending).resolves.toEqual({ stdout: '', stderr: '' });
+    else await expect(pending).rejects.toMatchObject({ exitCode: code });
+  });
+
+  it('keeps waiting for held output pipes after a signal exit', async () => {
+    const state = installSettlingGit();
+    const pending = gitExec(['worktree', 'add'], '/repo', { settleAfterExit: true });
+    const observed = probe(pending);
+    state.child.emit('exit', null, 'SIGKILL');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(observed.settled).toBe(false);
+    state.child.emit('close', null, 'SIGKILL');
+    await expect(pending).rejects.toMatchObject({ exitCode: null, cause: { signal: 'SIGKILL' } });
+  });
+
+  it.each(['timeoutMs', 'idleTimeoutMs'] as const)('keeps the %s timer after a signal exit', async (option) => {
+    const state = installSettlingGit();
+    const { group } = installProcessKillMock();
+    const pending = gitExec(['worktree', 'add'], '/repo', { settleAfterExit: true, [option]: 5_000 });
+    const observed = probe(pending);
+    state.child.emit('exit', null, 'SIGKILL');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(group.signals).toEqual([]);
+    expect(observed.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(group.signals).toContain('SIGTERM');
+    group.alive = false;
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(pending).rejects.toMatchObject({ timedOut: true, cleanupUnconfirmed: false });
+  });
+});
