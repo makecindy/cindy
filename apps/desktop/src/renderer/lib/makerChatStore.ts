@@ -15116,6 +15116,20 @@ function commitAroundWindow(
   });
 }
 
+async function awaitHistoryViewFirstPage(sessionId: string, isCurrent: () => boolean = () => true) {
+  const view = getRemoteHistoryView(sessionId);
+  const settled = () => !view || view.getSnapshot().ready || Boolean(view.getSnapshot().error)
+    || getRemoteHistoryView(sessionId) !== view || !isCurrent();
+  if (view && !settled()) {
+    await new Promise<void>((resolve) => {
+      const stop = view.subscribe(() => { if (settled()) done(); });
+      const timer = setTimeout(done, 15_000);
+      function done() { clearTimeout(timer); stop(); resolve(); }
+    });
+  }
+  return getRemoteHistoryView(sessionId);
+}
+
 async function loadAroundMessage(
   sessionId: string,
   messageId: string,
@@ -15123,7 +15137,8 @@ async function loadAroundMessage(
 ): Promise<ChatMessage | null> {
   if (currentLocalHistoryClear(sessionId)?.pending) return null;
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
-  const view = getRemoteHistoryView(sessionId);
+  const view = await awaitHistoryViewFirstPage(sessionId);
+  if ((_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
   const rows = visibleHistoryRows(sessionId,
     await aroundMessagesFor(sessionId, messageId, view?.getSnapshot().ready ? { radius: 0 } : opts));
   if (view?.getSnapshot().ready) {
@@ -15181,7 +15196,8 @@ async function loadAroundMessageClientId(
 ): Promise<ChatMessage | null> {
   if (currentLocalHistoryClear(sessionId)?.pending) return null;
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
-  const view = getRemoteHistoryView(sessionId);
+  const view = await awaitHistoryViewFirstPage(sessionId, isCurrent);
+  if ((isCurrent && !isCurrent()) || (_messagesEpoch.get(sessionId) ?? 0) !== epochAtStart) return null;
   const aroundOpts = opts?.radius !== undefined ? { radius: opts.radius } : undefined;
   const rows = visibleHistoryRows(sessionId,
     await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : aroundOpts));
