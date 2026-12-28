@@ -46,6 +46,17 @@ describe('isManagedWorktreeOfTrustedRepository', () => {
     fs.writeFileSync(path.join(relativeLinks.worktree, '.git'), 'gitdir: ../../.git/worktrees/rel-links\n');
     fs.writeFileSync(path.join(relativeLinks.adminDir, 'gitdir'), '../../../.cindy-worktrees/rel-links/.git\n');
     await expect(isManagedWorktreeOfTrustedRepository(relativeLinks.worktree, relativeLinks.readCommonDir)).resolves.toBe(true);
+
+    const unicodeRepo = path.join(root, '项目-仓库');
+    const unicodeAdmin = path.join(unicodeRepo, '.git', 'worktrees', '工作树-中文');
+    const unicodeWorktree = path.join(unicodeRepo, '.cindy-worktrees', '工作树-中文');
+    fs.mkdirSync(unicodeAdmin, { recursive: true });
+    fs.mkdirSync(unicodeWorktree, { recursive: true });
+    const unicodeGitFile = path.join(unicodeWorktree, '.git');
+    fs.writeFileSync(unicodeGitFile, `gitdir: ${unicodeAdmin}\n`);
+    fs.writeFileSync(path.join(unicodeAdmin, 'gitdir'), `${unicodeGitFile}\n`);
+    fs.writeFileSync(path.join(unicodeAdmin, 'commondir'), '../..\n');
+    await expect(isManagedWorktreeOfTrustedRepository(unicodeWorktree, async () => '.git\n')).resolves.toBe(true);
   });
 
   it('normalizes symlinks when comparing commondir with the trusted repository common directory', async () => {
@@ -161,5 +172,57 @@ describe('isManagedWorktreeOfTrustedRepository', () => {
         fs.chmodSync(commonDirFile, 0o644);
       }
     }
+  });
+
+  it('rejects non-UTF-8 byte sequences and NUL bytes in .git, gitdir, and commondir pointers', async () => {
+    const setupReplacementRepo = (name: string) => {
+      const base = path.join(root, '\uFFFD', 'repo');
+      const adminDir = path.join(base, '.git', 'worktrees', name);
+      const worktree = path.join(base, '.cindy-worktrees', name);
+      fs.mkdirSync(adminDir, { recursive: true });
+      fs.mkdirSync(worktree, { recursive: true });
+      const gitFile = path.join(worktree, '.git');
+      fs.writeFileSync(gitFile, `gitdir: ${adminDir}\n`);
+      fs.writeFileSync(path.join(adminDir, 'gitdir'), `${gitFile}\n`);
+      fs.writeFileSync(path.join(adminDir, 'commondir'), '../..\n');
+      return { base, adminDir, worktree, gitFile, readCommonDir: async () => '.git\n' };
+    };
+    const withInvalidByte = (prefix: string, suffix: string) =>
+      Buffer.concat([Buffer.from(prefix, 'utf8'), Buffer.from([0xff]), Buffer.from(suffix, 'utf8')]);
+
+    const badDotGit = setupReplacementRepo('bad-dot-git');
+    fs.writeFileSync(
+      badDotGit.gitFile,
+      withInvalidByte(`gitdir: ${root}${path.sep}`, `${path.sep}${path.join('repo', '.git', 'worktrees', 'bad-dot-git')}\n`),
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(badDotGit.worktree, badDotGit.readCommonDir)).resolves.toBe(false);
+
+    const badGitdir = setupReplacementRepo('bad-gitdir');
+    fs.writeFileSync(
+      path.join(badGitdir.adminDir, 'gitdir'),
+      withInvalidByte(`${root}${path.sep}`, `${path.sep}${path.join('repo', '.cindy-worktrees', 'bad-gitdir', '.git')}\n`),
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(badGitdir.worktree, badGitdir.readCommonDir)).resolves.toBe(false);
+
+    const badCommondir = setupReplacementRepo('bad-commondir');
+    fs.writeFileSync(
+      path.join(badCommondir.adminDir, 'commondir'),
+      withInvalidByte(`${root}${path.sep}`, `${path.sep}${path.join('repo', '.git')}\n`),
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(badCommondir.worktree, badCommondir.readCommonDir)).resolves.toBe(false);
+
+    const nulDotGit = setupManagedWorktree('nul-dot-git', '../..\n');
+    fs.writeFileSync(
+      path.join(nulDotGit.worktree, '.git'),
+      Buffer.from(`gitdir: ${nulDotGit.adminDir}\0ignored\n`, 'utf8'),
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(nulDotGit.worktree, nulDotGit.readCommonDir)).resolves.toBe(false);
+
+    const nulGitdir = setupManagedWorktree('nul-gitdir', '../..\n');
+    fs.writeFileSync(
+      path.join(nulGitdir.adminDir, 'gitdir'),
+      Buffer.from(`${path.join(nulGitdir.worktree, '.git')}\0ignored\n`, 'utf8'),
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(nulGitdir.worktree, nulGitdir.readCommonDir)).resolves.toBe(false);
   });
 });

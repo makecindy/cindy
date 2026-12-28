@@ -4,6 +4,7 @@ import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js
 import { gitPathOutput } from './gitPathOutput.js';
 
 const MAX_POINTER_BYTES = 4_096;
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 interface ResolvedPointer {
   rawPath: string;
@@ -70,7 +71,11 @@ async function resolvePointer(
 async function readPointer(file: string): Promise<string> {
   const stat = await fs.lstat(file);
   if (!stat.isFile() || stat.size > MAX_POINTER_BYTES) throw new Error('Unexpected worktree pointer');
-  const value = (await fs.readFile(file, 'utf8')).replace(/\r?\n$/, '');
+  const raw = await fs.readFile(file);
+  if (raw.length > MAX_POINTER_BYTES || raw.includes(0)) throw new Error('Invalid worktree pointer');
+  const decoded = STRICT_UTF8_DECODER.decode(raw);
+  if (!Buffer.from(decoded, 'utf8').equals(raw)) throw new Error('Invalid worktree pointer');
+  const value = decoded.replace(/\r?\n$/, '');
   if (!value.trim() || /[\r\n\0]/.test(value)) throw new Error('Invalid worktree pointer');
   return value;
 }
