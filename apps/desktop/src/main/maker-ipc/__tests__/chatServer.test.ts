@@ -5666,6 +5666,17 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.dispatch).toHaveBeenCalledOnce();
   });
 
+  it('reports rate limiting when the dispatch history request returns 429 without an error code', async () => {
+    fixture.handle.mockImplementation(route => route.includes('/messages?all=true&limit=100&before=')
+      ? { status: 429, body: {} } : response(route));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(failures).toHaveLength(1);
+    expect(failures[0][2]).toMatchObject({ detail: 'cindy-runtime-error:RATE_LIMITED' });
+  });
+
   it.each([{ codexErrorInfo: 'serverOverloaded' }, { reason: 'upstream-overload' }, { errorStatus: 529 }])
     ('submits only the capacity category after the SDK terminal %j', async signals => {
       await start();

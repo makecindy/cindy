@@ -4661,7 +4661,7 @@ export class AgentInputCoordinator {
     }
     this.supersedePendingAutoResumeRecoveries(sessionId);
     this.cancelRemoteStartupLease(state, { clearProjection: true });
-    if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
+    state.autoResumePending = null;
     this.cancelPreparedAutoResume(sessionId, state);
     if (state.activeTurn?.reconnectRecovery) state.activeTurn.stopped = true;
     this.cancelLiveQuotaRecovery(sessionId);
@@ -4700,6 +4700,7 @@ export class AgentInputCoordinator {
         state.interactionLocksPreservedOnStop.includes(lockId),
       );
       state.queueEditLocks.clear();
+      state.pendingEdits.clear();
     } else {
       const droppedWakeups = state.pendingQueue.filter((q) => isRemoteExecBackgroundWakeupClientId(q.clientId));
       if (droppedWakeups.length > 0) {
@@ -4712,11 +4713,15 @@ export class AgentInputCoordinator {
       }
       const queuedIds = new Set(state.pendingQueue.map((q) => q.clientId));
       for (const id of state.queueEditLocks.keys()) if (!queuedIds.has(id)) state.queueEditLocks.delete(id);
+      for (const id of state.pendingEdits.keys()) if (!queuedIds.has(id)) state.pendingEdits.delete(id);
     }
     if (preserveQueue && startupAdmissionInput) this.notifyRejectedUserTurn(sessionId, startupAdmissionInput);
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
     state.recovery = null;
     this.cancelPreSendActiveTurn(sessionId, state, preserveQueue && !opts?.discardActiveInput);
     if (state.activeTurn && state.activeTurn.continuationOwnerClientId !== null) {
@@ -5580,6 +5585,9 @@ export class AgentInputCoordinator {
     state.stickyError = null;
     state.autoResumePending = null;
     state.autoResumeAttemptToken = null;
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
     if (state.recovery?.kind !== 'queue-head') {
       state.recovery = null;
     }
@@ -5768,7 +5776,8 @@ export class AgentInputCoordinator {
     }
     if (removed) this.removePendingCompactWaitClientId(state, removed.clientId);
     state.queueEditLocks.delete(clientId);
-    const hadStartupTakeover = isStartupTakeoverReason(state.autoResumePending?.reason);
+    state.pendingEdits.delete(clientId);
+    const hadAutoResumePending = state.autoResumePending !== null;
     if (
       state.remoteStartupLease &&
       (state.remoteStartupLease.clientId === clientId || !this.drainRowAtFront(sessionId, state, state.remoteStartupLease.clientId))
@@ -5776,16 +5785,27 @@ export class AgentInputCoordinator {
       this.cancelRemoteStartupLease(state, { clearProjection: true });
     }
     if (state.recovery?.kind === 'queue-head' && state.recovery.clientId === clientId) {
-      if (hadStartupTakeover || isStartupTakeoverReason(state.autoResumePending?.reason)) {
+      if (hadAutoResumePending || state.autoResumePending !== null) {
         this.deps.onUserEnqueue?.(sessionId);
-        state.autoResumePending = null;
-        state.autoResumeAttemptToken = null;
       }
+      state.autoResumePending = null;
+      state.autoResumeAttemptToken = null;
+      state.usageLimitWait = null;
+      state.networkRecoveryWait = null;
+      state.providerGroupSwitchHold = null;
       state.error = null;
       clearErrorProjectionSignals(state);
+      state.stickyError = null;
       state.recovery = null;
     }
-    if (state.pendingQueue.length === 0) state.queuePaused = false;
+    if (removed && state.uncertainDeliveryClientId === clientId) {
+      state.uncertainDeliveryClientId = null;
+    }
+    if (state.pendingQueue.length === 0) {
+      state.queuePaused = false;
+      state.queuePausedByRestore = false;
+      state.uncertainDeliveryClientId = null;
+    }
     if (
       state.pendingQueue.length === 0 ||
       (state.credentialSwitchWait && removed?.clientId === state.credentialSwitchWait.clientId)
@@ -11416,6 +11436,9 @@ export class AgentInputCoordinator {
     state.error = null;
     clearErrorProjectionSignals(state);
     state.stickyError = null;
+    state.usageLimitWait = null;
+    state.networkRecoveryWait = null;
+    state.providerGroupSwitchHold = null;
     state.recovery = null;
   }
 
@@ -11924,7 +11947,7 @@ export class AgentInputCoordinator {
         ? state.recovery.clientId
         : undefined;
     if ((kind !== 'active-turn' && kind !== 'queue-head') || recoveryClientId !== item.clientId ||
-        state.activeTurn || state.usageLimitWait || this.isExecutionPaused(sessionId)) return;
+        state.activeTurn || isUsageLimitCandidateCurrent(state) || this.isExecutionPaused(sessionId)) return;
     this.notifyUsageLimitedTurnError(sessionId, item, signals.message, signals, kind === 'queue-head');
   }
 

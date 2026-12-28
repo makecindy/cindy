@@ -3811,7 +3811,7 @@ export function ChatInput({
           if (editor.isDestroyed) return;
           isRestoringRef.current = true;
           try {
-            editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));
+            restoreComposerDocument(editor, normalizeRestoredComposerDraft(draftDocument));
           } finally {
             isRestoringRef.current = false;
           }
