@@ -233,7 +233,7 @@ describe('resolveMembers', () => {
     const externalLoad = createProviderGroupExternalLoad({ now: () => 1_000 });
     const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
       ok: true,
-      result: await handleProviderGroupRemote({
+      result: await handleProviderGroupRemote({ readLocalReservePercent: () => 0, 
         scope: () => ({ router, externalLoad, isCurrent: () => true }), readGroup: () => config,
         isRemoteAllowed: () => true, now: () => 1_000, replaceReportedUsage: vi.fn(), sessionGroup: async () => null,
       }, 'viewer', args[0]),

@@ -102,6 +102,7 @@
   "computerAuthorization": "Perlu callback di komputer",
   "oauthUpdateRequired": "Perbarui Cindy di ponsel ini untuk menyelesaikan otorisasi browser.",
   "computerAuthorizationHint": "Cara menyambungkan akun ini memakai callback lokal di komputer. Selesaikan lewat entri komputer di kartu ini, lalu kembali ke sini untuk melihat statusnya.",
+  "authorizationDisconnected": "Koneksi ke komputer terputus sehingga otorisasi tidak dapat dikonfirmasi. Sambungkan kembali dan coba lagi.",
   "authorizationCheckHint": "Periksa status langkah penyiapan ini; tindakan yang belum terkonfirmasi tidak dikirim ulang otomatis.",
   "connectionHost": "Alamat koneksi (domain HTTPS)",
   "connectionToken": "Kunci koneksi",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "Perangkat ini belum bisa menimpa model, penyedia, atau pengaturan penalaran tugas terjadwal yang tertaut ke tugas yang ada.",
   "automationUnconfirmed": "Hasil penyimpanan belum terkonfirmasi. Lihat daftar otomasi di komputer; di sini tidak akan dibuat ulang.",
   "returnToPlugin": "Kembali ke Plugin",
+  "minimizePlay": "Perkecil dan kembali ke obrolan",
+  "resumePlay": "Lanjut main · {{title}}",
+  "endPlay": "Akhiri uji main",
   "computerPreview": "Pratinjau web dari komputer",
   "previewFailed": "Gagal memuat pratinjau. Periksa koneksi komputer dan layanan web.",
   "unsupportedOperation": "Versi ini tidak mendukung tindakan tersebut. Lihat tindakan yang tersedia di detail Plugin pada komputer.",
@@ -148,6 +152,10 @@
     "computerSettings": "Buka detail Plugin ini di “Plugin” pada Cindy di komputer untuk menyelesaikan penyiapan.",
     "computerSettingsTitle": "Selesaikan penyiapan di komputer",
     "runtimeIssue": "Plugin berhenti tak terduga saat dijalankan terakhir kali. Coba buka lagi atau pakai di tugas.",
+    "accountReconnect": {
+      "here": "Buka Plugin ini di Cindy pada {{device}} untuk menghubungkannya lagi, atau coba lagi nanti.",
+      "source": "Akun ini disediakan oleh Plugin lain. Hubungkan lagi melalui Plugin tersebut di Cindy pada {{device}}, atau coba lagi nanti."
+    },
     "runtimeFused": "Plugin berhenti setelah beberapa kali gagal. Nonaktifkan lalu aktifkan lagi, kemudian coba lagi.",
     "status": {
       "offline": "Komputer tidak terhubung. Sambungkan untuk memakai Plugin ini.",
@@ -365,6 +373,7 @@
       "resultUnknown": "Hasil belum terkonfirmasi",
       "writeFailed": "Tindakan pengaturan gagal",
       "readFailed": "Gagal memuat pengaturan",
+      "accountReconnect": "Akun mungkin perlu dihubungkan ulang",
       "managementFailed": "Operasi gagal",
       "confirmation": "Konfirmasi izin Plugin"
     },

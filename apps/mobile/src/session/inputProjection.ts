@@ -349,6 +349,32 @@ export function queuedMessageHasEncodedQuotes(
   }
 }
 
+function queuedFileIds(item: QueuedRemoteMessage | undefined): string[] {
+  return Array.isArray(item?.files)
+    ? item.files.flatMap((file) => typeof file?.id === 'string' ? [file.id] : [])
+    : [];
+}
+
+export function queueEditMessageFileIds(
+  editing: { messageFileIds: ReadonlySet<string> },
+  projection: Pick<InputProjection, 'pendingQueue'>,
+): Set<string> {
+  return new Set([...editing.messageFileIds, ...projection.pendingQueue.flatMap(queuedFileIds)]);
+}
+
+export function queueEditConfirmedRemovals<T extends { id: string }>(
+  editing: { clientId: string; removedMessageFiles: readonly T[] },
+  saved: Pick<InputProjection, 'pendingQueue'>,
+  latest: Pick<InputProjection, 'pendingQueue'>,
+  savedFiles: readonly { id: string }[],
+): T[] {
+  const row = saved.pendingQueue.find((item) => item.clientId === editing.clientId);
+  const rowFileIds = new Set(queuedFileIds(row));
+  if (!row || rowFileIds.size !== savedFiles.length || savedFiles.some((file) => !rowFileIds.has(file.id))) return [];
+  const referencedIds = new Set([...saved.pendingQueue, ...latest.pendingQueue].flatMap(queuedFileIds));
+  return editing.removedMessageFiles.filter((file) => !referencedIds.has(file.id));
+}
+
 export interface QueueEditTextState {
   visibleText: string;
   encodedText: string;

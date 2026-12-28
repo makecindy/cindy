@@ -1,6 +1,7 @@
 import type { MarketSource, MarketSourceSummary, PluginMarketDetail, PluginMarketInstallResult, PluginMarketItem, PluginMarketSnapshot,
   PluginMarketPage, PluginRemovalUserNotice, PluginReviewTarget, PluginMarketLocalIconResult } from '../../../desktop/src/shared/pluginMarket.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { PendingUpdate } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import type { ShareContent } from '../../../desktop/src/shared/share.js';
 import {
   MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
@@ -24,6 +25,7 @@ declare module './family-ports.js' {
 const commands = [
   'plugin-market:consume-removal-notice', 'plugin-market:install', 'plugin-market:install-local-share',
   'plugin-market:snapshot', 'plugin-market:query', 'plugin-market:lookup', 'plugin-market:recommendations',
+  'plugin-market:pending-updates',
   'plugin-market:detail', 'plugin-market:review-target', 'plugin-market:reviews', 'plugin-market:reviews:v2', 'plugin-market:reviews:v3', 'plugin-market:my-review',
   'plugin-market:put-my-review', 'plugin-market:local-icons', 'plugin-market:local-share-detail',
   'plugin-market:prepare-share', 'plugin-market:prepare-local-share', 'plugin-market:release-local-share',
@@ -39,7 +41,7 @@ const item = {
   customIconKey: 'optional', installState: 'required', enabled: 'required', sourceType: 'required', sourceMarketName: 'required',
   sourceIdentity: 'optional', installedSourceId: 'optional', installedOperationId: 'optional',
   installedOperationAttribution: 'optional', updateRequiresConsent: 'optional', updateScheduled: 'optional',
-} as const satisfies ResultFields<PluginMarketItem>;
+} as const satisfies ResultFields<Omit<PluginMarketItem, 'pendingUpdateVersion'>>;
 
 type Identity = NonNullable<PluginMarketItem['sourceIdentity']>;
 function itemFields(at: string) {
@@ -109,7 +111,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
-} as const satisfies ResultFields<InstalledGhost>;
+} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedMessageActions' | 'oauthReauthorizationSuggested'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {
     result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,
@@ -127,6 +129,14 @@ const marketInstallResultFields = {
   },
 } as const;
 
+function marketInstallReply(value: unknown) {
+  if (!value || typeof value !== 'object' || !('ghost' in value)) return value;
+  const { ghost } = value;
+  if (!ghost || typeof ghost !== 'object' || !('approvedMessageActions' in ghost)) return value;
+  const { approvedMessageActions: _grant, ...installed } = ghost;
+  return { ...value, ghost: installed };
+}
+
 export const wave4MarketFamily = {
   family: 'wave4-market',
   ports: { captureMarketRead: 'lazy', captureMarketOperation: 'lazy' },
@@ -140,10 +150,13 @@ export const wave4MarketFamily = {
     },
     ...marketInstallResultFields,
     'plugin-market:snapshot': snapshot,
+    'plugin-market:pending-updates': {
+      'result[]': { pluginId: 'required', releaseId: 'required', version: 'required' } satisfies ResultFields<PendingUpdate>,
+    },
     'plugin-market:lookup': snapshot,
     'plugin-market:recommendations': { 'result[]': item, ...itemFields('result[]') },
     'plugin-market:detail': {
-      result: { ...item, manifest: 'required', readme: 'optional', updates: 'optional' } satisfies ResultFields<PluginMarketDetail>,
+      result: { ...item, manifest: 'required', readme: 'optional', updates: 'optional' } satisfies ResultFields<Omit<PluginMarketDetail, 'pendingUpdateVersion'>>,
       ...itemFields('result'),
       'result.updates[]': { version: 'required', publishedAt: 'required', releaseNotes: 'required' } satisfies ResultFields<NonNullable<PluginMarketDetail['updates']>[number]>,
       'result.readme': { path: 'required', markdown: 'required', images: 'required' } satisfies ResultFields<NonNullable<PluginMarketDetail['readme']>>,
@@ -226,12 +239,12 @@ export const wave4MarketFamily = {
       'plugin-market:install': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);
-        return ctx.captureMarketOperation(request, 'plugin-market:install')(args);
+        return ctx.captureMarketOperation(request, 'plugin-market:install')(args).then(marketInstallReply);
       },
       'plugin-market:install-local-share': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');
         getHostDocumentLifetime(request);
-        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args);
+        return ctx.captureMarketOperation(request, 'plugin-market:install-local-share')(args).then(marketInstallReply);
       },
       'plugin-market:list-sources': (args, request) => {
         if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Native window required');

@@ -314,6 +314,17 @@ describe("history device discovery and queries", () => {
     }
     const devicesTool = s.registry.list("history").find((tool) => tool.name === "list_history_devices")!;
     expect(devicesTool.description).toContain("does not support cross-device history discovery");
+    const wired = setup().registry;
+    for (const name of ["list_sessions", "search_chat_history"]) {
+      const text = (registry: typeof wired) => {
+        const tool = registry.get(name)!;
+        return `${tool.description} ${(tool.inputShape.device as { description?: string }).description}`;
+      };
+      expect(text(s.registry)).toContain("does not support cross-device history queries as an initiator");
+      expect(text(s.registry)).not.toMatch(/device="all"|device=all|list_history_devices/);
+      expect(text(wired)).toContain('Use device="all" to discover/query local and online authorized computers');
+      expect(text(wired)).not.toContain("does not support");
+    }
     expect(await s.call("list_sessions")).toMatchObject({
       ok: true,
       sessions: [{ id: "same" }],

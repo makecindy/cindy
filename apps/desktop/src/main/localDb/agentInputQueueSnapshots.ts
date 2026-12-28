@@ -6,6 +6,7 @@ import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot }
 import { agentInputQueueSnapshots, messages, sessions } from './schema';
 import { createLogger } from '../logger';
 import {
+  isUncertainPeerSteerItem,
   sanitizeQueuedMessageForPersistence,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
@@ -16,6 +17,7 @@ import {
   isLocalTaskActionRestorableItem,
   isPersistedLocalTaskActionAuth,
   localTaskActionAuthDigest,
+  restoreLocalTaskActionAuth,
   type PersistedLocalTaskActionAuth,
 } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -282,7 +284,7 @@ export async function readInputDeliveryReceipts(
   const provisional = new Set<string>();
   for (const value of raw) {
     const item = readDeliveryReceiptPendingItem(value);
-    if (!item) continue;
+    if (!item || isUncertainPeerSteerItem(item)) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
@@ -515,6 +517,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            AND json_extract(item.value, '$.createOpts.agentKind')
                IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
+           AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.steerState'), '') <> 'uncertain'
          ELSE 0 END
        )
        AND NOT EXISTS (
@@ -737,11 +740,7 @@ export async function loadAgentInputQueueSnapshotState(
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
-    const localTaskActionAuth = candidateAuth
-      && isLocalTaskActionRestorableItem(item)
-      && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
-      ? candidateAuth
-      : undefined;
+    const localTaskActionAuth = candidateAuth && restoreLocalTaskActionAuth(sessionId, item, candidateAuth);
     return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
       ? {
           ...item,
@@ -786,6 +785,42 @@ export async function loadAgentInputQueueSnapshotState(
       ? { items, orcaReportsStopped, queuePausedByUser: true }
       : { items, orcaReportsStopped },
   );
+}
+
+export type PersistedInputReceiptState = 'accepted' | 'removed' | 'absent';
+
+export async function readPersistedInputReceiptStates(
+  sessionId: string,
+  clientIds: string[],
+): Promise<Map<string, PersistedInputReceiptState>> {
+  const result = new Map<string, PersistedInputReceiptState>();
+  if (clientIds.length === 0) return result;
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({
+      clientId: messages.clientId,
+      role: messages.role,
+      rewindAt: messages.rewindAt,
+      cleared: sql<number>`coalesce(${messages.createdAt} <= (
+        select ${sessions.clearedAt} from ${sessions} where ${sessions.id} = ${sessionId}
+      ), 0)`,
+    })
+    .from(messages)
+    .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds)));
+  for (const row of rows) {
+    if (!row.clientId) continue;
+    const isRemoved = row.role !== 'user' || row.rewindAt !== null || row.cleared === 1;
+    const prev = result.get(row.clientId);
+    if (isRemoved) {
+      result.set(row.clientId, 'removed');
+    } else if (prev !== 'removed') {
+      result.set(row.clientId, 'accepted');
+    }
+  }
+  for (const clientId of clientIds) {
+    if (!result.has(clientId)) result.set(clientId, 'absent');
+  }
+  return result;
 }
 
 export async function getPersistedInputClientIds(

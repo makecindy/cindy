@@ -407,6 +407,7 @@ test('no member is removed while the received list is not fully confirmed or the
   await reshare.settled();
   assert.deepEqual(f.file().groups.anthropic?.members.map(item => item.key), [LOCAL.key, FROM_A.key, FROM_B.key], 'account changed during the prune');
   assert.equal(f.cleanups()['share:a1'], undefined);
+  reshare.stop();
 });
 
 test('without the owner-side snapshot the executor grants nothing, reports no update need and no summary', async t => {
@@ -580,7 +581,11 @@ test('a received change that lands while a prune is running runs one more pass a
 test('the group reshare executor stays dormant until the cutover package', () => {
   assert.equal(HOST_IPC_ENTRIES.some(item => /reshare/i.test(item.channel)), false);
   const hostSrc = path.join(import.meta.dirname, '..');
-  const dormant = [path.join('assembly', 'provider-group-reshare.ts'), path.join('agent', 'wave4', 'providerGroup', 'reshareExecutorCore.ts')];
+  const dormant = [
+    path.join('assembly', 'provider-group-reshare.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'reshareExecutorCore.ts'),
+    path.join('assembly', 'provider-group-owner.ts'),
+  ];
   const users = readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
     .filter(file => !dormant.includes(file))

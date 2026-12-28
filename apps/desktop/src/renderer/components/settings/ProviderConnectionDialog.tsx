@@ -6,7 +6,7 @@ import { ProviderNameSearch } from './ProviderNameSearch';
 import { providerSearchChoices, type ProviderSearchTarget } from './providerSearch';
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
+import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, pickModelMetadata, type ProviderVideoApi } from '@cindy/model-providers';
 import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
@@ -1545,6 +1545,15 @@ export function ProviderConnectionDialog({
     const requestHeaders = authMode === 'none' ? stripCredentialHeaders(headers) : headers;
     const requestSig = providerConnectionTestRequestSignature(probeFields, authMode);
     const savedBaseline = savedBaselineFor(agent);
+    const reuseSavedHeaders = Boolean(
+      initial?.id &&
+      savedBaseline &&
+      initial.runtimes[agent]?.headersState === 'configured' &&
+      Object.keys(requestHeaders).length === 0 &&
+      authMode === 'apiKey' &&
+      baseUrl.trim() === savedBaseline.baseUrl.trim() &&
+      modelFetchCanReuseSavedCredentials(rf, savedBaseline, authMode),
+    );
     const canSendApiKey =
       authMode !== 'apiKey' ||
       !savedBaseline ||
@@ -1575,6 +1584,10 @@ export function ProviderConnectionDialog({
           ? { kind: 'saved', providerId: initial!.id, agent }
           : {
               kind: 'adhoc',
+              ...(reuseSavedHeaders ? {
+                savedProviderId: initial!.id,
+                ...(rf.modelsUrl.trim() ? { savedModelsUrl: rf.modelsUrl.trim() } : {}),
+              } : {}),
               ...(requestId ? { requestId, ...(automatic ? { strategy: 'auto' as const } : {}) } : {}),
               spec: {
                 agent,
@@ -1733,6 +1746,7 @@ export function ProviderConnectionDialog({
             discoverySnapshotId: m.discoverySnapshotId,
             opaqueModelId: m.opaqueModelId,
             nameExplicit: m.nameExplicit,
+            ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
             ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
           ...(agent === 'pi' && m.piApi ? { piApi: m.piApi } : {}),
@@ -1751,8 +1765,7 @@ export function ProviderConnectionDialog({
         const openRouterCatalog = !!openRouterDiscoveryCatalogUrl(
           baseUrl, rf.modelsUrl.trim() || (reuseSaved && authMode === 'oauth' ? initialOAuth?.modelsDiscoveryUrl : undefined),
         );
-        const sameCatalog = reuseSaved && openRouterCatalog &&
-          (authMode !== 'apiKey' || rf.apiKey.trim() === loadedKeyRef.current[agent].trim());
+        const sameCatalog = reuseSaved && openRouterCatalog;
         const rows: ModelRow[] = [
           ...current
             .filter((m) => !fetchedIds.has(m.id))
@@ -1855,6 +1868,7 @@ export function ProviderConnectionDialog({
         opaqueModelId: m.opaqueModelId || latest?.opaqueModelId,
         nameExplicit: latest?.nameExplicit ?? m.nameExplicit,
         ...(latest?.listedUpstream ? { listedUpstream: true as const } : {}),
+        ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
         ...(interfaceId ? { interfaceId } : {}),
         ...(api ? { api } : {}),
         ...(picker.agent === 'pi' && piApi ? { piApi } : {}),
@@ -1881,6 +1895,7 @@ export function ProviderConnectionDialog({
           discoverySnapshotId: m.discoverySnapshotId,
           opaqueModelId: m.opaqueModelId,
           ...(m.listedUpstream ? { listedUpstream: true as const } : {}),
+          ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
           nameExplicit: m.nameExplicit,
           ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
@@ -1983,6 +1998,9 @@ export function ProviderConnectionDialog({
       }
       const models = modelsAfterProviderEndpointEdit(rf.models, rf.modelRouteBaseUrl, rf.baseUrl)
         .map((m) => ({
+          ...pickModelMetadata(m),
+          ...(m.supportsUltrafastMode !== undefined ? { supportsUltrafastMode: m.supportsUltrafastMode } : {}),
+          ...(m.thinkingToggle !== undefined ? { thinkingToggle: m.thinkingToggle } : {}),
           id: m.id.trim(),
           name: m.name.trim(),
           mode: m.mode,
@@ -1996,6 +2014,7 @@ export function ProviderConnectionDialog({
           opaqueModelId: m.opaqueModelId,
           nameExplicit: m.nameExplicit,
           ...(m.listedUpstream ? { listedUpstream: true as const } : {}),
+          ...(m.missingUpstream ? { missingUpstream: true as const } : {}),
           ...(m.interfaceId ? { interfaceId: m.interfaceId } : {}),
           ...(m.api ? { api: m.api } : {}),
           ...(a === 'pi' && m.piApi ? { piApi: m.piApi } : {}),
@@ -2283,9 +2302,14 @@ export function ProviderConnectionDialog({
 
   const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
   const awaitingPresetChoice = detection?.signature === detectionSignature && (detection.pending || detection.preset);
+  const savesSeparateRuntime = Boolean(draft) && AGENTS.some((agent) => {
+    if (agent === 'pi' || !draft?.config.runtimes[agent]) return false;
+    const runtime = rt[agent];
+    return !followsDefaultConnection(agent, runtime, rt.pi) &&
+      (runtime.baseUrl.trim().length > 0 || runtimeHasUnsavedProtocolChoice(agent, runtime, false));
+  });
   const piOnlyHintId = simpleAdding && activeTab === 'pi' && !templateBound &&
-    selectedModelCount > 0 && !mediaOnly && !draft?.config.runtimes.codex &&
-    !draft?.config.runtimes['claude-code'] &&
+    selectedModelCount > 0 && !mediaOnly && !savesSeparateRuntime &&
     (!awaitingPresetChoice || name.trim().length > 0)
     ? fieldId('pi-only-hint')
     : undefined;

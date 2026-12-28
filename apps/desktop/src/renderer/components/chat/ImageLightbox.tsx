@@ -197,6 +197,7 @@ function isMacPlatform(): boolean {
 
 interface ImageLightboxProps {
   trackPresence?: boolean;
+  openingId?: string;
   src: string;
   resolveOpeningSource?: () => Promise<string>;
   filename?: string;
@@ -209,7 +210,7 @@ interface ImageLightboxProps {
   sessionId?: string;
   annotationEdit?: {
     initialStrokes?: readonly AnnotationStroke[];
-    onSave: (result: { strokes: AnnotationStroke[] }) => void | Promise<void>;
+    onSave: (result: { strokes: AnnotationStroke[]; imageSize?: ImageSize }) => void | Promise<void>;
   };
   initialStrokes?: readonly AnnotationStroke[];
   annotationFallbackSrc?: string;
@@ -305,7 +306,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       }),
     onOpened: props.onClose,
   });
-  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
+  const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src, props.openingId);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
   const [browsesSession] = useState(
@@ -364,7 +365,7 @@ function ImageLightboxContent({
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
         ? { src: annotationFallbackSrc, annotationSourceUrl: src, annotationStrokes: initialStrokes }
-        : { src, caption: galleryScope ? caption : undefined };
+        : { src, caption };
     if (!enableGallery) return { items: [single], start: 0 };
     const opening = {
       src: single.src,
@@ -1331,7 +1332,7 @@ function ImageLightboxContent({
     if (!annotationEdit) return;
     try {
       editor.finishPending();
-      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark) });
+      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark), imageSize: imageSizeRef.current ?? undefined });
       afterSave();
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));

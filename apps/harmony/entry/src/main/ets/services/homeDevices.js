@@ -1,11 +1,11 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
-import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
-import { hostGroups, hostGroupHistory } from './groupChats';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, inboxAutoRuns, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
+import { hostGroups, hostGroupHistory, hostGroupAction } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
-import { ProjectSettings } from './taskActions';
+import { feedbackError } from './interfaceFeedback';
+import { ProjectSettings, supportsProjectMute } from './taskActions';
 import { isHomeTaskListSession, homeTask, matchesHomeDisplay } from './homeList';
 
 function scheduleIndex(bindings, snapshot) {
@@ -31,17 +31,20 @@ function scheduleIndex(bindings, snapshot) {
     unreadRunIds: Array.isArray(info.unreadRunIds) ? info.unreadRunIds : [],
     allStopped: info.allSchedulesStopped === true,
     following: info.hasActiveFollowUp === true,
+    autoRuns: inboxAutoRuns(info),
     running: info.running === true,
     unreadCount: info.unreadCount || 0,
     hasUnreadFailedRun: info.hasUnreadFailedRun === true,
   }]));
 }
 
+const sameAutoRuns = (a, b) => (a?.length || 0) === (b?.length || 0) &&
+  (a || []).every((run, index) => run.scheduleId === b[index]?.scheduleId && run.nextFireAt === b[index]?.nextFireAt);
 const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
   a.scheduleId === b.scheduleId && a.scheduleName === b.scheduleName &&
   a.scheduleStatus === b.scheduleStatus && a.nextFireAt === b.nextFireAt &&
   a.latestRunAt === b.latestRunAt && a.allStopped === b.allStopped &&
-  a.following === b.following && a.running === b.running &&
+  a.following === b.following && sameAutoRuns(a.autoRuns, b.autoRuns) && a.running === b.running &&
   a.unreadCount === b.unreadCount && a.hasUnreadFailedRun === b.hasUnreadFailedRun &&
   (a.unreadRunIds?.length || 0) === (b.unreadRunIds?.length || 0) &&
   (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
@@ -213,8 +216,10 @@ export class HomeDevices {
         peer.refreshProjects = () => {
           if (peer.projectFlight) return peer.projectFlight;
           peer.projectFlight = this.pool.run(async () => {
+            const previous = peer.projects;
             const snap = parseHostProjectAliasesSnapshot(await optional(PROJECT_ALIASES_GET_CHANNEL, []));
             guard();
+            if (previous !== peer.projects) return;
             peer.projects = snap?.ownerStamp?.dataOwnerId === peer.owner ? snap : undefined;
             await this.publish(peer);
           }).catch(() => {}).finally(() => { peer.projectFlight = undefined; });
@@ -222,8 +227,10 @@ export class HomeDevices {
         };
         peer.refreshProjects();
         peer.call = call;
-        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale));
-        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale));
+        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale),
+          app.companions?.hosted.get(id)?.bots);
+        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale),
+          app.companions?.hosted.get(id)?.groups);
         peer.recentCall = async sessionId => {
           const rows = await call('local-db:messages:list', [sessionId, { limit: 8 }]);
           const visible = rows.filter(row => row?.sessionId === sessionId && !row.rewindAt && !row.agentMeta?.autoResume &&
@@ -232,11 +239,13 @@ export class HomeDevices {
           const last = taskPage(visible, sessionId).reverse().find(hasMessageContent);
           return !!last?.voiceCall;
         };
-        peer.groupSend = (groupId, input) => call('maker:remote-resources:invoke', [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-          primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
+        peer.groupAction = (groupId, actionId, input) => hostGroupAction(call, groupId, actionId, input, app.locale);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
-        peer.groups.refresh();
+        peer.groups.refresh().then(() => {
+          const room = app.companions?.open;
+          if (first && this.peers.get(id) === peer && room?.group && room.host === id) app.companions.readRoom();
+        });
       }
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
       if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
@@ -271,7 +280,6 @@ export class HomeDevices {
           : phase === 'completed' && previous?.activityPhase === 'completed' ? previous.turnInboxPolicy : undefined;
         if (running || phase === 'running' || phase === 'needs-interaction' || (phase && (attention || turnInboxPolicy))) {
           signals.set(s.sessionId, { ...s, isTurnRunning: running, activityPhase: phase, activityAttention: attention,
-            autoRunStartedAtMs: phase === 'running' ? parseAutoRunStartedAt(s.activityAutoRunStartedAtMs) : undefined,
             ...(interactionKind ? { interactionKind } : {}),
             ...(turnInboxPolicy ? { turnInboxPolicy } : {}) });
         }
@@ -287,8 +295,8 @@ export class HomeDevices {
       if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
     }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
-  collectionReader(peer, guard, read) {
-    const list = { rows: [], error: false, dirty: false };
+  collectionReader(peer, guard, read, rows = []) {
+    const list = { rows, error: false, dirty: false };
     list.refresh = () => {
       if (list.flight) return list.flight;
       list.flight = this.pool.run(async () => {
@@ -362,11 +370,18 @@ export class HomeDevices {
           for (const ref of payload.resourceRefs) peer.callReads.delete(JSON.stringify([peer.id, ref.id]));
         } else peer.callReads.clear();
       }
+      const room = this.app.companions?.open;
+      if (list && list === peer.groups && room?.group && room.host === host &&
+          (!payload.resourceRefs?.length || payload.resourceRefs.some(ref => ref?.id === room.id))) list.changedRoom = room;
       if (list && !list.timer) list.timer = setTimeout(() => {
+        const changed = list.changedRoom;
+        list.changedRoom = undefined;
         list.timer = null;
         if (this.peers.get(host) !== peer) return;
         if (list.flight) list.dirty = true;
         else list.refresh();
+        const roster = this.app.companions;
+        if (changed && roster?.open === changed && !this.app.backgrounded) roster.readRoom(false, true);
       }, 250);
     } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error','idle'].includes(payload.phase)) {
       const phase = payload.phase;
@@ -379,7 +394,6 @@ export class HomeDevices {
         activityPhase: phase,
         activityAttention: payload.attention === true,
         isTurnRunning: ['running', 'needs-interaction'].includes(phase),
-        ...(phase === 'running' ? { autoRunStartedAtMs: parseAutoRunStartedAt(payload.autoRunStartedAtMs) } : {}),
         ...(interactionKind ? { interactionKind } : {}),
         ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
       } : null;
@@ -473,12 +487,25 @@ export class HomeDevices {
     const current = snapshots.filter(Boolean);
     return { rows: buildMobileVoiceDictionaryEntryViews(current), available: current.length > 0 };
   }
+  async applyProjectSnapshot(peer, snapshot) {
+    if (this.peers.get(peer.id) !== peer || peer.owner !== this.app.session?.id || peer.client !== this.app.client ||
+        snapshot.ownerStamp?.dataOwnerId !== peer.owner) throw feedbackError('action_unavailable');
+    peer.projects = snapshot;
+    await this.publish(peer).catch(error => { if (this.peers.get(peer.id) === peer) this.app.report(error); });
+  }
   projectEditor(host, id) {
     const peer = this.peers.get(host);
     const row = peer?.rows.get(id);
     const path = row && homeTask(row).project;
-    if (!path || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
-    return new ProjectSettings(path, row.remoteHostId, peer.owner, peer.call, () => peer.refreshProjects());
+    if (!path || row.workspaceKind === 'dialogue' || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
+    const remote = row.remoteHostId;
+    const call = (channel, args) => {
+      const current = peer.rows.get(id);
+      if (this.peers.get(host) !== peer || !current || current.workspaceKind === 'dialogue' ||
+          homeTask(current).project !== path || current.remoteHostId !== remote) throw feedbackError('action_unavailable');
+      return peer.call(channel, args);
+    };
+    return new ProjectSettings(path, remote, peer.owner, call, (_, snapshot) => this.applyProjectSnapshot(peer, snapshot));
   }
   activeWorkerIndex() {
     const sessions = [];
@@ -501,7 +528,8 @@ export class HomeDevices {
       item.projectName = snap.aliases.find(a => projectAliasComparisonKey(a.projectKey, snap.platform) === comparison)?.alias;
       const icon = resolveProjectIcon(snap, key);
       item.projectIcon = PROJECT_EMOJIS.includes(icon) ? icon : parseProjectLetters(icon)?.text;
-      item.projectSettings = !!snap.settingsSupported;
+      item.projectSettings = row.workspaceKind !== 'dialogue' && !!snap.settingsSupported;
+      item.allowProjectMute = item.projectSettings && supportsProjectMute(snap);
       if (row.workspaceKind !== 'dialogue' && resolveProjectNotificationsMuted(snap, key)) item.projectMuted = true;
     }
     item.localDraft = peer.drafts?.has(row.id) || false;

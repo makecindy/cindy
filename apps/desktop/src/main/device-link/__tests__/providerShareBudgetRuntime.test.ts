@@ -27,6 +27,7 @@ import {
   memberBudgetAllowsCached,
   memberBudgetDenial,
   memberTokenLimitAllows,
+  ownerTokenLimitAllows,
   readMemberBudgetStatus,
   readMemberTokenLimitStatus,
   supportsMemberBudget,
@@ -67,6 +68,16 @@ it('rechecks the owner limit on each request and releases it after an increase o
   state.ledger.mockReturnValue({ available: false, models: [] });
   expect(() => assertOwnerTokenLimit('p')).toThrow('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]');
   limit.enabled = false;
+  expect(() => assertOwnerTokenLimit('p')).not.toThrow();
+});
+
+it('refuses a damaged owner limit instead of treating it as unlimited', () => {
+  state.read.mockReturnValue({ ownerTokenLimit: null, ownerTokenLimitUnreadable: true });
+  state.ledger.mockReturnValue({ available: true, models: [{ model: 'future-model', tokens: 100 }] });
+  expect(() => ownerTokenLimitAllows('p')).toThrow(/\[PRECONDITION_FAILED\] Owner token limit could not be read/);
+  expect(() => assertOwnerTokenLimit('p')).toThrow(/\[PRECONDITION_FAILED\] Owner token limit could not be read/);
+  state.read.mockReturnValue({ ownerTokenLimit: null });
+  expect(ownerTokenLimitAllows('p')).toBe(true);
   expect(() => assertOwnerTokenLimit('p')).not.toThrow();
 });
 

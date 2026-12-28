@@ -102,6 +102,7 @@
   "computerAuthorization": "컴퓨터 콜백 필요",
   "oauthUpdateRequired": "브라우저 인증을 완료하려면 이 휴대폰의 Cindy를 업데이트하세요.",
   "computerAuthorizationHint": "이 연결 방식은 컴퓨터의 로컬 콜백을 사용합니다. 카드의 컴퓨터 진입점에서 연결을 완료하고 돌아와 상태를 확인하세요.",
+  "authorizationDisconnected": "컴퓨터와의 연결이 끊겨 승인 결과를 확인할 수 없습니다. 다시 연결한 후 재시도하세요.",
   "authorizationCheckHint": "설정 단계의 상태를 확인하세요. 확인되지 않은 작업은 자동으로 재전송하지 않습니다.",
   "connectionHost": "연결 주소 (HTTPS 도메인)",
   "connectionToken": "연결 토큰",
@@ -127,6 +128,9 @@
   "automationBoundModelSelectionUnsupported": "이 기기에서는 기존 작업에 연결된 예약 작업의 모델, 제공자 또는 추론 설정을 아직 변경할 수 없습니다.",
   "automationUnconfirmed": "저장 결과가 확인되지 않았습니다. 컴퓨터에서 자동화 목록을 확인하세요. 이 양식에서는 다시 생성하지 않습니다.",
   "returnToPlugin": "플러그인으로 돌아가기",
+  "minimizePlay": "최소화하고 채팅으로 돌아가기",
+  "resumePlay": "이어서 플레이 · {{title}}",
+  "endPlay": "테스트 플레이 종료",
   "computerPreview": "컴퓨터의 웹 미리보기",
   "previewFailed": "미리보기를 불러올 수 없습니다. 컴퓨터 연결과 웹 서비스를 확인하세요.",
   "unsupportedOperation": "이 버전에서는 이 작업을 지원하지 않습니다. 컴퓨터의 플러그인 상세 정보에서 가능한 작업을 확인하세요.",
@@ -148,6 +152,10 @@
     "computerSettings": "컴퓨터의 Cindy에서 플러그인 메뉴를 열고 이 플러그인의 세부 정보에서 구성하세요.",
     "computerSettingsTitle": "컴퓨터에서 설정을 완료하세요",
     "runtimeIssue": "플러그인이 예기치 않게 중지되었습니다. 다시 열거나 작업에서 다시 시도하세요.",
+    "accountReconnect": {
+      "here": "‘{{device}}’의 Cindy에서 이 플러그인을 열어 다시 연결하거나 나중에 다시 시도하세요.",
+      "source": "이 계정은 다른 플러그인이 제공합니다. ‘{{device}}’의 Cindy에서 해당 플러그인으로 다시 연결하거나 나중에 다시 시도하세요."
+    },
     "runtimeFused": "오류가 반복되어 플러그인이 중지되었습니다. 껐다가 다시 켠 후 시도하세요.",
     "status": {
       "offline": "컴퓨터가 오프라인입니다. 연결하면 사용할 수 있습니다.",
@@ -365,6 +373,7 @@
       "resultUnknown": "결과 확인 필요",
       "writeFailed": "설정 작업을 완료하지 못했습니다",
       "readFailed": "설정 읽기 실패",
+      "accountReconnect": "계정을 다시 연결해야 할 수 있습니다",
       "managementFailed": "작업 실패",
       "confirmation": "플러그인 권한 확인"
     },

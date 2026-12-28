@@ -1,6 +1,7 @@
 import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext';
 import { drawerConversationTarget, taskListEntryParams } from './taskListNavigationPolicy';
 import { forwardNavigationLock } from '@/utils/navigationLock';
+import { usePendingOpenArrival } from './pendingOpen';
 import type { Href } from 'expo-router';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -115,6 +116,8 @@ export function SessionTaskLayout({ children }: {
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const router = useRouter();
   const focused = useIsFocused();
+  const paneLayout = useSessionPaneLayout();
+  usePendingOpenArrival(params, focused, paneLayout.persistent && !paneLayout.sidebarCollapsed && !(Platform.OS === 'ios' && Platform.isPad));
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   const normalizedLegacyHistoryRef = useRef<{ sessionId: string; deviceId: string } | null>(null);
   if (legacyHistory && deviceId) {
@@ -357,7 +360,6 @@ export function SessionTaskLayout({ children }: {
       }, false);
     }
   }, [legacyHistory, deviceId, sessionId, navigation, params.deviceName, params.focusClientId, params.taskListEntry]);
-  const paneLayout = useSessionPaneLayout();
   const adaptiveWindow = useAdaptiveWindow();
   const dimensions = useAdaptiveWindowDimensions();
   const nativeHeaderHeight = useSessionHeaderHeight(JSON.stringify([
@@ -485,8 +487,8 @@ export function SessionTaskLayout({ children }: {
   sessionRemovalBridgeRef.current.prepareAdvance = useCallback((target, options) =>
     prepareSessionRemovalAdvance(target, { onNoNext: dismissRemovedSidebarTask, ...options }),
   [dismissRemovedSidebarTask, prepareSessionRemovalAdvance]);
-  const runSidebarNavigation = useCallback((action: () => void) => {
-    if (!deferSendNavigationRef.current?.(action)) action();
+  const runSidebarNavigation = useCallback((action: () => boolean | void) => {
+    if (!deferSendNavigationRef.current?.(action)) return action();
   }, []);
   const switchConversation = useCallback((href: Href) => {
     const target = drawerConversationTarget(href);
@@ -548,6 +550,8 @@ export function SessionTaskLayout({ children }: {
             deviceName={companionTargetDeviceName}
             botId={companionHomeTarget.botId}
             onBack={goBack}
+            sessionEntry={readRouteParam(params.sessionEntry) ?? undefined}
+            taskListEntry={readRouteParam(params.taskListEntry) ?? undefined}
             onResolved={(canonicalSessionId) => setResolvedCanonical({
               scope: companionLookupScope,
               sessionId: canonicalSessionId,
