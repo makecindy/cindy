@@ -15,30 +15,38 @@ export class HomeAccess {
   constructor() {
     this.computers = new Map();
     this.revoked = new Map();
+    this.pendingDisabled = new Set();
   }
 
   replace(items, removed, suppressed) {
     const next = new Map();
     for (const { device } of items) {
       const { deviceId, name, online, remoteControlEnabled, lastSeenAt } = device;
-      const previous = this.computers.get(deviceId);
+      const snapshot = { deviceId, name, online, remoteControlEnabled, lastSeenAt };
       if (removed.has(deviceId) || (suppressed?.has(deviceId) && !this.revoked.has(deviceId))) {
+        const previous = this.computers.get(deviceId);
         if (previous) { next.set(deviceId, previous); continue; }
-        if (!this.revoked.has(deviceId)) continue;
+        if (this.pendingDisabled.has(deviceId)) snapshot.remoteControlEnabled = false;
+        else if (!this.revoked.has(deviceId)) continue;
       }
-      next.set(deviceId, { deviceId, name, online, remoteControlEnabled, lastSeenAt });
+      next.set(deviceId, snapshot);
     }
     this.computers = next;
+    for (const id of this.pendingDisabled) {
+      if (next.has(id) || !suppressed?.has(id)) this.pendingDisabled.delete(id);
+    }
     for (const id of this.revoked.keys()) if (!next.has(id)) this.revoked.delete(id);
   }
 
   deny(id, code) {
     const device = this.computers.get(id);
+    this.pendingDisabled.delete(id);
     if (code === 'ACCESS_REVOKED') this.revoked.set(id, {});
     else {
       this.revoked.delete(id);
-      if (device && code === 'REMOTE_DISABLED') device.remoteControlEnabled = false;
-      else this.computers.delete(id);
+      if (code !== 'REMOTE_DISABLED') this.computers.delete(id);
+      else if (device) device.remoteControlEnabled = false;
+      else this.pendingDisabled.add(id);
     }
   }
 

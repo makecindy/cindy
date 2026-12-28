@@ -1822,6 +1822,55 @@ test('home guide preserves offline tasks, buddies and shares, rechecks disabled 
   assert.equal(app.available('a'), false);
 });
 
+test('home guide keeps an early remote control denial until a fresh recheck allows the cached computer', async t => {
+  const { app, home, roster, ports, calls, cache } = await homeGuideFixture(t);
+  const key = JSON.stringify(['owner', '', '', 'devices']);
+  const cached = [{ id: 'pc', title: 'Cached' }];
+  cache.set(key, cached);
+  app.show({ devices: cached });
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: true };
+  const response = Promise.withResolvers();
+  const read = ports.request;
+  ports.request = () => response.promise;
+  const pending = app.devices(false);
+  await app.forgetHost('pc', 'REMOTE_DISABLED');
+  response.resolve({ devices: [host] });
+  await pending;
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.name), ['Desk']);
+  assert.equal(app.available('pc'), false);
+  assert.deepEqual(cache.get(key), []);
+  ports.request = read;
+  roster.push({ ...host, remoteControlEnabled: false });
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(calls, []);
+  roster[0].remoteControlEnabled = true;
+  await app.checkHomeAccess();
+  assert.equal(home().homeGuide, undefined);
+  assert.deepEqual(app.state.liveHosts, ['pc']);
+  assert.deepEqual(calls.filter(([kind]) => kind === 'open'), [['open', 'pc']]);
+});
+
+test('home guide retains only a confirmed disabled computer and ignores a deleted one', async t => {
+  const { app, home, roster, calls } = await homeGuideFixture(t);
+  const host = { deviceId: 'pc', name: 'Desk', online: true, remoteControlEnabled: false };
+  await app.forgetHost('pc', 'REMOTE_DISABLED');
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  await app.forgetHost('removed', 'REMOTE_DISABLED');
+  await app.forgetHost('removed');
+  roster.push(host, { ...host, deviceId: 'removed', name: 'Removed' });
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'remoteDisabled');
+  assert.deepEqual(home().homeGuide.devices.map(row => row.deviceId), ['pc']);
+  assert.deepEqual(app.state.devices, []);
+  roster.length = 0;
+  await app.devices(false);
+  assert.equal(home().homeGuide.reason, 'firstRun');
+  assert.deepEqual(calls, []);
+});
+
 test('home guide waits for a confirmed directory before turning an online signal into a usable computer', async t => {
   const { app, home, roster, ports, calls } = await homeGuideFixture(t);
   const discovered = [];
