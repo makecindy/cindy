@@ -47,12 +47,13 @@ export interface HostPluginConfirmationsBridgeDeps<TWindow, TSender> {
   isWindowDestroyed(window: TWindow): boolean;
   matchesSender(window: TWindow, sender: TSender): boolean;
   currentDocumentIdForSender(sender: TSender): string | null;
-  sendToWindow(window: TWindow, channel: string, payload: unknown): void;
+  sendToWindow(window: TWindow, channel: string, payload: unknown, ownerStamp?: HostIpcOwnerStamp): void;
   watchWindow(window: TWindow, onCancel: () => void): void;
   cancelHostPrompt(path: string, body: Record<string, unknown>, headers?: Record<string, string>): void;
 }
 
 const PUBLISHER_PROGRESS_CHANNEL = 'plugin-publisher:progress';
+const GITHUB_RELEASE_PROGRESS_CHANNEL = 'ghosts:github-release:progress';
 
 const REQUEST_TO_DISMISS: Readonly<Record<HostPluginConfirmPromptChannel, { channel: string; payload(id: string): unknown }>> = {
   'ghosts:confirm-request': { channel: 'ghosts:confirm-dismissed', payload: requestId => ({ requestId }) },
@@ -193,6 +194,13 @@ export function createHostPluginConfirmationsBridge<TWindow extends object, TSen
       if (!original || deps.isWindowDestroyed(original.window)) return false;
       const { document: _document, streamId: _streamId, ownerStamp: _ownerStamp, ...progress } = payload;
       deps.sendToWindow(original.window, channel, progress);
+      return true;
+    }
+    if (channel === GITHUB_RELEASE_PROGRESS_CHANNEL) {
+      const original = resolveOriginalDocument(payload);
+      if (!original || deps.isWindowDestroyed(original.window)) return false;
+      const { document: _document, streamId: _streamId, ownerStamp, ...progress } = payload;
+      deps.sendToWindow(original.window, channel, progress, ownerStamp as HostIpcOwnerStamp);
       return true;
     }
     const hasDocument = 'document' in payload;

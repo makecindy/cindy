@@ -9,8 +9,12 @@ import {
   isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   normalizeWolMac,
+  parseWolPowerReply,
+  parseWolProbeReply,
+  parseWolProfileReply,
   parseWolRequest,
   readWolPeerLinkIdentity,
+  resolveSupportedWolPowerActions,
   WOL_PEER_VERDICT_TTL_MS,
   WOL_PROBE_TIMEOUT_MS,
   REMOTE_INVOKE_ALLOWLIST,
@@ -101,8 +105,43 @@ describe('LAN proxy WOL protocol helpers', () => {
     expect(parseWolRequest({ op: 'wake', targetDeviceId: 'dev-1', mac: 'A4:83:E7:12:34:56' })).toBeNull();
     expect(parseWolRequest({ op: 'wake', targetDeviceId: 'dev-1', broadcastAddress: '255.255.255.255' })).toBeNull();
     expect(parseWolRequest({ op: 'wake', targetDeviceId: 'dev-1', port: 80 })).toBeNull();
-    expect(parseWolRequest({ op: 'power', action: 'shutdown' })).toBeNull();
+    expect(parseWolRequest({ op: 'power', action: 'hibernate' })).toBeNull();
     expect(parseWolRequest({ op: 'power', action: 'sleep' })).toEqual({ op: 'power', action: 'sleep' });
+    expect(parseWolRequest({ op: 'power', action: 'restart' })).toEqual({ op: 'power', action: 'restart' });
+    expect(parseWolRequest({ op: 'power', action: 'shutdown' })).toEqual({ op: 'power', action: 'shutdown' });
+    expect(parseWolPowerReply({ version: 1, action: 'shutdown', accepted: true, scheduledAt: 100 })).toEqual({
+      version: 1,
+      action: 'shutdown',
+      accepted: true,
+      scheduledAt: 100,
+    });
+    expect(parseWolProbeReply({
+      version: 1,
+      selfSubnets: [],
+      wakeableTargets: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'restart', 'shutdown', 'invalid', 'sleep'],
+    })).toEqual({
+      version: 1,
+      selfSubnets: [],
+      wakeableTargets: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'restart', 'shutdown'],
+    });
+    expect(parseWolProfileReply({
+      version: 1,
+      interfaces: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'shutdown'],
+    })).toEqual({
+      version: 1,
+      interfaces: [],
+      remotePowerEnabled: true,
+      supportedPowerActions: ['sleep', 'shutdown'],
+    });
+    expect(resolveSupportedWolPowerActions(false, ['sleep', 'restart', 'shutdown'])).toEqual([]);
+    expect(resolveSupportedWolPowerActions(true, undefined)).toEqual(['sleep', 'restart']);
+    expect(resolveSupportedWolPowerActions(true, ['sleep', 'restart', 'shutdown'])).toEqual(['sleep', 'restart', 'shutdown']);
   });
 
   it('enforces per-target cooldown, per-target window, and per-controller rate limits deterministically', () => {

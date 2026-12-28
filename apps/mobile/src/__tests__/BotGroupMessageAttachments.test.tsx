@@ -23,7 +23,17 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
-vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+vi.mock('@/session/NativeVideoPlayer', async () => {
+  const { createElement } = await import('react');
+  return { NativeVideoPlayer: ({ url }: { url?: string }) => createElement('div', { 'data-testid': 'nativeVideoPlayer', 'data-url': url }) };
+});
+vi.mock('@/session/AudioAttachmentPlayer', async () => {
+  const { createElement } = await import('react');
+  return {
+    AudioAttachmentPlayer: ({ name, source }: { name: string; source: { url: string; mimeType?: string } | null }) =>
+      createElement('div', { 'data-testid': 'audioAttachmentPlayer', 'data-name': name, 'data-url': source?.url ?? '', 'data-mime': source?.mimeType ?? '' }),
+  };
+});
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -144,6 +154,8 @@ vi.mock('@/session/ImageLightbox', async () => {
     return createElement('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-image-key': initialImageKey });
   } };
 });
+const savedGroupFile = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+vi.mock('@/chat/chatServerFileCache', () => ({ readChatServerFile: savedGroupFile }));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -185,7 +197,7 @@ vi.mock('@cindy/device-link', async () => ({
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
-import { AttachmentStrip, MarkdownBody, messageAttachmentPages } from '@/session/MessageRenderer';
+import { AttachmentStrip, MarkdownBody, MessagePayloadModal, messageAttachmentPages } from '@/session/MessageRenderer';
 import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
@@ -242,6 +254,96 @@ it('pages same-name photos, documents and video in order without fetching on ope
   } } });
   expect(pages[3]).toMatchObject({ payload: video });
   expect(resolveMedia).not.toHaveBeenCalled();
+});
+
+it('resolves image and document previews from source paths when attachment titles omit extensions', async () => {
+  const imageUrl = 'xdt-file://open?path=D%3A%5Cdocs%5C01-%E5%B0%81%E9%9D%A2.png';
+  const rawWindowsImage = 'D:\\docs\\#2\\02-起因.png';
+  const markdownUrl = 'xdt-file://open?path=%2Fdocs%2F%E6%96%87%E6%A1%88.md';
+  const pdfUrl = 'xdt-file://open?path=%2Fdocs%2Fguide.pdf';
+  const videoUrl = 'xdt-file://open?path=%2Fdocs%2Fdemo.mp4';
+  const pages = messageAttachmentPages([
+    buildFilePayload('贴图1-封面', imageUrl),
+    buildFilePayload('贴图2-起因', rawWindowsImage),
+    buildFilePayload('发布说明', pdfUrl),
+    buildFilePayload('演示录像', videoUrl),
+    buildFilePayload('贴图文案', markdownUrl),
+  ], [], resolveMedia, vi.fn());
+
+  expect(pages[0]).toMatchObject({
+    title: '贴图1-封面',
+    url: imageUrl,
+    payload: { kind: 'media', media: { kind: 'image', url: imageUrl, previewable: false } },
+  });
+  expect(pages[1]).toMatchObject({
+    title: '贴图2-起因',
+    url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImage)}`,
+    payload: { kind: 'media', media: { kind: 'image', url: `xdt-file://open?path=${encodeURIComponent(rawWindowsImage)}`, previewable: false } },
+  });
+  expect(pages[2]).toMatchObject({ title: 'guide.pdf', ownsHorizontalPan: true });
+  expect(pages[3]).toMatchObject({ title: 'demo.mp4', video: true });
+  expect(pages[4]).toMatchObject({ title: '文案.md' });
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/copy.png', ossKey: '', mimeType: 'image/png', size: 10, expiresAt: '', previewable: true });
+  host = document.createElement('div');
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('贴图1-封面', imageUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe('file:///tmp/copy.png');
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/copy.md', ossKey: '', mimeType: 'text/markdown', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('贴图文案', markdownUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-kind')).toBe('markdown');
+});
+
+it('lets resolved audio/webm MIME refine WebM file previews in modals and attachment pages', async () => {
+  const audioWebmUrl = 'xdt-file://open?path=%2Faudio%2Fvoice.webm';
+  const videoWebmUrl = 'xdt-file://open?path=%2Fvideo%2Fclip.webm';
+  host = document.createElement('div');
+  root = createRoot(host);
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/voice-titled.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('voice.webm', audioWebmUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/voice-titled.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/voice-untitled.webm', ossKey: '', mimeType: 'audio/webm; codecs=opus', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('语音留言', 'xdt-file://open?path=%2Faudio%2Fnote.webm'),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-name')).toBe('note.webm');
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/voice-untitled.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/clip.webm', ossKey: '', mimeType: 'video/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('演示片段', videoWebmUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/clip.webm');
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')).toBeNull();
+
+  const [page] = messageAttachmentPages([buildFilePayload('语音留言', audioWebmUrl)], [], resolveMedia, vi.fn());
+  if (!page || !('renderDocument' in page)) throw new Error('Expected a WebM document page');
+  expect(page.renderDocument).toBeTypeOf('function');
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/page-voice.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(page.renderDocument()));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/page-voice.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
 });
 
 describe('group image attachments outside LegendList (#5278)', () => {
@@ -445,6 +547,7 @@ describe('direct-server group image previews', () => {
         await act(async () => undefined);
         expect(view.querySelector('img')?.getAttribute('src')).toBe('file:///cache/expo-image/photo.webp');
       });
+      expect(view.querySelector('img')?.getAttribute('data-cache-key')).toBe(diskKey);
       expect(resolveServerMedia).not.toHaveBeenCalled();
       await act(async () => view.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
       expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal));
@@ -500,6 +603,43 @@ describe('direct-server group image previews', () => {
       auth.user = undefined;
       act(() => setMobileAuthOwner(null));
     }
+  });
+
+  it('keeps the local preview of a queued group image instead of turning it into an unreadable file', async () => {
+    const localUri = 'file:///outbox/slot-0-queued.jpg';
+    const queued = { id: 'pending:client-1:0', name: 'queued.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 1_200, url: localUri, path: localUri };
+    const resolveServerMedia = vi.fn(async (id: string) => { throw new Error(`INVALID_CHAT_ID:${id}`); });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'local:client-1', roomId: 'room-pending', align: 'right',
+      onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [queued],
+    })));
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(localUri);
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
+    expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(localUri);
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a queued group file', { id: 'pending:client-1:1', name: 'queued.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 1_200, url: null, path: null }],
+    ['a queued group image without a local preview', { id: 'pending:client-1:2', name: 'queued.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 1_200, url: null, path: null }],
+  ])('does not resolve %s through server media', async (_label, queued) => {
+    const resolveServerMedia = vi.fn(async (id: string) => { throw new Error(`INVALID_CHAT_ID:${id}`); });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'local:client-1', roomId: 'room-pending', align: 'right',
+      onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [queued],
+    })));
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+    const chip = host.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]');
+    expect(chip).not.toBeNull();
+    await act(async () => chip!.click());
+    expect(resolveServerMedia).not.toHaveBeenCalled();
   });
 });
 
@@ -664,6 +804,31 @@ describe('group attachments the computer has not fetched yet', () => {
       expect(preview?.getAttribute('data-kind')).toBe(kind);
     }
     expect(openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it('opens a saved group file only after the server allows it', async () => {
+    auth.user = { id: 'group-test-user' };
+    setMobileAuthOwner(auth.user.id);
+    try {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      savedGroupFile.mockResolvedValue({ url: 'file:///saved/notes.md', mimeType: 'text/markdown', size: 10 });
+      const resolveServerMedia = vi.fn(async (id: string) => ({ ...ready(id, 'notes.md'), url: 'https://example.invalid/signed/' + id }));
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'saved', roomId: 'room-saved', historyRevision: 'joined', align: 'left',
+        onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [ready('notes', 'notes.md')],
+      })));
+      const open = () => act(async () => host!.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!.click());
+      const shown = () => host!.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-url');
+      await open();
+      await vi.waitFor(async () => { await act(async () => undefined); expect(shown()).toBe('file:///saved/notes.md'); });
+      expect(resolveServerMedia).toHaveBeenLastCalledWith('notes', expect.any(AbortSignal));
+    } finally {
+      savedGroupFile.mockReset().mockResolvedValue(null);
+      auth.user = undefined;
+      act(() => setMobileAuthOwner(null));
+    }
   });
 
   it('keeps the sent order: neighbours of one kind share a strip, each pending one stands alone', () => {

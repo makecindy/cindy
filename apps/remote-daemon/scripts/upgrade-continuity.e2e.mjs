@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { openDaemonApi } from '../src/bridgeClient.ts';
 import { computeDirectorySha256, VersionedDaemonStore } from '../src/upgrade/versionedStore.ts';
 import { buildRemoteDaemonPaths } from '../src/paths.ts';
 
@@ -80,17 +81,10 @@ try {
   await store.commitRunningVersion('0.1.0');
 
   const proc1 = await spawnCurrentDaemon('0.1.0');
-  const token = (await fs.readFile(paths.tokenFile, 'utf8')).trim();
-
-  const status1Res = await fetch(`${proc1.endpoint.url}/api/status`, {
-    headers: {
-      authorization: `Bearer ${token}`,
-      'x-cindy-daemon-instance': proc1.endpoint.instanceId,
-    },
-  });
-  assert.equal(status1Res.status, 200);
-  const status1 = await status1Res.json();
-  assert.equal(status1.daemonVersion, '0.1.0');
+  const api1 = await openDaemonApi(daemonRoot);
+  const status1 = await api1.request('/api/status');
+  assert.equal(status1.status, 200);
+  assert.equal(status1.body.daemonVersion, '0.1.0');
 
   const waitExit = (proc, label, timeoutMs = 8000) =>
     new Promise((resolve, reject) => {
@@ -107,30 +101,20 @@ try {
 
   const rel2 = await createDaemonRelease('0.2.0');
   const exit1Promise = waitExit(proc1, 'v0.1.0');
-  const stageRes = await fetch(`${proc1.endpoint.url}/api/upgrade/stage`, {
+  const stageRes = await api1.request('/api/upgrade/stage', {
     method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'x-cindy-daemon-instance': proc1.endpoint.instanceId,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ version: '0.2.0', sourceDir: rel2.dir, sha256: rel2.sha256 }),
+    body: { version: '0.2.0', sourceDir: rel2.dir, sha256: rel2.sha256 },
   });
-  const stageBody = await stageRes.text();
-  assert.equal(stageRes.status, 200, `stage failed: ${stageRes.status} ${stageBody}`);
+  assert.equal(stageRes.status, 200, `stage failed: ${stageRes.status} ${JSON.stringify(stageRes.body)}`);
   const exit1Code = await exit1Promise;
   proc1.rl.close();
   assert.equal(exit1Code, 0, 'v0.1.0 must exit cleanly (0) to hand off to supervisor');
   assert.equal(await store.readActiveVersion(), '0.2.0');
 
   const proc2 = await spawnCurrentDaemon('0.2.0');
-  const status2Res = await fetch(`${proc2.endpoint.url}/api/status`, {
-    headers: {
-      authorization: `Bearer ${token}`,
-      'x-cindy-daemon-instance': proc2.endpoint.instanceId,
-    },
-  });
-  const status2 = await status2Res.json();
+  const api2 = await openDaemonApi(daemonRoot);
+  const { body: status2 } = await api2.request('/api/status');
+  api2.close();
   assert.equal(status2.daemonVersion, '0.2.0');
   assert.equal(status2.upgrade.previousVersion, '0.1.0');
 

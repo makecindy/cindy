@@ -124,7 +124,7 @@ export interface DispatchWorkerTaskParams {
   targetSessionId: string;
   message: string;
   imagePaths?: string[];
-  hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
+  hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   dispatchMeta: {
     source: string;
     context: string;
@@ -432,7 +432,7 @@ export interface OrcaTeamServiceDeps {
   withSessionSendLock<T>(sessionId: string, operation: () => Promise<T>): Promise<T>;
   isRemoteWorkerSession?(sessionId: string): Promise<boolean>;
   isRemoteTurnRunning?(sessionId: string): boolean;
-  archiveWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>): Promise<void>;
+  archiveWorkerSession(sessionId: string, beforeMutation?: () => Promise<void>, assertCurrent?: () => void): Promise<void>;
   getManualInterrupt(sessionId: string): OrcaManualInterruptSnapshot | null;
   clearManualInterrupt(sessionId: string): void;
   restoreManualInterrupt(sessionId: string, snapshot: OrcaManualInterruptSnapshot): void;
@@ -532,7 +532,7 @@ export interface OrcaTeamService {
     workerId: string;
     expectedStatus?: 'done';
   }, opts?: IdleWorkerOptions): Promise<OrcaOkResult>;
-  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; writer?: WorkerLifecycleWriter; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
+  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; assertCurrent?: () => void; writer?: WorkerLifecycleWriter; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
   completeSettledRemoteWorkerArchive(link: OrcaWorkerLinkSnapshot, assertCurrent: () => void): Promise<number>;
   updateWorker(params: {
     callerLeadSessionId: string;
@@ -1719,6 +1719,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerId: string;
     onlyIfIdle?: boolean;
     beforeArchive?: () => Promise<void>;
+    assertCurrent?: () => void;
     writer?: WorkerLifecycleWriter;
     preserveErrorStatus?: boolean;
   }): Promise<OrcaOkResult> {
@@ -1742,7 +1743,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       await params.beforeArchive?.();
     }
     try {
-      const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);
+      const archiveSession = () => deps.archiveWorkerSession(
+        worker.sessionId, params.beforeArchive, ...(params.assertCurrent ? [params.assertCurrent] as const : []));
       if (params.writer) await params.writer.archive(worker, archiveSession);
       else await archiveSession();
     } catch (error) {
@@ -1756,7 +1758,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     if (!params.writer && !(params.preserveErrorStatus && worker.status === 'error')) {
       await deps.updateWorkerStatus(worker.id, 'done');
     }
-    const withdrawn = await reportWorkerArchived(link, params.writer?.write);
+    const withdrawn = await reportWorkerArchived(link, params.writer?.write ?? params.assertCurrent);
     return {
       ok: true,
       workerId: worker.id,

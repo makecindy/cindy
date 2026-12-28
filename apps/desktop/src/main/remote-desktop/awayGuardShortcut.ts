@@ -19,6 +19,13 @@ import {
 const log = createLogger('remote-desktop:away-shortcut');
 const ID = 'away-guard';
 
+type TakeRegistration = (accelerator: string, onPress: () => void) => (() => void) | undefined;
+let takeRegistration: TakeRegistration | undefined;
+
+export function takeAwayGuardShortcut(accelerator: string, onPress: () => void) {
+  return takeRegistration?.(accelerator, onPress);
+}
+
 export interface AwayGuardShortcut {
   sync(): void;
   stop(): void;
@@ -31,11 +38,18 @@ export function installAwayGuardShortcut(
   if (process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1') return { sync: () => {}, stop: () => {} };
   const store = getAppShortcutStore();
   let stopped = false;
-  let registered: string | null = null;
+  let registered: { accelerator: string; onPress: () => void } | null = null;
   let starting = false;
   let generation = 0;
   const report = (failed: boolean) =>
     setGlobalShortcutRegistrationFailures(failed ? [ID] : [], ID);
+  const activateOnce = () => {
+    if (starting) return;
+    starting = true;
+    void activate()
+      .catch((error) => log.warn('manual away cover failed', error))
+      .finally(() => { starting = false; });
+  };
   const sync = (deferRegistration = false) => {
     const current = ++generation;
     const pending = getPendingVoiceShortcutCandidate();
@@ -49,21 +63,16 @@ export function installAwayGuardShortcut(
       accelerator === SYSTEM_LOCK_ACCELERATOR &&
       isSystemLockShortcutHeld();
     const desired = suspended ? null : accelerator;
-    if (desired !== null && desired === registered) return;
-    if (registered) globalShortcut.unregister(registered);
+    if (desired === registered?.accelerator) return;
+    if (registered) globalShortcut.unregister(registered.accelerator);
     registered = null;
     if (recording || suspended) return;
     if (!desired) return report(false);
     const register = () => {
       if (current !== generation) return;
       try {
-        if (globalShortcut.register(desired, () => {
-          if (starting) return;
-          starting = true;
-          void activate()
-            .catch((error) => log.warn('manual away cover failed', error))
-            .finally(() => { starting = false; });
-        })) registered = desired;
+        const binding = { accelerator: desired, onPress: activateOnce };
+        if (globalShortcut.register(desired, () => binding.onPress())) registered = binding;
       } catch (error) {
         log.warn('away shortcut registration failed', error);
       }
@@ -72,6 +81,22 @@ export function installAwayGuardShortcut(
     if (deferRegistration) queueMicrotask(register);
     else register();
   };
+  const take: TakeRegistration = (accelerator, onPress) => {
+    if (registered?.accelerator !== accelerator) return;
+    const binding = registered;
+    registered = null;
+    binding.onPress = onPress;
+    return () => {
+      if (stopped) {
+        globalShortcut.unregister(accelerator);
+        return;
+      }
+      binding.onPress = activateOnce;
+      registered = binding;
+      sync();
+    };
+  };
+  takeRegistration = take;
   const changed = () => sync(true);
   const unsubscribe = store.subscribe(changed);
   const unsubscribeRecording = subscribeAppShortcutRecording(changed);
@@ -92,6 +117,7 @@ export function installAwayGuardShortcut(
     },
     stop: () => {
       stopped = true;
+      if (takeRegistration === take) takeRegistration = undefined;
       generation++;
       unsubscribeHold();
       unsubscribeOwner();
@@ -99,7 +125,7 @@ export function installAwayGuardShortcut(
       unsubscribeVoice();
       unsubscribe();
       unsubscribeRecording();
-      if (registered) globalShortcut.unregister(registered);
+      if (registered) globalShortcut.unregister(registered.accelerator);
       registered = null;
       report(false);
     },

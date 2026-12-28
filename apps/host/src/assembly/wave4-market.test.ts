@@ -1548,6 +1548,13 @@ test('Host sole-writer recovers default install, automatic upgrade and org remov
   assert.equal(downloadCalls, 2);
 });
 
+function replyAction(tool: string) {
+  return {
+    ui: { resources: [], tools: { [tool]: { visibility: ['app', 'model'] } } },
+    host: { contributions: [{ id: 'notes', title: 'Notes', position: 'message.actions', tool, messageAccess: 'append' }] },
+  };
+}
+
 test('wave4-market routes plugin-market:install over HTTP/SSE with original-window defer, per-document progress isolation, #21412 boundary, hold zero side effects, and post-reply deferred failure', async t => {
   const cleanupSteps: string[] = [];
   const f = await fixture(t, {
@@ -1576,6 +1583,7 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
       kind: 'chip',
       version: ver,
       entry: 'main.js',
+      mcpApps: replyAction('ping'),
       tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
     };
     const pkgPath = await writeTestCindyPackage(
@@ -1721,6 +1729,8 @@ test('wave4-market routes plugin-market:install over HTTP/SSE with original-wind
   const v1Body = await v1Res.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string }; approval: unknown }; deferred?: true } };
   assert.equal(v1Body.result.ghost.manifest.id, marketGhostId);
   assert.equal(v1Body.result.ghost.manifest.version, '1.0.0');
+  assert.equal('approvedMessageActions' in v1Body.result.ghost, false);
+  assert.ok(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.approvedMessageActions);
   assert.equal(v1Body.result.deferred, undefined);
   assert.equal(activeAuto.has(storagePart, sourceDir), false);
   assert.equal(activeAuto.has(marketGhostId, sourceDir), false);
@@ -1829,6 +1839,7 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
     kind: 'chip',
     version: '1.0.0',
     entry: 'main.js',
+    mcpApps: replyAction('echo'),
     tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
   };
   const sharePkgPath = await writeTestCindyPackage(
@@ -1984,6 +1995,8 @@ test('wave4-market routes plugin-market:install-local-share over HTTP/SSE reject
   const shareBody = await shareRes.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string } } } };
   assert.equal(shareBody.result.ghost.manifest.id, shareGhostId);
   assert.equal(shareBody.result.ghost.manifest.version, '1.0.0');
+  assert.equal('approvedMessageActions' in shareBody.result.ghost, false);
+  assert.ok(prepared.manager.listReadOnly().find(g => g.manifest.id === shareGhostId)?.approvedMessageActions);
   assert.equal(activeAuto.has(shareStorage, sourceDir), false);
   assert.equal(siblingAuto.has(shareStorage, sourceDir), true);
 

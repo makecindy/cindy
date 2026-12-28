@@ -129,3 +129,64 @@ test('a late tunnel bind is disposed before its port can be returned', async () 
   assert.ok(closed);
   assert.throws(() => authority.check('peer'));
 });
+
+test('display name persistence logs failure stage and allowlisted code without raw error text', async t => {
+  const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), 'device-host-config-warn-')));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const profile = join(root, 'synthetic');
+  fs.mkdirSync(profile);
+  fs.mkdirSync(join(root, '.ssh'));
+  const files = sshDirectoryPaths(profile, root);
+  const warnings: string[] = [];
+  const check = () => {};
+  const api = createDeviceHostConfigCore(profile, root, {
+    current: check,
+    referenced: () => false,
+    warn: message => warnings.push(message),
+    async pin(_alias, _fingerprint, guard) { guard(); },
+  });
+  const baseSpec = {
+    alias: 'cindy-studio', displayName: 'Studio', previousDisplayName: null,
+    hostname: '127.0.0.1', port: 42701, user: 'test', identityFile: join(profile, 'identity'),
+    hostKeyAlias: 'cindy-device-studio', userKnownHostsFile: '~/.ssh/cindy_known_hosts', hostKeyFingerprint: 'fixture',
+  };
+  const secret = 'prefs-secret-sentinel';
+  const originalOpenSync = fs.openSync;
+  const originalRenameSync = fs.renameSync;
+
+  const openMock = t.mock.method(fs, 'openSync', (target: fs.PathLike, ...rest: [fs.OpenMode, fs.Mode?]) => {
+    if (String(target) === files.preferences) {
+      throw Object.assign(new Error(secret), { code: 'EACCES' });
+    }
+    return originalOpenSync.call(fs, target, ...rest);
+  });
+  assert.equal(await api.upsertHost(baseSpec, { expectPresent: false }, check), 'created');
+  openMock.mock.restore();
+  assert.deepEqual(warnings, ['device SSH host name was not saved (stage=read, code=EACCES)']);
+
+  warnings.length = 0;
+  fs.writeFileSync(files.preferences, `{"bad": "${secret}"`);
+  assert.equal(await api.upsertHost(baseSpec, { expectPresent: true }, check), 'unchanged');
+  assert.deepEqual(warnings, ['device SSH host name was not saved (stage=read, code=INVALID_JSON)']);
+
+  warnings.length = 0;
+  fs.rmSync(files.preferences, { force: true });
+  let commitError = Object.assign(new Error(secret), { code: 'ENOSPC' });
+  const renameMock = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (String(to) === files.preferences) throw commitError;
+    return originalRenameSync.call(fs, from, to);
+  });
+  assert.equal(await api.upsertHost(baseSpec, { expectPresent: true }, check), 'unchanged');
+  assert.deepEqual(warnings, ['device SSH host name was not saved (stage=commit, code=ENOSPC)']);
+
+  warnings.length = 0;
+  commitError = Object.assign(new Error(secret), { code: 'UNLISTED_SECRET_CODE' });
+  assert.equal(await api.upsertHost(baseSpec, { expectPresent: true }, check), 'unchanged');
+  renameMock.mock.restore();
+  assert.deepEqual(warnings, ['device SSH host name was not saved (stage=commit, code=UNKNOWN)']);
+
+  for (const warning of warnings) {
+    assert.equal(warning.includes(secret), false);
+    assert.equal(warning.includes('UNLISTED_SECRET_CODE'), false);
+  }
+});

@@ -8,11 +8,11 @@ import {
 } from './WorkerProjectField';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import {
-  ORCA_REMOTE_WORKER_MODELS_CHANNEL,
   ORCA_WORKER_PERMISSION_PREFERENCE,
   ORCA_WORKER_ROLES_APPLY,
   ORCA_WORKER_ROLES_GET,
   isOrcaWorkerPrefsWindowUnavailable,
+  isScopedPeer,
   isSharedTaskPeer,
   parseOrcaWorkerRoles,
   parseOrcaWorkerPermissionPreference,
@@ -134,7 +134,11 @@ import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 import type { TeamEnableMember } from './orcaTeamEnableRun';
 import { existingWorkerTeamIdentities, planWorkerTeamNames } from './workerLabel';
 import { formatWorkerModelName, selectedWorkerModelId } from './workerModelName';
-import { getActiveWorkerCount, refreshWorkerCreationState } from './hooks/workerProjectionStore';
+import {
+  getActiveWorkerCount,
+  readCollaborationSettingsForDevice,
+  refreshWorkerCreationState,
+} from './hooks/workerProjectionStore';
 import type { WorkerProjectContext } from '../../../shared/orca-worker-project';
 import {
   usesCompanionModel,
@@ -147,14 +151,16 @@ import {
   type WorkerTeamMemberSeed,
 } from './workerTeamDraft';
 import { deferWorkerModelMemory, workerModelMemoryFor, type WorkerModelMemoryEdit } from './workerModelMemory';
-import { clearTeamRoleSources, reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults, workerModelSnapshot } from './workerTeamRoleSettings';
+import { clearTeamRoleSources, reconcileTeamRoleSources, rememberTeamRoleEdit, teamRoleDraftDefaults, workerModelSnapshot, type TeamRoleSettings } from './workerTeamRoleSettings';
 import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from './workerTeamDraftMemory';
 import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavoriteDraft';
 import {
   buildWorkerRequest,
+  unsupportedSshWorkerModel,
   workerCreationIssue,
   clearRemovedWorkerRole,
   createWorkerDraft,
+  EMPTY_WORKER_PROJECT_DRAFT,
   isAbsoluteRemoteDir,
   resolveWorkerDraftRole,
   restoreWorkerDraft,
@@ -237,6 +243,7 @@ export interface CreateWorkerPopoverProps {
   appendMemberRuntime?: WorkerTeamViewProps['existingMemberRuntime'];
   appendMemberIdentityReadOnlyReason?: string;
   appendMemberArchive?: { pending: boolean; request: (workerId: string, confirm: WorkerArchiveConfirm) => Promise<void> };
+  appendMemberOpenSession?: WorkerTeamViewProps['onOpenExistingMemberSession'];
   teamEnable?: {
     remoteFirstTeam?: boolean;
     leadName: string;
@@ -246,6 +253,7 @@ export interface CreateWorkerPopoverProps {
       leadProject?: DraftWorkerLeadProject;
       seedDraft?: WorkerTeamDraft;
       recheckMembers?: ReadonlySet<string>;
+      recheckProjectMembers?: ReadonlySet<string>;
       recheckPermissionDefaults?: boolean;
       onCancel?: () => void;
     };
@@ -287,6 +295,7 @@ type WorkerModelSnapshots = Map<string | null, {
 
 interface TeamEditorContext {
   modelSnapshots: WorkerModelSnapshots;
+  roleSettings?: TeamRoleSettings;
   rememberRoleEdit: (id: string, edit: TeamRoleEdit) => void;
   remoteWorkerModel?: OrcaRemoteWorkerDefault;
   props: Omit<CreateWorkerPopoverProps, 'open' | 'onClose' | 'onCreate' | 'teamEnable' | 'teamProgress'>;
@@ -372,6 +381,7 @@ function CreateWorkerPopoverForm({
   appendTeam,
   appendTeamLimits,
   appendMemberArchive,
+  appendMemberOpenSession,
   appendMemberEdit,
   appendMemberRuntime,
   appendMemberIdentityReadOnlyReason,
@@ -419,7 +429,8 @@ function CreateWorkerPopoverForm({
   const [memberPreparations, setMemberPreparations] = useState<ReadonlyMap<string, TeamMemberPreparation>>(() => new Map());
   const [showPermissionConflicts, setShowPermissionConflicts] = useState(false);
   const isNewTaskTeam = Boolean(teamEnable?.newTask);
-  const teamAvailable = Boolean(teamEnable && (isNewTaskTeam || (leadSessionId && (!leadDeviceId || appendTeam || teamEnable.remoteFirstTeam))) && !sshRemote
+  const teamAvailable = Boolean(teamEnable && (isNewTaskTeam || (leadSessionId && (!leadDeviceId || appendTeam || teamEnable.remoteFirstTeam)))
+    && (!sshRemote || !leadDeviceId)
     && !isSharedTaskPeer(leadDeviceId ?? '')
     && typeof window !== 'undefined' && !window.electronAPI?.hostClientMode && isOrcaTeamModeEnabled());
   const showTeam = teamAvailable && teamSelected;
@@ -566,8 +577,12 @@ function CreateWorkerPopoverForm({
         if (result.status !== 'applied' || result.hardLimit === null || !Number.isSafeInteger(result.hardLimit)) return null;
         return { activeCount: getActiveWorkerCount(result.workers), hardLimit: result.hardLimit, softLimit: result.softLimit };
       }
+      if (isScopedPeer(leadDeviceId)) return null;
       const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
-      const settings = await workflows.getCollaborationSettings() as {
+      const settings = await readCollaborationSettingsForDevice(
+        leadDeviceId,
+        () => workflows.getCollaborationSettings(),
+      ) as {
         workerHardLimit?: unknown;
         workerSoftLimit?: unknown;
       } | null;
@@ -666,9 +681,6 @@ function CreateWorkerPopoverForm({
   const executionOptions = loadedExecutionOptions?.source === executionOptionsSource ? loadedExecutionOptions : null;
   const executionDevices = teamMember?.context.devices ?? executionOptions?.devices ?? EMPTY_EXECUTION_DEVICES;
   const remoteWorkerModel = teamMember?.context.remoteWorkerModel ?? executionOptions?.remoteWorkerModel;
-  const [executionAgentDevices, setExecutionAgentDevices] = useState<{
-    deviceId: string; devices: Array<{ deviceId: string; name: string }>;
-  } | null>(null);
   const [localExecutionAgentDevices, setLocalExecutionAgentDevices] = useState<ModelRouteDevices['devices']>();
   const [directoryPickerOpen, setDirectoryPickerOpen] = useState(false);
   const [directoryPickerInitialMode, setDirectoryPickerInitialMode] = useState<'existing' | 'browse'>('existing');
@@ -685,12 +697,20 @@ function CreateWorkerPopoverForm({
   const remoteDirMode = executionDirectoryPathAllowed ? requestedRemoteDirMode : 'dialogue';
   const workerHostDeviceId = executionRunsHere ? undefined : (executionDeviceId ?? leadDeviceId);
   const deviceId = open || animateDismissal ? (agentDeviceId ?? workerHostDeviceId ?? undefined) : undefined;
-  const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? undefined : catalogHostDeviceId);
   const executionDevice = executionDevices.find((d) => d.deviceId === executionDeviceId) ?? null;
   const canReadExecutionDevice = (id: string) =>
     !leadDeviceId || id === controllerDeviceId || controllerDevices?.some((device) => device.deviceId === id && device.online) === true;
-  const executionDeviceUnavailable = !!executionDeviceId
-    && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId));
+  const sshAgentDeviceUnsupported = sshRemote === true && agentDeviceId !== null;
+  const executionDeviceUnavailable = sshAgentDeviceUnsupported
+    || (!!executionDeviceId && (!executionDevice?.supported || !canReadExecutionDevice(executionDeviceId)));
+  const executionModelHostId = open && !inactiveTeamMember && executionDeviceId && !executionDeviceUnavailable
+    && !executionRunsHere && executionDevice?.supportsAgentDevice ? executionDeviceId : undefined;
+  const executionRouteDevices = useModelRouteDevices({
+    controlledDeviceId: executionModelHostId,
+    leadAgentDeviceId: executionModelHostId ? agentDeviceId : null,
+  });
+  const executionCatalogHostDeviceId = executionModelHostId ? executionRouteDevices.catalogHostDeviceId : undefined;
+  const catalogDeviceId = modelCatalogKey(deviceId, executionDeviceId ? executionCatalogHostDeviceId : catalogHostDeviceId);
   directoryTargetRef.current = { deviceId: executionDeviceId, open: open && !executionDeviceUnavailable, pickerOpen: directoryPickerOpen && !executionDeviceUnavailable };
   const executionProjectScope = JSON.stringify([owner, executionDeviceId]);
   const readExecutionProjects = open && !inactiveTeamMember && !!executionDeviceId && !executionRunsHere && !executionDeviceUnavailable;
@@ -706,7 +726,7 @@ function CreateWorkerPopoverForm({
   const agentDevices = executionRunsHere
     ? localExecutionAgentDevices ?? []
     : executionDeviceId
-      ? executionAgentDevices?.deviceId === executionDeviceId ? executionAgentDevices.devices : []
+      ? (executionModelHostId && executionRouteDevices.devices) || []
       : remoteAgentDevices;
   const companionPickerEnabled = !leadDeviceId && !sshRemote;
   useEffect(() => {
@@ -715,10 +735,10 @@ function CreateWorkerPopoverForm({
   }, [companionPickerEnabled, open]);
   const recheckingMember = teamMember?.context.recheckMembers?.has(teamMember.member.id) === true;
   useEffect(() => {
-    if (!recheckingMember && (!open || !companionPickerEnabled)) {
+    if (!recheckingMember && sshRemote !== true && (!open || !companionPickerEnabled)) {
       patchDraft({ selectedBotKey: null });
     }
-  }, [companionPickerEnabled, open, patchDraft, recheckingMember]);
+  }, [companionPickerEnabled, open, patchDraft, recheckingMember, sshRemote]);
   const excludedBotKeySet = useMemo(() => {
     const set = new Set<string>();
     const addKey = (raw: string | null | undefined) => {
@@ -955,7 +975,7 @@ function CreateWorkerPopoverForm({
       : undefined,
     [pluginEnginesAllowed, visiblePluginEngines, agentLocationSelectable, pickerPluginEngines.hasSources, pickerPluginEngines.readCatalogue, activePluginEngine, setModelSelectionStatus, rememberRoleEdit],
   );
-  const modelGroupsAllowed = open && !executionDeviceUnavailable
+  const modelGroupsAllowed = open && !sshRemote && !executionDeviceUnavailable
     && (!leadDeviceId || taskHostCaps?.supportsOrcaWorkerModelGroup === true)
     && (!executionDeviceId || executionDevice?.supportsModelGroup === true);
   const localModelGroups = useModelGroups(modelGroupsAllowed && !workerHostDeviceId);
@@ -965,6 +985,7 @@ function CreateWorkerPopoverForm({
     ? {
         config: modelGroupsConfig,
         active: modelGroup ? { type: 'route', id: modelGroup } : null,
+        memberPinned: !modelGroup,
         taskEffort: {
           value: routeTaskEffort ?? null,
           onChange: (next) => {
@@ -1019,7 +1040,7 @@ function CreateWorkerPopoverForm({
       providersLoading,
       providersError,
       providersUnsupported: deviceId ? remoteProviders.unsupported : false,
-      selectedSource: !deviceId && !leadDeviceId && !sshRemote && providerSource
+      selectedSource: !deviceId && !workerHostDeviceId && !sshRemote && providerSource
         ? { providerId: providerSource, modelId: model }
         : undefined,
       excludeSubscriptionDirect: sshRemote === true,
@@ -1032,7 +1053,6 @@ function CreateWorkerPopoverForm({
     activeCaps,
     agent,
     deviceId,
-    leadDeviceId,
     model,
     providerSource,
     providers,
@@ -1041,6 +1061,7 @@ function CreateWorkerPopoverForm({
     remoteProviders.unsupported,
     sshRemote,
     visibilityVersion,
+    workerHostDeviceId,
   ]);
   const currentModel = activeModels.find((m) => m.id === model);
   const modelCatalogLoading = executionDeviceUnavailable || activeCapabilitiesState.loading || providersLoading;
@@ -1286,11 +1307,17 @@ function CreateWorkerPopoverForm({
     if (editingTeamMember) return;
     setExecutionOptions(null);
     if (!open || !executionDevicesEnabled) return;
+    if (isScopedPeer(leadDeviceId)) {
+      setExecutionOptions({ source: executionOptionsSource, devices: EMPTY_EXECUTION_DEVICES });
+      return;
+    }
     let disposed = false;
     const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI?.localDb?.orcaWorkflows;
     void Promise.all([
       workflows?.listExecutionDevices?.(),
-      Promise.resolve().then(() => workflows?.getCollaborationSettings?.()).catch(() => null),
+      workflows?.getCollaborationSettings
+        ? readCollaborationSettingsForDevice(leadDeviceId, () => workflows.getCollaborationSettings())
+        : Promise.resolve(null),
     ])
       .then(([value, settings]) => {
         if (!disposed) setExecutionOptions({
@@ -1306,20 +1333,6 @@ function CreateWorkerPopoverForm({
       disposed = true;
     };
   }, [editingTeamMember, executionDevicesEnabled, executionOptionsSource, leadDeviceId, open]);
-
-  useEffect(() => {
-    if (!open || inactiveTeamMember || !executionDeviceId || executionDeviceUnavailable || executionRunsHere || !executionDevice?.supportsAgentDevice) return;
-    let disposed = false;
-    void window.electronAPI.deviceLink.invoke(executionDeviceId, ORCA_REMOTE_WORKER_MODELS_CHANNEL, [{}])
-      .then((value) => {
-        const locations = (value as { locations?: Array<{ agentDeviceId: string; name: string }> }).locations ?? [];
-        if (!disposed) setExecutionAgentDevices({ deviceId: executionDeviceId,
-          devices: locations.filter(location => remoteAgentDevices?.some(device => device.deviceId === location.agentDeviceId))
-            .map(location => ({ deviceId: location.agentDeviceId, name: location.name })) });
-      })
-      .catch(() => { if (!disposed) setExecutionAgentDevices({ deviceId: executionDeviceId, devices: [] }); });
-    return () => { disposed = true; };
-  }, [executionDevice?.supportsAgentDevice, executionDeviceId, executionDeviceUnavailable, executionRunsHere, inactiveTeamMember, open, remoteAgentDevices]);
 
   const hostPrefs =
     !leadDeviceId || (remoteRoles?.deviceId === leadDeviceId && remoteRoles.memory === 'host');
@@ -1341,12 +1354,31 @@ function CreateWorkerPopoverForm({
       setExecutionProjectSnapshot(undefined);
       const expectedPrefix = next ? `${next}:` : 'local:';
       const restored = !useCompanionDefaults && !previousModel ? roleDraftForRef.current(selectedRole, next) : null;
-      const modelPatch = previousModel ?? (restored?.values.restoredModelSelection ? {
+      const targetScope = next
+        ? workerModelSelectionScope(dataOwnerId, next === controllerDeviceId ? 'local' : next)
+        : modelSelectionScope;
+      const roleDefaults = editingTeam && !useCompanionDefaults && !previousModel && !selectedBotKey
+        ? teamRoleDraftDefaults(
+            teamMemberRef.current?.context.roleSettings,
+            selectedRole ?? draft.customRole,
+            targetScope,
+            false,
+          )
+        : null;
+      const { teamRoleSources: roleSources, ...roleModelDefaults } = roleDefaults ?? {};
+      const hasRoleModel = roleModelDefaults.agent !== undefined;
+      const modelPatch = previousModel ?? (hasRoleModel ? {
+        ...restored?.modelValues,
+        ...roleModelDefaults,
+        modelSelectionChosen: roleModelDefaults.modelSelectionChosen ?? true,
+        restoredModelSelection: roleModelDefaults.restoredModelSelection ?? true,
+      } : restored?.values.restoredModelSelection ? {
         ...restored.modelValues,
+        ...roleModelDefaults,
         modelSelectionChosen: restored.values.modelSelectionChosen,
         restoredModelSelection: true,
       } : null);
-      const sources = [...(previousModel?.teamRoleSources ?? [])];
+      const sources = [...(previousModel?.teamRoleSources ?? roleSources ?? [])];
       if (draft.teamRoleSources?.includes('permission')) sources.push('permission');
       setModelSelectionStatus(modelPatch?.modelSelectionChosen ?? false, modelPatch?.restoredModelSelection ?? false);
       patchDraft({
@@ -1354,8 +1386,9 @@ function CreateWorkerPopoverForm({
           pluginEngine: null, pluginEngineOrigin: null, modelGroup: null, modelGroupOrigin: null,
           agentDeviceId: next ? null : leadAgentDeviceIdRef.current,
           providerSource: next || (leadDeviceId && !hostPrefs) ? null : prefs[agent].providerId,
+          ...roleModelDefaults,
         }),
-        modelSettingsEdited: previousModel?.modelSettingsEdited,
+        modelSettingsEdited: previousModel?.modelSettingsEdited ?? roleModelDefaults.modelSettingsEdited,
         ...(editingTeam ? { teamRoleSources: sources.length ? sources : undefined } : {}),
         executionDeviceId: next,
         selectedBotKey: selectedBotKey?.startsWith(expectedPrefix) ? selectedBotKey : null,
@@ -1363,8 +1396,8 @@ function CreateWorkerPopoverForm({
         remoteDir: '',
       });
     },
-    [agent, draft, executionDeviceId, hostPrefs, leadDeviceId, modelSnapshotFormId, modelSnapshots, patchDraft,
-      prefs, selectedBotKey, selectedRole, setModelSelectionStatus],
+    [agent, controllerDeviceId, dataOwnerId, draft, executionDeviceId, hostPrefs, leadDeviceId, modelSelectionScope,
+      modelSnapshotFormId, modelSnapshots, patchDraft, prefs, selectedBotKey, selectedRole, setModelSelectionStatus],
   );
 
   useEffect(() => {
@@ -1409,6 +1442,7 @@ function CreateWorkerPopoverForm({
 
   useEffect(() => {
     if (!open || !prefsRestored || !modelGroup || !modelGroupsLoaded) return;
+    if (sshRemote === true && modelGroupOrigin === 'restored') return;
     if (modelGroupsAllowed && modelGroupResolved) return;
     if (attachedSourceRoute && (modelGroupOrigin === 'lead' || modelGroupOrigin === 'restored')) {
       patchDraft({ modelGroup: null, modelGroupOrigin: null });
@@ -1575,8 +1609,6 @@ function CreateWorkerPopoverForm({
         return;
       }
       patchDraft({ model: modelId });
-      const available = activeModels.find((m) => m.id === modelId);
-      if (!available) return;
       const effortSourceId =
         narrowed ?? effectiveSourceIdForModel(routableProviders, null, modelId, agent);
       const effortSourceProvider = effortSourceId
@@ -1585,7 +1617,10 @@ function CreateWorkerPopoverForm({
       const sourceEntry = effortSourceProvider
         ? getModel(effortSourceProvider, modelId, agent)
         : undefined;
+      const available = activeModels.find((m) => m.id === modelId);
+      if (!available && !sourceEntry?.efforts) return;
       const effortMeta = sourceEntry?.efforts ? sourceEntry : available;
+      if (!effortMeta) return;
       const validEfforts: readonly string[] = effortMeta.efforts;
       const remembered =
         reconciledEffort ??
@@ -1665,13 +1700,15 @@ function CreateWorkerPopoverForm({
       agentLocationSelectable && agentDevices && (agentDevices.length > 0 || !!executionDeviceId)
         ? {
             devices: agentDevices,
-            catalogHostDeviceId: executionDeviceId ? undefined : catalogHostDeviceId,
+            catalogHostDeviceId: executionDeviceId ? executionCatalogHostDeviceId : catalogHostDeviceId,
             selectedDeviceId: agentDeviceId,
             ...(workerHostDeviceId ? { homeDeviceId: workerHostDeviceId } : { localModelMemory: pickerModelMemory(null) }),
+            ...(executionModelHostId && executionDevice?.name ? { homeDeviceName: executionDevice.name } : {}),
             deviceModelMemory: pickerModelMemory,
           }
         : undefined,
-    [agentDeviceId, agentLocationSelectable, workerHostDeviceId, agentDevices, executionDeviceId, catalogHostDeviceId, pickerModelMemory],
+    [agentDeviceId, agentLocationSelectable, workerHostDeviceId, agentDevices, executionDeviceId, executionCatalogHostDeviceId,
+      catalogHostDeviceId, executionModelHostId, executionDevice?.name, pickerModelMemory],
   );
   const agentDeviceName = agentDeviceId
     ? (agentDevices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
@@ -1961,7 +1998,7 @@ function CreateWorkerPopoverForm({
   );
   const restoredPluginLocationBlocked =
     pluginEngineOrigin === 'restored' && !!activePluginEngine && agentLocationUnsendable;
-  const savedModelUnavailable = prefsRestored && (
+  const savedModelUnavailable = prefsRestored && !sshAgentDeviceUnsupported && (
     remoteEffortUnavailable
     || restoredPluginEngineUnavailable
     || leadPluginEngineRestricted
@@ -2154,7 +2191,7 @@ function CreateWorkerPopoverForm({
       remoteDirMode,
       agentLocationSelectable,
       activePluginEngine,
-      attachedSourceRoute: modelGroupsAllowed ? attachedSourceRoute : null,
+      modelGroupsAllowed,
       usingCompanionDefaults,
       submitProviderId,
       submitEffort,
@@ -2188,7 +2225,8 @@ function CreateWorkerPopoverForm({
       : projectEnabled && project.explicitSelection && project.failed ? t('orca.workerProject.loadFailed')
         : projectEnabled && !project.dialogueSelected && project.context?.selected.exists === false ? t('orca.workerProject.missingDirectory')
           : savedModelUnavailable ? t(followsRemoteDefault ? 'settings.collaboration.remoteWorkerModelUnavailable' : 'orca.createWorker.savedModelUnavailable')
-            : undefined;
+            : creationIssue === 'model' && !modelCatalogLoading && !pluginEngineLoading && !customModelGroupLoading
+              ? t('orca.teamView.favorites.fix.model') : undefined;
     reportTeamMember(preparedMemberId, {
       missingCompanionGoal: creationIssue === 'companionGoal',
       warning,
@@ -2434,7 +2472,7 @@ function CreateWorkerPopoverForm({
       onNavigateToProviders: leadDeviceId || executionDeviceId || isSidebarWindow()
         ? undefined
         : (target) => {
-            onClose();
+            dismissPopover();
             navigate(providersSettingsPath(target));
           },
       modelMemory,
@@ -2455,8 +2493,38 @@ function CreateWorkerPopoverForm({
       supportsWorkerPermissionModeSelection,
       pluginEngineModes: activePluginEngine?.engine.permissionModes,
     };
+  const sshProjectUnsupported = sshRemote === true && !executionDeviceId
+    && (Boolean(draft.project.target) || draft.project.worktreeChecked);
+  const sshDeviceUnsupported = sshAgentDeviceUnsupported || (sshRemote === true && Boolean(executionDeviceId));
+  const sshCompanionUnsupported = sshRemote === true && Boolean(selectedBotKey);
+  const clearSshDevice = () => {
+    let nextPluginEngine = pluginEngine;
+    if (pluginEngine?.deviceId) {
+      const { deviceId: _deviceId, ...rest } = pluginEngine;
+      nextPluginEngine = rest;
+    }
+    patchDraft({
+      executionDeviceId: null, remoteDirMode: 'dialogue', remoteDir: '', agentDeviceId: null,
+      ...(nextPluginEngine !== pluginEngine ? { pluginEngine: nextPluginEngine } : {}),
+    });
+  };
   const workerFeedback = <>
       {permissionResetError && <ErrorNotice message={t(permissionResetError)} />}
+      {sshProjectUnsupported && <ErrorNotice
+        role="status"
+        message={t('orca.workerProject.fallbackDefault')}
+        actions={<Button size="sm" variant="secondary" tone="quiet" onClick={() => setProjectDraft(EMPTY_WORKER_PROJECT_DRAFT)}>{t('orca.workerProject.useDefault')}</Button>}
+      />}
+      {sshDeviceUnsupported && <ErrorNotice
+        role="status"
+        message={t('orca.teamView.favorites.fix.executionDevice')}
+        actions={<Button size="sm" variant="secondary" tone="quiet" onClick={clearSshDevice}>{t('orca.teamView.favorites.clearExecutionDevice')}</Button>}
+      />}
+      {sshCompanionUnsupported && <ErrorNotice
+        role="status"
+        message={t('orca.teamView.favorites.fix.companion')}
+        actions={<Button size="sm" variant="secondary" tone="quiet" onClick={() => selectCompanion(null)}>{t('orca.teamView.favorites.clearCompanion')}</Button>}
+      />}
       {projectCapabilityBlocked && <ErrorNotice
         role="status"
         message={t('orca.workerProject.remoteUnsupported')}
@@ -2540,6 +2608,14 @@ function CreateWorkerPopoverForm({
   const preparedFor = (values: WorkerDraftValues, id: string) => {
     if (rolePreferencesPending || values.awaitingRolePreferences) return null;
     if ((teamEnable?.remoteFirstTeam || teamEnable?.newTask?.recheckPermissionDefaults) && !permissionState && !values.permissionChosen) return null;
+    if (sshRemote === true && (
+      values.executionDeviceId !== null
+      || values.agentDeviceId !== null
+      || values.selectedBotKey !== null
+      || unsupportedSshWorkerModel(values)
+      || values.project.worktreeChecked
+      || values.project.target !== undefined
+    )) return null;
     const prepared = memberPreparations.get(id)?.prepared;
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'
       || prepared.values[key as keyof WorkerDraftValues] === values[key as keyof WorkerDraftValues]) ? prepared : null;
@@ -2587,6 +2663,10 @@ function CreateWorkerPopoverForm({
       ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
         && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
       : undefined,
+    providerId: leadModel?.providerId,
+    modelId: leadModel?.model,
+    agentDeviceId: leadAgentDeviceId,
+    modelGroup: leadModel?.modelGroup,
     modelLabel: teamLeadModelLabel,
     computer: {
       name: teamLeadName || leadComputerLabel,
@@ -2596,6 +2676,7 @@ function CreateWorkerPopoverForm({
     },
   };
   const teamEditorContext: TeamEditorContext | null = showTeam ? {
+    roleSettings: teamMemory.roleSettings,
     rememberRoleEdit: (id, edit) => updateTeamMemory((memory) => {
       const values = memory.draft?.members.find(member => member.id === id)?.values;
       if (!values) return memory;
@@ -2604,7 +2685,7 @@ function CreateWorkerPopoverForm({
     }),
     modelSnapshots,
     props: {
-      leadSessionId, deviceId: leadDeviceId, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
+      leadSessionId, deviceId: leadDeviceId, sshRemote, executionDevicesEnabled, projectSelectionEnabled, leadAgentDeviceId, actualLeadAgentDeviceId,
       remoteAgentDevices, catalogHostDeviceId, pluginEnginesEnabled, leadPermissionMode, leadModel,
       requireWorkerPermissionModeSupport, companionLaunchContext, appendTeam,
     },
@@ -2783,6 +2864,8 @@ function CreateWorkerPopoverForm({
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}
           existingMemberHostId={leadDeviceId ?? undefined}
+          existingLeadSessionId={appendTeam ? leadSessionId : undefined}
+          onOpenExistingMemberSession={appendTeam ? appendMemberOpenSession : undefined}
           draftMemoryScope={teamDraftScope}
           onDraftChange={setTeamDraft}
           devices={teamProgress?.canvas?.devices ?? teamDevices}
@@ -2824,7 +2907,11 @@ function CreateWorkerPopoverForm({
           modelLabel={(values, id) => preparedFor(values, id)?.modelLabel}
           projectName={(id) => memberPreparations.get(id)?.projectName}
           worktreeBranch={(id) => memberPreparations.get(id)?.worktreeBranch}
-          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id) ? t('orca.newTaskTeam.recheckMember') : undefined}
+          memberNotice={id => teamEnable?.newTask?.recheckMembers?.has(id)
+            ? t('orca.newTaskTeam.recheckMember')
+            : teamEnable?.newTask?.recheckProjectMembers?.has(id)
+              ? t('orca.newTaskTeam.recheckLeadProjectMember')
+              : undefined}
           memberWarning={id => memberPreparations.get(id)?.warning}
           memberNeedsGoal={id => memberPreparations.get(id)?.missingCompanionGoal === true}
           memberError={id => showPermissionConflicts && permissionConflicts.has(id) ? t('orca.teamView.permissionConflict') : undefined}
@@ -2932,6 +3019,8 @@ function CreateWorkerPopoverForm({
         deviceId: executionDeviceId,
         loading: executionProjects.loading,
         rows: executionProjectRows,
+        failed: executionProjects.status === 'error',
+        onRetry: () => executionProjectSnapshot?.retry(),
       }}
       title={t('orca.createWorker.remoteDirLabel', { device: executionDevice?.name })}
       confirmText={t('newChat.folderPicker.selectFolder')}
@@ -2955,7 +3044,7 @@ const LocalExecutionAgentDevices = memo(function LocalExecutionAgentDevices({
   return null;
 });
 
-type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string };
+type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string; retry: () => void };
 
 function RemoteExecutionProjectReader({
   scope, deviceId, deviceName, onChange,
@@ -2969,9 +3058,9 @@ function RemoteExecutionProjectReader({
     remoteProjectsStore.subscribe,
     () => remoteProjectsStore.wasDeviceExplicitlyRemoved(deviceId),
   );
-  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
+  const { projects, status, loading, retry } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
   useEffect(() => {
-    onChange({ scope, projects, status, loading });
-  }, [scope, projects, status, loading, onChange]);
+    onChange({ scope, projects, status, loading, retry });
+  }, [scope, projects, status, loading, retry, onChange]);
   return null;
 }

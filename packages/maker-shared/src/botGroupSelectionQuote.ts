@@ -1,6 +1,6 @@
 const INVISIBLE_GUARD = '\uFEFF';
 const HEAD_SEPARATOR = `: ${INVISIBLE_GUARD}`;
-const HEAD_LINE = new RegExp(`^> (.*?)${HEAD_SEPARATOR}(.*)$`);
+const HEAD_LINE = new RegExp(`^> (.*?)${HEAD_SEPARATOR}([^\\r\\n]*)$`);
 
 export const BOT_GROUP_SELECTION_QUOTE_MAX_CHARS = 4_000;
 
@@ -50,4 +50,10 @@ export function parseBotGroupSelectionQuotes(content: string): { quotes: BotGrou
 export function botGroupOwnWords(content: string): string {
   const { quotes, body } = parseBotGroupSelectionQuotes(content);
   return body.trim() ? body : quotes.map(quote => `${quote.authorName}: ${quote.text}`).join('\n');
+}
+
+export function botGroupSelectionQuoteDisplayText(content: string): string {
+  const { quotes, body } = parseBotGroupSelectionQuotes(content);
+  if (!quotes.length) return content;
+  return [...quotes.map(quote => `${quote.authorName}: ${quote.text}`), body].filter(Boolean).join('\n\n');
 }

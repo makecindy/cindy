@@ -236,6 +236,7 @@ function startService(overrides: Partial<AwayGuardServiceDeps> = {}) {
   const notifyFailure = vi.fn();
   const seedScreenLocked = vi.fn();
   let enabled = true;
+  let appearance: 'default' | 'black' = 'default';
   let screenLocked = false;
   let msSinceOwnerInput: number | null = Infinity;
   let needsDisplay = true;
@@ -245,6 +246,7 @@ function startService(overrides: Partial<AwayGuardServiceDeps> = {}) {
     notifyFailure,
     enabled: () => enabled,
     delaySeconds: () => 30,
+    cover: () => ({ appearance, customImageDataUrl: null }),
     screenLocked: () => screenLocked,
     seedScreenLocked,
     msSinceOwnerInput: () => msSinceOwnerInput,
@@ -257,6 +259,9 @@ function startService(overrides: Partial<AwayGuardServiceDeps> = {}) {
     seedScreenLocked,
     setEnabled: (value: boolean) => {
       enabled = value;
+    },
+    setAppearance: (value: 'default' | 'black') => {
+      appearance = value;
     },
     setScreenLocked: (value: boolean) => {
       screenLocked = value;
@@ -718,11 +723,13 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
     svc.setMsSinceOwnerInput(0);
     let enabled = true;
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({ enabled, delaySeconds: 30, appearance: 'default' }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      writeAppearance: vi.fn(),
+      writeCustomImage: vi.fn(),
     });
     const preview = vi
       .mocked(ipcMain.handle)

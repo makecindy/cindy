@@ -248,6 +248,8 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     workers.get(state.ref.proxySessionId) === state &&
     deps.isOwnerCurrent?.() !== false;
 
+  const confirmedRunning = (state: WorkerState) => current(state) && state.turnState === 'running';
+
   function persist(
     state: WorkerState,
     settled?: AwaitingReport,
@@ -421,11 +423,12 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       };
       if (scan.cursor === null) scan.terminalError = page?.terminal?.status === 'error';
       for (const item of Array.isArray(page?.items) ? page.items : []) {
-        if ((item.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) continue;
+        const meta = item.agentMeta as { parentUuid?: unknown; autoResume?: unknown; delivery?: unknown } | null;
+        if (meta?.parentUuid) continue;
         if (item.role === 'assistant' && typeof item.id === 'string' && !scan.reply) {
           scan.reply = { id: item.id, text: textOf(item.content).slice(-MAX_REPORT_CHARS) };
         } else if (item.role === 'user') {
-          if ((item.agentMeta as { autoResume?: unknown } | null)?.autoResume === true) continue;
+          if (meta?.autoResume === true) continue;
           if (typeof item.clientId === 'string' && inputs.has(item.clientId)) {
             return {
               id: scan.reply?.id ?? null,
@@ -437,6 +440,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
                 : {}),
             };
           }
+          if (meta?.delivery === 'steer') continue;
           scan.newerInput = true;
           scan.reply = null;
         }
@@ -848,8 +852,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     },
 
     untrack(proxySessionId: string): void {
+      const state = workers.get(proxySessionId);
       workers.delete(proxySessionId);
       if (workers.size === 0) schedule();
+      if (state && state.turnState !== 'idle') deps.onWorkerStateChanged(state.ref.leadSessionId);
     },
 
     isRemote(proxySessionId: string): boolean {
@@ -863,7 +869,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     isTurnRunning(proxySessionId: string, evidence: 'last-known' | 'confirmed' = 'last-known'): boolean {
       const state = workers.get(proxySessionId);
       if (!state) return false;
-      if (evidence === 'confirmed') return current(state) && state.turnState === 'running';
+      if (evidence === 'confirmed') return confirmedRunning(state);
       return state.turnState !== 'idle';
     },
 
@@ -877,6 +883,11 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
     workingDir(proxySessionId: string): string | null {
       return workers.get(proxySessionId)?.workingDir ?? null;
+    },
+
+    runningLeadSessionIds(): string[] {
+      return [...workers.values()].flatMap(state =>
+        confirmedRunning(state) ? [state.ref.leadSessionId] : []);
     },
 
     isReachable(proxySessionId: string): boolean {

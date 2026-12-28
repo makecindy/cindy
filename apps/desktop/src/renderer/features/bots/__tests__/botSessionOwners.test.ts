@@ -557,3 +557,14 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     ], 'sess-shared')?.deviceId).toBe('new-mini');
   });
 });
+
+it('routes independent active topics through their own companion chat only', () => {
+  const bot = profile();
+  for (const id of ['one', 'two']) {
+    bot.sessions.push({ id, role: 'thread', status: 'active',
+      threadRoot: { rootSessionId: 's-main', rootClientId: 'root-' + id } } as BotProfile['sessions'][number]);
+    expect(botRouteForOwnedSession([bot], id)?.route).toBe('/bots/bot-a/session/s-main?thread=' + id);
+  }
+  bot.sessions.at(-1)!.threadLinkArchived = true;
+  expect(botRouteForOwnedSession([bot], 'two')?.route).toBe('/cc-agent/two');
+});

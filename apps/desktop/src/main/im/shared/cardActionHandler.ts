@@ -13,6 +13,7 @@ import type {
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
+import { isIpcError } from '../../../shared/ipc-errors';
 import { PluginEngineUnsupportedError } from '../../maker-host/engineKind';
 import {
   getSessionProvider,
@@ -22,7 +23,7 @@ import {
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
-import { readModelDisableOverrides } from '../../maker-host/model-disable-store';
+import { admitLocalPluginEngineSwitchTargetFromEngines } from '../../maker-ipc/pluginEngineLocalAdmission';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -31,6 +32,7 @@ import {
 import { FBOT_DRAFT_TITLE } from './fbotTitle';
 import { resolvePending, lookupPending } from './pendingInteractions';
 import {
+  isControlProjectRemoved,
   listProjectsForControl,
   listSessionsForWorkspace,
   readSessionTitle,
@@ -307,14 +309,22 @@ export function createCardActionHandler(
         try {
           const engines = agentDeviceId
             ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
-            : await listPluginEngineViewsForAdmission(targetProviderId);
-          const admitted = admitPluginEngineSwitchTarget(
-            { providerId: targetProviderId, model: modelId, effort },
-            engines,
-            agentDeviceId ? undefined : readModelDisableOverrides(),
-          );
+            : await listPluginEngineViewsForAdmission(targetProviderId, modelId);
+          const admitted = agentDeviceId
+            ? admitPluginEngineSwitchTarget(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+                undefined,
+              )
+            : admitLocalPluginEngineSwitchTargetFromEngines(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+              );
           admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
         } catch (error) {
+          if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
+            return '模型列表暂无法确认，已保留所选模型，稍后刷新重试。';
+          }
           return error instanceof Error ? error.message : String(error);
         }
       }
@@ -935,6 +945,11 @@ export function createCardActionHandler(
         desiredFastMode: desktopPrefs.fastMode ?? false,
       },
     );
+    if (await isControlProjectRemoved(workingDir)) {
+      log.warn('control:new project is no longer available; refreshing the picker');
+      await handleControlBack(im, event);
+      return;
+    }
     const routeFastMode = route.fastMode ?? desktopPrefs.fastMode;
     const routeEffort: Effort | undefined =
       route.model === desktopPrefs.model
@@ -1218,6 +1233,10 @@ export function createCardActionHandler(
       }
       if (!workingDir) {
         log.warn('project:pick missing workingDir — ignoring');
+        return;
+      }
+      if (await isControlProjectRemoved(workingDir)) {
+        await patchProjectCard(im, event.messageId, projectUi.switchFailed(displayName));
         return;
       }
       let isDirectory = false;

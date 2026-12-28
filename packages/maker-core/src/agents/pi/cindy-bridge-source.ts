@@ -1,10 +1,13 @@
+import { SNAPSHOT_TASK_ACTIONS } from '../shared/snapshot-checkout-text.js';
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
+import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_CACHE_RECOVERY_SOURCE } from './cache-recovery-source.js';
 import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
 import { PI_NATIVE_TOOL_CATALOG_SOURCE } from './native-tool-catalog-source.js';
 import { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
+import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
 import {
   compactModelRequestForPlugin,
   lifecyclePayloadForPlugin,
@@ -587,6 +590,8 @@ function bashCommandMutatesPiPackages(input: unknown): boolean {
   if (!input || typeof input !== 'object') return false;
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return false;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => bashCommandMutatesPiPackages({ command: reading }))) return true;
   const variables = new Map<string, string>();
   for (const words of bashStaticCommandSegments(command)) {
     if (bashStaticCommandMutatesPiPackages(words, variables)) return true;
@@ -1140,6 +1145,14 @@ function bashInputReadEvidence(input: unknown): BashInputReadEvidence {
   if (!input || typeof input !== 'object') return { targets: [], unresolved: false };
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return { targets: [], unresolved: false };
+  const evidence = [command, ...alternateDollarQuoteReadings(command)].map(bashCommandInputReadEvidence);
+  return {
+    targets: [...new Set(evidence.flatMap((reading) => reading.targets))],
+    unresolved: evidence.some((reading) => reading.unresolved),
+  };
+}
+
+function bashCommandInputReadEvidence(command: string): BashInputReadEvidence {
   const parsed = parseShellInputRedirections(command);
   const globBudget = bashGlobBudget();
   let unresolved = parsed.hasUnresolvedTarget;
@@ -2896,11 +2909,19 @@ interface ResolvedMcpGatewayCall {
 }
 
 class McpBridgeError extends Error {
-  constructor(message: string, readonly invalidParams = false) { super(message); }
+  constructor(
+    message: string,
+    readonly invalidParams = false,
+    readonly diagnosticKey = message,
+  ) { super(message); }
 }
 
 function safeMcpFailure(error: unknown): string {
   return error instanceof McpBridgeError ? error.message : 'unexpected error';
+}
+
+function safeMcpFailureKey(error: unknown): string {
+  return error instanceof McpBridgeError ? error.diagnosticKey : 'unexpected error';
 }
 
 function isLoopbackMcpHostname(hostname: string): boolean {
@@ -3124,8 +3145,12 @@ class McpHttpClient {
     if (this.server.remote && this.startupDeadlineAt !== null
       && (method === 'initialize' || method === 'notifications/initialized' || method === 'tools/list')) {
       const elapsed = Date.now() - (this.startupDeadlineAt - this.startupBudgetMs);
-      return new McpBridgeError('startup timed out during ' + method + ' after ' + elapsed
-        + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)');
+      return new McpBridgeError(
+        'startup timed out during ' + method + ' after ' + elapsed
+          + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)',
+        false,
+        'startup timed out during ' + method,
+      );
     }
     return new McpBridgeError(fallback);
   }
@@ -3304,7 +3329,7 @@ class McpHttpClient {
   private async readResponse(res: Response, id: number): Promise<any> {
     const contentType = res.headers.get('content-type') ?? '';
     if (!res.ok) {
-      if (res.status === 404 && this.sessionId) this.needsReconnect = true;
+      if ((res.status === 404 || res.status === 410) && this.sessionId) this.needsReconnect = true;
       // 远端错误体可能回显 Authorization / API key，绝不拼进 Pi stderr。
       void res.body?.cancel().catch(() => {});
       throw new McpBridgeError('HTTP ' + res.status);
@@ -3520,6 +3545,7 @@ class CindyMcpGateway {
     { kind: 'listing'; tools: Array<Record<string, unknown>> } | { kind: 'schemaless' }
   >();
   private readonly unavailableServers = new Map<string, string>();
+  private readonly lastReconnectFailure = new Map<string, string>();
   private readonly clients = new Map<string, McpHttpClient>();
   private readonly reconnectors = new Map<string, () => Promise<{ client: McpHttpClient; tools: any[] }>>();
   private readonly reconnecting = new Map<string, Promise<void>>();
@@ -3633,6 +3659,7 @@ class CindyMcpGateway {
     this.clients.set(serverName, client);
     if (previous && previous !== client) void previous.close();
     this.unavailableServers.delete(serverName);
+    this.lastReconnectFailure.delete(serverName);
     for (const rawTool of tools) {
       if (!rawTool || typeof rawTool !== 'object' || typeof rawTool.name !== 'string' || !rawTool.name) {
         continue;
@@ -3682,6 +3709,7 @@ class CindyMcpGateway {
     this.reconnectors.delete(serverName);
     this.reconnecting.delete(serverName);
     this.unavailableServers.delete(serverName);
+    this.lastReconnectFailure.delete(serverName);
     this.innerListingCache.delete(serverName);
     this.serverDisplayNames.delete(serverName);
   }
@@ -3696,6 +3724,7 @@ class CindyMcpGateway {
     this.reconnectors.clear();
     this.reconnecting.clear();
     this.unavailableServers.clear();
+    this.lastReconnectFailure.clear();
     this.innerListingCache.clear();
     this.serverDisplayNames.clear();
   }
@@ -3711,10 +3740,24 @@ class CindyMcpGateway {
     let pending = this.reconnecting.get(serverName);
     if (!pending) {
       pending = this.reconnectors.get(serverName)!().then(({ client, tools, displayName }) => {
+        const hadFailure = !this.disposed && this.lastReconnectFailure.has(serverName);
         this.add(serverName, client, tools, displayName);
+        if (hadFailure) {
+          console.warn('[cindy-bridge] reconnect ' + serverName + ' recovered (' + tools.length + ' tools)');
+        }
       }).catch((error) => {
-        this.markUnavailable(serverName, safeMcpFailure(error));
-        throw new McpBridgeError('reconnect failed: ' + safeMcpFailure(error));
+        const reason = safeMcpFailure(error);
+        if (!this.disposed) {
+          this.markUnavailable(serverName, reason);
+          const isCancelled = (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError')
+            || (error instanceof McpBridgeError && error.message === 'request cancelled');
+          const failureKey = safeMcpFailureKey(error);
+          if (!isCancelled && this.lastReconnectFailure.get(serverName) !== failureKey) {
+            this.lastReconnectFailure.set(serverName, failureKey);
+            console.warn('[cindy-bridge] reconnect ' + serverName + ' failed: ' + reason);
+          }
+        }
+        throw new McpBridgeError('reconnect failed: ' + reason);
       }).finally(() => { this.reconnecting.delete(serverName); });
       this.reconnecting.set(serverName, pending);
     }
@@ -4251,6 +4294,13 @@ class CindyMcpGateway {
           ? { name: resolved.helperCommand, args: resolved.args } : resolved.args,
       }, signal);
     } catch (error) {
+      if (error instanceof McpBridgeError && /^HTTP (?:404|410)$/.test(error.message)
+        && resolved.tool.client.needsReconnect) {
+        try {
+          await this.recover(resolved.tool.serverName, signal);
+        } catch {
+        }
+      }
       throw new Error(
         'MCP tool ' + resolved.tool.serverName + '/' + resolved.tool.name + ' failed: ' +
         safeMcpFailure(error) + (resolved.tool.client.needsReconnect
@@ -4842,6 +4892,8 @@ function registerCindyQuestionTool(pi: any): void {
         throw new Error('Provide one to three distinct questions with optional distinct answer choices.');
       }
       if (ctx.hasUI === false || !ctx.ui) throw new Error('Question UI is unavailable in this runtime.');
+      const permission = await ctx.ui.input(PERMISSION_TITLE, JSON.stringify({ toolName: 'cindy:ask_user_question_preflight' }));
+      if (permission !== PERMISSION_ALLOW) throw new Error(permissionDenialReason(permission));
       const answers: Record<string, string> = {};
       let cancelled = false;
       for (const q of questions) {
@@ -4910,7 +4962,7 @@ function lunaChatToolPayload(payload, model) {
   if (model?.api !== 'openai-completions' || !Array.isArray(payload?.tools)
       || typeof payload.reasoning_effort !== 'string' || !payload.reasoning_effort || payload.reasoning_effort === 'none') return payload;
   const id = payload.model ?? model.id;
-  if (typeof id !== 'string' || !/(^|\/)gpt-6-luna(?:\[1m\])?$/.test(id)
+  if (typeof id !== 'string' || !/(^|[/.])gpt-6-luna(?:\[1m\])?$/i.test(id)
       || !payload.tools.some(tool => tool?.type === 'function')) return payload;
   return { ...payload, reasoning_effort: 'none' };
 }
@@ -5248,6 +5300,28 @@ export default async function cindyBridge(piApi: any) {
     ? createCindyGuestToolGate(piApi, [${JSON.stringify(CINDY_SUBAGENT_TOOL_NAME)}])
     : null;
   const pi = guestToolGate ? guestToolGate.pi : piApi;
+  if (process.env.CINDY_PI_TURN_TOOL_POLICY && !CINDY_HOSTED && !localHostToolsOnly
+    && !currentPermissionState().reviewOnly) {
+    pi.on('context_with_system', (event: any) => {
+      const messages = event.messages.map((message: any) => {
+        if (message.role !== 'user' || !Number.isFinite(message.timestamp)) return message;
+        const start = new Date(message.timestamp);
+        const offset = -start.getTimezoneOffset();
+        const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
+        const minutes = String(Math.abs(offset) % 60).padStart(2, '0');
+        const wallTime = new Date(start.getTime() + offset * 60_000);
+        if (!Number.isFinite(wallTime.getTime())) return message;
+        const local = wallTime.toISOString().slice(0, 19);
+        const time = local + (offset < 0 ? '-' : '+') + hours + ':' + minutes;
+        const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+        return {
+          ...message,
+          content: [...content, { type: 'text', text: 'Current local time at the start of this turn: ' + time }],
+        };
+      });
+      return { messages };
+    });
+  }
   const taskSystemPromptFile = process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE;
   const limitSkillPromptDescriptions = ${limitSkillPromptDescriptions.toString()};
   // switch_session reloads extensions. Keep the launch path in this Pi only;
@@ -5359,6 +5433,10 @@ export default async function cindyBridge(piApi: any) {
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
   const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const snapshotCheckoutHint = 'The read-only snapshot limits plugin calls and web access and cannot control desktop apps. '
+    + 'Try approved project queries first for external reads. Call cindy_request_worktree with {} for ${SNAPSHOT_TASK_ACTIONS}, '
+    + 'or when the request requires local commands/scripts, local plugins or local MCP servers. No edit or Git commit is required. '
+    + 'Never bypass a denial or retry an empty remote lookup. Tool and OS desktop permissions still apply.';
   const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
   if (imWorktreeToken) {
     pi.on('session_start', () => {
@@ -5376,6 +5454,7 @@ export default async function cindyBridge(piApi: any) {
           const reply = await ctx.ui.input('cindy:project-query:' + imWorktreeToken, JSON.stringify(params));
           const result = JSON.parse(reply || '{}');
           if (signal?.aborted || !result?.text) throw new Error('Project query unavailable');
+          if (result.isError === true) throw new Error(result.text);
           return { content: [{ type: 'text', text: result.text }], details: {} };
         },
       });
@@ -5383,7 +5462,9 @@ export default async function cindyBridge(piApi: any) {
     pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
-      description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+      description: snapshotQuery
+        ? snapshotCheckoutHint + ' After success end this turn immediately without replying. The host will continue the request in an isolated worktree.'
+        : 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
         if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
@@ -5402,6 +5483,139 @@ export default async function cindyBridge(piApi: any) {
   const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
   const googleThoughtSignatureRepairIds = new Set<string>();
   let googleMergeRejectedRecovery = false;
+  const stripNulText = (text: string): string =>
+    text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+  const stripNulFromStructuredValue = (value: any): any => {
+    if (typeof value === 'string') return stripNulText(value);
+    if (Array.isArray(value)) {
+      let changed = false;
+      const next = value.map((item: any) => {
+        const cleaned = stripNulFromStructuredValue(item);
+        if (cleaned !== item) changed = true;
+        return cleaned;
+      });
+      return changed ? next : value;
+    }
+    if (value && typeof value === 'object') {
+      let changed = false;
+      const next: any = {};
+      for (const key of Object.keys(value)) {
+        const item = value[key];
+        const cleaned = stripNulFromStructuredValue(item);
+        if (cleaned !== item) changed = true;
+        next[key] = cleaned;
+      }
+      return changed ? { ...value, ...next } : value;
+    }
+    return value;
+  };
+  function stripNulFromContent(content: any): any {
+    if (typeof content === 'string') return stripNulText(content);
+    if (!Array.isArray(content)) return content;
+    let changed = false;
+    const next = content.map((block: any) => {
+      const cleaned = stripNulFromBlock(block);
+      if (cleaned !== block) changed = true;
+      return cleaned;
+    });
+    return changed ? next : content;
+  }
+  function stripNulFromBlock(block: any): any {
+    if (typeof block === 'string') return stripNulText(block);
+    if (!block || typeof block !== 'object' || Array.isArray(block)) return block;
+    let next = block;
+    if (typeof next.text === 'string') {
+      const text = stripNulText(next.text);
+      if (text !== next.text) next = { ...next, text };
+    }
+    if (typeof next.thinking === 'string') {
+      const thinking = stripNulText(next.thinking);
+      if (thinking !== next.thinking) next = { ...next, thinking };
+    }
+    if (next.type === 'tool_result' && next.content !== undefined) {
+      const content = stripNulFromContent(next.content);
+      if (content !== next.content) next = { ...next, content };
+    }
+    const functionResponse = next.functionResponse;
+    if (functionResponse && typeof functionResponse === 'object' && 'response' in functionResponse) {
+      const response = stripNulFromStructuredValue(functionResponse.response);
+      if (response !== functionResponse.response) {
+        next = { ...next, functionResponse: { ...functionResponse, response } };
+      }
+    }
+    return next;
+  }
+  function stripNulFromMessageList(messages: any): any {
+    if (!Array.isArray(messages)) return messages;
+    let changed = false;
+    const next = messages.map((message: any) => {
+      if (!message || typeof message !== 'object' || Array.isArray(message)) return message;
+      let updated = message;
+      if (typeof updated.content === 'string' || Array.isArray(updated.content)) {
+        const content = stripNulFromContent(updated.content);
+        if (content !== updated.content) updated = { ...updated, content };
+      }
+      if (typeof updated.output === 'string' || Array.isArray(updated.output)) {
+        const output = stripNulFromContent(updated.output);
+        if (output !== updated.output) updated = { ...updated, output };
+      }
+      if (Array.isArray(updated.parts)) {
+        let partsChanged = false;
+        const parts = updated.parts.map((part: any) => {
+          const cleaned = stripNulFromBlock(part);
+          if (cleaned !== part) partsChanged = true;
+          return cleaned;
+        });
+        if (partsChanged) updated = { ...updated, parts };
+      }
+      if (updated !== message) changed = true;
+      return updated;
+    });
+    return changed ? next : messages;
+  }
+  function stripNulFromProviderPayload(payload: any): any {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+    let next = payload;
+    for (const field of ['messages', 'contents']) {
+      const value = next[field];
+      if (!Array.isArray(value)) continue;
+      const cleaned = stripNulFromMessageList(value);
+      if (cleaned !== value) next = { ...next, [field]: cleaned };
+    }
+    if (typeof next.input === 'string') {
+      const cleaned = stripNulText(next.input);
+      if (cleaned !== next.input) next = { ...next, input: cleaned };
+    } else if (Array.isArray(next.input)) {
+      const cleaned = stripNulFromMessageList(next.input);
+      if (cleaned !== next.input) next = { ...next, input: cleaned };
+    }
+    for (const field of ['system', 'instructions', 'systemInstruction']) {
+      const value = next[field];
+      if (typeof value === 'string') {
+        const cleaned = stripNulText(value);
+        if (cleaned !== value) next = { ...next, [field]: cleaned };
+      } else if (Array.isArray(value)) {
+        const cleaned = stripNulFromContent(value);
+        if (cleaned !== value) next = { ...next, [field]: cleaned };
+      }
+    }
+    const config = next.config;
+    if (config && typeof config === 'object' && !Array.isArray(config)) {
+      const systemInstruction = config.systemInstruction;
+      if (typeof systemInstruction === 'string') {
+        const cleaned = stripNulText(systemInstruction);
+        if (cleaned !== systemInstruction) {
+          next = { ...next, config: { ...config, systemInstruction: cleaned } };
+        }
+      } else if (Array.isArray(systemInstruction)) {
+        const cleaned = stripNulFromContent(systemInstruction);
+        if (cleaned !== systemInstruction) {
+          next = { ...next, config: { ...config, systemInstruction: cleaned } };
+        }
+      }
+    }
+    return next;
+  }
   const substantiveUserEntry = (message: any): boolean => {
     if (!message || typeof message !== 'object') return false;
     if (message.role === 'bashExecution') return message.excludeFromContext !== true;
@@ -5640,6 +5854,105 @@ export default async function cindyBridge(piApi: any) {
     }
     return contents === payload.contents ? payload : { ...payload, contents };
   }
+  function fitToolRequest(payload: any, model: any) {
+    const window = model?.contextWindow;
+    if (!Number.isSafeInteger(window) || window <= 0) return payload;
+    const field = Array.isArray(payload?.messages) ? 'messages'
+      : Array.isArray(payload?.input) ? 'input' : Array.isArray(payload?.contents) ? 'contents' : null;
+    if (!field) return payload;
+    const rows = payload[field];
+    const toolBlock = (part: any) => part?.type === 'tool_result' || part?.functionResponse != null;
+    if (!rows.some((row: any) => row?.role === 'tool' || row?.type === 'function_call_output'
+        || (Array.isArray(row?.content) && row.content.some(toolBlock))
+        || (Array.isArray(row?.parts) && row.parts.some(toolBlock)))) return payload;
+
+    const config = field === 'contents' ? payload.config : undefined;
+    const ceiling = config?.maxOutputTokens ?? payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens;
+    const outputReserve = Math.min(Math.ceil(window / 8), 4096,
+      Number.isSafeInteger(ceiling) && ceiling > 0 ? ceiling : 4096);
+    const thinkingBudget = payload.thinking?.type === 'enabled' ? payload.thinking.budget_tokens : undefined;
+    const reserve = Number.isSafeInteger(thinkingBudget) && thinkingBudget > 0
+      ? Math.max(outputReserve, thinkingBudget + 1) : outputReserve;
+    function measure(messages: any[]) {
+      let images = 0;
+      let separatorAllowance = 0;
+      const json = JSON.stringify([
+        messages, payload.instructions, payload.system, payload.tools, payload.tool_choice,
+        payload.response_format, payload.text?.format, config?.systemInstruction, config?.tools,
+        config?.responseSchema, config?.responseJsonSchema,
+      ], (key, value) => {
+        if (key) separatorAllowance += 2;
+        if (value?.type === 'image_url' || value?.type === 'input_image' || value?.type === 'image'
+            || value?.inlineData?.mimeType?.startsWith?.('image/')) {
+          images++;
+          return null;
+        }
+        return value;
+      });
+      let units = json.length + separatorAllowance;
+      for (let i = 0; i < json.length; i++) if (json.charCodeAt(i) > 127) units += 7;
+      return Math.ceil(units / 4) + 1200 * images;
+    }
+    function withOutputLimit(request: any, remaining: number) {
+      if (!Number.isSafeInteger(ceiling) || ceiling <= remaining) return request;
+      if (config?.maxOutputTokens === ceiling) return { ...request, config: { ...config, maxOutputTokens: remaining } };
+      if (payload.max_output_tokens === ceiling) return { ...request, max_output_tokens: remaining };
+      if (payload.max_completion_tokens === ceiling) return { ...request, max_completion_tokens: remaining };
+      return { ...request, max_tokens: remaining };
+    }
+    const available = window - measure(rows);
+    if (available >= reserve) return withOutputLimit(payload, available);
+
+    const notice = '\n[Tool output shortened to fit context. Request a smaller range if needed.]';
+    function preview(text: string, limit: number) {
+      if (text.length * 2 <= limit) return text;
+      let cost = 0;
+      let end = 0;
+      for (let i = 0; i < text.length; i++) {
+        cost += text.charCodeAt(i) > 127 ? 8 : 1;
+        if (cost + notice.length + 1 <= limit * 4) end = i + 1;
+        if (cost > limit * 4) {
+          if (end && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+          return text.slice(0, end) + notice;
+        }
+      }
+      return text;
+    }
+    function project(limit: number) {
+      const content = (value: any): any => {
+        if (typeof value === 'string') return preview(value, limit);
+        if (!Array.isArray(value)) return value;
+        return value.map(block => typeof block?.text === 'string' && ['text', 'input_text', 'output_text'].includes(block.type)
+          ? { ...block, text: preview(block.text, limit) } : block);
+      };
+      return rows.map((row: any) => {
+        if (row?.role === 'tool') return { ...row, content: content(row.content) };
+        if (row?.type === 'function_call_output') return { ...row, output: content(row.output) };
+        if (Array.isArray(row?.content) && row.content.some(toolBlock)) {
+          return { ...row, content: row.content.map((block: any) => block?.type === 'tool_result'
+            ? { ...block, content: content(block.content) } : block) };
+        }
+        if (Array.isArray(row?.parts) && row.parts.some(toolBlock)) {
+          return { ...row, parts: row.parts.map((part: any) => {
+            const fn = part?.functionResponse;
+            if (!fn?.response) return part;
+            const response = { ...fn.response };
+            for (const key of ['output', 'error', 'result']) {
+              if (typeof response[key] === 'string') response[key] = preview(response[key], limit);
+            }
+            return { ...part, functionResponse: { ...fn, response } };
+          }) };
+        }
+        return row;
+      });
+    }
+    for (let limit = Math.max(32, Math.floor(window / 4)); ; limit = Math.max(32, Math.floor(limit / 2))) {
+      const messages = project(limit);
+      const remaining = window - measure(messages);
+      if (remaining >= reserve) return withOutputLimit({ ...payload, [field]: messages }, remaining);
+      if (limit === 32) return null;
+    }
+  }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
     const runtimeRequest = runtimeRequestModel();
@@ -5671,6 +5984,17 @@ export default async function cindyBridge(piApi: any) {
     next = completeChatToolHistory(next, model);
     next = boundedChatToolIds(next, model);
     next = lunaChatToolPayload(next, model);
+    next = stripNulFromProviderPayload(next);
+    const fitted = fitToolRequest(next, model);
+    if (fitted === null) {
+      try {
+        ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)}, 'overflow');
+      } finally {
+        ctx.abort();
+      }
+      return;
+    }
+    next = fitted;
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
@@ -5689,14 +6013,77 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
+  function projectToolResultText(message: any, tokenBudget: number) {
+    if (message?.role !== 'toolResult' || !Array.isArray(message.content)) return message;
+    const isText = (block: any) => block?.type === 'text' && typeof block.text === 'string';
+    const originalLength = message.content.reduce((total: number, block: any) =>
+      total + (isText(block) ? block.text.length : 0), 0);
+    if (originalLength * 2 <= tokenBudget) return message;
+
+    const asciiUnitsPerToken = 3;
+    const noticeReserve = 96 * asciiUnitsPerToken;
+    let remaining = tokenBudget * asciiUnitsPerToken;
+    let retained = 0;
+    for (const block of message.content) {
+      if (!isText(block)) continue;
+      for (const character of block.text) {
+        remaining -= character.charCodeAt(0) < 128 ? 1 : 2 * asciiUnitsPerToken * character.length;
+        if (remaining < 0) break;
+        if (remaining >= noticeReserve) retained += character.length;
+      }
+      if (remaining < 0) break;
+    }
+    if (remaining >= 0) return message;
+
+    const content = [];
+    let available = retained;
+    for (const block of message.content) {
+      if (!isText(block)) {
+        content.push(block);
+      } else if (available > 0) {
+        const kept = Math.min(available, block.text.length);
+        content.push(kept === block.text.length ? block : { ...block, text: block.text.slice(0, kept) });
+        available -= kept;
+      }
+    }
+    content.push({ type: 'text', text: '[Tool result truncated: showing text range [0, ' + retained +
+      ') of ' + originalLength + ' UTF-16 code units across text blocks. To retrieve more, query a smaller range, page or subset if supported.]' });
+    return { ...message, content };
+  }
+  function projectToolResults(messages: any[], ctx: any) {
+    const contextWindow = runtimeRequestModel()?.model?.contextWindow ?? ctx?.model?.contextWindow;
+    if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0 || !Array.isArray(messages)) return messages;
+    const tokenBudget = Math.floor(contextWindow / 4);
+    let projected = messages;
+    for (const [index, message] of messages.entries()) {
+      const next = projectToolResultText(message, tokenBudget);
+      if (next === message) continue;
+      if (projected === messages) projected = messages.slice();
+      projected[index] = next;
+    }
+    return projected;
+  }
+  pi.on('context_with_system', (event: any, ctx: any) => {
+    const messages = projectToolResults(event.messages, ctx);
+    if (messages !== event.messages) return { messages };
+  });
+  pi.on('session_before_compact', (event: any, ctx: any) => {
+    const preparation = event.preparation;
+    if (!preparation) return;
+    preparation.messagesToSummarize = projectToolResults(preparation.messagesToSummarize, ctx);
+    preparation.turnPrefixMessages = projectToolResults(preparation.turnPrefixMessages, ctx);
+  });
   pi.on('context', (event: any) => {
     googleThoughtSignatureRepairIds.clear();
     googleMergeRejectedRecovery = false;
     const filtered = filterRejectedToolCallsInContext(event?.messages);
-    if (!filtered) return undefined;
+    if (!filtered) {
+      const cleaned = stripNulFromMessageList(event?.messages);
+      return cleaned === event?.messages ? undefined : { messages: cleaned };
+    }
     for (const id of filtered.googleThoughtSignatureRepairIds) googleThoughtSignatureRepairIds.add(id);
     googleMergeRejectedRecovery = filtered.googleMerge;
-    return { messages: filtered.messages };
+    return { messages: stripNulFromMessageList(filtered.messages) };
   });
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean; directGhostCall?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
@@ -5711,6 +6098,10 @@ export default async function cindyBridge(piApi: any) {
   pi.on('message_end', (event: any) => {
     const message = event?.message;
     if (message?.role !== 'assistant' || message.stopReason !== 'error' || typeof message.errorMessage !== 'string') return;
+    if (${PI_REQUEST_BODY_LIMIT_400}.test(message.errorMessage)) {
+      return { message: { ...message, cindyCacheRecoveryHandled: true,
+        errorMessage: message.errorMessage.replace(/\bUpstream request failed:\s*/i, '') } };
+    }
     const terminal = normalizePiBalanceRejection(message.errorMessage);
     if (terminal) return { message: { ...message, errorMessage: terminal } };
   });
@@ -6021,7 +6412,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit);
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400});
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
@@ -6157,6 +6548,7 @@ export default async function cindyBridge(piApi: any) {
           permission.reviewReadPaths,
         )
       ) return;
+      if (snapshotQuery && imWorktreeToken) return { block: true, reason: snapshotCheckoutHint };
       return {
         block: true,
         reason: 'Cindy Review only permits read-only access to this task and its explicit artifacts.',
@@ -6403,6 +6795,11 @@ export default async function cindyBridge(piApi: any) {
     } catch {
       // Best-effort capture; tool results must never fail because observability did.
     }
+  });
+
+  pi.on('tool_result', (event: any) => {
+    const content = stripNulFromContent(event?.content);
+    return content === event?.content ? undefined : { content };
   });
 
   // ── MCP 桥 ────────────────────────────────────────────────────────────────

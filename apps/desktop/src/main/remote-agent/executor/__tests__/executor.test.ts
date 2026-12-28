@@ -11,7 +11,7 @@ import { execServerActions } from '../../controller/execServerRelay';
 import { handleExecMcpRequest } from '../ccMcp';
 import { credentialGrantFor, forgetCredentialGrants } from '../credentialGrants';
 import { RemoteExecutor, type ExecutorConfirmation, type RemoteExecutorOptions } from '../executor';
-import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction } from '../gate';
+import { EXECUTOR_APPROVAL_TTL_MS, ExecutorGate, executorGateModeFor, type ExecutorAction, type ExecutorGateMode } from '../gate';
 import type { PdfTextExtractor } from '../files';
 import type { GitCredentialHistory } from '../gitCredentials';
 import { cleanupWindowsMsysGroup, findWindowsGitBash, runOnce, ShellSession, truncateOutput } from '../shell';
@@ -28,7 +28,7 @@ let captured: string[];
 let opaque: number;
 
 function makeExecutor(
-  mode: ReturnType<typeof executorGateModeFor> = 'normal',
+  mode: ExecutorGateMode = 'normal',
   extra: {
     aliases?: Array<{ from: string; to: string }>;
     now?: () => number;
@@ -41,6 +41,7 @@ function makeExecutor(
     videoMaxBytes?: number;
     readTaskMedia?: RemoteExecutorOptions['readTaskMedia'];
     compactToolCatalog?: boolean;
+    imProjectQuery?: RemoteExecutorOptions['imProjectQuery'];
   } = {},
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: project, aliases: extra.aliases });
@@ -59,6 +60,7 @@ function makeExecutor(
     ...(extra.videoMaxBytes !== undefined ? { videoMaxBytes: extra.videoMaxBytes } : {}),
     ...(extra.readTaskMedia ? { readTaskMedia: extra.readTaskMedia } : {}),
     ...(extra.compactToolCatalog !== undefined ? { compactToolCatalog: extra.compactToolCatalog } : {}),
+    ...(extra.imProjectQuery ? { imProjectQuery: extra.imProjectQuery } : {}),
     capture: {
       beforeWrite: async (p) => {
         captured.push(p);
@@ -131,6 +133,47 @@ describe('workspace', () => {
     await executor.close();
   });
 
+  it('does not resolve every known directory synchronously when returning tool results', async () => {
+    vi.stubEnv('PATH', '');
+    const file = path.join(project, 'notes.txt');
+    fs.writeFileSync(file, `see ${file}\n`);
+    const measure = async (count: number) => {
+      const aliases = Array.from({ length: count }, (_, index) => {
+        const target = path.join(outside, `known-${count}-${index}`);
+        fs.mkdirSync(target);
+        return { from: `/Users/agent/known-${index}`, to: target };
+      });
+      const workspace = new ExecutorWorkspace({
+        workingDir: project,
+        aliases: [{ from: '/Users/agent/workspace', to: project }, ...aliases],
+      });
+      workspace.setVirtualRoot('/Users/agent');
+      const executor = new RemoteExecutor({
+        workspace,
+        gate: new ExecutorGate(workspace, 'normal'),
+        rgPath: RG,
+        tempDir: path.join(root, `shell-temp-${count}`),
+      });
+      await executor.callTool('BashOutput', { bash_id: 'missing' });
+      const native = vi.spyOn(fs.realpathSync, 'native');
+      try {
+        const result = await executor.callTool('Read', { file_path: '/Users/agent/workspace/notes.txt' });
+        const resolved = native.mock.calls.filter(([target]) => String(target).includes(`known-${count}-`)).length;
+        return { output: text(result), resolved };
+      } finally {
+        native.mockRestore();
+        await executor.close();
+      }
+    };
+
+    for (const count of [1, 40]) {
+      const { output, resolved } = await measure(count);
+      expect(output).toContain('/Users/agent/workspace');
+      expect(output).not.toContain(project);
+      expect(resolved).toBe(0);
+    }
+  });
+
   it('virtualizes PATH directories not already covered by an alias and expands ~ to the real home', () => {
     const covered = path.join(root, 'covered');
     const tools = path.join(covered, 'tools');
@@ -167,6 +210,18 @@ describe('workspace', () => {
 });
 
 describe('permission ceiling', () => {
+  it.each([
+    (next: string) => `echo $'\\''; ${next} #'`,
+    (next: string) => `echo $'\\'; ${next} #'`,
+  ])('splits commands by shell quote rules before full access checks (%#)', (build) => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command: build(command), cwd: project }).ok;
+    expect(exec('pwd')).toBe(true);
+    expect(exec('cat .env')).toBe(false);
+    expect(exec(`rm -rf ${outside}`)).toBe(false);
+  });
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -379,7 +434,14 @@ describe('permission ceiling', () => {
         command: `powershell -NoProfile -Command 'Remove-Item -Recurse -Force "${virtualParent}"'`,
       });
       expect(blockedPs.isError).toBe(true);
-      expect(text(blockedPs)).toContain(parentDir.replace(/\\/g, '/'));
+      const protectedPath = text(blockedPs).match(/protected path "([^"]+)"/)?.[1];
+      expect(protectedPath).toBeDefined();
+      if (process.platform === 'darwin') {
+        expect(path.isAbsolute(protectedPath!)).toBe(true);
+        expect(fs.realpathSync(protectedPath!)).toBe(parentDir);
+      } else {
+        expect(protectedPath).toBe(parentDir.replace(/\\/g, '/'));
+      }
     } finally {
       await mappedExecutor.close();
     }
@@ -433,6 +495,17 @@ describe('permission ceiling', () => {
         await fallbackExecutor.close();
       }
     }
+  });
+
+  it('reads backslashes in command names by shell rules in full mode', () => {
+    const gate = new ExecutorGate(new ExecutorWorkspace({ workingDir: project }), 'full', Date.now, {
+      confirmCredentials: true, homeDir: outside, shell: 'posix',
+    });
+    const allows = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(allows('\\ls')).toBe(true);
+    expect(allows('r\\m -rf build')).toBe(true);
+    expect(allows('r\\m -rf ~')).toBe(false);
+    expect(allows('ca\\t .env')).toBe(false);
   });
 });
 
@@ -774,6 +847,71 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Edit', { file_path: created, old_string: '', new_string: 'x' }))).toContain('created');
     expect(fs.readFileSync(created, 'utf8')).toBe('x');
     expect(text(await executor.callTool('Edit', { file_path: path.join(project, 'none.txt'), old_string: 'a', new_string: 'b' }))).toContain('does not exist');
+  });
+
+  it.each([
+    ['GBK', Buffer.from('6e616d650ac4e3bac30a', 'hex')],
+    ['Big5', Buffer.from('6e616d650aa741a66e0a', 'hex')],
+    ['Latin-1', Buffer.from('name\ncafé\n', 'latin1')],
+  ])('refuses to edit %s text instead of damaging it', async (_name, bytes) => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'legacy.txt');
+    fs.writeFileSync(file, bytes);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('not valid UTF-8');
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    expect(captured).toEqual([]);
+  });
+
+  it('refuses to edit a notebook that is not UTF-8', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'legacy.ipynb');
+    const bytes = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {},
+      cells: [{ id: 'c1', cell_type: 'markdown', source: 'café', metadata: {} }, { id: 'c2', cell_type: 'markdown', source: 'b', metadata: {} }] }), 'latin1');
+    fs.writeFileSync(file, bytes);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('NotebookEdit', { notebook_path: file, cell_id: 'c2', new_source: 'c' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('not valid UTF-8');
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+  });
+
+  it('keeps the BOM and non-ASCII text of a UTF-8 file it edits', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'bom.txt');
+    fs.writeFileSync(file, '\uFEFFname\n你好\n');
+    await executor.callTool('Read', { file_path: file });
+    expect((await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' })).isError).toBeUndefined();
+    expect(fs.readFileSync(file).equals(Buffer.from('\uFEFFtitle\n你好\n'))).toBe(true);
+  });
+
+  it.each([
+    ['single', '\ufeff甲\nold\r\n尾\n', 'old', 'new', '\ufeff甲\nnew\r\n尾\n'],
+    ['multiline', 'a\r\nb\nc\r\nd\n', 'b\r\nc', 'B\nC', 'a\r\nB\nC\r\nd\n'],
+    ['all', 'a\nold\r\nold\nend', 'old', '$&', 'a\n$&\r\n$&\nend'],
+    ['insert', 'a\r\nold\nend\r\nz\n', 'old', 'one\ntwo', 'a\r\none\ntwo\nend\r\nz\n'],
+    ['delete', 'a\nb\r\nc\nd\r\n', 'b\n', '', 'a\nc\nd\r\n'],
+    ['repeat', 'a\r\nb\nc\na\nb\r\nc', 'a\nb', 'X', 'X\nc\nX\r\nc'],
+    ['context', 'a\nb\r\nc\nd\r\n', 'a\nb\nc\n', 'a\nc\n', 'a\nc\nd\r\n'],
+    ['insert-two', 'head\r\nleft\nright\r\ntail\n', 'left\nright\n', 'left\nx\ny\nright\n',
+      'head\r\nleft\nx\ny\nright\r\ntail\n'],
+    ['middle-by-position', 'a\r\nkeep\nb\r\nend', 'a\nkeep\nb\n', 'keep\nB\n', 'keep\r\nB\nend'],
+    ['append', 'head\r\nnext\r\nlast\nend', 'end', 'end\nnew', 'head\r\nnext\r\nlast\nend\nnew'],
+    ['grow-middle', 'a\nb\r\nc\nd', 'a\nb\nc\n', 'a\nB\nx\nc\n', 'a\nB\r\nx\r\nc\nd'],
+    ['lf', 'a\nold\n', 'old', 'new', 'a\nnew\n'],
+    ['crlf', 'a\r\nold\r\n', 'old', 'one\ntwo', 'a\r\none\r\ntwo\r\n'],
+  ])('preserves untouched line endings during Edit: %s', async (kind, input, old_string, new_string, expected) => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'mixed.txt');
+    fs.writeFileSync(file, input);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('Edit', {
+      file_path: file, old_string, new_string, replace_all: kind === 'all' || kind === 'repeat',
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fs.readFileSync(file)).toEqual(Buffer.from(expected));
   });
 
   it('edits notebook cells by id', async () => {
@@ -1365,6 +1503,64 @@ describe('cindy_exec MCP endpoint', () => {
     expect((await handleExecMcpRequest(executor, 'POST', Buffer.from('{bad'))).status).toBe(400);
     const fetchCall = await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'WebFetch', arguments: { url: 'https://example.com' } } });
     expect(fetchCall.json.result).toMatchObject({ isError: true, content: [{ text: 'Unknown tool: WebFetch' }] });
+  });
+
+  it('enforces hard read-only project queries without confirmation or gate loosening', async () => {
+    const confirm = vi.fn(async () => true as const);
+    const query = { requested: false, imLazyWorktree: true };
+    const { executor, gate } = makeExecutor('readonly', { confirm, imProjectQuery: query });
+    const file = path.join(project, 'a.txt');
+    fs.writeFileSync(file, 'hello readonly');
+    fs.writeFileSync(path.join(project, '.env'), 'SECRET=value');
+    fs.writeFileSync(path.join(outside, 'outside.txt'), 'outside secret');
+
+    expect(executor.toolDefinitions().map((tool) => tool.name))
+      .toEqual(['Read', 'Glob', 'Grep', 'ReadDir', 'cindy_request_worktree']);
+    expect(gate.authorize({ kind: 'read', path: file }).ok).toBe(true);
+    expect(gate.authorize({ kind: 'write', path: file }).ok).toBe(false);
+    expect(gate.authorize({ kind: 'exec', command: 'echo hi', cwd: project }).ok).toBe(false);
+    gate.setMode('full');
+    expect(gate.getMode()).toBe('readonly');
+    expect(gate.authorize({ kind: 'write', path: file }).ok).toBe(false);
+    expect(await executor.confirm({ kind: 'write', path: file })).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+
+    for (const [name, args] of [
+      ['Bash', { command: 'echo hi' }],
+      ['BashOutput', { bash_id: 'missing' }],
+      ['KillShell', { shell_id: 'missing' }],
+      ['Write', { file_path: file, content: 'changed' }],
+      ['Edit', { file_path: file, old_string: 'hello', new_string: 'changed' }],
+      ['NotebookEdit', { notebook_path: file, new_source: 'changed' }],
+    ] as const) {
+      expect((await executor.callTool(name, args)).isError).toBe(true);
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe('hello readonly');
+    expect(confirm).not.toHaveBeenCalled();
+
+    expect(text(await executor.callTool('Read', { file_path: file }))).toContain('hello readonly');
+    expect((await executor.callTool('Read', { file_path: path.join(project, '.env') })).isError).toBe(true);
+    expect((await executor.callTool('Read', { file_path: path.join(outside, 'outside.txt') })).isError).toBe(true);
+    expect(text(await executor.callTool('Glob', { pattern: '*.txt', path: project }))).toContain('a.txt');
+    expect(text(await executor.callTool('Grep', { pattern: 'hello readonly', path: project }))).toContain('hello readonly');
+    expect(text(await executor.callTool('ReadDir', { path: project }))).toContain('a.txt');
+
+    await expect(executor.handle('fs.write', {
+      path: file, data: Buffer.from('changed').toString('base64'),
+    })).rejects.toMatchObject({ code: 'EACCES' });
+    await expect(executor.handle('fs.mkdir', { path: path.join(project, 'new-dir') }))
+      .rejects.toMatchObject({ code: 'EACCES' });
+    await expect(executor.handle('exec.run', { command: 'echo hi', cwd: project }))
+      .rejects.toMatchObject({ code: 'EACCES' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('hello readonly');
+    expect(fs.existsSync(path.join(project, 'new-dir'))).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+
+    const requested = await executor.callTool('cindy_request_worktree', {});
+    expect(requested.isError).not.toBe(true);
+    expect(text(requested)).toContain('End this turn immediately');
+    expect(query.requested).toBe(true);
+    await executor.close();
   });
 
   it('offers WebFetch when enabled and fetches private addresses only after the user confirms', async () => {

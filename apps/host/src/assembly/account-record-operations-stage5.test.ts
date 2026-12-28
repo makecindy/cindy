@@ -25,6 +25,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { DESKTOP_REMOTE_OUTBOX_TTL_MS } from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
 import { assembleAccountRecordOperations, type RecordCaller, type RecordOwner } from './account-record-operations-stage5.js';
 import { getTableConfig, type SQLiteTable } from 'drizzle-orm/sqlite-core';
+import { readShownCardClientIds } from '../../../desktop/src/main/git-context/shownCards.js';
 import { restoreAccountSession } from '../../../desktop/src/main/localDb/ipc/accountRecordActionsCore.js';
 
 function unexpected(): never { throw new Error('unexpected dependency'); }
@@ -448,6 +449,17 @@ test('an attachment edit is rejected before SQLite clears review metadata or upd
     { code: 'UNSUPPORTED_CAPABILITY' });
   assert.deepEqual(snapshot(), before);
   assert.equal(f.notifications(), 0);
+});
+
+test('an edit that adds a card stays findable when the account changes right after it is saved', async t => {
+  const f = await fixture(t);
+  f.a.sqlite.exec("UPDATE messages SET role = 'tool_result', content = '{}', created_at = 1");
+  const shown = () => readShownCardClientIds(f.a.db, 's', null, () => true);
+  assert.deepEqual(await shown(), new Map());
+  const pending = f.actions['local-db:messages:updateContent']('s', 'm', { ok: true, xdt_card_id: 'card-edited' });
+  f.nextOwner();
+  await assert.rejects(pending, /Account changed/);
+  assert.deepEqual(await shown(), new Map([['card-edited', new Set(['m'])]]));
 });
 
 async function accountSourceFixture(t: TestContext) {

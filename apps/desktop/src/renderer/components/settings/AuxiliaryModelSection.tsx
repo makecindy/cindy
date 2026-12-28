@@ -432,6 +432,12 @@ export function AuxiliaryModelSectionView({
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.compatibilityHint')}
               </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewBillingHint')}
+              </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
             </p>
           </>
@@ -445,6 +451,12 @@ export function AuxiliaryModelSectionView({
                 {t('settings.auxiliaryModels.signInHint')}
               </p>
             ) : null}
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewBillingHint')}
+            </p>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+            </p>
           </SettingsBlock>
         )}
         {healthSnapshots.length > 0 && (

@@ -99,7 +99,7 @@
   "connecting": "Verbindung wird hergestellt…",
   "reconnecting": "Verbindung wird wiederhergestellt…",
   "connectionTimeout": "Zeitüberschreitung bei der Verbindung. Prüfe dein Netzwerk und ob der Computer online ist, und verbinde dich erneut.",
-  "lockScreenServiceRequired": "Der Windows-Computer ist gesperrt und die „Steuerung des Sperrbildschirms“ ist nicht aktiv (nach einem Update oder Neustart von Cindy ist eine erneute Autorisierung erforderlich). Entsperre zuerst den Computer, autorisiere „Steuerung des Sperrbildschirms“ in Cindy unter „Einstellungen → Remote-Verbindung → Remotedesktop“ erneut und verbinde dich dann wieder.",
+  "lockScreenServiceRequired": "Dieser Windows-Computer lässt sich gerade nicht fernsteuern. Verbinde dich erneut. Wenn der Computer gesperrt ist, entsperre ihn oder prüfe dort in Cindy unter Einstellungen → Remote-Verbindung → Remotedesktop die Berechtigung für „Steuerung des Sperrbildschirms“.",
   "screenNotRunning": "Das Gerät ist ausgeschaltet. Starte es auf dem Computer und verbinde dich dann erneut.",
   "liveScreenTitle": "Gerätebildschirm",
   "liveScreenConnecting": "Verbindung zum Gerätebildschirm wird hergestellt…",

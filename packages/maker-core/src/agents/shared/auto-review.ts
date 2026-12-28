@@ -1,14 +1,26 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
+import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 
+import { gitWriteNeedsConsent, repositoryRunningPrograms } from './git-execution-guard.js';
+import {
+  alternateDollarQuoteReadings,
+  dollarQuoteEnd,
+  normalizeDollarQuotes,
+  type ShellQuoteOptions,
+} from './shell-input-redirections.js';
 import {
   isDotenvCredentialPath,
   isSensitiveCredentialPath,
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
+import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { posixBackslashReadings } from './shell-backslash-readings.js';
+import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
+import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
@@ -16,10 +28,13 @@ export type ReviewVerdict = 'auto-approve' | 'prompt' | 'prompt-each-time';
 export const MAX_AUTO_REVIEW_STATIC_TEXT_CHARS = 4_096;
 export const MAX_AUTO_REVIEW_ACTION_TEXT_CHARS = 131_072;
 
+export type LinkedRead = { path?: string; resolvedPath: string };
+
 export type ReviewableAction =
   | {
       kind: 'read';
       path?: string;
+      linkedReads?: readonly LinkedRead[];
       scope?: 'file' | 'tree';
       requireWorkspaceBoundary?: boolean;
     }
@@ -33,6 +48,7 @@ export type ReviewableAction =
   | {
       kind: 'exec';
       command: string;
+      linkedReads?: readonly LinkedRead[];
       cwd?: string;
       cwdUnknown?: boolean;
       destructivePathResolution?: 'host' | 'unavailable';
@@ -48,6 +64,7 @@ export function reviewAction(
   const aliasFirmlinks = (opts?.platform ?? process.platform) === 'darwin';
   switch (action.kind) {
     case 'read':
+      if (action.linkedReads?.length) return 'prompt-each-time';
       if (action.path && isSensitiveCredentialPath(action.path)) return 'prompt-each-time';
       if (action.requireWorkspaceBoundary && action.path
         && !isInsideWorkspace(
@@ -73,6 +90,10 @@ export function reviewAction(
       }
       const normalizedWriteTargets = writeTargets.map((target) =>
         normalizeTarget(target, workspaceRoots));
+      const gitEvidence = action.resolvedPath === undefined ? 'lexical' : 'host';
+      if (normalizedWriteTargets.some((target) => gitWriteNeedsConsent(target, gitEvidence))) {
+        return 'prompt-each-time';
+      }
       const normalizedWriteTarget = normalizedWriteTargets[0]!;
       const normalizedResolvedTarget = normalizedWriteTargets[1];
       const writableRoots = resolveWritableRoots(workspaceRoots, opts?.writableRoots);
@@ -90,6 +111,11 @@ export function reviewAction(
         aliasFirmlinks,
       );
       const workspaceWriteVerdict = opts?.allowWorkspaceWrites === false ? 'prompt' : 'auto-approve';
+      if (shellStartupWriteNeedsConsent(normalizedWriteTargets, {
+        platform: opts?.platform ?? process.platform,
+        evidence: action.resolvedPath === undefined ? 'lexical' : 'host',
+        writableRoots: [...workspaceRoots.slice(0, 1), ...writableRoots, ...resolvedWritableRoots],
+      })) return 'prompt-each-time';
       if (normalizedResolvedTarget !== undefined) {
         if (isProtectedSystemPath(canonicalPath(normalizedResolvedTarget, aliasFirmlinks))) {
           return 'prompt-each-time';
@@ -111,6 +137,7 @@ export function reviewAction(
       return 'prompt';
     }
     case 'exec': {
+      if (action.linkedReads?.length) return 'prompt-each-time';
       const cwdUnknown = action.cwdUnknown === true || (action.cwd !== undefined && action.cwd.trim() === '');
       const writableRoots = resolveWritableRoots(workspaceRoots, opts?.writableRoots);
       const shellVerdict = classifyShellCommand(action.command, workspaceRoots, {
@@ -940,7 +967,18 @@ const ENV_VARS_EXECUTING_THEIR_VALUE = 'LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD
   + '|PROMPT_COMMAND|PS4|PERL5LIB|PYTHONPATH|PYTHONSTARTUP|PYTHONINSPECT|NODE_OPTIONS'
   + '|(?:[A-Z][A-Z0-9_]*)?EDITOR|VISUAL'
   + '|RUBYOPT|PATH';
-const ENV_EXECUTION_ASSIGNMENT = new RegExp(`(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE})=`);
+const ENV_VARS_REDIRECTING_TOOL_SETTINGS = 'GIT_CONFIG_PARAMETERS|GIT_(?:COMMON_)?DIR|GIT_WORK_TREE|GIT_EXEC_PATH'
+  + '|GIT_TEST_FSMONITOR|(?:GIT|SSH)_ASKPASS'
+  + '|HOME|XDG_CONFIG_HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|(?:LOCAL)?APPDATA|(?:Local)?AppData'
+  + '|RIPGREP_CONFIG_PATH|CURL_HOME|GH_CONFIG_DIR|DEVELOPER_DIR|SHELL|ZDOTDIR|GCONV_PATH'
+  + '|LESS(?:OPEN|KEY(?:IN)?(?:_SYSTEM)?|KEY_CONTENT(?:_SYSTEM)?)?|MORE'
+  + '|OPENSSL_(?:CONF(?:_INCLUDE)?|ENGINES|MODULES)'
+  + '|MAGICK_(?:HOME|CONFIGURE_PATH|(?:CODER|FILTER)_MODULE_PATH)'
+  + '|PYTHON(?:HOME|USERBASE|PYCACHEPREFIX|WARNINGS)'
+  + '|TCL_LIBRARY|TCLLIBPATH|TCL\\d+_\\d+_TM_PATH|DOTDIR';
+const ENV_EXECUTION_ASSIGNMENT = new RegExp(
+  `(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE}|${ENV_VARS_REDIRECTING_TOOL_SETTINGS})=`,
+);
 const ENV_EXECUTION_NAME = new RegExp(`^(?:${ENV_VARS_EXECUTING_THEIR_VALUE})$`);
 
 const REVIEW_REQUIRED_PATTERNS: readonly RegExp[] = [
@@ -971,12 +1009,6 @@ function substituteDefaults(s: string): string {
 
 const OUTPUT_REDIRECTION = /(?<!-)>>?(?!&)/;
 
-const CURL_UPLOAD_FLAGS = /(?:^|\s)-[a-zA-Z]*[dFT]|(?:^|\s)--(?:data|form|upload-file|json|url-query)[\w-]*/;
-const CURL_NONGET_METHOD = /(?:^|\s)(?:-X|--request)[=\s]*(?:POST|PUT|DELETE|PATCH)\b/i;
-const FETCH_OUTPUT_FLAGS = /(?:^|\s)-[a-zA-Z]*[oODP]|(?:^|\s)--(?:output(?:-dir|-document)?|remote-name|directory-prefix|dump-h[\w-]*)\b/;
-const CURL_REDIRECT_FLAGS = /(?:^|\s)(?:-[a-zA-Z]*L|--location(?:-trusted)?)\b/;
-const CURL_SENSITIVE_FLAGS = /(?:^|\s)-[a-zA-Z]*[ubxK]|(?:^|\s)--(?:user|netrc\S*|config|cookie\S*|resolve|connect-to|unix-socket|proxy\S*|interface|variable|expand[\w-]*|oauth2-bearer)\b|(?:-H|--header)[=\s]*['"]?\s*(?:[Aa]uthorization|[Cc]ookie|[Xx]-[Aa]pi-[Kk]ey|[Xx]-[Aa]uth|[Pp]roxy-[Aa]uthorization)/;
-
 const SAFE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'status', 'log', 'diff', 'show', 'branch', 'remote', 'rev-parse', 'describe',
   'blame', 'shortlog', 'tag', 'ls-files', 'cat-file', 'reflog',
@@ -995,7 +1027,8 @@ function segmentHasSideEffectRedirectOrSubstitution(segment: string): boolean {
   return OUTPUT_REDIRECTION.test(redirectScan) || COMMAND_SUBSTITUTION.test(segment);
 }
 
-function tokenize(segment: string, tokenizeOpts?: { powerShellQuotes?: boolean }): string[] {
+function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
+  const segment = normalizeDollarQuotes(source, tokenizeOpts);
   const tokens: string[] = [];
   let token = '';
   let tokenStarted = false;
@@ -1075,7 +1108,11 @@ type UnwrappedCommand = {
   cwdUnknown: boolean;
   inspectionOnly: boolean;
   wrapperUnresolved: boolean;
+  writes: WrapperWriteTarget[];
+  writesUnresolved: boolean;
 };
+
+type WrapperWriteTarget = { target: string; cwd?: string; cwdUnknown: boolean };
 
 const MAX_WRAPPER_UNWRAP_DEPTH = 16;
 
@@ -1105,6 +1142,8 @@ function unwrapCommand(
   let cwd = initialCwd;
   let cwdUnknown = initialCwdUnknown;
   let inspectionOnly = false;
+  const writes: WrapperWriteTarget[] = [];
+  let writesUnresolved = false;
   const applyCwd = (target: string | undefined): void => {
     const next = resolveCwdTarget(target, cwd, cwdUnknown);
     cwd = next.cwd;
@@ -1118,6 +1157,9 @@ function unwrapCommand(
     if (toks.length === 0) break;
     const head = executableName(toks[0]);
     if (!COMMAND_WRAPPERS.has(head)) break;
+    const ownWrites = wrapperWrites(head, toks.slice(1));
+    for (const target of ownWrites.targets) writes.push({ target, cwd, cwdUnknown });
+    writesUnresolved ||= ownWrites.unresolved || !isSystemProgram(toks[0]);
     if (head === 'env') {
       let i = 1;
       let bail = false;
@@ -1183,7 +1225,7 @@ function unwrapCommand(
         const t = toks[i];
         if (head === 'timeout' && /^(?:-s|--signal|-k|--kill-after)$/.test(t)) { i += 2; continue; }
         if (head === 'stdbuf' && /^(?:-[ioe]|--input|--output|--error)$/.test(t)) { i += 2; continue; }
-        if (head === 'time' && /^(?:-f|--format|-o|--output)$/.test(t)) { i += 2; continue; }
+        if (head === 'time' && timeOptionConsumesNext(t)) { i += 2; continue; }
         if (head === 'ionice' && /^(?:-c|--class)$/.test(t)) { i += 2; continue; }
         if (t.startsWith('-') || /^\d*\.?\d+[smhd]?$/.test(t)) { i++; continue; }
         break;
@@ -1347,7 +1389,13 @@ function unwrapCommand(
   }
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
-  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved };
+  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
+}
+
+function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: readonly string[]): boolean {
+  return rawTokens
+    .slice(0, Math.max(0, rawTokens.length - commandTokens.length))
+    .some((token) => ENV_EXECUTION_ASSIGNMENT.test(token));
 }
 
 function unwrapWrappers(tokens: string[]): string[] {
@@ -1364,13 +1412,23 @@ function executableName(token: string): string {
   return baseName(token).toLowerCase().replace(/\.exe$/, '');
 }
 
+const SYSTEM_BIN_PATH = /^\/(?:usr\/s?bin|s?bin)\//;
+const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
+
+function isSystemProgram(token: string, systemPath = SYSTEM_BIN_PATH): boolean {
+  const program = token.replace(/\\/g, '');
+  if (executableName(program) !== executableName(token)) return false;
+  return !program.includes('/') || (systemPath.test(program) && !program.split('/').includes('..'));
+}
+
 type ShellSeparator = 'and' | 'or' | 'pipe' | 'sequence' | 'background' | 'end';
 type ExecutableSegment = { text: string; fromPipe: boolean; separatorAfter: ShellSeparator };
 
 function splitExecutableSegments(
-  command: string,
-  splitOpts?: { powerShellQuotes?: boolean },
+  source: string,
+  splitOpts?: ShellQuoteOptions,
 ): ExecutableSegment[] {
+  const command = normalizeDollarQuotes(source, splitOpts);
   const out: ExecutableSegment[] = [];
   let start = 0;
   let fromPipe = false;
@@ -1745,6 +1803,7 @@ const MAX_EXEC_REVIEW_DEPTH = 6;
 
 function commandRunsRemoteFetch(command: string, depth = 0): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
+  if (alternateDollarQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
     const tokens = unwrapWrappers(tokenize(text));
     const bin = executableName(tokens[0] ?? '');
@@ -1833,6 +1892,8 @@ function substitutionBodies(text: string): string[] {
         if (c === "'" && !dq) { sq = !sq; continue; }
         if (c === '"' && !sq) { dq = !dq; continue; }
         if (sq || dq) continue;
+        const dollarEnd = dollarQuoteEnd(text, j);
+        if (dollarEnd > j) { j = dollarEnd - 1; continue; }
         if (c === '#' && (j === i + 2 || /[\s(){}<>;&|]/.test(text[j - 1]))) {
           while (j + 1 < text.length && text[j + 1] !== '\n') j++;
           continue;
@@ -1892,6 +1953,8 @@ function powerShellNeedsConsent(tokens: string[]): boolean {
 }
 
 function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => highImpactExecutionNeedsConsent(reading, depth))) return true;
   let pipeCarriesRemoteContent = false;
   for (const { text, fromPipe, separatorAfter } of splitExecutableSegments(command)) {
     const normalized = text.replace(/['"\\]/g, '');
@@ -1910,7 +1973,8 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     if (fromPipe && !unwrapped.inspectionOnly) {
       if (interpreterReadsProgramFromStdin(tokens)
         || interpreterReadsProgramFromStdin(rawTokens)) return true;
-      if (pipeCarriesRemoteContent && !isSafeReadonlyBin(bin, normalized, tokens)) return true;
+      if (pipeCarriesRemoteContent
+        && !isSafeReadonlyBin(bin, normalized, rawBin === bin ? rawTokens : tokens)) return true;
     }
     if (bin === 'eval' || rawBin === 'eval') return true;
     if (dumpsFullEnvironmentCommand(rawTokens)) return true;
@@ -1952,6 +2016,7 @@ type ShellReviewOptions = {
   platform?: NodeJS.Platform;
   writableRoots?: readonly string[];
   destructivePathResolution?: 'host' | 'unavailable' | 'lexical';
+  startupFileWrites?: Map<string, boolean>;
   gitContentRead?: (read: GitRead) => boolean;
   gitConfigRead?: (read: GitRead) => boolean;
 };
@@ -2146,15 +2211,31 @@ function destructiveTargetNeedsConsent(
   });
 }
 
+function startupFileWriteNeedsConsent(
+  target: string,
+  writableRoots: readonly string[],
+  opts: ShellReviewOptions,
+): boolean {
+  const known = opts.startupFileWrites?.get(target);
+  if (known !== undefined) return known;
+  const evidence = opts.destructivePathResolution ?? 'lexical';
+  const resolvedTarget = evidence === 'host' ? resolveDestructiveTargetPath(target) : null;
+  const needsConsent = shellStartupWriteNeedsConsent(
+    resolvedTarget === null ? [target] : [target, resolvedTarget],
+    { platform: opts.platform ?? process.platform, evidence, writableRoots },
+  );
+  opts.startupFileWrites?.set(target, needsConsent);
+  return needsConsent;
+}
+
 function writeTargetNeedsConsent(
   target: string,
   workspaceRoots: string[],
   opts: ShellReviewOptions,
 ): boolean {
-  if (/[$`{}]/.test(target) || target.startsWith('~')) {
-    return opts.destructivePathResolution === 'host'
-      || opts.destructivePathResolution === 'unavailable';
-  }
+  const reviewsOutsideWorkspace = opts.destructivePathResolution === 'host'
+    || opts.destructivePathResolution === 'unavailable';
+  if (/[$`{}]/.test(target) || target.startsWith('~')) return reviewsOutsideWorkspace;
   if (opts.cwdUnknown && !isAbsolutePath(toForwardSlashes(target))) return true;
   const writableRoots = resolveWritableRoots(workspaceRoots, opts.writableRoots);
   const cwd = opts.cwd ?? workspaceRoots[0] ?? writableRoots[0];
@@ -2162,8 +2243,12 @@ function writeTargetNeedsConsent(
   const normalizedTarget = normalizeTarget(target, [cwd]);
   const lexicalTarget = canonicalPath(normalizedTarget, aliasFirmlinks);
   if (isProtectedSystemPath(lexicalTarget) || isSensitiveCredentialPath(lexicalTarget)) return true;
+  const gitEvidence = opts.destructivePathResolution === 'host' ? 'host' : 'lexical';
+  if (gitWriteNeedsConsent(lexicalTarget, gitEvidence)) return true;
   const matchedRoot = writableRoots.find((root) =>
     isInsideWorkspace(normalizedTarget, [root], aliasFirmlinks));
+  if ((matchedRoot || reviewsOutsideWorkspace)
+    && startupFileWriteNeedsConsent(normalizedTarget, writableRoots, opts)) return true;
   if (!matchedRoot) return false;
   if (opts.destructivePathResolution === 'unavailable') return true;
   if (opts.destructivePathResolution !== 'host') return false;
@@ -2176,6 +2261,7 @@ function writeTargetNeedsConsent(
   if (
     isProtectedSystemPath(canonicalResolvedTarget)
     || isSensitiveCredentialPath(canonicalResolvedTarget)
+    || gitWriteNeedsConsent(canonicalResolvedTarget, 'host')
   ) return true;
   return !isInsideWorkspace(
     canonicalResolvedTarget,
@@ -2438,6 +2524,16 @@ function matchedPathSentinel(
   return `${resolved}/${MATCHED_PATH_SENTINEL}`;
 }
 
+function copiedGitEntryTargets(tokens: string[]): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens)[0] ?? (bin === 'ln' ? '.' : undefined);
+  if (destination === undefined) return [];
+  return positionalOperands(tokens.slice(1))
+    .map((source) => `${destination}/${baseName(source)}`)
+    .filter((target) => gitWriteNeedsConsent(target, 'lexical'));
+}
+
 function systemWriteTargetsInSegment(
   segment: string,
   tokens: string[],
@@ -2449,8 +2545,10 @@ function systemWriteTargetsInSegment(
   const targets = [
     ...redirectionTargets(segment).map((t) =>
       dynamicRedirectUnprovable && POWERSHELL_DYNAMIC_TARGET.test(t) ? UNPROVABLE_WRITE_TARGET : t),
+    ...copiedStartupFileTargets(tokens, opts.platform ?? process.platform),
     ...(scanPowerShellDotNet ? powerShellDotNetWriteTargets(segment) : []),
     ...argumentWriteTargets(tokens),
+    ...copiedGitEntryTargets(tokens),
   ];
   if (targets.length === 0) return false;
   if (targets.includes(UNPROVABLE_WRITE_TARGET)) return true;
@@ -2480,6 +2578,18 @@ function systemWriteTargetsInSegment(
       return writeTargetNeedsConsent(v, workspaceRoots, opts);
     });
   });
+}
+
+function copiedStartupFileTargets(tokens: string[], platform: NodeJS.Platform): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|mv|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens).at(-1);
+  const operands = positionalOperands(tokens.slice(1));
+  const directory = bin === 'ln' && operands.length === 1 ? '.' : destination;
+  if (directory === undefined || directory === UNPROVABLE_WRITE_TARGET) return [];
+  return operands.map(baseName)
+    .filter((name) => isShellStartupFileName(name, platform))
+    .map((name) => `${directory}/${name}`);
 }
 
 const GLOB_COMPONENT_PLACEHOLDER = '\u0000globpart';
@@ -2629,14 +2739,17 @@ function braceBlockPayloads(command: string): { payloads: string[]; unbalanced: 
   return { payloads, unbalanced: depth > 0 };
 }
 
-function scopedDestructionNeedsConsent(
+function scopedDestructionReadingNeedsConsent(
   command: string,
   workspaceRoots: string[],
   opts: ShellReviewOptions,
   depth = 0,
   scanPowerShellDotNet = true,
 ): boolean {
-  const blocks = braceBlockPayloads(command);
+  const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
+  if (alternateDollarQuoteReadings(command, { powerShellQuotes }).some((reading) =>
+    scopedDestructionNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet))) return true;
+  const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
   if (blocks.payloads.length > 0 || blocks.unbalanced) {
     if ((blocks.unbalanced || depth >= MAX_EXEC_REVIEW_DEPTH)
       && EXECUTABLE_SCRIPT_BLOCK.test(command)) return true;
@@ -2651,7 +2764,6 @@ function scopedDestructionNeedsConsent(
   let currentCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let currentCwdUnknown = opts.cwdUnknown === true;
   let upstreamOperands: string[] | null = null;
-  const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
   for (const { text: segment, fromPipe, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
     const tokens = unwrapped.tokens;
@@ -2664,6 +2776,8 @@ function scopedDestructionNeedsConsent(
     const bin = executableName(tokens[0] ?? '');
     if (systemWriteTargetsInSegment(
       segment, tokens, workspaceRoots, segmentOpts, scanPowerShellDotNet)) return true;
+    if (unwrapped.writes.some(({ target, cwd, cwdUnknown }) => systemWriteTargetsInSegment(
+      '', ['tee', '--', target], workspaceRoots, { ...opts, cwd, cwdUnknown }, false))) return true;
     if (fromPipe
       && pipelineFedWriteTargetNeedsConsent(tokens, upstreamOperands, workspaceRoots, segmentOpts)) {
       return true;
@@ -2775,26 +2889,27 @@ function scopedDestructionNeedsConsent(
   return false;
 }
 
+function shellCommandReadings(command: string, platform: NodeJS.Platform | undefined): string[] {
+  return posixBackslashReadings(command, { drivePaths: (platform ?? process.platform) === 'win32' });
+}
+
+function scopedDestructionNeedsConsent(
+  command: string,
+  workspaceRoots: string[],
+  opts: ShellReviewOptions,
+  depth = 0,
+  scanPowerShellDotNet = true,
+): boolean {
+  return shellCommandReadings(command, opts.platform).some((reading) =>
+    scopedDestructionReadingNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet));
+}
+
 function isSafeReadonlyBin(bin: string, segment: string, tokens: string[]): boolean {
   if (!SAFE_READONLY_BINS.has(bin)) return false;
   if (bin === 'find' && /-(?:exec(?:dir)?|ok(?:dir)?|delete)\b|-f(?:print[f0]?|ls)\b/.test(segment)) return false;
-  if (bin === 'sort' && /(?:^|\s)(?:-o\b|-o\S|--o[a-z-]*\b|--compress[a-z-]*\b)/.test(segment)) return false;
-  if ((bin === 'base64' || bin === 'tree') && /(?:^|\s)(?:-o\b|-o\S|--output\b)/.test(segment)) return false;
-  if (bin === 'rg' && (/--pre(?:=|\s|$)/.test(segment) || /--hostname-bin\b/.test(segment))) return false;
-  if (bin === 'yq' || bin === 'jq') {
-    if (/(?:^|\s)-i\b|(?:^|\s)--in-?place\b/.test(segment)) return false;
-    if (/(?<!\.)\b(?:env|strenv)\b|\$ENV\b/.test(segment)) return false;
-  }
-  if (bin === 'uniq' && tokens.slice(1).filter((t) => !t.startsWith('-')).length >= 2) return false;
-  if (bin === 'ps') {
-    const dumpsEnv = tokens.slice(1).some((t) => {
-      if (t.startsWith('--')) return /^--environ/.test(t);
-      if (t.startsWith('-')) return t.includes('E');
-      return /^[A-Za-z]+$/.test(t) && t.includes('e');
-    });
-    if (dumpsEnv) return false;
-  }
-  return true;
+  if ((bin === 'yq' || bin === 'jq')
+    && /(?<!\.)\b(?:env|strenv|envsubst)\b|\$ENV\b/.test(segment)) return false;
+  return readonlyCommandArgumentsAreSafe(bin, tokens.slice(1));
 }
 
 const SAFE_SED_SUBSTITUTE_DELIMITERS: ReadonlySet<string> = new Set(['/', '|', '#', '@', ':', ',', '~', '%']);
@@ -3030,33 +3145,14 @@ function isInternalFetchHostForm(t: string): boolean {
 
 function isSafeFetch(bin: string, segment: string, tokens: string[]): boolean {
   if (bin !== 'curl') return false;
-  if (FETCH_OUTPUT_FLAGS.test(segment)) return false;
-  if (CURL_UPLOAD_FLAGS.test(segment) || CURL_NONGET_METHOD.test(segment)) return false;
-  if (CURL_REDIRECT_FLAGS.test(segment)) return false;
-  if (CURL_SENSITIVE_FLAGS.test(segment)) return false;
-  if (/(?:^|\s)(?:-H|--header)[=\s]*@/.test(segment)) return false;
+  const options = scanCurlGetOptions(tokens.slice(1));
+  if (!options) return false;
   if (/%output\{/i.test(segment)) return false;
-  const DANGEROUS_CURL_LONG_OPTS = [
-    '--output', '--output-dir', '--remote-name', '--remote-name-all', '--remote-header-name',
-    '--dump-header', '--trace', '--trace-ascii', '--trace-config', '--etag-save', '--cookie-jar',
-    '--stderr', '--create-dirs', '--libcurl',
-    '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--form', '--form-string',
-    '--upload-file', '--json', '--url-query', '--request',
-    '--location', '--location-trusted',
-    '--user', '--netrc', '--netrc-file', '--netrc-optional', '--config', '--cookie', '--resolve', '--connect-to',
-    '--unix-socket', '--abstract-unix-socket', '--proxy', '--proxy-user', '--preproxy', '--interface',
-    '--variable', '--expand-url', '--oauth2-bearer', '--header', '--proxy-header', '--cert', '--key',
-  ];
-  for (const tok of tokens) {
-    if (!tok.startsWith('--')) continue;
-    const name = stripExpansions(tok.split('=')[0].replace(/['"\\]/g, ''));
-    if (name.length >= 3 && DANGEROUS_CURL_LONG_OPTS.some((full) => full.startsWith(name))) return false;
-  }
   const positional = tokens.slice(1).filter((t) => !t.startsWith('-'));
   if (positional.some((t) => /^[a-z][\w+.-]*:\/\//i.test(t) && !/^https?:\/\//i.test(t))) return false;
   if (positional.some((t) => /^https?:\/\/[^/?#]*@/i.test(t))) return false;
   if (positional.some((t) => t.includes('?'))) return false;
-  const globOff = /(?:^|\s)-[a-zA-Z]*g\b|(?:^|\s)--globoff\b/.test(segment);
+  const globOff = options.some(({ name }) => name === 'g' || name === 'globoff');
   if (!globOff && positional.some((t) => isFetchTargetToken(t) && /[{}[\]]/.test(t))) return false;
   const targets = positional.filter(isFetchTargetToken);
   if (targets.length === 0) return false;
@@ -3151,7 +3247,7 @@ const DANGEROUS_GIT_LONG_OPTS = [
 ] as const;
 
 const GIT_BRANCH_MUTATING_LONG_FLAGS: readonly string[] = [
-  '--delete', '--move', '--copy', '--force', '--edit-description', '--create-reflog',
+  '--delete', '--delete-merged', '--move', '--copy', '--force', '--edit-description', '--create-reflog',
   '--set-upstream-to', '--unset-upstream', '--track', '--no-track', '--recurse-submodules',
 ];
 
@@ -3238,6 +3334,7 @@ function isReadOnlyGitSubcommand(sub: string, args: readonly string[], segment: 
   if (!SAFE_GIT_SUBCOMMANDS.has(sub)) {
     return sub === 'config' && isReadOnlyGitConfigArgs(args);
   }
+  if (sub === 'grep') return gitGrepShortOptionsAreReadOnly(args);
   if (sub === 'reflog') {
     const next = args.find((t) => !t.startsWith('-'));
     return !(next && /^(?:expire|delete|drop)$/.test(next));
@@ -3428,25 +3525,15 @@ function classifyShellSegment(
     || (executableName(tokens[0] ?? '') === 'printenv' && !printenvHasVariable);
   if (dumpsFullEnvironment) return 'prompt-each-time';
   if (tokens.length === 0) return 'prompt';
+  if (assignsReviewedVariable(rawTokens, tokens)) return 'prompt';
+  if (unwrapped.writesUnresolved
+    || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
-  const cmd0Raw = tokens[0].replace(/\\/g, '');
-  const cmd0 = cmd0Raw.startsWith('/')
-    ? '/' +
-      cmd0Raw
-        .split('/')
-        .slice(1)
-        .reduce<string[]>((parts, seg) => {
-          if (seg === '..') parts.pop();
-          else if (seg !== '' && seg !== '.') parts.push(seg);
-          return parts;
-        }, [])
-        .join('/')
-    : cmd0Raw;
-  if (cmd0.includes('/') && !/^\/(?:usr\/s?bin|s?bin)\//.test(cmd0)) return 'prompt';
+  if (!isSystemProgram(tokens[0])) return 'prompt';
   if (bin === 'git') {
     if (wrapperChangedCwd) return 'prompt';
     return classifyGit(tokens, deQuoted, workspaceRoots, opts);
@@ -4703,13 +4790,15 @@ function inlinePayloadMentionsCredentialPath(payload: string): boolean {
     .some((candidate) => candidate.length > 0 && isSensitiveCredentialPath(candidate));
 }
 
-function shellCommandReadsDotenv(
+function shellReadingReadsDotenv(
   command: string,
   workspaceRoots: string[],
   opts: CredentialCommandOptions,
   depth = 0,
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => shellCommandReadsDotenv(reading, workspaceRoots, opts, depth))) return true;
   const credentialText = opts.credentialTextTransform ?? ((text: string) => text);
   const selectorMatcher = opts.sourceFileSelectors ? shareSelectorCouldMatchCredential : selectorCouldMatchCredential;
   const selectorCouldMatch = (value: string) => selectorMatcher(credentialText(value));
@@ -4882,6 +4971,41 @@ function shellCommandReadsDotenv(
       selectorCouldMatch, fileReadRequiresConsent)) return true;
   }
   return false;
+}
+
+function shellCommandReadsDotenv(
+  command: string,
+  workspaceRoots: string[],
+  opts: CredentialCommandOptions,
+  depth = 0,
+): boolean {
+  const readings = opts.fileReadRequiresConsent
+    ? shellCommandReadings(command, opts.platform)
+    : posixBackslashReadings(command);
+  if (readings.length === 1) return shellReadingReadsDotenv(command, workspaceRoots, opts, depth);
+  const files = rememberChecks(opts.fileReadRequiresConsent);
+  const gitContent = rememberChecks(opts.gitContentRead);
+  const gitConfig = rememberChecks(opts.gitConfigRead);
+  return readings.some((reading, index) => {
+    const checks = index === 0 ? 'record' : 'reuse';
+    return shellReadingReadsDotenv(reading, workspaceRoots, {
+      ...opts,
+      fileReadRequiresConsent: files?.[checks],
+      gitContentRead: gitContent?.[checks],
+      gitConfigRead: gitConfig?.[checks],
+    }, depth);
+  });
+}
+
+function rememberChecks<Read>(check: ((read: Read) => boolean) | undefined) {
+  if (!check) return undefined;
+  const known = new Map<string, boolean>();
+  const record = (read: Read): boolean => {
+    const result = check(read);
+    known.set(JSON.stringify(read), result);
+    return result;
+  };
+  return { record, reuse: (read: Read): boolean => known.get(JSON.stringify(read)) ?? record(read) };
 }
 
 function deterministicScanVariants(command: string): {
@@ -5096,9 +5220,7 @@ function isReadOnlyAttachmentInspection(
   return false;
 }
 
-const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
-
-export function isReadOnlyShellInspectionCommand(
+function isReadOnlyShellReading(
   command: string,
   workspaceRoots: string[],
   opts: ReadOnlyShellInspectionOptions = {},
@@ -5106,6 +5228,8 @@ export function isReadOnlyShellInspectionCommand(
   if (typeof command !== 'string') return false;
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return false;
   if (command.trim().length === 0) return false;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return false;
   const variants = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
@@ -5163,27 +5287,13 @@ export function isReadOnlyShellInspectionCommand(
     const unwrapped = unwrapCommand(strippedTokens, trackedCwd, trackedCwdUnknown);
     if (unwrapped.wrapperUnresolved || unwrapped.tokens.length === 0) return false;
     const tokens = unwrapped.tokens;
+    if (assignsReviewedVariable(strippedTokens, tokens)) return false;
     if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) {
       return false;
     }
     const bin = executableName(tokens[0]!);
     if (bin === 'printenv' && !tokens.slice(1).some((t) => !t.startsWith('-') && t !== '--')) return false;
-    const cmd0Raw = tokens[0]!.replace(/\\/g, '');
-    const cmd0 = cmd0Raw.startsWith('/')
-      ? '/' +
-        cmd0Raw
-          .split('/')
-          .slice(1)
-          .reduce<string[]>((parts, part) => {
-            if (part === '..') parts.pop();
-            else if (part !== '' && part !== '.') parts.push(part);
-            return parts;
-          }, [])
-          .join('/')
-      : cmd0Raw;
-    if (cmd0.includes('/') && !TRUSTED_SYSTEM_BIN_PATH.test(cmd0)) {
-      return false;
-    }
+    if (!isSystemProgram(tokens[0]!, TRUSTED_SYSTEM_BIN_PATH)) return false;
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
     const segmentOpts: ReadOnlyShellInspectionOptions = {
@@ -5204,14 +5314,27 @@ export function isReadOnlyShellInspectionCommand(
   return true;
 }
 
-export function classifyShellCommand(
+export function isReadOnlyShellInspectionCommand(
   command: string,
   workspaceRoots: string[],
-  opts: ShellReviewOptions = {},
+  opts: ReadOnlyShellInspectionOptions = {},
+): boolean {
+  return shellCommandReadings(command, opts.platform)
+    .every((reading) => isReadOnlyShellReading(reading, workspaceRoots, opts));
+}
+
+function classifyShellReading(
+  command: string,
+  workspaceRoots: string[],
+  options: ShellReviewOptions = {},
 ): ReviewVerdict {
+  const opts = { ...options, startupFileWrites: options.startupFileWrites ?? new Map<string, boolean>() };
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
+  const alternateVerdicts = alternateDollarQuoteReadings(command)
+    .map((reading) => classifyShellCommand(reading, workspaceRoots, opts));
+  if (alternateVerdicts.includes('prompt-each-time')) return 'prompt-each-time';
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return 'prompt-each-time';
   const { deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted } = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
@@ -5227,15 +5350,17 @@ export function classifyShellCommand(
   }
   if (scopedVariants.some((variant) =>
     scopedDestructionNeedsConsent(variant, workspaceRoots, opts, 0, false))) return 'prompt-each-time';
-  for (const re of REVIEW_REQUIRED_PATTERNS) {
-    if (re.test(deEscaped) || re.test(quotesOnly) || re.test(deGlobbed) || re.test(deExpanded) || re.test(deExpandedGlob) || re.test(deSubstituted)) return 'prompt';
-  }
+  const reviewRequired = REVIEW_REQUIRED_PATTERNS.some((re) =>
+    [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
   const segments = splitTopLevelSegments(command);
   if (segments.length === 0) return 'prompt';
-  let needsPrompt = false;
+  let needsPrompt = alternateVerdicts.includes('prompt');
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
   const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
+  const programRepository = (cwd: string | undefined): string | null =>
+    opts.destructivePathResolution === 'host' && cwd ? repositoryRunningPrograms(cwd) : null;
+  const initialCwd = trackedCwd;
   for (const seg of segments) {
     const parsedSegment = parseShellInputRedirections(seg);
     const segTokens = stripShellControlTokens(tokenize(parsedSegment.command));
@@ -5246,9 +5371,12 @@ export function classifyShellCommand(
       trackedCwd = next.cwd;
       trackedCwdUnknown = next.cwdUnknown;
       if ((segBin === 'cd' || segBin === 'pushd')
+        && isSystemProgram(segTokens[0] ?? '')
         && !next.cwdUnknown && next.cwd
         && isInsideWorkspace(next.cwd, workspaceRoots, aliasFirmlinks)
         && !segmentHasSideEffectRedirectOrSubstitution(seg)) {
+        const repository = programRepository(next.cwd);
+        if (repository !== null && repository !== programRepository(initialCwd)) needsPrompt = true;
         continue;
       }
       needsPrompt = true;
@@ -5257,8 +5385,21 @@ export function classifyShellCommand(
     const v = classifyShellSegment(parsedSegment.command, workspaceRoots, opts);
     if (v === 'prompt-each-time') return 'prompt-each-time';
     if (v === 'prompt') needsPrompt = true;
+    else if (executableName(unwrapWrappers(segTokens)[0] ?? '') === 'git'
+      && programRepository(trackedCwd) !== null) needsPrompt = true;
   }
-  return needsPrompt ? 'prompt' : 'auto-approve';
+  return needsPrompt || reviewRequired ? 'prompt' : 'auto-approve';
+}
+
+export function classifyShellCommand(
+  command: string,
+  workspaceRoots: string[],
+  options: ShellReviewOptions = {},
+): ReviewVerdict {
+  const verdicts = shellCommandReadings(command, options.platform)
+    .map((reading) => classifyShellReading(reading, workspaceRoots, options));
+  if (verdicts.includes('prompt-each-time')) return 'prompt-each-time';
+  return verdicts.includes('prompt') ? 'prompt' : 'auto-approve';
 }
 
 function toForwardSlashes(p: string): string {
@@ -5692,7 +5833,7 @@ function resolveSymlinkAwarePath(rawFullPath: string, platform: NodeJS.Platform)
 
 const MAX_BRACE_EXPANSION_ITEMS = 64;
 
-function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
+export function expandBraceAlternatives(value: string, budget = MAX_BRACE_EXPANSION_ITEMS): string[] {
   let open = -1;
   let close = -1;
   let depth = 0;
@@ -6078,6 +6219,8 @@ function executableSubstitutionBodies(
         if (c === "'" && !dq) { sq = !sq; continue; }
         if (c === '"' && !sq) { dq = !dq; continue; }
         if (sq || dq) continue;
+        const dollarEnd = dollarQuoteEnd(text, j);
+        if (dollarEnd > j) { j = dollarEnd - 1; continue; }
         if (c === '(') depth += 1;
         else if (c === ')') depth -= 1;
       }
@@ -6153,14 +6296,19 @@ function subshellBoundaryCounts(segment: string): { opens: number; closes: numbe
   return { opens, closes };
 }
 
-function scanCatastrophicDeleteCommand(
+function scanCatastrophicDeleteReading(
   command: string,
   workspaceRoots: readonly string[],
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
   depth: number,
 ): CatastrophicDeleteMatch | null {
   if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
-  const blocks = braceBlockPayloads(command);
+  const powerShellQuotes = opts.platform === 'win32';
+  for (const reading of alternateDollarQuoteReadings(command, { powerShellQuotes })) {
+    const hit = scanCatastrophicDeleteCommand(reading, workspaceRoots, opts, depth);
+    if (hit) return hit;
+  }
+  const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
   for (const inner of blocks.payloads) {
     if (inner.trim().length > 0) {
       const hit = scanCatastrophicDeleteCommand(inner, workspaceRoots, opts, depth + 1);
@@ -6171,7 +6319,6 @@ function scanCatastrophicDeleteCommand(
   let currentCwdUnknown = opts.cwdUnknown === true;
   const subshellCwdStack: Array<{ cwd?: string; cwdUnknown: boolean }> = [];
   let pipedTargets: PipedCatastrophicTarget[] = [];
-  const powerShellQuotes = opts.platform === 'win32';
   for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const subshellBounds = opts.shellKind === 'posix' ? subshellBoundaryCounts(segment) : { opens: 0, closes: 0 };
     for (let o = 0; o < subshellBounds.opens; o += 1) {
@@ -6335,6 +6482,20 @@ function scanCatastrophicDeleteCommand(
         currentCwdUnknown = restored.cwdUnknown;
       }
     }
+  }
+  return null;
+}
+
+function scanCatastrophicDeleteCommand(
+  command: string,
+  workspaceRoots: readonly string[],
+  opts: Parameters<typeof scanCatastrophicDeleteReading>[2],
+  depth: number,
+): CatastrophicDeleteMatch | null {
+  const readings = opts.shellKind === 'posix' ? shellCommandReadings(command, opts.platform) : [command];
+  for (const reading of readings) {
+    const hit = scanCatastrophicDeleteReading(reading, workspaceRoots, opts, depth);
+    if (hit) return hit;
   }
   return null;
 }

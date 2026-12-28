@@ -78,6 +78,8 @@ vi.mock('../localDb/client/current', () => ({
                   {
                     workingDir: dbWorkingDir,
                     worktreePath: dbWorktreePath,
+                    status: 'active',
+                    remoteHostId: null,
                   },
                 ];
           },
@@ -1104,6 +1106,49 @@ describe('worktree restore', () => {
     const calls = gitExecMock.mock.calls.map(argsOf);
     expect(calls.filter((args) => args[0] === '-c' && args[3] === 'add')).toHaveLength(1);
     expect(storeSetMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the snapshot when another card sees the newly created worktree', async () => {
+    const preview = path.join(wtPath, 'preview.txt');
+    let releaseApply!: () => void;
+    let signalApplyStarted!: () => void;
+    const applyStarted = new Promise<void>((resolve) => {
+      signalApplyStarted = resolve;
+    });
+    const applyRelease = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    gitExecMock.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes('refs/heads/cindy/wt1')) {
+        return { stdout: 'deadbeef\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args.includes('refs/xdt/snapshots/s1')) {
+        return { stdout: `${SHA}\n`, stderr: '' };
+      }
+      if (args[0] === '-c' && args[2] === 'worktree' && args[3] === 'add') {
+        fsSync.mkdirSync(wtPath, { recursive: true });
+      }
+      if (args[0] === 'stash' && args[1] === 'apply') {
+        signalApplyStarted();
+        await applyRelease;
+        fsSync.writeFileSync(preview, 'restored');
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    const first = await mod.prepareMissingWorkspaceRestore('s1');
+    expect(first).not.toBeNull();
+    const restoring = first!();
+    await applyStarted;
+    const second = await mod.prepareMissingWorkspaceRestore('s1');
+    const readPreview = () => fsSync.existsSync(preview) ? fsSync.readFileSync(preview, 'utf8') : 'missing';
+    const delivered = Promise.resolve(second?.()).then(readPreview);
+    releaseApply();
+    await expect(restoring).resolves.toBe(true);
+    await expect(delivered).resolves.toBe('restored');
+    await expect(mod.prepareMissingWorkspaceRestore('s1')).resolves.toBeNull();
+    const calls = gitExecMock.mock.calls.map(argsOf);
+    expect(calls.filter(args => args[0] === 'stash' && args[1] === 'apply')).toHaveLength(1);
   });
 
   it('concurrent send-time restores wait for snapshot apply before allowing either send', async () => {

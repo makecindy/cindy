@@ -279,6 +279,32 @@ describe('SlashCommandPalette project Skill rows', () => {
 });
 
 describe('SlashCommandPalette command sources', () => {
+  it('localizes only the registry issue tooltip and selects the original command', () => {
+    const registry = new DesktopCommandRegistry();
+    registry.register({ name: 'issue', description: 'File feedback', execute: () => undefined });
+    const commands = registry.list();
+    const onSelect = vi.fn();
+    render(<SlashCommandPalette query="issue" commands={commands} focusedIndex={0}
+      onFocusedIndexChange={vi.fn()} onSelect={onSelect} onClose={vi.fn()} />);
+
+    expect(screen.getByText('commandPalette.issueDescription')).toBeTruthy();
+    expect(screen.queryByText('File feedback')).toBeNull();
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'issue Cindy' }));
+    expect(onSelect).toHaveBeenCalledWith(commands[0]);
+  });
+
+  it.each([
+    { kind: 'agent-skill', name: 'issue', description: 'My issue workflow', source: 'skill', scope: 'user' },
+    { kind: 'agent-builtin', name: 'issue', description: 'Agent issue command' },
+    { kind: 'desktop', name: 'issue', description: 'Plugin issue command', meta: 'Plugin' },
+  ] satisfies UnifiedCommand[])('preserves the original $kind description for another issue command', (command) => {
+    render(<SlashCommandPalette query="issue" commands={[command]} focusedIndex={0}
+      onFocusedIndexChange={vi.fn()} onSelect={vi.fn()} onClose={vi.fn()} />);
+
+    expect(screen.getByText(command.description)).toBeTruthy();
+    expect(screen.queryByText('commandPalette.issueDescription')).toBeNull();
+  });
+
   it('labels registry commands Cindy while preserving every other source label', () => {
     const registry = new DesktopCommandRegistry();
     registry.register({ name: 'goal', description: 'Set a goal', execute: () => undefined });

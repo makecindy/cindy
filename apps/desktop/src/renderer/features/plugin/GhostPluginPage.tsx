@@ -54,7 +54,11 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { readInstalledGhostsSnapshot, useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import {
@@ -68,6 +72,7 @@ import {
 import { readPluginRecommendationSnapshot } from '@/features/cc-agent/pluginHomeSuggestions';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
+import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { CINDY_PLUGIN_CREATOR_NAME } from '../../../shared/cindyBuiltInSkills';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isSlashCommandUnavailable, loadAllCommands } from '@/lib/slashCommands';
@@ -76,6 +81,7 @@ import {
   plainTextToTiptapDoc,
   saveDraft as saveComposerDraft,
   clearComposerVoiceDictation,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
@@ -123,6 +129,7 @@ import {
   sortInstalledForDisplay,
   type GhostPluginListItem,
 } from './lib/ghostPluginViewModel';
+import { oauthReconnectSuggestionText } from './lib/oauthReconnectSuggestion';
 import {
   githubUpdateKey,
   ignoredRoundStorageKey,
@@ -317,6 +324,7 @@ function InstalledPluginDisclosure({
             >
               <GhostPluginIcon
                 iconDataUrl={item.iconDataUrl}
+                iconAbsent={!ghostPluginIconSource(item.iconDataUrl)}
                 iconId={item.id}
                 iconName={item.name}
                 onIconLoadError={onIconLoadError}
@@ -1017,7 +1025,7 @@ function LocalPluginCatalogSource({
   }, [catalogTab, query, pluginCatalogVisible, installedLimit, displayInstalledItems.length, pluginCatalogListRef]);
 
   const updatableInstalledItems = useMemo(
-    () => installedItems.filter((item) => item.marketUpdate !== null || item.githubUpdate !== null),
+    () => installedItems.filter((item) => !item.restartRequired && (item.marketUpdate !== null || item.githubUpdate !== null)),
     [installedItems],
   );
   const githubBannerUpdates = useMemo<NamedGithubReleaseUpdate[]>(
@@ -1385,8 +1393,10 @@ function LocalPluginCatalogSource({
   }, [refreshMarket]);
 
   const handleCreateWithCindy = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(getWorkspaceDraft().vendor));
     const commands = await loadAllCommands(agentKind, null);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const creator = commands.find((command) => (
       command.kind === 'agent-skill'
       && command.builtIn === true
@@ -1399,11 +1409,24 @@ function LocalPluginCatalogSource({
       toast.error(t('settings.ghosts.page.creatorUnavailable'));
       return;
     }
-    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+    const started = existing?.builtInSkillIntent?.name === CINDY_PLUGIN_CREATOR_NAME ? existing : undefined;
+    const firstBlock = existing?.text?.content?.[0];
+    const leading = firstBlock?.type === 'paragraph'
+      ? leadingSlashInvocation(firstBlock.content?.[0]?.text ?? '')?.name
+      : undefined;
+    const restored = leading === CINDY_PLUGIN_CREATOR_NAME || leading === `cindy:${CINDY_PLUGIN_CREATOR_NAME}`
+      ? leading
+      : undefined;
+    const keptText = started?.text ?? (restored ? existing?.text : undefined);
+    const previousBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+    if (previousBlocks.length === 0) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const command = plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`);
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`),
-      builtInSkillIntent: { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
-      attachments: [],
+      ...existing,
+      text: keptText ?? { ...command, content: [...(command.content ?? []), ...previousBlocks] },
+      builtInSkillIntent: started?.builtInSkillIntent ?? { name: CINDY_PLUGIN_CREATOR_NAME, commandName: restored ?? creator.name },
+      attachments: existing?.attachments ?? [],
       focusAtEnd: true,
     });
     openNewTaskLocalDialogue(navigate);
@@ -1987,8 +2010,13 @@ function LocalPluginCatalogSource({
     if (!contributor) {
       const ghost = findInstalledGhostByInstanceId(ghosts, instanceId);
       if (!ghost || localPublishingUnavailableKey(ghost) || ghost.publishingSource?.kind !== 'local') return false;
+      if (mode === 'local' && (await signInForContribution()) === 'cancelled') return false;
       const nonce = rememberContributionIntent(ghost);
       const next = new URLSearchParams(searchParams); next.set('myPlugins', '1'); next.set('contributionIntent', nonce);
+      if (mode === 'local') {
+        navigate('/login', { replace: true, state: { returnTo: `/plugins?${next}` } });
+        return false;
+      }
       setSearchParams(next);
       if (mode !== 'cloud') {
         await signInForContribution();
@@ -2252,12 +2280,13 @@ function LocalPluginCatalogSource({
     const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
     const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
     const installedControls = approved ? {
+      restartRequired: boundGhost.restartRequired,
       enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
-        disabled={scopeDir !== null && !boundGhost.enabled}
+        disabled={boundGhost.restartRequired || (scopeDir !== null && !boundGhost.enabled)}
         onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
       use: action !== 'manage' ? <Button type="button"
         variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
-        size="lg" disabled={!enabled} onClick={() => handlePrimaryAction(boundDetail)}>
+        size="lg" disabled={!enabled || boundGhost.restartRequired} onClick={() => handlePrimaryAction(boundDetail)}>
         {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
         {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
       </Button> : undefined,
@@ -2596,6 +2625,7 @@ function LocalPluginCatalogSource({
                       <GhostPluginIcon key={item.pluginId} size="detail"
                         iconId={item.ghostId} iconName={item.name}
                         iconDataUrl={ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
+                        iconAbsent={!ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
                         onIconLoadError={handleMarketIconLoadError} />
                     ))}
                   </div>
@@ -2712,7 +2742,7 @@ function MarketRecommendationFace({
     {detailButton}
     <div className="plugin-recommendation-head pointer-events-none flex min-w-0 items-center gap-3">
       <GhostPluginIcon size={featured ? 'detail' : 'sm'} iconContainerRef={icon.containerRef} iconDataUrl={icon.iconDataUrl}
-        placeholderIconDataUrl={icon.placeholderIconDataUrl}
+        placeholderIconDataUrl={icon.placeholderIconDataUrl} iconAbsent={icon.iconAbsent}
         iconId={item.ghostId} iconName={item.name} officialCatalog={publisherFilter === 'official'} onIconLoad={icon.onIconLoad}
         onIconLoadError={() => icon.onIconLoadError(onIconLoadError)} />
       {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
@@ -2877,6 +2907,7 @@ export function MarketPluginCard({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={rowIconUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           iconId={item.ghostId}
           iconName={item.name}
           officialCatalog={publisherFilter === 'official'}
@@ -3137,13 +3168,16 @@ export const GhostPluginCard = memo(function GhostPluginCard({
   const enabled = effectiveEnabled ?? item.enabled;
   const needsReapproval = onReapprove !== undefined &&
     item.approvalState !== undefined && item.approvalState !== 'approved';
-  const showDisabledStatus = !readOnly && enabled === false && !item.retirement && !needsReapproval;
+  const showDisabledStatus = !readOnly && !item.restartRequired && enabled === false && !item.retirement && !needsReapproval;
   const muted = enabled === false && !item.retirement && !needsReapproval;
-  const warningKeys = ([
-    needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
-    item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
-  ] as const).filter(key => key !== null);
-  const compact = !readOnly && !item.retirement && warningKeys.length === 0;
+  const warnings = [
+    item.restartRequired ? t('settings.ghosts.errors.restartRequired') : null,
+    needsReapproval ? t('settings.ghosts.reapproval.badge') : null,
+    item.oauthAuthorizationExpired ? t('settings.ghosts.page.oauthAuthorizationExpired') : null,
+    item.oauthReauthorizationSuggested && enabled !== false && !needsReapproval
+      ? oauthReconnectSuggestionText(t, item.oauthReauthorizationSuggested) : null,
+  ].filter(text => text !== null);
+  const compact = !readOnly && !item.retirement && warnings.length === 0;
   const localUnread = useGhostUnread(item.id);
   const localUnreadSummary = useGhostUnreadSummary(item.id);
   const unread = showLocalUnread && localUnread;
@@ -3152,9 +3186,9 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     ? t('settings.ghosts.retirement.cardNotice')
     : unreadSummary || item.description || item.id;
   const updateProgress = usePluginInstallProgress(
-    readOnly || needsReapproval ? null : updateProgressKey ?? marketItem?.pluginId,
+    readOnly || needsReapproval || item.restartRequired ? null : updateProgressKey ?? marketItem?.pluginId,
   );
-  const onUpdate = needsReapproval ? undefined : onPluginUpdate;
+  const onUpdate = needsReapproval || item.restartRequired ? undefined : onPluginUpdate;
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateOffered = Boolean(updateVersion && onUpdate);
   const updateRing = updateProgress && (!updateFailed || updateOffered) ? updateProgress : null;
@@ -3203,7 +3237,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     primaryControl = (
       <CardPillButton onClick={onManage} label={t('newChat.pluginSetup.account.reconnect')} />
     );
-  } else if (enabled && primary === 'panel') {
+  } else if (enabled && !item.restartRequired && primary === 'panel') {
     primaryControl = (
       <CardPillButton
         onClick={onPrimary}
@@ -3211,7 +3245,7 @@ export const GhostPluginCard = memo(function GhostPluginCard({
         ariaLabel={t('settings.ghosts.page.useAria', { name: item.name })}
       />
     );
-  } else if (enabled && primary === 'command') {
+  } else if (enabled && !item.restartRequired && primary === 'command') {
     conversationControl = (
       <CardPillButton
         onClick={onPrimary}
@@ -3307,11 +3341,11 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           ) : null}
           {item.retirement ? (
             <span> · {t('settings.ghosts.retirement.status')}</span>
-          ) : warningKeys.map((key, index) => (
-            <span key={key} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
+          ) : warnings.map((text, index) => (
+            <span key={text} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
               {' · '}
               {index === 0 ? <AlertTriangle size={11} className="shrink-0" aria-hidden="true" /> : null}
-              <span>{t(key)}</span>
+              <span>{text}</span>
             </span>
           ))}
         </span>

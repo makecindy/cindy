@@ -508,4 +508,16 @@ describe('sidebar scroll anchoring', () => {
     expect(list.scrollTop).toBe(initialScroll + 16);
     expect(readingRows[0].getBoundingClientRect().top).toBe(0);
   });
+
+  it('skips post-commit layout measurement when re-rendering without structural or content DOM changes', () => {
+    const page = render(<Sidebar groups={initialGroups} />);
+    const list = scrollListAndSettle(3 * ROW_HEIGHT);
+    const rectSpy = vi.spyOn(list, 'getBoundingClientRect');
+    rectSpy.mockClear();
+
+    page.rerender(<Sidebar groups={initialGroups} />);
+
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+    expect(list.scrollTop).toBe(3 * ROW_HEIGHT);
+  });
 });

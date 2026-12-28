@@ -32,7 +32,7 @@ interface MarketPluginDetailViewProps {
   onRetry?: () => void;
   onReviewChanged?: () => void;
   installedVersion?: string;
-  installedControls?: { enable: ReactNode; use?: ReactNode };
+  installedControls?: { enable: ReactNode; use?: ReactNode; restartRequired?: true };
   busy: boolean;
   showInstallProgress?: boolean;
   remote?: boolean;
@@ -96,7 +96,7 @@ export function MarketPluginDetailView({
   const presentationOrigin = pluginPresentationOrigin(detail);
   const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
   const installFailed = installProgress?.download.phase === 'failed';
-  const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
+  const installRing = !installedControls?.restartRequired && installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
       ? 'settings.ghosts.market.update'
@@ -105,7 +105,8 @@ export function MarketPluginDetailView({
         : detail.installState === 'conflict'
           ? 'settings.ghosts.market.replace'
           : 'settings.ghosts.market.install';
-  const installAction = installedControls && detail.installState === 'installed' ? undefined : onInstall;
+  const installAction = installedControls?.restartRequired || (installedControls && detail.installState === 'installed')
+    ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
   const replacementDescriptionId = useId();
   const replacementDescription =
@@ -170,6 +171,7 @@ export function MarketPluginDetailView({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           officialCatalog={officialCatalog}
           onIconLoad={marketIcon.onIconLoad}
           onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}
@@ -214,6 +216,11 @@ export function MarketPluginDetailView({
               </>
           ) : null}
           notices={<>
+          {installedControls?.restartRequired ? (
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
+              {t('settings.ghosts.errors.restartRequired')}
+            </p>
+          ) : null}
           {replacementDescription ? (
             <p id={replacementDescriptionId} className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
               {replacementDescription}

@@ -1,4 +1,4 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyLoadedItems, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
@@ -38,10 +38,22 @@ const DETACHED_HISTORY_BUDGET_BYTES = 32 * 1024 * 1024;
 const snapshotSizes = new WeakMap<HistoryViewSnapshot<RemoteMessage>, number>();
 
 const evictionListeners = new Set<(key: string) => void>();
+const readSuccessListeners = new Set<(deviceId: string, sessionId: string) => void>();
 
 export function subscribeHistoryEvictions(listener: (key: string) => void) {
   evictionListeners.add(listener);
   return () => { evictionListeners.delete(listener); };
+}
+
+export function subscribeRemoteHistoryViewReadSuccess(
+  listener: (deviceId: string, sessionId: string) => void,
+) {
+  readSuccessListeners.add(listener);
+  return () => { readSuccessListeners.delete(listener); };
+}
+
+function notifyRemoteHistoryViewReadSuccess(deviceId: string, sessionId: string): void {
+  for (const listener of readSuccessListeners) listener(deviceId, sessionId);
 }
 
 function evictView(key: string) {
@@ -61,8 +73,9 @@ export function countRemoteHistoryHolders(): { historyConsumerCount: number; det
 export function countHeldHistoryMessages(): number {
   let count = 0;
   for (const { view } of views.values()) {
-    const { items, details } = view.getSnapshot();
-    for (const item of historyViewLeaves(items)) if (item.type === 'messages') count += item.messages.length;
+    const snapshot = view.getSnapshot();
+    const { details } = snapshot;
+    for (const item of historyViewLeaves(historyLoadedItems(snapshot))) if (item.type === 'messages') count += item.messages.length;
     for (const { messages } of details.values()) count += messages.length;
   }
   return count;
@@ -136,7 +149,7 @@ export function hasActiveRemoteHistoryView(): boolean {
 
 export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
   const entry = views.get(keyFor(deviceId, sessionId));
-  return entry && !entry.consumers && entry.view.getSnapshot().ready && !entry.view.isBridgingGap()
+  return entry && !entry.consumers && entry.view.getSnapshot().ready
     ? entry.view.getSnapshot()
     : null;
 }
@@ -175,13 +188,17 @@ export function getRemoteHistoryView(deviceId: string, sessionId: string, reader
       publishLatestBeforeGap: true,
       fallbackOnGapError: true,
       page: async (before) => {
-        if (before != null) return entry.reader.readHistoryView(sessionId, before);
+        const authority = historyDiskAuthority(deviceId, sessionId);
         const pending = new AbortController();
         const unsubscribe = entry.view.subscribe(() => {
           if (!entry.view.isActive()) pending.abort(new Error('History read left the foreground'));
         });
         try {
-          return await entry.reader.readHistoryView(sessionId, before, pending.signal);
+          const result = await entry.reader.readHistoryView(sessionId, before, pending.signal);
+          if (result != null && authority.current() && views.get(key) === entry) {
+            notifyRemoteHistoryViewReadSuccess(deviceId, sessionId);
+          }
+          return result;
         } finally {
           unsubscribe();
         }
@@ -245,6 +262,13 @@ export function mountRemoteHistoryView(
     clearTimers();
     parkHistoryDiskWrite(writeAuthority, pendingSnapshot);
   };
+  const parkGapWindow = () => {
+    const snapshot = entry.view.getSnapshot();
+    if (!snapshot.ready || isHistoryViewUnavailable(snapshot.error) || !authority.ownerCurrent()) return;
+    pendingSnapshot = { ...snapshot, loading: false, error: null };
+    writeAuthority = historyDiskAuthority(entry.deviceId, entry.sessionId);
+    park();
+  };
   const onSnapshot = () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
@@ -265,6 +289,7 @@ export function mountRemoteHistoryView(
     if (!snapshot.ready || snapshot.loading) return;
     if (entry.view.isBridgingGap()) {
       clearTimers();
+      if (!entry.view.isActive()) parkGapWindow();
       return;
     }
     if (!entry.view.isActive() && snapshot.stale && dirtySince !== null
@@ -304,7 +329,8 @@ export function mountRemoteHistoryView(
   });
   return () => {
     unsubscribe();
-    if (timer || maxWaitTimer) park();
+    if (entry.view.isBridgingGap()) parkGapWindow();
+    else if (timer || maxWaitTimer) park();
     else clearTimers();
     if (--entry.consumers > 0) return;
     entry.view.setActive(false);
