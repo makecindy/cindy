@@ -15783,6 +15783,7 @@ export function buildCreateOptsForCurrentSession(
     permissionMode,
     fastMode: current.fastMode,
     planMode: opts?.planMode ?? current.planModeEnabled,
+    ...(opts?.planMode !== undefined ? { preservePlanMode: true } : {}),
     displayReasoning: 'summarized',
     userPrompt: getUserPrompt(),
     ...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),

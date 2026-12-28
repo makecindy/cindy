@@ -158,18 +158,22 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   const content = typeof item.persistedContent === 'string' ? item.persistedContent : text;
   const displayContent = typeof item.chatMessage?.content === 'string' ? item.chatMessage.content : text;
   const fromApp = typeof item[MCP_APP_MESSAGE_GUARD] === 'function';
+  const allowPlanModeOverride =
+    !handoff && !remoteAssignment && !fromApp && !getDeviceLinkInvokeContext()?.sharedTask;
   const explicitPlanMode =
-    !handoff && !remoteAssignment && !fromApp && !getDeviceLinkInvokeContext()?.sharedTask
-    && typeof item.createOpts?.planMode === 'boolean'
+    allowPlanModeOverride && typeof item.createOpts?.planMode === 'boolean'
       ? item.createOpts.planMode
       : undefined;
+  const preservePlanMode =
+    allowPlanModeOverride && item.createOpts?.preservePlanMode === true ? true : undefined;
   const result = { clientId: item.clientId, text, persistedContent: content,
     model, workingDir, effort, permissionMode,
     chatMessage: { ...item.chatMessage, clientId: item.clientId, role: 'user', content: displayContent },
     createOpts: { agentKind, model, workingDir, effort: effort || undefined,
       permissionMode: permissionMode || undefined, providerId: stored.providerId ?? undefined,
       fastMode: stored.fastMode ?? undefined,
-      planMode: explicitPlanMode ?? stored.planModeEnabled ?? undefined } };
+      planMode: explicitPlanMode ?? stored.planModeEnabled ?? undefined,
+      ...(preservePlanMode ? { preservePlanMode: true } : {}) } };
   for (const key of ['files', 'mentions', 'sessionRefs', 'agentReferences']) {
     if (item[key] !== undefined) {
       if (!Array.isArray(item[key])) throwIpcError('INVALID_PARAMS', `invalid ${key}`);

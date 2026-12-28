@@ -2407,4 +2407,33 @@ describe('Plan entry follows the mode Claude last confirmed', () => {
     expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
     await handle.close();
   });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const { handle } = await startPlanSession(true, {}, 'bypassPermissions');
+    const seen: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
 });

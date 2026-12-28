@@ -2664,6 +2664,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ...(typeof (createOpts as { planMode?: unknown } | undefined)?.planMode === 'boolean'
             ? { planMode: (createOpts as { planMode: boolean }).planMode }
             : {}),
+          ...((createOpts as { preservePlanMode?: unknown } | undefined)?.preservePlanMode === true
+            ? { preservePlanMode: true }
+            : {}),
           ...(sess.agentKind === 'pi' &&
           transcriptUserClientId &&
           deps.linkPiUserEntry

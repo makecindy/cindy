@@ -6776,7 +6776,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             }
             throw new Error('Claude send cancelled before acceptance');
           }
-          if (mutablePlanMode && consumedSelection === planSelectionGeneration) {
+          if (
+            !sendOpts?.preservePlanMode &&
+            mutablePlanMode &&
+            consumedSelection === planSelectionGeneration
+          ) {
             mutablePlanMode = false;
             eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'claude-code' });
           }

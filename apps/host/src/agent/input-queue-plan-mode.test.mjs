@@ -298,4 +298,83 @@ test('Host handoff continues to ignore incoming createOpts.planMode', async t =>
   );
   const session = await waitForSend(h.maker, 'handoff-plan-ignore', 1);
   assert.equal(session.sendOptions[0].planMode, false);
+  assert.equal(session.sendOptions[0].preservePlanMode, undefined);
+});
+
+test('Host enqueue forwards preservePlanMode for trusted desktop and owner device-link retries but strips it for shared-task guests', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(async id => ({
+    id,
+    status: 'active',
+    agentKind: 'claude-code',
+    model: 'stored-model',
+    workingDir: '/tmp',
+    providerId: 'xd',
+    permissionMode: 'acceptEdits',
+    planModeEnabled: true,
+  }));
+  t.after(() => h.queue.dispose());
+
+  await h.queue.enqueue(
+    'desktop-preserve-plan',
+    {
+      clientId: 'retry-plan-desktop',
+      text: 'retried plan message',
+      createOpts: { planMode: true, preservePlanMode: true },
+    },
+    undefined,
+    { [DEVICE_INPUT_ORIGIN]: 'local' },
+  );
+  const desktopSession = await waitForSend(h.maker, 'desktop-preserve-plan', 1);
+  assert.equal(desktopSession.sendOptions[0].planMode, true);
+  assert.equal(desktopSession.sendOptions[0].preservePlanMode, true);
+
+  await runDeviceLinkInvokeContext(
+    {
+      controllerDeviceId: 'owner-laptop',
+      controllerPlatform: 'darwin',
+      channel: 'maker:input:enqueue',
+    },
+    () =>
+      h.queue.enqueue(
+        'remote-preserve-plan',
+        {
+          clientId: 'retry-plan-remote',
+          text: 'remote retried plan message',
+          createOpts: { planMode: true, preservePlanMode: true },
+        },
+        undefined,
+        {},
+      ),
+  );
+  const remoteSession = await waitForSend(h.maker, 'remote-preserve-plan', 1);
+  assert.equal(remoteSession.sendOptions[0].planMode, true);
+  assert.equal(remoteSession.sendOptions[0].preservePlanMode, true);
+
+  await runDeviceLinkInvokeContext(
+    {
+      controllerDeviceId: 'guest-phone',
+      controllerPlatform: 'ios',
+      channel: 'maker:input:enqueue',
+      sharedTask: {
+        author: { sessionId: 'guest-preserve-plan' },
+        isCurrent: () => true,
+        authorize: () => true,
+      },
+    },
+    () =>
+      h.queue.enqueue(
+        'guest-preserve-plan',
+        {
+          clientId: 'guest-forged-preserve',
+          text: 'guest input',
+          createOpts: { planMode: true, preservePlanMode: true },
+        },
+        undefined,
+        {},
+      ),
+  );
+  const guestSession = await waitForSend(h.maker, 'guest-preserve-plan', 1);
+  assert.equal(guestSession.sendOptions[0].planMode, true);
+  assert.equal(guestSession.sendOptions[0].preservePlanMode, undefined);
 });

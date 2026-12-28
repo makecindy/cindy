@@ -35905,6 +35905,54 @@ describe('CodexAgent plan mode', () => {
     expect(sawPlanModeChanged).toBe(true);
     await handle.close();
   });
+
+  it('preserves armed plan mode without emitting plan_mode_changed(false) when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-retry');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    await Promise.resolve();
+
+    const firstTurnParams = turnStartCalls(host)[0]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(firstTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-1', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const secondTurnParams = turnStartCalls(host)[1]?.[1] as
+      | { collaborationMode?: { mode?: string } }
+      | undefined;
+    expect(secondTurnParams?.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {

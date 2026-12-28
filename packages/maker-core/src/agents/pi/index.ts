@@ -8221,7 +8221,12 @@ export class PiAgent extends BaseAgent {
                 logPromptResponse(false);
                 throw error;
               });
-              if ((resp.success || managedPackageRoute.accepted) && requestedPlanTurn && armedPlanMode) {
+              if (
+                (resp.success || managedPackageRoute.accepted) &&
+                requestedPlanTurn &&
+                armedPlanMode &&
+                !sendOpts?.preservePlanMode
+              ) {
                 armedPlanMode = false;
                 queue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'pi' });
               }

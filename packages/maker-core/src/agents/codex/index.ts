@@ -14115,7 +14115,7 @@ assertRouteCurrent();
         const continuePlanCycleThisTurn = planCycleActive && !explicitNormalTurn;
         if (requestedPlanTurn) {
           planCycleActive = true;
-          if (mutablePlanMode && sendOpts?.planMode !== false) {
+          if (!sendOpts?.preservePlanMode && mutablePlanMode && sendOpts?.planMode !== false) {
             mutablePlanMode = false;
             eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'codex' });
           }

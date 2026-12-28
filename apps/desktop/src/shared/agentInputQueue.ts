@@ -141,6 +141,7 @@ export interface AgentInputCreateOpts {
   fastMode?: boolean | 'ultrafast';
   permissionMode?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   userPrompt?: string;
   makerMemoryEnabled?: boolean;
   displayReasoning?: 'off' | 'summarized' | 'full';

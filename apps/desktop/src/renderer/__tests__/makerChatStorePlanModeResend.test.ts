@@ -327,7 +327,9 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     const firstQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
     const secondQueued = enqueueMock.mock.calls[1]?.[1] as QueuedMessage;
     expect(firstQueued.createOpts.planMode).toBe(true);
+    expect(firstQueued.createOpts.preservePlanMode).toBeUndefined();
     expect(secondQueued.createOpts.planMode).toBe(false);
+    expect(secondQueued.createOpts.preservePlanMode).toBeUndefined();
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
   });
 
@@ -571,6 +573,7 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     await makerChatStore.resendBlockedMessage(SESSION_ID, planQueued.clientId, 'fixed plan');
     const resentPlan = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
     expect(resentPlan.createOpts.planMode).toBe(true);
+    expect(resentPlan.createOpts.preservePlanMode).toBe(true);
     expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(true);
   });
 
