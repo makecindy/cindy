@@ -4457,7 +4457,6 @@ function loadActivePersistedErrorRow(sessionId: string, persistId: string, persi
   }).catch((err: unknown) => log.warn('read active persisted error row failed:', err)).finally(() => {
     if (_activeErrorReads.get(sessionId) !== read) return;
     _activeErrorReads.delete(sessionId);
-    // A projection can start the read before the write commits. Retry a miss after its receipt.
     if (!persisted && read.persisted && isCurrent()) loadActivePersistedErrorRow(sessionId, persistId, true);
   });
 }

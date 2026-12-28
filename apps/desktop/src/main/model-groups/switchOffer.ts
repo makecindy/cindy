@@ -264,7 +264,6 @@ export async function computeModelGroupSwitchOffer(
   const diagnostics = recovery?.diagnostics;
   const failureReasonFor = (key: string, { failures, failureReason }: NonNullable<typeof diagnostics>) => {
     if (key === currentKey) return failureReason;
-    // A lost connection can exclude other models without retrying them.
     return failures.get(key) ?? (failureReason === 'retryLimit' ? 'unavailable' : failureReason);
   };
   const pendingUnavailable: ModelGroupRoute['candidates'] = [];

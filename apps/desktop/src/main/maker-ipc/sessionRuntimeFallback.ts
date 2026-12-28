@@ -324,7 +324,6 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           const latestControl = getSessionRuntimeControlSnapshot(sessionId);
           if (latestControl.pending || latestControl.generation !== expectedGeneration ||
               !canApplyAutomaticRuntimeSelection(sessionId, latestControl.generation)) return false;
-          // Before a switch commits, the next lookup still sees the old source as current.
           if (failed !== currentForFallback && failed.providerId && groupRecovery.failureReason && !groupRecovery.manual) {
             const signals = { reason: 'LAZY_CREATE_FAILED', message };
             const key = modelGroupCandidateKey({
