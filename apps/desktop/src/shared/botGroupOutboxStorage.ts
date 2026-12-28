@@ -24,7 +24,8 @@ export interface BotGroupOutboxStoredEntry {
 export const BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED = 'newChat.remoteOutbox.deliveryUnconfirmed';
 export const BOT_GROUP_OUTBOX_SEND_FAILED = 'bots.groupChat.composer.sendFailed';
 
-const GROUP_ONLY_TEXT_REJECTION_KEYS: ReadonlySet<string> = new Set([
+const REJECTED_GROUP_TEXT_ERROR_KEYS: ReadonlySet<string> = new Set([
+  BOT_GROUP_OUTBOX_SEND_FAILED,
   'bots.groupChat.errors.mentionUnavailable',
   'bots.groupChat.errors.allBotsMentionDisabled',
   'bots.groupChat.errors.allHumansMentionForbidden',
@@ -44,17 +45,21 @@ export function isBotGroupOutboxSendPending(row: {
   status: BotGroupOutboxStoredEntry['status'];
   input: Pick<BotGroupSendInput, 'groupId' | 'conversationKind'>;
   files?: unknown;
+  prepared?: unknown;
   retryable?: unknown;
   retryAt?: number;
   errorKey?: unknown;
 }): boolean {
   if (row.status !== 'failed') return row.status === 'sending';
   if (requiresBotGroupOutboxManualRetry(row)) return false;
-  const rejectedText = Array.isArray(row.files) && row.files.length === 0
-    && row.retryable === false && row.retryAt === undefined
-    && (row.errorKey === BOT_GROUP_OUTBOX_SEND_FAILED
-      || (row.input.conversationKind === undefined && typeof row.errorKey === 'string' && GROUP_ONLY_TEXT_REJECTION_KEYS.has(row.errorKey)));
-  return !rejectedText;
+  if (!Array.isArray(row.files) || row.retryable !== false || row.retryAt !== undefined) return true;
+  if (row.input.conversationKind === 'direct' && row.files.length === 0) return row.errorKey !== BOT_GROUP_OUTBOX_SEND_FAILED;
+  if (row.input.conversationKind !== undefined) return true;
+  if (row.files.length === 0) return typeof row.errorKey !== 'string' || !REJECTED_GROUP_TEXT_ERROR_KEYS.has(row.errorKey);
+  if (!Array.isArray(row.prepared) || !row.prepared.length) return true;
+  return row.errorKey !== 'bots.groupChat.composer.attachmentsFailed'
+    && row.errorKey !== 'bots.groupChat.errors.invalidAttachment'
+    && row.errorKey !== 'bots.groupChat.errors.attachmentTooLarge';
 }
 
 export function isExplicitBotGroupOutboxSubmission(row: Pick<BotGroupOutboxStoredEntry, 'coordinated' | 'enqueueOperationId'>): boolean {
