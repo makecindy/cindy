@@ -299,7 +299,7 @@ describe('WatcherManager stop 宽限期', () => {
     expect((win.webContents as unknown as EventEmitter).listenerCount('render-process-gone')).toBe(0);
   });
 
-  it('长生命周期窗口渲染进程崩溃或主框架跨文档导航时立即释放本地监听, 同文档与子框架导航不误停', async () => {
+  it('长生命周期窗口渲染进程崩溃或主框架跨文档导航提交时立即释放本地监听, 未提交/同文档/子框架导航不误停', async () => {
     const { manager, subscribeFn, unsubscribe, calls } = setup();
     const win = makeWindow(1, { withWebContents: true });
     const wc = win.webContents as unknown as EventEmitter;
@@ -307,19 +307,20 @@ describe('WatcherManager stop 宽限期', () => {
     const workdir = path.join(path.sep, 'repo');
 
     await manager.start(win, workdir, {}, onEvent);
-    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
-    wc.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    wc.emit('did-navigate-in-page', {}, 'https://app.local/#section', true);
+    wc.emit('did-frame-navigate', {}, 'https://sub.local/', 200, 'OK', false);
     expect(unsubscribe).not.toHaveBeenCalled();
 
     calls[0].onEvents([{ type: 'create', path: path.join(workdir, 'keep.txt') }]);
     expect(onEvent).toHaveBeenCalledTimes(1);
 
-    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    wc.emit('did-navigate', {}, 'https://app.local/');
     await vi.waitFor(() => {
       expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
     expect(win.listenerCount('closed')).toBe(0);
-    expect(wc.listenerCount('did-start-navigation')).toBe(0);
+    expect(wc.listenerCount('did-navigate')).toBe(0);
     expect(wc.listenerCount('render-process-gone')).toBe(0);
 
     calls[0].onEvents([{ type: 'create', path: path.join(workdir, 'stale.txt') }]);
@@ -352,7 +353,7 @@ describe('WatcherManager stop 宽限期', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
     expect(win.listenerCount('closed')).toBe(0);
     expect(wc.listenerCount('render-process-gone')).toBe(0);
-    expect(wc.listenerCount('did-start-navigation')).toBe(0);
+    expect(wc.listenerCount('did-navigate')).toBe(0);
     expect(wc.listenerCount('destroyed')).toBe(0);
   });
 });

@@ -20,24 +20,6 @@ import type {
 
 const log = createLogger('file-browser/watcher');
 
-type NavigationLikeEvent = { isMainFrame?: unknown; isSameDocument?: unknown };
-
-function isCrossDocumentMainFrameNavigation(
-  navEvent: unknown,
-  isInPlace?: boolean,
-  isMainFrame?: boolean,
-): boolean {
-  const eventObj =
-    navEvent && typeof navEvent === 'object' ? (navEvent as NavigationLikeEvent) : null;
-  const mainFrame =
-    typeof eventObj?.isMainFrame === 'boolean' ? eventObj.isMainFrame : isMainFrame === true;
-  const sameDocument =
-    typeof eventObj?.isSameDocument === 'boolean'
-      ? eventObj.isSameDocument
-      : isInPlace === true;
-  return mainFrame && !sameDocument;
-}
-
 export type FileTreeEventType =
   | 'add'
   | 'change'
@@ -215,16 +197,6 @@ export class WatcherManager {
         void this.enqueue(k, () => this.doStop(k, { onlyIfScheduled: false, expectedEntry: entry }));
       }
     };
-    const onNavigation = (
-      navEvent: unknown,
-      _url?: string,
-      isInPlace?: boolean,
-      isMainFrame?: boolean,
-    ) => {
-      if (isCrossDocumentMainFrameNavigation(navEvent, isInPlace, isMainFrame)) {
-        retire();
-      }
-    };
     let offWebContents: () => void = () => {};
     const detachLifecycle = () => {
       try {
@@ -239,7 +211,7 @@ export class WatcherManager {
       offWebContents = subscribeWebContentsEvents(
         wc,
         ['render-process-gone', retire],
-        ['did-start-navigation', onNavigation],
+        ['did-navigate', retire],
         ['destroyed', retire, 'once'],
       );
     }

@@ -246,7 +246,7 @@ describe('RemoteWatchRegistry 失败清理', () => {
     expect(win.listenerCount('closed')).toBe(0);
   });
 
-  it('长生命周期窗口渲染进程崩溃或主框架跨文档导航时自动清理远端监听, 同文档/子框架导航不误停', async () => {
+  it('长生命周期窗口渲染进程崩溃或主框架跨文档导航提交时自动清理远端监听, 未提交/同文档/子框架导航不误停', async () => {
     const { registry, request, events } = setup();
     const win = makeWindow(1, { withWebContents: true });
     const wc = win.webContents as unknown as EventEmitter;
@@ -255,15 +255,16 @@ describe('RemoteWatchRegistry 失败清理', () => {
     await registry.start(win, 'host-1', '/repo', {}, onEvent);
     request.mockClear();
 
-    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
-    wc.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    wc.emit('did-navigate-in-page', {}, 'https://app.local/#section', true);
+    wc.emit('did-frame-navigate', {}, 'https://sub.local/', 200, 'OK', false);
     expect(request).not.toHaveBeenCalled();
 
     const keepEvent = { workdir: '/repo', type: 'add', relPath: 'keep.txt' };
     events.emit('host-1', { event: 'fileTree', data: keepEvent });
     expect(onEvent).toHaveBeenCalledExactlyOnceWith(keepEvent);
 
-    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    wc.emit('did-navigate', {}, 'https://app.local/');
     await vi.waitFor(() => {
       expect(request).toHaveBeenCalledWith('host-1', 'watchStop', {
         workdir: '/repo',
@@ -271,7 +272,7 @@ describe('RemoteWatchRegistry 失败清理', () => {
       });
     });
     expect(win.listenerCount('closed')).toBe(0);
-    expect(wc.listenerCount('did-start-navigation')).toBe(0);
+    expect(wc.listenerCount('did-navigate')).toBe(0);
     expect(wc.listenerCount('render-process-gone')).toBe(0);
 
     events.emit('host-1', {
