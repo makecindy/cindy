@@ -268,7 +268,7 @@ export function upsertCachedSideChatRow(
     updatedAt: Date.now(),
   });
   if (existing?.confirmedHostIds && nextIds.size !== existing.confirmedHostIds.length) {
-    remoteSessionStore.adjustSideChatCountForChild?.(normalizedDevice, normalizedParent, row.id, 1, nextIds.size);
+    remoteSessionStore.requestReseed?.(normalizedDevice);
   }
 }
 
@@ -296,7 +296,7 @@ export function removeCachedSideChatRow(
     updatedAt: Date.now(),
   });
   if (nextConfirmed && nextConfirmed.length !== existing.confirmedHostIds?.length) {
-    remoteSessionStore.adjustSideChatCountForChild?.(normalizedDevice, normalizedParent, rowId, -1, nextConfirmed.length);
+    remoteSessionStore.requestReseed?.(normalizedDevice);
   }
 }
 

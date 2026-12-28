@@ -618,33 +618,44 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(total()).toBe(0);
     });
 
-    it('avoids double-decrementing deferred closes and preserves fresher totals when editing an older cache', () => {
+    it('reseeds without double-decrementing deferred closes or overwriting fresher totals from an older cache', () => {
       const parent = makeSession({ id: 'parent-2', deviceLinkDeviceId: 'dev-1', title: 'Main Task', sideChatCount: 2 });
       const first = makeSession({ id: 'side-1', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });
       const second = makeSession({ id: 'side-2', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });
       const scope = captureSideChatsCacheScope();
       const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
+      const reseed = vi.fn();
+      const offReseed = remoteSessionStore.registerReseedHandler('dev-1', reseed);
 
-      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [parent, first, second]);
-      putCachedSideChats(scope, 'dev-1', parent.id, { rows: [first, second], parent, confirmedHostIds: ['side-1', 'side-2'], count: 2 });
-      removeCachedSideChatRow('dev-1', parent.id, 'side-1', scope);
-      expect(total()).toBe(1);
-      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 1 }]);
-      remoteSessionStore.applySessionPatch('dev-1', 'side-1', { status: 'deleted' });
-      expect(total()).toBe(1);
+      try {
+        remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [parent, first, second]);
+        putCachedSideChats(scope, 'dev-1', parent.id, { rows: [first, second], parent, confirmedHostIds: ['side-1', 'side-2'], count: 2 });
+        removeCachedSideChatRow('dev-1', parent.id, 'side-1', scope);
+        expect(reseed).toHaveBeenCalledTimes(1);
+        remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 1 }]);
+        remoteSessionStore.applySessionPatch('dev-1', 'side-1', { status: 'deleted' });
+        expect(total()).toBe(1);
+        expect(reseed).toHaveBeenCalledTimes(2);
 
-      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 3 }, first]);
-      putCachedSideChats(scope, 'dev-1', parent.id, { rows: [first, second], parent, confirmedHostIds: ['side-1', 'side-2'], count: 2 });
-      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 3 }, first]);
-      remoteSessionStore.applySessionPatch('dev-1', 'side-1', { status: 'deleted' });
-      expect(total()).toBe(2);
-      removeCachedSideChatRow('dev-1', parent.id, 'side-1', scope);
-      expect(total()).toBe(2);
-      removeCachedSideChatRow('dev-1', parent.id, 'side-2', scope);
-      expect(total()).toBe(1);
-      const created = makeSession({ id: 'side-4', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });
-      upsertCachedSideChatRow('dev-1', parent.id, created, scope);
-      expect(total()).toBe(2);
+        remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 3 }, first]);
+        putCachedSideChats(scope, 'dev-1', parent.id, { rows: [first, second], parent, confirmedHostIds: ['side-1', 'side-2'], count: 2 });
+        remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 3 }, first]);
+        remoteSessionStore.applySessionPatch('dev-1', 'side-1', { status: 'deleted' });
+        expect(total()).toBe(3);
+        expect(reseed).toHaveBeenCalledTimes(3);
+        removeCachedSideChatRow('dev-1', parent.id, 'side-1', scope);
+        expect(total()).toBe(3);
+        expect(reseed).toHaveBeenCalledTimes(4);
+        removeCachedSideChatRow('dev-1', parent.id, 'side-2', scope);
+        expect(total()).toBe(3);
+        expect(reseed).toHaveBeenCalledTimes(5);
+        const created = makeSession({ id: 'side-4', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });
+        upsertCachedSideChatRow('dev-1', parent.id, created, scope);
+        expect(total()).toBe(3);
+        expect(reseed).toHaveBeenCalledTimes(6);
+      } finally {
+        offReseed();
+      }
     });
 
     it('hydrates from remoteSessionStore, syncs optimistic upsert/remove, and clears on auth and relay switches', () => {
@@ -680,7 +691,7 @@ describe('Step 5 caches and account/relay isolation', () => {
       const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
       expect(total()).toBe(1);
       upsertCachedSideChatRow('dev-1', 'parent-1', created);
-      expect(total()).toBe(2);
+      expect(total()).toBe(1);
       expect(getCachedSideChats('dev-1', 'parent-1')?.rows.map((r) => r.id)).toEqual(['side-1', 'side-2']);
       expect(getCachedSideChats('dev-1', 'parent-1')?.count).toBe(2);
 
@@ -689,7 +700,7 @@ describe('Step 5 caches and account/relay isolation', () => {
       expect(getCachedSideChats('dev-1', 'parent-1')?.count).toBe(1);
       expect(total()).toBe(1);
       removeCachedSideChatRow('dev-1', 'parent-1', 'side-2');
-      expect(total()).toBe(0);
+      expect(total()).toBe(1);
 
       remoteSessionStore.clear();
       setActiveSelfHostedRelay(RELAY_A);

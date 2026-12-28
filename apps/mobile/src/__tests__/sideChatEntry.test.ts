@@ -231,7 +231,7 @@ function openSideChatHarness(options: {
     messageScreenFocusedRef: refs.messageScreenFocusedRef,
     isMobileAuthOwnerCurrent: () => true,
     outboxOwner: 'owner',
-    remoteSessionStore: { getSessions: () => [], upsertDeviceSession: vi.fn(), setSideChatCount: vi.fn(), adjustSideChatCountForChild: vi.fn() },
+    remoteSessionStore: { getSessions: () => [], upsertDeviceSession: vi.fn(), setSideChatCount: vi.fn() },
     deviceId: 'computer',
     deviceName: 'Mac',
     Keyboard: { dismiss: vi.fn() },
