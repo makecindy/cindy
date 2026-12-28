@@ -269,6 +269,7 @@ export function buildPiNativeProvidersFromConfigs(
         wireProtocol?: ProviderWireProtocol;
         requestPath?: string;
         headers?: Record<string, string>;
+        headersState?: 'configured' | 'unknown';
         piCatalogProviderId?: string;
         catalogPresetId?: string;
         models: Array<{
