@@ -7,7 +7,7 @@ import type { Link, Root } from 'mdast';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mapClaudeHostedEvent } from '../../controller/eventMap';
 import { RemoteEventProjection } from '../../controller/eventProjection';
