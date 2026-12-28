@@ -152,6 +152,7 @@ import { clearPersistedRegisteredProjectsCache } from '@/session/registeredProje
 import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
+import { clearPersistedQueueEditLocks } from '@/session/remoteQueueEditLock';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, invalidateMobileAuthOwnerForSwitch, rememberMobileAccessToken, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { updateCredentialAccessToken } from '@/remote-desktop/credentialIdentity';
@@ -3237,6 +3238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearCachedHomeListSnapshot().catch(() => undefined),
         clearProjectIconDiskCache().catch(() => undefined),
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
+        clearPersistedQueueEditLocks(cleanupAccountKey || undefined).catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
         clearCloudComputerEntryCache().catch(() => undefined),

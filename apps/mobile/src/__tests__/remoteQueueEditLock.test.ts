@@ -1,14 +1,42 @@
 import { afterEach, expect, it, vi } from 'vitest';
+
+const storage = vi.hoisted(() => new Map<string, string>());
+
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn((key: string) => Promise.resolve(storage.get(key) ?? null)),
+    setItem: vi.fn((key: string, value: string) => {
+      storage.set(key, value);
+      return Promise.resolve();
+    }),
+    removeItem: vi.fn((key: string) => {
+      storage.delete(key);
+      return Promise.resolve();
+    }),
+    getAllKeys: vi.fn(() => Promise.resolve([...storage.keys()])),
+    multiRemove: vi.fn((keys: readonly string[]) => {
+      for (const key of keys) storage.delete(key);
+      return Promise.resolve();
+    }),
+  },
+}));
+
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { buildQueueRowPresentation } from '@/session/inputProjection';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
-import { createRemoteQueueEditLock, recoverQueueEditUnlocks } from '@/session/remoteQueueEditLock';
+import {
+  clearPersistedQueueEditLocks,
+  createRemoteQueueEditLock,
+  recoverQueueEditUnlocks,
+} from '@/session/remoteQueueEditLock';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
-afterEach(() => {
+afterEach(async () => {
   setMobileAuthOwner(null);
+  await clearPersistedQueueEditLocks();
   remoteSessionStore.clear();
+  storage.clear();
 });
 
 function fixture(legacy = false) {
@@ -17,10 +45,16 @@ function fixture(legacy = false) {
   const calls: unknown[][] = [];
   let offline = false;
   let loseReply = false;
+  let rejectNextLock: Error | null = null;
   const invoke = async (device: string, channel: string, args: unknown[]) => {
     const [session, row, locked, options] = args as [string, string, boolean, { editLockId: string }];
     calls.push([device, channel, ...args]);
     if (offline) throw new Error('DEVICE_OFFLINE');
+    if (locked && rejectNextLock) {
+      const error = rejectNextLock;
+      rejectNextLock = null;
+      throw error;
+    }
     if (locked) held.set(options.editLockId, row);
     else held.delete(options.editLockId);
     if (loseReply) {
@@ -39,7 +73,15 @@ function fixture(legacy = false) {
   const edit = (editLockId: string) => createRemoteQueueEditLock({
     owner: getMobileAuthOwner(), deviceId: 'mac', sessionId: 'task', input, editLockId, onError,
   });
-  return { calls, held, edit, setOffline(value: boolean) { offline = value; }, loseReply() { loseReply = true; } };
+  return {
+    calls,
+    held,
+    edit,
+    invoke: invoke as RemoteInvoke,
+    setOffline(value: boolean) { offline = value; },
+    loseReply() { loseReply = true; },
+    rejectNextLock(error: Error) { rejectNextLock = error; },
+  };
 }
 
 it('recovers an exited editor after disconnect without releasing a newer edit of the same row', async () => {
@@ -147,4 +189,188 @@ it.each(['legacy', 'signed-out'])('never replays a release for a %s peer or owne
   recoverQueueEditUnlocks(() => 'online');
   expect(f.calls).toHaveLength(mode === 'legacy' ? 2 : 3);
   expect(f.held.size).toBe(1);
+});
+
+it('releases an orphaned edit lock after process restart when the peer reconnects', async () => {
+  const f = fixture();
+  const active = acquireQueueEditLock(null, 'q1', f.edit('crashed'));
+  await active.ready;
+  expect([...f.held.keys()]).toEqual(['crashed']);
+
+  // reset-modules: simulate cold start recovery from AsyncStorage
+  vi.resetModules();
+  const auth = await import('@/auth/authOwnerGeneration');
+  const lockModule = await import('@/session/remoteQueueEditLock');
+  const sessionStore = await import('@/session/remoteSessionStore');
+  auth.setMobileAuthOwner('editor');
+
+  lockModule.recoverQueueEditUnlocks(() => undefined, f.invoke);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect([...f.held.keys()]).toEqual(['crashed']);
+
+  lockModule.recoverQueueEditUnlocks(device => device === 'mac' ? 'restarted-online' : undefined, f.invoke);
+  await vi.waitFor(() => {
+    expect(f.held.size).toBe(0);
+  });
+  expect(f.calls.at(-1)).toEqual(['mac', 'maker:input:set-edit-lock', 'task', 'q1', false, { editLockId: 'crashed' }]);
+  expect(sessionStore.remoteSessionStore.getInputProjection('task').queueEditLocks).toEqual([]);
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+});
+
+it('recovers an edit lock when the lock receipt is lost and exit happens offline', async () => {
+  const f = fixture();
+  f.loseReply();
+  const first = acquireQueueEditLock(null, 'q1', f.edit('lost-ack'));
+  await expect(first.ready).rejects.toThrow('INVOKE_TIMEOUT');
+  expect([...f.held.keys()]).toEqual(['lost-ack']);
+
+  f.setOffline(true);
+  await expect(releaseQueueEditLockAfter(first, null)).rejects.toThrow('DEVICE_OFFLINE');
+
+  f.setOffline(false);
+  recoverQueueEditUnlocks(() => 'online', f.invoke);
+  await vi.waitFor(() => {
+    expect(f.held.size).toBe(0);
+  });
+  expect(f.calls.at(-1)).toEqual(['mac', 'maker:input:set-edit-lock', 'task', 'q1', false, { editLockId: 'lost-ack' }]);
+  expect(remoteSessionStore.getInputProjection('task').queueEditLocks).toEqual([]);
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+});
+
+it('releases an orphaned lock after restart even when the initial lock receipt was lost', async () => {
+  const f = fixture();
+  f.loseReply();
+  const first = acquireQueueEditLock(null, 'q1', f.edit('lost-ack-crash'));
+  await expect(first.ready).rejects.toThrow('INVOKE_TIMEOUT');
+  expect([...f.held.keys()]).toEqual(['lost-ack-crash']);
+
+  // reset-modules: simulate cold start recovery from AsyncStorage
+  vi.resetModules();
+  const auth = await import('@/auth/authOwnerGeneration');
+  const lockModule = await import('@/session/remoteQueueEditLock');
+  auth.setMobileAuthOwner('editor');
+
+  lockModule.recoverQueueEditUnlocks(() => 'restarted-online', f.invoke);
+  await vi.waitFor(() => {
+    expect(f.held.size).toBe(0);
+  });
+  expect(f.calls.at(-1)).toEqual(['mac', 'maker:input:set-edit-lock', 'task', 'q1', false, { editLockId: 'lost-ack-crash' }]);
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+});
+
+it('cleans up persisted locks on normal cancel, definitive rejection, and legacy peers', async () => {
+  const f = fixture();
+  const normal = acquireQueueEditLock(null, 'q1', f.edit('normal'));
+  await normal.ready;
+  await releaseQueueEditLockAfter(normal, null);
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+
+  f.rejectNextLock(new Error('PRECONDITION_FAILED: Queued message is no longer editable'));
+  const rejected = acquireQueueEditLock(null, 'q1', f.edit('rejected'));
+  await expect(rejected.ready).rejects.toThrow('PRECONDITION_FAILED');
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+  f.setOffline(true);
+  await expect(releaseQueueEditLockAfter(rejected, null)).rejects.toThrow('DEVICE_OFFLINE');
+  const callsAfterRejectedExit = f.calls.length;
+  f.setOffline(false);
+  recoverQueueEditUnlocks(() => 'online', f.invoke);
+  await Promise.resolve();
+  expect(f.calls).toHaveLength(callsAfterRejectedExit);
+
+  const legacyFixture = fixture(true);
+  const legacyEdit = acquireQueueEditLock(null, 'q1', legacyFixture.edit('legacy-crash'));
+  await legacyEdit.ready;
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+
+  // reset-modules: simulate cold start recovery from AsyncStorage
+  vi.resetModules();
+  const auth = await import('@/auth/authOwnerGeneration');
+  const lockModule = await import('@/session/remoteQueueEditLock');
+  auth.setMobileAuthOwner('editor');
+  lockModule.recoverQueueEditUnlocks(() => 'restarted-online', legacyFixture.invoke);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(legacyFixture.calls).toHaveLength(1);
+});
+
+it('isolates persisted locks by account and clears them on sign-out', async () => {
+  const f = fixture();
+  const active = acquireQueueEditLock(null, 'q1', f.edit('acct-a-lock'));
+  await active.ready;
+  const accountKeyA = getMobileAuthOwner().accountKey;
+  expect(storage.size).toBe(1);
+
+  // reset-modules: simulate cold start recovery from AsyncStorage
+  vi.resetModules();
+  const auth = await import('@/auth/authOwnerGeneration');
+  const lockModule = await import('@/session/remoteQueueEditLock');
+  auth.setMobileAuthOwner('other');
+  lockModule.recoverQueueEditUnlocks(() => 'online', f.invoke);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.calls).toHaveLength(1);
+  expect([...f.held.keys()]).toEqual(['acct-a-lock']);
+
+  await lockModule.clearPersistedQueueEditLocks(accountKeyA);
+  expect(storage.size).toBe(0);
+
+  auth.setMobileAuthOwner('editor');
+  lockModule.recoverQueueEditUnlocks(() => 'online', f.invoke);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(f.calls).toHaveLength(1);
+  expect([...f.held.keys()]).toEqual(['acct-a-lock']);
+});
+
+it('preserves and releases an orphaned lock without touching a new lock acquired before hydration', async () => {
+  const f = fixture();
+  const orphaned = acquireQueueEditLock(null, 'q1', f.edit('before-crash'));
+  await orphaned.ready;
+
+  // reset-modules: simulate cold start recovery from AsyncStorage
+  vi.resetModules();
+  const auth = await import('@/auth/authOwnerGeneration');
+  const lockModule = await import('@/session/remoteQueueEditLock');
+  const lifecycle = await import('@/session/queueEditLifecycle');
+  const transport = await import('@/device-link/mobileMakerTransport');
+  auth.setMobileAuthOwner('editor');
+  const { input } = transport.createMobileMakerTransport({ deviceId: 'mac', invoke: f.invoke });
+  const fresh = lifecycle.acquireQueueEditLock(
+    null,
+    'q2',
+    lockModule.createRemoteQueueEditLock({
+      owner: auth.getMobileAuthOwner(),
+      deviceId: 'mac',
+      sessionId: 'task',
+      input,
+      editLockId: 'after-crash',
+      onError: vi.fn(),
+    }),
+  );
+  await fresh.ready;
+
+  lockModule.recoverQueueEditUnlocks(() => 'restarted-online', f.invoke);
+  await vi.waitFor(() => {
+    expect([...f.held.keys()]).toEqual(['after-crash']);
+  });
+  expect(f.calls.at(-1)).toEqual(['mac', 'maker:input:set-edit-lock', 'task', 'q1', false, { editLockId: 'before-crash' }]);
+
+  await lifecycle.releaseQueueEditLockAfter(fresh, null);
+  expect(f.held.size).toBe(0);
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
 });

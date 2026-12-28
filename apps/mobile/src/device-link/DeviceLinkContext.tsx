@@ -3392,10 +3392,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const recover = () => recoverQueueEditUnlocks(deviceId => {
       const generation = getReadRecoveryGeneration(deviceId);
       return generation === undefined ? undefined : JSON.stringify([generation, readRecoveryForegroundVersion]);
-    });
+    }, invoke);
     recover();
-    return unresponsiveDevicesStore.subscribe(recover);
-  }, [getReadRecoveryGeneration, status, connectionEpoch, crossAccountState.status,
+    const stopUnresponsive = unresponsiveDevicesStore.subscribe(recover);
+    const stopOwner = subscribeMobileAuthOwner(recover);
+    return () => {
+      stopUnresponsive();
+      stopOwner();
+    };
+  }, [getReadRecoveryGeneration, invoke, status, connectionEpoch, crossAccountState.status,
     crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]);
 
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
