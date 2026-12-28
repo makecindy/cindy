@@ -1500,13 +1500,19 @@ var cindyMail = (function () {
         const recordFailure = (state) => state === 'pending'
           ? { ok: false, execution: 'unknown', message: "之前操作的结果尚未确认，请先检查邮箱，未再次发送。" }
           : { ok: false, execution: 'not_executed', message: copy.failed };
-        if (record.state !== 'draft' && !edit.syncing) {
-          edit.error = recordFailure(record.state);
-          return edit.error;
-        }
         const liveForAttachment = () =>
           mailEdits.get(key) === edit && !edit.sent && !edit.sending && !edit.deleting &&
           (!edit.pendingSend || edit.pendingSend.waitingAttachments === true);
+        if (record.state !== 'draft' && !edit.syncing) {
+          const refreshed = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
+          if (!liveForAttachment())
+            return { ok: false, execution: 'not_executed', message: copy.failed };
+          if (refreshed && refreshed.state !== 'draft' && !edit.syncing) {
+            edit.error = recordFailure(refreshed.state);
+            return edit.error;
+          }
+          if (refreshed) record = refreshed;
+        }
         var selected = await adapter.selectAccount(record.account);
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
@@ -1628,13 +1634,15 @@ var cindyMail = (function () {
         if (!(edit.additions || []).includes(message.mailAttachment) && !edit.savedAttachments?.has(message.mailAttachment))
           return { ok: false, execution: 'not_executed', message: copy.failed };
         try {
-          await mailRecords(function (records) {
-            if (mailEdits.get(key) !== edit || edit.savedAttachments?.has(message.mailAttachment)) return;
-            const current = records[key];
-            if (!current || current.callId !== record.callId || current.state !== 'draft') return;
-            const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
-            if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment)))
-              current.pendingAttachments = [...pending, message.mailAttachment];
+          await navigator.locks.request("mail-compose:" + key, async () => {
+            await mailRecords(function (records) {
+              if (mailEdits.get(key) !== edit || edit.savedAttachments?.has(message.mailAttachment)) return;
+              const current = records[key];
+              if (!current || current.callId !== record.callId || current.state !== 'draft') return;
+              const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
+              if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment)))
+                current.pendingAttachments = [...pending, message.mailAttachment];
+            });
           });
         } catch (error) {
           if (!liveForAttachment())

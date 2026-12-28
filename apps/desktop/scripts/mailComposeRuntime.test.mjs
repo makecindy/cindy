@@ -2908,6 +2908,59 @@ test('a superseded inline image render is rejected when the newer edit keeps its
   assert.equal(f.records()['card-call']?.pendingAttachments, undefined);
 });
 
+test('refreshes a pending record snapshot after an autosave settles before rejecting an attachment', async () => {
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  const selectEntered = Promise.withResolvers();
+  const releaseSelect = Promise.withResolvers();
+  let holdWrite = false;
+  let holdSelect = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (holdSelect) {
+        holdSelect = false;
+        selectEntered.resolve();
+        await releaseSelect.promise;
+      }
+      return null;
+    },
+    write: async (request) => {
+      if (holdWrite && request.fields.subject === 'Changed') {
+        holdWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'Changed' });
+  holdWrite = true;
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  holdSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-stale-pending',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await selectEntered.promise;
+  releaseWrite.resolve();
+  await saving;
+  releaseSelect.resolve();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-stale-pending')?.status, 'accepted');
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), true);
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'b.png'), true);
+});
+
 test('an attachment pick reconciles a save that starts during failed pending storage', async () => {
   let armRender = false;
   let holdRender = false;
