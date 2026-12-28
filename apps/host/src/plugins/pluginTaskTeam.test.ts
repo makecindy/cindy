@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL } from '@cindy/device-link';
 import { Maker } from '@cindy/maker-core';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
@@ -182,6 +183,7 @@ async function setupFixture(
     holdGeneration: 0,
     maintenanceEpoch: 0,
     onTeamEvent: undefined as (() => void) | undefined,
+    remoteArchives: [] as unknown[],
     canWrite: true,
     canRecover: true,
     live: true,
@@ -338,7 +340,11 @@ async function setupFixture(
       readClaudeApiKey: () => null,
       admitPluginEngine: async () => ({ model: 'm', effort: 'medium', permissionMode: 'auto' }),
       selfDeviceId: () => 'local',
-      remoteInvoke: async () => { throw new Error('unused'); },
+      async remoteInvoke(_deviceId: string, channel: string, args: unknown[]) {
+        assert.equal(channel, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL);
+        state.remoteArchives.push(args[0]);
+        return { ok: true, result: { runtimeClosed: true } };
+      },
       listDevices: async () => ({ devices: [] }),
       hasConfirmationChannel: () => true,
       t: (key: string) => key,
@@ -452,6 +458,7 @@ async function setupFixture(
     getWindow: () => activeWindowHandle,
     getQueries: () => queries,
     getExecution: () => execution,
+    getOrca: () => orca,
     restartHost,
   };
 }
@@ -1374,30 +1381,29 @@ test('G2 refuses startTeam, setTeamPlan, releaseWorker, and full-access requestW
   }
 });
 
-test('G2 releaseWorker writes nothing more once the desktop takes over or maintenance starts while the archive is finishing', async (t) => {
+async function setupArchiveRace(t: TestContext) {
   const f = await setupFixture(t);
   writePluginTaskConfig(PLUGIN_A, { permissionMode: 'auto' });
   const lead = await f.call(PLUGIN_A, {
     kind: 'create', requestKey: 'late-archive', title: 'Late archive', route: ROUTE,
     permissionMode: 'auto', isolatedWorkspace: true, hidden: true,
   });
-  assert.equal(lead.ok, true, JSON.stringify(lead));
-  if (!lead.ok) return;
+  assert.ok(lead.ok, JSON.stringify(lead));
   const leadId = lead.data.taskId as string;
   const team = await f.call(PLUGIN_A, { kind: 'startTeam', taskId: leadId, workerPermissionMode: 'auto' });
-  assert.equal(team.ok, true, JSON.stringify(team));
-  if (!team.ok) return;
+  assert.ok(team.ok, JSON.stringify(team));
+  const teamId = team.data.teamId as string;
   const endedAt = Date.now() - 500;
   const toolResult = JSON.stringify({ type: 'tool_result', content: 'x'.repeat(4096) });
-  const seedWorker = (key: string) => {
+  const seedWorker = (key: string, remoteSessionId: string | null = null) => {
     f.db.prepare(`
       INSERT INTO sessions (id, agent_kind, title, working_dir, workspace_kind, model, effort, fast_mode, permission_mode, provider_id, source, status, orca_role, active_turn_started_at, last_turn_ended_at, created_at, updated_at)
       VALUES (?, 'cc', 'W', ?, 'project', 'claude-sonnet-4-6', 'medium', 0, 'auto', 'xd', 'orca', 'active', 'worker', ?, ?, ?, ?)
     `).run(`${key}-session`, f.root, endedAt - 100, endedAt, endedAt - 200, endedAt);
     f.db.prepare(`
-      INSERT INTO orca_workers (id, team_id, session_id, role, label, status, created_at, updated_at)
-      VALUES (?, ?, ?, 'developer', ?, 'idle', ?, ?)
-    `).run(`${key}-worker`, team.data.teamId, `${key}-session`, key, endedAt - 200, endedAt);
+      INSERT INTO orca_workers (id, team_id, session_id, role, label, status, execution_device_id, remote_session_id, created_at, updated_at)
+      VALUES (?, ?, ?, 'developer', ?, 'idle', ?, ?, ?, ?)
+    `).run(`${key}-worker`, teamId, `${key}-session`, key, remoteSessionId && 'studio', remoteSessionId, endedAt - 200, endedAt);
     const insertMessage = f.db.prepare(`
       INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
@@ -1412,31 +1418,36 @@ test('G2 releaseWorker writes nothing more once the desktop takes over or mainte
   `).get(`${key}-session`) as { session: string; worker: string; toolResult: string };
   const takeOver = () => { f.state.held = true; f.state.holdGeneration += 1; f.state.held = false; };
 
-  let whileCompacting: (() => void) | undefined;
-  let compaction: Promise<void> | undefined;
+  const race = { interrupt: undefined as (() => void) | undefined, compaction: undefined as Promise<void> | undefined };
   bindOrcaTeamStoreOutput({
     broadcastSessionPatch() {},
-    compactSessionToolResults: input => compaction = compactSessionToolResults({ ...input, drainWrites: async () => whileCompacting?.() }),
+    compactSessionToolResults: input => race.compaction = compactSessionToolResults({ ...input, drainWrites: async () => race.interrupt?.() }),
   });
   t.after(() => bindOrcaTeamStoreOutput({ broadcastSessionPatch() {}, compactSessionToolResults: async () => {} }));
+  return { f, leadId, teamId, toolResult, seedWorker, stored, takeOver, race };
+}
 
+const isCompacted = (toolResult: string) => JSON.parse(toolResult).type === 'tool_result_compacted';
+
+test('G2 releaseWorker writes nothing more once the desktop takes over or maintenance starts while the archive is finishing', async (t) => {
+  const { f, leadId, toolResult, seedWorker, stored, takeOver, race } = await setupArchiveRace(t);
   const undisturbed = seedWorker('undisturbed');
   const released = await undisturbed();
   assert.equal(released.ok, true, JSON.stringify(released));
-  await compaction;
+  await race.compaction;
   assert.equal(stored('undisturbed').session, 'archived');
   assert.equal(stored('undisturbed').worker, 'done');
-  assert.equal(JSON.parse(stored('undisturbed').toolResult).type, 'tool_result_compacted');
+  assert.ok(isCompacted(stored('undisturbed').toolResult));
 
   for (const [key, interrupt] of [['takeover', takeOver], ['maintenance', () => { f.state.maintenanceEpoch += 1; }]] as const) {
     const release = seedWorker(key);
-    compaction = undefined;
-    whileCompacting = interrupt;
+    race.compaction = undefined;
+    race.interrupt = interrupt;
     const result = await release();
-    whileCompacting = undefined;
+    race.interrupt = undefined;
     assert.equal(result.ok, false, `${key}: ${JSON.stringify(result)}`);
-    assert.ok(compaction, key);
-    await compaction;
+    assert.ok(race.compaction, key);
+    await race.compaction;
     assert.deepEqual(stored(key), { session: 'archived', worker: 'idle', toolResult }, key);
   }
 
@@ -1482,5 +1493,64 @@ test('G2 releaseWorker writes nothing more once the desktop takes over or mainte
     assert.equal(hasNotice('held-notice'), true);
   } finally {
     f.state.onTeamEvent = undefined;
+  }
+});
+
+test('G2 releaseWorker leaves a remote member alone once the desktop takes over or maintenance starts after its archive commits', async (t) => {
+  const { f, toolResult, seedWorker, stored, takeOver, race } = await setupArchiveRace(t);
+  const released = await seedWorker('undisturbed', 'remote-undisturbed')();
+  assert.equal(released.ok, true, JSON.stringify(released));
+  await race.compaction;
+  assert.equal(stored('undisturbed').session, 'archived');
+  assert.ok(isCompacted(stored('undisturbed').toolResult));
+
+  for (const [key, interrupt] of [['takeover', takeOver], ['maintenance', () => { f.state.maintenanceEpoch += 1; }]] as const) {
+    const release = seedWorker(key, `remote-${key}`);
+    race.compaction = undefined;
+    race.interrupt = interrupt;
+    const result = await release();
+    race.interrupt = undefined;
+    assert.equal(result.ok, false, `${key}: ${JSON.stringify(result)}`);
+    assert.ok(race.compaction, key);
+    await race.compaction;
+    assert.deepEqual(stored(key), { session: 'archived', worker: 'idle', toolResult }, key);
+  }
+  assert.deepEqual(f.state.remoteArchives, ['undisturbed', 'takeover', 'maintenance']
+    .map(key => ({ sessionId: `remote-${key}`, prepare: true })));
+});
+
+test('ending a team leaves its members alone once the desktop takes over after the archive commits', async (t) => {
+  const { f, leadId, toolResult, seedWorker, stored, takeOver, race } = await setupArchiveRace(t);
+  seedWorker('ended');
+  race.interrupt = takeOver;
+  await assert.rejects(f.getOrca()!.endTeam(leadId), /Profile ownership changed/);
+  assert.ok(race.compaction);
+  await race.compaction;
+  assert.deepEqual(stored('ended'), { session: 'archived', worker: 'done', toolResult });
+});
+
+test('G2 startTeam without a Worker permission uses the saved preference and leaves it as it was', async (t) => {
+  const f = await setupFixture(t);
+  writePluginTaskConfig(PLUGIN_A, { permissionMode: 'auto' });
+  const preference = path.join(f.ownerDir, 'orca-worker-creation.json');
+  for (const mode of ['auto', 'bypassPermissions'] as const) {
+    const saved = `${JSON.stringify(mode)}\n`;
+    await fs.writeFile(preference, saved, { mode: 0o600 });
+    await f.restartHost();
+    const created = await f.call(PLUGIN_A, {
+      kind: 'create', requestKey: `saved-${mode}`, title: 'Coordinator', route: ROUTE, permissionMode: 'auto', isolatedWorkspace: true,
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    if (!created.ok) return;
+    assert.equal(created.data.permissionMode, 'auto');
+    const taskId = created.data.taskId as string;
+    const team = await f.call(PLUGIN_A, { kind: 'startTeam', taskId });
+    assert.equal(team.ok, true, JSON.stringify(team));
+    if (!team.ok) return;
+    assert.equal(team.data.workerPermissionMode, mode);
+    assert.equal(await fs.readFile(preference, 'utf8'), saved);
+    assert.deepEqual(f.db.prepare('SELECT status, worker_permission_mode AS mode FROM orca_teams WHERE id = ?').get(team.data.teamId),
+      { status: 'active', mode: null });
+    assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'auto');
   }
 });
