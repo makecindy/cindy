@@ -37,7 +37,7 @@ import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
 import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
-import { configurePluginSettings } from '../app-settings/plugins.js';
+import { configurePluginSettings, pluginSettingsEntries } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { isGhostHostUiSettingValue, type PluginUsageOperationFact, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
@@ -779,7 +779,7 @@ import {
   reassignGhostCards,
   RENAMED_BUILTIN_GHOSTS,
   updateGhostCardHeight,
-  upsertGhostCard,
+  upsertReplyCard,
 } from './cardStoreDb.js';
 import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { buildAssistantRenderCard } from './assistantRenderCard.js';
@@ -3913,12 +3913,14 @@ async function applyGhostAssistantRenderCard(
     });
     return;
   }
-  await upsertGhostCard(built.row).catch((err) => {
+  const stays = await upsertReplyCard(built.row).catch((err) => {
     log.warn('ghost assistant render card persist failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+    return true;
   });
+  if (!stays) return;
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
   trackCardPrRefs(built.row);
   broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, built.update, ownerStamp);
@@ -3948,7 +3950,7 @@ export function runGhostAssistantReplyHook(
       },
       persistRewrite: async (sid, cid, t) => {
         if (!isCurrent()) return;
-        await updateMessageContent(sid, cid, t);
+        await updateMessageContent(sid, cid, t, undefined, undefined, true);
       },
       applyRenderCard: (sid, cid, cardArg) =>
         applyGhostAssistantRenderCard(sid, cid, cardArg, ownerStamp),
@@ -10027,13 +10029,7 @@ export function registerGhostIpc(
   });
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
-    entries: () => [...listPluginHostUi()].flatMap(entry => entry.host.settings?.length ? [{
-      instance: entry.config.plugin!.instance, title: entry.ghost.manifest.name, settings: entry.host.settings,
-      assertCurrent: () => {
-        entry.config.plugin!.assertCurrent();
-        if (readPluginHostUi(entry.config.plugin!.instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-      },
-    }] : []),
+    entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
     read: instance => ghostKv.read(instance),
     write: (instance, value) => {
       ghostKv.write(instance, value);
