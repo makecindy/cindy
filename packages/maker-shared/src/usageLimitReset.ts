@@ -264,28 +264,62 @@ function resolveZone(raw: string | undefined): ZoneSpec | null {
   }
 }
 
-const EDGE_SCAN_LENGTH = 4000;
-const CUT_MARGIN_LENGTH = 200;
+const MAX_MATCH_LENGTH = 8000;
+const IRRELEVANT_TEXT = '#';
+const WORD_RE = /[A-Za-z0-9_+/-]+/g;
+const RELEVANT_WORD_RE = /[\d/]|UTC|GMT|CST|EST|PST|^T+$|^[+-]$/i;
+const PATTERN_CHARACTERS = [...new Set(
+  [
+    CHINESE_CLOCK_RETRY_RE,
+    UNSUPPORTED_PREFIX_RE,
+    UNSUPPORTED_NUMERIC_DATE_RE,
+    ABSOLUTE_ZH_DATE_RE,
+    ABSOLUTE_NUMERIC_DATE_RE,
+    MONTH_DAY_ZH_DATE_RE,
+    RELATIVE_DAY_RE,
+  ].flatMap(({ source }) => source.match(/[^ -~]/g) ?? []),
+)].join('');
+const IRRELEVANT_TEXT_RE = new RegExp(`[^\\sA-Za-z0-9０-９_+/(),.:;!${PATTERN_CHARACTERS}-]+`, 'g');
+const IRRELEVANT_TERMINATOR_RE = /(?<!重试|请求|尝试|使用|[）)])[。；;！!]/g;
+const REPEATED_SEPARATOR_RE = /([的，,、:：])(?: ?[的，,、:：])*( ?[的，,、:：])/g;
+const CLOCK_DIRECTION_RE = /[\d点时分）)]\s*(?:之前|前|之后|以后|后)/;
+
+function condenseLongText(text: string): string {
+  const pieces = text
+    .replace(WORD_RE, (word) => (RELEVANT_WORD_RE.test(word) ? word : IRRELEVANT_TEXT))
+    .replace(IRRELEVANT_TERMINATOR_RE, IRRELEVANT_TEXT)
+    .replace(IRRELEVANT_TEXT_RE, IRRELEVANT_TEXT)
+    .replace(/\s+/g, ' ')
+    .replace(REPEATED_SEPARATOR_RE, `$1${IRRELEVANT_TEXT}$2`)
+    .split(IRRELEVANT_TEXT);
+  const kept: string[] = [];
+  let groupStart = 0;
+  let insideParentheses = false;
+  pieces.forEach((piece, index) => {
+    const open = Math.max(piece.lastIndexOf('('), piece.lastIndexOf('（'));
+    const close = Math.max(piece.lastIndexOf(')'), piece.lastIndexOf('）'));
+    if (open !== close) insideParentheses = open > close;
+    if (insideParentheses && index < pieces.length - 1) return;
+    const group = pieces.slice(groupStart, index + 1);
+    groupStart = index + 1;
+    if (group.some((part) => CLOCK_DIRECTION_RE.test(part))) kept.push(group.join(IRRELEVANT_TEXT));
+    else if (index === pieces.length - 1) kept.push('');
+  });
+  return IRRELEVANT_TEXT + kept.join(IRRELEVANT_TEXT);
+}
 
 export function parseChineseTimeOfDayResetAt(
   text: string,
   nowMs: number,
 ): number | null {
-  if (text.length <= EDGE_SCAN_LENGTH * 2) return findResetAt(text, nowMs, 0, text.length);
-  return findResetAt(text.slice(0, EDGE_SCAN_LENGTH), nowMs, 0, EDGE_SCAN_LENGTH - CUT_MARGIN_LENGTH)
-    ?? findResetAt(text.slice(-EDGE_SCAN_LENGTH), nowMs, CUT_MARGIN_LENGTH, EDGE_SCAN_LENGTH);
+  if (text.length <= MAX_MATCH_LENGTH) return findResetAt(text, nowMs);
+  const condensed = condenseLongText(text);
+  return condensed.length <= MAX_MATCH_LENGTH ? findResetAt(condensed, nowMs) : null;
 }
 
-function findResetAt(
-  text: string,
-  nowMs: number,
-  minStart: number,
-  maxEnd: number,
-): number | null {
+function findResetAt(text: string, nowMs: number): number | null {
   for (const match of text.matchAll(CHINESE_CLOCK_RETRY_RE)) {
-    const start = match.index ?? 0;
-    if (start < minStart || start + match[0].length > maxEnd) continue;
-    const prefix = text.slice(0, start);
+    const prefix = text.slice(0, match.index ?? 0);
     if (/^\d/.test(match[0]) && /[\d０-９](?:\s*[:：]\s*)?$/.test(prefix)) continue;
     const hour = Number(match[4] ?? match[6]);
     const minute = Number(match[5] ?? match[7] ?? 0);

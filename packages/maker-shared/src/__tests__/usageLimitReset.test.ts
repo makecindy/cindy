@@ -55,19 +55,47 @@ describe('parseChineseTimeOfDayResetAt', () => {
       .toEqual(units.map(() => Date.parse('2026-01-24T18:58:00.000Z')));
   }, 20_000);
 
-  it('reads the time from either end of a very long message', () => {
-    const filler = FILLER.repeat(4000);
-    expect(parse(`明天 UTC 18:58 后可重试。${filler}`)).toBe('2026-01-25T18:58:00.000Z');
-    expect(parse(`${filler}明天 UTC 18:58 后可重试`)).toBe('2026-01-25T18:58:00.000Z');
+  it('finishes on huge texts with the time or an unknown result', () => {
+    const units = ['segment/', 'UTC+8', 'UTC ', '(a)', '10:30后(', '1-1T', ' ', '，', 'a+'];
+    const texts = units.map((unit) => `${unit.repeat(Math.ceil(200_000 / unit.length))} x。UTC 18:58 后可重试`);
+    const expected = Date.parse('2026-01-24T18:58:00.000Z');
+    for (const result of parseInBoundedProcess(texts)) expect([expected, null]).toContain(result);
+  }, 20_000);
+
+  it.each<[string, (gap: string) => string, string | null]>([
+    ['a date', (gap) => `2026年1月26日${gap}UTC 18:58 后可重试`, '2026-01-26T18:58:00.000Z'],
+    ['a relative day', (gap) => `明天${gap}的${gap}UTC${gap}18:58 后可重试`, '2026-01-25T18:58:00.000Z'],
+    ['an offset with spaces', (gap) => `明天${gap}UTC${gap}+${gap}8${gap}18:58 后可重试`, '2026-01-25T10:58:00.000Z'],
+    ['a past day', (gap) => `昨天${gap}UTC 18:58 后可重试`, null],
+    ['an unsupported week', (gap) => `下周${gap}UTC 18:58 后可重试`, null],
+    ['an unsupported day part', (gap) => `凌晨${gap}，${gap}UTC 5:58 后可重试`, null],
+    ['a conflicting leading zone', (gap) => `Asia/Tokyo${gap}UTC 18:58 后可重试`, null],
+    ['a conflicting trailing zone', (gap) => `UTC 18:58 后可重试${gap}（Asia/Tokyo）`, null],
+    ['a distant negation', (gap) => `UTC 18:58 后${gap}不再${gap}重试`, null],
+    ['a distant direction', (gap) => `UTC 18:58${gap}前${gap}不再${gap}请求`, '2026-01-24T18:58:00.000Z'],
+    ['repeated separators', (gap) => `明天，${gap}，UTC 18:58 后可重试`, '2026-01-24T18:58:00.000Z'],
+    ['a chain of zones', (gap) => `Asia/Tokyo ${`UTC、${gap.slice(0, 40)}`.repeat(60)}18:58 后可重试`, null],
+    ['long parentheses', (gap) => `（编号${gap}说明${gap}）UTC 18:58 后可重试`, null],
+    ['parentheses around another time', (gap) => `UTC 12:00 后（见${gap}UTC 18:58 后可重试）重试`, null],
+  ])('reads %s across long gaps the same way as in a short text', (_, build, expected) => {
+    expect(parse(build(' '))).toBe(expected);
+    for (const size of [300, 3900, 4100, 9000]) {
+      const text = build(' '.repeat(size));
+      for (const filler of ['服务繁忙。', 'please slow down, ', '，', '{"id":429},']) {
+        const long = filler.repeat(Math.ceil(8200 / filler.length));
+        expect([`${long}见${text}`, `${text}\n见${long}`, `${long}见${text}\n见${long}`].map(parse))
+          .toEqual([expected, expected, expected]);
+      }
+    }
   });
 
-  it('never reads a time whose date or time zone was cut off', () => {
-    const phrase = '2026年1月26日 UTC 18:58 后可重试（UTC）';
-    const filler = FILLER.repeat(4000);
-    const readings = new Set(Array.from({ length: 300 }, (_, offset) => [
-      parse(`${filler}${phrase}。${filler.slice(0, 3900 + offset)}`),
-      parse(`${filler.slice(0, 3700 + offset)}${phrase}。${filler}`),
-    ]).flat());
-    expect([...readings].sort()).toEqual(['2026-01-26T18:58:00.000Z', null].sort());
+  it('keeps the first usable time wherever it is in a very long text', () => {
+    const filler = FILLER.repeat(2000);
+    expect(parse(`${filler}UTC 12:00 后可重试。${filler}UTC 18:58 后可重试。${filler}`))
+      .toBe('2026-01-24T12:00:00.000Z');
+  });
+
+  it('reports an unknown time when a very long text cannot be simplified enough', () => {
+    expect(parse(`${'UTC '.repeat(3000)}18:58 后可重试`)).toBeNull();
   });
 });
