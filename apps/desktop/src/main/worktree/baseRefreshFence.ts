@@ -39,10 +39,11 @@ function isSameOrNestedKey(parentKey: string, candidateKey: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-export function registerActiveWorktreeBaseRefresh(
+export async function withWorktreeBaseRefreshFence<T>(
   worktreePath: string,
   sessionId: string,
-): () => void {
+  run: () => Promise<T>,
+): Promise<T> {
   const token = Symbol('worktree-base-refresh');
   let release!: () => void;
   const promise = new Promise<void>((resolve) => {
@@ -53,13 +54,12 @@ export function registerActiveWorktreeBaseRefresh(
     pathKey: normalizeRefreshPathKey(worktreePath),
     promise,
   });
-  let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
+  try {
+    return await run();
+  } finally {
     activeBaseRefreshes.delete(token);
     release();
-  };
+  }
 }
 
 export async function awaitActiveWorktreeBaseRefresh(

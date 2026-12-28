@@ -10,7 +10,7 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createLogger } from '../logger.js';
 import {
   awaitActiveWorktreeBaseRefresh,
-  registerActiveWorktreeBaseRefresh,
+  withWorktreeBaseRefreshFence,
 } from './baseRefreshFence.js';
 import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
 
@@ -549,8 +549,7 @@ export async function refreshWorktreeBaseForSession(
       });
     }
 
-    const releaseActiveRefresh = registerActiveWorktreeBaseRefresh(meta.path, sessionId);
-    try {
+    return withWorktreeBaseRefreshFence(meta.path, sessionId, async () => {
       ports.assertWriteAllowed?.();
       if (await ports.isTurnRunning?.(sessionId, meta.path)) {
         return blocked('busy', {
@@ -596,9 +595,7 @@ export async function refreshWorktreeBaseForSession(
         updatedCommits: counts?.behind,
         targetRef: target.targetRef,
       };
-    } finally {
-      releaseActiveRefresh();
-    }
+    });
   };
   const execute = () =>
     withWorktreeResourceLock(initialMeta.path, runLocked, undefined, ports.assertWriteAllowed);
