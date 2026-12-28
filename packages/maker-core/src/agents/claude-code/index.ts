@@ -223,7 +223,7 @@ import type { McpProvider, McpProviderContext } from '../../interfaces/mcp-provi
 import { claudeDisabledSkillOverrides, snapshotDisabledSkillLaunch, currentDisabledSkillLaunchPaths } from '../shared/skill-activation.js';
 import { scanClaudeCustomizations, scanClaudeRuntimeSkills } from './customization-scanner.js';
 import { prepareManagedSkillPlugins } from './managed-skill-plugins.js';
-import { scopeClaudeSessionPermissionSuggestions } from './session-permission-suggestions.js';
+import { claudeEditGranted, claudeSessionEditFolders, scopeClaudeSessionPermissionSuggestions } from './session-permission-suggestions.js';
 import { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import {
   REVIEW_SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
@@ -2404,6 +2404,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     };
     const pendingInteractions = new Map<string, PendingEntry>();
     const unapprovedActions = new Map<string, number>();
+    const grantedEditFolders = new Set<string>();
     let unapprovedActionSequence = 0;
     const clearUnapprovedActions = (through: number, sendOpts?: SendOptions): void => {
       if (!isAutoReviewNewUserInput(sendOpts) || sendOpts?.[ASYNC_QUESTION_ANSWER]) return;
@@ -2696,6 +2697,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
 
       const turnPolicyForcePrompt = forceTurnConfirmation(toolName, input);
+      if (!turnPolicyForcePrompt && claudeEditGranted(toolName, [...grantedEditFolders], input)) {
+        return { behavior: 'allow', updatedInput: input };
+      }
       const mcpApprovalPolicy = classifyMcpApprovalPolicy(toolName, input, options.toolUseID);
       let forcePrompt = mutablePermissionMode !== 'auto' && turnPolicyForcePrompt;
       let unavailableHandoff = false;
@@ -2882,6 +2886,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             });
           }
         } else if (decision.permissionUpdates && decision.permissionUpdates.length > 0) {
+          for (const folder of claudeSessionEditFolders(decision.permissionUpdates)) grantedEditFolders.add(folder);
           out.updatedPermissions = decision.permissionUpdates as PermissionUpdate[];
         }
         return out;
