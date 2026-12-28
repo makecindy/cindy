@@ -503,6 +503,10 @@ import {
   refreshMobileVoiceDictionary,
 } from '@/session/mobileVoiceDictionaryCache';
 import {
+  applyMobileVoiceInteractionSoundToCredential,
+  hydrateMobileVoiceInteractionSounds,
+} from '@/session/mobileVoiceInteractionSoundStore';
+import {
   playMobileVoiceInputEndCue,
 } from '@/session/mobileVoiceCue';
 import {
@@ -4253,14 +4257,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const initialSelection = { ...firstMessageSelectionRef.current };
       void refreshMobileVoiceDictionary(selectedDeviceId, () => maker.getVoiceDictionary());
       void hydrateMobileSpokenLocale();
+      await hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+      if (voiceStartupSeqRef.current !== startupSeq) return false;
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(selectedDeviceId) ?? Promise.resolve(null));
       let localVoiceInputHistory: readonly string[] | undefined;
       void getMobileVoiceInputHistoryForHost(selectedDeviceId, prewarmedVoice?.credential.settings?.voiceInputHistory)
         .then((history) => { localVoiceInputHistory = history; }, () => undefined);
       void hydrateMobileVoiceDictionary(selectedDeviceId).catch(() => undefined);
       claimedPrewarm = prewarmedVoice;
-      const credential = prewarmedVoice?.credential
+      const rawCredential = prewarmedVoice?.credential
         ?? createMobileCindyVoiceCredential(selectedDeviceId);
+      const credential = applyMobileVoiceInteractionSoundToCredential(rawCredential, selectedDeviceId);
       const voiceContext = prewarmedVoice
         ? prewarmedVoice.voiceContext
         : new MobileCindyVoiceRunContext(

@@ -1370,7 +1370,7 @@ function pluginEngineQuotaView(
   if (!base || engine.declaredName) return engine;
   return {
     ...engine,
-    name: base.name,
+    name: familyActive !== 1 && base.declaredName && base.name.includes('@') ? base.declaredName : base.name,
     ...(familyActive === 1 && base.declaredName ? { declaredName: base.declaredName } : {}),
   };
 }

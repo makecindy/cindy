@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n';
 import { retryAfterDeadline } from '@cindy/auth-client';
+import { isMobileAccessTokenAccountCurrent, mobileTokenAccountKey } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { selfHostedRelayAuthorizationFor } from '@/device-link/selfHostedRelayRouting';
 import { isAgentNetMediaReference } from '@cindy/agent-net-protocol';
@@ -73,6 +74,7 @@ export async function apiFetchRaw<T>(
     headers.Pragma = 'no-cache';
   }
 
+  const accountAtSend = mobileTokenAccountKey(opts.token);
   const startedAt = Date.now();
   let response: Response;
   let data: unknown = null;
@@ -151,7 +153,7 @@ export async function apiFetchRaw<T>(
     const code = relayAuth && response.status === 401
       ? RELAY_CREDENTIAL_INVALID
       : error.code ?? `HTTP_${response.status}`;
-    if (response.status === 401 && code === 'ACCOUNT_UNAVAILABLE') {
+    if (response.status === 401 && code === 'ACCOUNT_UNAVAILABLE' && isMobileAccessTokenAccountCurrent(opts.token, accountAtSend)) {
       try {
         await accountUnavailableHandler?.();
       } catch {

@@ -81,7 +81,7 @@ function fakeAgentHost(name: string, started: Started[], options: {
   relaySwitchLog?: Parameters<typeof createRemoteAgentHost>[0]['relaySwitchLog'];
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
 }) {
-  return createRemoteAgentHost({
+  return createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     relaySwitchLog: options.relaySwitchLog,
     settleContextWindowBudget: options.settleContextWindowBudget,
     ...(options.managedSkills ? { managedSkills: options.managedSkills } : {}),
@@ -247,7 +247,7 @@ function startFailurePolicy(
   const router = options.router ?? ({ markCooling: vi.fn() } as unknown as ProviderGroupRouter);
   const externalLoad = createProviderGroupExternalLoad({ now: Date.now });
   const members = options.members ?? [MEMBER_MINI, MEMBER_STUDIO];
-  return createProviderGroupGuestRelay({
+  return createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
     scope: () => ({ router, externalLoad, isCurrent: () => true }),
     readGroup: () => (options.groupDeleted ? null : { strategy: 'order', autoSwitch, members: [
       { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'shared-provider', limit: 4, weight: 1, paused: false },

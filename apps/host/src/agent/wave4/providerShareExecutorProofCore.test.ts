@@ -188,6 +188,18 @@ test('duplicate grants do not cover a missing guest with equal cardinality', () 
   assert.equal(source(), 'legacy');
 });
 
+test('one guest may use two executors, each covered by its own grant', () => {
+  const { state, source } = fixture();
+  const other = { executorDeviceId: 'second-executor', generation: 'generation-second' };
+  state.transitions.push({ ...current(), ...other });
+  assert.equal(source(), 'unknown');
+  state.delegations.push({ ...grant(), ...other });
+  assert.equal(source(), 'legacy');
+  state.transitions.push({ ...current(), ...other, generation: 'generation-third' });
+  state.delegations.push({ ...grant(), ...other, generation: 'generation-third' });
+  assert.equal(source(), 'unknown');
+});
+
 test('two different guest devices may belong to the same member', () => {
   const { state, source } = fixture();
   state.transitions.push({ ...current('b'), memberId: 'member-a' });
