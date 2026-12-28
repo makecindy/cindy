@@ -6,18 +6,56 @@ export type ParsedShellInputRedirections = {
   hasUnresolvedTarget: boolean;
 };
 
-export function startsShellComment(command: string, index: number, opts?: ShellQuoteOptions): boolean {
-  if (command[index] !== '#') return false;
-  if (opts?.powerShellQuotes) return index === 0 || /[\s;|&(]/.test(command[index - 1]);
-  let before = index - 1;
-  while (before > 0 && command[before] === '\n' && isBackslashEscaped(command, before)) before -= 2;
-  return before < 0 || (/[ \t\n;&|(]/.test(command[before]) && !isBackslashEscaped(command, before));
-}
-
-function isBackslashEscaped(command: string, index: number): boolean {
-  let start = index;
-  while (command[start - 1] === '\\') start -= 1;
-  return (index - start) % 2 === 1;
+export function markShellComments(command: string): string {
+  if (!command.includes('#')) return command;
+  const openings: { doubleQuoted: boolean; insideWord: boolean }[] = [];
+  let out = '';
+  let doubleQuoted = false;
+  let wordStart = true;
+  let index = 0;
+  while (index < command.length) {
+    const char = command[index];
+    const previous = command[index - 1] ?? '';
+    let end = index + 1;
+    let nextWordStart = false;
+    if (char === '\\') {
+      end = index + 2;
+      nextWordStart = wordStart && command[index + 1] === '\n';
+    } else if (char === '"') {
+      doubleQuoted = !doubleQuoted;
+    } else if (char === '$' && command[index + 1] === '(') {
+      openings.push({ doubleQuoted, insideWord: true });
+      doubleQuoted = false;
+      end = index + 2;
+      nextWordStart = true;
+    } else if (!doubleQuoted) {
+      if (char === "'") {
+        const close = command.indexOf("'", end);
+        end = close < 0 ? command.length : close + 1;
+      } else if (char === '$') {
+        end = Math.max(end, dollarQuoteEnd(command, index));
+      } else if (char === '(') {
+        openings.push({ doubleQuoted, insideWord: /[<>=]/.test(previous) });
+        nextWordStart = true;
+      } else if (char === ')') {
+        const opening = openings.pop();
+        doubleQuoted = opening?.doubleQuoted === true;
+        nextWordStart = opening?.insideWord !== true;
+      } else if (char === '#' && wordStart) {
+        const newline = command.indexOf('\n', index);
+        end = newline < 0 ? command.length : newline;
+        if (previous === ')') out += ' ';
+      } else if (char === '#' && /[\s;&|(){}<>'"]/.test(previous)) {
+        out += '\\';
+      } else {
+        nextWordStart = /[ \t\n;&|]/.test(char);
+      }
+    }
+    out += command.slice(index, end);
+    index = end;
+    wordStart = nextWordStart;
+  }
+  return out;
 }
 
 export function dollarQuoteEnd(command: string, start: number): number {
@@ -49,7 +87,7 @@ function rewriteDollarQuotes(command: string, reading: DollarQuoteReading, opts?
       quote = null;
     } else if (quote === null && (char === "'" || char === '"')) {
       quote = char;
-    } else if (quote === null && startsShellComment(command, index, opts)) {
+    } else if (quote === null && char === '#' && (index === 0 || /[\s;|&(]/.test(command[index - 1]))) {
       const newline = command.indexOf('\n', index);
       end = newline < 0 ? command.length : newline;
     } else if (reading === 'literal') {
@@ -81,7 +119,8 @@ export function alternateDollarQuoteReadings(command: string, opts?: ShellQuoteO
   ]);
   readings.delete(primary);
   readings.delete(command);
-  if (command.includes(')#')) readings.add(command.replaceAll(')#', ') #'));
+  const marked = markShellComments(command);
+  if (marked !== command) readings.add(marked);
   return [...readings];
 }
 
@@ -187,7 +226,7 @@ export function parseShellInputRedirections(
       index += 1;
       continue;
     }
-    if (startsShellComment(command, index)) {
+    if (char === '#' && (index === 0 || /[\s;&|()]/.test(command[index - 1] ?? ''))) {
       const newline = command.indexOf('\n', index);
       if (newline < 0) break;
       stripped += '\n';
@@ -255,8 +294,7 @@ export function shellInputRedirectionParserSource(): string {
   const embedded = {
     readShellRedirectionTarget,
     parseShellInputRedirections,
-    startsShellComment,
-    isBackslashEscaped,
+    markShellComments,
     dollarQuoteEnd,
     rewriteDollarQuotes,
     normalizeDollarQuotes,

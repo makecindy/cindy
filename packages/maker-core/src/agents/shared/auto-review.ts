@@ -7,8 +7,8 @@ import { gitWriteNeedsConsent, repositoryRunningPrograms } from './git-execution
 import {
   alternateDollarQuoteReadings,
   dollarQuoteEnd,
+  markShellComments,
   normalizeDollarQuotes,
-  startsShellComment,
   type ShellQuoteOptions,
 } from './shell-input-redirections.js';
 import {
@@ -1439,7 +1439,7 @@ function splitExecutableSegments(
     if (char === "'" && !doubleQuoted) { singleQuoted = !singleQuoted; continue; }
     if (char === '"' && !singleQuoted) { doubleQuoted = !doubleQuoted; continue; }
     if (singleQuoted || doubleQuoted) continue;
-    if (startsShellComment(command, i, splitOpts)) {
+    if (char === '#' && (i === 0 || /[\s;|&(]/.test(command[i - 1] ?? ''))) {
       const newline = command.indexOf('\n', i);
       if (newline === -1) break;
       i = newline - 1;
@@ -1886,7 +1886,7 @@ function substitutionBodies(text: string): string[] {
         if (sq || dq) continue;
         const dollarEnd = dollarQuoteEnd(text, j);
         if (dollarEnd > j) { j = dollarEnd - 1; continue; }
-        if (startsShellComment(text, j)) {
+        if (c === '#' && (j === i + 2 || /[\s(){}<>;&|]/.test(text[j - 1]))) {
           while (j + 1 < text.length && text[j + 1] !== '\n') j++;
           continue;
         }
@@ -5024,7 +5024,7 @@ function deterministicScanVariants(command: string): {
 } {
   const scannable = stripDataLiterals(command);
   const deEscaped = scannable.replace(/['"\\]/g, '');
-  const quotesOnly = scannable.replace(/['"](?=#)/g, '\\').replace(/['"]/g, '');
+  const quotesOnly = scannable.replace(/['"]/g, '');
   const deGlobbed = deEscaped.replace(/[[\]{}*?]/g, '');
   const deExpanded = stripExpansions(deEscaped);
   const deExpandedGlob = deExpanded.replace(/[[\]{}*?]/g, '');
@@ -5057,6 +5057,7 @@ export function shellCommandReadsCredentials(
 ): boolean {
   if (typeof command !== 'string' || command.trim().length === 0) return false;
   if (command.length > 256 * 1024) return true;
+  if (fetchesCloudMetadata(markShellComments(command))) return true;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts, depth)) return true;
   const variants = deterministicScanVariants(opts.credentialTextTransform?.(command) ?? command);
   return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants) || fetchesCloudMetadata(variants.quotesOnly);

@@ -1,5 +1,3 @@
-import { startsShellComment } from './shell-input-redirections.js';
-
 const KEEPS_ESCAPE = /[\s'"`$\\;|&<>(){}[\]*?~#!^]/;
 const WORD_BOUNDARY = /[\s;|&<>()]/;
 const DRIVE_PATH = /(?<![A-Za-z0-9_])[A-Za-z]:(?=[\\/])/y;
@@ -16,6 +14,7 @@ function quotedSpanEnd(command: string, open: number, escapes: boolean): number 
 function posixReading(command: string, drivePaths: boolean): string {
   let out = '';
   let index = 0;
+  let wordStart = true;
   let inDrivePath = false;
   while (index < command.length) {
     const char = command[index]!;
@@ -30,6 +29,7 @@ function posixReading(command: string, drivePaths: boolean): string {
       if (!KEEPS_ESCAPE.test(next)) {
         out += (inDrivePath ? '/' : '') + next;
         index = end;
+        wordStart = false;
         continue;
       }
     } else if (char === "'") {
@@ -38,19 +38,19 @@ function posixReading(command: string, drivePaths: boolean): string {
       end = quotedSpanEnd(command, index, true);
       out += command.slice(index, end).replace(/\\([\s\S])/g, (pair, escaped: string) => (escaped === '\n' ? '' : pair));
       index = end;
+      wordStart = false;
       continue;
     } else if (char === '$' && next === '$') {
       end = index + 2;
     } else if (char === '$' && next === "'") {
       end = quotedSpanEnd(command, index + 1, true);
-    } else if (startsShellComment(command, index)) {
+    } else if (char === '#' && wordStart) {
       const newline = command.indexOf('\n', index);
       end = newline < 0 ? command.length : newline;
-    } else if (drivePaths && startsShellComment(command, index, { powerShellQuotes: true })) {
-      out += '\\';
     } else if (WORD_BOUNDARY.test(char)) {
       out += char;
       index = end;
+      wordStart = true;
       inDrivePath = false;
       continue;
     } else if (drivePaths && !inDrivePath) {
@@ -62,12 +62,13 @@ function posixReading(command: string, drivePaths: boolean): string {
     }
     out += command.slice(index, end);
     index = end;
+    wordStart = false;
   }
   return out;
 }
 
 export function posixBackslashReadings(command: string, opts: { drivePaths?: boolean } = {}): string[] {
-  if (typeof command !== 'string' || !(opts.drivePaths ? /[\\#]/ : /\\/).test(command)) return [command];
+  if (typeof command !== 'string' || !command.includes('\\')) return [command];
   const reading = posixReading(command, opts.drivePaths === true);
   return reading === command ? [command] : [command, reading];
 }

@@ -1849,6 +1849,8 @@ describe('cindy-bridge extension source', () => {
           `X=1 2>/dev/null source change-dir.sh; cat <${cwdSwitchName}`,
           `false || source change-dir.sh; cat <${cwdSwitchName}`,
           `source change-dir.sh a\\ #; cat <${cwdSwitchName}`,
+          `source change-dir.sh ' #'; cat <${cwdSwitchName}`,
+          `source change-dir.sh " #"; cat <${cwdSwitchName}`,
         ]) {
           expect(context.bashInputReadEvidence?.({ command }), command).toEqual({
             targets: [rootCwdSwitchOrdinaryLink],
@@ -3240,6 +3242,7 @@ describe('cindy-bridge extension source', () => {
       'echo {}#; pi install npm:context-mode',
       'echo $(echo a)#; pi install npm:context-mode',
       "(echo a)# it's\npi install npm:context-mode",
+      "echo a # b\\\n# it's\npi install npm:context-mode",
       'exec -- /opt/cindy/pi install npm:context-mode',
       'exec -a managed-pi /opt/cindy/pi update npm:context-mode',
       'sudo -u root env -u PI_CODING_AGENT_DIR pi update npm:context-mode',
