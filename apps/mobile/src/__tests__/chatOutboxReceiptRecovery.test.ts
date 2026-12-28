@@ -158,7 +158,8 @@ describe('chat outbox receipt recovery', () => {
     expect(server.operations()).toEqual(['first']);
     expect(writes).toBe(6);
     expect(row('first')).toMatchObject({ state: 'queued', enqueueStarted: true });
-    expect(row('second')).toMatchObject({ state: 'queued', enqueueStarted: false });
+    expect(row('second')).toMatchObject({ state: 'queued', chat: { undelivered: true } });
+    expect(row('second')?.enqueueStarted).toBeUndefined();
   });
 
   it('does not record a delivered message as definitely unsent when its room is hidden mid-request', async () => {
@@ -243,7 +244,8 @@ describe('chat outbox receipt recovery', () => {
     await enqueue('shared-id');
     arrival.open();
     await sending;
-    expect(row('shared-id')).toMatchObject({ state: 'queued', accountId: account(), enqueueStarted: false });
+    expect(row('shared-id')).toMatchObject({ state: 'queued', accountId: account(), chat: { undelivered: true } });
+    expect(row('shared-id')?.enqueueStarted).toBeUndefined();
     expect(row('shared-id')?.chat?.messageId).toBeUndefined();
   });
 
@@ -273,7 +275,8 @@ describe('chat outbox receipt recovery', () => {
     expect(server.requests[1]).toEqual(server.requests[0]);
     expect(row('first')).toMatchObject({ state: 'failed', enqueueStarted: true });
     expect(row('first')?.chat?.messageId).toBeUndefined();
-    expect(row('second')).toMatchObject({ state: 'queued', enqueueStarted: false });
+    expect(row('second')).toMatchObject({ state: 'queued', chat: { undelivered: true } });
+    expect(row('second')?.enqueueStarted).toBeUndefined();
   });
 
   it.each([null, {}, { id: '' }, { id: 7 }])('does not treat a malformed response %o as a receipt', async response => {
@@ -388,7 +391,8 @@ describe('chat outbox receipt recovery', () => {
     expect(accessLost).toHaveBeenCalledTimes(1);
     await delivery.send(true);
     expect(row('first')).toMatchObject({ state: 'failed', suspended: true, chat: { messageId: messageId(0) } });
-    expect(row('second')).toMatchObject({ state: 'failed', suspended: true, enqueueStarted: false });
+    expect(row('second')).toMatchObject({ state: 'failed', suspended: true, chat: { undelivered: true } });
+    expect(row('second')?.enqueueStarted).toBeUndefined();
     expect(server.operations()).toEqual(['first']);
   });
 

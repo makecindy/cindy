@@ -6001,3 +6001,86 @@ describe('voice text polished after release', () => {
     expect(cancelledCreationDraft(record).creation.atomicEnqueueStarted).toBeUndefined();
   });
 });
+
+describe('a message moved behind the messages already waiting', () => {
+  const retry = { state: 'queued', error: undefined } as const;
+  const ids = (store: ReturnType<typeof createDurableOutbox>) => store.getSnapshot().map(row => row.item.clientId);
+  const filled = async (storage: OutboxStorage) => {
+    const store = createDurableOutbox(storage);
+    await store.activate('alice');
+    for (const id of ['a', 'b', 'c']) await store.add({ ...message(id), createdAt: 5 });
+    return store;
+  };
+  const reopen = async (storage: OutboxStorage) => {
+    const store = createDurableOutbox(storage);
+    await store.activate('alice');
+    return store;
+  };
+
+  it('takes the next queue position and keeps it across restarts and later sends', async () => {
+    const storage = disk();
+    const store = await filled(storage);
+    const before = store.getSnapshot()[0]!;
+    await store.moveToEnd(before, retry);
+    expect(store.getSnapshot()[2]).toEqual({ ...before, localSeq: 4, enqueuedSeq: 1 });
+    expect(store.getSnapshot()[2]!.item).toBe(before.item);
+    const reopened = await reopen(storage);
+    expect(ids(reopened)).toEqual(['b', 'c', 'a']);
+    await reopened.add({ ...message('d'), createdAt: 1 });
+    expect(ids(reopened)).toEqual(['b', 'c', 'a', 'd']);
+    await reopened.moveToEnd(reopened.getSnapshot()[1]!, retry);
+    expect(ids(await reopen(storage))).toEqual(['b', 'a', 'd', 'c']);
+  });
+
+  it('lets a copy read before any number of moves cancel the message', async () => {
+    const storage = disk();
+    const store = await filled(storage);
+    const old = store.getSnapshot()[0]!;
+    await store.moveToEnd(old, retry);
+    await store.moveToEnd(store.getSnapshot()[2]!, retry);
+    expect(store.getSnapshot()[2]).toMatchObject({ localSeq: 5, enqueuedSeq: 1 });
+    await store.cancelPending(old, () => 'remove');
+    expect(ids(await reopen(storage))).toEqual(['b', 'c']);
+  });
+
+  it('moves and cancels a message saved before positions existed', async () => {
+    const storage = disk();
+    await filled(storage);
+    const [key, value] = [...storage.data].find(([, saved]) => JSON.parse(saved).item.clientId === 'a')!;
+    storage.data.set(key, JSON.stringify({ ...JSON.parse(value), localSeq: undefined }));
+    const store = await reopen(storage);
+    const old = store.getSnapshot()[0]!;
+    await store.moveToEnd(old, retry);
+    expect(store.getSnapshot()[2]).toMatchObject({ localSeq: 4, enqueuedSeq: null });
+    const reopened = await reopen(storage);
+    expect(ids(reopened)).toEqual(['b', 'c', 'a']);
+    await store.cancelPending(old, () => 'remove');
+    await store.add({ ...message('a'), createdAt: 5 });
+    await expect(store.cancelPending(old, () => 'remove')).rejects.toThrow('OUTBOX_STALE_WRITE');
+    expect(ids(store)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('rejects a move based on an outdated copy without writing', async () => {
+    const storage = disk();
+    const store = await filled(storage);
+    const old = store.getSnapshot()[0]!;
+    await store.moveToEnd(old, retry);
+    const saved = new Map(storage.data);
+    await expect(store.moveToEnd(old, retry)).rejects.toThrow('OUTBOX_STALE_WRITE');
+    expect(storage.data).toEqual(saved);
+    await store.cancelPending(old, () => 'remove');
+    await expect(store.moveToEnd(old, retry)).rejects.toThrow('OUTBOX_STALE_WRITE');
+    expect(ids(await reopen(storage))).toEqual(['b', 'c']);
+  });
+
+  it('does not cancel a later message that reuses the ID of a moved one', async () => {
+    const storage = disk();
+    const store = await filled(storage);
+    const old = store.getSnapshot()[0]!;
+    await store.moveToEnd(old, retry);
+    await store.remove(store.getSnapshot()[2]!);
+    await store.add({ ...message('a'), createdAt: 5 });
+    await expect(store.cancelPending(old, () => 'remove')).rejects.toThrow('OUTBOX_STALE_WRITE');
+    expect(ids(store)).toEqual(['b', 'c', 'a']);
+  });
+});

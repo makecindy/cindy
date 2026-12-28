@@ -22,6 +22,9 @@ const MAX_CONCURRENT_CHAT_UPLOADS = 3;
 const RETRY_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
 const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 const RECEIPT_ALREADY_HELD = Symbol('CHAT_RECEIPT_ALREADY_HELD');
+const CHAT_REJECTION_VERSION = 1;
+const INVALID_CONTENT_CODE = 'INVALID_INPUT';
+const REFUSED_OPERATIONS = ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'];
 
 const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
 
@@ -30,13 +33,38 @@ function isConfirmingRow(row: DurableOutboxRecord) {
 }
 
 export function isChatSendCandidate(row: DurableOutboxRecord) {
-  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended)
+  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended) && !hasReleasedChatOutboxHead(row)
     && !(row.state === 'failed' && !row.suspended && row.enqueueStarted === false && !row.chat.messageId
       && row.chat.attachmentRejected === true);
 }
 
 export function pendingChatProjection(row: DurableOutboxRecord) {
   return pendingProjections.get(row.item);
+}
+
+function canReleaseChatOutboxHead(row: DurableOutboxRecord): boolean {
+  const { chat } = row;
+  return !!chat && !row.suspended && !chat.messageId && !hasUnsavedChatReceipt(row) && !chat.shareToMain
+    && chat.input.conversationKind !== 'direct' && !row.uploads.length && !chat.input.attachments?.length;
+}
+
+function isFirstChatPost(row: DurableOutboxRecord): boolean {
+  return row.chat?.undelivered === true && row.enqueueStarted === undefined && !row.chat.body;
+}
+
+export function hasReleasedChatOutboxHead(row: DurableOutboxRecord): boolean {
+  const rejection = row.chat?.rejection;
+  return row.state === 'failed' && row.enqueueStarted === false && row.chat?.undelivered === true && !row.chat.body
+    && rejection?.version === CHAT_REJECTION_VERSION && rejection.operationId === row.item.clientId
+    && rejection.code === INVALID_CONTENT_CODE
+    && row.error === undefined && canReleaseChatOutboxHead(row);
+}
+
+export async function retryChatMessage(store: DurableOutboxStore, row: DurableOutboxRecord): Promise<void> {
+  if (row.state !== 'failed' || row.suspended) return;
+  const retry = { state: 'queued', error: undefined } as const;
+  if (hasReleasedChatOutboxHead(row)) await store.moveToEnd(row, { ...retry, enqueueStarted: undefined, chat: { ...row.chat!, rejection: undefined } });
+  else await store.update(row, retry);
 }
 
 export async function enqueueChatMessage(
@@ -58,9 +86,9 @@ export async function enqueueChatMessage(
     createdAt: Date.now(),
     state: 'queued',
     uploads: retained?.uploads ?? [],
-    enqueueStarted: false,
     chat: {
       roomId,
+      undelivered: true,
       input,
       after,
       afterServerSequence,
@@ -319,6 +347,7 @@ export function createChatOutboxDelivery(deps: {
     stage: string,
     startedAt: number,
     error: unknown,
+    firstPost = false,
   ): Promise<{ stale?: boolean; refused?: boolean }> => {
     if (!current(row)) return { stale: true };
     if (revoking.has(room)) return {};
@@ -329,7 +358,12 @@ export function createChatOutboxDelivery(deps: {
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
       : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
+      || REFUSED_OPERATIONS.includes(message);
+    const rejected = firstPost && row.enqueueStarted === true && row.chat?.body && canReleaseChatOutboxHead(row)
+      && (status === 400 || status === 422) && !REFUSED_OPERATIONS.includes(message)
+      && (error as { code?: unknown }).code === INVALID_CONTENT_CODE;
+    const rejection = rejected
+      ? { version: CHAT_REJECTION_VERSION, operationId: row.item.clientId, code: INVALID_CONTENT_CODE, message } as const : undefined;
     if (message === 'SLOWMODE_LIMITED') {
       const details = (error as { details?: Record<string, unknown> })?.details;
       const scope = details?.scope === 'topic_post' || details?.scope === 'message'
@@ -374,9 +408,9 @@ export function createChatOutboxDelivery(deps: {
       && (status === 400 || status === 413 || status === 422)
       && ['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(code);
     try {
-      await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
+      await store.update(row, { state: refused ? 'failed' : 'queued', error: rejection ? undefined : message,
         ...(refused && !previouslyStarted && !row.chat!.messageId
-          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, attachmentRejected: attachmentRejected || undefined } } : {}),
+          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, rejection, undelivered: rejection && true, attachmentRejected: attachmentRejected || undefined } } : {}),
         ...(lost ? { suspended: true } : {}) });
     } catch { }
     try {
@@ -456,6 +490,7 @@ export function createChatOutboxDelivery(deps: {
       let row = nextRow;
       const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
       let previouslyStarted = row.enqueueStarted === true;
+      const firstPost = isFirstChatPost(row);
       const guard = () => {
         if (!current(row) || !deps.canRun(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
@@ -640,7 +675,7 @@ export function createChatOutboxDelivery(deps: {
           beforePost,
           body: row.chat!.body,
           save: async body => {
-            guard(); row = await store.update(row, { chat: { ...row.chat!, body }, enqueueStarted: true }); guard();
+            guard(); row = await store.update(row, { chat: { ...row.chat!, body, undelivered: undefined }, enqueueStarted: true }); guard();
           },
         });
         previouslyStarted = true;
@@ -729,7 +764,7 @@ export function createChatOutboxDelivery(deps: {
           if (current(row)) await store.update(row, { state: 'queued', error: 'CHAT_RECEIPT_NOT_SAVED' }).catch(() => undefined);
           return;
         }
-        const outcome = await handleRoomError(row, room, previouslyStarted, stage, startedAt, error);
+        const outcome = await handleRoomError(row, room, previouslyStarted, stage, startedAt, error, firstPost && stage === 'post');
         if (outcome.stale) continue;
         if (outcome.refused ? current(row) : !deps.respectBackoff) failures.add(room);
         return;

@@ -302,6 +302,8 @@ export interface DurableOutboxRecord {
     after: number;
     afterServerSequence?: string;
     slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
+    undelivered?: true;
+    rejection?: { version: 1; operationId: string; code: 'INVALID_INPUT'; message: string };
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   thread?: { rootSessionId: string; rootClientId: string };
@@ -309,6 +311,7 @@ export interface DurableOutboxRecord {
   item: MobileOutboxItem;
   createdAt: number;
   localSeq?: number;
+  enqueuedSeq?: number | null;
   state: "queued" | "sending" | "confirming" | "host-owned" | "failed";
   uploads: DurableUpload[];
   prepared?: QueuedRemoteMessage;
@@ -463,6 +466,10 @@ export function needsPostHostCreation(record: DurableOutboxRecord): boolean {
     (creation.modelRoute?.resolvedResult && !creation.modelRoute.applied)
     || (creation.orcaEnable && !creation.collabApplied),
   );
+}
+
+function enqueuedSeq(record: DurableOutboxRecord): number | null {
+  return record.enqueuedSeq === undefined ? record.localSeq ?? null : record.enqueuedSeq;
 }
 
 function compareOutboxRecords(a: DurableOutboxRecord, b: DurableOutboxRecord): number {
@@ -710,6 +717,13 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         accountId: record.accountId,
         deviceId: record.deviceId,
       }, false, expectedRecords) as Promise<DurableOutboxRecord>,
+    async moveToEnd(record: DurableOutboxRecord, patch: Pick<Partial<DurableOutboxRecord>, 'state' | 'error' | 'enqueueStarted' | 'chat'>): Promise<void> {
+      const moved = await mutate(record, current => {
+        if (current !== record) throw new Error("OUTBOX_STALE_WRITE");
+        return { ...current, ...patch, enqueuedSeq: enqueuedSeq(current), localSeq: ++lastSequence };
+      });
+      if (!moved) throw new Error("OUTBOX_STALE_WRITE");
+    },
     remove: (record: DurableOutboxRecord) => mutate(record, null),
     async discardUnconfirmed(record: DurableOutboxRecord): Promise<void> {
       if (record.historyConfirmation !== 'unconfirmed') return;
@@ -728,7 +742,7 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     ): Promise<DurableOutboxRecord | undefined> {
       let cancelled: DurableOutboxRecord | undefined;
       await mutate(record, current => {
-        if (current.localSeq !== record.localSeq || current.createdAt !== record.createdAt
+        if (enqueuedSeq(current) !== enqueuedSeq(record) || current.createdAt !== record.createdAt
           || current.chat?.roomId !== record.chat?.roomId
           || current.chat?.input.threadRootId !== record.chat?.input.threadRootId) throw new Error("OUTBOX_STALE_WRITE");
         const action = decide(current);
