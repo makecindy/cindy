@@ -31,9 +31,13 @@ vi.mock('../../cindy-brain/ghostPanels', async (importOriginal) => {
 
 let currentLayout: Layout;
 let changedListeners: Array<(payload: { layout: Layout }) => void>;
+const setLayoutMock = vi.fn<(layout: Layout) => Promise<void>>(async (next) => {
+  currentLayout = next;
+});
 
 function stubElectronLayoutApi(): void {
   changedListeners = [];
+  setLayoutMock.mockClear();
   (window as unknown as { electronAPI: unknown }).electronAPI = {
     layout: {
       getStateSync: () => ({ layout: currentLayout }),
@@ -43,7 +47,7 @@ function stubElectronLayoutApi(): void {
           changedListeners = changedListeners.filter((l) => l !== cb);
         };
       },
-      set: vi.fn(async () => undefined),
+      set: setLayoutMock,
     },
   };
 }
@@ -861,5 +865,93 @@ describe('LayoutRoot · 最大化停靠标签组时保留其他面板实例与�
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(1);
     expect(counts.mounts.right).toBe(1);
     expect(counts.unmounts.right ?? 0).toBe(0);
+  });
+
+  it('嵌套 column split 收起右侧栏后拖动分割线，使用归一化份额避免留白并保留收起面板份额', () => {
+    const counts = createCounts();
+    registerMaximizableTabGroup('left', counts);
+    registerMaximizableTabGroup('bottom', counts);
+    currentLayout = {
+      ...createDefaultLayout(),
+      content: {
+        type: 'split',
+        id: 'root',
+        direction: 'row',
+        children: [
+          { fraction: 0.25, node: { type: 'pane', id: 'tab-group-left', panelKind: 'tab-group:left' } },
+          {
+            fraction: 0.75,
+            node: {
+              type: 'split',
+              id: 'chat-column',
+              direction: 'column',
+              children: [
+                { fraction: 0.5, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+                { fraction: 0.3, node: { type: 'pane', id: 'tab-group-bottom', panelKind: 'tab-group:bottom' } },
+                { fraction: 0.2, node: { type: 'pane', id: 'right', panelKind: 'right-tabs' } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+
+    const { container } = renderWithProbes(counts, true);
+    const columnEl = document.querySelector<HTMLElement>('[data-layout-node-id="chat-column"]')!;
+    columnEl.getBoundingClientRect = () =>
+      ({
+        width: 800,
+        height: 800,
+        top: 0,
+        right: 800,
+        bottom: 800,
+        left: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const chatCell = document.querySelector<HTMLElement>('[data-layout-node-id="chat"]')!;
+    const bottomCell = document.querySelector<HTMLElement>('[data-layout-node-id="tab-group-bottom"]')!;
+    const rightCell = document.querySelector<HTMLElement>('[data-layout-node-id="right"]')!;
+    expect(parseFloat(chatCell.style.flexBasis)).toBeCloseTo(62.5, 4);
+    expect(parseFloat(bottomCell.style.flexBasis)).toBeCloseTo(37.5, 4);
+    expect(rightCell.style.height).toBe('0px');
+
+    const grab = container.querySelector<HTMLElement>('.layout-divider-h > div')!;
+    act(() => {
+      fireEvent.pointerDown(grab, { button: 0, clientY: 500 });
+      document.dispatchEvent(new MouseEvent('pointermove', { clientY: 501, buttons: 1 }));
+    });
+
+    expect(parseFloat(chatCell.style.flexBasis)).toBeCloseTo(62.625, 4);
+    expect(parseFloat(bottomCell.style.flexBasis)).toBeCloseTo(37.375, 4);
+
+    act(() => {
+      document.dispatchEvent(new MouseEvent('pointerup', { clientY: 501, buttons: 0 }));
+    });
+
+    expect(setLayoutMock).toHaveBeenCalledTimes(1);
+    const committed = setLayoutMock.mock.calls[0][0];
+    if (committed.content.type !== 'split' || committed.content.children[1].node.type !== 'split') {
+      throw new Error('expected nested split');
+    }
+    const afterDrag = committed.content.children[1].node.children;
+    expect(afterDrag[0].fraction).toBeCloseTo(0.501, 5);
+    expect(afterDrag[1].fraction).toBeCloseTo(0.299, 5);
+    expect(afterDrag[2].fraction).toBeCloseTo(0.2, 5);
+
+    act(() => {
+      fireEvent.doubleClick(grab);
+    });
+
+    expect(setLayoutMock).toHaveBeenCalledTimes(2);
+    const equalized = setLayoutMock.mock.calls[1][0];
+    if (equalized.content.type !== 'split' || equalized.content.children[1].node.type !== 'split') {
+      throw new Error('expected nested split');
+    }
+    const afterDblClick = equalized.content.children[1].node.children;
+    expect(afterDblClick[0].fraction).toBeCloseTo(0.4, 5);
+    expect(afterDblClick[1].fraction).toBeCloseTo(0.4, 5);
+    expect(afterDblClick[2].fraction).toBeCloseTo(0.2, 5);
   });
 });

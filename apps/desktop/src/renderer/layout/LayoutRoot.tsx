@@ -374,6 +374,12 @@ function NodeView({
       maximizedKind !== null && containsPanelKind(entry.node, maximizedKind);
     const collapsedRightTabs = isNodeCollapsedByRightTabs(entry.node, rightTabsCollapsed);
     const hiddenFromFlow = entry.parked || collapsedRightTabs;
+    const activeShare = !hiddenFromFlow
+      ? activeScale > 0
+        ? entry.fraction / activeScale
+        : 1 / Math.max(1, activeEntries.length)
+      : 0;
+    const activeEntry: SplitChildEntry = hiddenFromFlow ? entry : { ...entry, share: activeShare };
     if (previous !== null && !hiddenFromFlow && maximizedKind === null) {
       items.push(
         node.direction === 'column' ? (
@@ -381,7 +387,7 @@ function NodeView({
             key={`divider-${entry.node.id}`}
             splitId={node.id}
             top={previous}
-            bottom={entry}
+            bottom={activeEntry}
             containerRef={splitRef}
             shareScale={activeScale}
             onLive={onLive}
@@ -396,11 +402,6 @@ function NodeView({
         ),
       );
     }
-    const activeShare = !hiddenFromFlow
-      ? activeScale > 0
-        ? entry.fraction / activeScale
-        : 1 / Math.max(1, activeEntries.length)
-      : 0;
     const share = liveFractions?.[entry.node.id] ?? activeShare;
     const hiddenByMaximize = maximizedKind !== null && !entryHasMaximized;
     const collapsed = hiddenByMaximize || hiddenFromFlow;
@@ -451,7 +452,7 @@ function NodeView({
         />
       </div>,
     );
-    if (!hiddenFromFlow) previous = entry;
+    if (!hiddenFromFlow) previous = activeEntry;
   });
   return (
     <div
