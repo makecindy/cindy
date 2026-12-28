@@ -5587,6 +5587,31 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it('retries a capability wait only after an archive hold is explicitly released', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'archive-capability-wait';
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.enqueue(sid, makeItem('waiting', 'original'));
+      await flush();
+      h.coordinator.onSessionArchived(sid);
+      await vi.runOnlyPendingTimersAsync();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getProjection(sid).pendingQueue[0]?.held).toBe(true);
+      h.sendToAgent.mockRejectedValueOnce(new BotCapabilityRefreshDeferredError());
+      h.coordinator.releaseHold(sid, 'waiting');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      await vi.runOnlyPendingTimersAsync();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('checks the new queue head when a companion input waiting for refresh moves back', async () => {
     vi.useFakeTimers();
     try {

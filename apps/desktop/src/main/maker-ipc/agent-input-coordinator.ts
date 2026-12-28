@@ -189,6 +189,7 @@ import {
   normalizeAgentInputClearBoundaryMs,
   parseAgentInputToolLoopDetails,
   projectionRetryText,
+  isPriorHeldInput,
   queueRowAtFront,
   rewriteQueuedMessageText,
   sanitizeQueuedMessageForPersistence,
@@ -373,7 +374,6 @@ export interface AgentInputSendOpts {
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onUndispatchedRetry?: () => void;
   skipArchivedRestore?: boolean;
-  sessionActiveVerified?: boolean;
   reconnectRecovery?: {
     liveQuota?: CapturedLiveQuotaRecovery;
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
@@ -2344,17 +2344,16 @@ export class AgentInputCoordinator {
       this.scheduleDrain(sessionId, 'queue-snapshot-restored');
   }
 
-  shouldQueueNewTurn(sessionId: string, orcaReport = false): boolean {
-    return this.hasExternalInputBlock(sessionId, orcaReport) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
+  shouldQueueNewTurn(sessionId: string, orcaReport = false, priorHeld?: ReadonlySet<string>): boolean {
+    return this.hasExternalInputBlock(sessionId, orcaReport, priorHeld) || this.isDispatchBoundaryBusy(sessionId, this.getState(sessionId));
   }
 
-  hasExternalInputBlock(sessionId: string, orcaReport = false): boolean {
+  hasExternalInputBlock(sessionId: string, orcaReport = false, priorHeld?: ReadonlySet<string>): boolean {
     if (this.deps.loadQueueSnapshot && !this.restoredQueueSessions.has(sessionId)) return true;
     const state = this.getState(sessionId);
     return (
       (orcaReport && state.orcaReportsStopped === true) ||
-      state.pendingQueue.length > 0 ||
-      state.pendingCompacts.length > 0 ||
+      this.hasPendingQueuedWork(sessionId, priorHeld) ||
       state.queuePaused ||
       state.queueInteractionLocks.length > 0 ||
       (state.queueEditLocks.size > 0 || state.pendingEdits.size > 0) ||
@@ -2368,9 +2367,11 @@ export class AgentInputCoordinator {
     return !!state && (this.isDispatchBoundaryBusy(sessionId, state) || state.pendingCompacts.length > 0);
   }
 
-  hasPendingQueuedWork(sessionId: string): boolean {
+  hasPendingQueuedWork(sessionId: string, priorHeld?: ReadonlySet<string>): boolean {
     const state = this.getState(sessionId);
-    return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
+    return state.pendingCompacts.length > 0 || (priorHeld
+      ? state.pendingQueue.some(item => !isPriorHeldInput(item, priorHeld))
+      : state.pendingQueue.length > 0);
   }
 
   hasActiveTurn(sessionId: string): boolean {
@@ -2382,10 +2383,8 @@ export class AgentInputCoordinator {
     if (!state) return;
     for (const item of state.pendingQueue) {
       const capabilityWait = this.botCapabilityRefreshWaits.get(item);
-      if (capabilityWait?.timer) {
-        clearTimeout(capabilityWait.timer);
-        capabilityWait.timer = null;
-      }
+      if (capabilityWait?.timer) clearTimeout(capabilityWait.timer);
+      this.botCapabilityRefreshWaits.delete(item);
       if (this.acceptsQueueHold(state, item.clientId)) {
         item.held = true;
         this.pauseBypassInputs.delete(item);

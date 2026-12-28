@@ -121,6 +121,7 @@ import {
 import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
 import { isSendToSessionLockHeldByCurrentCall, setSendToSessionLockStage } from './sendToSessionLock.js';
 
+export const SESSION_ACTIVE_VERIFIED = Symbol('sessionActiveVerified');
 const STARTED_WITH_SEND_LOCK = Symbol('startedWithSendLock');
 import type { RepeatableWireNotes, WireNoteMemory } from './wireNoteMemory.js';
 import {
@@ -235,7 +236,7 @@ type MakerSendOptions = {
   [STARTED_WITH_SEND_LOCK]?: boolean;
   onRuntimePreparation?: () => void;
   skipArchivedRestore?: boolean;
-  sessionActiveVerified?: boolean;
+  [SESSION_ACTIVE_VERIFIED]?: true;
   reconnectRecovery?: {
     liveQuota?: CapturedLiveQuotaRecovery;
     retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
@@ -1459,7 +1460,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         requestedSendOpts[STARTED_WITH_SEND_LOCK] = true;
       }
       if (!requestedSendOpts.signal?.aborted) {
-        if (requestedSendOpts.sessionActiveVerified !== true) {
+        if (requestedSendOpts[SESSION_ACTIVE_VERIFIED] !== true) {
           setSendToSessionLockStage(sessionId, 'restore-archived-session');
           if (requestedSendOpts.skipArchivedRestore === true) {
             await deps.assertSessionActiveForSend?.(sessionId);

@@ -19,7 +19,7 @@ import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatRepl
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
 import { readAutoReviewHistoryPage, readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { createSessionOptionsReconciler } from '../../../desktop/src/main/maker-ipc/sessionOptionsReconciler.ts';
-import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
+import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap, SESSION_ACTIVE_VERIFIED } from '../../../desktop/src/main/maker-ipc/makerSendTransaction.ts';
 import { isUndispatchedRemoteInput } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
@@ -1762,7 +1762,7 @@ export function createTurnExecutor(deps) {
       setSendToSessionLockStage(sessionId, 'host-read-execution-session');
       const { row: stored, group } = await readSelectedExecutionSession(sessionId);
       if (stored.status === 'active') {
-        turn.sendOpts = { ...turn.sendOpts, sessionActiveVerified: true };
+        turn.sendOpts = { ...turn.sendOpts, [SESSION_ACTIVE_VERIFIED]: true };
       } else if (stored.status && sendOpts.skipArchivedRestore === true) {
         throwIpcError(
           stored.status === 'deleted' ? 'NOT_FOUND' : 'PRECONDITION_FAILED',

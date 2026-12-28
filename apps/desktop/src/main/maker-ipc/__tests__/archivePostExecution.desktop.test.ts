@@ -27,8 +27,13 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { CodexAccountReadDeferred } from '../../subscription-accounts/accountServiceError.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot } from '../../localDb/agentInputQueueSnapshots.js';
+import { createQuietRunArchive } from '../../scheduler-host/quietRunArchiveCore.js';
+import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
+import { createTurnNotificationRegistry } from '../turnNotificationState.js';
 import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
-import { createMakerSendTransaction, type MakerSendTransactionDeps } from '../makerSendTransaction.js';
+import { stripMainOnlySendOpts } from '../mobileClientPromptNote.js';
+import { createMakerSendTransaction, SESSION_ACTIVE_VERIFIED, type MakerSendTransactionDeps } from '../makerSendTransaction.js';
 import { withSendToSessionLock } from '../sendToSessionLock.js';
 import { createSessionRuntimeCleanup } from '../sessionRuntimeProjection.js';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery.js';
@@ -308,7 +313,7 @@ async function createDesktopArchiveFixture(options: {
       );
     }
     const nextSendOpts = row?.status === 'active'
-      ? { ...(sendOpts as Record<string, unknown> | undefined), sessionActiveVerified: true }
+      ? { ...(sendOpts as Record<string, unknown> | undefined), [SESSION_ACTIVE_VERIFIED]: true }
       : sendOpts;
     return sendToAgentAcceptedUnlocked(sessionId, message, createOpts, nextSendOpts as never);
   });
@@ -732,6 +737,54 @@ describe('Desktop archive post-execution prevention', () => {
     }
   });
 
+  it('rearchives a silent dispatcher only when memory and SQLite contain just the prior held inputs', async () => {
+    const f = activeFixture = await createDesktopArchiveFixture();
+    const id = 'dispatcher-with-held-input';
+    await f.seedTask(id);
+    f.coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true);
+    f.coordinator.enqueue(id, f.makeQueuedItem('prior', 'pending before archive'));
+    await f.archiveViaDesktopPath(id);
+    const reply = await prepareDispatcherReply({
+      targetSessionId: id, senderSessionId: 'child', answersCurrentDispatch: true, senderVerified: true,
+    }, {
+      db: () => f.database, readTarget: f.readRow, pendingQuietArchive: () => undefined,
+      restoreArchived: sid => f.restoreArchivedSessionForSend(sid, { routeLockHeld: true }),
+      onRestoreFailed: error => { throw error; }, now: Date.now,
+    });
+    const pendingQueue = (sid: string) => f.coordinator.getQueueControlSnapshot(sid).pendingQueue;
+    const registry = createTurnNotificationRegistry({ pendingQueue });
+    registry.beginTurn(id, { mode: 'silent', presetSilent: true, quietArchive: reply!.quietArchive });
+    const policy = registry.settleTurn(id, 'done').quietArchive!;
+    expect(policy.priorHeldClientIds).toEqual(new Set(['prior']));
+    const bridge = createSchedulerQueueBridge({
+      coordinator: f.coordinator,
+      isSessionBusy: (sid, held) => f.coordinator.shouldQueueNewTurn(sid, false, held),
+      getSessionMeta: async () => null, getSessionRowSnapshot: async () => null, createId: () => 'unused',
+      preparations: new Map(), discardWatchers: new Map(), enqueue: async () => { throw new Error('unexpected enqueue'); },
+    });
+    expect(bridge.isSessionBusy(id)).toBe(true);
+    expect(bridge.hasPendingInput(id)).toBe(true);
+    const archive = createQuietRunArchive({
+      priorHeldClientIds: policy.priorHeldClientIds,
+      isBusy: sid => bridge.isSessionBusy(sid, policy.priorHeldClientIds),
+      hasPendingInput: sid => bridge.hasPendingInput(sid, policy.priorHeldClientIds),
+      getLiveSession: () => null, lastUserActionAt: () => null, hasInflightScheduledRun: () => false,
+      async writeArchive(sid, { beforeWrite, archivedAt }) {
+        beforeWrite();
+        await f.database.tx('sessions.setTerminalStatus', { sessionId: sid, status: 'archived', archivedAt });
+      },
+    });
+    const settle = () => archive.archiveIfUntouched(id, policy.startedAtMs, policy.priorArchivedAt);
+    await saveAgentInputQueueSnapshot(id, [...pendingQueue(id), f.makeQueuedItem('new', 'later')]);
+    await settle();
+    expect((await f.readRow(id))?.status).toBe('active');
+    await saveAgentInputQueueSnapshot(id, [...pendingQueue(id)]);
+    await settle();
+    expect((await f.readRow(id))?.status).toBe('archived');
+    expect((await loadAgentInputQueueSnapshotState(id)).items).toMatchObject([{ clientId: 'prior', held: true }]);
+    expect(f.probeCalls).toHaveLength(0);
+  });
+
   it('restores an existing recycled worktree on explicit user wake without replaying held pre-archive items', async () => {
     let failedFirst = false;
     const restoredWorktreeCalls: Array<{ id: string; dir: string }> = [];
@@ -804,6 +857,19 @@ describe('Desktop archive post-execution prevention', () => {
     } finally {
       fs.rmSync(baseRoot, { recursive: true, force: true });
     }
+  });
+
+  it('never accepts an active-session proof from serialized send options', async () => {
+    const f = activeFixture = await createDesktopArchiveFixture();
+    const id = 'desktop-untrusted-proof';
+    await f.seedTask(id, { status: 'archived', archivedAt: Date.now() - 1000 });
+    const raw = { sessionActiveVerified: true, skipArchivedRestore: true, silent: true };
+    expect(stripMainOnlySendOpts(raw)).toEqual({ silent: true });
+    await expect(f.sendToAgentAcceptedUnlocked(id, 'stale retry', undefined, raw))
+      .rejects.toThrow('Task is archived and cannot execute');
+    expect(f.assertActiveCalls).toBe(1);
+    expect(f.probeCalls).toHaveLength(0);
+    expect((await f.readRow(id))?.status).toBe('archived');
   });
 
   it('adds zero extra archive DB reads on normal active send and checks once when skipArchivedRestore runs without sessionActiveVerified', async () => {
