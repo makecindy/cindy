@@ -1,10 +1,15 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
   isAccountUsageLimitReachedText,
+  isAcpSourceUnavailableError,
+  isAcpMcpSetupErrorMessage,
   isProviderSafetyRefusalError,
+  isTlsCertificateError,
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
+  REQUEST_BUDGET_EXCEEDED_REASON,
   TLS_CERTIFICATE_ERROR_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
 } from '@cindy/maker-shared/error-redaction';
@@ -14,12 +19,16 @@ import {
   isAcpTransientExecutorStepError,
   isAcpTransientInvalidArgumentError,
   isAcpTransientModelCatalogError,
+  isAcpUnreadableMediaError,
+  isMalformedToolMarkupReason,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import { isBillingDepletionError, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import { isBillingDepletionError, isGatewayBudgetRejection, PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups.js';
+import type { ModelGroupFailureCooldownKind } from '../model-groups/sourceCooldown.js';
 
 const REMOTE_UNCONFIRMED_ERROR_CODES = new Set([
   'REMOTE_AGENT_TIMEOUT',
@@ -52,8 +61,10 @@ const REMOTE_CONNECTION_UNAVAILABLE_CODES = new Set([
 const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_MODEL_UNAVAILABLE',
+  'REMOTE_AGENT_GROUP_COOLING',
   'REMOTE_AGENT_UNSUPPORTED',
   'REMOTE_AGENT_MEMBER_BUDGET_PAUSED',
+  'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED',
   'REMOTE_AGENT_BUSY',
   'REMOTE_AGENT_DEVICE_LIMIT',
   'REMOTE_AGENT_TOTAL_LIMIT',
@@ -67,6 +78,17 @@ const REMOTE_MODEL_UNAVAILABLE_CODES = new Set([
 
 function remoteAgentCodeOf(signals: InterruptedTurnErrorSignals): string | undefined {
   return signals.message ? parseAgentErrorCode(signals.message)?.code : undefined;
+}
+
+const LOCAL_MODEL_WINDOW_GATE_CODE_RE = /\[?(MODEL_CONTEXT_USAGE_UNKNOWN|MODEL_WINDOW_[A-Z0-9_]+)\]?/;
+
+export function isLocalModelWindowGateCode(code: string | undefined): boolean {
+  return Boolean(code && (code === 'MODEL_CONTEXT_USAGE_UNKNOWN' || code.startsWith('MODEL_WINDOW_')));
+}
+
+export function extractLocalModelWindowGateCode(message: string | undefined): string | undefined {
+  if (!message) return undefined;
+  return LOCAL_MODEL_WINDOW_GATE_CODE_RE.exec(message)?.[1];
 }
 
 export function isRemoteUnconfirmedError(signals: InterruptedTurnErrorSignals): boolean {
@@ -84,15 +106,32 @@ export function isRemoteLocationUnavailableError(signals: InterruptedTurnErrorSi
 }
 
 export function isModelGroupConnectionOutOfCredit(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
+  if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;
   return signals.errorStatus === 402 || isBillingDepletionError(signals) ||
-    /\binsufficient_quota\b|insufficient[_ -](?:balance|credits?|funds)|credit balance (?:is )?too low|402 payment required|余额不足|欠费/i.test(signals.message ?? '');
+    /\binsufficient_quota\b|insufficient[_ -](?:balance|credits?|funds)|credit balance (?:is )?too low|402 payment required|billing[_ -](?:hard[_ -])?limit|spend(?:ing)?[_ -]limit|out of credits?|no remaining credits?|exceeded your current quota|余额不足|欠费/i.test(signals.message ?? '');
+}
+
+const CONNECTION_UNREACHABLE_TEXT = /\[CODEX_ACCOUNT_SERVICE_UNREACHABLE\]|\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ConnectTimeoutError)\b|connect ETIMEDOUT|TLS handshake timeout|account\/rateLimits\/read timed out/i;
+
+export function isConnectionUnreachableError(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
+  const reason = signals.reason ?? '';
+  if (reason === TLS_CERTIFICATE_ERROR_REASON) return true;
+  if (reason && !MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) {
+    return false;
+  }
+  const message = signals.message ?? '';
+  if (CONNECTION_UNREACHABLE_TEXT.test(message) || isTlsCertificateError(message)) return true;
+  const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason) || reason === 'agent-start-failed';
+  return startupFailure && isNetworkishErrorMessage(message);
 }
 
 export const BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON = 'bot-subscription-startup-admission';
 
 const PROVIDER_TURN_FAILURE_REASONS = new Set([
   'pi-gateway-drop', 'upstream-overload', UPSTREAM_SERVER_ERROR_REASON, 'acp-overloaded', 'empty-response', 'turn-failed', 'acp-request-failed',
-  'acp-agent-exited', 'acp-auth-required',
+  'acp-agent-exited', 'acp-auth-required', 'acp-usage-limit',
   TLS_CERTIFICATE_ERROR_REASON,
   'provider-rejected-before-dispatch',
   'provider_auth_or_access', ...PROVIDER_QUOTA_REASONS, 'provider_rate_limit',
@@ -100,10 +139,10 @@ const PROVIDER_TURN_FAILURE_REASONS = new Set([
   BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON,
 ]);
 
-const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large)\b/i;
+const NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE = /\b(?:acp-image-prompt-too-large|pi-retry-history-frame-too-large|BOT_WORKDIR_UNAVAILABLE)\b/i;
 
 const MODEL_GROUP_UNAVAILABLE_TEXT = /\bmodel_not_found\b|model.{0,80}(?:not found|does not exist|unavailable)|(?:failed to (?:start|spawn)|could not start) (?:the )?(?:agent|pi|codex|claude)/i;
-const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)\]|\bno subscription account is available\b/i;
+const SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT = /\[(?:SUBSCRIPTION_(?:ACCOUNT_LIMITED|POOL_MODEL_LIMITED|ACCOUNT_UNAVAILABLE|ACCOUNTS_FULL)|CODEX_ACCOUNT_SERVICE_UNREACHABLE)\]|\bno subscription account is available\b/i;
 
 export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals): boolean {
   const reason = signals.reason ?? '';
@@ -117,7 +156,13 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
   );
 }
 
+const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
+  /^(ACP session\/prompt failed \(-?\d+\): (?:agent executor error: generating and executing: )?resolving message\[)\d+(?=\] media: mediaresolve: request inline media budget exceeded: request media exceeds limit \d+)/;
+
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (isAcpMcpSetupErrorMessage(signals.message ?? '')) return false;
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
+  if (isAcpUnreadableMediaError(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -138,8 +183,10 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const transientInvalidArgument =
     !['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag) &&
     isAcpTransientInvalidArgumentError(signals);
+  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
-    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
+    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !explicitModelUnavailable
+      && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)
   ) return false;
   if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;
@@ -161,7 +208,11 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   if (extractNonSecretErrorSignals(message).errorStatus === 403
     || /\bthe caller does not have permission\b/i.test(message)) return true;
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
-  return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
+  const serviceFailureText = reason === 'acp-request-failed' && tag === 'invalid_request'
+    ? message.replace(CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE, '$1')
+    : message;
+  return sessionLimit || isNetworkishErrorMessage(serviceFailureText) || isOverloadErrorMessage(serviceFailureText, signals.errorStatus)
+    || isConnectionUnreachableError(signals)
     || isAcpTransientEntityNotFoundError(signals)
     || transientInvalidArgument
     || isAcpTransientExecutorStepError(signals)
@@ -177,7 +228,8 @@ export const MODEL_GROUP_SAME_SOURCE_RETRIES = 2;
 
 function leadingHttpStatus(text: string): number | undefined {
   if (/^\s*(?:HTTP\s+|API Error:\s*)?410(?:\s*[:{]|\s+(?:Gone|status code)\b)/i.test(text)) return 410;
-  const match = /^\s*(?:HTTP\s*)?([45]\d\d)\s*:/i.exec(text);
+  const match = /^\s*(?:HTTP\s*)?([45]\d\d)\s*:/i.exec(text)
+    ?? /^ACP session\/prompt failed \(-?\d+\):\s*(?:HTTP\s+)?(401|402)(?=$|[\s:])/i.exec(text);
   return match ? Number(match[1]) : undefined;
 }
 
@@ -192,7 +244,7 @@ export function isStartupTakeoverReason(reason: string | undefined): boolean {
 }
 const STARTUP_RETRY_SHORTLY_TEXT = /\[CODEX_RESUME_NOT_READY\]/;
 const SUBSCRIPTION_LOGIN_TEXT = /\[SUBSCRIPTION_ACCOUNT_(?:LOGIN_REQUIRED|SIGNING_IN)\]/;
-const MODEL_GROUP_AUTH_TEXT = /invalid (?:api[ _-]?key|token|x-api-key|access token)|unauthori[sz]ed|authentication (?:failed|error)|incorrect api key/i;
+const MODEL_GROUP_AUTH_TEXT = /(?:鉴权|登录)(?:已)?(?:失效|失败)|invalid (?:api[ _-]?key|token|x-api-key|access token)|(?:api[ _-]?key|token) (?:has been )?(?:revoked|expired|disabled)|account (?:has been )?(?:suspended|deactivated|disabled)|unauthori[sz]ed|authentication (?:failed|error)|incorrect api key/i;
 const MODEL_GROUP_REJECTED_REQUEST_TEXT = /user (?:denied|rejected|cancelled|canceled)|approval (?:denied|required)|prompt too long|context.{0,20}(?:overflow|too long)|content[_ -](?:filter(?:ed)?|policy[_ -]violation)|invalid[_ -]request|request[_ -]too[_ -]large/i;
 
 function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message: string): boolean {
@@ -219,8 +271,29 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
   );
 }
 
+function withoutCoolingDetails(signals: InterruptedTurnErrorSignals): InterruptedTurnErrorSignals {
+  const message = signals.message;
+  if (!message?.includes('\nmodel=') || parseAgentErrorCode(message)?.code !== 'REMOTE_AGENT_GROUP_COOLING') return signals;
+  return { ...signals, message: message.slice(0, message.indexOf('\nmodel=')) };
+}
+
+function isAcpRuntimeQuota(signals: InterruptedTurnErrorSignals, message: string, quota: boolean): boolean {
+  if (signals.reason === REQUEST_BUDGET_EXCEEDED_REASON || !message) return false;
+  if (signals.reason === 'acp-usage-limit') return true;
+  const acp = signals.reason === 'acp-request-failed' || signals.providerId?.startsWith('acp-plugin:')
+    || /^ACP session\/prompt failed \(/i.test(message);
+  return acp && (quota || /(?:配额|额度)(?:已)?(?:耗尽|用完)/.test(message));
+}
+
+const CONNECTION_QUOTA_TEXT =
+  /\b(?:account(?:[- ]wide)?|provider[ -]group)(?:['’]s)?\s+(?:(?:has\s+)?(?:exhausted|reached|exceeded)\s+(?:its\s+)?)?(?:usage\s+limit|quota|budget)\b|\b(?:quota|usage limit)\b[^\n]{0,48}\b(?:entire account|provider group)\b|(?:整(?:个)?[账帐]号|供应商组).{0,16}(?:配额|额度)/i;
+
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (isAcpMcpSetupErrorMessage(input.message ?? '')) return null;
+  if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
+  if (isAcpUnreadableMediaError(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
+  input = withoutCoolingDetails(input);
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
   if (input.toolLoop || input.outputLimit ||
@@ -228,27 +301,30 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     tag === 'context_length_exceeded') return null;
   if (isSafetyRefusalErrorSignals(input)) return 'safety-refusal';
   if (['invalid_request', 'invalid_request_error'].includes(tag)) return null;
-  if (reason === 'acp-usage-limit' || reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
+  if (reason === TLS_CERTIFICATE_ERROR_REASON) return 'connection';
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason);
-  const turnFailure = reason === 'malformed-tool-markup' || PROVIDER_TURN_FAILURE_REASONS.has(reason);
+  const turnFailure = isMalformedToolMarkupReason(reason) || PROVIDER_TURN_FAILURE_REASONS.has(reason);
   if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
+  if (isLocalModelWindowGateCode(agentCode) || extractLocalModelWindowGateCode(message)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
-  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
-    isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
+  const explicitModelUnavailable = (status === 400 || status === 404) && reason === 'model_unavailable';
+  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument && !explicitModelUnavailable) ||
+    isContextOverflowErrorMessage(message) || (!explicitModelUnavailable && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, message);
+  const quota = accountUsageLimit || matchesDeterministicUsageExhaustionText(message) || PROVIDER_QUOTA_REASONS.has(reason);
   if (isModelGroupConnectionOutOfCredit(signals)
-    || accountUsageLimit || signals.codexErrorInfo === 'usageLimitExceeded'
-    || matchesDeterministicUsageExhaustionText(message)
-    || PROVIDER_QUOTA_REASONS.has(reason) || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
+    || isConnectionUnreachableError(signals)
+    || signals.codexErrorInfo === 'usageLimitExceeded'
+    || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
     || ['authentication_failed', 'authentication_error', 'billing_error', 'account_on_hold'].includes(tag)
     || signals.errorStatus === 401
     || MODEL_GROUP_AUTH_TEXT.test(message)
@@ -260,6 +336,10 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
     || SUBSCRIPTION_LOGIN_TEXT.test(message)) {
     return 'connection';
   }
+  if (isAcpRuntimeQuota(signals, message, quota || isAccountUsageLimitReachedText(message))) {
+    return CONNECTION_QUOTA_TEXT.test(message) ? 'connection' : 'model';
+  }
+  if (reason === 'acp-usage-limit' || quota) return 'connection';
   if (['model_unavailable', 'user_model_access_denied', 'agent-start-failed', 'pi-gateway-drop',
     BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON].includes(reason) ||
     ['model_not_found', 'user_model_access_denied', 'agent_start_failed'].includes(tag) ||
@@ -276,9 +356,39 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   return 'transient';
 }
 
+export function modelGroupFailureCooldown(
+  raw: InterruptedTurnErrorSignals,
+  scope: ModelGroupFailureScope | null = modelGroupFailureScope(raw),
+): { kind: ModelGroupFailureCooldownKind; providerWide?: boolean } | null {
+  if (isAcpMcpSetupErrorMessage(raw.message ?? '')) return null;
+  const signals = withoutCoolingDetails(raw);
+  if (isLocalModelWindowGateCode(remoteAgentCodeOf(signals)) || extractLocalModelWindowGateCode(signals.message)) return null;
+  if (isRemoteLocationUnavailableError(signals)) return { kind: 'device' };
+  const reason = signals.reason ?? '';
+  const tag = signals.sdkError ?? '';
+  const message = signals.message ?? tag;
+  const status = signals.errorStatus ?? leadingHttpStatus(message);
+  if (
+    status === 402 || isModelGroupConnectionOutOfCredit(signals)
+    || ['provider_auth_or_access', 'acp-auth-required'].includes(reason)
+    || ['authentication_failed', 'authentication_error', 'billing_error', 'account_on_hold'].includes(tag)
+    || status === 401
+    || MODEL_GROUP_AUTH_TEXT.test(message)
+    || SUBSCRIPTION_LOGIN_TEXT.test(message)
+  ) {
+    return { kind: 'billing' };
+  }
+  if (isConnectionUnreachableError(signals)) return { kind: 'connection', providerWide: true };
+  if (scope === 'connection') return { kind: 'connection' };
+  if (scope === 'model') return { kind: 'model' };
+  return null;
+}
+
 export interface ModelGroupRecovery {
+  failureReason?: RecoveryCandidateReason;
   retrySameSource?: boolean;
   accountUnavailable: boolean;
+  connectionUnreachable?: true;
   hasImages: boolean;
   coolingRoutes?: readonly string[];
   manual?: true;
@@ -287,15 +397,18 @@ export interface ModelGroupRecovery {
   providerGroupMemberBlocked?: true;
   turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
+  discardUnavailableOnNull?: true;
   locationUnavailable?: true;
   botOnly?: true;
   retryClientId?: string;
   refusedTurnClientId?: string;
 }
 
-export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
-export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+export function modelGroupSwitchCause(raw: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
+  if (isAcpMcpSetupErrorMessage(raw.message ?? '')) return 'failed';
+  const signals = withoutCoolingDetails(raw);
   const reason = signals.reason ?? '';
   const tag = signals.sdkError ?? '';
   const text = signals.message ?? (typeof signals.sdkError === 'string' ? signals.sdkError : '');
@@ -305,6 +418,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
     || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
+  if (isAcpSourceUnavailableError(signals.message ?? '', reason)) return 'source-unavailable';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
     || status === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';
@@ -315,6 +429,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
       ['rate_limit', 'server_error'].includes(tag) || isOverloadErrorMessage(text, signals.errorStatus)))) return 'overload';
   const agentCode = parseAgentErrorCode(text)?.code;
   if (isRemoteAgentRouteLostReason(signals.reason) || reason === 'remote_agent_restarted'
+    || isConnectionUnreachableError(signals)
     || ['model_unavailable', 'user_model_access_denied', 'agent-start-failed'].includes(reason)
     || status === 410 || tag === 'model_not_found'
     || Boolean(agentCode && (REMOTE_CONNECTION_UNAVAILABLE_CODES.has(agentCode) || REMOTE_MODEL_UNAVAILABLE_CODES.has(agentCode)))
@@ -323,7 +438,17 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
   return 'failed';
 }
 
+export function recoveryCandidateFailure(cause: string | undefined, retried = false): RecoveryCandidateReason {
+  if (retried) return 'retryLimit';
+  if (cause === 'usage-limit') return 'limited';
+  if (cause === 'auth') return 'auth';
+  if (cause === 'provider_safety_refusal') return 'refused';
+  if (cause === 'source-unavailable' || cause === 'unavailable') return 'unavailable';
+  return 'failed';
+}
+
 export interface RuntimeFallbackResult<T> {
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   session: T | null;
   outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
   sourceSwitch?: { from: string; to: string };

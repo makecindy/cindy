@@ -112,7 +112,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(chatInputSource).toContain('workLouderVoiceGestureRef.current?.cancelHeldPress();');
     expect(sessionViewSource).toContain(
-      'ownsHardwareScrollActions={ownsHardwareTaskActions}',
+      'ownsHardwareScrollActions: ownsHardwareTaskActions,',
     );
     expect(sessionViewSource).toContain("navigationMode !== 'split-pane'");
     expect(sessionViewSource).toContain("action.commandId === 'toggleTaskPin'");
@@ -281,7 +281,7 @@ describe('ChatInput session switch focus contract', () => {
     );
     expect(unlockAfterClear).not.toContain('setSendDispatchInFlight(false);');
     expect(chatInputSource).toContain(
-      'disabled || waitingForFolders || (sendDispatchInFlight && !allowTypeDuringSend)',
+      'disabled || waitingForFolders || waitingForRemoteModels || (sendDispatchInFlight && !allowTypeDuringSend)',
     );
     expect(chatInputSource).toContain('sendDispatchInFlight ||');
     expect(chatInputSource).toContain('setSendDispatchInFlight(nextSendInFlight);');
@@ -434,12 +434,13 @@ describe('ChatInput session switch focus contract', () => {
     expect(sendMessageBlock).toContain('return makerChatStore.sendMessage(');
   });
 
-  it('keeps MRU ordering scoped to the installed shortcut row and subscribes to updates', () => {
-    expect(pluginPageSource).toContain(
-      'window.electronAPI.ghosts.onRecentUsageChanged(({ ids }) => {',
+  it('sorts installed items purely by latest timestamp without MRU or unread flags', () => {
+    expect(pluginPageSource).not.toContain('window.electronAPI.ghosts.onRecentUsageChanged');
+    expect(pluginPageSource).toMatch(
+      /sortInstalledForDisplay\(searchedInstalledItems, \{ locale: marketLocale \}\)/,
     );
-    expect(pluginPageSource).toMatch(/sortInstalledForDisplay\(searchedInstalledItems, \{/);
-    expect(pluginPageSource).toContain('recentIds: recentGhostIds');
+    expect(pluginPageSource).not.toContain('recentIds: recentGhostIds');
+    expect(pluginPageSource).not.toContain('unreadAtById');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(ghosts');
     expect(pluginPageSource).not.toContain('sortInstalledForDisplay(installedItems');
   });

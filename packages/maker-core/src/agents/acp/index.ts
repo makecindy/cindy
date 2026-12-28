@@ -37,6 +37,7 @@ export {
 export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels, supportsAcpAutoReview } from './capabilities.js';
 export {
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -44,14 +45,21 @@ export {
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
   AcpSession,
+  AcpSpeedUnavailableError,
+  acpStartCapabilitiesOf,
   openAcpSession,
+  type AcpBriefingResult,
+  type AcpBriefingWithFootprint,
   type AcpClientInfo,
+  type AcpContextSnapshot,
+  type AcpContextSnapshotNegotiation,
   type AcpContextWatermarkState,
   type AcpContextWatermarkStore,
   type AcpDurableBriefingRefreshResult,
   type AcpMcpSyncResolution,
   type AcpResumeOutcome,
   type AcpReportedModelDetails,
+  type AcpStartupFootprintBlocks,
   type OpenAcpSessionOptions,
 } from './session.js';
 export {
@@ -79,7 +87,11 @@ export {
   formatPluginEngineSkillList,
   isLeadingSlashCommand,
   renderPluginEngineCapabilityBriefing,
+  renderPluginEngineCapabilityBriefingWithFootprint,
+  renderPluginEngineSkillList,
   type PluginEngineBriefingSkill,
+  type PluginEngineCapabilityBriefingRender,
+  type PluginEngineSkillListRender,
   type PluginEngineDirectoryGrantFormatOptions,
   type PluginEngineWireMessage,
 } from './briefing.js';

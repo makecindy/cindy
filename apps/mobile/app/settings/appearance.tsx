@@ -4,36 +4,18 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { NativePullDownMenu, usesNativePullDownMenu } from '@/platform/chrome';
 import { AppIconSettings, useAppIconChoice } from '@/settings/AppIconSettings';
-import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting } from '@/settings/ReadingAppearanceSettings';
+import { ReadingAppearancePreview, ReadingSizeSetting, StatusColorsSetting, WorkerReportsSetting } from '@/settings/ReadingAppearanceSettings';
 import { SettingsSubpage } from '@/settings/SettingsSubpage';
 import { UserBubbleSettings } from '@/settings/UserBubbleSettings';
 import type { MobileChoiceOption } from '@/session/agentCapabilities';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from '@/session/contextSheetModel';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
-import { ActionInfoRow, ChoicePickerRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
+import { ActionInfoRow, ChoicePickerRow, SettingsGroup } from '@/session/SettingsGroupRows';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
 import { THEME_PREFERENCES, useTheme } from '@/theme';
-import { setChatSnowEnabled, supportsChatSnow, useChatSnowEnabled } from '@/theme/chatSnowPreference';
 import { supportsAppWallpaper, useAppWallpaper } from '@/theme/wallpaper';
 import { useGuardedPush } from '@/utils/useGuardedPush';
-
-function ChatSnowSetting() {
-  const { t } = useTranslation();
-  const chatSnowEnabled = useChatSnowEnabled();
-  return (
-    <SettingsSwitchRow
-      label={t('settings.appearance.chatSnow')}
-      onValueChange={value => {
-        void setChatSnowEnabled(value).catch(() => {
-          Alert.alert(t('settings.appearance.chatSnow'), t('settings.appearance.chatSnowSaveFailed'));
-        });
-      }}
-      switchTestID="settings.appearance.chatSnow"
-      value={chatSnowEnabled}
-    />
-  );
-}
 
 export default function AppearanceSettingsScreen() {
   const { t } = useTranslation();
@@ -134,7 +116,7 @@ export default function AppearanceSettingsScreen() {
           testID="settings.wallpaper.open"
         />}
         <UserBubbleSettings />
-        {supportsChatSnow(Platform.OS) ? <ChatSnowSetting /> : null}
+        <WorkerReportsSetting />
         {appIconChoice ? <AppIconSettings choice={appIconChoice} /> : null}
       </SettingsGroup>
     </SettingsSubpage>

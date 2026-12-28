@@ -74,6 +74,11 @@ export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
       canRecreateOwnerWorkingDirectory(getUserDataDir(), ownerScopedUserDataPath(), dir),
   },
   (sessionId, workingDir, mode, assertWritable) =>
-    allocateDialogueRecoveryWorkspace(sessionId, workingDir, mode, assertWritable),
+    allocateDialogueRecoveryWorkspace(sessionId, workingDir, mode, () => {
+      assertWritable?.();
+      if (isAppSessionBoundaryPending()) {
+        throw new Error('Working directory recovery admission lost');
+      }
+    }),
   workdirLog,
 );

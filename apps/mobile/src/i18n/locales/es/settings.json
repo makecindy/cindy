@@ -47,6 +47,12 @@
     "footer": "Los registros permanecen en este teléfono hasta por 7 días u 8 MB y nunca se cargan automáticamente. Los registros exportados excluyen el texto de la conversación y las credenciales; las cargas envían solo registros de ejecución filtrados e información de versión."
   },
   "title": "Configuración",
+  "newTaskPermission": {
+    "title": "Permiso predeterminado para nuevas tareas",
+    "followLast": "Usar la última selección",
+    "footer": "Las nuevas tareas empiezan con este permiso. Puedes cambiarlo en cada tarea. Solo se aplica a este teléfono.",
+    "saveFailed": "No se pudo guardar. Inténtalo de nuevo."
+  },
   "promptRecommendation": {
     "label": "Sugerencias de entrada",
     "description": "Sugerir qué escribir después de una respuesta. Solo se aplica a este teléfono.",
@@ -54,8 +60,6 @@
     "reset": "Restablecer valor predeterminado"
   },
   "appearance": {
-    "chatSnow": "Nieve en los chats",
-    "chatSnowSaveFailed": "No se pudo guardar el ajuste de nieve. Inténtalo de nuevo.",
     "title": "Apariencia",
     "modeLabel": "Modo de apariencia",
     "options": {
@@ -90,6 +94,11 @@
       "followApp": "Seguir la app",
       "followAppHint": "Se aplica a toda la aplicación con este amigo. Siguiendo el fondo de pantalla de la aplicación: {{name}}.",
       "companionHint": "Se aplica a toda la aplicación con este amigo. Elige Seguir la app para restaurar el fondo de pantalla de la aplicación."
+    },
+    "workerReports": {
+      "title": "Informes de Workers",
+      "preview": "Vista previa",
+      "oneLine": "Una línea"
     },
     "userBubble": {
       "title": "Color de burbuja de mi mensaje",
@@ -686,7 +695,9 @@
     "cameraNeeded": "Cindy necesita la cámara para escanear",
     "grantCamera": "Permitir la cámara",
     "openSettings": "Abrir Ajustes",
-    "wrongCode": "Este no es un código de inicio de sesión de Cindy"
+    "wrongCode": "Este no es un código de inicio de sesión de Cindy",
+    "switchMessage": "Si continúas, este teléfono cambiará a la cuenta con la sesión iniciada en ese computador. Cancela si no iniciaste esto en tu propio computador.",
+    "switchDevice": "Nombre del computador en el enlace (sin verificar): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voz",

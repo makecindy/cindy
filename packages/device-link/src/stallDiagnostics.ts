@@ -26,9 +26,17 @@ export function diagnosticRef(id: string | undefined): string {
   return id && /^[a-z\d-]{8,128}$/i.test(id) ? shortDeviceRef(id) : 'unknown';
 }
 
+export function diagnosticRequestRef(id: string | undefined): string {
+  return id && /^s[a-z0-9]{8,10}-[a-z0-9]{1,8}$/.test(id) ? id.slice(-8) : diagnosticRef(id);
+}
+
+export function isInteractionDiagnosticChannel(channel: string | undefined): boolean {
+  return channel === 'local-db:messages:view' || channel === 'local-db:messages:nav-index' || channel === 'maker:close-session';
+}
+
 const RESOURCE_COLLECTIONS = new Set([
-  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'mail', 'cindy-make',
-  'companion-import', 'pi-kernel', 'maker-memory', 'skills',
+  'teammates', 'bot-groups', 'plugins', 'plugin-results', 'plugin-identities', 'mail-messages', 'cindy-make',
+  'companion-import', 'pi-kernel', 'maker-memory', 'skills', 'session-import',
 ]);
 
 export function diagnosticOperation(payload: InvokePayload): string {
@@ -50,19 +58,41 @@ export function diagnosticOperation(payload: InvokePayload): string {
     }
   }
   const { channel } = payload;
-  if (channel !== 'maker:remote-resources:list' && channel !== 'maker:remote-resources:get'
-    && channel !== 'maker:remote-resources:invoke') return diagnosticChannel(channel);
-  const request = payload.args?.[0] as { ref?: { collectionId?: unknown }; collectionId?: unknown; actionId?: unknown } | undefined;
-  const id = channel === 'maker:remote-resources:get' ? request?.ref?.collectionId : request?.collectionId;
-  const collection = typeof id === 'string' && RESOURCE_COLLECTIONS.has(id) ? id : 'other';
+  const collection = diagnosticResourceCollection(payload);
+  if (!collection) return diagnosticChannel(channel);
   if (channel !== 'maker:remote-resources:invoke') return `${channel}:${collection}`;
-  const action = request?.actionId;
+  const action = (payload.args?.[0] as { actionId?: unknown } | undefined)?.actionId;
   return `${channel}:${collection}:${action === 'management:snapshot' || action === 'management:ui-consent' ? action : 'other'}`;
+}
+
+export function diagnosticResourceCollection(payload: InvokePayload): string | undefined {
+  const { channel } = payload;
+  if (channel !== 'maker:remote-resources:list' && channel !== 'maker:remote-resources:get'
+    && channel !== 'maker:remote-resources:invoke') return undefined;
+  const request = payload.args?.[0] as { ref?: { collectionId?: unknown }; collectionId?: unknown } | undefined;
+  const id = channel === 'maker:remote-resources:get' ? request?.ref?.collectionId : request?.collectionId;
+  return typeof id === 'string' && RESOURCE_COLLECTIONS.has(id) ? id : 'other';
 }
 
 type RelayTrafficCounts = { firstFrames: number; replayFrames: number; beforeWriteTimeouts: number };
 
+type InteractionCounts = {
+  completed: number;
+  failed: number;
+  timeout: number;
+  slowCompleted: number;
+  maxAdmissionMs: number;
+  maxRequestMs: number;
+};
+type InteractionPath = 'direct' | 'relay' | 'unknown';
+const MAX_INTERACTION_GROUPS = 8;
+
 export class StallDiagnostics {
+  private readonly interactions = new Map<string, {
+    dst: string;
+    path: InteractionPath;
+    channels: Map<string, InteractionCounts>;
+  }>();
   private readonly samples = new Map<string, number>();
   private sequence = 0;
   private readonly instance = Math.random().toString(16).slice(2, 10);
@@ -78,6 +108,30 @@ export class StallDiagnostics {
     (this.timer as unknown as { unref?: () => void }).unref?.();
   }
 
+  countInteraction(
+    destination: string, path: InteractionPath, channel: string,
+    outcome: 'completed' | 'failed' | 'timeout', admissionMs: number, requestMs: number,
+  ): void {
+    if (!isInteractionDiagnosticChannel(channel)) return;
+    let dst = diagnosticRef(destination);
+    if (this.interactions.size >= MAX_INTERACTION_GROUPS && !this.interactions.has(`${dst}:${path}`)) dst = 'other';
+    const key = `${dst}:${path}`;
+    let group = this.interactions.get(key);
+    if (!group) {
+      group = { dst, path, channels: new Map() };
+      this.interactions.set(key, group);
+    }
+    const counts = group.channels.get(channel) ?? {
+      completed: 0, failed: 0, timeout: 0, slowCompleted: 0, maxAdmissionMs: 0, maxRequestMs: 0,
+    };
+    counts[outcome]++;
+    if (outcome === 'completed' && admissionMs + requestMs >= 1_000) counts.slowCompleted++;
+    counts.maxAdmissionMs = Math.max(counts.maxAdmissionMs, admissionMs);
+    counts.maxRequestMs = Math.max(counts.maxRequestMs, requestMs);
+    group.channels.set(channel, counts);
+    this.armFlush();
+  }
+
   countRelayTraffic(channel: string, event: keyof RelayTrafficCounts, count = 1): void {
     let counts = this.relayTraffic.get(channel);
     if (!counts) {
@@ -88,16 +142,18 @@ export class StallDiagnostics {
     this.armFlush();
   }
 
-  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>): void {
+  record(stage: 'admission' | 'request' | 'decode' | 'receive' | 'path' | 'ack' | 'execution' | 'send' | 'encode' | 'heartbeat' | 'heartbeat-summary', fields: Record<string, unknown>, details?: () => Record<string, unknown>): void {
     try {
       this.armFlush();
-      const key = stage === 'admission' ? `${stage}:${fields.reason}`
+      const key = (stage === 'execution' || stage === 'request') && typeof fields.channel === 'string' && isInteractionDiagnosticChannel(fields.channel)
+        ? `${stage}:${fields.channel}:${fields.outcome}`
+        : stage === 'admission' ? `${stage}:${fields.reason}`
         : ['request', 'execution', 'send', 'heartbeat'].includes(stage) ? `${stage}:${fields.outcome}` : stage;
       const count = this.samples.get(key) ?? 0;
       this.samples.set(key, count + 1);
       if (count >= 4) { this.omitted.set(key, (this.omitted.get(key) ?? 0) + 1); return; }
       const event = ++this.sequence;
-      const entries = Object.entries(fields).flatMap(([key, value]) =>
+      const entries = Object.entries(details ? { ...fields, ...details() } : fields).flatMap(([key, value]) =>
         JSON.stringify(value ?? null).length > 1200 && value && typeof value === 'object' && !Array.isArray(value)
           ? Object.entries(value).map(([child, v]) => [`${key}.${child}`, v] as const) : [[key, value] as const]);
       let data: Record<string, unknown> = {};
@@ -117,6 +173,14 @@ export class StallDiagnostics {
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    const interactions = [...this.interactions.values()];
+    this.interactions.clear();
+    for (const { dst, path, channels } of interactions) {
+      try { this.emit(`device-link diagnostic ${JSON.stringify({
+        stage: 'interaction-summary', instance: this.instance, dst, path, channels: Object.fromEntries(channels),
+      })}`); }
+      catch { }
+    }
     const traffic = [...this.relayTraffic];
     this.relayTraffic.clear();
     if (traffic.some(([, counts]) => counts.replayFrames || counts.beforeWriteTimeouts)) {
@@ -142,6 +206,8 @@ export class StallDiagnostics {
 }
 
 const MAX_PENDING_PING_TIMESTAMPS = 8;
+const HEARTBEAT_TIMER_DRIFT_WARN_MS = 1_000;
+const HEARTBEAT_WALL_DRIFT_WARN_MS = 5_000;
 
 export class RelayHeartbeatMeasurements {
   lastRelayRttMs: number | null = null;
@@ -152,6 +218,9 @@ export class RelayHeartbeatMeasurements {
   private readonly samples: number[] = [];
   private overdue = 0;
   private dropped = 0;
+  private driftCount = 0;
+  private maxDriftMs = 0;
+  private maxWallDriftMs = 0;
   private readonly summaryTimer: ReturnType<typeof setInterval>;
 
   constructor(private readonly diagnostics: StallDiagnostics) {
@@ -170,6 +239,22 @@ export class RelayHeartbeatMeasurements {
 
   get recentRelayRttMs(): readonly number[] {
     return this.recentRttMs;
+  }
+
+  recordTimerDrift(driftMs: number, wallDriftMs: number, intervalMs: number): void {
+    const monoDrift = Math.max(0, Math.round(driftMs));
+    const wallDrift = Math.max(0, Math.round(wallDriftMs));
+    if (monoDrift > this.maxDriftMs) this.maxDriftMs = monoDrift;
+    if (wallDrift > this.maxWallDriftMs) this.maxWallDriftMs = wallDrift;
+    if (monoDrift >= HEARTBEAT_TIMER_DRIFT_WARN_MS || wallDrift >= HEARTBEAT_WALL_DRIFT_WARN_MS) {
+      this.driftCount++;
+      this.diagnostics.record('heartbeat', {
+        outcome: 'timer-drift',
+        driftMs: monoDrift,
+        wallDriftMs: wallDrift,
+        intervalMs,
+      });
+    }
   }
 
   sentPing(now: number): void {
@@ -212,17 +297,27 @@ export class RelayHeartbeatMeasurements {
 
   private flushSummary(): void {
     const count = this.samples.length;
-    if (!count && !this.overdue && !this.dropped) return;
+    if (!count && !this.overdue && !this.dropped && !this.driftCount) return;
     this.samples.sort((a, b) => a - b);
     const medianMs = count
       ? Math.round((this.samples[Math.floor((count - 1) / 2)] + this.samples[Math.floor(count / 2)]) / 2)
       : null;
     const summary = {
-      samples: count, medianMs, maxMs: this.samples[count - 1] ?? null, overdue: this.overdue, dropped: this.dropped,
+      samples: count,
+      medianMs,
+      maxMs: this.samples[count - 1] ?? null,
+      overdue: this.overdue,
+      dropped: this.dropped,
+      ...(this.maxDriftMs > 0 || this.driftCount > 0 || this.maxWallDriftMs > 0
+        ? { driftCount: this.driftCount, maxDriftMs: this.maxDriftMs, maxWallDriftMs: this.maxWallDriftMs }
+        : {}),
     };
     this.samples.length = 0;
     this.overdue = 0;
     this.dropped = 0;
+    this.driftCount = 0;
+    this.maxDriftMs = 0;
+    this.maxWallDriftMs = 0;
     this.diagnostics.record('heartbeat-summary', summary);
   }
 }

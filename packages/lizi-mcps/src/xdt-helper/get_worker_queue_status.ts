@@ -45,8 +45,8 @@ const DESCRIPTION =
   'source=lead / worker 的条目可用 steer_queued_message / move_queued_message 转插话或调整顺序。' +
   'source=user / scheduler 的条目正文可见(供理解排队顺序与内容),但不可修改/撤回。' +
   'consuming=true 表示该条正在投递中,已不可修改/撤回。' +
-  'held=true 是用户设置的队列停点:该条及其之后的条目都不会自动执行,也不能转插话,' +
-  '需要用户先恢复;此时 queue_held=true。' +
+  'held=true 表示这条被暂停:只有它不会自动执行,也不能转插话,其他条目照常按顺序执行;' +
+  '需要用户先恢复;队列里有暂停的条目时 queue_held=true。' +
   '失败码: LEAD_NOT_SUPPORTED / WORKER_NOT_FOUND / UNSUPPORTED_CAPABILITY（Lead 无法查看远端 Worker 队列）。';
 
 export function registerGetWorkerQueueStatusTool(

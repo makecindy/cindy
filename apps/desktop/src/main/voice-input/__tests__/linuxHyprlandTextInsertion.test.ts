@@ -136,6 +136,11 @@ describe('linuxHyprlandTextInsertion', () => {
     expect(resolveHyprlandPasteShortcut(['foot'])).toBe('ctrl+shift+v');
     expect(resolveHyprlandPasteShortcut(['com.mitchellh.ghostty'])).toBe('ctrl+shift+v');
     expect(resolveHyprlandPasteShortcut(['firefox'])).toBe('ctrl+v');
+    expect(resolveHyprlandPasteShortcut(['ptyxis'])).toBe('ctrl+shift+v');
+    expect(resolveHyprlandPasteShortcut(['org.gnome.Ptyxis'])).toBe('ctrl+shift+v');
+    expect(resolveHyprlandPasteShortcut(['unknown', 'org.gnome.Ptyxis'])).toBe('ctrl+shift+v');
+    expect(resolveHyprlandPasteShortcut(['ptyxis-shell'])).toBe('ctrl+v');
+    expect(resolveHyprlandPasteShortcut(['org.gnome.ptyxis-shell'])).toBe('ctrl+v');
     expect(buildHyprlandPasteKeyBatch('ctrl+v')).toEqual([
       { kind: 'key', code: 'ControlLeft', down: true },
       { kind: 'key', code: 'KeyV', down: true },

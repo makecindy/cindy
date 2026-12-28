@@ -65,6 +65,7 @@ const state = await import('../../appSessionState.js');
 const db = await import('../../localDb/client/current.js');
 const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
 const { readCollaborationSettingsState } = await import('../../maker-host/collaboration-settings-store.js');
+const { configureUserDataDir } = await import('../../userDataPath.js');
 const { isPassiveSharedUserDataInstance } = await import('../../authManager.js');
 const { PluginWriteAccessGate } = await import('../pluginWriteAccessGate.js');
 const { withChatServer } = await import('../chatServer.js');
@@ -227,6 +228,43 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     expect(grant).toHaveBeenCalledTimes(change === 'stable' ? 1 : 0);
   });
 
+  it.each(['unobserved', 'navigation', 'replacement', 'receipt', 'revision', 'install', 'retry'])(
+    'binds the plugin retry to the original task observation: %s', async change => {
+      const { event, navigate, documents } = documentFixture();
+      const gate = new PluginWriteAccessGate();
+      const key = JSON.stringify(['plugin', 'task']);
+      let revision = 1, identity = 'installed';
+      const decline = () => gate.request(key, identity, 'auto', false, async () => ({ granted: false }));
+      await decline();
+      const get = vi.fn(async () => ({ revision } as never));
+      const confirm = vi.fn(async () => ({ granted: true }));
+      registerTaskWriteRecovery(documents, gate, () => identity, () => ({ get }), async (_, request, explicit, check) => {
+        expect(request).toMatchObject({ kind: 'requestWriteAccess', mode: 'auto' });
+        check();
+        return gate.request(key, identity, 'auto', explicit, confirm);
+      });
+      const observe = () => handlers.get('maker:get-plugin-write-access-recovery')!({ ...event }, 'task');
+      const retry = () => handlers.get('maker:retry-plugin-write-access')!({ ...event }, 'task');
+      if (change !== 'unobserved') await expect(observe()).resolves.toMatchObject({ available: true });
+      if (change === 'navigation') navigate();
+      if (change === 'receipt') receipt.payload = '{"different":true}';
+      if (change === 'revision') revision++;
+      if (change === 'install') identity = 'installed-again';
+      if (change === 'replacement' || change === 'install') {
+        await gate.request(key, 'other', 'auto', false, async () => ({ granted: false }));
+        await decline();
+      }
+      if (change !== 'retry') {
+        await expect(retry()).rejects.toThrow();
+        expect(confirm).not.toHaveBeenCalled();
+        await expect(observe()).resolves.toMatchObject({ available: true });
+      }
+      await expect(retry()).resolves.toMatchObject({ granted: true });
+      await expect(retry()).resolves.toEqual({ granted: false, available: false });
+      expect(confirm).toHaveBeenCalledOnce();
+    },
+  );
+
   it('stops the avatar cache write after document navigation', async () => {
     const { documents, event, navigate } = documentFixture();
     const put = vi.fn(async () => 'saved');
@@ -293,6 +331,129 @@ describe.each(Array.from({ length: process.env.H1A_STRESS === '1' ? 20 : 1 }, (_
     } else {
       await expect(pending).rejects.toThrow(change === 'owner' || change === 'document' ? 'Document changed' : 'ROOM_ACCESS_REVOKED');
       expect(writes).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    'leave-ws-during-post',
+    'leave-ws-during-cleanup',
+    'left-before-post',
+    'removed-during-post',
+    'banned-during-post',
+    'document-during-post',
+    'owner-during-post',
+    'transfer-ws-during-transfer',
+    'transfer-ws-during-leave',
+    'atomic-transfer-ws-during-leave',
+  ] as const)('handles self-leave membership change: %s', async scenario => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    const schedule = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) =>
+      schedule(AsyncLocalStorage.bind(fn), delay)) as typeof setTimeout);
+    const { event, documents, navigate } = documentFixture();
+    const peerId = '55555555-5555-4555-8555-555555555555';
+    const leavePosts = vi.fn();
+    const onChanged = vi.fn();
+    const archiveEntered = Promise.withResolvers<void>();
+    const archiveRelease = Promise.withResolvers<void>();
+    const stageEntered = Promise.withResolvers<void>();
+    const stageRelease = Promise.withResolvers<void>();
+    const withTransfer = scenario === 'transfer-ws-during-transfer'
+      || scenario === 'transfer-ws-during-leave'
+      || scenario === 'atomic-transfer-ws-during-leave';
+    const atomicTransfer = scenario === 'atomic-transfer-ws-during-leave';
+    request.mockImplementation(async ({ url, method, body }) => {
+      const route = url.pathname;
+      if (route.endsWith('/snapshot')) {
+        if (scenario === 'left-before-post') {
+          stageEntered.resolve();
+          await stageRelease.promise;
+        }
+        return {
+          status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify({
+            room: { id: roomId, name: 'Room', kind: 'group', archived: false, revision: 1 },
+            members: [
+              { id: self, kind: 'human', ownerActorId: self, role: 'owner', state: 'joined' },
+              ...(withTransfer ? [{ id: peerId, kind: 'human', ownerActorId: peerId, role: 'admin', state: 'joined' }] : []),
+            ],
+            messages: [], cursor: '1',
+          })),
+        };
+      }
+      if (route.endsWith('/transfer') && method === 'POST') {
+        if (scenario === 'transfer-ws-during-transfer') {
+          stageEntered.resolve();
+          await stageRelease.promise;
+        }
+        return { status: 200, headers: new Headers(), body: Buffer.from('{}') };
+      }
+      if (route.endsWith('/members') && method === 'POST') {
+        leavePosts(JSON.parse(String(body)));
+        if (scenario !== 'left-before-post' && scenario !== 'leave-ws-during-cleanup' && scenario !== 'transfer-ws-during-transfer') {
+          stageEntered.resolve();
+          await stageRelease.promise;
+        }
+        return { status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify({ actorId: self, state: 'left' })) };
+      }
+      const responseBody = route.endsWith('/me')
+        ? { actor: { id: self }, ...(atomicTransfer ? { capabilities: { groupOwnerTransferLeave: 1 } } : {}) }
+        : [];
+      return { status: 200, headers: new Headers(), body: Buffer.from(JSON.stringify(responseBody)) };
+    });
+    const archiveGroupLanes = vi.fn(async () => {
+      if (scenario === 'leave-ws-during-cleanup') {
+        archiveEntered.resolve();
+        await archiveRelease.promise;
+      }
+    });
+    const local = { dispose: vi.fn(), listGroups: async () => ({ ok: true, groups: [] }) } as unknown as BotGroupChatService;
+    service = withChatServer(local, { onChanged, archiveGroupLanes, abortLane: vi.fn() } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = sockets[0]!;
+    expect(socket).toBeDefined();
+    const chat = service.chatServer!;
+    const pending = documents.room(event, roomId, () => chat.manage!({
+      groupId: roomId,
+      action: {
+        type: 'member',
+        actorId: self,
+        action: 'leave',
+        ...(withTransfer ? { transferToActorId: peerId } : {}),
+      },
+    }));
+    const emitMembership = async (state: 'left' | 'removed' | 'banned') => {
+      socket.emit('message', JSON.stringify({
+        type: 'changes', scope: 'actor:' + self, cursor: '2',
+        changes: [{ type: 'membership.changed', entityId: roomId, data: { actorId: self, state } }],
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    if (scenario === 'leave-ws-during-cleanup') {
+      await archiveEntered.promise;
+      await emitMembership('left');
+      archiveRelease.resolve();
+    } else {
+      await stageEntered.promise;
+      if (scenario === 'document-during-post') navigate();
+      else if (scenario === 'owner-during-post') owner = 'bob:2';
+      else if (scenario === 'removed-during-post') await emitMembership('removed');
+      else if (scenario === 'banned-during-post') await emitMembership('banned');
+      else await emitMembership('left');
+      stageRelease.resolve();
+    }
+    if (scenario === 'leave-ws-during-post'
+      || scenario === 'leave-ws-during-cleanup'
+      || scenario === 'transfer-ws-during-leave'
+      || scenario === 'atomic-transfer-ws-during-leave') {
+      await expect(pending).resolves.toMatchObject({ ok: true });
+      expect(leavePosts).toHaveBeenCalledTimes(1);
+    } else {
+      const expectedError = scenario === 'document-during-post' || scenario === 'owner-during-post'
+        ? 'Document changed' : 'ROOM_ACCESS_REVOKED';
+      await expect(pending).rejects.toThrow(expectedError);
+      if (scenario === 'left-before-post' || scenario === 'transfer-ws-during-transfer') {
+        expect(leavePosts).not.toHaveBeenCalled();
+      }
     }
   });
 
@@ -472,6 +633,7 @@ describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_
   function settings() {
     const profile = mkdtempSync(join(root, 'profile-'));
     vi.spyOn(app, 'getPath').mockReturnValue(profile);
+    configureUserDataDir(profile);
     vi.spyOn(state, 'getActiveDataOwnerPushStamp').mockReturnValue({ dataOwnerId: 'alice', ownerGeneration: 1 });
     vi.mocked(isPassiveSharedUserDataInstance).mockReturnValue(false);
     const { event, documents, navigate } = documentFixture();
@@ -499,6 +661,7 @@ describe.each(Array.from({ length: process.env.H1B_STRESS === '1' ? 20 : 1 }, (_
         if (change === 'owner') owner += ':next';
         if (change === 'profile') {
           vi.mocked(app.getPath).mockReturnValue(successor);
+          configureUserDataDir(successor);
           expect(readCollaborationSettingsState().value.workerIdleReleaseMinutes).toBe(37);
         }
         if (change === 'navigation') navigate();

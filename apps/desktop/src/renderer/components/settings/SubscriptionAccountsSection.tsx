@@ -1,3 +1,4 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   ChartNoAxesColumn,
   ChevronRight,
@@ -54,6 +55,7 @@ import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
 import {
   isPluginEngineProviderIdShape,
+  isSwitchableAccountIdentity,
   isUnusedDefaultAccount,
   type SubscriptionAccountCommand,
   type SubscriptionAccountView,
@@ -73,7 +75,7 @@ import { useAccountsRoute } from '@/features/model-groups/modelGroupsClient';
 import { RouteStrategyControl } from './RouteStrategyControl';
 import { SortableSettingsRows } from './SortableSettingsRows';
 import { useSettingDefinition } from './useSettingDefinition';
-import { codexResetScope } from '../../../shared/subscriptionAccounts';
+import { codexAccountErrorKeys, codexResetScope } from '../../../shared/subscriptionAccounts';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import { useCodexRateLimitReset } from '@/hooks/useCodexRateLimitReset';
 import { CodexResetCredits } from '../status/CodexResetCredits';
@@ -220,6 +222,7 @@ export function SubscriptionAccountsSection({
   dashboard,
   expectAccounts = true,
   openAiAccounts,
+  localHost = false,
 }: {
   providerId: string;
   kind?: SubscriptionProvider;
@@ -229,6 +232,7 @@ export function SubscriptionAccountsSection({
   dashboard?: { label: string; onOpen: () => void };
   expectAccounts?: boolean;
   openAiAccounts?: readonly OpenAiGroupAccount[];
+  localHost?: boolean;
 }) {
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
@@ -273,9 +277,10 @@ export function SubscriptionAccountsSection({
         setView(next);
         setFailed(false);
         const refreshedAccount = manual?.refreshUsageAccountId ? next.accounts.find(account => account.id === manual.refreshUsageAccountId) : undefined;
-        if (retryStatus && next.accounts.some(account =>
-          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable')) {
-          onError?.('subscriptionAccounts.unavailable');
+        const unavailable = retryStatus && next.accounts.find(account =>
+          (retryStatus === true || retryStatus === account.id) && account.status === 'unavailable');
+        if (unavailable) {
+          onError?.(codexAccountErrorKeys.get(unavailable.codexErrorReason ?? '') ?? 'subscriptionAccounts.unavailable');
         } else if (manual?.refreshUsageAccountId && !refreshedAccount?.usageRefreshTimedOut && !hasPluginQuotaReading(refreshedAccount, Date.now())) {
           onError?.('providerShare.insights.usageUnavailable');
         }
@@ -593,6 +598,7 @@ export function SubscriptionAccountsSection({
                     locale,
                   );
                 const running = t('providerGroup.member.runningCount', { count: account.running });
+                const codexErrorKey = account.codexErrorReason && codexAccountErrorKeys.get(account.codexErrorReason);
                 const state = account.authIssue === 'account-mismatch' && account.signedInIdentity
                   ? t('subscriptionAccounts.loginSignedInAs', { identity: account.signedInIdentity })
                   : account.authIssue === 'claude-account-mismatch' || account.authIssue === 'account-mismatch'
@@ -668,11 +674,30 @@ export function SubscriptionAccountsSection({
                 const expiryDetail = expiryKnown ? t('subscriptionAccounts.loginExpiryDetail', {
                   date: formatDate(expiresAt),
                 }) : expiryText;
-                const signIn = () => void signInFields(t('subscriptionAccounts.loginAccountAria', { name })).then((fields) => {
+                const switchTo = plugin && isAntigravityProviderId(providerId) && account.authIssue === 'account-mismatch'
+                  && isSwitchableAccountIdentity(identity) && isSwitchableAccountIdentity(account.signedInIdentity)
+                  && identity.toLowerCase() !== account.signedInIdentity.toLowerCase()
+                  ? account.signedInIdentity : undefined;
+                const signIn = async () => {
+                  if (switchTo) {
+                    const accepted = await confirm({
+                      title: t('subscriptionAccounts.switchAccount'),
+                      description: t('subscriptionAccounts.switchAccountDetail', { previous: identity, current: switchTo }),
+                      textClassName: '[overflow-wrap:anywhere]',
+                      confirmText: t('subscriptionAccounts.useSignedIn'),
+                      autoFocusConfirm: false,
+                    });
+                    if (accepted) void run({
+                      action: 'accept-sign-in', providerId, accountId: account.id,
+                      previousIdentity: identity, signedInIdentity: switchTo,
+                    });
+                    return;
+                  }
+                  const fields = await signInFields(t('subscriptionAccounts.loginAccountAria', { name }));
                   if (fields) void run({
                     action: 'login', providerId, accountId: account.id, loginKey: crypto.randomUUID(), ...fields,
                   });
-                });
+                };
                 const identityOnly = plugin && pluginMethods.length === 0;
                 const resetScope = account.codexResetProviderId ?? codexResetScope(account.id);
                 const resetNode = !plugin && kind === 'openai' && connected && !account.apiKey ? (
@@ -767,10 +792,10 @@ export function SubscriptionAccountsSection({
                                 tone="quiet"
                                 size="sm"
                                 disabled={busy || account.running > 0}
-                                aria-label={t('subscriptionAccounts.loginAccountAria', { name })}
+                                aria-label={switchTo ? t('subscriptionAccounts.switchAccount') : t('subscriptionAccounts.loginAccountAria', { name })}
                                 onClick={signIn}
                               >
-                                {t('subscriptionAccounts.loginAgain')}
+                                {t(switchTo ? 'subscriptionAccounts.switchAccount' : 'subscriptionAccounts.loginAgain')}
                               </Button>
                             )}
                             {account.authIssue === 'verification-required' && account.verificationUrl && (
@@ -797,6 +822,14 @@ export function SubscriptionAccountsSection({
                               </Button>
                             )}
                           </div>
+                          {localHost && codexErrorKey && (
+                            <p className="mt-0.5 text-12 text-[var(--text-secondary)]">{t(codexErrorKey)}</p>
+                          )}
+                          {localHost && account.status === 'signed-out' && account.authIssue === 'codex-provider-managed-auth' && (
+                            <p className="mt-0.5 text-12 text-[var(--text-secondary)]">
+                              {t('subscriptionAccounts.providerManagedAuthRow')}
+                            </p>
+                          )}
                         </div>
                       </div>
                       {!identityOnly && <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
@@ -917,7 +950,8 @@ export function SubscriptionAccountsSection({
                             >
                               <LogIn size={18} className="mr-2.5" />
                               {t(
-                                account.status === 'ready' || account.status === 'limited'
+                                switchTo ? 'subscriptionAccounts.switchAccount'
+                                  : account.status === 'ready' || account.status === 'limited'
                                   ? 'subscriptionAccounts.loginAgain'
                                   : 'subscriptionAccounts.login',
                               )}

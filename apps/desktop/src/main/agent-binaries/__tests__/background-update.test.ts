@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
   getReadyBinaryPath: vi.fn(),
   once: vi.fn(),
+  subscribe: vi.fn(),
 }));
 vi.mock('electron', () => ({ app: {
   get isPackaged() { return mocks.packaged; },
@@ -21,6 +22,7 @@ vi.mock('../../cindy-make/versionRuntimeIdentity.js', () => ({ isCindyPersonalRu
 vi.mock('../../manifestService.js', () => ({
   getCachedManifest: () => ({ app: { version: '1.0.0' } }),
   onManifestFetched: (callback: (manifest: Manifest) => void) => {
+    mocks.subscribe(callback);
     mocks.observe = callback;
     return mocks.unsubscribe;
   },
@@ -47,13 +49,15 @@ describe('binary background update lifecycle', () => {
     mocks.hotUpdate.mockReset().mockResolvedValue({ ready: true, applied: true, changed: false });
     mocks.unsubscribe.mockClear();
     mocks.once.mockClear();
+    mocks.subscribe.mockClear();
   });
   afterEach(() => { stopBinaryBackgroundUpdates(); vi.useRealTimers(); });
 
   it('starts once after readiness without blocking startup, hot-updates claude/codex, and prefetches pi', async () => {
     expect(startBinaryBackgroundUpdates()).toBeUndefined();
     startBinaryBackgroundUpdates();
-    expect(mocks.once).toHaveBeenCalledOnce();
+    expect(mocks.subscribe).toHaveBeenCalledOnce();
+    expect(mocks.once).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(9_999);
     expect(mocks.hotUpdate).not.toHaveBeenCalled();
     expect(mocks.prefetch).not.toHaveBeenCalled();
@@ -62,6 +66,20 @@ describe('binary background update lifecycle', () => {
     expect(mocks.hotUpdate.mock.calls[0][1].manifest.app.version).toBe('1.0.0');
     expect(mocks.prefetch.mock.calls.map(([kind]) => kind)).toEqual(['pi']);
     expect(mocks.prefetch.mock.calls[0][1].manifest.app.version).toBe('1.0.0');
+  });
+
+  it('can restart and dispose without accumulating will-quit listeners or subscriptions', async () => {
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      startBinaryBackgroundUpdates();
+      startBinaryBackgroundUpdates();
+      stopBinaryBackgroundUpdates();
+      stopBinaryBackgroundUpdates();
+      expect(mocks.subscribe).toHaveBeenCalledTimes(cycle);
+      expect(mocks.unsubscribe).toHaveBeenCalledTimes(cycle);
+    }
+    expect(mocks.once).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(mocks.hotUpdate).not.toHaveBeenCalled();
   });
 
   it('retries failed updates when the app next fetches fresh metadata, without a separate polling loop', async () => {

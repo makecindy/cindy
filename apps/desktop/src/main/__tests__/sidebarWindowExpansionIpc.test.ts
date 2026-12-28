@@ -1,12 +1,18 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ handle: vi.fn(), guard: vi.fn(), from: vi.fn(), update: vi.fn(), appOn: vi.fn(), trusted: vi.fn(), windows: vi.fn(() => []) }));
+const mocks = vi.hoisted(() => ({ handle: vi.fn(), guard: vi.fn(), from: vi.fn(), update: vi.fn(), setScope: vi.fn(), recordUserResize: vi.fn(), appOn: vi.fn(), trusted: vi.fn(), windows: vi.fn(() => []) }));
 vi.mock('electron', () => ({ ipcMain: { handle: mocks.handle },
   BrowserWindow: { fromWebContents: mocks.from, getAllWindows: mocks.windows },
   app: { on: mocks.appOn },
   screen: { getDisplayMatching: () => ({ workArea: {} }) },
 }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: mocks.guard, isTrustedAppRendererWindow: mocks.trusted }));
-vi.mock('../sidebarWindowExpansion', () => ({ sidebarWindowExpansion: { update: mocks.update } }));
+vi.mock('../sidebarWindowExpansion', () => ({
+  sidebarWindowExpansion: {
+    update: mocks.update,
+    setScope: mocks.setScope,
+    recordUserResize: mocks.recordUserResize,
+  },
+}));
 import { registerSidebarWindowExpansionIpc } from '../sidebarWindowExpansionIpc';
 beforeEach(() => { vi.resetAllMocks(); mocks.windows.mockReturnValue([]); registerSidebarWindowExpansionIpc(); });
 it('rejects untrusted frames before touching a window', () => {
@@ -59,11 +65,33 @@ it('only reports explicit horizontal resizing, not programmatic/fullscreen chang
   mocks.appOn.mock.calls[0][1]({}, win);
   events.get('resized')!();
   expect(send).not.toHaveBeenCalled();
+  expect(mocks.recordUserResize).not.toHaveBeenCalled();
   events.get('will-resize')!({}, { width: 1200 });
   events.get('resized')!();
   expect(send).toHaveBeenCalledOnce();
+  expect(mocks.recordUserResize).toHaveBeenCalledOnce();
+  expect(mocks.recordUserResize).toHaveBeenCalledWith(win);
   events.get('will-resize')!({}, { width: 1400 });
   win.isMaximized.mockReturnValue(true);
   events.get('resized')!();
   expect(send).toHaveBeenCalledOnce();
+  expect(mocks.recordUserResize).toHaveBeenCalledOnce();
+});
+
+it('validates and forwards optional expansion scope before accessing native windows', () => {
+  const handle = mocks.handle.mock.calls[0][1];
+  for (const invalid of ['unknown', 123, null, {}]) {
+    expect(() => handle({}, 360, undefined, undefined, invalid)).toThrow();
+  }
+  for (const invalid of ['true', 1, null, {}]) {
+    expect(() => handle({}, 0, undefined, undefined, 'group', invalid)).toThrow();
+  }
+  expect(mocks.from).not.toHaveBeenCalled();
+  const win = { isDestroyed: () => false, getBounds: () => ({}), webContents: { getZoomFactor: () => 1 } };
+  mocks.from.mockReturnValue(win);
+  handle({}, 541, undefined, undefined, 'group');
+  expect(mocks.update).toHaveBeenCalledWith(win, 541, {}, expect.anything(), 'group');
+  expect(handle({}, 0, undefined, undefined, 'partner', true)).toBe(0);
+  expect(mocks.setScope).toHaveBeenCalledWith(win, 'partner');
+  expect(mocks.update).toHaveBeenCalledTimes(1);
 });

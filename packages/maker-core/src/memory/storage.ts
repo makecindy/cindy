@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
+import { DEFAULT_SCHEMA, load, Type } from 'js-yaml';
 
 import {
   CURATED_MEMORY_TYPES,
@@ -110,16 +111,35 @@ export function isUserMemoryScopeKey(scopeKey: string): boolean {
 export const SSH_SCOPE_KEY_PREFIX = 'ssh:';
 const BOT_SCOPE_KEY_PREFIX = 'bot:';
 
+export function normalizeLocalMemoryPath(value: string): string {
+  return process.platform === 'win32' && path.isAbsolute(value) ? path.resolve(value) : value;
+}
+
+export function localMemoryPathIdentity(value: string): string {
+  return process.platform === 'win32' && path.isAbsolute(value) ? normalizeLocalMemoryPath(value).toLowerCase() : value;
+}
+
 export function memoryScopeDirName(scopeKey: string): string {
   if (scopeKey.startsWith(BOT_SCOPE_KEY_PREFIX)) {
     const botSegment = scopeKey.slice(BOT_SCOPE_KEY_PREFIX.length);
     const digest = createHash('sha256').update(scopeKey, 'utf8').digest('hex').slice(0, 16);
     return `bot-${sanitizeWorkdir(botSegment).slice(0, 24)}-${digest}`;
   }
-  if (!scopeKey.startsWith(SSH_SCOPE_KEY_PREFIX)) return sanitizeWorkdir(scopeKey);
+  if (!scopeKey.startsWith(SSH_SCOPE_KEY_PREFIX)) {
+    return `-local-${createHash('sha256').update(localMemoryPathIdentity(scopeKey)).digest('hex')}`;
+  }
   const hostSegment = scopeKey.slice(SSH_SCOPE_KEY_PREFIX.length).split(':', 1)[0] ?? '';
   const digest = createHash('sha256').update(scopeKey, 'utf8').digest('hex').slice(0, 16);
   return `ssh-${sanitizeWorkdir(hostSegment).slice(0, 24)}-${digest}`;
+}
+
+export function memoryScopeDirNames(scopeKey: string): string[] {
+  const names = [memoryScopeDirName(scopeKey)];
+  if (path.isAbsolute(scopeKey)) {
+    const legacy = sanitizeWorkdir(scopeKey);
+    if (legacy !== '.' && legacy !== '..' && legacy.length <= 255) names.push(legacy);
+  }
+  return names;
 }
 
 function normalizeShardName(raw: string): string {
@@ -181,6 +201,11 @@ export interface MemoryStorageMeta {
   lastUsedAt: string;
 }
 
+export function initialMemoryMeta(absPath: string): string {
+  const now = new Date().toISOString();
+  return JSON.stringify({ absPath, createdAt: now, lastUsedAt: now } satisfies MemoryStorageMeta, null, 2);
+}
+
 export class MemoryStorage {
   private indexCache: string | null = null;
   private derivedIndexDirty = false;
@@ -201,12 +226,7 @@ export class MemoryStorage {
     const metaPath = path.join(this.dir, META_FILENAME);
     if (await fs.access(metaPath).then(() => true, () => false)) return;
     this.beforeFileWrite?.();
-    const meta: MemoryStorageMeta = {
-      absPath: absWorkdir,
-      createdAt: new Date().toISOString(),
-      lastUsedAt: new Date().toISOString(),
-    };
-    await writeFileNoFollow(metaPath, JSON.stringify(meta, null, 2), this.beforeFileWrite);
+    await writeFileNoFollow(metaPath, initialMemoryMeta(absWorkdir), this.beforeFileWrite);
   }
 
   async serializeInitialization(run: (initializeStorage: (absWorkdir: string) => Promise<void>) => Promise<void>): Promise<void> {
@@ -313,11 +333,12 @@ export class MemoryStorage {
     return matches.length === 1 ? matches[0] : null;
   }
 
-  async write(opts: WriteOptions, replacing: readonly string[] = []): Promise<WriteResult> {
+  async write(opts: WriteOptions, replacing: readonly string[] = [], expectedUpdatedAt?: string): Promise<WriteResult> {
     const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
     this.validateOpts(normalized);
     return this.mutate(async () => {
       const filename = await this.resolveFilename(normalized.type, opts.name);
+      if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
       return this.writeFile(normalized, filename, replacing);
     });
   }
@@ -386,16 +407,30 @@ export class MemoryStorage {
           fileText = `${updated}\n`;
         } else if (!current.hasFrontmatter) {
           const trimmedBody = changes.body.trim();
-          const cleanTitle = changes.title.replace(/\r?\n/g, ' ').trim();
-          const hasH1 = /^#\s+[^\r\n]*/.test(trimmedBody);
-          fileText = hasH1
-            ? `${trimmedBody.replace(/^#\s+[^\r\n]*/, () => `# ${cleanTitle}`)}\n`
-            : `# ${cleanTitle}\n\n${trimmedBody}\n`;
+          const cleanTitle = changes.title.replace(/\s+/g, ' ').trim();
+          const heading = findCoreHeading(trimmedBody);
+          let updated: string;
+          if (heading) {
+            const headingTitle = heading.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
+            updated = cleanTitle === current.frontmatter.title || headingTitle === cleanTitle
+              ? trimmedBody
+              : `${trimmedBody.slice(0, heading.start)}${heading.indent}# ${cleanTitle}${trimmedBody.slice(heading.end)}`;
+          } else {
+            const stemTitle = freeformStemTitle(filename);
+            const derivedTitle = stemTitle.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim() || stemTitle;
+            updated = cleanTitle === derivedTitle
+              ? trimmedBody
+              : `# ${cleanTitle}\n\n${trimmedBody}`;
+          }
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else {
           let existingData: Record<string, unknown> = {};
           try {
             const rawExisting = await fs.readFile(fullPath, 'utf8');
-            const parsedExisting = matter(rawExisting);
+            const parsedExisting = parseFrontmatterDocument(rawExisting);
             if (parsedExisting.data && typeof parsedExisting.data === 'object') {
               existingData = { ...(parsedExisting.data as Record<string, unknown>) };
             }
@@ -411,7 +446,7 @@ export class MemoryStorage {
             ...(filename !== INDEX_FILENAME ? { updatedAt: nextUpdatedAt } : {}),
             ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
           };
-          fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
+          fileText = stringifyFrontmatterDocument({ content: changes.body }, nextFrontmatter);
         }
         this.beforeFileWrite?.();
         await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
@@ -480,7 +515,7 @@ export class MemoryStorage {
     let nextFrontmatter: MemoryFrontmatter;
     const mode = opts.mode ?? 'create';
 
-    const existing = await this.tryReadRaw(fullPath);
+    const existing = await this.tryReadRawWithStat(fullPath);
     if (mode === 'create') {
       if (existing) {
         throw new MemoryError(
@@ -498,7 +533,14 @@ export class MemoryStorage {
       if (!existing) {
         throw new MemoryError('not-found', `${filename} 不存在; 用 mode:'create' 新建`);
       }
-      const parsed = parseRawShard(existing, filename);
+      let parsed: ParsedShard;
+      try {
+        parsed = parseRawShard(existing.raw, filename);
+      } catch (error) {
+        if (!(error instanceof MemoryError && error.code === 'invalid-frontmatter')) throw error;
+        if (!this.nativeFileEdits && mode !== 'update') throw error;
+        parsed = parseFreeformShard(existing.raw, filename, existing.mtimeMs, this.config);
+      }
       preserveBody ||= parsed.frontmatter.bodyLength !== undefined;
       if (mode === 'append') {
         nextBody = `${parsed.body.trimEnd()}\n\n${opts.body}`;
@@ -524,7 +566,7 @@ export class MemoryStorage {
     await this.assertIndexBudget(filename, nextFrontmatter, replacing);
 
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
-    const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
+    const fileText = stringifyFrontmatterDocument({ content: nextBody }, nextFrontmatter);
     this.beforeFileWrite?.();
     await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
     const admission = (opts as WriteOptions & { [MemoryStorage.indexAdmission]?: () => boolean })[MemoryStorage.indexAdmission];
@@ -541,12 +583,23 @@ export class MemoryStorage {
 
   async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     return this.mutate(async () => {
-      if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename, canIndex);
+      await this.unlinkFile(filename, expectedUpdatedAt);
+      await this.finishMutation(canIndex);
     });
   }
 
-  private async deleteFile(filename: string, canIndex?: () => boolean): Promise<void> {
+  async deleteConsolidationSource(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    return this.mutate(async () => {
+      try {
+        await this.unlinkFile(filename, expectedUpdatedAt);
+      } finally {
+        if (!this.nativeFileEdits) this.markIndexDirty();
+      }
+    });
+  }
+
+  private async unlinkFile(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
     this.beforeFileWrite?.();
@@ -557,7 +610,6 @@ export class MemoryStorage {
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
     }
     if (this.nativeFileEdits && filename === INDEX_FILENAME) this.indexCache = '';
-    await this.finishMutation(canIndex);
   }
 
   private async finishMutation(canIndex?: () => boolean): Promise<void> {
@@ -566,7 +618,6 @@ export class MemoryStorage {
       if (!this.nativeFileEdits) {
         this.guardAfterMutation();
         await this.rebuildIndexLocked();
-        this.derivedIndexDirty = false;
       }
       this.beforeFileWrite?.();
     } catch (error) {
@@ -598,9 +649,8 @@ export class MemoryStorage {
   }
 
   async repairIndexIfDirty(): Promise<void> {
-    if (!this.derivedIndexDirty) return;
-    await this.rebuildIndex();
-    this.derivedIndexDirty = false;
+    if (this.nativeFileEdits || !this.derivedIndexDirty) return;
+    await this.mutate(() => this.finishMutation());
   }
 
   async getIndex(): Promise<string> {
@@ -631,10 +681,9 @@ export class MemoryStorage {
   private async rebuildIndexLocked(): Promise<void> {
     try {
       await this.rebuildIndexInner();
+      this.derivedIndexDirty = false;
     } catch (e) {
-      if (e instanceof MemoryError && e.code === 'not-ready') {
-        this.markIndexDirty();
-      }
+      this.markIndexDirty();
       throw e;
     }
   }
@@ -774,11 +823,11 @@ export class MemoryStorage {
 
   async assessWarning(filename: string): Promise<WriteWarningDetail | undefined> {
     const rec = await this.read(filename);
-    await this.getIndex();
-    return this.computeWarning(rec.body);
+    const index = await this.getIndex();
+    return this.computeWarning(rec.body, this.derivedIndexDirty ? index : this.indexCache);
   }
 
-  private computeWarning(body: string): WriteWarningDetail | undefined {
+  private computeWarning(body: string, index = this.indexCache): WriteWarningDetail | undefined {
     const bodyBytes = Buffer.byteLength(body, 'utf8');
     if (bodyBytes > this.config.maxShardBytes) {
       return {
@@ -788,8 +837,7 @@ export class MemoryStorage {
         hardLimitBytes: this.config.hardShardBytes,
       };
     }
-    const indexBytes =
-      this.indexCache !== null ? Buffer.byteLength(this.indexCache, 'utf8') : 0;
+    const indexBytes = index !== null ? Buffer.byteLength(index, 'utf8') : 0;
     if (indexBytes > this.config.maxIndexBytes) {
       return {
         kind: 'index-size-exceeded',
@@ -835,10 +883,40 @@ interface ParsedShard {
   body: string;
 }
 
+function yamlDateToText(value: unknown): unknown {
+  return value instanceof Date ? value.toISOString().replace(/T00:00:00\.000Z$/, '') : value;
+}
+
+const timestampTag = 'tag:yaml.org,2002:timestamp';
+const titleSchema = DEFAULT_SCHEMA.extend({
+  implicit: [new Type(timestampTag, { kind: 'scalar', resolve: () => false })],
+  explicit: [new Type(timestampTag, { kind: 'scalar' })],
+});
+
+function readDateTitle(source: string, date: Date): string {
+  try {
+    const data = load(source, { schema: titleSchema }) as { title?: unknown };
+    return typeof data?.title === 'string' ? data.title : date.toISOString();
+  } catch {
+    return date.toISOString();
+  }
+}
+
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
-  const parsed = matter(raw);
-  const data = parsed.data as Partial<MemoryFrontmatter>;
-  if (!data.title || !data.description || !isMemoryType(data.type)) {
+  let parsed: ReturnType<typeof parseFrontmatterDocument>;
+  try {
+    parsed = parseFrontmatterDocument(raw, { language: 'yaml' });
+  } catch {
+    throw new MemoryError('invalid-frontmatter', `${filenameForErr} frontmatter YAML 格式非法`);
+  }
+  const rawData = parsed.data && typeof parsed.data === 'object' ? parsed.data : {};
+  const data: Partial<MemoryFrontmatter> = Object.fromEntries(
+    Object.entries(rawData).map(([key, value]) => [key, yamlDateToText(value)]),
+  );
+  if (rawData.title instanceof Date && /^ya?ml$/i.test(parsed.language)) {
+    data.title = readDateTitle(parsed.matter, rawData.title);
+  }
+  if (typeof data.title !== 'string' || !data.title || typeof data.description !== 'string' || !data.description || !isMemoryType(data.type)) {
     throw new MemoryError(
       'invalid-frontmatter',
       `${filenameForErr} frontmatter 缺字段或 type 非法`,
@@ -867,7 +945,11 @@ function inferFreeformType(filename: string, rawType: unknown): MemoryType {
   return 'project';
 }
 
-function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+function freeformStemTitle(filename: string): string {
+  return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+}
+
+export function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
     const line = match[0];
@@ -882,7 +964,7 @@ function findCoreHeading(body: string): { start: number; end: number; indent: st
       fence = marker[1];
       continue;
     }
-    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const heading = /^( {0,3})#[ \t](.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {
       const start = match.index ?? 0;
@@ -903,7 +985,7 @@ function parseFreeformShard(
   let hasFrontmatter = false;
   if (/^---\r?\n/.test(raw)) {
     try {
-      const parsed = matter(raw);
+      const parsed = parseFrontmatterDocument(raw);
       if (parsed.data && typeof parsed.data === 'object' && Object.keys(parsed.data).length > 0) {
         hasFrontmatter = true;
         data = parsed.data as Partial<MemoryFrontmatter>;
@@ -915,10 +997,8 @@ function parseFreeformShard(
     }
   }
   const trimmedBody = content.trim();
-  const headingTitle = filename === INDEX_FILENAME
-    ? findCoreHeading(content)?.title
-    : /^#\s+(.+?)\s*$/m.exec(trimmedBody)?.[1]?.trim();
-  const stemTitle = filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
+  const headingTitle = findCoreHeading(content)?.title;
+  const stemTitle = freeformStemTitle(filename);
   const rawTitle = typeof data.title === 'string' && data.title.trim()
     ? data.title.trim()
     : headingTitle || stemTitle;

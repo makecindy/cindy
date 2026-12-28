@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPageAssets, createPluginAssets } from '../pluginAssets.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { app, protocol, session, type WebContents } from 'electron';
+import { app, protocol, session, webFrameMain, type WebContents, type WebFrameMain } from 'electron';
 import { runInNewContext } from 'node:vm';
 import { McpAppController } from '@cindy/maker-shared/mcp-app-controller';
 import { EventEmitter } from 'node:events';
@@ -19,6 +19,7 @@ vi.mock('electron', async (original) => {
   const electron = await original<typeof import('electron')>();
   return {
     ...electron,
+    webFrameMain: { fromId: vi.fn() },
     session: {
       ...electron.session,
       defaultSession: {
@@ -60,6 +61,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   state.owner = {};
 });
+function commitNavigation(contents: EventEmitter, url: string, isMainFrame: boolean,
+  frame?: { frameTreeNodeId: number; processId: number; routingId: number }): void {
+  vi.mocked(webFrameMain.fromId).mockReturnValueOnce(frame as WebFrameMain | undefined);
+  contents.emit('did-frame-navigate', {}, url, -1, '', isMainFrame, frame?.processId ?? 0, frame?.routingId ?? 0);
+}
+
 const document = {
   viewId: 'untrusted-id',
   html: '<!doctype html><body>App',
@@ -314,6 +321,127 @@ describe('MCP App local protocol isolation', () => {
     expect((await handler(request(headers['X-Cindy-Mcp-App-Frame']))).status).toBe(404);
     expect(invoke).toHaveBeenCalledOnce();
   });
+  it('keeps the controller quota and bridge when its bound carrier navigation is blocked', async () => {
+    let handle!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handle = callback; });
+    registerMcpAppProtocol();
+    const carrier = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false, isCrashed: () => false });
+    app.emit('web-contents-created', {}, carrier);
+    const initial = { url: 'about:blank', frameTreeNodeId: 8, processId: 3, routingId: 6, executeJavaScript: vi.fn(async () => {}) };
+    const invoke = vi.fn(async () => ({ mounted: true }));
+    const onLost = vi.fn(async () => {});
+    const dispose = vi.fn();
+    const display = { carrier: { contents: carrier as unknown as WebContents, frame: initial as unknown as WebFrameMain }, onLost };
+    for (let count = 0; count < 15; count++) mountRemoteAppDocument(document, 'renderer:1');
+    const id = mountRemoteAppDocument(document, 'renderer:1', invoke, dispose, undefined, undefined, display);
+    const frame = { ...initial, url: `cindy-mcp-app://${id}/sandbox`, processId: 4, routingId: 7 };
+    commitNavigation(carrier, frame.url, false, frame);
+    const url = `cindy-mcp-app://${id}/bridge`;
+    const headers = (contentsId: number, sender: typeof frame) => {
+      const callback = vi.fn();
+      state.beforeHeaders!({ url, method: 'POST', webContentsId: contentsId, frame: sender, requestHeaders: {} } as never, callback);
+      return callback.mock.calls[0][0];
+    };
+
+    expect(headers(2, { ...initial, url: frame.url })).toEqual({ cancel: true });
+    expect(headers(1, frame)).toEqual({ cancel: true });
+    expect(headers(3, frame)).toEqual({ cancel: true });
+    expect(() => unmountRemoteAppDocument(id, 'renderer:2')).toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    expect(() => mountRemoteAppDocument(document, 'renderer:1')).toThrow('MCP_APP_VIEW_LIMIT');
+    const unrelated = mountRemoteAppDocument(document, 'renderer:3');
+    const authorized = headers(2, frame).requestHeaders;
+    const message = () => handle(new Request(url, { method: 'POST', body: '{}', headers: authorized }));
+    expect(await (await message()).json()).toEqual({ mounted: true });
+
+    const blockedUrl = 'https://blocked.example';
+    const preventDefault = vi.fn();
+    carrier.emit('did-start-navigation', { frame, url: blockedUrl }, blockedUrl, false, false);
+    carrier.emit('will-frame-navigate', { frame, url: blockedUrl, preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect((await message()).status).toBe(200);
+    expect(frame.executeJavaScript).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(onLost).not.toHaveBeenCalled();
+
+    commitNavigation(carrier, frame.url, false, frame);
+    expect((await message()).status).toBe(404);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(onLost).toHaveBeenCalledOnce();
+    expect(() => assertMcpAppDocumentCaller(unrelated, 'renderer:3')).not.toThrow();
+    expect(() => mountRemoteAppDocument(document, 'renderer:1')).not.toThrow();
+    expect(() => mountRemoteAppDocument(document, 'renderer:1')).toThrow('MCP_APP_VIEW_LIMIT');
+  });
+
+  it.each([true, false])('releases the carrier before its first bridge POST after a committed navigation (main=%s)', isMainFrame => {
+    registerMcpAppProtocol();
+    const carrier = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false, isCrashed: () => false });
+    app.emit('web-contents-created', {}, carrier);
+    const initial = { frameTreeNodeId: 8, processId: 3, routingId: 6, url: 'about:blank' };
+    const dispose = vi.fn();
+    const onLost = vi.fn(async () => {});
+    const id = mountRemoteAppDocument(document, 'renderer:1', vi.fn(), dispose, undefined, undefined,
+      { carrier: { contents: carrier as unknown as WebContents, frame: initial as unknown as WebFrameMain }, onLost });
+    const loaded = { ...initial, processId: 4, routingId: 7, url: `cindy-mcp-app://${id}/sandbox?scheme=dark` };
+    commitNavigation(carrier, loaded.url, isMainFrame, loaded);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(() => assertMcpAppDocumentCaller(id, 'renderer:1')).not.toThrow();
+
+    const redirected = { ...loaded, processId: 5, routingId: 8, url: 'https://other.example' };
+    commitNavigation(carrier, redirected.url, isMainFrame, redirected);
+    expect(() => assertMcpAppDocumentCaller(id, 'renderer:1')).toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(onLost).toHaveBeenCalledOnce();
+  });
+
+  it.each(['destroyed', 'render-process-gone', 'reload'] as const)(
+    'retires the carrier mount on %s and rejects its late reply and old header after replacement',
+    async cause => {
+      let handle!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handle = callback; });
+      registerMcpAppProtocol();
+      const carrier = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false, isCrashed: () => false });
+      app.emit('web-contents-created', {}, carrier);
+      const frame = { frameTreeNodeId: 8, processId: 3, routingId: 6, url: `cindy-mcp-app://${document.viewId}/sandbox` };
+      const onLost = vi.fn(async () => {});
+      const options = { carrier: { contents: carrier as unknown as WebContents, frame: frame as unknown as WebFrameMain }, onLost };
+      const url = `cindy-mcp-app://${document.viewId}/bridge`;
+      const authorize = (sender: typeof frame, contentsId: number) => {
+        const callback = vi.fn();
+        state.beforeHeaders!({ url, method: 'POST', webContentsId: contentsId, frame: sender, requestHeaders: {} } as never, callback);
+        return callback.mock.calls[0][0];
+      };
+      const message = (headers: HeadersInit) => handle(new Request(url, { method: 'POST', body: '{}', headers }));
+      const entered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<string>();
+      const dispose = vi.fn();
+      supplyMcpAppDocument(document, 'renderer:1', async () => {
+        entered.resolve();
+        return finish.promise;
+      }, dispose, undefined, undefined, false, undefined, options);
+      const nextFrame = { ...frame, frameTreeNodeId: 9, processId: 5, routingId: 7 };
+      const nextCarrier = Object.assign(new EventEmitter(), { id: 3, isDestroyed: () => false, isCrashed: () => false });
+      const old = authorize(frame, carrier.id).requestHeaders;
+      expect(authorize(nextFrame, nextCarrier.id)).toEqual({ cancel: true });
+      const pending = message(old);
+      await entered.promise;
+
+      if (cause === 'reload') commitNavigation(carrier, frame.url, true, frame);
+      else carrier.emit(cause);
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(onLost).toHaveBeenCalledOnce();
+      const replacement = vi.fn(async () => 'replacement');
+      supplyMcpAppDocument(document, 'renderer:1', replacement, undefined, undefined, undefined, false, undefined,
+        { carrier: { contents: nextCarrier as unknown as WebContents, frame: nextFrame as unknown as WebFrameMain } });
+      finish.resolve('stale result');
+
+      expect((await pending).status).toBe(403);
+      expect((await message(old)).status).toBe(403);
+      expect(authorize(frame, carrier.id)).toEqual({ cancel: true });
+      expect(replacement).not.toHaveBeenCalled();
+      expect(await (await message(authorize(nextFrame, nextCarrier.id).requestHeaders)).json()).toBe('replacement');
+    },
+  );
+
   it('delivers a revoked plugin failure to the loaded card while ordinary bridge failures stay generic', async () => {
     let handler!: (request: Request) => Promise<Response> | Response;
     vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
@@ -399,6 +527,7 @@ describe('MCP App local protocol isolation', () => {
       executeJavaScript: vi.fn(async () => {}),
     };
     const contents = Object.assign(new EventEmitter(), {
+      id: 1,
       focusedFrame: { url: `cindy-mcp-app://${id}-view/resource`, parent: sandbox },
     });
     app.emit('web-contents-created', {}, contents);
@@ -415,6 +544,57 @@ describe('MCP App local protocol isolation', () => {
     state.owner = {};
     contents.emit('before-input-event', event, { type: 'keyDown', key: 'Escape' });
     expect(sandbox.executeJavaScript).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { split: false, event: 'did-fail-provisional-load' },
+    { split: true, event: 'did-fail-load' },
+  ])('reports one resource loss from $event (split=$split)', async ({ split, event }) => {
+    let handle!: (request: Request) => Promise<Response> | Response;
+    vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handle = callback; });
+    registerMcpAppProtocol();
+    const invoke = vi.fn(async () => ({ mounted: true }));
+    const controller = Object.assign(new EventEmitter(), { id: 1 });
+    const contents = Object.assign(new EventEmitter(), { id: split ? 2 : 1, isDestroyed: () => false, isCrashed: () => false });
+    app.emit('web-contents-created', {}, contents);
+    if (split) app.emit('web-contents-created', {}, controller);
+    const id = document.viewId;
+    const sandbox = { url: `cindy-mcp-app://${id}/sandbox?scheme=dark`, frameTreeNodeId: 8,
+      executeJavaScript: vi.fn(async () => {}) };
+    supplyMcpAppDocument(document, 'renderer:1', invoke, undefined, undefined, undefined, false, undefined,
+      split ? { carrier: { contents: contents as unknown as WebContents, frame: sandbox as unknown as WebFrameMain } } : undefined);
+    const bridge = `cindy-mcp-app://${id}/bridge`;
+    const authorize = vi.fn();
+    state.beforeHeaders!({ url: bridge, method: 'POST', webContentsId: contents.id, frame: sandbox, requestHeaders: {} } as never, authorize);
+    const post = (headers = authorize.mock.calls[0][0].requestHeaders) =>
+      handle(new Request(bridge, { method: 'POST', body: '{}', headers }));
+    const entry = `cindy-mcp-app://${id}-view/resource`;
+    const blocked = 'https://blocked.invalid/';
+    const frame = { parent: sandbox, frameTreeNodeId: 5, url: blocked, processId: 2, routingId: 3 };
+    const fail = (sender: EventEmitter, source = frame, name = event, description = 'ERR_BLOCKED_BY_CSP') => {
+      vi.mocked(webFrameMain.fromId).mockReturnValueOnce(source as unknown as WebFrameMain);
+      sender.emit(name, {}, -30, description, blocked, false, 2, 3);
+    };
+    fail(contents);
+    frame.url = entry;
+    commitNavigation(contents, entry, false, frame);
+    fail(contents);
+    frame.url = blocked;
+    if (split) fail(controller);
+    fail(contents, { ...frame, parent: { ...sandbox } });
+    fail(contents, { ...frame, frameTreeNodeId: 6 });
+    fail(contents, frame, 'did-fail-load', 'ERR_ABORTED');
+    expect(sandbox.executeJavaScript).not.toHaveBeenCalled();
+    expect((await post()).status).toBe(200);
+    fail(contents);
+    fail(contents, frame, event === 'did-fail-load' ? 'did-fail-provisional-load' : 'did-fail-load');
+    expect(sandbox.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('MCP_APP_RESOURCE_NAVIGATION_FAILED'));
+    const response = await post();
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({ code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' });
+    expect((await post({ 'X-Cindy-Mcp-App-Frame': 'forged' })).status).toBe(403);
+    expect(invoke).toHaveBeenCalledOnce();
+    removeMcpAppDocument(id);
+    expect((await post()).status).toBe(404);
   });
   it('keeps a disposed render frame from escaping WebContents callbacks and quitting the app', () => {
     registerMcpAppProtocol();
@@ -506,7 +686,7 @@ describe('MCP App local protocol isolation', () => {
       contents.emit('did-start-navigation', {}, 'cindy-mcp-app://view/resource', false, false);
       expect(() => assertMcpAppDocumentCaller(oldIds[0], 'renderer:1')).not.toThrow();
       expect(releaseCaller).not.toHaveBeenCalled();
-      if (cause === 'reload') contents.emit('did-start-navigation', {}, 'cindy://app', false, true);
+      if (cause === 'reload') commitNavigation(contents, 'cindy://app', true);
       else contents.emit(cause);
       expect(releaseCaller).toHaveBeenCalledExactlyOnceWith('renderer:1');
 

@@ -174,9 +174,9 @@ describe('Codex spawn MCP ownership', () => {
     second.buildSessionMcpConfig!('two');
     expect(f.buildSessionMcpConfig).toHaveBeenCalledWith('one', session);
     await first.onHostRetired!();
-    expect(closeSessionInstance.mock.calls).toEqual([['one']]);
+    expect(closeSessionInstance.mock.calls).toEqual([['one', 'host']]);
     await second.onHostRetired!();
-    expect(closeSessionInstance.mock.calls).toEqual([['one'], ['two']]);
+    expect(closeSessionInstance.mock.calls).toEqual([['one', 'host'], ['two', 'host']]);
     expect(f.release).toHaveBeenCalledWith('account');
   });
 
@@ -487,6 +487,9 @@ describe('Codex launch requires its local route', () => {
       customContextModel: 'fixture-model', customContextWindow: 272_000,
     });
     expect(config.contextProviderModels).toEqual(['fixture-model']);
+    expect(prepareCodexCustomContextCatalog).toHaveBeenCalledWith(expect.objectContaining({
+      allowFallbackApplyPatch: false,
+    }));
     await config.onHostRetired?.();
   });
 

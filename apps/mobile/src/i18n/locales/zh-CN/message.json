@@ -156,6 +156,12 @@
     "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 的 Cindy 发来",
+    "sourcePeerUnnamed": "一条 Cindy 消息",
+    "turnChanges": {
+      "title": "已更改 {{count}} 个文件",
+      "partial": "仅显示已精确记录的变更"
+    },
     "sourceLocalApp": "由本机应用「{{name}}」发送",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
@@ -165,6 +171,8 @@
     "jumpToBottom": "跳到底部",
     "openForkOrigin": "打开分叉来源消息",
     "viewForkOrigin": "查看分叉来源",
+    "historyGapLoading": "正在加载中间的内容",
+    "historyGapLoad": "加载中间的内容",
     "emptyMessages": "暂无消息",
     "historyNotCached": "历史消息尚未缓存，连接电脑后同步",
     "syncing": "正在同步",
@@ -233,8 +241,13 @@
     "statusCompleted": "已完成",
     "statusFailed": "失败",
     "statusStopped": "已停止",
+    "statusBackgroundTaskFailed": "后台任务失败",
     "toolUseCount": "{{n}} 次工具调用",
+    "backgroundCommand": "后台命令",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Subagent 任务",
+    "subagentRequestedCount_one": "请求 {{count}} 项",
+    "subagentRequestedCount_other": "请求 {{count}} 项",
     "subagentStarted": "Subagent {{name}} 已启动",
     "recentTool": "最近工具：{{name}}",
     "outputFile": "输出：{{file}}",
@@ -371,11 +384,14 @@
     "saveImage": "保存原图",
     "imageSaved": "图片已保存",
     "saveFailed": "图片保存失败，请重试",
+    "cachedOriginal": "正在查看缓存副本，可能不是最新版本。",
     "originalUnavailable": "原图暂不可用",
     "retryOriginal": "重试原图",
     "loadingOriginal": "正在加载原图…",
     "sourceMissing": "源图片已不在这台电脑上，请重新导入原文件。",
     "deviceOffline": "电脑尚未连接，请恢复连接后重试。",
+    "agentNetUnavailable": "请确认手机和电脑都已开启 Agent-Net，重新连接后再试。",
+    "checkAgentNet": "请检查 Agent-Net 设置",
     "cancelAnnotation": "取消标注",
     "cancel": "取消",
     "undoLastStroke": "撤销上一笔",
@@ -398,6 +414,7 @@
     "annotateImageUnavailable": "标注图片（暂不可用）"
   },
   "queue": {
+    "savingLocally": "正在保存…",
     "continueSystemInstruction": "继续未完成的任务（系统指令）",
     "systemInstruction": "系统指令",
     "withSource": "{{source}}：{{message}}",
@@ -412,6 +429,12 @@
     "piImageInputUnsupported": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启「支持图片输入」，然后新建 Pi 任务。",
     "modelImageInputUnsupported": "当前模型不支持图片输入。请切换到支持图片的模型，或在模型设置中开启“支持图片输入”后重试。",
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
+    "targetModelWindowUnverified": "无法核实目标型号的窗口大小。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
+    "remoteModelCatalogStale": "远程模型目录已过期。请选回原型号，或等目录刷新后再重试发送。",
+    "remoteModelCatalogUnchecked": "无法检查远程模型目录。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
+    "acpModelNotOffered": "插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。",
+    "workdirMissing": "该任务的工作目录已不存在，消息未发送。恢复原目录后重试，或新建任务继续。",
+    "workdirMissingStatus": "未发送，找不到工作目录",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
     "paused": "队列已暂停，排队消息不会自动发送",
@@ -421,6 +444,7 @@
     "attachmentMessage": "附件消息",
     "steeringLabel": "插话发送中：{{text}}",
     "queuedMessageLabel": "排队消息 {{index}}：{{text}}",
+    "letterSending": "正在发送…",
     "editingInComposer": "正在下方输入框编辑…",
     "cancel": "取消",
     "edit": "编辑",
@@ -430,6 +454,10 @@
     "moveUp": "提前一位",
     "moveDown": "延后一位",
     "cancelSend": "取消发送",
+    "hold": "暂停发送",
+    "releaseHold": "继续发送",
+    "held": "已暂停",
+    "heldCount": "{{n}} 条已暂停，点消息下方的「已暂停」可继续发送",
     "collapseQueued": "收起排队消息",
     "expandRemainingQueued": "展开剩余 {{n}} 条排队消息",
     "collapse": "收起",
@@ -505,6 +533,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} 撞到用量上限，已换到 {{to}} 继续",
         "auth": "{{from}} 登录已失效，已换到 {{to}} 继续",
+        "source-unavailable": "{{from}} 当前不可用，已换到 {{to}} 继续",
         "unavailable": "{{from}} 连不上，已换到 {{to}} 继续",
         "overload": "{{from}} 的服务繁忙，已换到 {{to}} 继续",
         "failed": "{{from}} 出了问题，已换到 {{to}} 继续"
@@ -564,7 +593,8 @@
       "syntheticHint": "这是系统自动生成的指令，可以取消，但不能编辑或插话发送。",
       "steeringHint": "插话正在发送到当前这一轮，暂时不能编辑或移动。",
       "editHint": "这条消息正在编辑中，电脑端会暂停自动发送。",
-      "interactionHint": "队列正在被排序或其它交互锁定，暂时不能编辑。"
+      "interactionHint": "队列正在被排序或其它交互锁定，暂时不能编辑。",
+      "heldSteerDisabled": "这条已暂停，先继续发送再插话。"
     }
   },
   "payloadPresentation": {
@@ -646,6 +676,7 @@
     "sendTextUnavailable": "无法生成要发送的消息。",
     "sendFailed": "消息未提交，已保留填写内容",
     "playVideo": "播放视频",
+    "switchToOriginalVideo": "当前为流畅预览，播放原画",
     "downloadVideo": "下载视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",
@@ -734,6 +765,8 @@
     "redo": "重做",
     "wrap": "自动换行",
     "lineNumbers": "行号",
+    "copyCurrentPage": "复制当前页",
+    "copyCurrentPageDone": "已复制当前页（第 {{page}} / {{count}} 页）",
     "rendered": "查看文稿"
   },
   "modelMismatch": {

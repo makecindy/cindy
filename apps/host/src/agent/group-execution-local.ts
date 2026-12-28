@@ -39,11 +39,11 @@ export function createHostGroupToolAuthority(translate: ChatExecutionCorePorts['
         if (owners.get(input) === authority) owners.delete(input);
       };
     },
-    async authorizeOwnerAction(sessionId: string, clientId: string) {
+    async authorizeOwnerAction(sessionId: string, clientId: string, botId?: string) {
       const input = key(sessionId, clientId);
       const authority = owners.get(input);
       if (!authority) throw deny();
-      return registry.authorizeGroupTool(input, authority.botId, 'owner-action');
+      return registry.authorizeGroupTool(input, botId ?? authority.botId, 'owner-action');
     },
     reportTaskCreated(sessionId: string, clientId: string, task: Parameters<typeof registry.reportGroupTaskCreated>[1]) {
       registry.reportGroupTaskCreated(key(sessionId, clientId), task);

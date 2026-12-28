@@ -25,7 +25,8 @@ import {
   type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
-import { imText } from '../../im/shared/imText';
+import { imText, imTextIn } from '../../im/shared/imText';
+import { CompanionDispatchFailure } from '../companionDispatchFailure';
 import { setMainLocale } from '../../i18n.desktop';
 
 import {
@@ -40,6 +41,9 @@ import {
   HOOK_FEATURE_TURN_DELIVERY,
   HOOK_FEATURE_X_MEDIA_RELAY,
   HOOK_FEATURE_TURN_REOPEN,
+  makeTaskDispatch,
+  parseHookMessage,
+  serializeHookMessage,
   type HookMessage,
   type TaskDispatchPayload,
 } from '@cindy/slack-hook-protocol';
@@ -223,6 +227,7 @@ function makeDispatcher(overrides?: {
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: HookDispatcherDeps['isDirectWorkspace'];
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
@@ -253,6 +258,7 @@ function makeDispatcher(overrides?: {
     mediaStore: overrides?.mediaStore,
     runner,
     onDemandWorktree: overrides?.onDemandWorktree,
+    isDirectWorkspace: overrides?.isDirectWorkspace,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
@@ -871,6 +877,28 @@ describe('buildHookSessionTitle', () => {
 });
 
 describe('normalizeTaskSource', () => {
+  it.each([
+    ['forced thread from the main chat', false, true, true],
+    ['native topic with default settings', true, undefined, false],
+    ['explicit in-place reply', false, false, false],
+    ['main chat with default settings', false, undefined, false],
+  ] as const)('passes the right Feishu placement to a dispatched turn (%s)', async (_label, inThread, replyInThread, inherits) => {
+    const { d, fr } = makeDispatcher();
+    const feishuGroup = {
+      chatId: 'oc_group', chatMode: 'group' as const, mentioned: true, repliedToBot: false, inThread,
+      ...(replyInThread === undefined ? {} : { replyInThread }),
+    };
+    d.handleDispatch('conn-1', dispatch({
+      externalKey: `feishu:topic:cli_app:oc_group:${inThread ? 'om_root' : 'oc_group'}:ou_user:g1`,
+      source: { im: 'feishu', triggerMessageId: 'om_trigger', feishuGroup },
+    }), collector().send);
+    await tick();
+
+    expect(fr.calls[0]?.source?.feishuGroup).toEqual(feishuGroup);
+    expect(fr.calls[0]?.feishuPlacementRequestId).toBe(inherits ? 'req-1' : undefined);
+    fr.finish();
+  });
+
   it('excludes the X trigger from references without mutating the wire chain', () => {
     const current = { messageId: 'current', author: '@user', text: '@bot request' };
     const source = {
@@ -958,7 +986,7 @@ describe('normalizeTaskSource', () => {
     fr.finish();
   });
 
-  it('laneKind 派生: telegram group/topic、飞书话题与 Discord 频道 externalKey → group, DM 与 Slack → dm', async () => {
+  it('laneKind 派生: telegram group/topic、飞书话题、Discord 频道、企业微信群与钉钉群 externalKey → group, DM 与 Slack → dm', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });
     const c = collector();
@@ -972,6 +1000,10 @@ describe('normalizeTaskSource', () => {
       'feishu:dm:cli_app:ou_user:g0',
       'discord:ch:100000000000000001:300000000000000003:200000000000000002:g0',
       'discord:dm:100000000000000001:200000000000000002:g0',
+      'wecom:grp:aib-bot-1:wrchat-1:member-1:g0',
+      'wecom:dm:aib-bot-1:member-1:g0',
+      'dingtalk:grp:official:corp-1:cid1:staff-1:g0',
+      'dingtalk:dm:dingrobot1:staff-1:g0',
     ];
     for (const [i, externalKey] of keys.entries()) {
       d.handleDispatch('conn-1', dispatch({ requestId: `req-lane-${i}`, externalKey }), c.send);
@@ -979,7 +1011,9 @@ describe('normalizeTaskSource', () => {
       fr.finish();
       await tick();
     }
-    expect(fr.calls.map((call) => call.laneKind)).toEqual(['group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm']);
+    expect(fr.calls.map((call) => call.laneKind)).toEqual([
+      'group', 'group', 'dm', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm', 'group', 'dm',
+    ]);
     expect(fr.calls[0]?.groupHistoryAccess).toEqual({
       access: 'lane',
       provider: 'telegram:9',
@@ -1995,6 +2029,25 @@ describe('dispatcher 核心语义', () => {
     });
   });
 
+  it('子项目已从 IM 移除: 上级项目还在, 也不能接管或接着它的任务', async () => {
+    const nested = path.join(WS_DIR, 'sub');
+    const fr = fakeRunner({ sessions: { nested: { workingDir: nested, usable: true } } });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', 'team-slack:C1:1.1', 'nested');
+    const { d } = makeDispatcher({ runner: fr.runner, bindings, config: { ...CONFIG, removedProjectRoots: [nested] } });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ sessionId: 'nested', workspace: null }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'workspace_not_allowed' });
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r2' }), c.send);
+    await tick();
+    expect(c.last('task.ack')?.payload).toMatchObject({ result: 'accepted' });
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+  });
+
   it('rejects an explicit takeover of a private teammate session inside an allowed project', async () => {
     const fr = fakeRunner({ sessions: { buddy: { workingDir: WS_DIR, usable: true, companionOwned: true } } });
     const { d } = makeDispatcher({ runner: fr.runner, bindings: memoryBindings() });
@@ -2944,6 +2997,78 @@ describe('dispatcher 核心语义', () => {
     expect(fr.calls).toHaveLength(1);
     expect(c.ofType('task.ack')).toHaveLength(1);
     fr.finish();
+  });
+
+  it('warns on a buffered Telegram upload after reconnect to a legacy server without persisting its bytes or token', async () => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const upload = vi.fn(async () => '12345678-1234-1234-1234-123456789abc');
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    await fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4');
+    expect(upload).toHaveBeenCalledWith('/tmp/demo.mp4');
+    c.setOnline(false);
+    d.onDisconnected('conn-1');
+    fr.finish({ finalText: 'done', attachments: [
+      { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: await upload() },
+    ] });
+    await tick();
+    expect(terminalLedger.records[0]?.turnEnd?.attachments).toBeUndefined();
+    c.setOnline(true);
+    d.onConnected('conn-1', c.send, []);
+    expect(c.last('turn.end')?.payload.finalText).toContain('demo.mp4');
+    expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  });
+
+  it.each([true, false])('replays pending Telegram delivery once with usable attachments after losing upload support (ACK %s)', async (ack) => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const id = '12345678-1234-1234-1234-123456789abc';
+    const poster = { name: 'poster.png', mimeType: 'image/png', dataBase64: 'YWJj' };
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY, 'telegram-upload-v1'], async () => id);
+      d.handleDispatch('conn-1', telegramDispatch(), c.send);
+      await tick();
+      fr.finish({ finalText: 'done', attachments: [
+        poster, { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: id },
+      ] });
+      await tick();
+      expect(c.last('turn.end')?.payload.attachments).toHaveLength(2);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', c.send, ack ? [HOOK_FEATURE_TURN_DELIVERY] : []);
+      expect(c.ofType('turn.end')).toHaveLength(2);
+      const replay = c.last('turn.end')?.payload;
+      expect(replay?.attachments).toEqual([poster]);
+      expect(replay?.finalText).toContain('done');
+      expect(replay?.finalText).toContain('demo.mp4');
+      expect(replay?.finalText).not.toContain('poster.png');
+      expect(terminalLedger.records[0]?.delivery).toBe(ack ? 'pending' : 'sent');
+    } finally {
+      d.dispose();
+    }
+  });
+
+  it('uses the uploader of the current connection for a run that began before a reconnect', async () => {
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner });
+    const c = collector();
+    const stale = Object.assign(vi.fn(async () => 'stale'), { maxBytes: 20 });
+    const fresh = Object.assign(vi.fn(async () => 'fresh'), { maxBytes: 50 });
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], stale);
+    d.handleDispatch('conn-1', telegramDispatch(), c.send);
+    await tick();
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(20);
+    d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
+    expect(fr.calls[0]?.uploadAttachment?.maxBytes).toBe(50);
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).resolves.toBe('fresh');
+    expect(stale).not.toHaveBeenCalled();
+    d.onDisconnected('conn-1');
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
   });
 
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {
@@ -5065,6 +5190,173 @@ describe('interaction.decision 路由', () => {
     });
     fr.finish();
   });
+
+  describe('断线期间没发出去的审批卡片', () => {
+    const CARD = {
+      interactionId: 'int-1',
+      kind: 'permission',
+      title: '🔐 权限请求: Bash',
+      body: '工具: `Bash`',
+      buttons: [{ id: 'perm:allow', label: '允许一次', style: 'primary' as const }],
+    };
+
+    async function runningTask(payload = dispatch(), features?: string[]) {
+      const { d, fr } = makeDispatcher({ abortSession: async () => {} });
+      const c = collector();
+      d.onConnected('conn-1', c.send, features);
+      d.handleDispatch('conn-1', payload, c.send);
+      await tick();
+      return { d, fr, c, req: fr.calls[0] };
+    }
+
+    function reconnect(d: ReturnType<typeof makeDispatcher>['d'], features?: string[]) {
+      const next = collector();
+      d.onConnected('conn-1', next.send, features);
+      return next;
+    }
+
+    it('重连后补发一次, 再断再连不重发, 收口照常发 interaction.cancel', async () => {
+      const { d, fr, c, req } = await runningTask();
+      d.onDisconnected('conn-1');
+      req.onInteraction!(CARD);
+      expect(c.ofType('interaction.request')).toHaveLength(0);
+
+      const second = reconnect(d);
+      expect(second.ofType('interaction.request').map((m) => m.payload)).toEqual([
+        { requestId: 'req-1', ...CARD },
+      ]);
+      d.onDisconnected('conn-1');
+      const third = reconnect(d);
+      expect(third.ofType('interaction.request')).toHaveLength(0);
+      req.onInteractionCancel!('int-1', '等待超时');
+      expect(third.ofType('interaction.cancel')).toHaveLength(1);
+      fr.finish();
+      await tick();
+    });
+
+    it('连断两次才连稳: 发送失败的卡片继续保留, 总共只送达一张', async () => {
+      const { d, c, req } = await runningTask();
+      c.setOnline(false);
+      req.onInteraction!(CARD);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', () => false);
+      d.onDisconnected('conn-1');
+      const next = reconnect(d);
+      d.onConnected('conn-1', next.send);
+      expect(next.ofType('interaction.request')).toHaveLength(1);
+      expect(c.ofType('interaction.request')).toHaveLength(0);
+    });
+
+    it('连接正常时已送达的卡片, 重连后不再发', async () => {
+      const { d, c, req } = await runningTask();
+      req.onInteraction!(CARD);
+      expect(c.ofType('interaction.request')).toHaveLength(1);
+      d.onDisconnected('conn-1');
+      expect(reconnect(d).ofType('interaction.request')).toHaveLength(0);
+    });
+
+    it.each(['已处理或超时', '任务取消', '任务结束', '换账号', '停用或解绑连接', '停用后才产生'])(
+      '%s: 重连后不补发',
+      async (reason) => {
+        const { d, fr, req } = await runningTask();
+        if (reason === '停用后才产生') d.onDisconnected('conn-1', true);
+        else d.onDisconnected('conn-1');
+        req.onInteraction!(CARD);
+        if (reason === '已处理或超时') req.onInteractionCancel!('int-1', '已处理');
+        if (reason === '任务取消') d.cancel('conn-1', 'req-1');
+        if (reason === '任务结束') {
+          fr.finish();
+          await tick();
+        }
+        if (reason === '换账号') {
+          const drained = d.deactivateAccount();
+          fr.finish();
+          await drained;
+          d.activateAccount();
+        }
+        if (reason === '停用或解绑连接') d.onDisconnected('conn-1', true);
+        const next = reconnect(d);
+        await tick();
+        expect(next.ofType('interaction.request')).toHaveLength(0);
+        expect(next.ofType('interaction.cancel')).toHaveLength(0);
+      },
+    );
+
+    it('Telegram 协商卡片: 离线产生的补发一张; 已发出但结果不明的不补发', async () => {
+      const features = [HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_CARD_OPS];
+      const { d, c, req } = await runningTask(telegramDispatch(), features);
+      const cards = (sent: HookMessage[]) =>
+        sent.filter((m) => m.type === 'interaction.request'
+          || (m.type === 'msg.op' && m.payload.purpose === 'interaction-card'));
+      req.onInteraction!({ ...CARD, interactionId: 'int-unknown' });
+      await tick();
+      expect(cards(c.sent)).toHaveLength(1);
+      d.onDisconnected('conn-1');
+      req.onInteraction!(CARD);
+      await tick(30);
+      const next = reconnect(d, features);
+      await tick(30);
+      expect(cards(next.sent).map((m) => (m.payload as { interactionId?: string }).interactionId)).toEqual(['int-1']);
+    });
+
+    const question = (requestId: string) => ({ kind: 'ask_user_question' as const, requestId,
+      questions: [{ question: 'Which format?', options: [{ label: 'PDF' }] }] });
+
+    it.each(['slack', 'feishu', 'telegram'])('%s 提问: 断两次后补发一张且可回答, 已在电脑端回答的不补发', async (im) => {
+      const features = im === 'telegram'
+        ? [HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_QUESTION_OPS] : [HOOK_FEATURE_IM_QUESTIONS];
+      const { d, c, req } = await runningTask(
+        im === 'telegram' ? telegramDispatch() : dispatch({ source: { im } }), features);
+      const shown = (sent: HookMessage[]) => sent.flatMap((m) => {
+        if (m.type === 'interaction.request') return [{ id: m.payload.interactionId, button: m.payload.buttons[0].id }];
+        if (m.type !== 'msg.op' || m.payload.purpose !== 'turn-notice') return [];
+        const action = m.payload.action as { buttons: { token: string }[][] };
+        return [{ id: m.payload.interactionId!, button: action.buttons[0][0].token }];
+      });
+      const answer = vi.fn();
+      let settleAnswered!: (value: import('@cindy/maker-core').InteractionDecision) => void;
+      d.onDisconnected('conn-1');
+      void req.onQuestion!(question('q-open'), { answer, settled: new Promise(() => {}) }).catch(() => undefined);
+      void req.onQuestion!(question('q-answered'), { answer: vi.fn(),
+        settled: new Promise((resolve) => { settleAnswered = resolve; }) }).catch(() => undefined);
+      await tick();
+      settleAnswered({ kind: 'ask_user_question', answers: { 'Which format?': 'PDF' } });
+      await tick();
+      d.onDisconnected('conn-1');
+      const next = reconnect(d, features);
+      await tick(30);
+      expect(shown(c.sent)).toHaveLength(0);
+      expect(shown(next.sent)).toHaveLength(1);
+      expect(next.ofType('interaction.cancel')).toHaveLength(0);
+      const [card] = shown(next.sent);
+      d.handleInteractionDecision('conn-1', { requestId: 'req-1', interactionId: card.id, buttonId: card.button });
+      await tick();
+      expect(answer).toHaveBeenCalledWith({ kind: 'ask_user_question', answers: { 'Which format?': 'PDF' } });
+      d.onDisconnected('conn-1');
+      const last = reconnect(d, features);
+      await tick(30);
+      expect(shown(last.sent)).toHaveLength(0);
+    });
+
+    it.each(['停用后重新启用', '换账号', '任务取消'])('提问 %s: 重连后不补发', async (reason) => {
+      const features = [HOOK_FEATURE_IM_QUESTIONS];
+      const { d, fr, req } = await runningTask(dispatch({ source: { im: 'slack' } }), features);
+      d.onDisconnected('conn-1');
+      void req.onQuestion!(question('q-1'), { answer: vi.fn(), settled: new Promise(() => {}) }).catch(() => undefined);
+      await tick();
+      if (reason === '停用后重新启用') d.onDisconnected('conn-1', true);
+      if (reason === '任务取消') d.cancel('conn-1', 'req-1');
+      if (reason === '换账号') {
+        const drained = d.deactivateAccount();
+        fr.finish();
+        await drained;
+        d.activateAccount();
+      }
+      const next = reconnect(d, features);
+      await tick(30);
+      expect(next.ofType('interaction.request')).toHaveLength(0);
+    });
+  });
 });
 
 describe('内置「对话」伪目录(chat 保留别名)', () => {
@@ -7012,7 +7304,7 @@ describe('official X companion assignment', () => {
     expect(out.last('task.ack')?.payload.result).toBe('rejected');
     dispatcher.dispose();
   });
-  it.each(['telegram', 'feishu', 'discord', 'slack'] as const)(
+  it.each(['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'slack'] as const)(
     'routes a %s dispatch to the companion lane of that channel',
     async (provider) => {
       const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
@@ -7037,6 +7329,131 @@ describe('official X companion assignment', () => {
       dispatcher.dispose();
     },
   );
+});
+
+describe('官方渠道交给伙伴但伙伴不能接活', () => {
+  const MODEL_KEY = 'imBot.text.hook.dispatch.companionModelUnavailable';
+  const companionPayload = (provider: string, source: Record<string, unknown> = {}) =>
+    provider === 'telegram'
+      ? telegramDispatch({ source: { im: 'telegram', triggerMessageId: '55', ...source } })
+      : dispatch({ externalKey: `${provider}:dm:principal`, source: { im: provider, ...source } });
+  const fromWire = (payload: TaskDispatchPayload): TaskDispatchPayload => {
+    const parsed = parseHookMessage(serializeHookMessage(makeTaskDispatch(payload)));
+    if (!parsed.ok || parsed.message.type !== 'task.dispatch') throw new Error('dispatch frame rejected');
+    return parsed.message.payload;
+  };
+  function companionDispatcher(provider: string, failure: unknown, terminalLedger?: HookRequestLedger) {
+    const fake = fakeRunner();
+    const resolver = vi.fn(async () => { throw failure; });
+    const config = { ...CONFIG, id: `account:${provider}`, workspaces: {}, companionBotId: 'bot-one' };
+    const dispatcher = createHookDispatcher({ getConnection: () => config, bindings: memoryBindings(),
+      runner: fake.runner, resolveCompanionTarget: resolver, terminalLedger, log: noopLog });
+    return { dispatcher, fake, resolver, connectionId: config.id };
+  }
+
+  it.each(['slack', 'telegram', 'feishu', 'discord'])(
+    '%s 先受理再以绑定用户的语言说明原因, 不带模型与会话标识',
+    async (provider) => {
+      const { dispatcher, fake, connectionId } = companionDispatcher(provider,
+        new CompanionDispatchFailure('model-unavailable', 'Nova', new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"')));
+      const out = collector();
+      dispatcher.handleDispatch(connectionId, fromWire(companionPayload(provider, { ownerLocale: 'ja' })), out.send);
+      await tick(30);
+      expect(fake.calls).toHaveLength(0);
+      expect(out.sent.map(m => m.type).filter(t => t !== 'msg.op')).toEqual(['task.ack', 'turn.end']);
+      expect(out.last('task.ack')?.payload).toEqual({
+        requestId: 'req-1', result: 'accepted', reason: null, sessionId: 'companion-unavailable:req-1', queuePosition: null,
+      });
+      const end = out.last('turn.end')?.payload;
+      expect(end).toMatchObject({ requestId: 'req-1', sessionId: null, status: 'error', finalText: '' });
+      expect(end?.errorMessage).toBe(imTextIn('ja', MODEL_KEY, { name: 'Nova' }));
+      expect(end?.errorMessage).not.toBe(imTextIn('zh-CN', MODEL_KEY, { name: 'Nova' }));
+      expect(end?.errorMessage).not.toMatch(/byok-example|model-a|companion-unavailable/);
+      dispatcher.dispose();
+    },
+  );
+
+  it.each([
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: undefined, key: MODEL_KEY },
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'tlh', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 42, key: 'imBot.text.hook.dispatch.companionUnavailable' },
+  ] as const)('$reason: 缺少或认不出 ownerLocale 时用主进程语言', async ({ reason, name, ownerLocale, key }) => {
+    const { dispatcher, connectionId } = companionDispatcher('slack', new CompanionDispatchFailure(reason, name));
+    const out = collector();
+    const wire = ownerLocale === undefined ? companionPayload('slack') : companionPayload('slack', { ownerLocale });
+    dispatcher.handleDispatch(connectionId, fromWire(wire), out.send);
+    await tick(30);
+    expect(out.last('turn.end')?.payload.errorMessage).toBe(imTextIn('zh-CN', key, { name }));
+    dispatcher.dispose();
+  });
+
+  it.each([
+    { provider: 'x', failure: new CompanionDispatchFailure('model-unavailable', 'Nova') },
+    { provider: 'slack', failure: new Error('Companion workspace is unavailable') },
+  ])('$provider 上的 $failure.message 仍拒单 invalid', async ({ provider, failure }) => {
+    const { dispatcher, connectionId } = companionDispatcher(provider, failure);
+    const out = collector();
+    dispatcher.handleDispatch(connectionId, companionPayload(provider), out.send);
+    await tick(30);
+    expect(out.sent.map(m => m.type)).toEqual(['task.ack']);
+    expect(out.last('task.ack')?.payload).toMatchObject({ result: 'rejected', reason: 'invalid', sessionId: null });
+    dispatcher.dispose();
+  });
+
+  it('Telegram 表情从受理收尾为失败, 终态写入真实账本, 重启后带合成会话重投只回放终态', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'hook-companion-ledger-'));
+    const openLedger = () => createHookRequestLedger({ filePath: path.join(directory, 'ledger.json'), log: noopLog });
+    try {
+      const first = companionDispatcher('telegram', new CompanionDispatchFailure('no-model', 'Nova'), openLedger());
+      const out = collector();
+      first.dispatcher.onConnected(first.connectionId, out.send, [HOOK_FEATURE_MESSAGE_OPS]);
+      first.dispatcher.setEmojiReactionsMode('minimal');
+      first.dispatcher.handleDispatch(first.connectionId, companionPayload('telegram'), out.send);
+      await tick(30);
+      expect(reactionEmojis(out.sent)).toEqual(['👀', '👎']);
+      const ack = out.last('task.ack')!.payload;
+      const end = out.last('turn.end')!.payload;
+      expect(openLedger().get(first.connectionId, 'req-1')).toMatchObject({ ack, turnEnd: end, delivery: 'sent' });
+      first.dispatcher.dispose();
+
+      const second = companionDispatcher('telegram', new Error('must not resolve again'), openLedger());
+      const replay = collector();
+      second.dispatcher.handleDispatch(second.connectionId,
+        fromWire({ ...companionPayload('telegram'), sessionId: ack.sessionId, workspace: null }), replay.send);
+      await tick(30);
+      expect(second.resolver).not.toHaveBeenCalled();
+      expect(second.fake.calls).toHaveLength(0);
+      expect(replay.sent.map(m => m.type)).toEqual(['task.ack', 'turn.end']);
+      expect(replay.last('task.ack')?.payload).toEqual(ack);
+      expect(replay.last('turn.end')?.payload).toEqual(end);
+      expect(end).toMatchObject({ sessionId: null, status: 'error' });
+      second.dispatcher.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'ja', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 'en', key: 'imBot.text.hook.dispatch.companionUnavailable' },
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: 'ja', key: MODEL_KEY },
+  ] as const)('Telegram /new 建任务遇到伙伴不能接活 ($reason) 也给出本地化说明, 不暴露内部原因', async ({ reason, name, ownerLocale, key }) => {
+    const failure = reason === 'model-unavailable'
+      ? new CompanionDispatchFailure(reason, name, new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"'))
+      : new CompanionDispatchFailure(reason, name);
+    const { dispatcher, resolver, connectionId } = companionDispatcher('telegram', failure);
+    const error = await dispatcher.createSession(connectionId, {
+      previousExternalKey: 'telegram:dm:bot:user:g1',
+      externalKey: 'telegram:dm:bot:user:g2',
+      workspace: 'xdmaker',
+      source: { im: 'telegram', userText: '', ownerLocale },
+    }).catch((err: unknown) => err);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(imTextIn(ownerLocale, key, { name }));
+    expect((error as Error).message).not.toMatch(/companion no-model|companion-unavailable|companion model-unavailable|byok-example|model-a/);
+    dispatcher.dispose();
+  });
 });
 
 describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
@@ -7233,6 +7650,29 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
 });
 
 describe('on-demand official project dispatch', () => {
+  it('keeps a Feishu group in its non-Git P4 workspace without a read-only query', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-p4-'));
+    writeFileSync(path.join(root, '.p4config'), 'P4CLIENT=test');
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true,
+      prepareWorktree: async () => ({ ok: false, message: 'not a git repo' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0]).toMatchObject({ laneKind: 'group', workingDir: root });
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     const checkout = path.join(root, '.cindy-worktrees', 'change');
@@ -7340,6 +7780,44 @@ describe('on-demand official project dispatch', () => {
       bindings.remove('conn-1', 'team-slack:C1:1.1');
       await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
       expect(prepareWorktree).not.toHaveBeenCalled();
+      await d.deactivateAccount();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips on-demand read-only mode and worktree creation when a Git project opts into direct mode', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-direct-'));
+    try {
+      mkdirSync(path.join(root, '.git'));
+      let direct = true;
+      const sessions: Record<string, { workingDir: string; usable: boolean; directWorkspace?: boolean }> = {};
+      const fr = fakeRunner({ sessions });
+      const prepareWorktree = vi.fn();
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        config: { ...CONFIG, workspaces: { xdmaker: root } },
+        dialogue: dialogueDep().dep,
+        onDemandWorktree: true,
+        isDirectWorkspace: (alias) => alias === 'xdmaker' && direct,
+        prepareWorktree,
+      });
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-1', prompt: 'run local script' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].workingDir).toBe(root);
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      sessions[fr.calls[0].sessionId] = { workingDir: root, usable: true, directWorkspace: true };
+      fr.finish();
+      await tick();
+
+      direct = false;
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-2', prompt: 'follow up' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(2));
+      expect(fr.calls[1].workingDir).toBe(root);
+      expect(fr.calls[1].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      fr.finish();
       await d.deactivateAccount();
     } finally {
       rmSync(root, { recursive: true, force: true });

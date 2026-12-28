@@ -1,11 +1,13 @@
 import { applyMacWindowBackdrop } from './macosDesktopBlur';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
 
-import { BrowserWindow, app, ipcMain, nativeTheme, screen, shell, type Rectangle } from 'electron';
+import { BrowserWindow, app, ipcMain, nativeTheme, screen, type Rectangle } from 'electron';
 import path from 'node:path';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { createLogger } from './logger.js';
 import { installNewMakerWindowShortcut } from './app-shortcuts/new-maker-window-shortcut.js';
@@ -48,6 +50,7 @@ import { installWindowsTransparentTitleBar } from './windowsTransparentTitleBar.
 import { resolveAppThemeIsDark } from './resolved-app-theme.js';
 import { readWindowThemeSnapshot } from './window-theme-mode-store.js';
 import { sidebarWindowExpansion } from './sidebarWindowExpansion.js';
+import { guardAppWindowNavigation, openExternalLink } from './security/appWindowNavigation.js';
 import { assertTrustedAppRendererEvent, isTrustedAppRendererEvent } from './security/trustedAppRenderer.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
@@ -197,36 +200,9 @@ function applyVibrancyToWindow(win: BrowserWindow, familyId: string, isDark: boo
 }
 
 export function installExternalLinkGuards(win: BrowserWindow): void {
-  const devOrigin = MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
-    : null;
-  const isInternalUrl = (url: string): boolean => {
-    if (!devOrigin) return false;
-    try {
-      return new URL(url).origin === devOrigin;
-    } catch {
-      return false;
-    }
-  };
-  win.webContents.on('will-navigate', (event, url) => {
-    if (isInternalUrl(url)) return;
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        event.preventDefault();
-        void shell.openExternal(url);
-      }
-    } catch {
-    }
-  });
+  guardAppWindowNavigation(win.webContents);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      const parsed = new URL(url);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        void shell.openExternal(url);
-      }
-    } catch {
-    }
+    openExternalLink(url);
     return { action: 'deny' };
   });
 }
@@ -265,6 +241,7 @@ function createSecondaryBrowserWindow(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
         ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : []),
+        ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
         ...(ctx.gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       sandbox: true,

@@ -1,3 +1,4 @@
+import { UnattendedServiceSetting } from './UnattendedServiceSetting';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { Button } from '@/components/ui/button';
@@ -40,10 +41,17 @@ import {
   inboundToggleState,
   resolveActiveConnectionIssue,
 } from './myDevicesModel';
-import { appLabel, deviceLabel, platformLabel, relativeTime, selfDeviceName } from './deviceLabels';
+import {
+  appLabel,
+  deviceLabel,
+  hardwareLabel,
+  memoryLabel,
+  platformLabel,
+  relativeTime,
+  selfDeviceName,
+} from './deviceLabels';
 import { LocalNetworkPermission } from './LocalNetworkPermission';
 import { DeviceIdentityConflictRow, useDeviceIdentityConflict } from '@/features/device-link/DeviceIdentityConflict';
-import appI18n from 'i18next';
 import type { SshDeviceHostView } from '../../../shared/sshAccess';
 import { SshDeviceHostRow } from './SshDeviceHostRow';
 import type { PeerLinksState } from '@/features/remote-connection-v2/usePeerLinks';
@@ -54,17 +62,9 @@ import {
   type DeviceIconEditorTarget,
 } from '@/features/remote-device/DeviceIconEditorDialog';
 import { DeviceManagementCards } from '@/features/remote-device/DeviceManagementCards';
-
-function hardwareLabel(deviceInfo: DeviceLinkDeviceInfo | null | undefined): string | null {
-  const label = deviceInfo?.modelLabel?.trim() || deviceInfo?.cpuLabel?.trim();
-  return label || null;
-}
-
-function memoryLabel(memoryGb: number | null | undefined): string | null {
-  if (typeof memoryGb !== 'number' || !Number.isFinite(memoryGb) || memoryGb <= 0) return null;
-  const formatted = new Intl.NumberFormat(appI18n.language, { maximumFractionDigits: 1 }).format(memoryGb);
-  return `${formatted} GB`;
-}
+import { DeviceInstanceLabel } from '@/features/remote-device/DeviceInstanceLabel';
+import type { CloudMachineView } from '@/features/cloud-computers/cloudMachineView';
+import { deviceInstanceSuffixes, isDevelopmentDevice } from '@/features/device-link/deviceInstanceIdentity';
 
 function deviceStatusLabel(
   device: DeviceLinkDeviceView,
@@ -116,6 +116,7 @@ export interface MyDevicesCloudSlot {
   headerActions?(device: DeviceLinkDeviceView): ReactNode;
   menuItems?(device: DeviceLinkDeviceView, place: DeviceMenuPlace): ReactNode;
   footer?(device: DeviceLinkDeviceView): ReactNode;
+  machine?(device: { deviceId: string; name: string }): CloudMachineView | null;
   extraRows: readonly { deviceId: string; node: ReactNode }[];
   standaloneCards?: readonly MyDevicesStandaloneCloudCard[];
   notice: string | null;
@@ -138,6 +139,7 @@ export interface MyDevicesStandaloneCloudCard {
   menuItems?: (place: DeviceMenuPlace) => ReactNode;
   extras?: ReactNode;
   footer?: ReactNode;
+  machine?: CloudMachineView;
 }
 
 function useFocusDeviceRow(
@@ -323,6 +325,7 @@ function MyDevicesPanelBody({
 
   const self = (s.devices ?? []).find((d) => d.isSelf);
   const selfName = self ? selfDeviceName(self) : '';
+  const selfSuffix = self ? deviceInstanceSuffixes(s.devices ?? []).get(self.deviceId) : undefined;
   const allOthers = (s.devices ?? []).filter((d) => !d.isSelf).sort(compareDevicesByName);
   const cloudDevices = cloud ? allOthers.filter((d) => cloud.isManaged(d.deviceId)) : [];
   const others = cloud ? allOthers.filter((d) => !cloud.isManaged(d.deviceId)) : allOthers;
@@ -381,7 +384,6 @@ function MyDevicesPanelBody({
         s={s}
         peerLinks={peerLinks}
         relayName={relayName ?? t('settings.remoteControl.v2.relay.official')}
-        presentation="settings"
         cloud={cloud}
         sshHosts={sshHosts}
         devicesOpen={devicesOpen}
@@ -561,9 +563,12 @@ function MyDevicesPanelBody({
                   </button>
                 </div>
               ) : (
-                <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                  {selfName || t('settings.devices.thisDevice')}
-                </span>
+                <DeviceInstanceLabel
+                  name={selfName || t('settings.devices.thisDevice')}
+                  suffix={selfSuffix}
+                  development={self ? isDevelopmentDevice(self) : false}
+                  className="text-13 font-medium text-[var(--text-primary)]"
+                />
               )}
               <span className="text-11 text-[var(--text-tertiary)]">
                 {self
@@ -627,6 +632,9 @@ function MyDevicesPanelBody({
               />
             </ControlRow>
           </div>
+          {variant === 'self' && selfSettings && (
+            <UnattendedServiceSetting enabled={s.enabled} online={s.linkStatus === 'online' && !activeConnectionIssue} />
+          )}
           <LocalNetworkPermission />
           {s.enabled && selfSettings && <div className="mt-3">{selfSettings}</div>}
         </li>

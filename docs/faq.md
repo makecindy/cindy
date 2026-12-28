@@ -92,6 +92,12 @@ on the versions on your PATH. It still picks up your setup:
   Session Import** and continued in Cindy. If a group shows “Folder status unconfirmed”,
   click **Scan Again**. Once the folder is confirmed, **Only existing folders** selects its tasks.
   The empty home page and first-run guide offer tasks whose folders have been confirmed, as well as standalone chats.
+  If the other edition (Global or China) has been used on the same computer, the tasks and chats it ran with
+  Codex or the built-in engine are listed too; the ones it ran with Claude Code appear after you tick
+  **Sessions Cindy ran itself** in the hidden-items menu. Only local records are read; accounts stay separate.
+  Tasks and chats run under your other identity (personal or organization) in the same edition also appear after
+  you tick **Sessions Cindy ran itself**. Importing makes a separate copy and leaves the original task untouched;
+  Codex tasks bring their conversation only.
 
 ## Why can't my phone see my computer?
 
@@ -137,7 +143,7 @@ prove the feature is missing.
 - **Answers:** charts, tables and interactive controls rendered in the conversation,
   on desktop and mobile.
 - **Extensions:** Skills and SkillHub, sandboxed `.cindy` plugins, custom MCP servers
-  and an MCP Apps host.
+  and interactive views.
 - **Coming from other tools:** import companions from Hermes and OpenClaw.
 
 ## Which should I pick?

@@ -38,6 +38,8 @@ import {
 import { SessionActivityRelay } from '../../../desktop/src/main/agent-island/sessionActivityRelay.js';
 import { projectHostTaskActivity } from '../../../desktop/src/main/device-link/taskActivity.js';
 import {
+  isPersistedOrcaWorkerSessionSync,
+  isSessionHiddenSync,
   isSessionNotificationsMutedSync,
   noteSessionNotificationsMuted,
 } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
@@ -86,6 +88,7 @@ export interface HostSessionActivityTrackerPorts {
   } | null>;
   hasPendingQueuedWork?: (sessionId: string) => boolean;
   isSessionMuted?: (sessionId: string) => boolean;
+  isSessionHidden?: (sessionId: string) => boolean;
   isOrcaWorker?: (sessionId: string) => boolean;
   minIntervalMs?: number;
   streamCoalesceMs?: number;
@@ -153,13 +156,22 @@ function normalizeAgentKind(value: unknown): AgentIslandSessionMeta['agentKind']
   return undefined;
 }
 
+export function noteHostSessionActivity(tracker: { handleEvent(event: Record<string, unknown>): void }, event: Record<string, unknown>): void {
+  const request = event.type === 'interaction_request' ? event.request as Record<string, unknown> | undefined : undefined;
+  if (request?.kind === 'ghost_grant_confirm') return;
+  tracker.handleEvent(request?.kind === 'plugin_setup' && request.terminal === true
+    ? { type: 'interaction_dismissed', sessionId: event.sessionId, requestId: request.requestId } : event);
+}
+
 export function createHostSessionActivityTracker(ports: HostSessionActivityTrackerPorts) {
   const now = ports.now ?? (() => Date.now());
   const setTimer = ports.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = ports.clearTimer ?? ((timer) => clearTimeout(timer));
   const streamCoalesceMs = Math.max(0, ports.streamCoalesceMs ?? STREAM_PUBLISH_COALESCE_MS);
   const isSessionMuted = ports.isSessionMuted ?? isSessionNotificationsMutedSync;
-  const isOrcaWorker = ports.isOrcaWorker ?? isKnownOrcaWorkerSession;
+  const isSessionHidden = ports.isSessionHidden ?? isSessionHiddenSync;
+  const isOrcaWorker = ports.isOrcaWorker ?? ((id: string) =>
+    isKnownOrcaWorkerSession(id) || isPersistedOrcaWorkerSessionSync(id));
   const state = createAgentIslandState();
   const relay = new SessionActivityRelay(ports.emit, {
     ...(ports.minIntervalMs !== undefined ? { minIntervalMs: ports.minIntervalMs } : {}),
@@ -502,15 +514,17 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   };
 
   const applyCompletion = (sessionId: string, doneEvent: AgentEvent, forceSuppressAttention = false) => {
-    const suppressCompletionAttention = forceSuppressAttention || isCompletionEventSilenced(sessionId, doneEvent);
-    const preserveCompletionAttention = suppressCompletionAttention
+    const isWorker = isOrcaWorker(sessionId);
+    const completionSilenced = forceSuppressAttention || isCompletionEventSilenced(sessionId, doneEvent);
+    const suppressCompletionAttention = isWorker || completionSilenced;
+    const preserveCompletionAttention = !isWorker && completionSilenced
       && doneEvent.agentMeta?.botGroupLane !== true
       && (
         doneEvent.turnOrigin?.surface === 'im'
           ? hasAgentIslandSessionAttention(state, sessionId)
           : hadAttentionBeforeSilencedCompletion(sessionId)
       );
-    const inflightSilencedRunId = suppressCompletionAttention && !preserveCompletionAttention
+    const inflightSilencedRunId = completionSilenced && !preserveCompletionAttention
       ? getInflightSilencedRunId(sessionId, doneEvent)
       : null;
     const preDoneRunningActivity = inflightSilencedRunId ? findRunningActivitySnapshot(sessionId) : null;
@@ -520,6 +534,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     const changed = applyAgentIslandEvent(state, hydrateMeta(sessionId), doneEvent, now(), {
       suppressCompletionAttention,
       preserveCompletionAttention,
+      retainQuietCompletion: isWorker && !completionSilenced,
     });
     if (changed) {
       if (!preserveCompletionAttention) forgetPersistedManualUnread(sessionId);
@@ -585,7 +600,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         if (scheduleEvent.type === 'completed' && scheduleEvent.silenced) {
           const sid = scheduleEvent.sessionId;
           const released = silencedRelayHolds.releaseByRun(scheduleEvent.runId, sid);
-          const hadPreviousAttention = sid ? hadAttentionBeforeSilencedCompletion(sid) : false;
+          const hadPreviousAttention = sid && !isOrcaWorker(sid) ? hadAttentionBeforeSilencedCompletion(sid) : false;
           if (sid) markSilencedScheduleRun(scheduleEvent.runId, sid, hadPreviousAttention);
           const changed = sid
             ? completeAgentIslandSessionWithoutAttention(state, sid, now(), {
@@ -621,6 +636,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       if (!id) return;
       const isSessionChange = event.type === 'session_created' || event.type === 'session_changed';
       if (!isSessionChange && archivedSessions.has(id)) return;
+      if (!isSessionChange && isSessionHidden(id)) {
+        if (state.sessions.has(id)) handleStopped(id);
+        return;
+      }
 
       if (event.type === 'turn_stop_requested') {
         lruAdd(stoppingSessions, id, MAX_STOPPED_SESSIONS);
@@ -692,7 +711,14 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         if (standaloneInteractionSessions.has(id) && remaining === 0) {
           standaloneInteractionSessions.delete(id);
           if (state.sessions.has(id)) {
-            closeAgentIslandSessionPreservingUnread(state, id, now());
+            if (isOrcaWorker(id)) {
+              completeAgentIslandSessionWithoutAttention(state, id, now(), {
+                preserveAttention: false,
+                retainQuietCompletion: true,
+              });
+            } else {
+              closeAgentIslandSessionPreservingUnread(state, id, now());
+            }
             publishNow();
             return;
           }
@@ -754,10 +780,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           bumpManualUnreadOpSeq(id);
           forgetPersistedManualUnread(id);
           removeAgentIslandSession(state, id);
-          if (hadState || hadHold) {
-            relay.ensureSessionTerminalClear(id);
-            publishNow();
-          }
+          relay.ensureSessionTerminalClear(id, { sessionRemoved: true });
+          if (hadState || hadHold) publishNow();
           return;
         }
         if (status === 'active' || created) {

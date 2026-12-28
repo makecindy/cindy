@@ -196,7 +196,7 @@ async function fixture(context: TestContext) {
     }),
     coordination: { listDevices: async () => [{ id: 'here' }], receiveVersion: () => 0, uploadAvatar: deny },
     supportsProjectAutomation: () => false, changed: () => context.diagnostic('companion changed'),
-    accountPreferenceChanged: deny, accountChangesResumed: deny, log: console,
+    accountPreferenceChanged: deny, peerInboxChanged: deny, accountChangesResumed: deny, log: console,
   } as unknown as Parameters<typeof createHostCompanionAssembly>[0]);
   async function ready() {
     companion.refresh();

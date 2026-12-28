@@ -75,6 +75,7 @@ function directoryPorts(window: WindowAuthority, ssh: NonNullable<CloudSshRuntim
   };
   return {
     pool, refreshAfterEdit,
+    assertSettingsIdentity() { check(); pool.assertReplyIdentity(); },
     directory: {
       ...directory,
       captureWriteAdmission() {

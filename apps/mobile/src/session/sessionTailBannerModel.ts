@@ -1,5 +1,7 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
 import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   APP_EXIT_INTERRUPTED_REASON,
@@ -29,6 +31,7 @@ export interface SessionTailErrorBanner {
   rawError?: string;
   reason?: string | null;
   providerId?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
   summaryKey?: string;
   continueKind: 'interrupted' | 'error';
   retryable: boolean;
@@ -42,7 +45,7 @@ export type SessionTailBannerState = SessionTailErrorBanner | SessionTailInterru
 
 export interface ResolveSessionTailBannerInput {
   messages: readonly RemoteMessage[];
-  session: Pick<RemoteSession, 'activeTurnStartedAt' | 'lastTurnEndedAt' | 'clearedAt' | 'source' | 'providerId'> | null;
+  session: (SessionInterruptionState & Pick<RemoteSession, 'source' | 'providerId'>) | null;
   projection: Pick<InputProjection, 'error' | 'credentialSwitchWait' | 'autoResumePending'>;
   isSessionStreaming: boolean;
   continuationInFlight: boolean;
@@ -76,14 +79,15 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
     const errorProviderId = tail.providerId ?? input.session?.providerId ?? null;
     const isSafetyRefusal = isProviderSafetyRefusalError(tail.text, tail.reason ?? undefined);
     const nonRetryableGuidance = describeNonRetryableAgentError(tail.text, tail.reason);
-    const retryable = !isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text);
+    const retryable = tail.reason === ACP_ACTION_REQUIRED_REASON
+      || (!isSafetyRefusal && nonRetryableGuidance === null && !requiresAgentErrorConfigurationChange(tail.text));
     const agentErrorGuidance = localizeAgentError(
       tail.reason,
       tail.toolLoop,
       tail.text,
       tail.outputLimit,
       tail.reconnectHandoff,
-      { providerId: errorProviderId, retry: retryable },
+      { providerId: errorProviderId, retry: retryable, actionRequired: tail.actionRequired },
     );
     return {
       kind: 'error-tail',
@@ -91,6 +95,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
       text: nonRetryableGuidance ?? agentErrorGuidance ?? localizeUnclassifiedAgentError(tail.text, input.session?.source),
       rawError: tail.text,
       reason: tail.reason,
+      ...(tail.actionRequired ? { actionRequired: tail.actionRequired } : {}),
       ...(errorProviderId ? { providerId: errorProviderId } : {}),
       ...(!nonRetryableGuidance && !agentErrorGuidance ? { summaryKey: unclassifiedAgentErrorI18nKey(tail.text, input.session?.source) } : {}),
       continueKind: tail.reason === APP_EXIT_INTERRUPTED_REASON ? 'interrupted' : 'error',
@@ -101,12 +106,7 @@ export function resolveSessionTailBanner(input: ResolveSessionTailBannerInput): 
 
   if (!input.sessionMetadataSyncedForConnection) return null;
   if (input.interruptAcked || !input.session) return null;
-  const started = input.session.activeTurnStartedAt ?? null;
-  if (!started) return null;
-  const ended = input.session.lastTurnEndedAt ?? 0;
-  const cleared = input.session.clearedAt ? Date.parse(input.session.clearedAt) : 0;
-  if (started > ended && started > cleared) return { kind: 'interrupted' };
-  return null;
+  return hasPendingSessionInterruption(input.session) ? { kind: 'interrupted' } : null;
 }
 
 interface ErrorTailMessage {
@@ -116,6 +116,7 @@ interface ErrorTailMessage {
   providerId: string | null;
   toolLoop: MobileToolLoopErrorDetails | null;
   outputLimit: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   reconnectHandoff?: unknown;
 }
 
@@ -161,6 +162,8 @@ function findLastErrorBoundary(
           (typeof content?.providerId === 'string' && content.providerId.trim()) ||
           (typeof message.agentMeta?.errorProviderId === 'string' && message.agentMeta.errorProviderId.trim()) ||
           null,
+        ...(content?.reason === ACP_ACTION_REQUIRED_REASON
+          ? { actionRequired: readAcpActionRequiredDetails(content.actionRequired) } : {}),
         toolLoop: parseMobileToolLoopErrorDetails(content?.toolLoop),
         reconnectHandoff: content?.reconnectHandoff,
         outputLimit: parseOutputLimitDetails(content?.outputLimit) ?? null,

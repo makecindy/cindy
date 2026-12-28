@@ -2,11 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canOfferCodexHistoryRecovery,
+  classifyProviderLimitMessage,
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAccountUsageLimitReachedText,
+  isAcpMcpSetupErrorMessage,
   isCindyGatewayProxyTokenInvalidError,
+  isClaudeSessionOwnerRefusedError,
   isGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
   isResponsesLiteParallelToolCallsError,
@@ -15,12 +19,37 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   redactSensitiveTextDeep,
+  sanitizeAcpActionRequiredText,
   parseAgentErrorCode,
   requiresAgentErrorConfigurationChange,
   parseGeminiInputRateLimit,
   pluginPoolUnavailableMessage,
   localizeSubscriptionAccountError,
 } from './errorRedaction.js';
+
+describe('controlled ACP MCP setup diagnostic', () => {
+  const message = 'ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "Tools 503" could not initialize or sync tools, so this task did not start.';
+  it.each(['', 'AcpRpcError: ', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: ', 'agent-start-failed: ', '[IPC_ERROR] LAZY_CREATE_FAILED: ', "Error invoking remote method 'maker': Error: LAZY_CREATE_FAILED: "])(
+    'recognizes the diagnostic through the %j wrapper', (prefix) => {
+      expect(isAcpMcpSetupErrorMessage(prefix + message)).toBe(true);
+    },
+  );
+  it.each([
+    'ACP session/new failed (-32603): Internal error',
+    'ACP session/new failed (-32603): connect ECONNREFUSED',
+    message.replace('session/new', 'session/prompt'),
+    message.replace('-32603', '-32000'),
+    message.replace('[ACP_MCP_SETUP_FAILED] ', ''),
+    'MCP server "ACP_MCP_SETUP_FAILED": connection failed',
+  ])('does not exempt unrelated failures (%s)', (failure) => {
+    expect(isAcpMcpSetupErrorMessage(failure)).toBe(false);
+  });
+});
+
+it('preserves word boundaries in multiline ACP guidance and removes bidi controls', () => {
+  expect(sanitizeAcpActionRequiredText('  Run dr\u202Eoid.\r\n\tThen\t  retry.  '))
+    .toBe('Run droid. Then retry.');
+});
 
 describe('MCP automatic review cause presentation', () => {
   const prefix = '[MCP_APPROVAL_AUTO_BLOCKED] Automatic approval review blocked this tool call. No user rejection was received. ';
@@ -89,6 +118,24 @@ describe('guest resume rejection guidance', () => {
   });
 });
 
+describe('Claude session owner refusal', () => {
+  const refusal = "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with.";
+  it.each([
+    [refusal, undefined],
+    [refusal.replace("can't", 'can’t'), undefined],
+    ['any wording', CLAUDE_SESSION_LOGIN_MISMATCH_REASON],
+  ])('recognizes the refusal from its text or its reason', (message, reason) => {
+    expect(isClaudeSessionOwnerRefusedError(message, reason)).toBe(true);
+  });
+  it.each([
+    'Nothing was sent: the request was empty.',
+    `The assistant quoted: ${refusal}`,
+    'Please sign in again.',
+  ])('leaves other errors alone: %s', message => {
+    expect(isClaudeSessionOwnerRefusedError(message)).toBe(false);
+  });
+});
+
 describe('explicit Codex history recovery offer', () => {
   const message = 'stream disconnected before completion: stream closed before response.completed';
   it('offers recovery for the terminal close without classifying it as encryption failure', () => {
@@ -112,6 +159,21 @@ describe('Responses Lite request error classification', () => {
   });
   it.each(['Invalid API key', 'Unsupported effort value', 'parallel_tool_calls is unsupported', ''])('does not misclassify unrelated errors: %s', message => {
     expect(isResponsesLiteParallelToolCallsError(message)).toBe(false);
+  });
+});
+
+describe('classifyProviderLimitMessage', () => {
+  const body = '{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
+
+  it.each(['status 429', 'status code \t: 429', 'API error ( 429)'])('recognizes %s around a provider response', status => {
+    expect(classifyProviderLimitMessage(status + ' ' + body, false)).toBe('RATE_LIMITED');
+    expect(classifyProviderLimitMessage('Request failed: ' + body + ' ' + status, false)).toBe('RATE_LIMITED');
+  });
+
+  it('keeps the quota fallback when long whitespace is followed by a missing or unrelated status', () => {
+    const label = 'status' + '\t'.repeat(8192);
+    expect(classifyProviderLimitMessage(label + 'unknown ' + body, false)).toBe('QUOTA_EXCEEDED');
+    expect(classifyProviderLimitMessage(body + ' ' + label + '400', false)).toBe('QUOTA_EXCEEDED');
   });
 });
 
@@ -257,6 +319,35 @@ describe('redactSensitiveText', () => {
     });
   });
 
+  it.each([
+    [404, '{"code":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"code":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"type":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"type":"model_not_found"}}', 'model_unavailable'],
+    [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', 'model_unavailable'],
+    [400, '400 {"code":"model_not_found"}', 'model_unavailable'],
+    [400, '400 {"type":"model_not_found"}', 'model_unavailable'],
+    [404, '400 {"code":"model_not_found"}', 'upstream-http-error'],
+    [400, '{"code":"model_not_found"}', 'model_unavailable'],
+    [400, '{"error":{"code":"model_not_found","type":"invalid_request_error"}}', 'model_unavailable'],
+    [400, '{"type":"model_not_found"}', 'model_unavailable'],
+    [400, '{"error":{"type":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"code":"route_not_found","type":"model_not_found"}', 'route_not_found'],
+    [404, '{"error":{"type":"item_not_found"}}', 'item_not_found'],
+    [404, '{"error":{"type":"route_not_found"}}', 'route_not_found'],
+    [400, '{"code":"route_not_found","type":"model_not_found"}', 'upstream-http-error'],
+    [400, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, '{"code":"item_not_found"}', 'item_not_found'],
+    [404, '{"code":"route_not_found","message":"model_not_found"}', 'route_not_found'],
+    [404, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, 'model_not_found', 'upstream-http-error'],
+    [502, '{"code":"model_not_found"}', 'upstream-http-error'],
+  ])('classifies Cindy API status %i with body %s', (status, body, reason) => {
+    expect(extractNonSecretErrorSignals(`cindy API error (${status}): ${body}`)).toEqual({
+      errorStatus: status, reason, usageLimit: false,
+    });
+  });
+
   it('preserves only explicit status and quota signals', () => {
     expect(extractNonSecretErrorSignals('Authorization: Bearer tok-401-x; upstream 500')).toEqual({
       usageLimit: false,
@@ -362,6 +453,14 @@ describe('redactSensitiveText', () => {
     expect(
       extractNonSecretErrorSignals('{"code":"origin_gateway_timeout","status":504}'),
     ).toEqual({ usageLimit: false });
+  });
+
+  it('distinguishes the inline media budget from an account budget in the same error', () => {
+    const media = 'mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    expect(extractNonSecretErrorSignals(media)).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(media.toUpperCase())).toEqual({ usageLimit: false });
+    expect(extractNonSecretErrorSignals(`${media} | account budget exceeded`)).toEqual({ usageLimit: true });
+    expect(extractNonSecretErrorSignals(`HTTP 429: ${media}`)).toEqual({ errorStatus: 429, usageLimit: false });
   });
 
   it('extracts parenthesized 404 status without matching token fragments', () => {
@@ -635,6 +734,8 @@ describe('isProviderSafetyRefusalError', () => {
       })}`,
       undefined,
     ],
+    ['Cindy API JSON safety code', 'cindy API error (400): {"error":{"code":"content_policy_violation","type":"model_not_found"}}', undefined],
+    ['Cindy API JSON safety type', 'cindy API error (404): {"error":{"code":"model_not_found","type":"content_policy_violation"}}', undefined],
     ['OpenAI JSON code', '{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Blocked"}}', undefined],
     ['Codex stream safety_violation JSON with status suffix', '{"type":"error","error":{"code":"safety_violation","message":"Output blocked"}} (HTTP 400)', undefined],
     ['Codex flattened output stream block', "OpenAI's safety system blocked the output stream (safety_violation).", undefined],

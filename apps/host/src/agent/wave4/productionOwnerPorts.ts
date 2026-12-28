@@ -1,9 +1,8 @@
-import { DL_HISTORY_QUERY_CHANNEL } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import type { DispatchHistoryQuery } from '../deviceHistoryQuery.js';
+import { DEVICE_HISTORY_AREAS, isDeviceHistoryChannel, type DispatchHistoryQuery } from '../deviceHistoryQuery.js';
 import { createAccountDeletionCommit } from './accountDeletionCommit.js';
 import { createIconPartitionRuntime, type IconPartitionPorts } from './iconPartition.js';
 import { createRecordEffects, type RecordEffectSources } from './recordEffects.js';
@@ -26,7 +25,7 @@ interface Generation {
 }
 
 export interface ProductionOwnerInputs extends Generation, Pick<Native,
-  'regional' | 'recordRecycle' | 'commitSignedOut' | 'icons' | 'localRooms' | 'discovery' | 'onClaudeModels'> {
+  'regional' | 'recordFinalization' | 'recordRecycle' | 'commitSignedOut' | 'icons' | 'localRooms' | 'discovery' | 'onClaudeModels' | 'marketBackgroundSync'> {
   current(): Generation | null;
   registerWave4OwnerPorts: Register;
   recordEffects?: RecordEffectSources;
@@ -98,8 +97,8 @@ export function createProductionOwnerPorts(inputs: ProductionOwnerInputs) {
   const dispatchHistoryQuery: DispatchHistoryQuery | undefined = deviceHistoryQuery && (async (request, input) => {
     deliver();
     const context = getDeviceLinkInvokeContext();
-    if (!context || context.sharedTask || context.channel !== DL_HISTORY_QUERY_CHANNEL) return expired();
-    const operation = deviceHistoryQuery(request)?.operation('records', DL_HISTORY_QUERY_CHANNEL) ?? expired();
+    if (!context || context.sharedTask || !isDeviceHistoryChannel(context.channel)) return expired();
+    const operation = deviceHistoryQuery(request)?.operation(DEVICE_HISTORY_AREAS[context.channel], context.channel) ?? expired();
     const result = await operation(input);
     deliver();
     return result;
@@ -119,8 +118,9 @@ export function createProductionOwnerPorts(inputs: ProductionOwnerInputs) {
     const ports: Native = {
       icons: inputs.icons, iconBinding: icons, commitSignedOut: inputs.commitSignedOut,
       regional, localRooms: inputs.localRooms, discovery: inputs.discovery, onClaudeModels: inputs.onClaudeModels,
+      marketBackgroundSync: inputs.marketBackgroundSync,
       effects: effects || recordLifecycle ? { ...effects, ...recordLifecycle } : undefined,
-      recordRecycle,
+      recordRecycle, recordFinalization: inputs.recordFinalization,
       restoreWorkspace: graph && onCompensationError ? createRestoreWorkspace(onCompensationError) : undefined,
       binding: { assertCurrent: check, close },
     };

@@ -46,6 +46,29 @@ describe('parseDefaultHandler', () => {
     expect(parseDefaultHandler('darwin', raw)).toBe('chrome');
   });
 
+  it('reads an https handler whose LaunchServices entry contains a nested dictionary', () => {
+    const raw = String.raw`
+    {
+        LSHandlerContentTag = "foo\\";
+        LSHandlerPreferredVersions =         {
+            LSHandlerRoleAll = "-";
+            LSHandlerVersionString = "0.0";
+        };
+        LSHandlerRoleAll = "com.google.Chrome";
+        LSHandlerURLScheme = http;
+    }
+    {
+        LSHandlerPreferredVersions =         {
+            LSHandlerRoleAll = "-";
+            LSHandlerVersionString = "0.0";
+        };
+        LSHandlerRoleAll = "com.microsoft.edgemac";
+        LSHandlerURLScheme = https;
+    }
+    `;
+    expect(parseDefaultHandler('darwin', raw)).toBe('edge');
+  });
+
   it('treats Safari and Firefox as other so Chrome can still be selected', () => {
     expect(parseDefaultHandler('darwin', 'com.apple.Safari')).toBe('other');
     expect(parseDefaultHandler('linux', 'firefox.desktop')).toBe('other');

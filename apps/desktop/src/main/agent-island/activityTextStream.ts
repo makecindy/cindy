@@ -1,8 +1,10 @@
 import { richAnswerText, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
-import { markdownTextPreview, streamingMarkdownPreviewText } from '../../shared/markdownPreviewText.js';
+import { countCodePoints } from '../../shared/codePointSlice.js';
+import { markdownPreviewText, streamingMarkdownPreviewText } from '../../shared/markdownPreviewText.js';
 
 export const AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH = 280;
 const ACTIVITY_SOURCE_MAX_LENGTH = 4_096;
+const MARKDOWN_PREVIEW_TRIGGER_RE = /[*_`~<>!#|&\n\r]|\](?:\(|\[)|^\s*(?:[-+] |\d+[.)] )/;
 
 type ActivityTextStreamMode = 'pending' | 'plain' | 'structured' | 'structured-extracted';
 
@@ -13,10 +15,12 @@ export interface ActivityTextStreamState {
   rawPreviewHasPendingWhitespace: boolean;
   rawPreviewHasPendingNewline: boolean;
   rawPreviewPendingLink: boolean;
+  rawPreviewSurrogateClosed: boolean;
   jsonClosingStack: Array<'}' | ']'>;
   jsonInString: boolean;
   jsonEscapePending: boolean;
   displayText: string;
+  displayTextCodePoints: number;
 }
 
 export interface ActivityTextStreamMetrics {
@@ -34,10 +38,12 @@ export function createActivityTextStreamState(): ActivityTextStreamState {
     rawPreviewHasPendingWhitespace: false,
     rawPreviewHasPendingNewline: false,
     rawPreviewPendingLink: false,
+    rawPreviewSurrogateClosed: false,
     jsonClosingStack: [],
     jsonInString: false,
     jsonEscapePending: false,
     displayText: '',
+    displayTextCodePoints: 0,
   };
 }
 
@@ -108,7 +114,7 @@ export function appendActivityTextStream(
     if (extracted) {
       state.mode = 'structured-extracted';
       if (metrics) metrics.normalizationCodeUnits += extracted.length;
-      state.displayText = normalizePlainActivityText(richAnswerText(extracted));
+      updateDisplayText(state, normalizePlainActivityText(extracted));
       releaseStructuredParserState(state);
       return state.displayText;
     }
@@ -134,7 +140,7 @@ function appendRetainedRawChunk(state: ActivityTextStreamState, chunk: string): 
 }
 
 export function normalizeActivityText(text: string): string {
-  return normalizePlainActivityText(richAnswerText(extractActivityDisplayText(text)));
+  return normalizePlainActivityText(extractActivityDisplayText(text));
 }
 
 export function normalizeRemoteActivityText(text: string, summaryFormat?: 'plain-text'): string {
@@ -158,8 +164,24 @@ function appendRawPreview(
   chunk: string,
   metrics?: ActivityTextStreamMetrics,
 ): void {
-  if (state.displayText.length >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH && !state.rawPreviewPendingLink) return;
-  if (state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH) return;
+  if (
+    (state.displayTextCodePoints >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH && !state.rawPreviewPendingLink)
+    || state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH
+  ) {
+    if (
+      chunk.length > 0
+      && !state.rawPreviewSurrogateClosed
+      && !state.rawPreviewHasPendingWhitespace
+      && endsWithHighSurrogate(state.rawPreview)
+    ) {
+      if (isLowSurrogateCodeUnit(chunk.charCodeAt(0))) {
+        if (metrics) metrics.normalizationCodeUnits += 1;
+        state.rawPreview += chunk[0];
+      }
+      state.rawPreviewSurrogateClosed = true;
+    }
+    return;
+  }
 
   for (let index = 0; index < chunk.length; index += 1) {
     if (metrics) metrics.normalizationCodeUnits += 1;
@@ -180,7 +202,16 @@ function appendRawPreview(
     }
 
     state.rawPreview += codeUnit;
-    if (state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH) return;
+    if (state.rawPreview.length >= ACTIVITY_SOURCE_MAX_LENGTH) {
+      if (isHighSurrogateCodeUnit(codeUnit.charCodeAt(0)) && index + 1 < chunk.length) {
+        if (isLowSurrogateCodeUnit(chunk.charCodeAt(index + 1))) {
+          if (metrics) metrics.normalizationCodeUnits += 1;
+          state.rawPreview += chunk[index + 1];
+        }
+        state.rawPreviewSurrogateClosed = true;
+      }
+      return;
+    }
   }
 }
 
@@ -270,36 +301,71 @@ function rawPreviewText(state: ActivityTextStreamState, changed = true): string 
     }
   }
   const readable = richAnswerText(source);
-  const projection = /[*_`~<>!#|&\n\r]|\](?:\(|\[)|^\s*(?:[-+] |\d+[.)] )/.test(readable)
+  const projection = MARKDOWN_PREVIEW_TRIGGER_RE.test(readable)
     ? streamingMarkdownPreviewText(readable)
     : { text: readable, pendingLink: false };
   state.rawPreviewPendingLink = projection.pendingLink;
-  state.displayText = boundActivityText(projection.text);
+  updateDisplayText(state, boundActivityText(projection.text));
   return state.displayText;
 }
 
+function updateDisplayText(state: ActivityTextStreamState, text: string): void {
+  state.displayText = text;
+  state.displayTextCodePoints = countCodePoints(text);
+}
+
+function isHighSurrogateCodeUnit(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogateCodeUnit(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function endsWithHighSurrogate(text: string): boolean {
+  return text.length > 0 && isHighSurrogateCodeUnit(text.charCodeAt(text.length - 1));
+}
+
 function normalizePlainActivityText(text: string): string {
-  const plain = /[*_`~<>!#|&\n\r]|\](?:\(|\[)|^\s*(?:[-+] |\d+[.)] )/.test(text) ? markdownTextPreview(text) : text;
+  const plain = MARKDOWN_PREVIEW_TRIGGER_RE.test(text)
+    ? markdownPreviewText(text, { maxChars: AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH })
+    : text;
   return boundActivityText(plain);
 }
 
 function boundActivityText(text: string): string {
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .slice(0, AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH)
-    .trim();
+  let result = '';
+  let count = 0;
+  let pendingSpace = false;
+  for (let index = 0; index < text.length && count < AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH; ) {
+    const codePoint = text.codePointAt(index)!;
+    const step = codePoint > 0xffff ? 2 : 1;
+    const char = text.slice(index, index + step);
+    index += step;
+    if (/\s/.test(char)) {
+      if (count > 0) pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace) {
+      if (count + 1 >= AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH) break;
+      result += ' ';
+      count += 1;
+      pendingSpace = false;
+    }
+    result += char;
+    count += 1;
+  }
+  return result;
 }
 
 function extractActivityDisplayText(rawText: string): string {
-  const trimmed = rawText.trim();
-  if (!trimmed || !/^[{[]/.test(trimmed)) return rawText;
+  const firstIndex = firstNonWhitespaceIndex(rawText);
+  if (firstIndex < 0) return rawText;
+  const firstChar = rawText[firstIndex];
+  if (firstChar !== '{' && firstChar !== '[') return rawText;
 
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
+    const parsed = JSON.parse(rawText.slice(firstIndex).trimEnd()) as unknown;
     return extractTextFromStructuredContent(parsed) ?? rawText;
   } catch {
     return rawText;

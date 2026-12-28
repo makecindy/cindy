@@ -78,6 +78,8 @@ vi.mock('../localDb/client/current', () => ({
                   {
                     workingDir: dbWorkingDir,
                     worktreePath: dbWorktreePath,
+                    status: 'active',
+                    remoteHostId: null,
                   },
                 ];
           },
@@ -840,6 +842,80 @@ describe('worktree restore', () => {
     expect(storeSetMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { name: 'no bound worktree_path', boundWorktreePath: () => null },
+    {
+      name: 'historical worktree_path in another repo',
+      boundWorktreePath: () => path.join(tmpRoot, 'other-repo', '.cindy-worktrees', 'witty-jepsen'),
+    },
+  ])('reports gone for a missing unowned managed worktree ($name) when baseRepo exists', async ({ boundWorktreePath }) => {
+    dbWorktreePath = boundWorktreePath();
+
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('gone');
+
+    expect(gitExecMock).not.toHaveBeenCalled();
+    expect(storeSetMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps retry for an unowned managed path when baseRepo is absent, only a subdirectory is missing, or the path is a file', async () => {
+    dbWorktreePath = null;
+
+    fsSync.writeFileSync(wtPath, 'not-a-directory');
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+    fsSync.rmSync(wtPath, { force: true });
+
+    fsSync.mkdirSync(wtPath, { recursive: true });
+    const missingSubdir = path.join(wtPath, 'packages', 'missing');
+    dbWorkingDir = missingSubdir;
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', missingSubdir)).resolves.toBe('retry');
+    dbWorkingDir = wtPath;
+    fsSync.rmSync(wtPath, { recursive: true, force: true });
+
+    fsSync.rmSync(baseRepo, { recursive: true, force: true });
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+  });
+
+  it('keeps retry for an unowned managed path while recycle is transitioning or unreadable, and reports gone once removed', async () => {
+    dbWorktreePath = null;
+    const id = worktreeResourceId(await physicalWorktreeKey(wtPath));
+    const journal = path.join(recycleJournalRoot(), `${id}.json`);
+    fsSync.mkdirSync(path.dirname(journal), { recursive: true });
+    const makeRecord = (phase: 'removing' | 'restoring' | 'removed') => JSON.stringify({
+      version: 1,
+      id,
+      generation: 'gen-1',
+      meta: {
+        sessionId: 'deleted-owner',
+        name: 'wt1',
+        path: wtPath,
+        baseRepo,
+        branch: 'cindy/wt1',
+        createdAt: '2026-12-15T00:00:00.000Z',
+      },
+      requestedAt: '2026-12-15T00:00:00.000Z',
+      phase,
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
+
+    try {
+      for (const content of [makeRecord('removing'), makeRecord('restoring'), '{"version":1,"phase":']) {
+        fsSync.writeFileSync(journal, content);
+        await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      }
+
+      fsSync.mkdirSync(wtPath, { recursive: true });
+      fsSync.writeFileSync(journal, makeRecord('removing'));
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+      fsSync.rmSync(wtPath, { recursive: true, force: true });
+
+      fsSync.writeFileSync(journal, makeRecord('removed'));
+      await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('gone');
+    } finally {
+      fsSync.rmSync(journal, { force: true });
+    }
+  });
+
   it('send-time check ignores deleted historical owners for a reused managed path', async () => {
     fsSync.mkdirSync(wtPath, { recursive: true });
     dbWorktreePath = null;
@@ -1030,6 +1106,49 @@ describe('worktree restore', () => {
     const calls = gitExecMock.mock.calls.map(argsOf);
     expect(calls.filter((args) => args[0] === '-c' && args[3] === 'add')).toHaveLength(1);
     expect(storeSetMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the snapshot when another card sees the newly created worktree', async () => {
+    const preview = path.join(wtPath, 'preview.txt');
+    let releaseApply!: () => void;
+    let signalApplyStarted!: () => void;
+    const applyStarted = new Promise<void>((resolve) => {
+      signalApplyStarted = resolve;
+    });
+    const applyRelease = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    gitExecMock.mockImplementation(async (args: string[]) => {
+      if (args[0] === 'rev-parse' && args.includes('refs/heads/cindy/wt1')) {
+        return { stdout: 'deadbeef\n', stderr: '' };
+      }
+      if (args[0] === 'rev-parse' && args.includes('refs/xdt/snapshots/s1')) {
+        return { stdout: `${SHA}\n`, stderr: '' };
+      }
+      if (args[0] === '-c' && args[2] === 'worktree' && args[3] === 'add') {
+        fsSync.mkdirSync(wtPath, { recursive: true });
+      }
+      if (args[0] === 'stash' && args[1] === 'apply') {
+        signalApplyStarted();
+        await applyRelease;
+        fsSync.writeFileSync(preview, 'restored');
+      }
+      return { stdout: '', stderr: '' };
+    });
+
+    const first = await mod.prepareMissingWorkspaceRestore('s1');
+    expect(first).not.toBeNull();
+    const restoring = first!();
+    await applyStarted;
+    const second = await mod.prepareMissingWorkspaceRestore('s1');
+    const readPreview = () => fsSync.existsSync(preview) ? fsSync.readFileSync(preview, 'utf8') : 'missing';
+    const delivered = Promise.resolve(second?.()).then(readPreview);
+    releaseApply();
+    await expect(restoring).resolves.toBe(true);
+    await expect(delivered).resolves.toBe('restored');
+    await expect(mod.prepareMissingWorkspaceRestore('s1')).resolves.toBeNull();
+    const calls = gitExecMock.mock.calls.map(argsOf);
+    expect(calls.filter(args => args[0] === 'stash' && args[1] === 'apply')).toHaveLength(1);
   });
 
   it('concurrent send-time restores wait for snapshot apply before allowing either send', async () => {

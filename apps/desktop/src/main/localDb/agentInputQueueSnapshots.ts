@@ -6,6 +6,7 @@ import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot }
 import { agentInputQueueSnapshots, messages, sessions } from './schema';
 import { createLogger } from '../logger';
 import {
+  isUncertainPeerSteerItem,
   sanitizeQueuedMessageForPersistence,
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
@@ -16,6 +17,7 @@ import {
   isLocalTaskActionRestorableItem,
   isPersistedLocalTaskActionAuth,
   localTaskActionAuthDigest,
+  restoreLocalTaskActionAuth,
   type PersistedLocalTaskActionAuth,
 } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -60,6 +62,30 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
     return;
   }
   return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
+}
+
+function isQueuedMessageShape(value: unknown): value is AgentInputQueuedMessage {
+  if (!value || typeof value !== 'object') return false;
+  const msg = value as AgentInputQueuedMessage;
+  return (
+    typeof msg.clientId === 'string' && msg.clientId.length > 0 &&
+    typeof msg.text === 'string' &&
+    typeof msg.persistedContent === 'string' &&
+    !!msg.chatMessage && typeof msg.chatMessage === 'object' &&
+    !!msg.createOpts && typeof msg.createOpts === 'object'
+  );
+}
+
+function isAcpQueuedSnapshotItem(value: unknown): boolean {
+  return isQueuedMessageShape(value) && value.createOpts.agentKind === 'acp';
+}
+
+function readDeliveryReceiptPendingItem(value: unknown): AgentInputQueueSnapshotItem | undefined {
+  const item = readSnapshotItem(value);
+  if (item) return item;
+  return isAcpQueuedSnapshotItem(value)
+    ? withoutSnapshotMetadata(value as AgentInputQueueSnapshotItem) as AgentInputQueueSnapshotItem
+    : undefined;
 }
 
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
@@ -159,10 +185,14 @@ async function flushCancellations(owner: CurrentDbClientSnapshot, sessionId: str
   for (const [clientId, expiry] of intents) {
     assertQueueOwner(owner);
     const now = Date.now();
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     await writeSnapshotQuery(owner, owner.client.drizzle.insert(messages).values({
       id: randomUUID(), sessionId, clientId, role: 'message_tombstone',
       content: expiry ? JSON.stringify({ state: 'expired', ...expiry }) : 'null', createdAt: now, rewindAt: now,
     }).onConflictDoNothing(), check);
+    await writeSnapshotQuery(owner, owner.client.drizzle.update(sessions).set({ listMessageCount: null })
+      .where(eq(sessions.id, sessionId)), check);
     intents.delete(clientId);
   }
   if (!intents.size) pendingCancellations.delete(key);
@@ -253,12 +283,15 @@ export async function readInputDeliveryReceipts(
   const unsent = new Set<string>();
   const provisional = new Set<string>();
   for (const value of raw) {
-    const item = readSnapshotItem(value);
-    if (!item) continue;
+    const item = readDeliveryReceiptPendingItem(value);
+    if (!item || isUncertainPeerSteerItem(item)) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
     if (item.origin?.kind === 'orca' && (item.orcaBatchDispatch === 'preparing' || item.orcaBatchDispatch === 'unconfirmed')) {
       provisional.add(item.clientId);
+      if (Array.isArray(item.mergedDeliveryClientIds)) {
+        for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') provisional.add(id);
+      }
     }
     if (Array.isArray(item.mergedDeliveryClientIds)) {
       for (const id of item.mergedDeliveryClientIds) if (typeof id === 'string') ids.add(id);
@@ -378,10 +411,18 @@ export function saveAgentInputQueueSnapshot(
         }), beforeCommit);
       const mergedIds = new Set(persistableItems.flatMap(item =>
         Array.isArray(item.mergedDeliveryClientIds) ? item.mergedDeliveryClientIds.filter(id => typeof id === 'string' && id !== item.clientId) : []));
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
+      }
       for (const clientId of mergedIds) {
         assertQueueOwner(owner);
         await writeSnapshotQuery(owner, db.insert(messages).values({ id: randomUUID(), sessionId, clientId,
           role: 'message_tombstone', content: 'null', createdAt: now, rewindAt: now }).onConflictDoNothing(), beforeCommit);
+      }
+      if (mergedIds.size > 0) {
+        await writeSnapshotQuery(owner, db.update(sessions).set({ listMessageCount: null })
+          .where(eq(sessions.id, sessionId)), beforeCommit);
       }
     } catch (err) {
       log.warn('saveAgentInputQueueSnapshot failed', {
@@ -474,8 +515,9 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            AND json_type(item.value, '$.chatMessage') = 'object'
            AND json_type(item.value, '$.createOpts') = 'object'
            AND json_extract(item.value, '$.createOpts.agentKind')
-               IN ('claude-code', 'codex', 'pi')
+               IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
+           AND COALESCE(json_extract(item.value, '$.orcaPeerDelivery.steerState'), '') <> 'uncertain'
          ELSE 0 END
        )
        AND NOT EXISTS (
@@ -528,7 +570,7 @@ export async function loadAgentInputQueueSnapshotCounts(
                       AND json_type(snapshot_item.value, '$.chatMessage') = 'object'
                       AND json_type(snapshot_item.value, '$.createOpts') = 'object'
                       AND json_extract(snapshot_item.value, '$.createOpts.agentKind')
-                          IN ('claude-code', 'codex', 'pi')
+                          IN ('claude-code', 'codex', 'pi', 'acp')
                       AND COALESCE(
                         json_extract(snapshot_item.value, '$.origin.kind'),
                         ''
@@ -576,18 +618,12 @@ export async function loadAgentInputQueueSnapshotCounts(
 }
 
 export function isRestorableQueuedMessage(value: unknown, scope?: 'network-recovery'): value is AgentInputQueuedMessage {
-  if (!value || typeof value !== 'object') return false;
-  const msg = value as AgentInputQueuedMessage;
+  if (!isQueuedMessageShape(value)) return false;
   return (
-    typeof msg.clientId === 'string' && msg.clientId.length > 0 &&
-    typeof msg.text === 'string' &&
-    typeof msg.persistedContent === 'string' &&
-    !!msg.chatMessage && typeof msg.chatMessage === 'object' &&
-    !!msg.createOpts && typeof msg.createOpts === 'object' &&
-    (msg.createOpts.agentKind === 'claude-code' ||
-      msg.createOpts.agentKind === 'codex' ||
-      msg.createOpts.agentKind === 'pi' ||
-      (scope === 'network-recovery' && msg.createOpts.agentKind === 'acp'))
+    value.createOpts.agentKind === 'claude-code' ||
+    value.createOpts.agentKind === 'codex' ||
+    value.createOpts.agentKind === 'pi' ||
+    (value.createOpts.agentKind === 'acp' && (scope === undefined || scope === 'network-recovery'))
   );
 }
 
@@ -704,11 +740,7 @@ export async function loadAgentInputQueueSnapshotState(
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
-    const localTaskActionAuth = candidateAuth
-      && isLocalTaskActionRestorableItem(item)
-      && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
-      ? candidateAuth
-      : undefined;
+    const localTaskActionAuth = candidateAuth && restoreLocalTaskActionAuth(sessionId, item, candidateAuth);
     return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
       ? {
           ...item,
@@ -720,6 +752,8 @@ export async function loadAgentInputQueueSnapshotState(
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
+  const droppedAcpItems = parsed.filter(value =>
+    !readSnapshotItem(value) && isAcpQueuedSnapshotItem(value)).length;
   const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
@@ -730,11 +764,20 @@ export async function loadAgentInputQueueSnapshotState(
       dropped: malformedCount,
     });
   }
-  if (sanitized.some((item, index) => item !== validItems[index])) {
+  const strippedLegacyBodies = sanitized.some((item, index) => item !== validItems[index]);
+  if (strippedLegacyBodies) {
     log.warn('stripped trusted session reference bodies from legacy queue snapshot', {
       sessionId,
       items: items.length,
     });
+  }
+  if (droppedAcpItems > 0) {
+    log.info('dropped non-restorable ACP queue items from restored snapshot', {
+      sessionId,
+      dropped: droppedAcpItems,
+    });
+  }
+  if (strippedLegacyBodies || droppedAcpItems > 0) {
     if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser).catch(() => undefined);
   }
   return attachDbClient(
@@ -742,6 +785,42 @@ export async function loadAgentInputQueueSnapshotState(
       ? { items, orcaReportsStopped, queuePausedByUser: true }
       : { items, orcaReportsStopped },
   );
+}
+
+export type PersistedInputReceiptState = 'accepted' | 'removed' | 'absent';
+
+export async function readPersistedInputReceiptStates(
+  sessionId: string,
+  clientIds: string[],
+): Promise<Map<string, PersistedInputReceiptState>> {
+  const result = new Map<string, PersistedInputReceiptState>();
+  if (clientIds.length === 0) return result;
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select({
+      clientId: messages.clientId,
+      role: messages.role,
+      rewindAt: messages.rewindAt,
+      cleared: sql<number>`coalesce(${messages.createdAt} <= (
+        select ${sessions.clearedAt} from ${sessions} where ${sessions.id} = ${sessionId}
+      ), 0)`,
+    })
+    .from(messages)
+    .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds)));
+  for (const row of rows) {
+    if (!row.clientId) continue;
+    const isRemoved = row.role !== 'user' || row.rewindAt !== null || row.cleared === 1;
+    const prev = result.get(row.clientId);
+    if (isRemoved) {
+      result.set(row.clientId, 'removed');
+    } else if (prev !== 'removed') {
+      result.set(row.clientId, 'accepted');
+    }
+  }
+  for (const clientId of clientIds) {
+    if (!result.has(clientId)) result.set(clientId, 'absent');
+  }
+  return result;
 }
 
 export async function getPersistedInputClientIds(

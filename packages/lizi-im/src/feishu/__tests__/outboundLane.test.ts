@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 const larkMocks = vi.hoisted(() => {
   const request = vi.fn<(...args: unknown[]) => Promise<{ code: number; data?: { items?: unknown[]; has_more?: boolean } }>>(async () => ({ code: 0 }));
@@ -20,7 +25,7 @@ const larkMocks = vi.hoisted(() => {
         path: unknown;
         data: unknown;
       },
-    ): Promise<{ data: { message_id: string; thread_id?: string } }> {
+    ): Promise<{ code?: number; data: { message_id: string; thread_id?: string; chat_id?: string } }> {
       replyOwners.push(this);
       void payload;
       return Promise.resolve({ data: { message_id: 'om_replied', thread_id: 'omt_r1' } });
@@ -61,7 +66,11 @@ const larkMocks = vi.hoisted(() => {
       return Promise.resolve({ data: { items: [] } });
     },
   );
-  return { request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
+  const createFile = vi.fn(async (payload: { data: { file: Buffer; file_name: string } }): Promise<{ file_key?: string } | null> => {
+    void payload;
+    return { file_key: 'file_full' };
+  });
+  return { createFile, request, list, create, reply, deleteMessage, getMessage, patch, replyOwners, getOwners, deleteOwners };
 });
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
@@ -80,7 +89,7 @@ vi.mock('@larksuiteoapi/node-sdk', () => ({
         messageReaction: { create: vi.fn(), delete: vi.fn() },
         image: { create: vi.fn() },
       },
-      file: { create: vi.fn() },
+      file: { create: larkMocks.createFile },
     };
   },
   Domain: { Feishu: 'feishu-domain', Lark: 'lark-domain' },
@@ -124,6 +133,28 @@ describe('feishu outbound lane routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rebindFresh();
+  });
+
+  it('threads the first progress reply and routes independent question and approval cards by receipt', async () => {
+    const a = 'feishu-root:om_a:oc_dm';
+    const b = 'feishu-root:om_b:oc_dm';
+    const progress = await start('ou_owner', 'progress', { threadTs: a });
+    await progress.finalize('answer');
+    await outbound.sendText('ou_owner', 'follow-up', { threadTs: b });
+    for (const [scope, body] of [[a, 'question'], [b, 'approval']] as const) {
+      larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_' + body } });
+      await outbound.sendInteractive('ou_owner', { body, buttons: [] }, { threadTs: scope });
+    }
+    expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+      ['om_a', 'om_b', 'om_a', 'om_b'].map(message_id => ({ path: { message_id }, data: { reply_in_thread: true } })),
+    );
+    expect(outbound.resolveCardLane('om_approval', 'oc_dm')).toBe(b);
+    expect(outbound.resolveCardLane('om_question', 'oc_dm')).toBe(a);
+    expect(outbound.resolveCardLane('om_question', 'oc_other')).toBeNull();
+    await expect(outbound.sendText('ou_other', 'wrong user', { threadTs: a })).rejects.toThrow();
+    outbound.bindClient(otherCreds);
+    expect(outbound.resolveCardLane('om_question', 'oc_dm')).toBeNull();
+    expect(larkMocks.create).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -543,6 +574,146 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.reply).not.toHaveBeenCalled();
   });
 
+  describe('授权卡片完整、原样显示命令', () => {
+    const cardSpec = (full: string) => {
+      const text = `${full.slice(0, 800)}…`;
+      return {
+        title: 'Approve',
+        body: `**Params**\n\`\`\`\n${text}\n\`\`\``,
+        buttons: [{ id: 'allow', label: 'Allow' }],
+        verbatim: { text, full },
+      };
+    };
+    const messageOf = (call: unknown[]) => (call[0] as { data: { msg_type: string; content: string; receive_id?: string } }).data;
+
+    it.each([
+      `echo ${'x'.repeat(1500)} **end**`,
+      `cat <<E\n\`\`\`\n${'x'.repeat(1500)} **end** \`date\`\nE`,
+    ])('先把完整命令发到机器人所属用户的私聊 %#', async (full) => {
+      outbound.pushReplyAnchor('g/oc_g', 'om_t');
+      await outbound.sendInteractive('g/oc_g', cardSpec(full), { deliverToOwnerDm: true, ownerDmNote: 'From group' });
+      const sent = [...larkMocks.create.mock.calls, ...larkMocks.reply.mock.calls].map(messageOf);
+      expect(sent.map((m) => m.receive_id)).toEqual(['ou_owner', undefined]);
+      const complete = JSON.parse(sent[0]!.content) as { elements: Array<{ tag: string; text?: { content: string } }> };
+      expect(complete.elements.some((el) => el.text?.content.includes(full))).toBe(true);
+      expect(complete.elements.some((el) => el.tag === 'action')).toBe(false);
+      expect(sent[1]!.content).toContain('"action"');
+      expect(larkMocks.reply.mock.calls[0]![0].path).toEqual({ message_id: 'om_created' });
+    });
+
+    it('两个超长授权交错发送时, 每张卡片都回复自己的完整命令', async () => {
+      const complete = new Map<string, string>();
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const post = larkMocks.create.getMockImplementation()!;
+      larkMocks.create.mockImplementation(async (payload) => {
+        const id = `om_full_${complete.size}`;
+        complete.set(id, payload.data.content);
+        if (complete.size === 1) await held;
+        return { data: { message_id: id } };
+      });
+      const send = (name: string) => outbound.sendInteractive('g/oc_g', {
+        ...cardSpec('x'.repeat(1500) + name), title: name,
+      }, { deliverToOwnerDm: true });
+      try {
+        const first = send('A');
+        await send('B');
+        release();
+        await first;
+      } finally { larkMocks.create.mockImplementation(post); }
+      const cards = larkMocks.reply.mock.calls.map(([payload]) => payload as { path: { message_id: string }; data: { content: string } });
+      expect(cards).toHaveLength(2);
+      for (const [card, name] of [[cards[0]!, 'B'], [cards[1]!, 'A']] as const) {
+        expect(card.data.content).toContain(`**${name}**`);
+        expect(complete.get(card.path.message_id)).toContain(`x${name}`);
+      }
+    });
+
+    it('话题里的卡片, 完整命令发到同一个话题', async () => {
+      outbound.pushReplyAnchor('g/oc_g/omt_t1', 'om_t');
+      await outbound.sendInteractive('g/oc_g/omt_t1', cardSpec('x'.repeat(1500)));
+      expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+        ['om_t', 'om_replied'].map((message_id) => ({ path: { message_id } })),
+      );
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    });
+
+    it('私聊话题里的卡片回复完整命令时留在同一个话题', async () => {
+      await outbound.sendInteractive('ou_owner', cardSpec('x'.repeat(1500)), { threadTs: 'feishu-root:om_root:oc_dm' });
+      expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject(
+        ['om_root', 'om_replied'].map((message_id) => ({ path: { message_id }, data: { reply_in_thread: true } })),
+      );
+    });
+
+    it('一张卡片放不下时发文件', async () => {
+      const full = '长'.repeat(20_000);
+      await outbound.sendInteractive('g/oc_g', cardSpec(full), { deliverToOwnerDm: true });
+      expect(larkMocks.createFile.mock.calls[0]![0].data.file.toString('utf8')).toBe(full);
+      expect(larkMocks.create.mock.calls.map(messageOf).map((m) => [m.receive_id, m.msg_type])).toEqual([['ou_owner', 'file']]);
+      expect(larkMocks.reply.mock.calls.map(([payload]) => payload)).toMatchObject([
+        { path: { message_id: 'om_created' }, data: { msg_type: 'interactive' } },
+      ]);
+    });
+
+    it('完整命令没发出去时不发卡片', async () => {
+      larkMocks.create.mockRejectedValueOnce(new Error('send failed'));
+      await expect(outbound.sendInteractive('ou_owner', cardSpec('x'.repeat(1500)))).rejects.toThrow('send failed');
+      expect(larkMocks.create).toHaveBeenCalledTimes(1);
+      larkMocks.create.mockClear();
+      larkMocks.createFile.mockResolvedValueOnce(null);
+      await expect(outbound.sendInteractive('ou_owner', cardSpec('x'.repeat(40_000)))).rejects.toThrow();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    });
+
+    it('完整命令发出后所属用户换了, 就不再发卡片', async () => {
+      const { firstAllowed } = await import('../ownerGuard.js');
+      const owner = vi.mocked(firstAllowed);
+      larkMocks.create.mockImplementationOnce(async () => {
+        owner.mockReturnValue('ou_other');
+        return { data: { message_id: 'om_full' } };
+      });
+      try {
+        await expect(outbound.sendInteractive('g/oc_g', cardSpec('x'.repeat(1500)), { deliverToOwnerDm: true })).rejects.toThrow();
+        expect(larkMocks.create).toHaveBeenCalledTimes(1);
+      } finally { owner.mockReturnValue('ou_owner'); }
+    });
+
+    it('上传完整命令时所属用户换了, 文件和卡片都不再发', async () => {
+      const { firstAllowed } = await import('../ownerGuard.js');
+      const owner = vi.mocked(firstAllowed);
+      larkMocks.createFile.mockImplementationOnce(async () => {
+        owner.mockReturnValue('ou_other');
+        return { file_key: 'file_full' };
+      });
+      try {
+        await expect(outbound.sendInteractive('g/oc_g', cardSpec('x'.repeat(40_000)), { deliverToOwnerDm: true })).rejects.toThrow();
+        expect(larkMocks.createFile).toHaveBeenCalledTimes(1);
+        expect(larkMocks.create).not.toHaveBeenCalled();
+      } finally { owner.mockReturnValue('ou_owner'); }
+    });
+
+    it('私聊话题的短命令卡片发出前所属用户换了, 就不再发', async () => {
+      const { firstAllowed } = await import('../ownerGuard.js');
+      const owner = vi.mocked(firstAllowed);
+      try {
+        const sending = outbound.sendInteractive('ou_owner', {
+          ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+        }, { threadTs: 'feishu-root:om_root:oc_p2p' });
+        owner.mockReturnValue('ou_other');
+        await expect(sending).rejects.toThrow();
+        expect(larkMocks.reply).not.toHaveBeenCalled();
+        expect(larkMocks.create).not.toHaveBeenCalled();
+      } finally { owner.mockReturnValue('ou_owner'); }
+    });
+
+    it('命令能完整显示时只发卡片', async () => {
+      await outbound.sendInteractive('ou_owner', {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      });
+      expect(larkMocks.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('ignores deliverToOwnerDm for non-lane userIds', async () => {
     expect(outbound.routesOwnerDmCard('g/oc_g')).toBe(true);
     expect(outbound.routesOwnerDmCard('ou_dm_user')).toBe(false);
@@ -556,6 +727,29 @@ describe('feishu outbound lane routing', () => {
         data: expect.objectContaining({ receive_id: 'ou_dm_user' }),
       }),
     );
+  });
+
+  it.each(['media', 'file'])('resolves %s video only from the exact parent and topic', async (msg_type) => {
+    const parent = {
+      message_id: 'om_parent', chat_id: 'oc_group1', thread_id: 'omt_topic', msg_type,
+      body: { content: JSON.stringify({ file_key: 'file_clip', file_name: 'clip.MP4', image_key: 'img_cover' }) },
+    };
+    const resolve = () => outbound.resolveTopicVideo('om_parent', 'oc_group1', 'omt_topic');
+    larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [parent] } });
+    expect((await resolve())?.attachments).toEqual([
+      { kind: 'file', messageId: 'om_parent', fileKey: 'file_clip', fileName: 'clip.MP4', video: true },
+    ]);
+    for (const change of [
+      { message_id: 'om_other' }, { chat_id: 'oc_other' }, { thread_id: 'omt_other' },
+      { deleted: true }, { msg_type: 'merge_forward' }, { msg_type: 'image' },
+      { msg_type: 'file', body: { content: JSON.stringify({ file_key: 'file_doc', file_name: 'notes.pdf' }) } },
+      { body: { content: '{}' } },
+    ]) {
+      larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [{ ...parent, ...change }] } });
+      expect(await resolve()).toBeNull();
+    }
+    larkMocks.getMessage.mockResolvedValueOnce({ code: 99991672 });
+    expect(await resolve()).toBeNull();
   });
 
   it('resolves an exact reply message from the same chat', async () => {
@@ -635,47 +829,60 @@ describe('feishu outbound lane routing', () => {
     });
   });
 
-  it('expands only descendants of the requested merged forward and preserves image ownership', async () => {
+  it('expands only descendants of the requested merged forward and binds attachments to outer envelope', async () => {
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_foreign', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"private"}' } },
       { message_id: 'om_bundle', chat_id: 'oc_group1', msg_type: 'merge_forward', body: { content: 'Merged and Forwarded Message' } },
-      { message_id: 'om_text', upper_message_id: 'om_bundle', msg_type: 'text', body: { content: '{"text":"first"}' }, sender: { sender_type: 'user', sender_name: 'Alice' } },
-      { message_id: 'om_nested', upper_message_id: 'om_bundle', msg_type: 'merge_forward' },
-      { message_id: 'om_image', upper_message_id: 'om_nested', msg_type: 'image', body: { content: '{"image_key":"img_child"}' } },
+      { message_id: 'om_text', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"first"}' }, sender: { sender_type: 'user', sender_name: 'Alice' } },
+      { message_id: 'om_nested', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'merge_forward' },
+      { message_id: 'om_image', upper_message_id: 'om_nested', chat_id: 'oc_third', msg_type: 'image', body: { content: '{"image_key":"img_child"}' } },
+      { message_id: 'om_post', upper_message_id: 'om_nested', chat_id: 'oc_third', msg_type: 'post', body: { content: JSON.stringify({ title: '', content: [[{ tag: 'img', image_key: 'img_post' }]] }) } },
+      { message_id: 'om_file', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'file', body: { content: JSON.stringify({ file_key: 'file_k', file_name: 'spec.pdf' }) } },
+      { message_id: 'om_media', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'media', body: { content: JSON.stringify({ file_key: 'vid_k', file_name: 'clip.mp4' }) } },
       { message_id: 'om_deleted', upper_message_id: 'om_bundle', deleted: true, msg_type: 'text', body: { content: '{"text":"deleted"}' } },
       { message_id: 'om_unrelated', upper_message_id: 'om_elsewhere', msg_type: 'text', body: { content: '{"text":"unrelated"}' } },
       { message_id: 'om_cross_chat', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"cross-chat"}' } },
     ] } });
     const result = await outbound.resolveReplyMessage('om_bundle', 'oc_group1');
-    expect(result?.replyContext.text).toBe('[合并转发消息]\n[Alice] first\n[user] [合并转发消息]\n[user] [图片]\n[user] cross-chat');
-    expect(result?.attachments).toEqual([{ kind: 'image', imageKey: 'img_child', messageId: 'om_image' }]);
+    expect(result?.replyContext.text).toBe(
+      '[合并转发消息]\n[Alice] first\n[user] [合并转发消息]\n[user] [图片]\n[user] [图片]\n[user] [文件: spec.pdf]\n[user] [文件: clip.mp4]\n[user] cross-chat',
+    );
+    expect(result?.attachments).toEqual([
+      { kind: 'image', imageKey: 'img_child', messageId: 'om_bundle' },
+      { kind: 'image', imageKey: 'img_post', messageId: 'om_bundle' },
+      { kind: 'file', fileKey: 'file_k', fileName: 'spec.pdf', messageId: 'om_bundle' },
+      { kind: 'file', fileKey: 'vid_k', fileName: 'clip.mp4', video: true, messageId: 'om_bundle' },
+    ]);
   });
 
-  it('expands nested envelopes whose descendants require another read', async () => {
+  it('expands nested envelopes whose descendants require another read and keeps outer messageId', async () => {
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_bundle', chat_id: 'oc_group1', msg_type: 'merge_forward' },
-      { message_id: 'om_nested', upper_message_id: 'om_bundle', msg_type: 'merge_forward' },
+      { message_id: 'om_nested', upper_message_id: 'om_bundle', chat_id: 'oc_other', msg_type: 'merge_forward' },
     ] } });
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
-      { message_id: 'om_nested', msg_type: 'merge_forward' },
-      { message_id: 'om_child', upper_message_id: 'om_nested', msg_type: 'text', body: { content: '{"text":"nested content"}' } },
+      { message_id: 'om_nested', chat_id: 'oc_other', msg_type: 'merge_forward' },
+      { message_id: 'om_child', upper_message_id: 'om_nested', chat_id: 'oc_other', msg_type: 'text', body: { content: '{"text":"nested content"}' } },
+      { message_id: 'om_child_img', upper_message_id: 'om_nested', chat_id: 'oc_other', msg_type: 'image', body: { content: '{"image_key":"img_nested"}' } },
     ] } });
-    expect((await outbound.resolveReplyMessage('om_bundle', 'oc_group1'))?.replyContext.text).toContain('nested content');
+    const resolved = await outbound.resolveReplyMessage('om_bundle', 'oc_group1');
+    expect(resolved?.replyContext.text).toContain('nested content');
+    expect(resolved?.attachments).toEqual([{ kind: 'image', imageKey: 'img_nested', messageId: 'om_bundle' }]);
   });
 
-  it('includes merged-forward text and child resource ownership in group history', async () => {
+  it('includes merged-forward text and binds cross-chat child resources to outer envelope in group history', async () => {
     larkMocks.list.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_history', chat_id: 'oc_group1', thread_id: '', msg_type: 'merge_forward', body: { content: 'Merged and Forwarded Message' } },
     ] } });
     larkMocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [
       { message_id: 'om_history', chat_id: 'oc_group1', msg_type: 'merge_forward' },
-      { message_id: 'om_child', upper_message_id: 'om_history', msg_type: 'image', body: { content: '{"image_key":"img_history"}' } },
+      { message_id: 'om_child', upper_message_id: 'om_history', chat_id: 'oc_other', msg_type: 'image', body: { content: '{"image_key":"img_history"}' } },
     ] } });
     const page = await outbound.fetchChatHistoryPage({ chatId: 'oc_group1' });
     expect(page.messages).toHaveLength(1);
     expect(page.messages[0]).toMatchObject({
       messageId: 'om_history', text: '[合并转发消息]\n[user] [图片]',
-      attachments: [{ kind: 'image', imageKey: 'img_history', messageId: 'om_child' }],
+      attachments: [{ kind: 'image', imageKey: 'img_history', messageId: 'om_history' }],
     });
   });
 
@@ -1357,6 +1564,80 @@ describe('private notification topic output', () => {
     write: (key: string, value: string) => { stored.set(key, value); return true; },
   } } as IMHost;
   beforeEach(() => { vi.clearAllMocks(); stored.clear(); getScope().host = host; rebindFresh(); });
+
+  it.each([true, false])('rejects explicit replies outside the requested topic before POST (plain=%s)', async plain => {
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [
+      { message_id: 'om_other', chat_id: 'oc_private', thread_id: 'omt_other' },
+    ] } });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'topic answer', {
+      plain, replyToMessageId: 'om_other', assertCurrent: () => undefined,
+    })).rejects.toThrow();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['wrong-chat', 'missing-thread', 'deleted', 'missing', 'rejected', 'network'] as const)(
+    'fails closed when explicit topic reply lookup is %s', async shape => {
+      const message = { message_id: 'om_anchor', chat_id: 'oc_private', thread_id: 'omt_private',
+        ...(shape === 'wrong-chat' ? { chat_id: 'oc_other' } : {}),
+        ...(shape === 'missing-thread' ? { thread_id: undefined } : {}),
+        ...(shape === 'deleted' ? { deleted: true } : {}) };
+      if (shape === 'network') larkMocks.getMessage.mockRejectedValueOnce(new Error('lookup failed'));
+      else larkMocks.getMessage.mockResolvedValueOnce({ code: shape === 'rejected' ? 999 : 0,
+        data: { items: shape === 'missing' ? [] : [message] } });
+      await expect(outbound.sendProactiveText('feishu-topic:om_root:omt_private:oc_private', 'answer', {
+        plain: true, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+      })).rejects.toThrow();
+      expect(larkMocks.reply).not.toHaveBeenCalled();
+      expect(larkMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['revoked', 'rebound'] as const)('blocks topic replies when %s during lookup', async shape => {
+    let revoked = false;
+    larkMocks.getMessage.mockImplementationOnce(async () => {
+      if (shape === 'revoked') revoked = true;
+      else outbound.bindClient(otherCreds);
+      return { data: { items: [{ message_id: 'om_anchor', chat_id: 'oc_private', thread_id: 'omt_private' }] } };
+    });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'answer', {
+      plain: true, replyToMessageId: 'om_anchor',
+      assertCurrent: () => { if (revoked) throw new Error('Task stopped'); },
+    })).rejects.toThrow();
+    expect(larkMocks.reply).not.toHaveBeenCalled();
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('preserves explicit same-topic replies and verifies their receipts (plain=%s)', async plain => {
+    const location = { chat_id: 'oc_private', thread_id: 'omt_private' };
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    larkMocks.reply.mockResolvedValueOnce({ data: { ...location, message_id: 'om_answer' } });
+    await expect(outbound.sendProactiveText('g/oc_private/omt_private', 'answer', {
+      plain, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+    })).resolves.toEqual({ messageId: 'om_answer' });
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+    });
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['wrong-topic', 'lookup', 'unsupported'] as const)('enforces explicit topic reply receipts without fallback (%s)', async shape => {
+    const location = { chat_id: 'oc_private', thread_id: 'omt_private' };
+    larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location, message_id: 'om_anchor' }] } });
+    larkMocks.reply.mockResolvedValueOnce({ code: shape === 'unsupported' ? 230072 : 0,
+      data: shape === 'unsupported' ? { message_id: '' } : { message_id: 'om_answer' } });
+    if (shape !== 'unsupported') larkMocks.getMessage.mockResolvedValueOnce({ data: { items: [{ ...location,
+      message_id: 'om_answer', ...(shape === 'wrong-topic' ? { thread_id: 'omt_other' } : {}) }] } });
+    const sending = outbound.sendProactiveText('feishu-topic:om_root:omt_private:oc_private', 'answer', {
+      plain: false, replyToMessageId: 'om_anchor', assertCurrent: () => undefined,
+    });
+    if (shape === 'lookup') await expect(sending).resolves.toEqual({ messageId: 'om_answer' });
+    else await expect(sending).rejects.toThrow();
+    expect(larkMocks.reply).toHaveBeenCalledExactlyOnceWith({
+      path: { message_id: 'om_anchor' }, data: expect.objectContaining({ reply_in_thread: true }),
+    });
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
 
   it.each([true, false])('keeps unknown writes across restart (accepted id: %s)', async hasReceipt => {
     const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };

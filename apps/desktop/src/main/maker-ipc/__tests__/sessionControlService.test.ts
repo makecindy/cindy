@@ -37,14 +37,14 @@ it('reads the current live ACP task and a persisted child through get_session_ru
     readQueueBlock: async id => id === 'child'
       ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
-      model: 'saved', effort: 'high', permissionMode: 'ask',
+      model: 'saved', effort: 'high', fastMode: true, permissionMode: 'ask',
       providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
     } : null,
     readActivity: async id => ({
       ...await deps.getSessionActivitySnapshot(), sessionId: id,
       phase: id === 'parent' ? 'running' : 'completed', source: id === 'parent' ? 'live' : 'persisted',
     }),
-    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model' } : undefined,
+    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model', getFastMode: () => 'ultrafast' } : undefined,
     readControl: async id => ({ runtimeGeneration: 4, fallbackEnabled: true,
       ...(id === 'parent' ? { contextTokens: 49152 } : {}) }),
     ownerGuard: () => () => true, readOther: service.getSessionRuntime,
@@ -59,10 +59,10 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   try {
     expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
       turn_generation: 3, generation: 4, context_tokens: 49152, fallback_enabled: true, baseline: { model: 'saved' },
-      effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
+      effective: { harness: 'acp', model: 'running-model', effort: 'high', fast: 'ultrafast', provider_id: 'acp-plugin:_root__antigravity:agy' } });
     const child = await query('child');
     expect(child).toMatchObject({ ok: true, queue_block: { queuedMessageId: 'first' }, phase: 'completed', source: 'persisted',
-      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
+      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', fast: true, provider_id: null } });
     expect(child).not.toHaveProperty('context_tokens');
     expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   } finally {
@@ -434,7 +434,7 @@ describe('session control domain service', () => {
     },
   );
 
-  it('lets a plugin release the stop point while a session caller must own the queue', async () => {
+  it('lets a plugin resume paused messages while a session caller must own the queue', async () => {
     const { deps, service } = setup({ queueItem: item() });
     expect(await service.releaseQueueHold({ targetSessionId: 'target', callerSessionId: 'other' }))
       .toMatchObject({ ok: false, errorCode: 'NOT_AUTHORIZED' });
@@ -442,6 +442,10 @@ describe('session control domain service', () => {
     expect(await service.releaseQueueHold({ targetSessionId: 'target' }))
       .toMatchObject({ ok: true, released: true });
     expect(deps.releaseQueueHold).toHaveBeenCalledWith('target', { assertAuthorized: expect.any(Function) });
+    expect(await service.releaseQueueHold({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
+      .toMatchObject({ ok: true, released: true });
+    expect(deps.releaseQueueHold)
+      .toHaveBeenLastCalledWith('target', { assertAuthorized: expect.any(Function) }, 'queued-1');
   });
 
   it('rechecks plugin installation after the queue read and before mutation', async () => {
@@ -505,6 +509,36 @@ describe('session control domain service', () => {
         message: 'follow-up',
       }),
     ).toMatchObject({ senderBotId: 'bot-1', senderBotName: 'Cindy' });
+    expect(
+      sessionQueueOriginForDispatcher({
+        dispatcherSessionId: 'group-task',
+        dispatcherBot: { id: 'bot-1', name: 'Cindy' },
+        dispatcherGroupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-1', speakerName: 'Cindy',
+          threadRootId: 'root-1', replyAsTeammate: true },
+        message: 'follow-up',
+      }),
+    ).toEqual({
+      kind: 'session',
+      senderSessionId: 'group-task',
+      displayText: 'follow-up',
+      senderBotId: 'bot-1',
+      senderBotName: 'Cindy',
+      groupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-1', speakerName: 'Cindy',
+        threadRootId: 'root-1', replyAsTeammate: true },
+    });
+    expect(
+      sessionQueueOriginForDispatcher({
+        dispatcherSessionId: 'group-task',
+        dispatcherGroupReplyUnavailable: true,
+        message: 'follow-up',
+      }),
+    ).toMatchObject({ groupReplyUnavailable: true });
+    expect(
+      sessionQueueOriginForDispatcher({ dispatcherSessionId: 'caller', message: 'follow-up' }),
+    ).not.toHaveProperty('groupThread');
+    expect(
+      sessionQueueOriginForDispatcher({ dispatcherSessionId: 'caller', message: 'follow-up' }),
+    ).not.toHaveProperty('groupReplyUnavailable');
   });
 
   it('shares queue lifecycle while enforcing sender ownership and preserving identity', async () => {
@@ -1029,28 +1063,50 @@ describe('session control domain service', () => {
     ['a model change', { model: 'gemini-next' }],
     ['a permission-mode change', { permissionMode: 'auto' as const }],
     ['a mixed harness and permission-mode change', { harness: 'claude-code' as const, model: 'claude-opus-5-5', permissionMode: 'auto' as const }],
-  ])('reports a plugin-engine task as unsupported, not missing, for %s', async (_label, patch) => {
-    const { deps, service } = setup({ pluginEngine: true });
-    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('plugin engine') });
-    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
-    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
-  });
-
-  it.each([
     ['an explicit built-in harness switch', { harness: 'claude-code' as const, model: 'claude-opus-5-5', agentDeviceId: null }],
     ['a custom route modelGroup switch', { modelGroup: 'route-expert' }],
-  ])('allows switching a plugin-engine task off ACP via %s', async (_label, patch) => {
+  ])('allows plugin-engine task runtime updates for %s while keeping builtinSourceOnly blocked', async (_label, patch) => {
     const { deps, service } = setup({ pluginEngine: true });
     await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch }))
       .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
     expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+    expect(deps.setSessionPermissionMode).not.toHaveBeenCalled();
+
     await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch }))
+      .resolves.toMatchObject({ ok: true, status: 'applied' });
+    const { permissionMode, ...runtimePatch } = patch as { permissionMode?: string } & Record<string, unknown>;
+    if (Object.keys(runtimePatch).length > 0) {
+      expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
+        targetSessionId: 'target',
+        expectedGeneration: 0,
+        patch: runtimePatch,
+      }));
+    }
+    if (permissionMode !== undefined) {
+      expect(deps.setSessionPermissionMode).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 'target',
+        mode: permissionMode,
+      }));
+    }
+  });
+
+  it('allows switching a built-in task to harness="acp" unless builtinSourceOnly is set', async () => {
+    const { deps, service } = setup({ pluginEngine: false });
+    const acpPatch = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-4-neon',
+    };
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, builtinSourceOnly: true, patch: acpPatch }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(deps.setSessionRuntime).not.toHaveBeenCalled();
+
+    await expect(service.setSessionRuntime({ targetSessionId: 'target', expectedGeneration: 0, patch: acpPatch }))
       .resolves.toMatchObject({ ok: true, status: 'applied' });
     expect(deps.setSessionRuntime).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionId: 'target',
       expectedGeneration: 0,
-      patch,
+      patch: acpPatch,
     }));
   });
 

@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
-import { __testing, loadDocSnippet, storeCachedListing } from "@/session/fileBrowserCache";
+import { __testing, getCachedListingSync, loadDocSnippet, readCachedListing, storeCachedListing } from "@/session/fileBrowserCache";
 
 const storage = vi.hoisted(() => {
   const data = new Map<string, string>();
@@ -53,6 +53,64 @@ beforeEach(() => {
   storage.data.clear();
   __testing.listingMemory.clear();
   __testing.snippetMemory.clear();
+});
+
+it.each([true, false])("keeps the refreshed listing when a stale disk read finishes last (empty: %s)", async empty => {
+  const disk = Promise.withResolvers<string>();
+  storage.getItem.mockReturnValueOnce(disk.promise);
+  const pending = readCachedListing("scope", "/repo", "docs");
+  const current = empty ? [] : [{ name: "today.txt", relPath: "docs/today.txt", type: "file" as const, size: 5, mtimeMs: 2 }];
+  storeCachedListing("scope", "/repo", "docs", current);
+  disk.resolve(JSON.stringify({ entries: [{ name: "yesterday.txt", relPath: "docs/yesterday.txt", type: "file", size: 2, mtimeMs: 1 }] }));
+  expect(await pending).toEqual(current);
+  expect(getCachedListingSync("scope", "/repo", "docs")).toEqual(current);
+  await setImmediate();
+});
+
+it.each(["BINARY_FILE", "OVERSIZE"])("remembers %s only for the current snippet version", async code => {
+  const readFile = vi.fn().mockResolvedValue({ ok: false, code });
+  const source = { fileBrowser: { cacheScope: "scope", readFile } } as unknown as MobileMakerTransport;
+  const read = (mtime: number) => loadDocSnippet(source, "/repo", "config.plist", mtime, 10);
+  for (let i = 0; i < 3; i++) expect(await read(1)).toBeNull();
+  expect(readFile).toHaveBeenCalledTimes(1);
+  readFile.mockResolvedValue({ ok: true, data: { content: "updated" } });
+  expect(await read(2)).toBe("updated");
+  expect(readFile).toHaveBeenCalledTimes(2);
+});
+
+it("retries a snippet after cancellation during lookup and a transient read failure", async () => {
+  const readFile = vi.fn().mockResolvedValueOnce({ ok: false, code: "READ_FAILED" })
+    .mockResolvedValue({ ok: true, data: { content: "recovered" } });
+  const source = { fileBrowser: { cacheScope: "scope", readFile } } as unknown as MobileMakerTransport;
+  const read = (signal?: AbortSignal) => loadDocSnippet(source, "/repo", "doc", 1, 10, signal);
+  const page = new AbortController();
+  storage.getItem.mockImplementationOnce(async () => {
+    page.abort();
+    return null;
+  });
+  expect(await read(page.signal)).toBeNull();
+  expect(readFile).not.toHaveBeenCalled();
+  expect(await read()).toBeNull();
+  expect(await read()).toBe("recovered");
+  expect(readFile).toHaveBeenCalledTimes(2);
+});
+
+it("serves a persisted snippet while all three remote slots are busy", async () => {
+  storage.data.set(cache("Snippet").key("local"), "saved");
+  const release = Promise.withResolvers<void>();
+  const readFile = vi.fn(() => release.promise.then(() => ({ ok: false })));
+  const source = { fileBrowser: { cacheScope: "scope", readFile } } as unknown as MobileMakerTransport;
+  const read = (path: string) => loadDocSnippet(source, "/repo", path, 1, 10);
+  const pending = ["a", "b", "c", "queued"].map(read);
+  await setImmediate();
+  const hit = read("local");
+  const result = await Promise.race([hit, setImmediate()]);
+  const started = readFile.mock.calls.length;
+  release.resolve();
+  await Promise.all([...pending, hit]);
+  expect(started).toBe(3);
+  expect(result).toBe("saved");
+  expect(readFile).toHaveBeenCalledTimes(4);
 });
 
 describe.each(["Listing", "Snippet"] as const)("%s persistence", (kind) => {

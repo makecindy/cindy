@@ -23,6 +23,7 @@ const OWNER_KEYS = [
   'surface:hidden',
   'surface:focus',
   'surface:throttle',
+  'surface:lux',
   'surface:pointer',
   'cloud:cindy',
   'cloud:cindy#session:chat-a',
@@ -295,6 +296,45 @@ describe('companion portrait hub leases', () => {
     handle.unmount();
   });
 
+  it('animates Lux stars across idle, thinking and done', async () => {
+    const raf = installManualRaf();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const sdk = await loadCompanionPortraitSdk();
+    const partnerId = portraitPartnerId(sdk, 16);
+    if (partnerId !== 'lux') throw new Error('missing Lux portrait');
+
+    const hub = acquireCompanionPortraitHub(sdk, 'surface:lux');
+    const host = document.createElement('span');
+    document.body.append(host);
+    const handle = hub.mount(host, partnerId, { mode: 'live' });
+    const background = host.querySelectorAll('[class^="lux-bgs-"]');
+    const foreground = host.querySelectorAll('[class^="lux-fgs-"]');
+    expect(background).toHaveLength(5);
+    expect(foreground).toHaveLength(5);
+    const backgroundTransforms = () => Array.from(background, (star) => star.getAttribute('transform'));
+
+    const initialIdle = backgroundTransforms();
+    raf.step(100);
+    raf.step(200);
+    expect(backgroundTransforms().map((transform, index) => transform !== initialIdle[index])).toEqual(Array(5).fill(true));
+
+    hub.setState(partnerId, 'thinking', { poke: false });
+    const foregroundOpacities = Array.from(foreground, () => new Set<string | null>());
+    for (let time = 250; time <= 3500; time += 50) {
+      raf.step(time);
+      foreground.forEach((star, index) => foregroundOpacities[index].add(star.getAttribute('opacity')));
+    }
+    for (const opacities of foregroundOpacities) expect(opacities).toEqual(new Set(['0', '1']));
+
+    hub.setState(partnerId, 'done', { poke: false });
+    raf.step(3550);
+    const initialDone = backgroundTransforms();
+    raf.step(3650);
+    expect(backgroundTransforms().map((transform, index) => transform !== initialDone[index])).toEqual(Array(5).fill(true));
+    expect(Array.from(foreground, (star) => star.getAttribute('opacity'))).toEqual(Array(5).fill('0'));
+    handle.unmount();
+  });
+
   it('attaches no pointermove listener when parallax is disabled and toggles on setParallax', async () => {
     const addSpy = vi.spyOn(window, 'addEventListener');
     const removeSpy = vi.spyOn(window, 'removeEventListener');
@@ -402,4 +442,25 @@ it('reuses the same effect nodes until the animation changes shape', async () =>
   avatar.setState('idle');
   display.advanceTo(150);
   expect(fx.childElementCount).toBe(0);
+});
+
+it.each(['before', 'after'])('clears completion effects when focus is lost %s settling to idle', async (blur) => {
+  const sdk = await loadCompanionPortraitSdk();
+  const raf = installManualRaf();
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const host = document.body.appendChild(document.createElement('span'));
+  const avatar = acquireCompanionPortraitHub(sdk, 'surface:first').mount(host, 'cat');
+  const fx = sdk.PARTNER_MAP.cat.bindRig(host).fx!;
+  avatar.setState('done', { poke: false });
+  raf.step(16);
+  expect(fx.querySelector('path')).not.toBeNull();
+
+  if (blur === 'after') avatar.setState('idle');
+  focus.mockReturnValue(false);
+  window.dispatchEvent(new Event('blur'));
+  if (blur === 'before') avatar.setState('idle');
+  raf.step(32);
+  expect(fx.childElementCount).toBe(0);
+  expect(raf.pendingCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
 });

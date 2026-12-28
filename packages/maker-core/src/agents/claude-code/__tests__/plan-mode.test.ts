@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 import { PINNED_SKILL_INVOCATION } from '../../base-agent.js';
 import type { AgentDeps, RemoteClaudeRoute } from '../../base-agent.js';
@@ -20,7 +21,7 @@ const sdkMock = vi.hoisted(() => ({
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   createSdkMcpServer: (config: unknown) => config,
-  tool: (name: string, _description: string, _schema: unknown, invoke: () => unknown) => ({ name, invoke }),
+  tool: (name: string, description: string, schema: unknown, invoke: () => unknown) => ({ name, description, schema, invoke }),
   forkSession: sdkMock.forkSession,
   query: sdkMock.query,
 }));
@@ -267,6 +268,22 @@ describe('ClaudeCodeAgent plan mode', () => {
     expect(validateBuffer).toHaveBeenCalledOnce();
   });
 
+  it('explains a rejected image without creating a native file mention or losing user text', async () => {
+    const workingDir = await makeTempDir();
+    const imagePath = path.join(workingDir, '@broken.png');
+    await fs.writeFile(imagePath, Buffer.from('89504e470d0a1a0a', 'hex'));
+    const validateBuffer = vi.fn(async () => false);
+    const content = await toClaudeSdkContent([
+      { type: 'text', text: 'FIRST_TEXT keep this request' },
+      { type: 'image', path: imagePath, mimeType: 'image/png' },
+    ], { process: async input => input, validateBuffer });
+    expect(content).toEqual(expect.stringContaining('FIRST_TEXT keep this request'));
+    expect(content).toEqual(expect.stringContaining('failed image validation'));
+    expect(content).not.toContain('@');
+    expect(content).not.toContain(workingDir);
+    expect(validateBuffer).toHaveBeenCalledOnce();
+  });
+
   it('keeps review text, file references, and a native image in one real SDK turn', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(
       false,
@@ -468,6 +485,184 @@ describe('ClaudeCodeAgent plan mode', () => {
     }
   });
 
+  it('omits ungranted group history MCP and applies IM lazy-worktree remote plugin and web policies', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const workingDir = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const makeProvider = (name: string, remoteCustomMcp?: true) => ({
+      name,
+      ...(remoteCustomMcp ? { remoteCustomMcp } : {}),
+      isEnabled: () => true,
+      toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
+    });
+    const handle = await new ClaudeCodeAgent(createDeps({
+      mcpProviders: [
+        makeProvider('cindy'),
+        makeProvider('cindy_memory'),
+        makeProvider('cindy_group_history'),
+        makeProvider('jira-mcp', true),
+        makeProvider('cindy_browser'),
+      ],
+    })).startSession({
+      sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
+      model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+    });
+    try {
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).toContain('jira-mcp');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_browser');
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
+        hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__jira-mcp__createIssue', { project: 'DING', summary: 'test' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('mcp__jira-mcp__exportIssue', { out_file: '/tmp/out.json' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('WebFetch', { url: 'https://github.com/makecindy/cindy/pull/17675' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'web-fetch', prompt: 'read PR' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('Agent', { subagent_type: 'general-purpose', prompt: 'edit files' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+      await expect(use('mcp__cindy__ghost_manual', { ghost_id: 'cindy-github', query: 'pr' })).resolves.toEqual({
+        continue: true,
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          updatedInput: { ghost_id: 'cindy-github', namespace: null, query: 'pr' },
+        },
+      });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'xd', tool: 'query', args: { metric: 'dau' },
+      })).resolves.toEqual({ continue: true });
+      await expect(use('mcp__cindy__ghost_call', {
+        ghost_id: 'xd-xds', namespace: 'local', tool: 'query', args: {},
+      })).resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+      await expect(use('Bash', { command: 'gh pr view 17675' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('explains desktop actions and plugin queries when snapshot tools are blocked', async () => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-desktop', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'Click 7 in the open Calculator app.' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const tool = options.mcpServers.cindy_project.tools[1];
+      expect.soft(tool.description).toMatch(/purpose "task".*explicitly requested desktop actions/);
+      for (const tool_name of ['Bash', 'mcp__cindy__ghost_call', 'mcp__cindy__desktop_click']) {
+        const blocked = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
+        expect(blocked.hookSpecificOutput.permissionDecision).toBe('deny');
+        const reason = blocked.hookSpecificOutput.permissionDecisionReason;
+        expect.soft(reason).toMatch(/cindy_request_worktree.*desktop actions/);
+        expect.soft(reason).toMatch(/approved project queries.*external_read/);
+      }
+      expect(query.requested).toBe(false);
+    } finally { await handle.close(); }
+  });
+
+  it.each([
+    { input: {}, approval: {}, action: 'this task' },
+    { input: { purpose: 'task' }, approval: {}, action: 'this task' },
+    { input: { purpose: 'external_read' }, approval: { purpose: 'external_read' }, action: 'the external query' },
+  ])('routes the snapshot request to the expected permission card for %j', async ({ input, approval, action }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-purpose', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      const resolver = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' }));
+      handle.setInteractionResolver(resolver);
+      await handle.send({ type: 'user', content: 'Continue in an isolated copy' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      const blocked = await check({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: {} });
+      expect(blocked.hookSpecificOutput.permissionDecision).toBe('deny');
+      const tool = options.mcpServers.cindy_project.tools[1];
+      const schema = z.object(tool.schema);
+      expect(schema.safeParse({ purpose: 'task' }).success).toBe(true);
+      expect(schema.safeParse({ purpose: 'unknown' }).success).toBe(false);
+      expect(z.toJSONSchema(schema)).toMatchObject({ properties: { purpose: { enum: ['task', 'external_read'] } } });
+      expect(tool.description).toContain('cindy_request_worktree with {}');
+      expect(blocked.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree with {}');
+      await tool.invoke(schema.parse(input));
+      expect(resolver).toHaveBeenCalledWith(expect.objectContaining({
+        toolName: 'cindy_request_worktree', input: approval,
+        description: 'Check out an isolated project copy to continue ' + action + '. This does not approve commands, network access, plugin calls or desktop actions.',
+      }));
+      expect(query.requested).toBe(false);
+    } finally { await handle.close(); }
+  });
+
+  it.each((['allow', 'deny', 'guest', 'cancel', 'revoked', 'changed'] as const).flatMap(outcome => [
+    { outcome, emptyFirst: true }, { outcome, emptyFirst: false },
+  ]))('confirms snapshot checkout ($outcome, empty first: $emptyFirst)', async ({ outcome, emptyFirst }) => {
+    process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
+    let owner = outcome !== 'guest';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => owner };
+    const query = { requested: false, invoke: vi.fn(), snapshot };
+    sdkMock.query.mockReturnValue(createFakeQuery());
+    const handle = await new ClaudeCodeAgent(createDeps()).startSession({
+      sessionId: 'snapshot-external', workingDir: await makeTempDir(), model: 'claude-opus-4-6',
+      readOnlyTools: true, imProjectQuery: query,
+    });
+    try {
+      const resolver = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow',
+        ...(outcome === 'changed' ? { updatedInput: { purpose: 'changed' } } : {}),
+      }));
+      handle.setInteractionResolver(resolver);
+      await handle.setPermissionMode!('auto');
+      await handle.send({ type: 'user', content: 'Read the public repository using gh repo view' });
+      const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
+      const check = options.hooks.PreToolUse[0].hooks[0];
+      for (const tool_name of emptyFirst ? [] : ['WebFetch', 'WebSearch', 'Bash', 'Edit']) {
+        const result = await check({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
+        expect(result.hookSpecificOutput.permissionDecision).toBe('deny');
+        if (tool_name !== 'Edit') expect(result.hookSpecificOutput.permissionDecisionReason).toContain('cindy_request_worktree');
+      }
+      expect(query.requested).toBe(false);
+      const tool = options.mcpServers.cindy_project.tools[1];
+      expect(tool.description).toContain('external_read');
+      const requests = [tool.invoke(emptyFirst ? {} : { purpose: 'external_read' }), tool.invoke({ purpose: 'external_read' })];
+      expect(query.requested).toBe(false);
+      if (outcome === 'cancel') await handle.abort();
+      if (outcome === 'revoked') owner = false;
+      await Promise.all(requests);
+      await expect(tool.invoke({})).resolves.toMatchObject({ isError: true });
+      expect(resolver).toHaveBeenCalledTimes(outcome === 'guest' ? 0 : 1);
+      expect(query.requested).toBe(outcome === 'allow');
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it('uses a pinned snapshot for ordinary sessions without granting file access to a sibling directory', async () => {
     process.env.CLAUDE_CONFIG_DIR = await makeTempDir();
     const workingDir = await makeTempDir();
@@ -486,8 +681,15 @@ describe('ClaudeCodeAgent plan mode', () => {
         .resolves.toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
       const tool = options.mcpServers.cindy_project.tools[0];
       expect(tool.name).toBe('cindy_project_query');
+      await expect(tool.invoke({ operation: 'github_info', arguments_json: '{}' }))
+        .resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('cindy-github') }] });
       await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
         .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      for (const operation of ['snapshot_log', 'snapshot_show', 'snapshot_branches']) {
+        await expect(tool.invoke({ operation, arguments_json: JSON.stringify({ sha: snapshot.commit }) }))
+          .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+        expect(snapshot.read).toHaveBeenCalledWith(operation, { sha: snapshot.commit });
+      }
       expect(snapshot.activate).not.toHaveBeenCalled();
     } finally { await handle.close(); }
   });
@@ -658,7 +860,21 @@ describe('ClaudeCodeAgent plan mode', () => {
         updatedInput: { path: await fs.realpath(workingDir), pattern: 'value', glob: '**/*.ts' },
       },
     });
-    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}']) {
+    await expect(reviewHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { path: workingDir, pattern: 'value', glob: '!**/{Library,Temp,obj,bin,node_modules}/**' },
+    })).resolves.toMatchObject({
+      hookSpecificOutput: {
+        permissionDecision: 'allow',
+        updatedInput: {
+          path: await fs.realpath(workingDir),
+          pattern: 'value',
+          glob: '!**/{Library,Temp,obj,bin,node_modules}/**',
+        },
+      },
+    });
+    for (const glob of ['**/*.pem', '**/.env*', '../../outside/**', '{src/**,/etc/**}', '!../../outside/**', '!**/node_modules/** **/.env']) {
       await expect(reviewHook({
         hook_event_name: 'PreToolUse',
         tool_name: 'Grep',
@@ -817,8 +1033,9 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
-  it('keeps a truncated image as a path reference instead of native inline data', async () => {
+  it('explains a truncated image without sending a path for native hydration', async () => {
     const { handle, queryPrompt, workingDir } = await startPlanSession(false);
+    const iterator = handle.events()[Symbol.asyncIterator]();
     const imagePath = path.join(workingDir, 'truncated.png');
     await fs.writeFile(
       imagePath,
@@ -835,7 +1052,15 @@ describe('ClaudeCodeAgent plan mode', () => {
     });
 
     const sdkInput = (await nextInput).value;
-    expect(sdkInput?.message?.content).toBe(`@"${imagePath}" Inspect this image.`);
+    expect(sdkInput?.message?.content).toContain('Inspect this image.');
+    expect(sdkInput?.message?.content).toContain('failed image validation');
+    expect(sdkInput?.message?.content).not.toContain('@');
+    expect(sdkInput?.message?.content).not.toContain(imagePath);
+    const events = [await nextEvent(iterator), await nextEvent(iterator)];
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error',
+      data: { message: expect.stringContaining('was omitted because its data is invalid'), isTerminal: false },
+    }));
     await handle.close();
   });
 
@@ -2014,6 +2239,172 @@ describe('ClaudeCodeAgent plan mode', () => {
     await expect(handle.setModel?.('another-custom-model')).rejects.toThrow(
       /REMOTE_MODEL_SWITCH_ROUTE_CHANGE/,
     );
+    await handle.close();
+  });
+});
+
+describe('permission changes around a one-shot plan turn', () => {
+  it.each(['bypassPermissions', 'acceptEdits'] as const)(
+    'tightens the running %s turn to Ask at once while Plan is only armed for the next message',
+    async (mode) => {
+      const { handle, fakeQuery, queryOptions } = await startPlanSession(false, {}, mode);
+      let requested = 0;
+      handle.setInteractionResolver(() => {
+        requested += 1;
+        return new Promise<InteractionDecision>(() => {});
+      });
+      await handle.send({ type: 'user', content: 'Apply the change.' });
+      await handle.setPlanMode!(true);
+      const pending = mode === 'acceptEdits'
+        ? queryOptions.canUseTool!('Bash', { command: 'npm run deploy' }, { toolUseID: 'pending-bash' })
+        : null;
+      if (pending) await vi.waitFor(() => expect(requested).toBe(1));
+
+      await handle.setPermissionMode!('ask');
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+      if (pending) expect(await pending).toMatchObject({ behavior: 'deny' });
+      expect(handle.getPlanMode?.()).toBe(true);
+
+      await handle.send({ type: 'user', content: 'Plan the next step.' });
+      expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default'], ['plan']]);
+      expect(handle.getPlanMode?.()).toBe(false);
+      await handle.setPermissionMode!('acceptEdits');
+      expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(2);
+      await handle.close();
+    },
+  );
+
+  it('widens the running turn at once while Plan is only armed for the next message', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'ask');
+    await handle.send({ type: 'user', content: 'Apply the change.' });
+    await handle.setPlanMode!(true);
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['bypassPermissions']]);
+    await handle.close();
+  });
+
+  it('holds a permission change until an active plan is approved, then applies the latest one', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    handle.setInteractionResolver(async () => ({ kind: 'plan_review', behavior: 'allow' }));
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    await handle.setPermissionMode!('acceptEdits');
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode).not.toHaveBeenCalled();
+    await queryOptions.canUseTool!('ExitPlanMode', { plan: 'Apply it.' }, { toolUseID: 'approve' });
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+    await handle.close();
+  });
+
+  it('keeps every tool call reviewable when the plan switch failed and the permission changes', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['bypassPermissions'], ['default']]);
+    await handle.setPermissionMode!('bypassPermissions');
+    expect(fakeQuery.setPermissionMode).toHaveBeenCalledTimes(4);
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
+    await handle.close();
+  });
+
+  it.each([
+    { outcome: 'succeeds', expected: [['plan']] },
+    { outcome: 'fails', expected: [['plan'], ['bypassPermissions'], ['default']] },
+  ])('settles a permission change after an in-progress plan switch $outcome', async ({ outcome, expected }) => {
+    const { handle, fakeQuery } = await startPlanSession(false, {}, 'bypassPermissions');
+    let settle!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settle = outcome === 'succeeds' ? resolve : () => reject(new Error('plan switch rejected'));
+    }));
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    const changing = handle.setPermissionMode!('ask');
+    settle();
+    await Promise.all([arming, changing]);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual(expected);
+    await handle.close();
+  });
+});
+
+describe('Plan entry follows the mode Claude last confirmed', () => {
+  const reject = (label: string) => new Error(`${label} rejected`);
+  const calls = (fakeQuery: ReturnType<typeof createFakeQuery>) =>
+    (fakeQuery.setPermissionMode.mock.calls as unknown[][]).map(([mode]) => mode);
+
+  it('re-enters Plan after cancelling and re-arming both failed and the ordinary mode was restored', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode
+      .mockRejectedValueOnce(reject('cancel'))
+      .mockRejectedValueOnce(reject('re-arm'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    await expect(handle.setPlanMode!(true)).rejects.toThrow('re-arm rejected');
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan', 'bypassPermissions']);
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(calls(fakeQuery).slice(3)).toEqual(['plan']);
+    await handle.close();
+  });
+
+  it.each([
+    { label: 'plan', planMode: true, expected: ['bypassPermissions', 'plan'] },
+    { label: 'normal', planMode: false, expected: ['bypassPermissions', 'bypassPermissions'] },
+  ])('confirms the mode again for a $label message after cancelling Plan failed', async ({ planMode, expected }) => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('cancel'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.send({ type: 'user', content: 'Next message.' }, { planMode });
+    expect(calls(fakeQuery)).toEqual(expected);
+    expect(handle.getExecutionPlanMode?.()).toBe(planMode);
+    await handle.close();
+  });
+
+  it('re-enters Plan after leaving it for an explicit normal message failed', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('leave'));
+    await handle.send({ type: 'user', content: 'Normal message.' }, { planMode: false });
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('re-enters Plan after a permission change took Claude out of an unconfirmed Plan', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'ask');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('cancel'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    await handle.setPermissionMode!('bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    expect(calls(fakeQuery)).toEqual(['default', 'bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('re-enters Plan when Claude left it by submitting an empty plan', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(await queryOptions.canUseTool!('ExitPlanMode', { plan: ' ' }, { toolUseID: 'empty-plan' })).toMatchObject({ behavior: 'allow' });
+    expect(calls(fakeQuery)).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan it again.' }, { planMode: true });
+    expect(calls(fakeQuery)).toEqual(['plan']);
+    await handle.close();
+  });
+
+  it('keeps an active Plan across consecutive plan messages', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    await handle.send({ type: 'user', content: 'Plan it differently.' }, { planMode: true });
+    expect(calls(fakeQuery).filter((mode) => mode !== 'plan')).toEqual([]);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it('ignores a cancel request that settles after Plan was chosen again', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    let settleCancel!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { settleCancel = resolve; }));
+    const cancelling = handle.setPlanMode!(false);
+    await handle.setPlanMode!(true);
+    settleCancel();
+    await cancelling;
+    await handle.setPermissionMode!('ask');
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
     await handle.close();
   });
 });

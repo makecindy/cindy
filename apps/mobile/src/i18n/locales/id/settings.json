@@ -47,6 +47,12 @@
     "footer": "Log disimpan di ponsel ini paling lama 7 hari atau 8 MB dan tidak pernah diunggah otomatis. Log lengkap yang diekspor tidak memuat isi obrolan dan kredensial; unggahan hanya mengirim catatan operasi yang sudah difilter dan info versi."
   },
   "title": "Pengaturan",
+  "newTaskPermission": {
+    "title": "Izin bawaan untuk tugas baru",
+    "followLast": "Gunakan pilihan terakhir",
+    "footer": "Tugas baru dimulai dengan izin ini. Kamu tetap bisa mengubahnya untuk setiap tugas. Hanya berlaku di ponsel ini.",
+    "saveFailed": "Gagal menyimpan. Coba lagi."
+  },
   "promptRecommendation": {
     "label": "Saran input",
     "description": "Saran kalimat berikutnya setelah balasan. Hanya berlaku di ponsel ini.",
@@ -54,8 +60,6 @@
     "reset": "Pulihkan default"
   },
   "appearance": {
-    "chatSnow": "Salju di obrolan",
-    "chatSnowSaveFailed": "Pengaturan salju gagal disimpan. Coba lagi.",
     "title": "Tampilan",
     "modeLabel": "Mode tampilan",
     "options": {
@@ -90,6 +94,11 @@
       "followApp": "Ikuti aplikasi",
       "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
       "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat rekan ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
+    },
+    "workerReports": {
+      "title": "Laporan Worker",
+      "preview": "Pratinjau",
+      "oneLine": "Satu baris"
     },
     "userBubble": {
       "title": "Warna balon pesanmu",
@@ -686,7 +695,9 @@
     "cameraNeeded": "Cindy butuh kamera untuk memindai",
     "grantCamera": "Izinkan kamera",
     "openSettings": "Buka Pengaturan",
-    "wrongCode": "Ini bukan kode masuk Cindy"
+    "wrongCode": "Ini bukan kode masuk Cindy",
+    "switchMessage": "Jika kamu melanjutkan, ponsel ini akan beralih ke akun yang masuk di komputer itu. Batalkan jika bukan kamu yang memulainya di komputermu sendiri.",
+    "switchDevice": "Nama komputer di tautan (belum diverifikasi): {{name}}"
   },
   "voice": {
     "sectionTitle": "Suara",

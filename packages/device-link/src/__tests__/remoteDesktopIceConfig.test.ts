@@ -440,3 +440,16 @@ it("bounds a stalled API independently of another peer and ignores late credenti
   expect(fallback[0].username).toBeUndefined();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("classifies HTTP 404 from a relay without TURN as empty instead of request-failed", async () => {
+  const diagnostic = vi.fn();
+  const result = await resolveDesktopIceServers(async () => {
+    throw Object.assign(new Error("no ICE configuration on this relay"), { status: 404 });
+  }, diagnostic);
+  expect(result.every((server) => !server.credential)).toBe(true);
+  expect(diagnostic).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    outcome: "empty",
+    status: 404,
+    turnUrlCount: 0,
+  }));
+});

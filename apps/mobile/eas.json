@@ -11,8 +11,7 @@
       "ios": { "resourceClass": "m-medium" },
       "env": {
         "EXPO_PUBLIC_CINDY_AUTH_REGION": "cn",
-        "XDT_SKIP_AGENT_BIN_INSTALL": "1",
-        "CINDY_MOBILE_CARPLAY": "1"
+        "XDT_SKIP_AGENT_BIN_INSTALL": "1"
       }
     },
     "testflight": {
@@ -30,8 +29,7 @@
       "ios": { "resourceClass": "m-medium" },
       "env": {
         "EXPO_PUBLIC_CINDY_AUTH_REGION": "global",
-        "XDT_SKIP_AGENT_BIN_INSTALL": "1",
-        "CINDY_MOBILE_CARPLAY": "1"
+        "XDT_SKIP_AGENT_BIN_INSTALL": "1"
       }
     },
     "testflight-global": {
@@ -41,6 +39,38 @@
     "production-global": {
       "extends": "store-global-base",
       "channel": "production-global"
+    },
+    "testflight-watch": {
+      "extends": "testflight",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "testflight-global-watch": {
+      "extends": "testflight-global",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "production-watch": {
+      "extends": "production",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "production-global-watch": {
+      "extends": "production-global",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "testflight-carplay": {
+      "extends": "testflight",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
+    "testflight-global-carplay": {
+      "extends": "testflight-global",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
+    "production-carplay": {
+      "extends": "production",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
+    "production-global-carplay": {
+      "extends": "production-global",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
     },
     "adhoc": {
       "distribution": "internal",

@@ -38,8 +38,8 @@ export interface CompleteSessionsDeps {
 
 const DESCRIPTION =
   `批量将 ${BRAND_NAME} 任务在收件箱里标记「完成」，与界面收件箱「完成」按钮同一规则：` +
-  '普通任务会归档（可逆、不删数据，可用 unarchive_sessions 恢复）；' +
-  '已置顶或绑定启用中自动化的任务保持活跃、不归档也不回收工作目录，改为写入已处理时间移出「待处理」回到置顶区或进行中。' +
+  '普通无 worktree 任务会归档（可逆、不删数据，可用 unarchive_sessions 恢复）；' +
+  '带 worktree、已置顶、绑定 IM 或绑定启用中自动化的任务保持活跃、不归档也不回收工作目录，改为写入已处理时间移出「待处理」（带 worktree 与绑定 IM 任务移入「已完成」，有新消息时自动回到「待处理」）。' +
   '如果某条任务在提交前有新活动到达，会返回 PRECONDITION_FAILED 留在待处理中避免误清。' +
   '每批 1–50 个本机任务或同一台远程电脑的 deviceId::sessionId（来自 list_tasks / list_sessions），不能混传多台电脑；普通任务不能归档当前调用任务本身。' +
   '本机与远程均按顺序写入，首次失败即停止并返回已完成、失败及未执行项；REMOTE_RESULT_UNKNOWN 表示失败项可能已生效，先查询状态再决定是否重试。' +

@@ -1,6 +1,14 @@
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
-import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
+import {
+  assertMemberBudget,
+  assertMemberTokenLimit,
+  assertOwnerTokenLimit,
+  memberBudgetAllows,
+  memberBudgetDenial,
+  ownerTokenLimitAllows,
+} from '../../device-link/providerShareBudgetRuntime.js';
+import { hasActiveMemberBudgetRestriction } from '../../../shared/providerShareBudget.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
 import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
 import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
@@ -12,8 +20,9 @@ import path from 'node:path';
 import { sharedTaskFailureReason, sharedTaskRecoveryError, sharedTaskRecoveryReason, type SharedTaskRecoveryReason, type SharedTaskRecoveryStage } from '../../../shared/sharedTaskRecovery.js';
 import { createNativeHistoryTransfer } from '../nativeHistoryTransfer';
 import { nativeHistoryStorage } from '../nativeHistoryStorage';
-import fsp from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { createProviderShareMemberPurger } from './providerShareMemberPurgeCore.js';
+export { createProviderShareMemberPurger } from './providerShareMemberPurgeCore.js';
+import { randomUUID } from 'node:crypto';
 
 import { isProviderSharePeer, parseProviderSharePeer, providerShareGuestPeer, REMOTE_AGENT_KINDS, REMOTE_AGENT_PLUGIN_ENGINE_KIND, type RemoteAgentRequest } from '@cindy/device-link';
 import {
@@ -54,8 +63,9 @@ import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
-import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
-import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
+import { canSwitchHostedPluginEngineAccount, readBoundPluginEngineBelowReserve } from '../../plugin-engine-accounts/runtime.js';
+import { canSwitchHostedSubscriptionAccount, readBoundSubscriptionBelowReserve } from '../../subscription-accounts/runtime.js';
+import { readHostProviderShareReserve, resolveDesktopHostedReservePercent } from '../../device-link/providerShareReserveRuntime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { canSwitchRelayMemberAccount } from './relayMemberAccountProbe.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -123,100 +133,6 @@ function shareTaskModelAllowed(controller: string, model: string, sessionId?: st
   return ownedProviderShareGuestAccess(controller) !== null;
 }
 
-export function createProviderShareMemberPurger(options: {
-  userDataDir: string;
-  usage: ReturnType<typeof installProviderShareUsageStore>;
-  current: Pick<RemoteAgentHost, 'purgeControllers' | 'activeControllers'>;
-  ownerScope: () => string;
-  ownerDeviceId: () => string | null | undefined;
-  isCurrent: () => boolean;
-  hasAccess: (controller: string) => boolean;
-}): (match: (controller: string) => boolean, requireComplete?: boolean) => Promise<void> {
-  const { usage, current } = options;
-  let memberPurgeWork: Promise<void> = Promise.resolve();
-  const purgeMemberControllers = (match: (controller: string) => boolean, requireComplete = false): Promise<void> => {
-    const work = memberPurgeWork.then(async () => {
-      const ownerScope = options.ownerScope();
-      const ownerDeviceId = options.ownerDeviceId();
-      if (!ownerDeviceId) throw new Error('Provider share owner device is unavailable');
-      const assertCurrent = () => {
-        if (!options.isCurrent() || options.ownerScope() !== ownerScope || options.ownerDeviceId() !== ownerDeviceId) {
-          throw new Error('Provider share cleanup owner changed');
-        }
-      };
-      const pending = usage.listPendingMemberCleanup(ownerScope, ownerDeviceId).filter((member) =>
-        match(providerShareGuestPeer(member.shareId, member.memberId, 'membership-cleanup')));
-      const belongs = (controller: string, member: typeof pending[number]) => {
-        const peer = parseProviderSharePeer(controller);
-        return peer?.role === 'guest' && peer.shareId === member.shareId && peer.memberId === member.memberId;
-      };
-      const guarded = (controller: string) => match(controller)
-        && (pending.some((member) => belongs(controller, member)) || !options.hasAccess(controller));
-      const indexFile = path.join(options.userDataDir, 'remote-agent', 'guest-sessions.json');
-      const readIndex = async (): Promise<Array<Record<string, unknown>>> => {
-        let raw: string;
-        try { raw = await fsp.readFile(indexFile, 'utf8'); }
-        catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-          throw error;
-        }
-        const parsed = JSON.parse(raw) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid guest cleanup index');
-        const records = Object.values(parsed);
-        if (records.some((record) => !record || typeof record !== 'object' || Array.isArray(record)
-          || typeof (record as Record<string, unknown>).controller !== 'string')) {
-          throw new Error('Invalid guest cleanup index record');
-        }
-        return records as Array<Record<string, unknown>>;
-      };
-      const before = pending.length ? await readIndex() : [];
-      for (const member of pending) {
-        const scopes = before.filter((record) => belongs(record.controller as string, member)).map((record) => ({
-          controller: record.controller as string,
-          ...(typeof record.relay === 'string' && record.relay ? { relay: record.relay } : {}),
-        }));
-        for (const controller of current.activeControllers()) {
-          if (belongs(controller, member)) scopes.push({ controller });
-        }
-        assertCurrent();
-        await usage.rememberMemberCleanupScopes(member, scopes);
-      }
-      await current.purgeControllers(guarded, requireComplete);
-      assertCurrent();
-      const directoryKey = (scope: string) => createHash('sha256').update(scope).digest('hex').slice(0, 16);
-      const scopes = usage.listPendingMemberCleanup(ownerScope, ownerDeviceId)
-        .filter((member) => pending.some((item) => item.shareId === member.shareId && item.memberId === member.memberId
-          && item.joinedAt === member.joinedAt && item.present === member.present))
-        .flatMap((member) => member.cleanupScopes ?? []);
-      for (const scope of scopes) {
-        assertCurrent();
-        const controllerKey = directoryKey(scope.controller);
-        const guestKey = directoryKey(scope.relay ? `${scope.controller}\0relay:${scope.relay}` : scope.controller);
-        const cleanupRoot = path.resolve(options.userDataDir, 'remote-agent');
-        for (const [directory, key] of [['workspaces', controllerKey], ['attachments', controllerKey], ['guest-homes', guestKey]] as const) {
-          const target = path.resolve(cleanupRoot, directory, key);
-          const relative = path.relative(cleanupRoot, target);
-          if (relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Invalid guest cleanup directory');
-          await fsp.rm(target, { recursive: true, force: true });
-        }
-      }
-      const after = pending.length ? await readIndex() : [];
-      for (const member of pending) {
-        const unfinished = after.some((record) => belongs(record.controller as string, member)
-          && ['hostSessionIds', 'nativeIds', 'members', 'relayDevices', 'forgetPending', 'forkWorkspaces', 'attachmentRunIds']
-            .some((field) => record[field] !== undefined && (record[field] === null
-              || typeof record[field] !== 'object' || Object.keys(record[field] as object).length > 0)));
-        if (unfinished) throw new Error('Provider share legacy history cleanup is still pending');
-        assertCurrent();
-        await usage.acknowledgeMemberCleanup(member);
-      }
-    });
-    memberPurgeWork = work.catch(() => undefined);
-    return work;
-  };
-  return purgeMemberControllers;
-}
-
 export function installRemoteAgentHost(options: {
   getMaker: () => Maker;
   userDataDir: string;
@@ -256,6 +172,7 @@ export function installRemoteAgentHost(options: {
       return { invoke: poller.invoke, poller };
     },
     readResetAt: (failure) => readTurnUsageResetAt(failure, Date.now(), { localTimeZoneTrusted: false }),
+    readLocalReservePercent: readHostProviderShareReserve,
     reshareAllows: providerGroupReshare.allows,
     noteReshareDenied: providerGroupReshare.noteDenied,
     reshareNeedsUpdate: providerGroupReshare.needsUpdate,
@@ -1033,6 +950,11 @@ export function installRemoteAgentHost(options: {
         return isPluginEngineOfferedRemotely(providerId)
           && (model === undefined || remoteModelAccess.allows(providerId, model));
       },
+      assertBudget: (providerId, controller) => {
+        if (!isProviderSharePeer(controller)) return;
+        const access = ownedProviderShareGuestAccess(controller);
+        if (access?.providerId === providerId) assertMemberTokenLimit(providerId, access.memberId);
+      },
       start: (input) => options.getMaker().startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND,
         hostedStartOptions(input)),
     },
@@ -1068,38 +990,45 @@ export function installRemoteAgentHost(options: {
           if (delegatedProviderShareGuestAccess(controller)) return true;
           const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
           const rule = remoteModelAccess.read(providerId, access?.memberId);
-          return rule.models !== null || rule.providerModels !== null || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length);
+          return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
         } catch { return true; }
       },
       resolve: async (kind, model, providerId, controller, sessionId, context) => {
         const views = await getDesktopProviderService().listProviders({ allowSideEffects: false });
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
         const memberId = access?.memberId;
-        const allowed = (id: string) => {
-          if (!providerOpenTo(controller, id) || !shareTaskModelAllowed(controller, model, sessionId) || !remoteModelAccess.allows(id, model, memberId)) return false;
-          assertMemberBudget(id, model, memberId);
-          return true;
-        };
+        const baseAllowed = (id: string) =>
+          providerOpenTo(controller, id)
+          && shareTaskModelAllowed(controller, model, sessionId)
+          && remoteModelAccess.allows(id, model, memberId);
         if (isProviderSharePeer(controller)) {
           const delegated = sessionId ? delegatedProviderShareTaskAccess(controller, sessionId) : null;
           return resolveGuestProviderId(
             views,
             access?.providerId,
-            (id) => guestAllows(controller, id, sessionId) && allowed(id),
+            (id) => {
+              if (!guestAllows(controller, id, sessionId) || !baseAllowed(id)) return false;
+              assertMemberBudget(id, model, memberId);
+              return true;
+            },
             kind,
             model,
             delegated ? undefined : providerId,
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
+        return resolveSharedProviderId(views, baseAllowed, kind, model, providerId, {
+          ...context,
+          quotaAllows: ownerTokenLimitAllows,
+          assertQuota: assertOwnerTokenLimit,
+        });
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
         return (isProviderSharePeer(controller) ? guestAllows(controller, providerId, sessionId) : isRemoteProviderInvocationAllowed(providerId))
           && shareTaskModelAllowed(controller, model ?? '', sessionId)
           && remoteModelAccess.allows(providerId, model ?? '', access?.memberId)
-          && (assertMemberBudget(providerId, model ?? '', access?.memberId), true);
+          && (isProviderSharePeer(controller) ? assertMemberBudget(providerId, model ?? '', access?.memberId) : assertOwnerTokenLimit(providerId), true);
       },
     },
     bindGuestProviderRoute: createGuestProviderRouteBinder({
@@ -1241,13 +1170,36 @@ export function installRemoteAgentHost(options: {
           current.agentDeviceId === member.agentDeviceId
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
-    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId }) => {
+    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId, trust, controllerReservePercent }) => {
+      const reservePercent = resolveDesktopHostedReservePercent({
+        providerId,
+        controllerReserve: controllerReservePercent,
+        guest: trust === 'guest',
+      }) ?? 0;
       if (isPluginEngineProviderIdShape(providerId)) {
-        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId);
+        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId, reservePercent);
       }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
-      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model)
+      return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model, reservePercent)
         && readProviderGroup(providerId)?.autoSwitch !== false;
+    },
+    checkHostedReserve: async ({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) => {
+      const effectiveReserve = resolveDesktopHostedReservePercent({
+        providerId,
+        controllerReserve: controllerReservePercent,
+        guest: trust === 'guest',
+      });
+      if (!effectiveReserve) return 'ok';
+      if (isPluginEngineProviderIdShape(providerId)) {
+        const below = await readBoundPluginEngineBelowReserve(
+          providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
+        ).catch(() => undefined);
+        return below === true ? 'below-reserve' : 'ok';
+      }
+      const below = await readBoundSubscriptionBelowReserve(
+        providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
+      ).catch(() => undefined);
+      return below === true ? 'below-reserve' : 'ok';
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {

@@ -1,6 +1,10 @@
 import { formatCommandArguments } from './commandDisplay.js';
 import { findInlineCodeRanges } from './mathMarkdown.js';
+import { permissionPreviewText, type PermissionFileChange } from './permissionPreview.js';
+import { describeSessionPermissionScope } from './permissionSuggestionScope.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
+import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
+export * from './permissionPreview.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
 export interface InteractionRequestLike {
@@ -90,7 +94,7 @@ export function matchSpokenAskOptionIndices(value: string, labels: readonly stri
 }
 
 export interface AskQuestionResponder {
-  kind: 'owner' | 'shared_member';
+  kind: 'owner' | 'shared_member' | 'im_guest';
   memberId?: string;
   displayName?: string;
 }
@@ -391,6 +395,7 @@ export interface PermissionReviewPresentation {
   autoReviewQuotaExhausted?: true;
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
+  sessionAllowScope?: readonly string[];
   code: string;
   description: string | null;
   riskSummary: string | null;
@@ -555,8 +560,14 @@ export function buildPermissionReviewPresentation(
 ): PermissionReviewPresentation {
   const toolName = permissionToolName(request);
   const input = permissionInput(request);
+  const action = describePermissionAction(toolName, input);
   const riskSummary = permissionRiskSummary(request, localizer);
-  const canAlwaysAllow = sessionScopedPermissionSuggestions(request.suggestions).length > 0;
+  const sessionSuggestions = sessionScopedPermissionSuggestions(request.suggestions);
+  const canAlwaysAllow = sessionSuggestions.length > 0;
+  const sessionAllowScope = describeSessionPermissionScope(sessionSuggestions, {
+    editFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeEditFolder', `修改「${path}」中的文件`, { path }),
+    accessFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeAccessFolder', `访问「${path}」中的文件（修改按当前权限）`, { path }),
+  });
   const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
   const sourceDescription = permissionSourceDescription(request);
   let description = permissionDescription(request);
@@ -574,7 +585,11 @@ export function buildPermissionReviewPresentation(
     autoReviewReason: permissionAutoReviewUnavailable(request) ? null : permissionAutoReviewReason(request),
     ...(sourceDescription ? { sourceDescription } : {}),
     canAlwaysAllow,
-    code: formatPermissionInput(toolName, input),
+    ...(sessionAllowScope ? { sessionAllowScope } : {}),
+    code: permissionPreviewText(action, {
+      maxLength: permissionActionShownWhole(action) ? Number.POSITIVE_INFINITY : PERMISSION_CODE_MAX,
+      localizer,
+    }),
     description,
     riskSummary,
     ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
@@ -1109,16 +1124,27 @@ export type PermissionActionKind = 'command' | 'file-read' | 'file-write' | 'plu
 export interface PermissionActionSummary {
   kind: PermissionActionKind;
   subject?: string;
+  device?: string;
   preview: string;
+  files?: PermissionFileChange[];
+  patch?: string;
+}
+
+const PERMISSION_CODE_MAX = 20_000;
+
+export function permissionActionShownWhole(action: PermissionActionSummary): boolean {
+  return action.kind === 'command' || action.kind === 'file-read';
 }
 
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'exec', 'shell', 'run_command', 'local_shell']);
+const BROWSER_TOOL_NAME = /^[\w:.-]+$/;
+const PLUGIN_CALL_TOOL_NAME = /^(?:mcp(?:__?|:)cindy(?:_ghosts)?(?:__?|:)|cindy___)?ghost_call$/;
 const FILE_READ_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ls']);
-const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', 'file_change', 'apply_patch', 'patch']);
+const PATCH_TOOLS = new Set(['file_change', 'apply_patch', 'patch']);
+const FILE_WRITE_TOOLS = new Set(['edit', 'write', 'multiedit', 'notebookedit', ...PATCH_TOOLS]);
 
 function previewOf(value: unknown): string {
-  const text = typeof value === 'string' ? value : stringifyCompact(value);
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  return typeof value === 'string' ? value : stringifyCompact(value);
 }
 
 function argsObject(value: unknown): Record<string, unknown> {
@@ -1130,8 +1156,7 @@ function argsObject(value: unknown): Record<string, unknown> {
 
 function argsPreview(args: Record<string, unknown>): string {
   if (!Object.keys(args).length) return '';
-  const text = JSON.stringify(args) ?? '';
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  return JSON.stringify(args) ?? '';
 }
 
 export function parseMcpToolName(toolName: string): { server: string; tool: string } | null {
@@ -1147,24 +1172,96 @@ export function parseMcpToolName(toolName: string): { server: string; tool: stri
   return tool ? { server, tool } : null;
 }
 
-function filePaths(input: Record<string, unknown>, search: boolean): string | null {
-  const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
-  const query = search ? readString(input.pattern) ?? readString(input.query) : null;
-  const direct = query ? (path ? `${query} \u2192 ${path}` : query) : path;
-  if (direct) return direct;
-  const changes = Array.isArray(input.changes) ? input.changes : isRecord(input.changes) ? Object.keys(input.changes) : [];
-  const lines = changes.map((change) => {
-    if (typeof change === 'string') return change;
-    if (!isRecord(change) || !readString(change.path)) return null;
-    const kind = isRecord(change.kind) ? readString(change.kind.type) : readString(change.kind);
-    const move = isRecord(change.kind) ? readString(change.kind.move_path) : null;
-    const head = `${kind ? `${kind} ` : ''}${change.path}${move ? ` \u2192 ${move}` : ''}`;
-    const diff = readString(change.diff);
+function distinctStrings(...values: unknown[]): string[] {
+  return [...new Set(values.map(readString).filter((value): value is string => value !== null))];
+}
+
+function filePaths(input: Record<string, unknown>): string[] {
+  return distinctStrings(input.file_path, input.path, input.notebook_path);
+}
+
+function directFilePath(input: Record<string, unknown>, search: boolean): string {
+  const path = filePaths(input).join('\n');
+  const query = search ? distinctStrings(input.pattern, input.query).join('\n') : '';
+  return [query, path].filter(Boolean).join(' \u2192 ');
+}
+
+function forwardedCall(input: Record<string, unknown>): { name: string; args: Record<string, unknown> } | null {
+  if (Object.keys(input).some((key) => key !== 'name' && key !== 'args')) return null;
+  const name = readString(input.name);
+  if (!name) return null;
+  let args = input.args ?? {};
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { return null; }
+  }
+  return isRecord(args) ? { name, args } : null;
+}
+
+function pluginCallAction(input: Record<string, unknown>): PermissionActionSummary {
+  const tool = readString(input.tool);
+  const toolArgs = argsObject(input.args);
+  const forwarded = tool === 'call_tool' ? forwardedCall(toolArgs) : null;
+  const device = readString(input.device);
+  return {
+    kind: 'plugin',
+    subject: readString(input.ghost_id)!,
+    ...(device && device !== 'local' ? { device } : {}),
+    preview: [forwarded?.name ?? tool, argsPreview(forwarded?.args ?? toolArgs)].filter(Boolean).join(' ') || previewOf(input),
+  };
+}
+
+function takeString(record: Record<string, unknown>, keys: readonly string[]): string | null {
+  const key = keys.find((candidate) => readString(record[candidate]));
+  if (!key) return null;
+  const value = readString(record[key]);
+  delete record[key];
+  return value;
+}
+
+function withoutEmptyFields(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([, value]) => value !== undefined && value !== null && value !== ''));
+}
+
+function fileChange(path: string, value: unknown): PermissionFileChange {
+  if (!isRecord(value)) return { path, ...(typeof value === 'string' && value ? { diff: value } : {}) };
+  const rest = { ...value };
+  if (rest.path === path) delete rest.path;
+  const kind = isRecord(rest.kind) ? { ...rest.kind } : {};
+  const change = takeString(kind, ['type']) ?? takeString(rest, ['kind', 'type']);
+  const movePath = takeString(kind, ['move_path', 'movePath']) ?? takeString(rest, ['move_path', 'movePath']);
+  const contents = takeString(rest, ['diff', 'unified_diff', 'content']);
+  if (isRecord(rest.kind)) {
+    const kindRest = withoutEmptyFields(kind);
+    rest.kind = Object.keys(kindRest).length ? kindRest : null;
+  }
+  const others = withoutEmptyFields(rest);
+  const diff = [Object.keys(others).length ? JSON.stringify(others) : null, contents].filter(Boolean).join('\n');
+  return { path, ...(movePath ? { movePath } : {}), ...(change ? { change } : {}), ...(diff ? { diff } : {}) };
+}
+
+function fileChanges(input: Record<string, unknown>): PermissionFileChange[] {
+  if (isRecord(input.changes)) return Object.entries(input.changes).map(([path, value]) => fileChange(path, value));
+  if (!Array.isArray(input.changes)) return [];
+  return input.changes.flatMap((value): PermissionFileChange[] => {
+    if (typeof value === 'string') return value ? [{ path: value }] : [];
+    const path = isRecord(value) ? readString(value.path) : null;
+    return [path ? fileChange(path, value) : { path: JSON.stringify(value) }];
+  });
+}
+
+function fileChangesPreview(files: readonly PermissionFileChange[]): string {
+  return files.map(({ path, movePath, change, diff }) => {
+    const head = `${change ? `${change} ` : ''}${path}${movePath ? ` \u2192 ${movePath}` : ''}`;
     return diff ? `${head}\n${diff}` : head;
-  }).filter((line): line is string => !!line);
-  if (!lines.length) return null;
-  const text = lines.join('\n');
-  return text.length > 500 ? `${text.slice(0, 500)}...` : text;
+  }).join('\n');
+}
+
+function patchText(input: Record<string, unknown>, changesShown: boolean): string {
+  const others = withoutEmptyFields(input);
+  const bodies = [others.patch, others.input].filter((value) => value !== undefined).map(previewOf);
+  if (!bodies.length) return '';
+  for (const key of ['file_path', 'path', 'notebook_path', 'patch', 'input', ...(changesShown ? ['changes'] : [])]) delete others[key];
+  return [...(Object.keys(others).length ? [JSON.stringify(others)] : []), ...new Set(bodies)].join('\n');
 }
 
 function browserStep(args: Record<string, unknown>): string {
@@ -1182,23 +1279,50 @@ export function permissionAlertOperation(action: PermissionActionSummary): strin
 
 export function describePermissionAction(toolName: string, input: Record<string, unknown>): PermissionActionSummary {
   const name = toolName.toLowerCase();
-  const innerName = readString(input.name);
-  const innerArgs = argsObject(input.args);
-  if (name.includes('browser') || innerName === 'browser') {
-    return { kind: 'browser', preview: browserStep(innerName === 'browser' ? innerArgs : input) };
+  const forwarded = /(?:^|[_:])call_tool$/.test(name) ? forwardedCall(input) : null;
+  if (name.includes('browser') && BROWSER_TOOL_NAME.test(name)) {
+    return { kind: 'browser', preview: browserStep(forwarded?.name === 'browser' ? forwarded.args : input) };
   }
-  if (/(^|[_:])ghost_call$/.test(name) && readString(input.ghost_id)) {
-    const tool = readString(input.tool);
-    const dispatched = tool === 'call_tool' && readString(innerArgs.name);
-    const call = dispatched || tool;
-    const args = dispatched ? argsObject(innerArgs.args) : innerArgs;
-    return { kind: 'plugin', subject: readString(input.ghost_id)!, preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(input) };
+  const cindyEnvelope = (name === 'mcp:cindy' || name === 'cindy')
+    && input.serverName === 'cindy'
+    && (input.toolName === 'call_tool' || input.toolName === undefined)
+    ? unwrapCindyCallToolEnvelope(input.toolParams)
+    : name === 'mcp:cindy:call_tool' || name === 'mcp__cindy__call_tool'
+      ? unwrapCindyCallTool('cindy', 'call_tool', input)
+      : null;
+  if (cindyEnvelope) {
+    if (cindyEnvelope.name === 'ghost_call' && readString(cindyEnvelope.args.ghost_id)) {
+      return pluginCallAction(cindyEnvelope.args);
+    }
+    return { kind: 'mcp', subject: 'cindy', preview: [cindyEnvelope.name, argsPreview(cindyEnvelope.args)].filter(Boolean).join(' ') };
   }
+  const orcaEnvelope = (name === 'mcp:cindy_orca' || name === 'cindy_orca')
+    && input.serverName === 'cindy_orca'
+    && (input.toolName === 'call_tool' || input.toolName === undefined)
+    ? unwrapOrcaCallToolEnvelope(input.toolParams)
+    : name === 'mcp:cindy_orca:call_tool' || name === 'mcp__cindy_orca__call_tool'
+      ? unwrapOrcaCallTool('cindy_orca', 'call_tool', input)
+      : null;
+  if (orcaEnvelope) {
+    return { kind: 'mcp', subject: 'cindy_orca', preview: [orcaEnvelope.name, argsPreview(orcaEnvelope.args)].filter(Boolean).join(' ') };
+  }
+  const isTrustedCindyGhostCallWrapper =
+    (name === 'mcp:cindy' || name === 'cindy')
+    && readString(input.serverName) === 'cindy'
+    && readString(input.toolName) === 'ghost_call'
+    && isRecord(input.toolParams)
+    && readString(input.toolParams.ghost_id);
+  const ghostCallInput =
+    PLUGIN_CALL_TOOL_NAME.test(name) && readString(input.ghost_id)
+      ? input
+      : isTrustedCindyGhostCallWrapper
+        ? input.toolParams as Record<string, unknown>
+        : null;
+  if (ghostCallInput) return pluginCallAction(ghostCallInput);
   if (COMMAND_TOOLS.has(name)) {
-    const command = formatCommandArguments(input.command ?? input.cmd);
-    const cwd = readString(input.cwd) ?? readString(input.workdir);
+    const command = distinctStrings(formatCommandArguments(input.command), formatCommandArguments(input.cmd)).join('\n');
     if (command) {
-      const context = [cwd && `# cwd: ${cwd}`,
+      const context = [...distinctStrings(input.cwd, input.workdir).map((cwd) => `# cwd: ${cwd}`),
         input.environmentId && `# environment: ${String(input.environmentId)}`,
         input.networkApprovalContext && `# network: ${JSON.stringify(input.networkApprovalContext)}`,
         input.approvalKind === 'humanCommand' && '# humanCommand'];
@@ -1206,14 +1330,22 @@ export function describePermissionAction(toolName: string, input: Record<string,
     }
   }
   if (FILE_READ_TOOLS.has(name) || FILE_WRITE_TOOLS.has(name)) {
-    const paths = filePaths(input, FILE_READ_TOOLS.has(name) && name !== 'read');
-    if (paths) return { kind: FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write', preview: paths };
+    const kind = FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write';
+    const direct = directFilePath(input, FILE_READ_TOOLS.has(name) && name !== 'read');
+    const changes = !direct || PATCH_TOOLS.has(name) ? fileChanges(input) : [];
+    const patch = PATCH_TOOLS.has(name) ? patchText(input, changes.length > 0) : '';
+    if (changes.length) {
+      const files = [...filePaths(input).filter((path) => !changes.some((change) => change.path === path)).map((path) => ({ path })), ...changes];
+      const preview = fileChangesPreview(files);
+      return patch ? { kind, preview: `${preview}\n${patch}`, files, patch } : { kind, preview, files };
+    }
+    if (direct) return { kind, preview: patch ? `${direct}\n${patch}` : direct };
   }
   const mcp = parseMcpToolName(toolName);
   if (mcp) {
-    const dispatched = mcp.tool === 'call_tool' && innerName;
-    const args = dispatched ? innerArgs : input;
-    return { kind: 'mcp', subject: mcp.server, preview: [dispatched || mcp.tool, argsPreview(args)].filter(Boolean).join(' ') };
+    const strictGateway = mcp.server === 'cindy' || mcp.server === 'cindy_orca';
+    const call = mcp.tool === 'call_tool' && !strictGateway ? forwarded : null;
+    return { kind: 'mcp', subject: mcp.server, preview: [call?.name ?? mcp.tool, argsPreview(call?.args ?? input)].filter(Boolean).join(' ') };
   }
   return { kind: 'tool', preview: previewOf(input) };
 }
@@ -1224,29 +1356,41 @@ export function formatPermissionInput(toolName: string, input: Record<string, un
 
 export function permissionTitle(
   request: InteractionRequestLike,
-  localizer?: PresentationLocalizer,
+  localizer?: Partial<PresentationLocalizer> & { resolveDeviceName?: (deviceId: string) => string | undefined },
 ): string {
+  const textLocalizer: PresentationLocalizer | undefined = localizer?.translate
+    ? { translate: localizer.translate }
+    : undefined;
   if (permissionToolName(request) === 'write_stdin') {
-    return presentationText(localizer, 'interaction.presentation.permission.titleStdin', '允许向终端发送输入？');
+    return presentationText(textLocalizer, 'interaction.presentation.permission.titleStdin', '允许向终端发送输入？');
   }
   if (permissionToolName(request) === 'mcp_url') {
-    return presentationText(localizer, 'interaction.presentation.permission.titleMcpUrl', '完成 {{server}} 的请求', { server: String(permissionInput(request).serverName ?? 'MCP') });
+    return presentationText(textLocalizer, 'interaction.presentation.permission.titleMcpUrl', '完成 {{server}} 的请求', { server: String(permissionInput(request).serverName ?? 'MCP') });
   }
   const action = describePermissionAction(permissionToolName(request), permissionInput(request));
   if (action.kind === 'plugin' && action.subject) {
-    return presentationText(localizer, 'interaction.presentation.permission.titlePlugin', `允许使用插件「${action.subject}」？`, { plugin: action.subject });
+    if (action.device) {
+      const device = localizer?.resolveDeviceName?.(action.device)?.trim() || action.device;
+      return presentationText(
+        textLocalizer,
+        'interaction.presentation.permission.titlePluginRemote',
+        `允许在「${device}」上使用插件「${action.subject}」？`,
+        { plugin: action.subject, device },
+      );
+    }
+    return presentationText(textLocalizer, 'interaction.presentation.permission.titlePlugin', `允许使用插件「${action.subject}」？`, { plugin: action.subject });
   }
   if (action.kind !== 'tool' && action.kind !== 'plugin' && action.kind !== 'mcp') {
     const key = { command: 'titleCommand', 'file-read': 'titleFileRead', 'file-write': 'titleFileWrite', browser: 'titleBrowser' }[action.kind];
     const fallback = { command: '允许运行这条命令？', 'file-read': '允许读取文件？', 'file-write': '允许修改文件？', browser: '允许浏览器执行这一步？' }[action.kind];
-    return presentationText(localizer, `interaction.presentation.permission.${key}`, fallback);
+    return presentationText(textLocalizer, `interaction.presentation.permission.${key}`, fallback);
   }
   const explicit = readString(request.title);
   if (explicit) return explicit;
   const displayName = readString(request.displayName);
   const toolName = readString(request.toolName) || 'tool';
   const tool = displayName || action.subject || toolName;
-  return presentationText(localizer, 'interaction.presentation.permission.title', `允许使用 ${tool}?`, { tool });
+  return presentationText(textLocalizer, 'interaction.presentation.permission.title', `允许使用 ${tool}?`, { tool });
 }
 
 export function permissionSourceDescription(request: InteractionRequestLike): string | null {
@@ -1298,12 +1442,17 @@ export const PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE = {
   destination: 'localSettings',
 } as const;
 
+export const PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE = {
+  type: 'pluginInstallAlwaysAllowForge',
+  destination: 'localSettings',
+} as const;
+
 export interface SharedProviderCredentialTrustInfo {
   ownerName: string;
   providerLabel?: string;
 }
 
-function isExactProviderShareCredentialUpdate(
+function isExactScopedConsentUpdate(
   value: unknown,
   expected: { type: string; destination: string },
 ): boolean {
@@ -1316,23 +1465,34 @@ function isExactProviderShareCredentialUpdate(
 export function isProviderShareCredentialSessionApproval(updates: unknown): boolean {
   return Array.isArray(updates)
     && updates.length === 1
-    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
+    && isExactScopedConsentUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL);
 }
 
 export function isProviderShareCredentialTrustShare(updates: unknown): boolean {
   return Array.isArray(updates)
     && updates.length === 1
-    && isExactProviderShareCredentialUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
+    && isExactScopedConsentUpdate(updates[0], PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE);
 }
 
 export function hasProviderShareCredentialSessionApproval(suggestions: unknown): boolean {
   return Array.isArray(suggestions)
-    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL));
 }
 
 export function hasProviderShareCredentialTrustShare(suggestions: unknown): boolean {
   return Array.isArray(suggestions)
-    && suggestions.some((item) => isExactProviderShareCredentialUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE));
+}
+
+export function isPluginInstallAlwaysAllowForge(updates: unknown): boolean {
+  return Array.isArray(updates)
+    && updates.length === 1
+    && isExactScopedConsentUpdate(updates[0], PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE);
+}
+
+export function hasPluginInstallAlwaysAllowForge(suggestions: unknown): boolean {
+  return Array.isArray(suggestions)
+    && suggestions.some((item) => isExactScopedConsentUpdate(item, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE));
 }
 
 export function sharedProviderCredentialTrustInfo(
@@ -1381,7 +1541,7 @@ function isHighRiskShellCommand(command: string): boolean {
 export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {
   if (!isRecord(value)) return undefined;
   const kind = value.kind;
-  if (kind !== 'owner' && kind !== 'shared_member') return undefined;
+  if (kind !== 'owner' && kind !== 'shared_member' && kind !== 'im_guest') return undefined;
   const memberId = readString(value.memberId) ?? undefined;
   const displayName = readString(value.displayName) ?? undefined;
   return {
@@ -1470,6 +1630,12 @@ export function answerKey(question: AskQuestion): string {
   return question.id || question.question;
 }
 
+export function encodeSingleSelectAnswer(selectedLabel: string, customInput: string): string {
+  return selectedLabel && customInput
+    ? JSON.stringify([selectedLabel, customInput])
+    : selectedLabel || customInput;
+}
+
 export function encodeMultiSelectAnswer(
   options: readonly { label: string }[],
   selectedLabels: ReadonlySet<string>,
@@ -1483,7 +1649,11 @@ export function encodeMultiSelectAnswer(
   return JSON.stringify(parts);
 }
 
-export function selectionFromAnswer(question: AskQuestion, answer: string | undefined): {
+export function selectionFromAnswer(
+  question: AskQuestion,
+  answer: string | undefined,
+  { allowSingleSelectSupplement = false }: { allowSingleSelectSupplement?: boolean } = {},
+): {
   selectedLabels: Set<string>;
   customInput: string;
   showCustomInput: boolean;
@@ -1507,6 +1677,11 @@ export function selectionFromAnswer(question: AskQuestion, answer: string | unde
       }
     } catch {
       return { selectedLabels: new Set(), customInput: '', showCustomInput: false };
+    }
+  } else if (allowSingleSelectSupplement) {
+    const [label, supplement] = parseAskAnswerArray(answer, askQuestionOptions(question)) ?? [];
+    if (label !== undefined && supplement !== undefined) {
+      return { selectedLabels: new Set([label]), customInput: supplement, showCustomInput: true };
     }
   }
   if (!optionLabels.has(answer)) {
@@ -1545,24 +1720,28 @@ export function isAskUserDecisionCancelled(decision: Record<string, unknown>): b
   return !hasAnswerKeys && !normalizeAskSkippedKeys(decision.skippedKeys)?.length && !hasAttachments;
 }
 
-export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
+function parseAskAnswerArray(answer: string, options?: readonly AskQuestionOption[]): string[] | undefined {
   const trimmed = answer.trim();
-  if (!trimmed) return [];
-  if (!trimmed.startsWith('[')) return [answer];
-  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
-  if (options?.length === 0) return [answer];
+  if (!trimmed.startsWith('[') || options?.length === 0) return undefined;
   try {
     const parsed: unknown = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
       if (options) {
         const offered = (value: unknown) => options.some(({ label }) => label === value);
-        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return [answer];
+        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return undefined;
       }
-      return parsed.map(String).filter((s) => s.trim() !== '');
+      return parsed.map(String);
     }
   } catch {
   }
-  return [answer];
+  return undefined;
+}
+
+export function parseAskAnswerItems(answer: string, question?: AskQuestion): string[] {
+  if (!answer.trim()) return [];
+  const options = question && !question.multiSelect ? askQuestionOptions(question) : undefined;
+  const parsed = parseAskAnswerArray(answer, options);
+  return parsed ? parsed.filter((s) => s.trim() !== '') : [answer];
 }
 
 export function classifyAskUserCard(input: {
@@ -1683,7 +1862,7 @@ export function normalizeAndStampAskUserDecision<
   decision: T,
   context?: {
     sharedTaskAuthor?: { memberId?: string; displayName?: string };
-    isSharedTaskActive?: boolean;
+    isVerifiedOwner?: boolean;
   },
 ): T & { dismissed?: boolean; answeredBy?: AskQuestionResponder } {
   if (decision.kind !== 'ask_user_question') return decision;
@@ -1706,7 +1885,7 @@ export function normalizeAndStampAskUserDecision<
         ...(memberId ? { memberId } : {}),
         ...(displayName ? { displayName } : {}),
       };
-    } else if (context?.isSharedTaskActive) {
+    } else if (context?.isVerifiedOwner) {
       answeredBy = { kind: 'owner' };
     }
   }
@@ -1718,6 +1897,16 @@ export function normalizeAndStampAskUserDecision<
     ...(dismissed ? { dismissed: true } : {}),
     ...(answeredBy ? { answeredBy } : {}),
   } as T & { dismissed?: boolean; answeredBy?: AskQuestionResponder };
+}
+
+export const RESTORED_QUESTION_ALREADY_ANSWERED = 'RESTORED_QUESTION_ALREADY_ANSWERED';
+
+export function isRestoredQuestionAlreadyAnswered(error: unknown): boolean {
+  const message = error instanceof Error ? error.message
+    : typeof error === 'string' ? error
+      : error && typeof error === 'object' && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message : '';
+  return /\[PRECONDITION_FAILED\]/.test(message) && new RegExp(`\\b${RESTORED_QUESTION_ALREADY_ANSWERED}\\b`).test(message);
 }
 
 export function parseAskUserFollowUpClientId(clientId: unknown): string | null {

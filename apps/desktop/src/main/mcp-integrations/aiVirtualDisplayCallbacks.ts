@@ -3,6 +3,7 @@ import {
   degradeLegacyHostAiVirtualDisplayError,
   type AiVirtualDisplayRequest,
   type AiVirtualDisplayResponse,
+  type InvokeResultPayload,
 } from '@cindy/device-link';
 import type { AiVirtualDisplayToolCallbacks } from '@cindy/mcps';
 import {
@@ -29,7 +30,7 @@ export interface AiVirtualDisplayCallbacksDeps {
     channel: string,
     args: unknown[],
     options?: { preSend?: () => void; beforeDispatch?: () => void },
-  ) => Promise<unknown>;
+  ) => Promise<InvokeResultPayload>;
   captureRemoteControlTargetAccess?: (targetDeviceId: string) => () => void;
 }
 
@@ -153,14 +154,15 @@ export function createAiVirtualDisplayToolCallbacks(
 
     try {
       assertRemoteAuthorized();
-      const raw = await deps.invokeRemote(target, AI_VIRTUAL_DISPLAY_CHANNEL, [request], {
+      const reply = await deps.invokeRemote(target, AI_VIRTUAL_DISPLAY_CHANNEL, [request], {
         preSend: () => {
           assertRemoteAuthorized();
         },
       });
       assertRemoteAuthorized();
-      const response = raw as AiVirtualDisplayResponse | undefined;
-      if (!response || typeof response !== 'object') {
+      if (!reply.ok) return degradeLegacyHostAiVirtualDisplayError(reply.error);
+      const response = reply.result as AiVirtualDisplayResponse | undefined;
+      if (!response || typeof response !== 'object' || typeof response.ok !== 'boolean') {
         return {
           ok: false,
           errorCode: 'VIRTUAL_DISPLAY_UNAVAILABLE',

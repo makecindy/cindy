@@ -107,6 +107,7 @@ function props(groupDevice: boolean): ProjectsSectionProps {
   return {
     unclassified: [],
     projects: [],
+    allProjectSessions: [],
     dialogues: [],
     allKnownProjects: [],
     allProjectKeysForOrder: [],

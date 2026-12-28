@@ -8,6 +8,8 @@ const NON_DESKTOP_SETUP_SOURCES = new Set([
   'slack-hook',
   'telegram',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
   'imessage',
 ]);
 
@@ -35,6 +37,7 @@ export function isHeadlessGhostSetupTurn(sessionId: string): boolean {
 export function ghostSetupInteractionSessionId(
   context: LiziMcpSessionContext | undefined,
 ): string | null {
+  if (context?.deviceId) return null;
   if (context?.sessionId && isHeadlessGhostSetupTurn(context.sessionId)) return null;
   const source = context?.vendorOptions?.source;
   if (typeof source === 'string' && NON_DESKTOP_SETUP_SOURCES.has(source)) return null;

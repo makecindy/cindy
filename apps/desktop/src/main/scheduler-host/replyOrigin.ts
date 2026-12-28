@@ -1,8 +1,21 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { ChannelReplyUnavailableError, type ChannelReplyRequest } from '../maker-ipc/channelReplyRequest';
 
 const replyOriginRevision = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function activeRestoreSource(raw: string, previousSessionId: string): { digest: string; clientId: string | null } | null {
+  const value = JSON.parse(raw);
+  if (value?.version !== 1 || value.state !== 'active' || value.targetSessionId !== previousSessionId ||
+      typeof value.revision !== 'string' || !replyOriginRevision.test(value.revision)) return null;
+  const request = value.request;
+  if (request !== null && (request?.sessionId !== previousSessionId ||
+      typeof request.clientId !== 'string' || !request.clientId.trim())) return null;
+  return {
+    digest: createHash('sha256').update(raw).digest('hex'),
+    clientId: request === null ? null : request.clientId,
+  };
+}
 
 interface ReplyOriginMutation { targetSessionId: string; request?: ChannelReplyRequest }
 const mutation = new AsyncLocalStorage<ReplyOriginMutation>();
@@ -32,8 +45,44 @@ export class ScheduleReplyOrigins implements ScheduleReplyOriginPersistence {
   constructor(private readonly capture: () => {
     assertCurrent(): void;
     read(id: string): Promise<string | null>;
-    write(id: string, value: string): Promise<void>;
+    write(id: string, value: string, assertWritable?: () => void): Promise<void>;
   }) {}
+
+  async snapshotForRestore(id: string, previousSessionId: string) {
+    const storage = this.capture();
+    return this.serialize(async () => {
+      storage.assertCurrent();
+      const raw = await storage.read(id);
+      storage.assertCurrent();
+      return raw === null ? null : activeRestoreSource(raw, previousSessionId);
+    });
+  }
+
+  async restoreCanonicalTarget(
+    id: string, previousSessionId: string, targetSessionId: string, digest: string,
+    resolveInput: (clientId: string | null) => Promise<string | null | undefined>,
+    assertWritable: () => void,
+  ): Promise<void> {
+    const storage = this.capture();
+    return this.serialize(async () => {
+      storage.assertCurrent();
+      assertWritable();
+      const raw = await storage.read(id);
+      storage.assertCurrent();
+      if (raw === null) return;
+      const source = activeRestoreSource(raw, previousSessionId);
+      if (!source || source.digest !== digest) return;
+      const clientId = await resolveInput(source.clientId);
+      if (clientId === undefined || (clientId === null) !== (source.clientId === null)) return;
+      storage.assertCurrent();
+      assertWritable();
+      await storage.write(id, JSON.stringify({
+        version: 1, revision: randomUUID(), state: 'active', targetSessionId,
+        request: clientId === null ? null : { sessionId: targetSessionId, clientId },
+      }), assertWritable);
+      storage.assertCurrent();
+    });
+  }
 
   async prepare(id: string, targetSessionId: string | undefined, targetExplicit = targetSessionId !== undefined): Promise<() => Promise<void>> {
     const origin = mutation.getStore();

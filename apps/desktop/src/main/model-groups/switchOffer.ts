@@ -1,3 +1,4 @@
+import { acpHarnessKeyFromProviderId } from '@cindy/maker-core';
 import {
   modelGroupAutoSwitchFor,
   modelGroupCandidateAccountId,
@@ -14,13 +15,17 @@ import {
   providerGroupLocalAccountKey,
   providerGroupMemberKey,
 } from '../../shared/providerGroup.js';
+import type { ModelGroupRecoveryStop, RecoveryCandidateReason } from '../../shared/modelGroupRecoveryStop.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { usageModelSelection } from '../../shared/usageModelLabel.js';
-import type { ModelGroupCandidateFacts } from './pick.js';
-import { isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import { pickModelGroupCandidate, type ModelGroupCandidateFacts, type ModelGroupCandidateFactsOptions } from './pick.js';
+import { isModelGroupRecoverySource, isSameEngine, pickRecoveryCandidate, recoveryContext } from './recoveryPick.js';
+import type { SameAccountFailoverExpansion } from './sourceRoutes.js';
 import { modelGroupRouteFor } from '../../shared/modelGroupRouteFor.js';
 import type { ModelGroupSessionBinding } from './sessionBindings.js';
+
+export { isModelGroupRecoverySource };
 
 export interface ExhaustedProviderGroupScope {
   ownerDeviceId: string | null;
@@ -49,10 +54,11 @@ export interface ModelGroupSwitchOfferDeps {
   isShared(sessionId: string): boolean;
   hasGoal(sessionId: string): Promise<boolean>;
   config(): ModelGroupsConfig;
+  augmentFailoverRoute?(route: ModelGroupRoute, config: ModelGroupsConfig): SameAccountFailoverExpansion;
   candidateFacts(
     route: ModelGroupRoute,
     context?: ModelGroupResolveRequest['context'],
-    options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+    options?: Pick<ModelGroupCandidateFactsOptions, 'sshHostId' | 'cachedQuota' | 'freshQuota' | 'failoverCovers'>,
   ): Promise<ModelGroupCandidateFacts[]>;
   readTaskAccount?(sessionId: string, providerId: string): string | undefined;
   readProviderGroupBinding?(sessionId: string): {
@@ -72,24 +78,32 @@ function isModelGroupAgentKind(value: unknown): value is ModelGroupAgentKind {
   return value === 'cc' || value === 'codex' || value === 'pi' || value === 'acp';
 }
 
-export function isModelGroupRecoverySource(source: string | null | undefined): boolean {
-  return source !== 'review';
-}
-
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
+  localOnly?: boolean;
   readOnlyLocal?: boolean;
   visited: ReadonlySet<string>;
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
+  connectionUnreachable?: true;
   hasImages?: boolean;
   manual?: true;
   providerGroupExhausted?: true;
   providerGroupMemberBlocked?: true;
   turnPolicyUnsupported?: true;
   excludeCurrentModel?: true;
+  discardUnavailableOnNull?: true;
   unavailableDeviceId?: string;
   overrideSelection?: ModelGroupSessionBinding['selection'];
+  diagnostics?: {
+    failureReason: RecoveryCandidateReason;
+    failures: Map<string, RecoveryCandidateReason>;
+    recordStop(result: ModelGroupRecoveryStop): void;
+  };
+  recordExhaustion?(result: {
+    stop: 'candidates-exhausted';
+    candidates: readonly string[];
+  }): void;
   recordUnavailable(candidate: ModelGroupRoute['candidates'][number]): void;
   current: {
     agentKind: ModelGroupAgentKind;
@@ -140,6 +154,17 @@ function isCandidateInExhaustedProviderGroup(
       && group.activeMemberKeys.has(providerGroupMemberKey(group.localDeviceId!, candidate.providerId));
   }
   return group.activeMemberKeys.has(providerGroupMemberKey(candidateDeviceId, candidate.providerId));
+}
+
+function isSamePolicyEngine(
+  a: { agentKind: string; providerId?: string | null },
+  b: { agentKind: string; providerId?: string | null },
+): boolean {
+  if (a.agentKind !== b.agentKind) return false;
+  if (a.agentKind !== 'acp') return true;
+  if (a.providerId === b.providerId) return true;
+  const keyA = acpHarnessKeyFromProviderId(a.providerId);
+  return keyA !== null && keyA === acpHarnessKeyFromProviderId(b.providerId);
 }
 
 export async function computeModelGroupSwitchOffer(
@@ -212,11 +237,16 @@ export async function computeModelGroupSwitchOffer(
   if (recovery && !recovery.manual && !modelGroupAutoSwitchFor(config, selection)) return null;
   const target = modelGroupRouteFor(config, selection, now);
   if (target.outcome === 'missing') return null;
-  const { route } = target;
 
   const sshHostId = row.remoteHostId || undefined;
+  const restrictLocal = Boolean(sshHostId || recovery?.localOnly === true || recovery?.readOnlyLocal === true);
+  const augmented = !restrictLocal && deps.augmentFailoverRoute
+    ? deps.augmentFailoverRoute(target.route, config)
+    : { route: target.route, failoverCovers: undefined };
+  const { route, failoverCovers } = augmented;
   const excludeCurrentModel = recovery?.excludeCurrentModel === true || hint?.excludeCurrentModel === true;
   const accountUnavailable = recovery?.accountUnavailable ?? !excludeCurrentModel;
+  const connectionUnreachable = recovery?.connectionUnreachable === true;
   const groupExhausted = recovery?.providerGroupExhausted === true || hint?.providerGroupExhausted === true;
   const blockedDelegatedOrigin = recovery?.providerGroupMemberBlocked === true && groupOriginBase !== null;
   const exhaustedGroup = groupExhausted && deps.readExhaustedProviderGroup
@@ -231,12 +261,34 @@ export async function computeModelGroupSwitchOffer(
           .filter((model): model is string => Boolean(model)),
       ])
     : null;
+  const diagnostics = recovery?.diagnostics;
+  const failureReasonFor = (key: string, { failures, failureReason }: NonNullable<typeof diagnostics>) => {
+    if (key === currentKey) return failureReason;
+    return failures.get(key) ?? (failureReason === 'retryLimit' ? 'unavailable' : failureReason);
+  };
+  const pendingUnavailable: ModelGroupRoute['candidates'] = [];
+  const markFailed = (candidate: ModelGroupRoute['candidates'][number]) => {
+    if (diagnostics && !candidate.off) {
+      const key = modelGroupCandidateKey(candidate);
+      diagnostics.failures.set(key, failureReasonFor(key, diagnostics));
+    }
+    recovery?.recordUnavailable(candidate);
+  };
+  const recordUnavailable = (candidate: ModelGroupRoute['candidates'][number]) => {
+    if (recovery?.discardUnavailableOnNull) {
+      pendingUnavailable.push(candidate);
+      return;
+    }
+    markFailed(candidate);
+  };
+  const skipReasons: Array<string | undefined> = [];
   const eligible: ModelGroupRoute = {
     ...route,
-    candidates: route.candidates.map((candidate) => {
+    candidates: route.candidates.map((candidate, index) => {
       const key = modelGroupCandidateKey(candidate);
       const sameLocation = (candidate.agentDeviceId || undefined) === currentLocation;
-      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSameEngine(candidate, current)) {
+      if (recovery?.turnPolicyUnsupported && !accountUnavailable && sameLocation && isSamePolicyEngine(candidate, current)) {
+        skipReasons[index] = 'turn-policy-unsupported';
         return { ...candidate, off: true };
       }
       const sameAccount = !currentAccountId || !candidate.accountId || candidate.accountId === currentAccountId;
@@ -252,26 +304,55 @@ export async function computeModelGroupSwitchOffer(
         && candidate.providerId === groupOriginBase.providerId;
       const failedCurrent = !blockedDelegatedOrigin && (
         key === currentKey
+        || (connectionUnreachable && sameLocation && candidate.providerId === current.providerId)
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount)
       );
       const failed = failedCurrent || failedOrigin || sameGroup || sameModel
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId);
-      if (failed) recovery?.recordUnavailable(candidate);
-      const locationBlocked = ((!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId)
+      if (failed) recordUnavailable(candidate);
+      const locationBlocked = (restrictLocal && !!candidate.agentDeviceId)
         || (!!sshHostId && !isSameEngine(candidate, current))
         || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
-      return locationBlocked || failed || recovery?.visited.has(key)
-        ? { ...candidate, off: true }
-        : candidate;
+      const skip = candidate.off ? 'off' : failed ? 'failed'
+        : locationBlocked ? 'location-blocked' : recovery?.visited.has(key) ? 'visited' : undefined;
+      skipReasons[index] = skip;
+      return skip && !candidate.off ? { ...candidate, off: true } : candidate;
     }),
   };
-  if (!eligible.candidates.some((candidate) => !candidate.off)) return null;
+  const recordExhaustion = (reasons: string[], facts?: ModelGroupCandidateFacts[]) => {
+    recovery?.recordExhaustion?.({ stop: 'candidates-exhausted', candidates: reasons });
+    if (!diagnostics) return;
+    diagnostics.recordStop({
+      stop: 'candidates-exhausted',
+      candidates: route.candidates.map((candidate, index) => {
+        const modelName = facts?.[index]?.modelName || candidate.model;
+        const why = reasons[index];
+        const key = modelGroupCandidateKey(candidate);
+        const reason = why === 'failed' ? failureReasonFor(key, diagnostics)
+          : why === 'visited' ? diagnostics.failures.get(key) ?? 'visited'
+          : why === 'location-blocked' ? 'location'
+          : why === 'off' || why === 'limited' || why === 'belowReserve' || why === 'noVision' ? why
+          : 'unavailable';
+        return { modelName, reason };
+      }),
+    });
+  };
+  if (!eligible.candidates.some((candidate) => !candidate.off)) {
+    recordExhaustion(skipReasons.map(reason => reason ?? 'off'));
+    return null;
+  }
 
   const context = recoveryContext(bindingMatchesCurrent ? storedBinding : null, recovery?.current ?? row, recovery);
+  const factsOptions = sshHostId || failoverCovers?.size
+    ? {
+        ...(sshHostId ? { sshHostId } : {}),
+        ...(failoverCovers?.size ? { failoverCovers } : {}),
+      }
+    : undefined;
   const facts = await deps.candidateFacts(
     eligible,
     context,
-    sshHostId ? { sshHostId } : undefined,
+    factsOptions,
   );
 
   const picked = pickRecoveryCandidate(eligible, facts, {
@@ -282,9 +363,18 @@ export async function computeModelGroupSwitchOffer(
     context,
     manual: !recovery || recovery.manual,
     preferBuiltIn: recovery?.turnPolicyUnsupported,
+    allowCreditsFallback: true,
     coolingRoutes: recovery?.manual ? undefined : recovery?.coolingRoutes,
   });
-  if (!picked || picked.index === null) return null;
+  if (!picked || picked.index === null) {
+    if (recovery?.recordExhaustion || diagnostics) {
+      const { trace } = pickModelGroupCandidate(eligible, facts, { now, lastPickedKey, needsImage: context?.hasImages, context });
+      recordExhaustion(trace.map((entry, index) => skipReasons[index]
+        ?? ('limitedUntilMs' in entry ? 'limited' : entry.state === 'picked' ? 'ineligible' : entry.why)), facts);
+    }
+    return null;
+  }
+  for (const failedCandidate of pendingUnavailable) markFailed(failedCandidate);
   const entry = picked.trace[picked.index];
   const candidate = route.candidates[picked.index];
   const fromKey = blockedDelegatedOrigin && groupOriginBaseKey ? groupOriginBaseKey : currentKey;

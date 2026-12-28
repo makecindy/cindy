@@ -138,6 +138,32 @@ it("preserves explicit model brands instead of overriding them with the organiza
   expect(firstPath(fallback)).toBe(firstPath(cindy));
 });
 
+it("keeps model brand marks over an uploaded provider PNG and uses the PNG only as fallback", () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==";
+  const openai = render(
+    <MobileProviderMark providerId="byok-test" name="Relay Studio" logoKind="openai" />,
+  );
+  for (const icon of ["gpt", "codex", "openai"]) {
+    const branded = render(
+      <MobileModelIconMark providerId="byok-test" name="Relay Studio" icon={icon} customIcon={png} />,
+    );
+    expect(branded).not.toContain("<img");
+    expect(firstPath(branded)).toBeTruthy();
+    expect(firstPath(branded)).toBe(firstPath(openai));
+  }
+  for (const icon of [undefined, "unknown-brand"]) {
+    const fallback = render(
+      <MobileModelIconMark providerId="byok-test" name="Relay Studio" icon={icon} customIcon={png} />,
+    );
+    expect(fallback).toContain(`<img src="${png}"`);
+    expect(firstPath(fallback)).toBeUndefined();
+  }
+  const provider = render(
+    <MobileProviderMark providerId="byok-test" name="Relay Studio" customIcon={png} />,
+  );
+  expect(provider).toContain(`<img src="${png}"`);
+});
+
 it("renders independent spectrum marks and follows the active light/dark theme", () => {
   const pair = <>
     <MobileProviderMark name="Enterprise" providerId="byok-test" logoKind="openai-spectrum" remote />

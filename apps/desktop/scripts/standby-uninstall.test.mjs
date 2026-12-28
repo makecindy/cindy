@@ -40,10 +40,23 @@ describe('Windows desktop standby uninstall', () => {
     expect(cleanup).toContain('Delete ' + grant);
     expect(cleanup).toContain("Get-ScheduledTask -TaskPath '\\' -TaskName '${TASK}'");
     expect(cleanup).toContain("'${PROFILE}\\remote-desktop-service\\state\\node.exe'");
-    const guard = '@($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -eq $$expected) {';
+    expect(cleanup).toContain("[IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher.exe')");
+    expect(cleanup).toContain("[IO.Path]::Combine([IO.Path]::GetDirectoryName($$expected), 'cindy-remote-launcher-v2.exe')");
+    const guard = '@($$task.Actions).Count -eq 1 -and $$task.Actions[0].Execute -in @($$expected, $$launcher, $$launcherV2)) {';
     const guarded = cleanup.split(guard)[1]?.split('}')[0];
     expect(guarded).toContain('Stop-ScheduledTask -InputObject $$task');
     expect(guarded).toContain('Unregister-ScheduledTask -InputObject $$task -Confirm:$$false');
     expect(uninstall + cleanup).not.toContain('schtasks.exe');
   });
+});
+
+it('preserves a verified protected lock-screen service only during an update', () => {
+  const init = installer.match(/!macro customUnInit\b([\s\S]*?)!macroend/)?.[1] ?? '';
+  const update = init.match(/\$\{If\} \$\{isUpdated\}([\s\S]*?)\$\{EndIf\}\s*\$\{EndIf\}/)?.[1] ?? '';
+  expect(update).toContain('cindy-windows-desktop-host.exe" --can-preserve-on-update');
+  expect(update).toMatch(/Pop \$R0\s+Pop \$R1\s+\$\{If\} \$R0 == 0\s+Goto cindy_remote_service_done/);
+  expect(init.match(/Goto cindy_remote_service_done/g)).toHaveLength(1);
+  expect(init.indexOf(' --uninstall')).toBeGreaterThan(init.indexOf(' --can-preserve-on-update'));
+  expect(init.indexOf(' --elevate-uninstall')).toBeGreaterThan(init.indexOf(' --uninstall'));
+  expect(init).toMatch(/--elevate-uninstall[\s\S]*Abort[\s\S]*cindy_remote_service_done:/);
 });

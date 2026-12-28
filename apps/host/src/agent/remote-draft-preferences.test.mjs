@@ -234,6 +234,19 @@ test('persists selectedPluginEngine across restarts, clears on mutually exclusiv
     deviceId: 'studio-mac',
   });
 
+  const speedPref = { agent: 'acp', providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', deviceId: 'studio-mac', active: true };
+  await applyHostNewMakerDraftPref({ ...speedPref, fast: 'ultrafast' });
+  await applyHostNewMakerDraftPref({ ...speedPref, effort: 'low' });
+  await applyHostNewMakerDraftPref({ active: true, permissionMode: 'auto' });
+  resetHostDraftPreferencesReadCacheForTest();
+  const speedReloaded = await getHostNewMakerDefaults('codex');
+  assert.deepEqual(speedReloaded.selectedPluginEngine, {
+    providerId: 'acp-plugin:agy-plugin:agy', modelId: 'gemini-3-pro', permissionMode: 'auto', effort: 'low', fastMode: 'ultrafast', deviceId: 'studio-mac',
+  });
+  const speedReset = await applyHostNewMakerDraftPref({ ...speedPref, fast: false });
+  assert.equal(speedReset.selectedPluginEngine.fastMode, undefined);
+  await assert.rejects(applyHostNewMakerDraftPref({ ...speedPref, fast: 'turbo' }), /INVALID_PARAMS/);
+
   const builtIn = await applyHostNewMakerDraftPref({
     agent: 'claude-code',
     providerId: 'anthropic',
@@ -376,4 +389,15 @@ test('persists standalone and combined permissionMode across restarts and applie
   assert.equal((await getHostNewMakerDefaults('claude-code')).selectedPluginEngine?.permissionMode, undefined);
   assert.equal((await getHostNewMakerDefaults('codex')).permissionMode, 'ask');
   assert.equal((await getHostNewMakerDefaults('pi')).permissionMode, undefined);
+});
+
+test('worktree branch preferences keep trailing-space POSIX repositories apart', async () => {
+  const plain = '/srv/draft-preferences-space';
+  const spaced = `${plain} `;
+  await applyNewMakerWorktreeBranchPreference({ baseRepo: plain, sourceBranch: 'main' }, () => {});
+  assert.equal(await getNewMakerWorktreeBranchPreference(spaced), null);
+  const applied = await applyNewMakerWorktreeBranchPreference({ baseRepo: spaced, sourceBranch: 'release/space' }, () => {});
+  assert.equal(applied.baseRepo, path.resolve(spaced));
+  assert.equal((await getNewMakerWorktreeBranchPreference(plain)).sourceBranch, 'main');
+  assert.equal((await getNewMakerWorktreeBranchPreference(spaced)).sourceBranch, 'release/space');
 });

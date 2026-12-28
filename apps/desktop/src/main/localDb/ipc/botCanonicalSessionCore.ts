@@ -12,12 +12,6 @@ import type { BotsReplaceCanonicalSessionResult } from '../client/tx/types.js';
 import { sessionToCamel } from '../mapper.js';
 import { botProfiles, botProfileVersions, sessions } from '../schema.js';
 import { openSession } from '../sessionOpening.js';
-import {
-  buildBotCanonicalRotationHandoff,
-  syncPostCanonicalRotationRuntime,
-  type BotCanonicalRotatedRuntimeEvent,
-  type BotCanonicalRotationHandoffMarker,
-} from './botCanonicalRotationHandoff.js';
 import { botSessionPayload, botSessionRouteFields } from './botSessionCore.js';
 
 export interface CreateBotCanonicalSessionInput {
@@ -25,7 +19,6 @@ export interface CreateBotCanonicalSessionInput {
   expectedCanonicalSessionId: string | null;
   expectedProfileVersion: number;
   recoverMissingOnly?: boolean;
-  allowRotateActive?: boolean;
 }
 
 export type CreateBotCanonicalSessionResult = {
@@ -57,13 +50,6 @@ interface CanonicalPorts {
   closeSession(sessionId: string): Promise<unknown>;
   onChanged(botId: string): void;
   warn(message: string, fields: Record<string, unknown>): void;
-  buildRotationHandoff?(input: {
-    client: ReturnType<typeof getDbClient>;
-    previousSessionId: string;
-    nextSessionId: string;
-    nextAgentKind: string;
-  }): Promise<BotCanonicalRotationHandoffMarker | null>;
-  onCanonicalRotated?(event: BotCanonicalRotatedRuntimeEvent): Promise<void> | void;
 }
 
 type CanonicalOwner = ReturnType<CanonicalPorts['captureOwner']>;
@@ -111,9 +97,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     const expectedCanonicalSessionId = input.expectedCanonicalSessionId;
     if (!Number.isInteger(input.expectedProfileVersion) || input.expectedProfileVersion < 1) {
       throwIpcError('INVALID_PARAMS', 'expectedProfileVersion 必须是正整数');
-    }
-    if (input.recoverMissingOnly && input.allowRotateActive) {
-      throwIpcError('INVALID_PARAMS', 'recoverMissingOnly 与 allowRotateActive 不能同时启用');
     }
     const expectedProfileVersion = input.expectedProfileVersion;
     owner.assertCurrent();
@@ -176,26 +159,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertWritable,
     });
     const routeFields = botSessionRouteFields(config, primaryRoute);
-    let handoffMarker: BotCanonicalRotationHandoffMarker | null = null;
-    if (input.allowRotateActive && expectedCanonicalSessionId) {
-      const buildHandoffForRotation = ports.buildRotationHandoff ?? buildBotCanonicalRotationHandoff;
-      try {
-        handoffMarker = await buildHandoffForRotation({
-          client,
-          previousSessionId: expectedCanonicalSessionId,
-          nextSessionId: sessionId,
-          nextAgentKind: routeFields.agentKind,
-        });
-      } catch (error) {
-        ports.warn('Skipped companion rotation carry-over handoff after read error', {
-          botId,
-          previousSessionId: expectedCanonicalSessionId,
-          nextSessionId: sessionId,
-          error: String(error),
-        });
-      }
-      owner.assertCurrent();
-    }
     const { value: result } = await openSession({ id: sessionId, now, source: 'bot', assertCurrent: owner.assertCurrent,
       assertWritable: owner.assertWritable,
       body: { title: profile.displayName, ...workspace, ...routeFields },
@@ -207,8 +170,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
         expectedCanonicalSessionId: recoverableCompatibilityMirror ? null : expectedCanonicalSessionId,
         compatibilityMissingCanonicalSessionId: recoverableCompatibilityMirror ? expectedCanonicalSessionId : null,
         expectedProfileVersion,
-        ...(input.allowRotateActive ? { allowRotateActive: true } : {}),
-        ...(handoffMarker ? { handoffMarker } : {}),
         session: botSessionPayload(insertRow),
         now,
       }, undefined, owner.assertWritable);
@@ -221,29 +182,6 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
     if (!canonicalSessionId) {
       throwIpcError('PRECONDITION_FAILED', 'Bot 主任务创建失败');
     }
-    if (created && archivedCanonicalSessionId && input.allowRotateActive) {
-      const syncRotated = ports.onCanonicalRotated ?? syncPostCanonicalRotationRuntime;
-      await Promise.resolve(
-        syncRotated({
-          botId,
-          previousSessionId: archivedCanonicalSessionId,
-          nextSessionId: canonicalSessionId,
-          retargetedScheduleIds: result.retargetedScheduleIds ?? [],
-          retargetedImBindings: result.retargetedImBindings ?? 0,
-          retargetedDelegations: result.retargetedDelegations ?? 0,
-          assertCurrent: owner.assertCurrent,
-          assertWritable: owner.assertWritable,
-          warn: ports.warn,
-        }),
-      ).catch((error) => {
-        ports.warn('Post-rotation runtime synchronization failed', {
-          botId,
-          previousSessionId: archivedCanonicalSessionId,
-          nextSessionId: canonicalSessionId,
-          error: String(error),
-        });
-      });
-    }
     if (archivedCanonicalSessionId) {
       await ports.closeSession(archivedCanonicalSessionId)
         .catch(() => undefined);
@@ -255,6 +193,9 @@ export function createBotCanonicalSessionCore(ports: CanonicalPorts) {
       .limit(1);
     owner.assertCurrent();
     if (!canonical) throwIpcError('NOT_FOUND', 'Bot 主任务不存在');
+    if (canonical.status !== 'active' || canonical.source !== 'bot') {
+      throwIpcError('PRECONDITION_FAILED', 'Bot 主任务不可用，请刷新后重试');
+    }
     ports.onChanged(botId);
     return {
       created,

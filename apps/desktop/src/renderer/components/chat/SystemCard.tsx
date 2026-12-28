@@ -1029,8 +1029,9 @@ function AutoResumeActionRow({
       : outcome === 'failed'
         ? t('chat.systemCard.autoResume.labelFailed')
         : t('chat.systemCard.autoResume.labelNeutral');
-  const shownError = info.groupSwitchPending || !info.error ? undefined : redactSensitiveText(info.error);
-  const summary = networkRecoveryLabel !== null || (live && info.recoveryAction && !info.agentSwitch)
+  const hideSourceError = Boolean(info.groupSwitchPending || info.agentSwitch);
+  const shownError = hideSourceError || !info.error ? undefined : redactSensitiveText(info.error);
+  const summary = networkRecoveryLabel !== null || hideSourceError || (live && info.recoveryAction && !info.agentSwitch)
     ? undefined
     : info.reconnectStalled && !info.groupSwitchPending
     ? t('logic.errors.codexReconnectStalled')

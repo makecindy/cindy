@@ -8,10 +8,17 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => mocks.data.get(key) ?? null,
   setItem: async (key: string, value: string) => { mocks.data.set(key, value); },
   removeItem: async (key: string) => { mocks.data.delete(key); },
+  multiGet: async (keys: string[]) => keys.map((key) => [key, mocks.data.get(key) ?? null]),
+  multiSet: async (entries: Array<[string, string]>) => {
+    for (const [key, value] of entries) mocks.data.set(key, value);
+  },
 } }));
 vi.mock('../session/durableOutboxFiles', () => ({ durableOutboxUploadUri: vi.fn(), removeOutboxFiles: mocks.removeFiles }));
 vi.mock('../session/mobileAttachmentUpload', () => ({ discardMobileUploadedAttachment: mocks.discard }));
-import { cleanupOutboxResources, discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCreationDraft, suspendCreationDraftForCleanup } from '../session/mobileDurableOutbox';
+import { cleanupOutboxResources, discardOutboxUploads, getCurrentMobileOutboxRecords, mobileDurableOutbox, persistCancelledCreationDraft, reconcileMobileOutboxDrafts, suspendCreationDraftForCleanup } from '../session/mobileDurableOutbox';
+import { __testing, composerDraftEditedAt, flushComposerDraftWrites, persistDetachedComposerSend, readComposerDocumentDraft, saveComposerDocumentDraft } from '../session/composerDraftStore';
+import { emptyComposerDocument, textComposerDocument } from '../session/composerDocument';
+import { preserveRecoveredLocalDraft, readSyncedComposerDraftSync, writeSyncedComposerDraft } from '../session/syncedComposerDraftStore';
 
 function record(): DurableOutboxRecord {
   return { version: 1, accountId: getMobileAuthOwner().accountKey, deviceId: 'mac', createdAt: 1,
@@ -31,6 +38,70 @@ beforeEach(async () => {
   mocks.removeFiles.mockReset();
   setMobileAuthOwner('alice', 'global');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
+});
+
+it('recovers a task draft before teammate route metadata arrives, using the original account, device and send ID', async () => {
+  const before = textComposerDocument('older failed send');
+  const current = textComposerDocument('current editor draft');
+  const edited = textComposerDocument('current editor draft edited after routing');
+  const failed: DurableOutboxRecord = {
+    ...record(),
+    item: { ...record().item, clientId: 'previous-send', sessionId: 'late-teammate', text: 'older failed send', attachmentSlots: [] },
+    draftHandoff: { before, after: emptyComposerDocument(), detached: true },
+  };
+  const sessionId = failed.item.sessionId;
+  const key = __testing.documentStorageKeyForSession(sessionId);
+  mocks.data.set(key, JSON.stringify({ ...current, pendingSend: { clientId: failed.item.clientId, recovery: failed } }));
+  await reconcileMobileOutboxDrafts(sessionId, 'other-device', 'disk busy');
+  expect(mobileDurableOutbox.getLocalSaves()).toEqual([]);
+  setMobileAuthOwner('bob', 'global');
+  await reconcileMobileOutboxDrafts(sessionId, failed.deviceId, 'disk busy');
+  expect(mobileDurableOutbox.getLocalSaves()).toEqual([]);
+  setMobileAuthOwner('alice', 'global');
+
+  await reconcileMobileOutboxDrafts(sessionId, failed.deviceId, 'disk busy');
+  expect(await readComposerDocumentDraft(sessionId)).toEqual(current);
+  saveComposerDocumentDraft(sessionId, edited);
+  await flushComposerDraftWrites(sessionId);
+  expect(JSON.parse(mocks.data.get(key)!).pendingSend.recovery.item.clientId).toBe('previous-send');
+  expect(mobileDurableOutbox.getLocalSaves()).toMatchObject([{ record: failed }]);
+  await mobileDurableOutbox.retryLocalSave(mobileDurableOutbox.getLocalSaves()[0]!, persistDetachedComposerSend);
+  expect(mobileDurableOutbox.getLocalSaves()).toEqual([]);
+  expect(mobileDurableOutbox.getSnapshot().map(({ item }) => item.clientId)).toEqual(['previous-send']);
+  expect(await readComposerDocumentDraft(sessionId)).toEqual(edited);
+});
+
+it.each(['latest B', ''])('keeps a durably edited draft %j after startup reconciles the committed A', async (draft) => {
+  const current = textComposerDocument(draft);
+  const send: DurableOutboxRecord = {
+    ...record(),
+    item: { ...record().item, clientId: 'committed-a', sessionId: draft ? 'committed-draft-edit' : 'committed-draft-empty', text: 'message A', attachmentSlots: [] },
+    draftHandoff: { before: textComposerDocument('message A'), after: emptyComposerDocument(), detached: true },
+  };
+  const sessionId = send.item.sessionId;
+  const key = __testing.documentStorageKeyForSession(sessionId);
+  mocks.data.set(key, JSON.stringify({
+    ...current, draftEditedAt: 3000, pendingSend: { clientId: send.item.clientId, recovery: send },
+  }));
+  const pendingClear = { baseRevision: 5, clearedAt: 2000, reason: 'sent' as const, requiresAck: true as const };
+  writeSyncedComposerDraft(send.deviceId, sessionId, {
+    deviceId: send.deviceId, sessionKey: sessionId, text: '', attachments: [], revision: 5, updatedAt: 2000, pendingClear,
+  }, { immediate: true });
+
+  await mobileDurableOutbox.add(send);
+  await mobileDurableOutbox.activate('');
+  const recoveredSendAt = await reconcileMobileOutboxDrafts(sessionId, send.deviceId, 'disk busy');
+  const restored = await readComposerDocumentDraft(sessionId);
+  expect(restored).toEqual(current);
+  expect(recoveredSendAt).toBeUndefined();
+  expect(composerDraftEditedAt(restored!)).toBe(3000);
+  expect(mobileDurableOutbox.getLocalSaves()).toEqual([]);
+  expect(mobileDurableOutbox.getSnapshot().map(({ item }) => item.clientId)).toEqual(['committed-a']);
+
+  preserveRecoveredLocalDraft(send.deviceId, sessionId, draft, recoveredSendAt, composerDraftEditedAt(restored!));
+  expect(readSyncedComposerDraftSync(send.deviceId, sessionId)).toMatchObject({
+    text: draft, updatedAt: 3000, dirtyText: true, pendingClear,
+  });
 });
 
 it('persists cancellation for only the matching device and restores it after a cold activation', async () => {

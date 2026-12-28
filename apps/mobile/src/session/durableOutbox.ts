@@ -1,9 +1,10 @@
+import type { OrcaWorkerFormValue } from './orcaTeam';
 import { parseAttachmentOssRef } from '@cindy/device-link';
 import { managedWorktreeBaseRepo } from '@cindy/maker-shared/worktree-paths';
 import type { AnnotationRegion } from "@cindy/maker-shared/image-annotation";
 import type { MobileOrcaEnableOptions } from '@/device-link/mobileMakerTransport';
 import type { HostModelGroupResult } from './hostModelGroups';
-import { historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
+import { historyLoadedItems, historyViewLeaves, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
 import type { NewSessionDraft } from "./newSession";
 import type { ComposerDocument } from './composerDocument';
 import type { MobileOutboxItem } from "./sessionOutbox";
@@ -72,6 +73,25 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(Date.parse(anchor.createdAt))
     && typeof anchor.rowid === 'number'
     && Number.isFinite(anchor.rowid);
+}
+
+export function historySnapshotAgedOutAnchor(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
+): boolean {
+  if (!snapshot.ready || !anchor) return false;
+  const sentAt = Date.parse(anchor.createdAt);
+  if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
+  const leaves = historyViewLeaves(historyLoadedItems(snapshot));
+  const first = leaves.find(item => item.type === 'messages'
+    ? item.messages.length > 0
+    : Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0);
+  if (first?.type === 'work') return sentAt < first.summary.startedAtMs;
+  const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
+  if (!oldest || !Number.isFinite(oldest.rowid)) return false;
+  const oldestAt = Date.parse(oldest.createdAt);
+  return Number.isFinite(oldestAt)
+    && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
 }
 
 const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
@@ -269,6 +289,7 @@ export interface DurableOutboxRecord {
   chat?: {
     roomId: string;
     input: import('../chat/chatServerClient').ChatSendInput;
+    attachmentRejected?: true;
     body?: import('../chat/chatServerClient').ChatSendBody;
     messageId?: string;
     shareToMain?: {
@@ -280,6 +301,7 @@ export interface DurableOutboxRecord {
     quote?: import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView;
     after: number;
     afterServerSequence?: string;
+    slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   thread?: { rootSessionId: string; rootClientId: string };
@@ -291,7 +313,7 @@ export interface DurableOutboxRecord {
   uploads: DurableUpload[];
   prepared?: QueuedRemoteMessage;
   enqueueStarted?: boolean;
-  draftHandoff?: { before: ComposerDocument; after: ComposerDocument };
+  draftHandoff?: { before: ComposerDocument; after: ComposerDocument; detached?: true };
   clearBoundaryMs?: number | null;
   retrySafe?: boolean;
   historyConfirmed?: boolean;
@@ -312,6 +334,7 @@ export interface DurableOutboxRecord {
     needsHostCreation?: true;
     hostCreated?: true;
     hostCreateStarted?: true;
+    atomicEnqueueStarted?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     editReady?: true;
@@ -323,6 +346,7 @@ export interface DurableOutboxRecord {
     failureKind?: OutboxCreationFailureKind;
     modelRoute?: DurableCreationModelRouteIntent;
     worktree?: DurableCreationWorktreeIntent;
+    collabDraft?: OrcaWorkerFormValue | null;
     orcaEnable?: MobileOrcaEnableOptions;
     collabApplied?: boolean;
   };
@@ -414,6 +438,10 @@ export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
     && !record.prepared && record.sendAtMs === undefined);
 }
 
+export function canRefineDurableOutboxText(record: DurableOutboxRecord): boolean {
+  return isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
+}
+
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
   const creation = record.creation;
   return creation?.needsHostCreation === true && !creation.hostCreated
@@ -459,12 +487,20 @@ const keyFor = (
     .map(encodeURIComponent)
     .join("/");
 
+interface LocalOutboxSave {
+  record: DurableOutboxRecord;
+  error: string | null;
+}
+
+const EMPTY_LOCAL_OUTBOX_SAVES: readonly LocalOutboxSave[] = Object.freeze([]);
+
 export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
   record: DurableOutboxRecord, guard: () => void,
 ) => Promise<void>) {
   let accountId = "";
   let generation = 0;
   let records: readonly DurableOutboxRecord[] = EMPTY;
+  let localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
   let writes: Promise<unknown> = Promise.resolve();
   let ready: Promise<void> = Promise.resolve();
   let activationFailed = false;
@@ -496,13 +532,14 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       const current = records.find((r) => keyFor(r) === keyFor(record));
       const editing = typeof change === 'function';
       if (editing && !current) return null;
-      if (editing ? (!current || current.item.sessionId !== record.item.sessionId || !isDurableCreationDraft(current))
+      if (editing ? (!current || current.item.sessionId !== record.item.sessionId)
         : adding ? current !== undefined : current !== record)
         throw new Error("OUTBOX_STALE_WRITE");
       const next = editing ? change(current!)
         : adding && change ? Object.assign(change, { localSeq: ++lastSequence }) : change;
       if (expectedRecords.some((expected) => !records.includes(expected)))
         throw new Error("OUTBOX_STALE_WRITE");
+      if (editing && next === current) return current;
       if (next && keyFor(next) !== keyFor(record)) throw new Error("OUTBOX_IDENTITY_CHANGED");
       if (next && next.item.sessionId !== record.item.sessionId
         && (!record.creation?.cancelled || !next.creation || record.prepared)) {
@@ -517,7 +554,12 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         console.warn('[outbox] attachment handoff failed after save');
       }
       if (!next) records = records.filter(r => r !== current);
-      else if (adding) records = [...records, next].sort(compareOutboxRecords);
+      else if (adding) {
+        records = [...records, next].sort(compareOutboxRecords);
+        if (localSaves.some((entry) => entry.record === record)) {
+          localSaves = localSaves.filter((entry) => entry.record !== record);
+        }
+      }
       else {
         const updated = records.map(r => r === current ? next : r);
         records = next.createdAt === current?.createdAt && next.localSeq === current?.localSeq
@@ -536,8 +578,54 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
       };
     },
     getSnapshot: () => records,
+    getLocalSaves: () => localSaves,
+    restoreLocalSave(record: DurableOutboxRecord, error: string): void {
+      const key = keyFor(record);
+      if (!isLoadableOutboxRecord(record, accountId, key)) throw new Error('COMPOSER_DRAFT_INVALID');
+      if (records.some((existing) => keyFor(existing) === key)
+        || localSaves.some((entry) => keyFor(entry.record) === key)) return;
+      localSaves = [...localSaves, { record, error }];
+      emit();
+    },
+    showLocalSave(record: DurableOutboxRecord): void {
+      assertOwner(record.accountId, generation);
+      localSaves = [...localSaves, { record, error: null }];
+      emit();
+    },
+    noteLocalSaveFailure(record: DurableOutboxRecord, error: string): void {
+      if (!localSaves.some((entry) => entry.record === record)) return;
+      localSaves = localSaves.map((entry) => entry.record === record ? { record, error } : entry);
+      emit();
+    },
+    dismissLocalSave(record: DurableOutboxRecord): void {
+      if (!localSaves.some((entry) => entry.record === record)) return;
+      localSaves = localSaves.filter((entry) => entry.record !== record);
+      emit();
+    },
+    async retryLocalSave(
+      entry: LocalOutboxSave,
+      saveDetachedDraft?: (record: DurableOutboxRecord, guard: () => void) => Promise<void>,
+    ): Promise<void> {
+      if (entry.error === null || !localSaves.includes(entry)) return;
+      const { record } = entry;
+      localSaves = localSaves.map((current) => current === entry ? { record, error: null } : current);
+      emit();
+      try {
+        if (record.draftHandoff?.detached) {
+          if (!saveDetachedDraft) throw new Error('COMPOSER_DRAFT_RECOVERY_NOT_READY');
+          const epoch = generation;
+          const guard = () => assertOwner(record.accountId, epoch);
+          guard();
+          await saveDetachedDraft(record, guard);
+          guard();
+        }
+        await store.add(record);
+      } catch (error) {
+        store.noteLocalSaveFailure(record, error instanceof Error ? error.message : String(error));
+      }
+    },
     getAccountId: () => accountId,
-    async reconcileDrafts(sessionId?: string): Promise<void> {
+    async reconcileDrafts(sessionId?: string, options?: { detachedForDevice?: string }): Promise<void> {
       const owner = accountId;
       const epoch = generation;
       await store.ready();
@@ -546,7 +634,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         const guard = () => assertOwner(owner, epoch);
         guard();
         for (const record of records) {
-          if (!record.draftHandoff || (sessionId !== undefined && record.item.sessionId !== sessionId)) continue;
+          if (!record.draftHandoff || (sessionId !== undefined && record.item.sessionId !== sessionId)
+            || (options?.detachedForDevice !== undefined
+              && (record.deviceId !== options.detachedForDevice || !record.draftHandoff.detached))) continue;
           await reconcileDraft(record, guard);
           guard();
           const next = { ...record, draftHandoff: undefined };
@@ -559,10 +649,12 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
     },
     activate(owner: string): Promise<void> {
       if (owner === accountId && !activationFailed) return ready;
+      const previousOwner = accountId;
       accountId = owner;
       const epoch = ++generation;
       activationFailed = false;
       records = EMPTY;
+      if (owner !== previousOwner) localSaves = EMPTY_LOCAL_OUTBOX_SAVES;
       emit();
       ready = serialize(async () => {
         if (!owner) return;
@@ -570,8 +662,9 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
           key.startsWith(PREFIX + encodeURIComponent(owner) + "/"),
         );
         const loaded: DurableOutboxRecord[] = [];
-        for (const key of keys) {
-          const raw = await storage.getItem(key);
+        const raws = await Promise.all(keys.map((key) => storage.getItem(key)));
+        for (const [index, key] of keys.entries()) {
+          const raw = raws[index];
           if (!raw) continue;
           let record: unknown;
           try {
@@ -625,7 +718,28 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         cancelRequested: undefined, error: undefined });
     },
     editCreationDraft: (record: DurableOutboxRecord, edit: (current: DurableOutboxRecord) => DurableOutboxRecord | null) =>
-      mutate(record, edit),
+      mutate(record, current => {
+        if (!isDurableCreationDraft(current)) throw new Error("OUTBOX_STALE_WRITE");
+        return edit(current);
+      }),
+    async cancelPending(
+      record: DurableOutboxRecord,
+      decide: (current: DurableOutboxRecord) => 'remove' | 'settle' | 'keep',
+    ): Promise<DurableOutboxRecord | undefined> {
+      let cancelled: DurableOutboxRecord | undefined;
+      await mutate(record, current => {
+        if (current.localSeq !== record.localSeq || current.createdAt !== record.createdAt
+          || current.chat?.roomId !== record.chat?.roomId
+          || current.chat?.input.threadRootId !== record.chat?.input.threadRootId) throw new Error("OUTBOX_STALE_WRITE");
+        const action = decide(current);
+        if (action === 'keep') return current;
+        cancelled = current;
+        if (action === 'remove') return null;
+        return { ...current, state: 'host-owned', cleanupOutcome: 'cancelled',
+          historyConfirmation: undefined, retryAfterConfirmedMiss: undefined, error: undefined };
+      });
+      return cancelled;
+    },
     ready: (): Promise<void> => store.activate(accountId),
   };
   return store;
@@ -683,6 +797,7 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
     || (share.body && (!chat.messageId || share.body.threadRootId || share.body.operationId !== `thread-share:${chat.messageId}`
       || !Array.isArray(share.body.content) || !Array.isArray(share.body.mentions))))) return false;
   if (chat?.afterServerSequence !== undefined && !/^[1-9][0-9]{0,18}$/.test(chat.afterServerSequence)) return false;
+  if (chat?.slowmodeScope !== undefined && chat.slowmodeScope !== 'topic_post' && chat.slowmodeScope !== 'message') return false;
   return !!chat && row.deviceId === '' && typeof chat.roomId === 'string' && !!chat.roomId
     && row.item?.sessionId === chat.roomId && chat.input?.clientId === row.item.clientId
     && typeof chat.input.text === 'string' && typeof chat.input.mentions?.all === 'boolean'

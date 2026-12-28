@@ -78,6 +78,24 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('keeps the confirmed BYOK directory in the live picker and drops it on reconnection to an older computer', async () => {
+  const read = state.makers.get('a')!.listProviders;
+  const mobileBoundByok = { version: 1, routes: [] };
+  read.mockResolvedValueOnce({ ...catalog('new'), mobileBoundByok });
+  await render('a');
+  expect(values.a.mobileBoundByok).toEqual(mobileBoundByok);
+
+  let finish!: (reply: object) => void;
+  read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  state.context = { ...state.context, connectionEpoch: 2 };
+  await render('a');
+  expect(values.a.mobileBoundByok).toBeUndefined();
+
+  await act(async () => finish(catalog('old')));
+  expect(values.a.ready).toBe(true);
+  expect(values.a.mobileBoundByok).toBeUndefined();
+});
+
 describe('model catalog failure recovery', () => {
   const route = { agent: 'codex' as const, modelId: 'current', providerId: 'off' };
   const active = { ...catalog('on'), deferredProviderIds: ['off'], providerOrder: ['off', 'on'] };
@@ -615,6 +633,29 @@ describe('model catalog failure recovery', () => {
     expect(values.a.loading).toBe(true);
 
     await render('a', false);
+    expect(values.a.loading).toBe(false);
+  });
+
+  it('keeps loading true when evictDeviceProviders replaces an in-flight stale reread', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValueOnce(catalog('cached'));
+    await render('a', false);
+    expect(values.a.ready).toBe(true);
+
+    await act(async () => { markDeviceProvidersStale('a'); });
+    read.mockImplementationOnce(() => new Promise(() => undefined));
+    await render('a', true);
+    expect(values.a.loading).toBe(true);
+
+    let resolveEvict!: (value: ReturnType<typeof catalog>) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveEvict = resolve; }));
+    await act(async () => { evictDeviceProviders('a'); });
+    expect(values.a.providers).toEqual([]);
+    expect(values.a.ready).toBe(false);
+    expect(values.a.loading).toBe(true);
+
+    await act(async () => { resolveEvict(catalog('reloaded')); });
+    expect(values.a.ready).toBe(true);
     expect(values.a.loading).toBe(false);
   });
 });

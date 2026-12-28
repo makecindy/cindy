@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { captureImportRequest, withImportRequest, currentImportRequest, importRuntime, importPath, importExecution, ImportAdmissionError } from './sessionImportOwnership.js';
 
-import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import { matchesPreferredPluginEngine } from './pluginEngineSelection.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
@@ -35,6 +35,55 @@ const PROGRESS_THROTTLE_MS = 150;
 class ImportEmptyError extends Error {
   constructor() {
     super('source produced no messages');
+  }
+}
+
+class DialogueWorkspaceAllocationError extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(`DIALOGUE_WORKSPACE_ALLOCATION_FAILED:${code}`);
+    this.code = code;
+  }
+}
+
+function dialogueWorkspaceLeaf(sessionId: string, owner: string, requestId: string): string {
+  const scope = createHash('sha256').update(`${owner}\0${requestId}\0${sessionId}`).digest('hex').slice(0, 12);
+  return `${sessionId}-${scope}`;
+}
+
+const EXPECTED_CLEANUP_CODES = new Set(['ENOENT', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST']);
+const ALLOWED_CLEANUP_DIAGNOSTIC_CODES = new Set([
+  'EACCES', 'EPERM', 'EROFS', 'EIO', 'EBUSY', 'ELOOP', 'ENAMETOOLONG', 'ENOSPC', 'EMFILE', 'ENFILE',
+]);
+
+function cleanupDiagnosticCode(err: unknown): string {
+  const code = err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+    ? err.code
+    : '';
+  return ALLOWED_CLEANUP_DIAGNOSTIC_CODES.has(code) ? code : 'UNKNOWN';
+}
+
+async function cleanupCreatedDialogueDir(
+  created: { dir: string; identity: { dev: bigint; ino: bigint } } | null,
+  admitted: () => boolean,
+): Promise<void> {
+  if (!created || !admitted()) return;
+  if (created.identity.ino === 0n) return;
+  let stage: 'lstat' | 'rmdir' = 'lstat';
+  try {
+    const current = await fsp.lstat(created.dir, { bigint: true });
+    if (!admitted()) return;
+    if (!current.isDirectory() || current.ino === 0n || current.dev !== created.identity.dev || current.ino !== created.identity.ino) return;
+    stage = 'rmdir';
+    await fsp.rmdir(created.dir);
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? err.code : '';
+    if (EXPECTED_CLEANUP_CODES.has(code)) return;
+    log.warn('session import dialogue workspace cleanup failed', {
+      operation: 'cleanupCreatedDialogueDir',
+      stage,
+      code: cleanupDiagnosticCode(err),
+    });
   }
 }
 
@@ -165,12 +214,31 @@ export function importSessionId(source: string, sourceSessionId: string): string
   return `imp-${source}-${hex}`;
 }
 
+async function readExistingSession(sessionId: string): Promise<{
+  status: string;
+  hiddenAt: number | null;
+  importStatus?: string | null;
+  importMode?: string | null;
+  importIssue?: string | null;
+} | null> {
+  return await (currentImportRequest()?.dbClient ?? getDbClient()).queryOne<{
+    status: string;
+    hiddenAt: number | null;
+    importStatus?: string | null;
+    importMode?: string | null;
+    importIssue?: string | null;
+  }>(
+    `SELECT s.status, s.hidden_at AS hiddenAt, i.status AS importStatus, i.mode AS importMode, i.issue AS importIssue
+       FROM sessions s
+       LEFT JOIN session_imports i ON i.session_id = s.id
+      WHERE s.id = ?`,
+    [sessionId],
+  ) ?? null;
+}
+
 async function pickSessionId(source: string, sourceSessionId: string): Promise<string> {
   const base = importSessionId(source, sourceSessionId);
-  const row = await (currentImportRequest()?.dbClient ?? getDbClient()).queryOne<{ status: string; hiddenAt: number | null }>(
-    'SELECT status, hidden_at AS hiddenAt FROM sessions WHERE id = ?',
-    [base],
-  );
+  const row = await readExistingSession(base);
   if (row && row.status === 'deleted' && row.hiddenAt === null) return `${base}-${Date.now().toString(36)}`;
   return base;
 }
@@ -179,11 +247,6 @@ function isPluginEngineUsable(view: PluginEngineView): boolean {
   return !view.suspended
     && view.availability.state !== 'unavailable'
     && (view.defaultModelAllowed !== false || view.models.length > 0);
-}
-
-function isDeepSeekPluginEngine(view: PluginEngineView): boolean {
-  const hay = `${view.ghostId} ${view.harnessId} ${view.providerId} ${view.name}`.toLowerCase();
-  return hay.includes('deepseek') || /(?:^|[:_-])dsh(?:$|[:_-])/.test(hay);
 }
 
 export function pickPluginEngineRoute(
@@ -201,12 +264,7 @@ export function pickPluginEngineRoute(
   const usable = views.filter(isPluginEngineUsable);
   if (usable.length === 0) return null;
 
-  let chosen: PluginEngineView | undefined;
-  if (preferred === 'antigravity') {
-    chosen = usable.find((v) => isAntigravityEngine(v));
-  } else if (preferred === 'deepseek') {
-    chosen = usable.find(isDeepSeekPluginEngine);
-  }
+  let chosen = usable.find(view => matchesPreferredPluginEngine(preferred, view));
   if (!chosen && selectedPlugin && !selectedPlugin.deviceId) {
     chosen = usable.find((v) => v.providerId === selectedPlugin.providerId);
   }
@@ -247,7 +305,7 @@ function itemView(job: Job, key: string): ImportItemView {
 
 async function dirExists(dir: string | null): Promise<boolean> {
   if (!dir) return false;
-  const stat = await fsp.stat(dir).catch(() => null);
+  const stat = await fsp.stat(dir, { bigint: true }).catch(() => null);
   return !!stat?.isDirectory();
 }
 
@@ -278,14 +336,65 @@ async function importOne(
     Object.assign(item, { status: 'queued' });
     return;
   }
-  const cwd = normalizeWorkingDirForStorage(source.cwd) ?? source.cwd;
+  const normalizedSourceCwd = normalizeWorkingDirForStorage(source.cwd);
+  const isDialogue = source.dialogue === true || !normalizedSourceCwd;
   const now = Date.now();
   item.sessionId = sessionId;
   item.harness = route.agentKind;
   item.harnessLabel = route.harnessLabel ?? null;
+  let createdDialogueDir: { dir: string; identity: { dev: bigint; ino: bigint } } | null = null;
   try {
-    const exists = source.dialogue || !source.cwd || await checkDirectory(source.cwd);
-    const directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
+    if (signal.aborted) throw new Error('cancelled');
+    job.request.preSend();
+    const existing = await readExistingSession(sessionId);
+    if (signal.aborted) throw new Error('cancelled');
+    job.request.preSend();
+    if (existing && existing.hiddenAt === null && existing.status !== 'deleted') {
+      Object.assign(item, {
+        status: existing.importStatus === 'action' ? 'action' : 'ready',
+        step: null,
+        mode: existing.importMode === 'native' ? 'native' : 'handoff',
+        issue: (existing.importIssue as ImportItemIssue | null) ?? null,
+      });
+      return;
+    }
+    let workingDir: string;
+    let allocatedDialogueDir: string | null = null;
+    let directoryIssue: ImportItemIssue | null;
+    if (isDialogue) {
+      const stableOwner = job.pushStamp.dataOwnerId ?? job.ownerId ?? 'local';
+      const leaf = dialogueWorkspaceLeaf(sessionId, stableOwner, job.view.requestId);
+      try {
+        allocatedDialogueDir = await job.runtime.allocateDialogueWorkspace(
+          leaf,
+          job.view.startedAt,
+          (dir, identity) => {
+            createdDialogueDir = { dir, identity };
+          },
+          () => {
+            if (signal.aborted) throw new Error('cancelled');
+            job.request.preSend();
+          },
+        );
+      } catch (allocError) {
+        if (allocError instanceof ImportAdmissionError || signal.aborted || !importAdmitted(job)) throw allocError;
+        const errnoCode = allocError && typeof allocError === 'object' && 'code' in allocError && typeof allocError.code === 'string'
+          ? allocError.code
+          : 'UNKNOWN';
+        if (errnoCode === 'PRECONDITION_FAILED' || errnoCode === 'OWNER_CHANGED' || errnoCode === 'PROFILE_HELD' || errnoCode === 'PERMISSION_DENIED') {
+          throw allocError;
+        }
+        throw new DialogueWorkspaceAllocationError(errnoCode);
+      }
+      if (signal.aborted) throw new Error('cancelled');
+      job.request.preSend();
+      workingDir = normalizeWorkingDirForStorage(allocatedDialogueDir) ?? allocatedDialogueDir;
+      directoryIssue = null;
+    } else {
+      const exists = await checkDirectory(source.cwd!);
+      directoryIssue = exists === null ? 'directory-unconfirmed' : exists ? null : 'missing-dir';
+      workingDir = normalizedSourceCwd;
+    }
     if (signal.aborted) throw new Error('cancelled');
     job.request.preSend();
     await runImportTx({
@@ -294,8 +403,8 @@ async function importOne(
       session: {
         id: sessionId,
         title: source.title,
-        workingDir: cwd,
-        workspaceKind: source.dialogue ? 'dialogue' : 'project',
+        workingDir,
+        workspaceKind: isDialogue ? 'dialogue' : 'project',
         model: route.model || 'default',
         providerId: route.providerId,
         effort: route.effort,
@@ -318,11 +427,15 @@ async function importOne(
       },
     });
 
+    const effectiveSource = isDialogue && allocatedDialogueDir
+      ? { ...source, cwd: allocatedDialogueDir }
+      : source;
+
     let materialized: NativeMaterialization | null = null;
-    if (adapter.native && adapter.materialize) {
+    if (adapter.native && adapter.materialize && !source.conversationOnly) {
       item.step = 'copy';
       emit(job);
-      materialized = await adapter.materialize(source, {
+      materialized = await adapter.materialize(effectiveSource, {
         cindySessionId: sessionId,
         ownerId: job.ownerId, assertCurrent: job.request.preSend, pathFor: importExecution.getStore()?.pathFor,
         signal,
@@ -364,7 +477,7 @@ async function importOne(
     let sdkSessionId: string | null = null;
     let nativeIssue: ImportItemIssue | null = null;
     if (materialized && adapter.verify) {
-      const outcome = await adapter.verify(materialized, source).catch((err) => ({
+      const outcome = await adapter.verify(materialized, effectiveSource).catch((err) => ({
         ok: false as const,
         reason: 'native-unloadable' as const,
         detail: err instanceof Error ? err.message : String(err),
@@ -411,7 +524,13 @@ async function importOne(
       mode,
       issue: directoryIssue ?? nativeIssue,
       unhide: true,
-      sessionPatch: { sdkSessionId },
+      sessionPatch: {
+        sdkSessionId,
+        onlyIfHidden: true,
+        ...(isDialogue
+          ? { workingDir, workspaceKind: 'dialogue' as const }
+          : {}),
+      },
       ...(marker ? { marker } : {}),
     });
     Object.assign(item, {
@@ -427,10 +546,14 @@ async function importOne(
       throw error instanceof ImportAdmissionError ? error : new ImportAdmissionError('Import admission changed', { cause: error });
     };
     pause(err);
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      await cleanupCreatedDialogueDir(createdDialogueDir, () => importAdmitted(job));
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     log.warn('session import item failed', { key, cancelled: signal.aborted, error: message });
     await runImportTx({ action: 'abort', sessionId, requestId: job.view.requestId }).catch(pause);
+    await cleanupCreatedDialogueDir(createdDialogueDir, () => importAdmitted(job));
     const cancelled = signal.aborted;
     Object.assign(item, {
       status: cancelled ? 'cancelled' : 'failed',
@@ -698,12 +821,11 @@ export async function relocateImportedSession(sessionId: string, workingDir: str
         throw Object.assign(new Error('original Pi session is no longer available'), { code: 'NOT_FOUND' });
       }
       request.preSend();
-      sdkPatch = {
-        sdkSessionId: (await adapter.materialize({ ...source, cwd: dir }, {
-          cindySessionId: sessionId,
-          ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
-        })).sdkSessionId,
-      };
+      const copy = await adapter.materialize({ ...source, cwd: dir }, {
+        cindySessionId: sessionId,
+        ownerId: request.ownerId, assertCurrent: request.preSend, pathFor: importExecution.getStore()?.pathFor,
+      });
+      if (copy) sdkPatch = { sdkSessionId: copy.sdkSessionId };
     }
     await runImportTx({
       action: 'commit',

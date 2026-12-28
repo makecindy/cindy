@@ -50,7 +50,7 @@ export function hasActiveOutboxHandoff(
   >[],
   target: { deviceId: string; sessionId: string },
   connection: MobileOutboxConnectionState,
-  settledClientIds: ReadonlySet<string>,
+  settledClientIds: ReadonlySet<string> | (() => ReadonlySet<string>),
 ): boolean {
   if (
     !connection.relayOnline
@@ -61,9 +61,12 @@ export function hasActiveOutboxHandoff(
   const group = records.filter((record) => record.deviceId === target.deviceId
     && record.item.sessionId === target.sessionId
     && record.cleanupOutcome === undefined);
-  if (group.some((record) => isDurableOutboxHandedOff(record)
-    && !record.cancelRequested
-    && !settledClientIds.has(record.item.clientId))) return true;
+  let settled: ReadonlySet<string> | undefined;
+  for (const record of group) {
+    if (!isDurableOutboxHandedOff(record) || record.cancelRequested) continue;
+    settled ??= typeof settledClientIds === 'function' ? settledClientIds() : settledClientIds;
+    if (!settled.has(record.item.clientId)) return true;
+  }
   const head = group.find((record) => !isDurableOutboxHandedOff(record));
   return !!head
     && (head.state === 'queued' || head.state === 'sending')
@@ -129,6 +132,7 @@ export interface MobileOutboxThumb {
 }
 
 export interface MobileOutboxDisplayItem {
+  savingLocally?: boolean;
   maintenanceDraft?: import('./durableOutbox').DurableOutboxRecord;
   deliveryAccepted?: boolean;
   waitingForPrevious?: boolean;
