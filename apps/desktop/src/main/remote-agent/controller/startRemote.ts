@@ -901,12 +901,18 @@ async function prepareAndStartRemoteAgentSession(
     let opened = false;
     const early: Array<{ type: 'event'; value: unknown } | { type: 'state'; value: Record<string, unknown> }> = [];
     const startupHandshakes = createMcpHandshakeTracker();
+    const prewarmServers = (): string[] => {
+      const includeExecMcp = pluginEngine || kind !== 'codex' || readOnlyQuery;
+      return [
+        ...(includeExecMcp ? [CINDY_EXEC_MCP_SERVER] : []),
+        ...[...mcp.servers].filter(([, target]) => target.localBridge).map(([name]) => name),
+      ];
+    };
     const prewarmForStartup = async (signal: AbortSignal): Promise<RemoteAgentReply> => {
-      const antigravity = isAntigravityProviderId(providerId);
-      const prewarm = await prewarmStartupMcp({
-        servers: [CINDY_EXEC_MCP_SERVER, ...[...mcp.servers]
-          .filter(([, target]) => target.localBridge)
-          .map(([name]) => name)],
+      const antigravity = pluginEngine && isAntigravityProviderId(providerId);
+      const servers = prewarmServers();
+      const prewarm = servers.length ? await prewarmStartupMcp({
+        servers,
         route: async (request, routeSignal) => {
           const reply = await router({
             method: request.method, path: request.path, headers: request.headers,
@@ -921,10 +927,12 @@ async function prepareAndStartRemoteAgentSession(
         protocolVersion: LATEST_PROTOCOL_VERSION,
         supportedVersions: (server) => server === CINDY_EXEC_MCP_SERVER ? EXEC_MCP_PROTOCOL_VERSIONS : SUPPORTED_PROTOCOL_VERSIONS,
         signal,
-      });
+      }) : {};
       if (signal.aborted || opened) return { type: 'http', status: 409, headers: [] };
-      for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
-        startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
+      if (pluginEngine) {
+        for (const { server, toolsListed } of prewarmedHandshakes(prewarm)) {
+          startupHandshakes.begin({ server, hasInitialize: true, hasToolsList: toolsListed }, signal)?.('ok');
+        }
       }
       return {
         type: 'http', status: 200, headers: [['content-type', 'application/json']],
@@ -1103,7 +1111,7 @@ async function prepareAndStartRemoteAgentSession(
         }
         touch();
         if (request.type === 'http') {
-          if (pluginEngine && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
+          if (!hostToolsOnly && !opened && request.method.toUpperCase() === 'POST' && request.path === MCP_PREWARM_PATH) {
             return prewarmForStartup(signal);
           }
           if (pluginEngine && !opened) {
@@ -1490,12 +1498,15 @@ async function prepareAndStartRemoteAgentSession(
     requireOpen();
     const gitRepo = await timing.measure('git-probe', () => deps.isGitRepo(opts.workingDir)).catch(() => false);
     requireOpen();
+    const prewarmEligible = !hostToolsOnly
+      && (pluginEngine || kind !== 'codex' || readOnlyQuery || [...mcp.servers.values()].some((target) => target.localBridge));
     return {
       sessionId: opts.sessionId!,
       acceptsImageDeliveryReceipts: true,
       ...(caps.nativeHistoryBackup && deps.nativeHistoryBackup && kind === 'pi'
         ? { acceptsNativeHistoryBackup: true } : {}),
       ...(attachments ? { acceptsAttachmentPreservation: true } : {}),
+      ...(prewarmEligible ? { acceptsMcpPrewarm: true } : {}),
       ...(imageDeliveryEpoch !== undefined ? { imageDeliveryEpoch } : {}),
       virtualWorkspace: true,
       acceptsWorkspaceNames: true,

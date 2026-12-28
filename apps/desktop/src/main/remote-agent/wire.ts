@@ -209,6 +209,7 @@ export interface RemoteAgentOpenPayload {
   acceptsImageDeliveryReceipts?: boolean;
   acceptsNativeHistoryBackup?: boolean;
   acceptsAttachmentPreservation?: boolean;
+  acceptsMcpPrewarm?: boolean;
   imageDeliveryEpoch?: number;
   sessionId: string;
   virtualWorkspace?: boolean;
@@ -409,6 +410,7 @@ export function decodeOpenPayload(value: unknown): RemoteAgentOpenPayload {
     ...(value.acceptsImageDeliveryReceipts === true ? { acceptsImageDeliveryReceipts: true } : {}),
     ...(value.acceptsNativeHistoryBackup === true ? { acceptsNativeHistoryBackup: true } : {}),
     ...(value.acceptsAttachmentPreservation === true ? { acceptsAttachmentPreservation: true } : {}),
+    ...(value.acceptsMcpPrewarm === true ? { acceptsMcpPrewarm: true } : {}),
     ...(typeof value.imageDeliveryEpoch === 'number' && Number.isSafeInteger(value.imageDeliveryEpoch) && value.imageDeliveryEpoch >= 0
       ? { imageDeliveryEpoch: value.imageDeliveryEpoch } : {}),
     ...(value.virtualWorkspace === true ? { virtualWorkspace: true } : {}),

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { RemoteAgentKind } from '@cindy/device-link';
+import type { RemoteAgentEngineKind, RemoteAgentKind } from '@cindy/device-link';
 
 import { isSkillDisabled } from '@cindy/maker-core';
 
@@ -41,6 +41,7 @@ const MAX_CANDIDATES = 8 * MAX_FILES;
 const MAX_IMPORT_HOPS = 5;
 
 export interface CollectOptions {
+  kind?: RemoteAgentEngineKind;
   skipCredentials?: boolean;
   disabledSkillPaths?: readonly string[];
 }
@@ -138,12 +139,27 @@ async function repoAncestorSkillDirs(workingDir: string): Promise<{ gitRootReal:
   }
 }
 
+const SKIPPED_SCAN_DIRECTORIES = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv']);
+
+const PROJECT_DIRECTORIES_BY_KIND: Record<RemoteAgentEngineKind, readonly string[]> = {
+  'claude-code': ['.claude/skills', '.claude/agents', '.claude/commands', '.claude/rules'],
+  codex: ['.agents/skills', '.codex/skills'],
+  pi: ['.agents/skills', '.pi/skills', '.pi/prompts'],
+  acp: ['.agents/skills', '.pi/skills', '.claude/skills', '.codex/skills'],
+};
+
+function isSkillMetadataFile(parts: readonly string[]): boolean {
+  return (parts.length === 3 && parts[1] === 'agents' && parts[2] === 'openai.yaml')
+    || (parts.length === 4 && parts[2] === 'agents' && parts[3] === 'openai.yaml');
+}
+
 function isEntry(skills: boolean, within: string): boolean {
   const parts = within.split('/');
   if (!skills) return /\.md$/i.test(parts[parts.length - 1]);
   return (parts.length === 2 && /^skill\.md$/i.test(parts[1]))
     || (parts.length === 3 && /^skill\.md$/i.test(parts[2]))
-    || (parts.length === 1 && /\.md$/i.test(parts[0]));
+    || (parts.length === 1 && /\.md$/i.test(parts[0]))
+    || isSkillMetadataFile(parts);
 }
 
 function scanRoot(local: string, wire: string): ScanRoot {
@@ -175,10 +191,11 @@ async function scan(
   }
   if (ancestors.has(realDir) || isTooBroad(realDir)) return;
   if (options.containWithinReal && !isInsideReal(realDir, options.containWithinReal)) return;
+  const directSkill = root.skills && depth === 1 ? await hasSkillEntryFile(dir) : false;
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
     if (out.length >= MAX_CANDIDATES) return;
-    if (entry.name === '.git' || entry.name === 'node_modules') continue;
+    if (SKIPPED_SCAN_DIRECTORIES.has(entry.name)) continue;
     const child = within ? `${within}/${entry.name}` : entry.name;
     const local = path.join(dir, entry.name);
     let isDir = entry.isDirectory();
@@ -196,8 +213,15 @@ async function scan(
       if (isDir && isSkillDisabled(local, options.disabledSkillPaths)) continue;
       if (isFile && depth === 0 && /\.md$/i.test(entry.name) && isSkillDisabled(local, options.disabledSkillPaths)) continue;
     }
-    if (isDir) await scan(root, child, depth + 1, out, inside, options);
-    else if (isFile) {
+    if (isDir) {
+      if (root.skills) {
+        if (depth >= 3) continue;
+        if (depth === 1 && directSkill && entry.name !== 'agents') continue;
+        if (depth === 2 && entry.name !== 'agents') continue;
+      }
+      await scan(root, child, depth + 1, out, inside, options);
+    } else if (isFile) {
+      if (!isEntry(root.skills, child)) continue;
       if (options.containWithinReal) {
         try {
           if (!isInsideReal(await fs.realpath(local), options.containWithinReal)) continue;
@@ -206,18 +230,16 @@ async function scan(
         }
       }
       const wirePath = `${root.wire}/${child}`;
-      if (isSafeProjectFilePath(wirePath)) out.push({ path: wirePath, local, entry: isEntry(root.skills, child) });
+      if (isSafeProjectFilePath(wirePath)) out.push({ path: wirePath, local, entry: true });
     }
   }
 }
 
 async function readCandidates(candidates: readonly Candidate[], budget: Budget, out: RemoteAgentWireFile[]): Promise<void> {
-  for (const entry of [true, false]) {
-    for (const candidate of candidates) {
-      if (candidate.entry !== entry) continue;
-      const data = await readLimited(candidate.local, budget);
-      if (data) out.push({ path: candidate.path, data: data.toString('base64') });
-    }
+  for (const candidate of candidates) {
+    if (!candidate.entry) continue;
+    const data = await readLimited(candidate.local, budget);
+    if (data) out.push({ path: candidate.path, data: data.toString('base64') });
   }
 }
 
@@ -242,17 +264,32 @@ export async function collectProjectInstructionFiles(
     const data = await readLimited(path.join(workingDir, ...name.split('/')), budget);
     if (data) out.push({ path: name, data: data.toString('base64') });
   }
-  for (const name of SETTINGS_FILES) {
-    const data = await readLimited(path.join(workingDir, ...name.split('/')), budget, true);
-    const sanitized = data ? sanitizeClaudeSettings(data) : null;
-    if (sanitized) out.push({ path: name, data: sanitized.toString('base64') });
+  if (options.kind === undefined || options.kind === 'claude-code') {
+    for (const name of SETTINGS_FILES) {
+      const data = await readLimited(path.join(workingDir, ...name.split('/')), budget, true);
+      const sanitized = data ? sanitizeClaudeSettings(data) : null;
+      if (sanitized) out.push({ path: name, data: sanitized.toString('base64') });
+    }
   }
   const candidates: Candidate[] = [];
   const scanOptions: ScanOptions = options.disabledSkillPaths?.length
     ? { disabledSkillPaths: options.disabledSkillPaths }
     : {};
-  for (const dir of DIRECTORIES) {
-    await scan(scanRoot(path.join(workingDir, ...dir.split('/')), dir), '', 0, candidates, new Set(), scanOptions);
+  const directories = options.kind ? PROJECT_DIRECTORIES_BY_KIND[options.kind] : DIRECTORIES;
+  const seenSkillRootReals = new Set<string>();
+  for (const dir of directories) {
+    const root = scanRoot(path.join(workingDir, ...dir.split('/')), dir);
+    if (options.kind && root.skills) {
+      let realRoot: string;
+      try {
+        realRoot = await fs.realpath(root.local);
+      } catch {
+        continue;
+      }
+      if (seenSkillRootReals.has(realRoot)) continue;
+      seenSkillRootReals.add(realRoot);
+    }
+    await scan(root, '', 0, candidates, new Set(), scanOptions);
   }
   await readCandidates(candidates, budget, out);
   return out;
@@ -428,7 +465,7 @@ export async function collectPersonalConfig(
           continue;
         }
         for (const nested of nestedItems) {
-          if (nested.name === '.git' || nested.name === 'node_modules') continue;
+          if (SKIPPED_SCAN_DIRECTORIES.has(nested.name)) continue;
           if (skipManaged && isManagedSkillEntry(nested.name)) continue;
           const nestedRelative = `${relative}/${nested.name}`;
           if (seenSubEntries.has(nestedRelative) || !isSafeProjectFilePath(nestedRelative)) continue;
@@ -450,7 +487,8 @@ export async function collectPersonalConfig(
           if (nestedStat.isDirectory()) {
             await scan(root, `${item.name}/${nested.name}`, 2, candidates, new Set(), scanOptions);
           } else if (nestedStat.isFile()) {
-            candidates.push({ path: nestedRelative, local: nestedLocal, entry: isEntry(root.skills, `${item.name}/${nested.name}`) });
+            if (!isEntry(root.skills, `${item.name}/${nested.name}`)) continue;
+            candidates.push({ path: nestedRelative, local: nestedLocal, entry: true });
           } else {
             continue;
           }
@@ -463,8 +501,10 @@ export async function collectPersonalConfig(
         && isSkillDisabled(local, options.disabledSkillPaths)) continue;
       const beforeCount = candidates.length;
       if (stat.isDirectory()) await scan(root, item.name, 1, candidates, new Set(), scanOptions);
-      else if (stat.isFile()) candidates.push({ path: relative, local, entry: isEntry(root.skills, item.name) });
-      else continue;
+      else if (stat.isFile()) {
+        if (!isEntry(root.skills, item.name)) continue;
+        candidates.push({ path: relative, local, entry: true });
+      } else continue;
       seenTopEntries.add(relative);
       if (root.skills) {
         if (!stat.isDirectory() || await hasSkillEntryFile(local)) {

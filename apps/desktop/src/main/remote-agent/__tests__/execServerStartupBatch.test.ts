@@ -295,4 +295,165 @@ describe('native startup manifest batching', () => {
     }));
     expect(JSON.parse(rejected!)).toMatchObject({ id: 5, error: { code: EXEC_SERVER_NOT_FOUND_CODE } });
   });
+
+  it('caches read-only startup RPCs, coalesces in-flight reads, and populates per-path metadata from batches', () => {
+    const forwarded: string[] = [];
+    const answered: string[] = [];
+    const batch = createExecServerStartupBatch({
+      shortcut: () => null,
+      cacheReadOnly: true,
+      forward: data => forwarded.push(data),
+      answer: data => answered.push(data),
+    });
+    const pathA = pathToFileURL(path.join(base, 'repo', '.git')).href;
+    const pathB = pathToFileURL(path.join(base, 'repo', 'AGENTS.md')).href;
+    const batchReq = (id: number, paths: string[]) => JSON.stringify({
+      id, method: 'fs/getMetadataBatch', params: { paths, sandbox: null },
+    });
+
+    expect(batch.request(batchReq(1, [pathA, pathB]))).toBe(true);
+    expect(batch.request(batchReq(2, [pathA, pathB]))).toBe(true);
+    expect(forwarded).toHaveLength(1);
+    const forwardedBatch = JSON.parse(forwarded[0]);
+    expect(batch.response(JSON.stringify({
+      id: forwardedBatch.id,
+      result: {
+        results: [
+          { Ok: { isDirectory: true, isFile: false } },
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } },
+        ],
+      },
+    }))).toBe(true);
+    expect(answered.map(item => JSON.parse(item))).toEqual([
+      { id: 1, result: { results: [{ Ok: { isDirectory: true, isFile: false } }, { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } }] } },
+      { id: 2, result: { results: [{ Ok: { isDirectory: true, isFile: false } }, { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } }] } },
+    ]);
+
+    expect(batch.request(JSON.stringify({ id: 3, method: 'fs/getMetadata', params: { path: pathA, sandbox: null } }))).toBe(true);
+    expect(batch.request(JSON.stringify({ id: 4, method: 'fs/getMetadata', params: { path: pathB, sandbox: null } }))).toBe(true);
+    expect(batch.request(batchReq(5, [pathB, pathA]))).toBe(true);
+    expect(forwarded).toHaveLength(1);
+    expect(JSON.parse(answered[2])).toEqual({ id: 3, result: { isDirectory: true, isFile: false } });
+    expect(JSON.parse(answered[3])).toEqual({ id: 4, error: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } });
+    expect(JSON.parse(answered[4])).toEqual({
+      id: 5,
+      result: {
+        results: [
+          { Err: { code: EXEC_SERVER_NOT_FOUND_CODE, message: 'missing' } },
+          { Ok: { isDirectory: true, isFile: false } },
+        ],
+      },
+    });
+
+    const envReq = (id: number) => JSON.stringify({
+      id, method: 'environmentConfig/read', params: { cwd: pathToFileURL(base).href, configPaths: [['mcp_servers']] },
+    });
+    expect(batch.request(envReq(6))).toBe(true);
+    const forwardedEnv = JSON.parse(forwarded[1]);
+    expect(batch.response(JSON.stringify({ id: forwardedEnv.id, result: { config: {} } }))).toBe(true);
+    expect(batch.request(envReq(7))).toBe(true);
+    expect(forwarded).toHaveLength(2);
+    expect(JSON.parse(answered.at(-1)!)).toEqual({ id: 7, result: { config: {} } });
+  });
+
+  it('prefetches SKILL.md and agents/openai.yaml canonicalize and readFile on skills fs/walk', () => {
+    const forwarded: string[] = [];
+    const answered: string[] = [];
+    const batch = createExecServerStartupBatch({
+      shortcut: () => null,
+      cacheReadOnly: true,
+      forward: data => forwarded.push(data),
+      answer: data => answered.push(data),
+    });
+    const skillsDir = path.join(base, '.agents', 'skills');
+    const skillMd = pathToFileURL(path.join(skillsDir, 'demo', 'SKILL.md')).href;
+    const openAiYaml = pathToFileURL(path.join(skillsDir, 'demo', 'agents', 'openai.yaml')).href;
+    const helperPy = pathToFileURL(path.join(skillsDir, 'demo', 'scripts', 'run.py')).href;
+
+    expect(batch.request(JSON.stringify({
+      id: 1,
+      method: 'fs/walk',
+      params: { path: pathToFileURL(skillsDir).href, sandbox: null },
+    }))).toBe(true);
+    expect(forwarded).toHaveLength(1);
+    const walkReq = JSON.parse(forwarded[0]);
+    expect(batch.response(JSON.stringify({
+      id: walkReq.id,
+      result: {
+        entries: [
+          { path: pathToFileURL(path.join(skillsDir, 'demo')).href, kind: 'directory' },
+          { path: skillMd, kind: 'file' },
+          { path: openAiYaml, kind: 'file' },
+          { path: helperPy, kind: 'file' },
+        ],
+      },
+    }))).toBe(true);
+
+    const prefetched = forwarded.slice(1).map(item => JSON.parse(item));
+    expect(prefetched.map(rpc => [rpc.method, rpc.params.path])).toEqual([
+      ['fs/canonicalize', skillMd],
+      ['fs/readFile', skillMd],
+      ['fs/canonicalize', openAiYaml],
+      ['fs/readFile', openAiYaml],
+    ]);
+
+    expect(batch.request(JSON.stringify({ id: 2, method: 'fs/canonicalize', params: { path: skillMd, sandbox: null } }))).toBe(true);
+    expect(batch.request(JSON.stringify({ id: 3, method: 'fs/readFile', params: { path: skillMd, sandbox: null } }))).toBe(true);
+    expect(forwarded).toHaveLength(5);
+
+    expect(batch.response(JSON.stringify({ id: prefetched[0].id, result: { path: skillMd } }))).toBe(true);
+    expect(batch.response(JSON.stringify({ id: prefetched[1].id, result: { dataBase64: 'SGk=' } }))).toBe(true);
+    expect(answered.slice(1).map(item => JSON.parse(item))).toEqual([
+      { id: 2, result: { path: skillMd } },
+      { id: 3, result: { dataBase64: 'SGk=' } },
+    ]);
+  });
+
+  it('hands off cached reads across startup to turn 1 within TTL, skips non-NotFound errors, and invalidates on expiry or mutation', () => {
+    vi.useFakeTimers();
+    try {
+      let currentNow = 1_000;
+      const forwarded: string[] = [];
+      const answered: string[] = [];
+      const batch = createExecServerStartupBatch({
+        shortcut: () => null,
+        cacheReadOnly: true,
+        now: () => currentNow,
+        forward: data => forwarded.push(data),
+        answer: data => answered.push(data),
+      });
+      const fileUri = pathToFileURL(path.join(base, 'SKILL.md')).href;
+      const deniedUri = pathToFileURL(path.join(base, 'secret.md')).href;
+      const readReq = (id: number, target: string) => JSON.stringify({ id, method: 'fs/readFile', params: { path: target, sandbox: null } });
+
+      expect(batch.request(readReq(1, fileUri))).toBe(true);
+      expect(batch.response(JSON.stringify({ id: JSON.parse(forwarded[0]).id, result: { dataBase64: 'b2s=' } }))).toBe(true);
+      expect(batch.request(readReq(2, deniedUri))).toBe(true);
+      expect(batch.response(JSON.stringify({ id: JSON.parse(forwarded[1]).id, error: { code: -32001, message: 'denied' } }))).toBe(true);
+      expect(batch.request(readReq(3, deniedUri))).toBe(true);
+      expect(forwarded).toHaveLength(3);
+      expect(batch.response(JSON.stringify({ id: JSON.parse(forwarded[2]).id, error: { code: -32001, message: 'denied' } }))).toBe(true);
+
+      batch.armHandoff(10_000);
+      currentNow += 5_000;
+      batch.beginWindow({ reuseHandoff: true });
+      expect(batch.request(readReq(4, fileUri))).toBe(true);
+      expect(forwarded).toHaveLength(3);
+      expect(JSON.parse(answered.at(-1)!)).toEqual({ id: 4, result: { dataBase64: 'b2s=' } });
+
+      batch.armHandoff(10_000);
+      currentNow += 10_001;
+      vi.advanceTimersByTime(10_001);
+      expect(batch.request(readReq(5, fileUri))).toBe(false);
+
+      batch.beginWindow({ reuseHandoff: false });
+      expect(batch.request(readReq(6, fileUri))).toBe(true);
+      expect(forwarded).toHaveLength(4);
+      expect(batch.response(JSON.stringify({ id: JSON.parse(forwarded[3]).id, result: { dataBase64: 'djI=' } }))).toBe(true);
+      expect(batch.request(JSON.stringify({ id: 7, method: 'process/start', params: { command: 'ls' } }))).toBe(false);
+      expect(batch.request(readReq(8, fileUri))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

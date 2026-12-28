@@ -3045,4 +3045,86 @@ describe('run closed while its native session is still starting', () => {
       await host.dispose();
     }
   });
+
+  it('skips /cindy/mcp-prewarm for built-in runs from older controllers and overlaps prewarm with provider-route when supported', async () => {
+    const routeBlocked = whenStarted();
+    const releaseRoute = whenStarted();
+    let startedWithoutPrewarm = false;
+    const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
+      isAgentAvailable: () => true,
+      controllerTrust: () => 'guest',
+      providerAccess: {
+        isAllowed: () => true,
+        resolve: async () => 'prov-1',
+      },
+      bindGuestProviderRoute: async () => {
+        routeBlocked.resolve();
+        await releaseRoute.promise;
+        return { modelIds: ['gpt-5', 'old-controller-model'], routeToken: 'tok-1', release() {} };
+      },
+      startHosted: async (input) => {
+        if (input.options.model === 'old-controller-model') startedWithoutPrewarm = true;
+        return idleHandle(input);
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-codex-prewarm-overlap'),
+            virtualWorkspace: true,
+            acceptsMcpPrewarm: true,
+            mcpServers: ['cindy_helper'],
+            options: { model: 'gpt-5', providerId: 'prov-1' },
+          },
+        },
+      });
+      await routeBlocked.promise;
+      const prewarm = await vi.waitFor(async () => {
+        const polled = await host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 200 }) as {
+          runs: Array<{ data?: string }>;
+        };
+        const rows = Buffer.from(polled.runs[0]?.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)
+          .map((line) => JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } });
+        const request = rows.find((row) => row.t === 'request' && row.request?.path === '/cindy/mcp-prewarm');
+        expect(request?.requestId).toBeTruthy();
+        return request!;
+      });
+      expect(prewarm.request?.path).toBe('/cindy/mcp-prewarm');
+      await closeRun(host);
+      releaseRoute.resolve();
+
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_2,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-codex-legacy-controller'),
+            virtualWorkspace: true,
+            mcpServers: ['cindy_helper'],
+            options: { model: 'old-controller-model', providerId: 'prov-1' },
+          },
+        },
+      });
+      await vi.waitFor(() => expect(startedWithoutPrewarm).toBe(true));
+      const polledLegacy = await host.handle('controller-1', { op: 'poll', runs: [{ runId: RUN_2, cursor: 0 }], waitMs: 50 }) as {
+        runs: Array<{ data?: string }>;
+      };
+      const legacyRows = Buffer.from(polledLegacy.runs[0]?.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)
+        .map((line) => JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } });
+      expect(legacyRows.some((row) => row.t === 'request' && row.request?.path === '/cindy/mcp-prewarm')).toBe(false);
+    } finally {
+      releaseRoute.resolve();
+      await host.dispose();
+    }
+  });
 });

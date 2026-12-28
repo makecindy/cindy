@@ -2346,20 +2346,24 @@ export class CodexAgent extends BaseAgent {
       allSkills?: true;
     },
   ): Promise<Record<string, unknown>> {
-    const { skills, errors } = keep?.allSkills ? { skills: [], errors: [] } : await this.listSkillsForHost(
-      host,
-      workingDir,
-      false,
-      CRITICAL_THREAD_RPC_TIMEOUT_MS,
-    );
+    const [{ skills, errors }, configResponse] = await Promise.all([
+      keep?.allSkills
+        ? Promise.resolve({ skills: [] as SkillMetadata[], errors: [] as Array<{ path?: string; message: string }> })
+        : this.listSkillsForHost(
+            host,
+            workingDir,
+            false,
+            CRITICAL_THREAD_RPC_TIMEOUT_MS,
+          ),
+      host.request<{ config?: Record<string, unknown> }>(
+        Method.ConfigRead,
+        { includeLayers: false },
+        { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+      ),
+    ]);
     const unscopedSkillError = errors.find((error) => !error.path);
     if (unscopedSkillError && !keep?.skill('')) throw new Error(unscopedSkillError.message);
 
-    const configResponse = await host.request<{ config?: Record<string, unknown> }>(
-      Method.ConfigRead,
-      { includeLayers: false },
-      { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
-    );
     const effectiveConfig = asRecord(configResponse.config);
     const configuredMcp = asRecord(effectiveConfig.mcp_servers);
     const configuredPlugins = asRecord(effectiveConfig.plugins);
@@ -6068,12 +6072,19 @@ assertRouteCurrent();
     }
     const disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
     const disabledSkillSnapshot = disabledSkillLaunch.identities;
+    let cachedCwdConfig: { config?: Record<string, unknown> } | undefined;
+    const readStartupCwdConfig = async (): Promise<{ config?: Record<string, unknown> }> => {
+      if (cachedCwdConfig !== undefined) return cachedCwdConfig;
+      const response = await host.request<{ config?: Record<string, unknown> }>(
+        Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
+        { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
+      );
+      cachedCwdConfig = response;
+      return response;
+    };
     if (disabledSkillPaths.length > 0) {
       try {
-        const response = await host.request<{ config?: Record<string, unknown> }>(
-          Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
-          { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
-        );
+        const response = await readStartupCwdConfig();
         assertCurrentHost('Local Skill configuration');
         const nativeSkills = asRecord(response.config?.skills).config;
         capabilityRoutingConfig = mergeCodexSkillConfigOverrides(
@@ -6109,10 +6120,7 @@ assertRouteCurrent();
     let nativeContinuationConfig: Record<string, unknown> = {};
     if (!reviewMode && nativeApprovalsReviewerRouteSupported) {
       try {
-        const response = await host.request<{ config?: Record<string, unknown> }>(
-          Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
-          { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
-        );
+        const response = await readStartupCwdConfig();
         assertCurrentHost('Native auto-review policy');
         if (response.config) nativeContinuationConfig = nativeAutoReviewContinuationConfig(initResp.userAgent, response.config);
       } catch {
@@ -6126,10 +6134,7 @@ assertRouteCurrent();
         commandRustLogConfig = { 'shell_environment_policy.set.RUST_LOG': userRustLog };
       } else {
         try {
-          const response = await host.request<{ config?: Record<string, unknown> }>(
-            Method.ConfigRead, { cwd: opts.workingDir, includeLayers: false },
-            { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS },
-          );
+          const response = await readStartupCwdConfig();
           assertCurrentHost('Command environment policy');
           commandRustLogConfig = codexCommandRustLogExclusion(response.config?.shell_environment_policy) ?? {};
         } catch (error) {

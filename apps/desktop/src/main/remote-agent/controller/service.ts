@@ -1006,6 +1006,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           : [...(await deps.disabledSkillPaths?.(agentKind) ?? [])];
         return collectProjectInstructionFiles(workingDir, {
           ...collect,
+          kind: input.agentKind,
           ...(disabledSkillPaths?.length ? { disabledSkillPaths } : {}),
         });
       },

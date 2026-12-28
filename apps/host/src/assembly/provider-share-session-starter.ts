@@ -166,7 +166,7 @@ export function createHostShareSessionStarter(deps: HostShareSessionStarterDeps)
             noteOpaqueWrite: () => noteOpaqueTurnChange(capture),
           };
         },
-        collectProjectFiles: workingDir => collectProjectInstructionFiles(workingDir, collect),
+        collectProjectFiles: workingDir => collectProjectInstructionFiles(workingDir, { ...collect, kind: agentKind }),
         ...(agentKind === 'codex'
           ? { collectAncestorMarkers }
           : { collectAncestorFiles: workingDir => collectAncestorInstructionFiles(workingDir, collect) }),

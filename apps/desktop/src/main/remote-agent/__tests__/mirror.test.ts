@@ -380,17 +380,19 @@ function decode(files: Array<{ path: string; data: string }>): Record<string, st
 }
 
 describe('collectProjectInstructionFiles', () => {
-  it('follows directory links the way the Agent does on this computer', async () => {
+  it('follows directory links and syncs only Skill entry files and metadata at startup', async () => {
     const project = path.join(root, 'proj');
     const shared = path.join(root, 'shared-skills', 'deploy');
     write(path.join(project, 'CLAUDE.md'), 'real rules');
     write(path.join(shared, 'SKILL.md'), 'deploy skill');
+    write(path.join(shared, 'agents', 'openai.yaml'), 'display_name: Deploy\n');
     write(path.join(shared, 'scripts', 'run.sh'), 'echo deploy');
+    write(path.join(shared, 'scripts', '__pycache__', 'run.cpython-312.pyc'), 'pyc');
     linkDir(shared, path.join(project, '.claude', 'skills', 'deploy'));
     expect(decode(await collectProjectInstructionFiles(project))).toEqual({
       'CLAUDE.md': 'real rules',
       '.claude/skills/deploy/SKILL.md': 'deploy skill',
-      '.claude/skills/deploy/scripts/run.sh': 'echo deploy',
+      '.claude/skills/deploy/agents/openai.yaml': 'display_name: Deploy\n',
     });
   });
 
@@ -428,11 +430,11 @@ describe('collectProjectInstructionFiles', () => {
     write(path.join(project, '.claude', 'skills', 'deploy', 'SKILL.md'), 'deploy');
     write(path.join(project, '.claude', 'skills', 'deploy', '.env'), 'TOKEN=1');
     write(path.join(project, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }));
-    write(path.join(root, 'outside', '.aws', 'credentials'), 'aws secret');
+    write(path.join(root, 'outside', '.aws', 'SKILL.md'), 'aws secret');
     linkDir(path.join(root, 'outside', '.aws'), path.join(project, '.claude', 'skills', 'cloud'));
     const own = decode(await collectProjectInstructionFiles(project));
-    expect(own['.claude/skills/deploy/.env']).toBe('TOKEN=1');
-    expect(own['.claude/skills/cloud/credentials']).toBe('aws secret');
+    expect(own['.claude/skills/deploy/.env']).toBeUndefined();
+    expect(own['.claude/skills/cloud/SKILL.md']).toBe('aws secret');
     const shared = decode(await collectProjectInstructionFiles(project, { skipCredentials: true }));
     expect(Object.keys(shared).sort()).toEqual(['.claude/settings.json', '.claude/skills/deploy/SKILL.md', 'CLAUDE.md']);
   });
@@ -454,7 +456,7 @@ describe('what gets synced', () => {
     });
   });
 
-  it('gives every Skill entry file a place before any supporting file', async () => {
+  it('syncs Skill entry files without packing supporting files into the startup budget', async () => {
     const project = path.join(root, 'proj');
     const big = path.join(project, '.claude', 'skills', 'big');
     write(path.join(big, 'SKILL.md'), 'big');
@@ -462,10 +464,55 @@ describe('what gets synced', () => {
     write(path.join(project, '.claude', 'skills', 'zz-small', 'SKILL.md'), 'small');
     write(path.join(project, '.claude', 'agents', 'helper.md'), 'helper');
     const files = decode(await collectProjectInstructionFiles(project));
-    expect(Object.keys(files)).toHaveLength(512);
-    expect(files['.claude/skills/big/SKILL.md']).toBe('big');
-    expect(files['.claude/skills/zz-small/SKILL.md']).toBe('small');
-    expect(files['.claude/agents/helper.md']).toBe('helper');
+    expect(files).toEqual({
+      '.claude/skills/big/SKILL.md': 'big',
+      '.claude/skills/zz-small/SKILL.md': 'small',
+      '.claude/agents/helper.md': 'helper',
+    });
+  });
+
+  it('scopes project instruction directories by engine kind and deduplicates symlinked skill roots', async () => {
+    const project = path.join(root, 'proj-scoped');
+    write(path.join(project, 'AGENTS.md'), 'agents');
+    write(path.join(project, 'CLAUDE.md'), 'claude');
+    write(path.join(project, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ls)'] } }));
+    write(path.join(project, '.claude', 'rules', 'style.md'), 'rule');
+    write(path.join(project, '.claude', 'skills', 'dup', 'SKILL.md'), 'claude dup');
+    write(path.join(project, '.agents', 'skills', 'shared', 'SKILL.md'), 'agents shared');
+    write(path.join(project, '.agents', 'skills', 'shared', 'agents', 'openai.yaml'), 'display_name: Shared\n');
+    write(path.join(project, '.codex', 'skills', 'codex-only', 'SKILL.md'), 'codex only');
+    write(path.join(project, '.pi', 'skills', 'pi-only', 'SKILL.md'), 'pi only');
+    write(path.join(project, '.pi', 'prompts', 'review.md'), 'prompt');
+
+    expect(Object.keys(decode(await collectProjectInstructionFiles(project, { kind: 'codex' }))).sort()).toEqual([
+      '.agents/skills/shared/SKILL.md',
+      '.agents/skills/shared/agents/openai.yaml',
+      '.codex/skills/codex-only/SKILL.md',
+      'AGENTS.md',
+      'CLAUDE.md',
+    ]);
+    expect(Object.keys(decode(await collectProjectInstructionFiles(project, { kind: 'claude-code' }))).sort()).toEqual([
+      '.claude/rules/style.md',
+      '.claude/settings.json',
+      '.claude/skills/dup/SKILL.md',
+      'AGENTS.md',
+      'CLAUDE.md',
+    ]);
+    expect(Object.keys(decode(await collectProjectInstructionFiles(project, { kind: 'pi' }))).sort()).toEqual([
+      '.agents/skills/shared/SKILL.md',
+      '.agents/skills/shared/agents/openai.yaml',
+      '.pi/prompts/review.md',
+      '.pi/skills/pi-only/SKILL.md',
+      'AGENTS.md',
+      'CLAUDE.md',
+    ]);
+
+    const linkedProject = path.join(root, 'proj-acp-linked');
+    write(path.join(linkedProject, '.agents', 'skills', 'same', 'SKILL.md'), 'same');
+    linkDir(path.join(linkedProject, '.agents', 'skills'), path.join(linkedProject, '.claude', 'skills'));
+    expect(decode(await collectProjectInstructionFiles(linkedProject, { kind: 'acp' }))).toEqual({
+      '.agents/skills/same/SKILL.md': 'same',
+    });
   });
 
   it('skips disabled project skills including nested namespace skills', async () => {
@@ -515,7 +562,7 @@ describe('collectPersonalConfig', () => {
     expect(roots).toContainEqual({ relative: '.claude/skills/mine', local: path.join(home, '.claude', 'skills', 'mine') });
   });
 
-  it('follows personal Skills that are links, and a skills folder that is itself a link', async () => {
+  it('follows personal Skills that are links, keeps root aliases for supporting files, and follows a linked skills folder', async () => {
     const home = path.join(root, 'home');
     const dotfiles = path.join(root, 'dotfiles');
     write(path.join(dotfiles, 'skills', 'git', 'SKILL.md'), 'git skill');
@@ -524,16 +571,24 @@ describe('collectPersonalConfig', () => {
     const linked = await collectPersonalConfig('claude-code', [], { env: {}, home });
     expect(decode(linked.personal.files)).toEqual({
       '.claude/skills/git/SKILL.md': 'git skill',
-      '.claude/skills/git/reference.md': 'git reference',
     });
     expect(linked.roots).toEqual([{ relative: '.claude/skills/git', local: path.join(home, '.claude', 'skills', 'git') }]);
+    const shadow = path.join(root, 'shadow-lazy');
+    const project = path.join(root, 'project-lazy');
+    fs.mkdirSync(project, { recursive: true });
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    workspace.setAliases(shadowAliases({ shadowDir: shadow, mirrorRoot: path.dirname(shadow) }, project, linked.roots));
+    workspace.setVirtualRoot(path.dirname(shadow));
+    expect(path.normalize(workspace.mapTextFromAgent(`${shadow}/.claude/skills/git/reference.md`))).toBe(
+      path.join(home, '.claude', 'skills', 'git', 'reference.md'),
+    );
 
     const stowed = path.join(root, 'stowed');
     write(path.join(stowed, '.claude', 'CLAUDE.md'), 'personal memory');
     linkDir(path.join(dotfiles, 'skills'), path.join(stowed, '.claude', 'skills'));
     const whole = await collectPersonalConfig('claude-code', [], { env: {}, home: stowed });
     expect(whole.personal.memory).toBe('personal memory');
-    expect(Object.keys(decode(whole.personal.files)).sort()).toEqual(['.claude/skills/git/SKILL.md', '.claude/skills/git/reference.md']);
+    expect(Object.keys(decode(whole.personal.files)).sort()).toEqual(['.claude/skills/git/SKILL.md']);
   });
 
   it("collects personal rules for Claude Code", async () => {
@@ -599,21 +654,17 @@ describe('collectPersonalConfig', () => {
     expect(decode(result.personal.files)).toEqual({
       '.agents/skills/repo-only/SKILL.md': 'repo skill',
       '.agents/skills/team/repo-nested/SKILL.md': 'repo nested',
-      '.agents/skills/team/notes.md': 'shared team notes',
       '.agents/skills/home-only/SKILL.md': 'home skill',
     });
     expect(result.roots.sort((a, b) => a.relative.localeCompare(b.relative))).toEqual([
       { relative: '.agents/skills/home-only', local: path.join(home, '.agents', 'skills', 'home-only') },
       { relative: '.agents/skills/repo-only', local: path.join(repo, '.agents', 'skills', 'repo-only') },
-      { relative: '.agents/skills/team/notes.md', local: path.join(repo, '.agents', 'skills', 'team', 'notes.md') },
       { relative: '.agents/skills/team/repo-nested', local: path.join(repo, '.agents', 'skills', 'team', 'repo-nested') },
     ]);
 
     const claudeResult = await collectPersonalConfig('claude-code', [], { env: {}, home });
     expect(decode(claudeResult.personal.files)).toEqual({
       '.claude/skills/team/demo/SKILL.md': 'claude nested',
-      '.claude/skills/team/notes.md': 'claude shared notes',
-      '.claude/skills/team/deep/sub/ref.md': 'deep ref',
     });
     expect(claudeResult.roots).toEqual([
       { relative: '.claude/skills/team', local: path.join(home, '.claude', 'skills', 'team') },
