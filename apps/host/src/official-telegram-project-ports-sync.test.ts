@@ -8,12 +8,13 @@ import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desk
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.js';
 import { normalizeRecentWorkdirPath, removeRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
-import { projectAliases, recentWorkdirs } from '../../desktop/src/main/localDb/schema.js';
+import { projectAliases, recentWorkdirs, sessions } from '../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath } from '../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.js';
 import { imChatProjectDefaults } from '../../desktop/src/main/im/shared/chatOverrides.js';
 import { writeImChatSettings } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
-import { getImProjectPorts, syncImProjectWorkspaces } from '../../desktop/src/main/im/shared/imProjectPorts.js';
+import { listProjectsForControl } from '../../desktop/src/main/im/shared/controlProjects.js';
+import { getImProjectPorts, liveImProjectDir, syncImProjectWorkspaces } from '../../desktop/src/main/im/shared/imProjectPorts.js';
 import { bindImRuntimePorts } from '../../desktop/src/main/im/shared/runtimePorts.js';
 import { getSharedProjectPref, setSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import { IM_DEFAULT_SETTINGS } from '../../desktop/src/shared/imDefaultSettings.js';
@@ -260,3 +261,53 @@ for (const telegramEnabled of [false, true] as const) {
     assert.equal(imChatProjectDefaults('feishu', 'cli_legacy', 'g/oc_bound', projectDir)?.permissionMode, 'plan');
   });
 }
+
+test('removing a project before migration keeps the other legacy workspace and its preferences', async t => {
+  const { profile, client, projectDir, runtime, installed } = await createProjectSyncFixture(t, 'project-remove-unmigrated', { alias: 'alpha' });
+  const legacy = normalizeRecentWorkdirPath(path.join(profile, 'legacy'))!;
+  fs.mkdirSync(legacy);
+  const { store } = runtime.officialSettings();
+  store.setWorkspaces({ alpha: projectDir, legacy });
+  setSharedProjectPref('legacy', { permissionMode: 'plan' });
+
+  await runtime.setProjectRemoved(projectDir, true);
+
+  assert.equal(store.get().projectCatalogMigrated, true);
+  assert.deepEqual(installed.projectWorkspaces(), { legacy });
+  assert.deepEqual(store.get().removedProjects, { alpha: projectDir });
+  assert.equal(getSharedProjectPref('legacy').permissionMode, 'plan');
+  assert.equal((await client.drizzle.select().from(recentWorkdirs)).length, 2);
+});
+
+test('removing an unmigrated project with two aliases keeps the settings saved on either one', async t => {
+  const { projectDir, runtime, installed } = await createProjectSyncFixture(t, 'project-remove-two-aliases', {
+    initialAliases: ['first', 'restricted'], alias: 'alpha',
+  });
+  setSharedProjectPref('restricted', { permissionMode: 'plan' });
+
+  await runtime.setProjectRemoved(projectDir, true);
+  assert.deepEqual(installed.projectWorkspaces(), {});
+  await runtime.setProjectRemoved(projectDir, false);
+
+  assert.deepEqual(installed.projectWorkspaces(), { alpha: projectDir });
+  assert.equal(getSharedProjectPref('alpha').permissionMode, 'plan');
+});
+
+test('personal bots on the Host skip a project removed from IM until it is added back', async t => {
+  const { client, projectDir, runtime } = await createProjectSyncFixture(t, 'project-removed-personal', { alias: 'alpha' });
+  const now = Date.now();
+  await client.drizzle.insert(sessions).values({
+    id: 'task-in-project', title: 'Task', source: 'desktop', status: 'active', workingDir: projectDir, projectDir, createdAt: now, updatedAt: now,
+  } as typeof sessions.$inferInsert);
+  const listed = async () => (await listProjectsForControl({ projectsOnly: true, all: true })).map(project => project.displayName);
+  await syncImProjectWorkspaces();
+  assert.deepEqual(await listed(), ['alpha']);
+  assert.equal(await liveImProjectDir(projectDir, 'fixture'), projectDir);
+
+  await runtime.setProjectRemoved(projectDir, true);
+  assert.deepEqual(await listed(), []);
+  assert.equal(await liveImProjectDir(projectDir, 'fixture'), null);
+
+  await runtime.setProjectRemoved(projectDir, false);
+  assert.deepEqual(await listed(), ['alpha']);
+});

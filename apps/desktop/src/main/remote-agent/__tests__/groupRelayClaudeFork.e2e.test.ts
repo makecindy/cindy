@@ -83,7 +83,7 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
     const agent = new ClaudeCodeAgent(deps);
     const ownerWarnings: Array<{ msg: string; data?: unknown }> = [];
     const memberWarnings: Array<{ msg: string; data?: unknown }> = [];
-    const member = createRemoteAgentHost({
+    const member = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: (kind) => kind === 'claude-code',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       forkHosted: (_kind, opts) => agent.forkSdkSession(opts),
@@ -117,7 +117,7 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
       trackRun: vi.fn(() => ({ setRunning: vi.fn(), release: vi.fn() })),
       forget: vi.fn(async () => {}),
     } satisfies RemoteAgentGroupRelayDeps;
-    const owner = createRemoteAgentHost({
+    const owner = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => false,
       startHosted: async () => { throw new Error('the group owner does not run this task'); },
       isControllerAuthorized: () => true,

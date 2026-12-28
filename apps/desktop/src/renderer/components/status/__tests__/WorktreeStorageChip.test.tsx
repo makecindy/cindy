@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import type { Session } from '@/lib/ccAgent.types';
 import { resetSessionBackgroundActivityStoreForTests } from '@/lib/sessionBackgroundActivityStore';
@@ -420,6 +422,28 @@ describe('WorktreeStorageChip', () => {
     seedWorktreeStorageSnapshotForTests(initial ?? await candidatesMock.getMockImplementation()?.());
     return render(element);
   }
+
+  it('keeps partial measurements marked in the footer, tooltip and batch cleanup confirmation', async () => {
+    const snapshot = makeCandidatesResponse();
+    snapshot.items[0].sizeApproximate = true;
+    snapshot.items[3].sizeApproximate = true;
+    candidatesMock.mockResolvedValue(snapshot);
+    await renderCached(<WorktreeStorageChip baseRepo={snapshot.baseRepo} isWorktreeSession
+      currentWorktreePath={snapshot.items[0].path} currentSessionId="sess-cur" isRunning={false} onArchiveSession={vi.fn()} />);
+    const trigger = screen.getByTestId('worktree-storage-trigger');
+    expect.soft(trigger.textContent).toBe('可清理 ≥ 14.2 GB');
+    fireEvent.focus(trigger);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    const tooltip = screen.getByRole('tooltip');
+    expect.soft(tooltip.textContent).toContain('≥ 3.8 GB');
+    expect.soft(tooltip.textContent).toContain('≥ 14.2 GB');
+    await act(async () => { fireEvent.click(trigger); });
+    expect(screen.getByTestId('worktree-storage-total').textContent).toBe('≥ 23.6 GB');
+    const clean = screen.getByTestId('worktree-storage-clean-all');
+    expect.soft(clean.textContent).toBe('清理全部 · ≥ 14.2 GB');
+    fireEvent.click(clean);
+    expect(screen.getByRole('alertdialog').textContent).toContain('≥ 14.2 GB');
+  });
 
   it('shows a neutral measuring segment, opens the in-use tab and falls back after a null result', async () => {
     const base = makeCandidatesResponse();
@@ -847,6 +871,37 @@ describe('WorktreeStorageChip', () => {
     expect(runningDialog.textContent).toContain('任务正在运行中');
     expect(runningDialog.textContent).toContain('移动端性能测试优化方案');
     expect(screen.queryByRole('button', { name: '强制删除' })).toBeNull();
+  });
+
+  it.each(['confirmation', 'completion'])('keeps partial sizes marked in archive %s', async (stage) => {
+    const snapshot = makeCandidatesResponse();
+    snapshot.items[1].sizeApproximate = true;
+    candidatesMock.mockResolvedValue(snapshot);
+    await renderCached(
+      <MemoryRouter>
+        <ConfirmDialogProvider>
+          <WorktreeStorageChip
+            baseRepo={snapshot.baseRepo}
+            isWorktreeSession
+            currentWorktreePath={snapshot.items[0].path}
+            currentSessionId="sess-cur"
+            isRunning={false}
+            onArchiveSession={stage === 'completion' ? vi.fn().mockResolvedValue(true) : undefined}
+          />
+        </ConfirmDialogProvider>
+      </MemoryRouter>,
+      snapshot,
+    );
+    vi.useRealTimers();
+    fireEvent.click(screen.getByTestId('worktree-storage-trigger'));
+    fireEvent.click(await screen.findByTestId('worktree-storage-tab-inuse'));
+    expect(screen.getByText('≥ 3.4 GB')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '归档并清理 worktree' }));
+    if (stage === 'confirmation') {
+      expect((await screen.findByRole('alertdialog')).textContent).toContain('释放 ≥ 3.4 GB');
+    } else {
+      expect((await screen.findByTestId('worktree-storage-done-banner')).textContent).toContain('已归档并安排释放 ≥ 3.4 GB');
+    }
   });
 
   it('switches to in-use tab to archive an idle task and toggles auto-cleanup policy', async () => {

@@ -337,6 +337,7 @@ export function useRemoteSessionSync(
       completed: (elapsedMs) => {
         log.info('remote content recovered', { elapsedMs });
         engine.handleContentRecovered();
+        makerChatStore.refreshRemoteQueue(sessionId, deviceId);
       },
       phaseCompleted: (phase, elapsedMs) => log.debug('remote recovery phase completed', { phase, elapsedMs }),
       onHalted: (error) => {

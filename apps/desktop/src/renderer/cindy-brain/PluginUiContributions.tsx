@@ -1,4 +1,5 @@
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
+import { isScopedPeer } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, lazy, Suspense, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/core';
 import { useTranslation } from 'react-i18next';
@@ -229,7 +230,8 @@ function useEntries(position: GhostHostUiPosition, target: Target): readonly Plu
   const entries = directory.get(position);
   const origin = getStickySessionDeviceId(target.sessionId);
   const deviceId = target.deviceId;
-  const disabled = !!target.disabled || !!origin && origin !== deviceId || !!deviceId && !target.sessionId;
+  const disabled = !!target.disabled || !!origin && origin !== deviceId || !!deviceId && !target.sessionId ||
+    !!deviceId && isScopedPeer(deviceId);
   const { role, tool, plugin } = target;
   return useMemo(() => !entries || disabled ? NO_ENTRIES : entries.filter(({ ghost, contribution }) => {
     const { match } = contribution;
@@ -266,7 +268,7 @@ export async function runPluginUiEntry(entry: PluginUiEntry, sessionId: string |
     { ...action.arguments, ...(value === undefined ? {} : { value }), ...(selection === undefined ? {} : { selection }) }, workingDir);
   if (!action.tool) return;
   const result = await window.electronAPI.maker.mcpApps(sessionId, { op: 'plugin-action',
-    instanceId: entry.instanceId, id: action.id, value, ...(input ? { input } : {}),
+    instanceId: entry.instanceId, id: action.id, value, ...(entry.deviceId ? { deviceId: entry.deviceId } : {}), ...(input ? { input } : {}),
     ...(selection === undefined ? {} : { selection }) });
   if (result && typeof result === 'object' && 'isError' in result && result.isError) throw new Error('MCP_APP_ACTION_FAILED');
 }
@@ -391,7 +393,7 @@ function usePendingAction(entry: PluginUiEntry, sessionId: string | null, client
   const store = shared ?? local;
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, sessionId, getStickySessionDeviceId(sessionId) ?? null,
-    entry.instanceId, entry.contribution.id, clientId ?? null, entry.item?.id ?? null]);
+    entry.deviceId ?? null, entry.instanceId, entry.contribution.id, clientId ?? null, entry.item?.id ?? null]);
   const pending = useSyncExternalStore(store.subscribe, () => store.has(key));
   const begin = () => store.begin(key) ? () => store.end(key) : null;
   return [pending, begin] as const;
@@ -628,10 +630,11 @@ export function PluginUiWorkdirButton({ sessionId, path, children, onOpenDirecto
 function EntryControl({ entry, sessionId, clientId, active, appearance }: { entry: PluginUiEntry; sessionId: string | null; clientId?: string; active: boolean; appearance?: ControlAppearance }) {
   const { t } = useTranslation();
   const task = sessionId ?? '';
+  const popoverTarget = JSON.stringify([task, entry.deviceId ?? null]);
   const [pending, beginPending] = usePendingAction(entry, sessionId, clientId);
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
-  const value = values[task] ?? '';
-  const { open, setOpen, onCloseAutoFocus } = useTaskPopover(task);
+  const value = values[popoverTarget] ?? '';
+  const { open, setOpen, onCloseAutoFocus } = useTaskPopover(popoverTarget);
   const action = entry.contribution;
   const interest = useMemo(() => ({ instanceId: entry.instanceId, id: action.id, sessionId,
     ...(entry.deviceId ? { deviceId: entry.deviceId } : {}),
@@ -647,7 +650,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     try {
       const input = prepare ? await prepare() : undefined;
       await runPluginUiEntry(entry, sessionId, next, undefined, input);
-      if (next !== undefined) setValues(current => ({ ...current, [task]: next }));
+      if (next !== undefined) setValues(current => ({ ...current, [popoverTarget]: next }));
     }
     catch { toast.error(t('pluginUi.actionFailed')); }
     finally { endPending(); }
@@ -710,7 +713,7 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
       aria-label={title} className="w-[min(26rem,calc(100vw-2rem))] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
       onCloseAutoFocus={onCloseAutoFocus}>
       {open && active && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" ghost={entry.ghost} viewId={action.view}
-        sessionId={sessionId} composerPlacement={JSON.stringify([action.id, clientId])}
+        sessionId={sessionId} deviceId={entry.deviceId} composerPlacement={JSON.stringify([action.id, clientId])}
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;

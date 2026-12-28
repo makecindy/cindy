@@ -4,6 +4,7 @@ description: "Connect a service and use it from a task in your project."
 sidebar:
   order: 1
 sources:
+  - "apps/mobile/src/plugins/PluginSetupNativeForm.tsx"
   - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
   - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
@@ -13,12 +14,12 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "packages/cindy-tools/src/ghost/mcpServer.ts"
   - "docs/native-plugins-troubleshooting.md"
-verified: 2026-12-24
-verifiedRevision: 6d42a675787c9ddb1896aa755f147a135e2a057c
+verified: 2026-12-27
+verifiedRevision: 110a486fefa82984dee322719526f535f727f3c3
 ---
 
 1. Open **Plugins** in the sidebar, then open the plugin marketplace. Browse by category, combine it with the official or community filter, or search by service name. Review the permissions on the plugin’s detail page and install it.
-2. If the details page offers an account connection, open it and authorize through the service. Return to Cindy and check the selected account.
+2. If the details page offers an account connection, open it and authorize through the service. Return to Cindy and check the selected account. If the plugin setup card on your phone reports a lost connection when you return, wait for your phone to reconnect to the same computer. Tap **Retry** and authorize again.
 3. In your project, describe the work. For example, after connecting GitHub, name the repository and ask Cindy to read an issue. Check project plugin settings if the plugin is disabled there.
 4. A Skill supplies instructions for a type of task. After installing one, use its command or describe the task in an engine that supports it.
 

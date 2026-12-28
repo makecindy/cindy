@@ -27,11 +27,11 @@ import { admitOrcaSavedTeamsTask, createOrcaSavedTeamsToolPort, createSavedTeamW
 import type { OrcaSavedTeamsService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsCore.js';
 import { readOrcaReportRecord } from '../../../desktop/src/main/maker-ipc/orcaReportRecord.js';
 import { visibleDiscoveryProviders, buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, listPluginEngineViewsForAdmission, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
-import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
@@ -146,18 +146,24 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
       return { ok: true as const, ...result };
     }
     const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
+    const wantPluginEngines = !agent || agent === 'acp';
     const views = await ports.readProviderViews(snapshotOnly);
     const context = buildLocalProviderRoutingContext(visibleDiscoveryProviders(views, readHostModelVisibility));
-    const pluginEngineViews = listPluginEngineViews();
-    const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
     if (!snapshotOnly) await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
-    const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+    const modelGroupsConfig = readModelGroupsConfig();
+    const pluginEngineViews = snapshotOnly
+      ? listPluginEngineViews()
+      : await listPluginEngineViewsForAdmission(
+          wantPluginEngines ? { selection: 'all' } : { selection: localPluginModelTargets(modelGroupsConfig) },
+        );
+    const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
+    const routeDiscovery = buildAiModelGroupDiscovery(modelGroupsConfig, {
       providers: views,
       pluginEngines: pluginEngineViews,
     });
     return {
       ok: true as const, agentDeviceId: null,
-      ...((!agent || agent === 'acp') ? { pluginEngines } : {}),
+      ...(wantPluginEngines ? { pluginEngines } : {}),
       ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
       ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
       ...Object.fromEntries(kinds.map(kind => [kind === 'claude-code' ? 'claude_code' : kind,
