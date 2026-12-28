@@ -69,16 +69,27 @@ describe('revealRemoteProgramCopy', () => {
     expect(showItemInFolder).not.toHaveBeenCalled();
   });
 
-  it.skipIf(process.platform === 'win32')('follows links to the copy, its folder and the cache root', async () => {
+  it('follows links to the folder and the cache root', async () => {
+    const target = await file('remote-file-cache', 'setup.exe');
+    const directoryLink = path.join(base, 'linked');
+    await fs.symlink(cacheRoot, directoryLink, 'junction');
+    await expect(attempt(path.join(directoryLink, 'setup.exe'))).resolves.toMatchObject({ revealed: true });
+    await expect(attempt(target, {}, directoryLink)).resolves.toMatchObject({ revealed: true });
+    expect(showItemInFolder.mock.calls).toEqual([[target], [target]]);
+  });
+
+  it('follows a link to the copy itself', async (context) => {
     const target = await file('remote-file-cache', 'setup.exe');
     const fileLink = path.join(base, 'report.pdf');
-    const directoryLink = path.join(base, 'linked');
-    await fs.symlink(target, fileLink);
-    await fs.symlink(cacheRoot, directoryLink);
-    for (const alias of [fileLink, path.join(directoryLink, 'setup.exe')])
-      await expect(attempt(alias)).resolves.toMatchObject({ revealed: true });
-    await expect(attempt(target, {}, directoryLink)).resolves.toMatchObject({ revealed: true });
-    expect(showItemInFolder.mock.calls).toEqual([[target], [target], [target]]);
+    try {
+      await fs.symlink(target, fileLink, 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      context.skip();
+      return;
+    }
+    await expect(attempt(fileLink)).resolves.toMatchObject({ revealed: true });
+    expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith(target);
   });
 
   it('resolves parent segments before comparing folders', async () => {

@@ -56,9 +56,9 @@ it('still opens other fetched files in the system app', async () => {
   expect(screen.getByText(i18n.t('ccAgent.workdirBrowse.unrenderable.cachedLocally'))).toBeTruthy();
 });
 
-it('still opens programs that belong to a local task', async () => {
-  const stat = { relPath: 'setup.exe', type: 'file' as const, size: 99, mtimeMs: 1 };
-  render(<FileBodyView workdir="/local" relPath="setup.exe" content={{ kind: 'binary', stat }} />);
+it.each(['setup.exe', 'website.webloc'])('still opens %s from a local task', async (name) => {
+  const stat = { relPath: name, type: 'file' as const, size: 99, mtimeMs: 1 };
+  render(<FileBodyView workdir="/local" relPath={name} content={{ kind: 'binary', stat }} />);
   fireEvent.click(await screen.findByRole('button', { name: openLabel }));
-  await waitFor(() => expect(openPath).toHaveBeenCalledExactlyOnceWith('/local/setup.exe'));
+  await waitFor(() => expect(openPath).toHaveBeenCalledExactlyOnceWith(`/local/${name}`));
 });

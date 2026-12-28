@@ -7,6 +7,7 @@ const REMOTE_OPEN_BLOCKED_EXTS = new Set([
   '.scpt',
   '.inetloc',
   '.fileloc',
+  '.webloc',
   '.mobileconfig',
   '.msc',
   '.chm',

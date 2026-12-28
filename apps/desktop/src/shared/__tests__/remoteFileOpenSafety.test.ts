@@ -4,7 +4,7 @@ import { isDangerousAttachmentName } from '../attachmentSafety';
 import { isRemoteFileOpenBlocked } from '../remoteFileOpenSafety';
 
 const REMOTE_ONLY_NAMES = [
-  'a.terminal', 'a.tool', 'a.workflow', 'a.scpt', 'a.inetloc', 'a.fileloc', 'a.mobileconfig',
+  'a.terminal', 'a.tool', 'a.workflow', 'a.scpt', 'a.inetloc', 'a.fileloc', 'a.webloc', 'a.mobileconfig',
   'a.msc', 'a.chm', 'a.ws', 'a.wsc', 'a.vb', 'a.xll', 'a.diagcab', 'a.settingcontent-ms',
   'a.library-ms', 'a.search-ms', 'a.iso', 'a.vhd', 'a.vhdx',
 ];
