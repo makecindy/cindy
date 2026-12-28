@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { devNull } from 'node:os';
@@ -184,6 +184,44 @@ async function isAppleDoubleMarkerSidecar(directory: string): Promise<boolean> {
   }
 }
 
+type ReservedDirectory = { directory: string; identity: BigIntStats };
+
+async function checkDirectoryChain(meta: WorktreeMeta, pending: ReservedDirectory[]): Promise<void> {
+  await checkPath(meta);
+  for (const { directory, identity } of pending) {
+    const current = await fs.lstat(directory, { bigint: true });
+    if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
+      throw new Error('The worktree project directory changed');
+    }
+  }
+}
+
+export async function recoverCheckoutReservation(meta: WorktreeMeta, guard: () => void): Promise<boolean> {
+  const subdir = meta.activatingBranch && meta.projectSubdir;
+  const root = subdir ? { ...meta, projectSubdir: undefined } : meta;
+  if (!(await checkReservation(root).then(() => true, () => false))) return false;
+  if (!subdir) return true;
+
+  const chain = [{ directory: meta.path, identity: await fs.lstat(meta.path, { bigint: true }) }];
+  for (const directory of projectDirectories(meta.path, subdir)) {
+    await checkDirectoryChain(meta, chain);
+    const existing = await fs.lstat(directory, { bigint: true }).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (!existing) {
+      await checkReservation(root);
+      await checkDirectoryChain(meta, chain);
+      guard();
+      await fs.mkdir(directory, { mode: 0o700 });
+    }
+    const identity = existing ?? await fs.lstat(directory, { bigint: true });
+    if (!identity.isDirectory()) throw new Error('The worktree project directory changed');
+    chain.push({ directory, identity });
+  }
+  return true;
+}
+
 export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
   if (!meta.projectSubdir) return releaseRoot(meta, guard);
   await checkReservation(meta);
@@ -191,15 +229,7 @@ export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Pr
   const pending = await Promise.all(directories.map(async directory => ({
     directory, identity: await fs.lstat(directory, { bigint: true }),
   })));
-  const checkRemaining = async () => {
-    await checkPath(meta);
-    for (const { directory, identity } of pending) {
-      const current = await fs.lstat(directory, { bigint: true });
-      if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino) {
-        throw new Error('The worktree project directory changed');
-      }
-    }
-  };
+  const checkRemaining = () => checkDirectoryChain(meta, pending);
   const removed: string[] = [];
   try {
     while (pending.length > 1) {

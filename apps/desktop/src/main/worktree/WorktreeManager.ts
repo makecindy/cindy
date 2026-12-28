@@ -1,4 +1,4 @@
-import { checkProjectDirectory, checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout, resolveCanonicalProjectSubdir } from './checkoutReservationCore.js';
+import { checkProjectDirectory, checkReservation, forgetReservationRef, recoverCheckoutReservation, releaseCheckout, reserveCheckout, resolveCanonicalProjectSubdir } from './checkoutReservationCore.js';
 import { awaitActiveWorktreeBaseRefresh } from './baseRefreshFence.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
@@ -2485,7 +2485,7 @@ async function cleanupIncompleteWorktreeTarget(
 async function prepareFailedActivationForRecovery(current: WorktreeMeta, guard: () => void): Promise<void> {
   if (!current.activatingBranch) return;
   await assertActivationBranchRecoverable(current);
-  if (!(await isValidReservation(current))) {
+  if (!(await recoverCheckoutReservation(current, guard))) {
     const cleaned = await cleanupIncompleteWorktreeTarget(current.baseRepo, current.path, guard);
     if (!cleaned) {
       throw new Error('Failed to clean up incomplete checkout reservation');
@@ -2734,7 +2734,7 @@ export async function releaseReservedWorktreeCheckout(
   options: { requireDirectoryAbsent?: boolean; strictRef?: boolean } = {},
 ): Promise<void> {
   if (!meta.pendingCommit) throw new Error('Invalid worktree reservation');
-  const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
+  const hasValidReservation = (await pathExists(meta.path)) && (await recoverCheckoutReservation(meta, guard));
   if (hasValidReservation) {
     await releaseCheckout(meta, guard);
   } else if (meta.activatingBranch) {

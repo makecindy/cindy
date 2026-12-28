@@ -1713,7 +1713,7 @@ it.each([false, true])('refuses a missing subproject before publishing a worktre
   expect(await fs.readdir(project)).toEqual([]);
 }, 30_000);
 
-it.each([false, true])('preserves the selected subproject across checkout (onDemand=%s)', async onDemand => {
+async function createNestedCheckout(onDemand: boolean) {
   const { id, repo } = await initProject();
   const project = path.join(repo, 'group', 'app');
   await fs.mkdir(project, { recursive: true });
@@ -1731,6 +1731,42 @@ it.each([false, true])('preserves the selected subproject across checkout (onDem
   const workingDir = path.join(meta.path, 'group', 'app');
   expect(meta.baseRepo).toBe(repo);
   expect(meta).toMatchObject({ projectSubdir: 'group/app' });
+  return { id, meta, workingDir, commit, file, project };
+}
+
+it.each(['leaf', 'chain', 'cleanup', 'link'])('recovers interrupted subproject release (%s)', async scenario => {
+  const { id, meta, workingDir, commit } = await createNestedCheckout(true);
+  const group = path.dirname(workingDir);
+  await registerWorktree(id, { ...meta, activatingBranch: true }, guard, { syncDb: false, expectedGeneration: meta.generation });
+  await fs.rmdir(workingDir);
+  if (scenario !== 'leaf') await fs.rmdir(group);
+  if (scenario === 'link') {
+    const outside = path.join(meta.baseRepo, 'outside');
+    await fs.mkdir(outside);
+    await fs.symlink(outside, group, 'junction');
+    await expect(restoreReservation(meta, guard)).rejects.toThrow('project directory changed');
+    expect(await fs.readdir(outside)).toEqual([]);
+    expect(getForRead(id)?.activatingBranch).toBe(true);
+    return;
+  }
+  if (scenario === 'cleanup') {
+    await removeWorktreeForSession(id, { canRemove: async () => true });
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(getForRead(id)).toBeNull();
+    return;
+  }
+  const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, opts, guard);
+  expect(getForRead(id)?.activatingBranch).toBeUndefined();
+  await checkReservation(meta);
+  const snapshot = opts.imProjectQuery!.snapshot!;
+  expect(JSON.parse(await snapshot.read('snapshot_read', { path: 'entry.txt' })).items[0].text).toBe('original entry');
+  await snapshot.activate(new AbortController().signal);
+  expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(commit);
+}, 30_000);
+
+it.each([false, true])('preserves the selected subproject across checkout (onDemand=%s)', async onDemand => {
+  const { id, meta, workingDir, commit, file, project } = await createNestedCheckout(onDemand);
   if (onDemand) {
     const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
     await prepareProjectCheckout(id, opts, guard);
