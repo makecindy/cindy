@@ -134,7 +134,7 @@ export interface GitWorktreeDeps {
   profileHoldGeneration(): number;
   getWorktree(): GitWorktreeLifecycleReads;
   listWorktreeProvisioning?(): WorktreeProvisioningSnapshot[];
-  isWorktreeTurnRunning?(sessionId: string): boolean | Promise<boolean>;
+  isWorktreeTurnRunning?(sessionId: string, worktreePath: string): boolean | Promise<boolean>;
   onWorktreeChanged?(sessionId: string, owner: HostIpcHandlerContext['owner']): void;
   isOwnerCurrent?(stamp: HostIpcHandlerContext['owner']): boolean;
   isOwnerBoundaryPending?(): boolean;

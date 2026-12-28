@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 import { checkHostIpcValue, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import {
   clearCurrentDbClient,
   setCurrentDbClient,
 } from '../../../desktop/src/main/localDb/client/current.js';
+import { isWorktreePathBusyInHost } from '../assembly/wiring/worktrees.js';
 import { gitWorktreeIpcBindings } from './git-worktree.js';
 import type { HostIpcHandlerContext } from './index.js';
 import type { WorktreeBaseRefreshResult, WorktreeBaseStatus } from '../../../desktop/src/shared/worktreeBaseRefresh.js';
@@ -98,4 +100,75 @@ test('worktree:base-status and worktree:refresh-base validate against Host IPC c
     blockedReason: 'no-worktree',
   });
   assert.equal(checkHostIpcValue(refreshBaseEntry.result, unownedReply), null);
+});
+
+test('isWorktreePathBusyInHost detects running workers sharing the target worktree directory', () => {
+  const wtRoot = path.resolve('/tmp/demo-repo/.cindy-worktrees/calm-otter');
+  const wtNested = path.join(wtRoot, 'packages', 'app');
+  const otherDir = path.resolve('/tmp/demo-repo/.cindy-worktrees/other-otter');
+
+  const makePorts = (sessions: Array<{
+    id: string;
+    workDir: string;
+    remoteHostId?: string | null;
+    running?: boolean;
+    bgCount?: number;
+  }>, queueRunningIds: readonly string[] = []) => ({
+    inputQueue: {
+      isTurnRunning: (id: string) => queueRunningIds.includes(id),
+      hasPendingQueuedWork: () => false,
+    },
+    agentGraph: {
+      maker: {
+        getSession: (id: string) => {
+          const found = sessions.find((s) => s.id === id);
+          return found ? { isTurnRunning: () => Boolean(found.running) } : undefined;
+        },
+        listActiveSessions: () => sessions.map((s) => ({
+          id: s.id,
+          workDir: s.workDir,
+          remoteHostId: s.remoteHostId ?? null,
+          isTurnRunning: () => Boolean(s.running),
+          listBackgroundTasks: () => Array.from({ length: s.bgCount ?? 0 }),
+        })),
+      },
+    },
+  }) as unknown as Parameters<typeof isWorktreePathBusyInHost>[0];
+
+  assert.equal(
+    isWorktreePathBusyInHost(
+      makePorts([
+        { id: 'lead-1', workDir: wtRoot, running: false },
+        { id: 'worker-1', workDir: wtRoot, running: true },
+      ]),
+      'lead-1',
+      wtRoot,
+    ),
+    true,
+  );
+
+  assert.equal(
+    isWorktreePathBusyInHost(
+      makePorts([
+        { id: 'lead-1', workDir: wtRoot, running: false },
+        { id: 'worker-sub', workDir: wtNested, running: false, bgCount: 1 },
+      ]),
+      'lead-1',
+      wtRoot,
+    ),
+    true,
+  );
+
+  assert.equal(
+    isWorktreePathBusyInHost(
+      makePorts([
+        { id: 'lead-1', workDir: wtRoot, running: false },
+        { id: 'worker-other', workDir: otherDir, running: true },
+        { id: 'worker-remote', workDir: wtRoot, remoteHostId: 'ssh-1', running: true },
+      ]),
+      'lead-1',
+      wtRoot,
+    ),
+    false,
+  );
 });

@@ -39,7 +39,10 @@ configureWorktreeCleanupFs(originalFs.promises);
 configureWorktreeCleanupRuntimeGuard(withLegacyWorktreeRuntimeGuard);
 import * as WorktreeManager from './WorktreeManager';
 import * as worktreeStore from './worktreeStore';
-import { getWorktreeBaseStatusForSession, refreshWorktreeBaseForSession } from './baseRefreshCore.js';
+import {
+  readWorktreeBaseStatusFromMeta,
+  refreshWorktreeBaseForSession,
+} from './baseRefreshCore.js';
 import { getWorktreeRestoreStatus, restoreWorktreeForSession } from './restore';
 import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote-ssh/sshConnectedPathCore.js';
 import { createLogger } from '../logger';
@@ -403,6 +406,20 @@ export function registerWorktreeIpc(
     return WorktreeManager.listWorktreeSparseProfiles(baseRepo);
   });
 
+  const isSameOrNestedWorktreePath = (worktreePath: string, candidatePath: string): boolean => {
+    const normalize = (raw: string): string => {
+      let resolved: string;
+      try {
+        resolved = originalFs.realpathSync.native(raw);
+      } catch {
+        resolved = path.resolve(raw);
+      }
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const rel = path.relative(normalize(worktreePath), normalize(candidatePath));
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+
   ipcMain.handle('worktree:base-status', (event, sessionId: unknown) => {
     if (isDeviceLinkInvoke()) {
       throwIpcError('PERMISSION_DENIED', 'worktree:base-status is local only');
@@ -417,11 +434,11 @@ export function registerWorktreeIpc(
     if (!owner || !stamp.dataOwnerId || stamp.dataOwnerId !== owner.userId || isAppSessionBoundaryPending()) {
       return { state: 'fresh' as const };
     }
-    const meta = worktreeStore.get(id);
+    const meta = worktreeStore.getForRead(id);
     if (meta?.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId !== stamp.dataOwnerId) {
       return { state: 'fresh' as const };
     }
-    return getWorktreeBaseStatusForSession(id);
+    return readWorktreeBaseStatusFromMeta(meta);
   });
 
   ipcMain.handle('worktree:refresh-base', async (event, sessionId: unknown) => {
@@ -451,7 +468,7 @@ export function registerWorktreeIpc(
         throwIpcError('PRECONDITION_FAILED', 'Account session changed during worktree base refresh');
       }
     };
-    const initialMeta = worktreeStore.get(id);
+    const initialMeta = worktreeStore.getForRead(id);
     if (
       initialMeta?.ownerStamp?.dataOwnerId
       && initialMeta.ownerStamp.dataOwnerId !== stamp.dataOwnerId
@@ -465,14 +482,12 @@ export function registerWorktreeIpc(
     return refreshWorktreeBaseForSession(id, {
       captureOwnerStamp: () => stamp,
       assertWriteAllowed,
-      isTurnRunning: async (targetId) => {
+      isTurnRunning: async (_targetId, worktreePath) => {
         assertWriteAllowed();
-        const meta = worktreeStore.get(targetId);
-        if (!meta) return false;
         const runningPaths = await readRunningSessionPaths();
+        assertWriteAllowed();
         if (!runningPaths) return true;
-        const normalizedTarget = path.resolve(meta.path);
-        return runningPaths.some((p) => path.resolve(p) === normalizedTarget);
+        return runningPaths.some((p) => isSameOrNestedWorktreePath(worktreePath, p));
       },
       onWorktreeChanged: (targetId) => {
         for (const win of BrowserWindow.getAllWindows()) {

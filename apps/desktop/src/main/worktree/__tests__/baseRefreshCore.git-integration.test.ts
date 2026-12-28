@@ -275,19 +275,22 @@ describe('baseRefreshCore git integration', () => {
     expect(f.onWorktreeChanged).toHaveBeenCalledWith('sess-1');
   });
 
-  it('aborts before git fast-forward when account write guard fails mid-refresh', async () => {
+  it('aborts before git fast-forward when account write guard fails during final async busy check', async () => {
     const f = await createWorktreeFixture();
     const v2Commit = await f.advanceRemote('README.md', 'v2\n', 'remote update');
     let allowWrites = true;
     let turnChecks = 0;
+    const seenPaths: string[] = [];
     const assertWriteAllowed = vi.fn(() => {
       if (!allowWrites) {
         throw new Error('account boundary changed');
       }
     });
-    const isTurnRunning = vi.fn(() => {
+    const isTurnRunning = vi.fn(async (_sessionId: string, worktreePath: string) => {
+      seenPaths.push(worktreePath);
       turnChecks += 1;
-      if (turnChecks >= 2) {
+      await Promise.resolve();
+      if (turnChecks >= 3) {
         allowWrites = false;
       }
       return false;
@@ -297,6 +300,7 @@ describe('baseRefreshCore git integration', () => {
       refreshWorktreeBaseForSession('sess-1', { ...f.ports, assertWriteAllowed, isTurnRunning }),
     ).rejects.toThrow('account boundary changed');
 
+    expect(seenPaths).toEqual([f.wtDir, f.wtDir, f.wtDir]);
     expect(await runGit(f.baseRepo, ['rev-parse', 'refs/remotes/origin/main'])).toBe(v2Commit);
     expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(f.v1Commit);
     expect(f.getStored()?.baseStale?.code).toBe('network');

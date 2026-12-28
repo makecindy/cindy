@@ -4428,16 +4428,6 @@ const ipcRoute = createSkillhubHostIpcRoute({
     ...hostMemorySettings,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
-    isWorktreeTurnRunning: (sessionId: string) =>
-      inputQueue.isTurnRunning(sessionId) || agentGraph?.maker.getSession(sessionId)?.isTurnRunning() === true,
-    onWorktreeChanged: (sessionId: string, ownerStamp) => {
-      eventHub.publish({
-        type: 'plugin_push',
-        channel: 'worktree:changed',
-        payload: { sessionId },
-        ownerStamp,
-      });
-    },
     taskProjections: {
       ...taskWriteAdmission,
       commitProvisional: commitClientProvisionalSession,

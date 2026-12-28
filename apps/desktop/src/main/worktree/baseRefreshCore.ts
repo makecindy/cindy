@@ -10,7 +10,7 @@ import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createLogger } from '../logger.js';
 import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
 import { fetchRemoteBranchDetailed, NET_TOTAL_BUDGET_MS, resolveFreshSourceBranch } from './freshBase.js';
-import { gitExec, GitExecError, KILL_CLEANUP_BUDGET_MS } from './gitExec.js';
+import { gitExec, GitExecError, KILL_CLEANUP_BUDGET_MS, withWorktreeGitAdmission } from './gitExec.js';
 import { withWorktreeResourceLock } from './resourceLock.js';
 import * as worktreeStore from './worktreeStore.js';
 import type { WorktreeMeta } from './types.js';
@@ -43,7 +43,7 @@ export interface RefreshWorktreeBasePorts {
   ) => Promise<void>;
   captureOwnerStamp?: () => DataOwnerPushStamp;
   assertWriteAllowed?: () => void;
-  isTurnRunning?: (sessionId: string) => boolean | Promise<boolean>;
+  isTurnRunning?: (sessionId: string, worktreePath: string) => boolean | Promise<boolean>;
   onWorktreeChanged?: (sessionId: string) => void;
   fetchBudgetMs?: number;
 }
@@ -342,12 +342,12 @@ export async function refreshWorktreeBaseForSession(
   if (initialMeta.backgroundCheckoutPending) {
     return blocked('background-checkout', { targetRef: initialMeta.baseStale?.targetRef });
   }
-  if (await ports.isTurnRunning?.(sessionId)) {
+  if (await ports.isTurnRunning?.(sessionId, initialMeta.path)) {
     return blocked('busy', { targetRef: initialMeta.baseStale?.targetRef });
   }
 
   const owner = captureOwner();
-  return withWorktreeResourceLock(initialMeta.path, async () => {
+  const runLocked = async (): Promise<WorktreeBaseRefreshResult> => {
     ports.assertWriteAllowed?.();
     const meta = getMeta(sessionId);
     if (!meta || meta.quarantinePath || meta.path !== initialMeta.path) {
@@ -359,7 +359,7 @@ export async function refreshWorktreeBaseForSession(
     if (meta.backgroundCheckoutPending) {
       return blocked('background-checkout', { targetRef: meta.baseStale?.targetRef });
     }
-    if (await ports.isTurnRunning?.(sessionId)) {
+    if (await ports.isTurnRunning?.(sessionId, meta.path)) {
       return blocked('busy', { targetRef: meta.baseStale?.targetRef });
     }
 
@@ -544,7 +544,7 @@ export async function refreshWorktreeBaseForSession(
     }
 
     ports.assertWriteAllowed?.();
-    if (await ports.isTurnRunning?.(sessionId)) {
+    if (await ports.isTurnRunning?.(sessionId, meta.path)) {
       return blocked('busy', {
         targetRef: target.targetRef,
         remoteCommit,
@@ -552,6 +552,7 @@ export async function refreshWorktreeBaseForSession(
         behindCommits: counts?.behind,
       });
     }
+    ports.assertWriteAllowed?.();
 
     try {
       await gitExec(
@@ -587,5 +588,8 @@ export async function refreshWorktreeBaseForSession(
       updatedCommits: counts?.behind,
       targetRef: target.targetRef,
     };
-  }, undefined, ports.assertWriteAllowed);
+  };
+  const execute = () =>
+    withWorktreeResourceLock(initialMeta.path, runLocked, undefined, ports.assertWriteAllowed);
+  return ports.assertWriteAllowed ? withWorktreeGitAdmission(ports.assertWriteAllowed, execute) : execute();
 }

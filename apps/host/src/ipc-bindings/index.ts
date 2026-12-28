@@ -128,7 +128,16 @@ export type HostIpcBindingsDeps =
   & SkillhubIpcDeps;
 
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps, assembly?: HostAssemblyContext): Record<string, Record<string, HostIpcBinding>> {
-  if (assembly) deps = { ...deps, cachedServerIcon: assembly.captureCachedServerIconOperation };
+  if (assembly) {
+    deps = {
+      ...deps,
+      cachedServerIcon: assembly.captureCachedServerIconOperation,
+      isWorktreeTurnRunning: deps.isWorktreeTurnRunning ?? ((sessionId, worktreePath) =>
+        assembly.worktreeWrites.isWorktreePathBusy?.(sessionId, worktreePath) ?? false),
+      onWorktreeChanged: deps.onWorktreeChanged ?? ((sessionId, owner) =>
+        assembly.worktreeWrites.publishWorktreeChanged?.(sessionId, owner)),
+    };
+  }
   return {
     'bot-directory': botDirectoryIpcBindings(deps),
     'bot-im-settings': botImSettingsIpcBindings(deps),

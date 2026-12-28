@@ -187,7 +187,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       ownerId: string,
       assertCurrent: () => void,
       opts?: {
-        isTurnRunning?: (id: string) => boolean | Promise<boolean>;
+        isTurnRunning?: (id: string, worktreePath: string) => boolean | Promise<boolean>;
         onWorktreeChanged?: (id: string) => void;
       },
     ) =>
