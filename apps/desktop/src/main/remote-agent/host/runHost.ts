@@ -3946,6 +3946,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         callArgs = [args[0], { ...opts, providerId: relay.member.providerId }, ...args.slice(2)];
       }
+      if (run.trust === 'guest' && (method === 'send' || method === 'steer')) {
+        const rawOpts = args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) ? args[1] as Record<string, unknown> : {};
+        const rawCindy = rawOpts.cindy && typeof rawOpts.cindy === 'object' && !Array.isArray(rawOpts.cindy)
+          ? rawOpts.cindy as Record<string, unknown>
+          : {};
+        const guestActor = deriveExecutionActor(
+          adaptProviderShareToExecutionSubject({ isGuest: true, sessionId: run.sessionId }),
+        );
+        callArgs = [args[0], { ...rawOpts, cindy: { ...rawCindy, executionActor: guestActor } }, ...args.slice(2)];
+      }
       if (method === 'send') sendInvoked = true;
       const value = await relay.client.callWithId(callId, method, callArgs);
       if (method === 'send') run.terminalOwnership?.acceptSend(callId);

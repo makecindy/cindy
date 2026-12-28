@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createGoalEditBoundary } from './goalEditCore.js';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core';
-import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
@@ -257,7 +257,10 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
         shouldFire: false,
       };
     }
-    const stoppedByUser = outcome.errorReason !== ACP_ACTION_REQUIRED_REASON && /abort|cancel|interrupt|stopped/i.test(msg);
+    const stoppedByUser =
+      outcome.errorReason !== ACP_ACTION_REQUIRED_REASON &&
+      outcome.errorReason !== ACP_POLICY_REFUSAL_REASON &&
+      /abort|cancel|interrupt|stopped/i.test(msg);
     return {
       status: stoppedByUser ? 'paused' : 'blocked',
       lastReason:
@@ -2291,7 +2294,7 @@ export class GoalController {
     }
 
     let switchedByModelGroup = false;
-    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON &&
+    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON && errorReason !== ACP_POLICY_REFUSAL_REASON &&
       (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
       this.deps.tryModelGroupRecovery) {
       const sleepGate = this.deps.sleepGate;

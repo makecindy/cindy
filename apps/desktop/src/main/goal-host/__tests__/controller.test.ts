@@ -5804,6 +5804,35 @@ describe('GoalController', () => {
     }
   });
 
+  it.each([
+    'Policy denied due to quota rule',
+    'Policy denied: rate limit policy triggered',
+    'Policy denied: request timeout or overloaded_error',
+    'Policy cancelled and stopped this guest turn',
+  ])('blocks a goal without pausing or retrying on acp-policy-refusal: %s', async (message) => {
+    const session = new FakeSession('s1', 'acp');
+    const tryModelGroupRecovery = vi.fn(async () => true);
+    const local = makeController({ getSession: () => session, ensureSession: async () => session, tryModelGroupRecovery });
+    try {
+      await local.controller.setGoal({ sessionId: 's1', objective: 'Check the workspace' });
+      session.emit({
+        type: 'error', turnOrigin: { kind: 'goal' },
+        data: {
+          type: 'acp/prompt_end', isTerminal: true, reason: 'acp-policy-refusal', message,
+        },
+      });
+      await tick();
+      expect(await local.storage.get('s1')).toMatchObject({
+        status: 'blocked', turnsUsed: 1, lastReason: `turn failed: ${message}`, usageResetAt: null,
+      });
+      await local.controller.resumeRestoredQuota(async () => true);
+      expect(tryModelGroupRecovery).not.toHaveBeenCalled();
+      expect(session.sends).toHaveLength(1);
+    } finally {
+      await local.controller.dispose();
+    }
+  });
+
   it('reactive: an upstream-capacity turn error → usageLimited with a short resume window', async () => {
     h.setAccountLimit({ limited: false, resetAtMs: null });
     await startGoal(h);

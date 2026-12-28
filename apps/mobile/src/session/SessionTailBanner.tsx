@@ -102,8 +102,8 @@ export function SessionTailBanner({
     && (state.kind === 'interrupted'
       || (isProviderSafetyRefusal ? Boolean(modelSwitchedSinceRefusal) : state.retryable));
   const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
-  const effectiveProviderGroupSwitchOffer = isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
-  const switchOffer = effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer;
+  const effectiveProviderGroupSwitchOffer = isPolicyRefusal || isProviderSafetyRefusal ? null : providerGroupSwitchOffer;
+  const switchOffer = isPolicyRefusal ? null : (effectiveProviderGroupSwitchOffer ?? modelGroupSwitchOffer);
   const actions = (
     <>
       {switchOffer ? (

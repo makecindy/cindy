@@ -10990,6 +10990,58 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     await legacy.close();
   });
 
+  it('merges _meta.permissionGate, _meta.cindy.byokModelEffort, and _meta.cindy.actor on session/prompt without overwriting', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: {},
+          authMethods: [],
+          _meta: {
+            permissionGate: { supported: true, scope: 'all-tool-calls' },
+          },
+        }),
+      },
+    });
+    const byokModelEffort = {
+      read: () => ({ efforts: ['low', 'medium', 'high'] as const, effort: 'high' as const }),
+      set: () => true,
+    };
+    const transportWithEffort = { ...agent.transport, byokModelEffort };
+    const session = await openAcpSession({
+      transport: transportWithEffort,
+      cwd: '/work/project',
+      clientInfo: { name: 'cindy', version: 'test' },
+    });
+    try {
+      await session.send(
+        { type: 'user', content: 'run with all meta fields' },
+        {
+          executionActor: { version: 1, kind: 'guest', surface: 'shared-task' },
+          turnPermissionPolicy: {
+            origin: { kind: 'desktop' },
+            confirmationSurface: 'desktop',
+            forceConfirmToolCall: () => true,
+          },
+        },
+      );
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params._meta).toEqual({
+        permissionGate: {
+          turnId: expect.any(String),
+          scope: 'all-tool-calls',
+        },
+        cindy: {
+          actor: { version: 1, kind: 'guest', surface: 'shared-task' },
+          byokModelEffort: { efforts: ['low', 'medium', 'high'], effort: 'high' },
+        },
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('reports ACP resume support on open and marks unsupported resume probes false without leaking transport', async () => {
     const observed: Array<[string, boolean]> = [];
     const makeEngine = (agent: FakeAgent) => new AcpAgent({

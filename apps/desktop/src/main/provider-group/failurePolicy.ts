@@ -354,7 +354,7 @@ export function describeProviderGroupFailure(
   signals: InterruptedTurnErrorSignals | null | undefined,
   decision: ProviderGroupFailureDecision,
 ): Record<string, unknown> {
-  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && typeof signals?.message === 'string'
+  const code = signals?.reason !== ACP_ACTION_REQUIRED_REASON && signals?.reason !== ACP_POLICY_REFUSAL_REASON && typeof signals?.message === 'string'
     ? errorCodeOf(signals.message) : null;
   return {
     action: decision.action,
