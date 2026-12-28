@@ -22401,7 +22401,8 @@ describe('Orca report durable recovery', () => {
     h.isResumableTurnErrorCandidate.mockImplementation(host.canRecoverTurn);
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const deps = {
-      autoResumeBookkeeping: book, contextOverflowRolloverHolder: undefined, providerGroupService: undefined,
+      autoResumeBookkeeping: book, contextOverflowRolloverHolder: undefined,
+      providerGroupService: { noteUserAction: vi.fn() }, inputCoordinator: h.coordinator,
       failPendingSchedulerAutoResume: vi.fn(), publishUiSessionIntervention: vi.fn(),
     };
     const automaticStart = source.indexOf('    onAutomaticEnqueue: (');
@@ -22410,8 +22411,20 @@ describe('Orca report durable recovery', () => {
       `return ({${source.slice(automaticStart, automaticEnd)}}).onAutomaticEnqueue;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
     ).outputText)(...Object.values(deps)));
-    return { runtimeFallback, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs };
+    return {
+      runtimeFallback, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
+      providerGroupService: deps.providerGroupService,
+    };
   }
+
+  it('preserves model exclusions when an Orca report supersedes recovery', async () => {
+    const h = createHarness();
+    const { providerGroupService } = wireHostReportRecovery(h);
+    await h.coordinator.ensureQueueRestored('lead');
+    h.setRunning(true);
+    h.coordinator.enqueue('lead', report());
+    expect(providerGroupService.noteUserAction).toHaveBeenCalledWith('lead', undefined, { preserveModelUnavailable: true });
+  });
 
   it.each([
     ['direct', 0], ['queued', 0], ['direct', 2], ['queued', 2],
