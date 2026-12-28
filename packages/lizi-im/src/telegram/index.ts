@@ -1029,14 +1029,31 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         throw err;
       }
 
-      assertLive();
-      this.recordOwnEcho(userId, chunk, sent);
+      if (idx < chunks.length - 1) {
+        assertLive();
+        this.recordOwnEcho(userId, chunk, sent);
+      } else {
+        let canEcho = true;
+        try {
+          assertLive();
+        } catch {
+          canEcho = false;
+        }
+        if (canEcho) this.recordOwnEcho(userId, chunk, sent);
+      }
       messageIds.push(encodeMessageId(String(sent.chat.id), String(sent.message_id)));
       modes.push(chunkMode);
     }
 
     if (allImageUrls.length > 0 && messageIds[0]) {
-      await this.uploadImages(messageIds[0], allImageUrls, assertLive);
+      try {
+        await this.uploadImages(messageIds[0], allImageUrls, assertLive);
+      } catch (err) {
+        throw Object.assign(
+          new Error('Telegram message delivery was partially interrupted; check the chat before retrying.'),
+          { code: 'DELIVERY_UNKNOWN', cause: err },
+        );
+      }
     }
 
     const renderedMode: 'rich_markdown' | 'html_fallback' | 'plain_text' =
@@ -1182,8 +1199,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         : {}),
       ...(opts.isAnonymous !== undefined ? { is_anonymous: opts.isAnonymous } : {}),
     }, assertLive);
-    assertLive();
-    this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
+    let canEcho = true;
+    try {
+      assertLive();
+    } catch {
+      canEcho = false;
+    }
+    if (canEcho) this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
     return {
       messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)),
       ...(sent.poll?.id ? { pollId: String(sent.poll.id) } : {}),
