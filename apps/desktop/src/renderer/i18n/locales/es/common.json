@@ -25701,6 +25701,9 @@
       "loading": "Cargando habilidades…",
       "readFailed": "No se pudieron cargar las habilidades. Vuelve a intentarlo.",
       "unsupported": "Actualiza Cindy en la computadora de destino para administrar habilidades de forma remota.",
+      "unconfirmedInstall": "No se pudo confirmar si la habilidad se instaló. Consulta la lista actualizada.",
+      "unconfirmed": "No se pudo confirmar si el cambio se completó. Consulta la lista actualizada.",
+      "unconfirmedUnread": "No se pudo confirmar el resultado y la lista no está disponible en este momento. Vuelve a cargarla.",
       "confirm": {
         "install": "¿Instalar {{name}} en {{device}}?",
         "update": "¿Actualizar {{name}} en {{device}} a v{{version}}?",

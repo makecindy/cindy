@@ -25314,6 +25314,9 @@
       "loading": "Memuat Skill…",
       "readFailed": "Tidak dapat memuat Skill. Coba lagi.",
       "unsupported": "Komputer tujuan belum mendukung pengelolaan Skill jarak jauh; perbarui Cindy di komputer tersebut.",
+      "unconfirmedInstall": "Tidak dapat memastikan apakah Skill sudah terpasang. Periksa daftar yang telah diperbarui.",
+      "unconfirmed": "Tidak dapat memastikan apakah perubahan sudah selesai. Periksa daftar yang telah diperbarui.",
+      "unconfirmedUnread": "Hasilnya tidak dapat dipastikan dan daftar sedang tidak tersedia. Coba muat lagi.",
       "confirm": {
         "install": "Pasang “{{name}}” di “{{device}}”?",
         "update": "Perbarui “{{name}}” di “{{device}}” ke versi {{version}}?",

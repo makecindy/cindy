@@ -192,6 +192,7 @@ export function InstallTargetPicker({
         const result = await target.mutate('install', undefined, { name: skill.name,
           catalogScope: skill.catalogScope, latestVersion: String(skill.latestVersion ?? '') }, project);
         if (!target.current()) return { success: false, errorCode: 'CANCELLED' };
+        if (result.phase === 'unconfirmed') return { success: false, errorCode: 'UNCONFIRMED' };
         return result.phase === 'succeeded' ? { success: true } : { success: false, errorCode: result.phase === 'cancelled' ? 'CANCELLED' : 'UNAVAILABLE' };
       } : runMarketInstall);
       const request = { name: skill.name, installPath, catalogScope: skill.catalogScope,
@@ -205,6 +206,10 @@ export function InstallTargetPicker({
           }),
         );
         onInstallComplete({ name: skill.name, absolutePath: res.absolutePath });
+        return;
+      }
+      if (res.errorCode === 'UNCONFIRMED') {
+        onClose();
         return;
       }
       if (res.errorCode === 'CONFLICT_USER_OWNED') {

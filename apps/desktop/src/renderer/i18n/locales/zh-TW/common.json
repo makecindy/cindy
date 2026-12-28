@@ -25212,6 +25212,9 @@
       "loading": "正在讀取技能…",
       "readFailed": "無法讀取技能，請重試。",
       "unsupported": "目標電腦暫不支援遠端技能管理，請更新其 Cindy。",
+      "unconfirmedInstall": "無法確認是否裝好，請看已重新整理的清單。",
+      "unconfirmed": "無法確認操作是否完成，請看已重新整理的清單。",
+      "unconfirmedUnread": "無法確認操作結果，也暫時讀不到清單，請重試讀取。",
       "confirm": {
         "install": "在「{{device}}」安裝「{{name}}」？",
         "update": "將「{{device}}」的「{{name}}」更新至 v{{version}}？",

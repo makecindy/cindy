@@ -1347,7 +1347,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     latestVersion: string,
     options?: { confirmLocalChanges?: boolean },
   ) => {
-    if (!entry) return;
+    if (!entry || (target && !target.writable)) return;
     if (options?.confirmLocalChanges) {
       const ok = await confirm({
         title: t('skillhub.detail.updateDirtyDialog.title'),
@@ -1366,7 +1366,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         if (result.phase === 'succeeded') {
           toast.success(t('skillhub.detail.updatedToast', { name: entry.name, version: latestVersion }));
           setInfoFetchTrigger((n) => n + 1);
-        } else if (result.phase !== 'cancelled') toast.error(t('skillhub.marketCard.updateFailed'));
+        } else if (result.phase === 'failed') toast.error(t('skillhub.marketCard.updateFailed'));
         return;
       }
       const res = await window.electronAPI.skillhub.install({
@@ -2079,7 +2079,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                       const latestVersion = detailState.latestVersion;
                       if (latestVersion) void handleUpdateInstalled(latestVersion, { confirmLocalChanges: true });
                     }}
-                    disabled={marketActionRunning}
+                    disabled={marketActionRunning || (target !== null && !target.writable)}
                           className="shrink-0"
                   >
                     <ArrowUp size={14} className="shrink-0" />
@@ -2111,7 +2111,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
                       loading={marketActionRunning}
                 type="button"
                 onClick={() => { void handleUpdateInstalled(detailAction.latestVersion); }}
-                disabled={marketActionRunning}
+                disabled={marketActionRunning || (target !== null && !target.writable)}
                       className="shrink-0"
               >
                 <ArrowUp size={14} className="shrink-0" />
