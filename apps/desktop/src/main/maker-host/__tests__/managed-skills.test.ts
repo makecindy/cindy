@@ -79,6 +79,7 @@ import {
   markCindyOfficialSkills,
   runWithManagedSkillsRequestScope,
 } from '../managed-skills.js';
+import { createManagedSkills } from '../managedSkillsCore.js';
 import { codexManagedSkillLinkName } from '../codex-global-skills.js';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 
@@ -183,6 +184,43 @@ describe('Cindy managed skill catalog', () => {
     await fs.writeFile(learn, malformed);
     await listCindyManagedSkills();
     expect(state.warn).toHaveBeenCalledTimes(3);
+  });
+
+  it('stays quiet on repeated scans when invalid headers exceed the report limit', async () => {
+    const root = path.join(state.root, 'large-catalog');
+    const names = Array.from({ length: 300 }, (_, index) => `broken-${index}`);
+    const write = (header: string) => Promise.all(names.map(async (name) => {
+      await fs.mkdir(path.join(root, name), { recursive: true });
+      await fs.writeFile(path.join(root, name, 'SKILL.md'), `---\n${header}\n---\nBody`);
+    }));
+    const catalog = createManagedSkills({
+      listApprovedPluginSkills: async () => [{
+        relId: 'large-catalog', revision: 'rev', root, skillContentSha256: {},
+        items: names.map((name) => ({ dir: name, name })),
+      }],
+      listAvailableGhosts: async () => [],
+      getGhostManager: () => ({ verifyApprovedSkillSnapshot: async () => false }),
+      loadGhostFirstPartyFactsForGhost: () => ({ kind: 'missing' }),
+    });
+    const scan = () => runWithManagedSkillsRequestScope(() => catalog.listCindyManagedSkills(), { passiveListing: true });
+    const codes = () => state.warn.mock.calls.map(([, fields]) => fields.code);
+
+    await write('description: [unclosed-large-catalog');
+    expect(await scan()).toHaveLength(names.length + 1);
+    const firstScan = codes();
+    expect(firstScan.length).toBeLessThan(names.length);
+    expect(firstScan.filter((code) => code === 'SKILL_FRONTMATTER_REPORT_LIMIT')).toHaveLength(1);
+    expect(firstScan.at(-1)).toBe('SKILL_FRONTMATTER_REPORT_LIMIT');
+
+    await scan();
+    expect(codes()).toEqual(firstScan);
+
+    await write('description: Repaired');
+    await scan();
+    state.warn.mockClear();
+    await write('description: [unclosed-large-catalog');
+    await scan();
+    expect(codes()).toEqual(firstScan);
   });
 
   it('keeps same-name root and in-place organization skills distinct through Codex projection', async () => {

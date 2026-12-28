@@ -20,16 +20,17 @@ import { getAppDataDir, getUserDataDir } from '../userDataPath.js';
 const log = createLogger('managed-skills');
 const MANAGED_SKILL_IO_CONCURRENCY = 4;
 const MAX_REPORTED_INVALID_HEADERS = 256;
-let reportedInvalidHeaders = new Set<string>();
+const reportedInvalidHeaders = new Set<string>();
 
 function reportInvalidSkillHeader(file: string): void {
-  if (reportedInvalidHeaders.has(file)) return;
-  if (reportedInvalidHeaders.size >= MAX_REPORTED_INVALID_HEADERS) reportedInvalidHeaders = new Set();
+  if (reportedInvalidHeaders.has(file) || reportedInvalidHeaders.size > MAX_REPORTED_INVALID_HEADERS) return;
   reportedInvalidHeaders.add(file);
   log.warn('managed skill degraded', {
     operation: 'list-managed-skills',
     stage: 'parse-frontmatter',
-    code: 'SKILL_FRONTMATTER_INVALID',
+    code: reportedInvalidHeaders.size > MAX_REPORTED_INVALID_HEADERS
+      ? 'SKILL_FRONTMATTER_REPORT_LIMIT'
+      : 'SKILL_FRONTMATTER_INVALID',
   });
 }
 
