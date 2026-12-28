@@ -14,30 +14,76 @@ import { openLocalThemesDir, writeLocalTheme } from './writer';
 import { refreshAppearanceTheme } from '../appearance-settings-ipc';
 
 const log = createLogger('local-themes/register');
+const MAX_SYNC_REREADS = 2;
 let scanSeq = 0;
+let syncSeq = 0;
+let lastSync: { seq: number; payload: LocalThemesResult } | undefined;
 let lastBroadcast: { seq: number; payload: LocalThemesResult } | undefined;
+let catchUpScheduled = false;
+let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
+
+function sameLocalThemesResult(left: LocalThemesResult, right: LocalThemesResult): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function scheduleCatchUp(): void {
+  if (catchUpScheduled) return;
+  catchUpScheduled = true;
+  catchUpTimer = setTimeout(() => {
+    catchUpTimer = undefined;
+    catchUpScheduled = false;
+    void loadAndBroadcastLocalThemes()
+      .then((payload) => {
+        if (!payload.success) log.warn('Local themes catch-up scan failed:', payload.error);
+      })
+      .catch((error) => {
+        log.warn('Local themes catch-up scan failed:', error);
+      });
+  }, 0);
+}
 
 async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThemesResult> {
   check?.();
   try { await refreshAppearanceTheme(check); }
   catch (error) { log.warn('Selected theme appearance could not be restored:', error); }
   check?.();
-  const seq = ++scanSeq;
-  const payload = await loadLocalThemes();
-  if (payload.success) {
-    if (lastBroadcast && seq < lastBroadcast.seq) return lastBroadcast.payload;
+  let seq = ++scanSeq;
+  let payload = await loadLocalThemes();
+  let rereads = 0;
+  for (;;) {
+    if (!payload.success) return payload;
+    if (lastBroadcast && seq < lastBroadcast.seq && lastBroadcast.seq >= syncSeq) return lastBroadcast.payload;
     check?.();
-    lastBroadcast = { seq, payload };
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!isTrustedCindyRendererWindow(window)) continue;
-      check?.();
-      try {
-        window.webContents.send('local-themes:changed', payload);
-      } catch (error) {
-        log.warn(`Failed to push local themes to window ${window.id}:`, error);
-      }
+    if (seq >= syncSeq) break;
+    if (lastSync && sameLocalThemesResult(payload, lastSync.payload)) break;
+    if (rereads >= MAX_SYNC_REREADS) {
+      scheduleCatchUp();
+      break;
+    }
+    rereads++;
+    seq = ++scanSeq;
+    payload = await loadLocalThemes();
+  }
+  if (lastBroadcast && seq < lastBroadcast.seq) return lastBroadcast.payload;
+  check?.();
+  lastBroadcast = { seq, payload };
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!isTrustedCindyRendererWindow(window)) continue;
+    check?.();
+    try {
+      window.webContents.send('local-themes:changed', payload);
+    } catch (error) {
+      log.warn(`Failed to push local themes to window ${window.id}:`, error);
     }
   }
+  return payload;
+}
+
+function readLocalThemesSyncSnapshot(): LocalThemesResult {
+  const payload = loadLocalThemesSync();
+  if (!payload.success) return payload;
+  syncSeq = ++scanSeq;
+  lastSync = { seq: syncSeq, payload };
   return payload;
 }
 
@@ -61,10 +107,17 @@ export function startOmarchyThemeSync(): void {
 
 export function registerLocalThemesIpc(): void {
   scanSeq = 0;
+  syncSeq = 0;
+  lastSync = undefined;
   lastBroadcast = undefined;
+  if (catchUpTimer !== undefined) {
+    clearTimeout(catchUpTimer);
+    catchUpTimer = undefined;
+  }
+  catchUpScheduled = false;
   startOmarchyThemeSync();
   ipcMain.on('local-themes:list-sync', (event) => {
-    event.returnValue = loadLocalThemesSync();
+    event.returnValue = readLocalThemesSyncSnapshot();
   });
 
   ipcMain.handle('local-themes:list', async () => loadAndBroadcastLocalThemes());
