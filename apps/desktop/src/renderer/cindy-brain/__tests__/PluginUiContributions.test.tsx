@@ -101,10 +101,10 @@ it.each(['composer.toolbar', 'composer.header', 'statusbar', 'statusbar.trailing
   });
 });
 
-it('renders an icon only on assistant replies and reads the chosen reply only on click, in any order', async () => {
+it.each([{ iconOnly: true }, { iconOnly: false }])('reads only the chosen assistant reply and respects busy batches (iconOnly=$iconOnly)', async ({ iconOnly }) => {
   vi.stubGlobal('crypto', webcrypto);
   setDataOwnerGeneration('owner');
-  const contributions: GhostHostUiContribution[] = [{ id: 'lookup', title: 'Look up', icon: 'languages', iconOnly: true,
+  const contributions: GhostHostUiContribution[] = [{ id: 'lookup', title: 'Look up', icon: 'languages', iconOnly,
     tool: 'inspect', position: 'message.actions', messageAccess: 'append' }];
   installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
     approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'notes', name: 'Notes',
@@ -123,8 +123,8 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
   const { rerender } = render(replies(surfaces('')));
   const buttons = screen.getAllByRole('button', { name: 'Look up' });
   expect(buttons).toHaveLength(3);
-  expect(buttons[0].textContent).toBe('');
-  expect(buttons[0].querySelector('svg')).toBeTruthy();
+  expect(buttons[0].textContent).toBe(iconOnly ? '' : 'Look up');
+  expect(Boolean(buttons[0].querySelector('svg'))).toBe(iconOnly);
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(buttons[2]);
   await waitFor(() => expect(actions()).toHaveLength(1));
@@ -158,13 +158,17 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
     await api.ui.updateContribution('lookup', () => ({ title: 'New lookup',
       message: { version: actions()[2].version, busy: true, items: [] } }), target);
   });
-  await screen.findByRole('button', { name: 'New lookup' });
+  const waiting = await screen.findByRole<HTMLButtonElement>('button', { name: 'New lookup' });
+  await act(async () => { fireEvent.click(waiting); });
+  expect({ busy: waiting.getAttribute('aria-busy'), disabled: waiting.disabled, dispatches: actions().length })
+    .toEqual({ busy: 'true', disabled: true, dispatches: 3 });
+  expect(waiting.querySelector('svg')).toBeTruthy();
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ title: 'Stale',
       message: { version: actions()[0].version, items: [] } }), target);
   });
   expect((buttons[2] as HTMLButtonElement).disabled).toBe(true);
-  expect(buttons[2].getAttribute('aria-label')).toBe('New lookup');
+  expect(screen.getByRole('button', { name: 'New lookup' })).toBe(buttons[2]);
   expect(buttons[2].getAttribute('aria-busy')).toBe('true');
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ title: 'Reading more',
@@ -176,6 +180,9 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
   expect(progress.getAttribute('aria-expanded')).toBe('true');
   expect((progress as HTMLButtonElement).disabled).toBe(false);
   expect(buttons[0].hasAttribute('aria-expanded')).toBe(false);
+  fireEvent.click(progress);
+  await waitFor(() => expect(actions()).toHaveLength(4));
+  expect(actions()[3]).toMatchObject({ clientId: 'c', version: actions()[2].version });
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version,
       items: [{ block: '0.0', position: 'after', text: 'New note' }] } }), target);
