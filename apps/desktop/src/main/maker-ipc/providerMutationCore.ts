@@ -25,7 +25,7 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { appendSpeechModels, missingSpeechReference } from '../../shared/speechProviderSetup.js';
 import {
-  PROVIDER_CREDENTIALS_NOT_WRITTEN, PROVIDER_CONNECTION_CHANGED, connectionSettings, writtenAddress,
+  PROVIDER_CREDENTIALS_NOT_WRITTEN, PROVIDER_CONNECTION_CHANGED, connectionSettings, customProviderAuthBinding, writtenAddress,
   type CodexImageGenerationRestartPolicy,
   type CustomProviderEndpoints,
   type CustomProviderUpdateOptions,
@@ -70,6 +70,7 @@ const routeSchema = z.strictObject({
 });
 const endpointSchema = z.partialRecord(z.enum(['claude-code', 'codex', 'pi']), routeSchema.extend({
   noAuth: z.literal(true).optional(),
+  authBinding: z.string().optional(),
   modelsUrl: z.string(), routes: z.record(z.string(), routeSchema.nullable()),
   modelApis: z.record(z.string(), z.strictObject({
     api: z.enum(PI_MODEL_APIS).optional(),
@@ -133,6 +134,24 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
   };
 }
 
+type EndpointSnapshot = NonNullable<CustomProviderEndpoints[AgentKind]>;
+
+function credentialEndpoints({ baseUrl, modelsUrl, requestPath, wireProtocol, routes }: EndpointSnapshot) {
+  return { baseUrl, modelsUrl, requestPath, wireProtocol,
+    routes: Object.fromEntries(Object.entries(routes).filter(([, route]) => route)),
+  };
+}
+
+function displayedCredentialEndpoints(view: ReturnType<typeof buildUserProvider>, agent: AgentKind) {
+  const routing = view.routing[agent];
+  if (!routing) return undefined;
+  return credentialEndpoints(connectionSettings({
+    baseUrl: routing.upstream ?? '', modelsUrl: routing.modelsUrl,
+    requestPath: routing.requestPath, wireProtocol: routing.wireProtocol,
+    models: (view.models[agent] ?? []).filter(model => !model.presetMedia).map(({ id, name, route }) => ({ id, name, route })),
+  }, agent));
+}
+
 function keepUneditedEndpoints(
   config: CustomProviderConfig, previous: CustomProviderConfig, originals: CustomProviderEndpoints, keys: RuntimeKeys,
   replacedHeaders: ReadonlySet<AgentKind>, presets: readonly ProviderPreset[],
@@ -140,6 +159,13 @@ function keepUneditedEndpoints(
   const next = structuredClone(config);
   const shown = buildUserProvider(previous, { presets });
   const agents = VALID_AGENTS as readonly AgentKind[];
+  const savedAuth = customProviderAuthBinding(previous);
+  const submittedAuth = customProviderAuthBinding(config);
+  const authSnapshots = new Set(Object.values(originals).map(original =>
+    original?.authBinding ?? (original?.noAuth ? 'none' : undefined)));
+  const [authAtOpen] = authSnapshots;
+  const groupAuthAndEndpoints = previous.auth?.method === 'oauth' || config.auth?.method === 'oauth'
+    || savedAuth !== submittedAuth || (authAtOpen !== undefined && authAtOpen !== savedAuth);
   const googleKey = agents.some(agent => keys[agent]?.trim() && isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl));
   for (const agent of agents) {
     const runtime = next.runtimes[agent], saved = previous.runtimes[agent], original = originals[agent];
@@ -198,23 +224,38 @@ function keepUneditedEndpoints(
       || runtime.models.some(model => model.route?.wireProtocol === 'openai-responses');
     runtime.supportsImageGeneration = supportsResponses ? saved.supportsImageGeneration : undefined;
   }
-  const activeAgents = agents.filter(agent => config.runtimes[agent]);
-  if (config.auth?.method === 'none' && (previous.auth?.method ?? 'apiKey') === 'apiKey'
-    && activeAgents.some(agent => originals[agent]?.noAuth)) {
-    const merged = buildUserProvider(next, { presets });
-    const keepsSavedEndpoints = activeAgents.every(agent => {
-      const runtime = next.runtimes[agent]!, saved = previous.runtimes[agent];
-      return originals[agent]?.noAuth && saved && runtime.baseUrl === saved.baseUrl && runtime.modelsUrl === saved.modelsUrl
-        && runtime.catalogPresetId === saved.catalogPresetId && runtime.piCatalogProviderId === saved.piCatalogProviderId
-        && isDeepStrictEqual(connectionSettings(runtime, agent), connectionSettings(saved, agent))
-        && isDeepStrictEqual(merged.models[agent]?.map(({ id, route }) => ({ id, route })),
-          shown.models[agent]?.map(({ id, route }) => ({ id, route })));
-    });
-    if (!keepsSavedEndpoints || activeAgents.length !== Object.keys(previous.runtimes).length
-      || Object.values(keys).some(key => key?.trim())
-      || activeAgents.some(agent => Object.keys(config.runtimes[agent]!.headers ?? {}).length))
+  if (groupAuthAndEndpoints) {
+    const hasAuthSnapshot = authSnapshots.size === 1 && authAtOpen !== undefined;
+    if (!hasAuthSnapshot && savedAuth !== submittedAuth)
       throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
-    next.auth = previous.auth;
+
+    const matchesOpen = (config: CustomProviderConfig, projected?: typeof shown) => agents.every(agent => {
+      const original = originals[agent];
+      const runtime = config.runtimes[agent];
+      if (!original || !runtime) return !original && !runtime;
+      const endpoints = projected ? displayedCredentialEndpoints(projected, agent)
+        : credentialEndpoints(connectionSettings(runtime, agent));
+      return isDeepStrictEqual(endpoints, credentialEndpoints(original));
+    });
+    if ((hasAuthSnapshot && savedAuth !== authAtOpen) || !matchesOpen(previous, shown)) {
+      const keepsSavedEndpoints = (candidate: CustomProviderConfig) => {
+        const projected = buildUserProvider(candidate, { presets });
+        return agents.every(agent => {
+          const runtime = candidate.runtimes[agent], saved = previous.runtimes[agent];
+          return runtime?.baseUrl === saved?.baseUrl && runtime?.modelsUrl === saved?.modelsUrl
+            && runtime?.catalogPresetId === saved?.catalogPresetId && runtime?.piCatalogProviderId === saved?.piCatalogProviderId
+            && isDeepStrictEqual(displayedCredentialEndpoints(projected, agent), displayedCredentialEndpoints(shown, agent));
+        });
+      };
+      const editedBinding = (hasAuthSnapshot && submittedAuth !== authAtOpen) || !matchesOpen(config);
+      if ((editedBinding && (submittedAuth !== savedAuth || !keepsSavedEndpoints(config)))
+        || Object.values(keys).some(key => key?.trim())
+        || agents.some(agent => Object.keys(config.runtimes[agent]?.headers ?? {}).length))
+        throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+
+      next.auth = previous.auth;
+      if (!keepsSavedEndpoints(next)) throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+    }
   }
   return next;
 }
@@ -289,39 +330,6 @@ export interface ProviderMutationEnvironment {
   detachRemovedProviders: typeof detachRemovedProviders;
   holdStopsWrites?: { refusedAfterWrite(error: unknown): boolean };
   withDeletionPrecondition?<T>(providerId: string, run: () => Promise<T>): Promise<T>;
-}
-
-function sortedStringRecord(
-  value: Record<string, string> | undefined,
-): Record<string, string> | undefined {
-  if (!value) return undefined;
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-function oauthDescriptorSignature(config: CustomProviderConfig | null): string | null {
-  if (config?.auth?.method !== 'oauth') return null;
-  if (config.auth.native) return `native:${config.auth.native}`;
-  const oauth = config.auth.oauth;
-  const common = {
-    tokenUrl: oauth.tokenUrl,
-    clientId: oauth.clientId,
-    scopes: oauth.scopes,
-    modelsDiscoveryUrl: oauth.modelsDiscoveryUrl,
-  };
-  return oauth.flow === 'device-code'
-    ? JSON.stringify({
-        ...common,
-        flow: 'device-code',
-        deviceAuthorizationUrl: oauth.deviceAuthorizationUrl,
-        extraDeviceParams: sortedStringRecord(oauth.extraDeviceParams),
-      })
-    : JSON.stringify({
-        ...common,
-        flow: 'authorization-code',
-        authorizeUrl: oauth.authorizeUrl,
-        redirectPort: oauth.redirectPort,
-        extraAuthParams: sortedStringRecord(oauth.extraAuthParams),
-      });
 }
 
 function oauthRuntimeEndpointSignature(config: CustomProviderConfig | null): string | null {
@@ -1130,10 +1138,9 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         generation = beginOAuthMutation(config.id);
         const authMethodChanged =
           (previous.auth?.method ?? 'apiKey') !== (config.auth?.method ?? 'apiKey');
-        const oauthDescriptorChanged =
-          oauthDescriptorSignature(previous) !== oauthDescriptorSignature(config);
         const oauthBindingChanged =
-          oauthDescriptorChanged
+          ((previous.auth?.method === 'oauth' || config.auth?.method === 'oauth')
+            && customProviderAuthBinding(previous) !== customProviderAuthBinding(config))
           || oauthRuntimeEndpointSignature(previous) !== oauthRuntimeEndpointSignature(config);
         const shouldResetOAuth = authMethodChanged || oauthBindingChanged;
         assertProviderMutationOwner(ownerAtIngress);

@@ -578,17 +578,17 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     save();
     expect((await saved())[2]).toStrictEqual({ source: 'manual-settings', originalEndpoints: {
       'claude-code': {
-        baseUrl: 'https://fixture.example/anthropic', modelsUrl: '', requestPath: '', wireProtocol: 'anthropic-messages',
+        authBinding: 'apiKey', baseUrl: 'https://fixture.example/anthropic', modelsUrl: '', requestPath: '', wireProtocol: 'anthropic-messages',
         routes: { 'model-a': null }, modelApis: { 'model-a': {} },
         protocolCapabilities: { supportsDeferredTools: false, supportsImageGeneration: false },
       },
       codex: {
-        baseUrl: 'https://fixture.example/responses', modelsUrl: '', requestPath: '', wireProtocol: 'openai-chat',
+        authBinding: 'apiKey', baseUrl: 'https://fixture.example/responses', modelsUrl: '', requestPath: '', wireProtocol: 'openai-chat',
         routes: { 'model-b': null }, modelApis: { 'model-b': {} },
         protocolCapabilities: { supportsDeferredTools: false, supportsImageGeneration: false },
       },
       pi: {
-        baseUrl: 'https://fixture.example/chat', modelsUrl: '', requestPath: '', wireProtocol: 'openai-chat',
+        authBinding: 'apiKey', baseUrl: 'https://fixture.example/chat', modelsUrl: '', requestPath: '', wireProtocol: 'openai-chat',
         routes: { 'model-c': null }, modelApis: { 'model-c': { piApi: 'openai-completions' } },
         protocolCapabilities: { supportsDeferredTools: false, supportsImageGeneration: false },
       },

@@ -8584,3 +8584,150 @@ describe('saving a connection from a stale editor', () => {
     expect(appendProviderRequestPath(route.upstream, path!)).toBe(origin + expected);
   });
 });
+describe('saving a stale provider authentication binding', () => {
+  const methods = ['none', 'apiKey', 'oauth'] as const;
+  type Method = (typeof methods)[number];
+  const provider = (method: Method, server: string, login = server): CustomProviderConfig => ({
+    id: 'oauth-race',
+    name: 'Original',
+    auth: method === 'oauth' ? { method, oauth: {
+      authorizeUrl: `https://${login}.example.test/authorize`,
+      tokenUrl: `https://${login}.example.test/token`,
+      clientId: 'fixture-desktop',
+      scopes: 'openid',
+      modelsDiscoveryUrl: `https://${login}.example.test/models`,
+    } } : { method },
+    runtimes: { codex: {
+      baseUrl: method === 'none' ? `http://127.0.0.1:${server === 'first' ? 18001 : 18002}/v1` : `https://${server}.example.test/v1`,
+      models: [{ id: 'model', name: 'Model' }],
+    } },
+  });
+
+  async function editors(original: CustomProviderConfig, saved: CustomProviderConfig, legacy = false) {
+    mountDb();
+    const oauthCancel = vi.fn();
+    const removeOAuthCredentials = vi.fn(() => () => true);
+    const storeCustomProviderKey = vi.fn(() => true);
+    const removeCustomProviderKey = vi.fn(() => ({ success: true }));
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ oauthCancel, removeOAuthCredentials, storeCustomProviderKey, removeCustomProviderKey }));
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, original);
+    const shown = buildUserProvider((await getCustomProvider(original.id))!, { presets: [] });
+    const opened = providerViewToCustomProviderConfig({ ...shown, connected: true } as ProviderView);
+    const before = customProviderEndpoints(opened);
+    if (legacy) delete before.codex!.authBinding;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, saved,
+      saved.auth?.method === 'apiKey' ? { codex: 'fixture-key' } : {});
+    const stored = (await getCustomProvider(original.id))!;
+    oauthCancel.mockClear();
+    removeOAuthCredentials.mockClear();
+    storeCustomProviderKey.mockClear();
+    removeCustomProviderKey.mockClear();
+    const save = (edit?: (config: CustomProviderConfig) => void) => {
+      const renamed = { ...structuredClone(opened), name: 'Renamed' };
+      edit?.(renamed);
+      return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, renamed, {}, { originalEndpoints: before });
+    };
+    const expectBinding = async (name: string) => {
+      const after = (await getCustomProvider(original.id))!;
+      expect({ name: after.name, auth: after.auth, baseUrl: after.runtimes.codex!.baseUrl }).toEqual({
+        name, auth: stored.auth, baseUrl: stored.runtimes.codex!.baseUrl,
+      });
+      expect(oauthCancel).not.toHaveBeenCalled();
+      expect(removeOAuthCredentials).not.toHaveBeenCalled();
+      expect(storeCustomProviderKey).not.toHaveBeenCalled();
+      expect(removeCustomProviderKey).not.toHaveBeenCalled();
+    };
+    return { save, expectBinding, oauthCancel, removeOAuthCredentials };
+  }
+
+  it.each([
+    ['address and descriptor', 'second', 'second'],
+    ['address only', 'second', 'first'],
+    ['descriptor only', 'first', 'second'],
+  ])('retains the current OAuth %s on a stale rename', async (_label, server, login) => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), provider('oauth', server, login));
+    await expect(save()).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it.each([
+    ['address changed on both sides', provider('oauth', 'second', 'first'), (config: CustomProviderConfig) => {
+      config.runtimes.codex!.baseUrl = 'https://third.example.test/v1';
+    }],
+    ['descriptor changed here, address changed there', provider('oauth', 'second', 'first'), (config: CustomProviderConfig) => {
+      config.auth = provider('oauth', 'first', 'third').auth;
+    }],
+    ['address changed here, descriptor changed there', provider('oauth', 'first', 'second'), (config: CustomProviderConfig) => {
+      config.runtimes.codex!.baseUrl = 'https://third.example.test/v1';
+    }],
+    ['descriptor changed on both sides', provider('oauth', 'first', 'second'), (config: CustomProviderConfig) => {
+      config.auth = provider('oauth', 'first', 'third').auth;
+    }],
+  ] as const)('rejects a stale binding edit: %s', async (_label, elsewhere, edit) => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), elsewhere);
+    await expect(save(edit)).rejects.toThrow(/provider-connection-changed/);
+    await expectBinding('Original');
+  });
+
+  it('accepts two editors choosing the same new OAuth binding', async () => {
+    const current = provider('oauth', 'second');
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), current);
+    await expect(save(config => {
+      config.auth = current.auth;
+      config.runtimes.codex!.baseUrl = current.runtimes.codex!.baseUrl;
+    })).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it('fails closed when a legacy snapshot cannot identify the OAuth descriptor', async () => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), provider('oauth', 'second'), true);
+    await expect(save()).rejects.toThrow(/provider-connection-changed/);
+    await expectBinding('Original');
+  });
+
+  it('rejects adding a model route while retaining newer OAuth settings', async () => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), provider('oauth', 'first', 'second'));
+    await expect(save(config => {
+      config.runtimes.codex!.models.push({
+        id: 'new-model', name: 'New model',
+        route: { baseUrl: 'https://first.example.test/alternate/v1', wireProtocol: 'openai-responses' },
+      });
+    })).rejects.toThrow(/provider-connection-changed/);
+    await expectBinding('Original');
+  });
+
+  it('accepts equivalent authorization-code descriptors during rename', async () => {
+    const config = provider('oauth', 'first');
+    const { save, expectBinding } = await editors(config, provider('oauth', 'second', 'first'));
+    await expect(save(edited => {
+      if (edited.auth?.oauth && edited.auth.oauth.flow !== 'device-code')
+        edited.auth.oauth.flow = 'authorization-code';
+    })).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it('retains a device-code descriptor with the latest address', async () => {
+    const current = provider('oauth', 'second');
+    current.auth = { method: 'oauth', oauth: {
+      flow: 'device-code',
+      deviceAuthorizationUrl: 'https://second.example.test/device',
+      tokenUrl: 'https://second.example.test/token',
+      clientId: 'fixture-desktop',
+      scopes: 'openid',
+      extraDeviceParams: { audience: 'fixture-device' },
+    } };
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), current);
+    await expect(save()).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it.each(methods.flatMap(from => methods.filter(to => to !== from).map(to => [from, to] as const)))(
+    'keeps the latest address and authentication when %s changed to %s',
+    async (from, to) => {
+      const { save, expectBinding } = await editors(provider(from, 'first'), provider(to, 'second'));
+      await expect(save()).resolves.toEqual({ ok: true });
+      await expectBinding('Renamed');
+    },
+  );
+});

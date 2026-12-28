@@ -10,6 +10,7 @@ type ProtocolSnapshotFields = 'modelApis' | 'protocolCapabilities';
 export type CustomProviderEndpoints = Partial<Record<AgentKind,
   Omit<ConnectionSettings, ProtocolSnapshotFields> & Partial<Pick<ConnectionSettings, ProtocolSnapshotFields>> & {
     noAuth?: true;
+    authBinding?: string;
   }>>;
 export const PROVIDER_CONNECTION_CHANGED = 'provider-connection-changed';
 export function isProviderConnectionChanged(error: unknown) {
@@ -55,9 +56,43 @@ export function connectionSettings(runtime: Runtime, agent: AgentKind) {
   };
 }
 
+function sortedStringRecord(
+  value: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!value) return undefined;
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+export function customProviderAuthBinding(config: CustomProviderConfig): string {
+  if (config.auth?.method !== 'oauth') return config.auth?.method ?? 'apiKey';
+  if (config.auth.native) return `native:${config.auth.native}`;
+  const oauth = config.auth.oauth;
+  const common = {
+    tokenUrl: oauth.tokenUrl,
+    clientId: oauth.clientId,
+    scopes: oauth.scopes,
+    modelsDiscoveryUrl: oauth.modelsDiscoveryUrl,
+  };
+  return oauth.flow === 'device-code'
+    ? JSON.stringify({
+        ...common,
+        flow: 'device-code',
+        deviceAuthorizationUrl: oauth.deviceAuthorizationUrl,
+        extraDeviceParams: sortedStringRecord(oauth.extraDeviceParams),
+      })
+    : JSON.stringify({
+        ...common,
+        flow: 'authorization-code',
+        authorizeUrl: oauth.authorizeUrl,
+        redirectPort: oauth.redirectPort,
+        extraAuthParams: sortedStringRecord(oauth.extraAuthParams),
+      });
+}
+
 export function customProviderEndpoints(config: CustomProviderConfig): CustomProviderEndpoints {
+  const authBinding = customProviderAuthBinding(config);
   return Object.fromEntries(Object.entries(config.runtimes).map(([agent, runtime]) =>
-    [agent, { ...connectionSettings(runtime!, agent as AgentKind), ...(config.auth?.method === 'none' ? { noAuth: true } : {}) }]));
+    [agent, { ...connectionSettings(runtime!, agent as AgentKind), authBinding }]));
 }
 
 export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';
