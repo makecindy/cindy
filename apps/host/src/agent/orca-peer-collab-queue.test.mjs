@@ -2607,7 +2607,10 @@ test('1.08-N: Host isolates normal marker-owned peer steer receipt-write failure
       assert.equal(coord2.hasUncertainPeerSteerItem(sid, cid), true, mode);
       coord2.enqueue(sid, makeItem(`h-after-fail-${mode}`, `host follow-up ${mode}`));
       coord2.resume(sid);
-      await flushAsync(40);
+      await settleUntil(
+        () => (h2.maker.getSession(sid)?.sent.length ?? 0) === 1,
+        `1.08-N-normal-persist-fail:${mode}:follow-up-sent`,
+      );
       await awaitAgentInputQueueSnapshotPersistence(sid);
 
       const live2 = h2.maker.getSession(sid);
