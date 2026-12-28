@@ -1435,13 +1435,14 @@ describe('forkSessionAtMessage', () => {
     const sqlite = new Database(':memory:');
     try {
       sqlite.exec(`CREATE TABLE messages (id TEXT, client_id TEXT, session_id TEXT,
-        role TEXT, created_at INTEGER, rewind_at INTEGER)`);
-      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL)');
-      for (const [id, role, at] of [
-        ['old-question', 'user', 2000], ['reply', 'assistant', 2500],
-        ['busy-question', 'user', questionAt], ['partial', 'assistant', 3100],
-        ['steer-one', 'user', 3200], ['steer-two', 'user', 3300],
-      ] as const) insert.run(id, id, 'src-session', role, at);
+        role TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER)`);
+      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, NULL)');
+      for (const [id, role, agentMeta, at] of [
+        ['old-question', 'user', null, 2000], ['reply', 'assistant', null, 2500],
+        ['compact-after-reply', 'assistant', JSON.stringify({ compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } }), 2500],
+        ['busy-question', 'user', null, questionAt], ['partial', 'assistant', null, 3100],
+        ['steer-one', 'user', null, 3200], ['steer-two', 'user', null, 3300],
+      ] as const) insert.run(id, id, 'src-session', role, agentMeta, at);
       const source = makeSourceRow({ source: 'desktop', activeTurnStartedAt: 3001, lastTurnEndedAt: 2600 });
       selectQueue.push([source], [source], [makeMessageRow({ role: 'assistant', createdAt: 2500, agentMeta: JSON.stringify({ uuid: 'prior-uuid' }) })], [makeSourceRow({ id: 'child' })]);
       messageDb = drizzle(sqlite);

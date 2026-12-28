@@ -1288,7 +1288,7 @@ export class CompanionCallDialogue {
       } catch {
         meta = null;
       }
-      if (meta?.voiceCall || meta?.autoResume === true || meta?.assistantPhase === 'commentary') {
+      if (meta?.voiceCall || meta?.autoResume === true || meta?.assistantPhase === 'commentary' || meta?.compactBoundary) {
         continue;
       }
       const text = extractStoredMessageText(row.content, row.role).trim();

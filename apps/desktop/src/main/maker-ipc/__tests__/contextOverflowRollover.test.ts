@@ -2680,6 +2680,9 @@ describe('createContextOverflowRollover', () => {
     ['', { modelChange: { fromModel: 'gpt-6-sol', toModel: 'gpt-6-astra', modelOnly: 1 } }, false],
     ['', { modelChange: { fromModel: 'gpt-6-sol', toModel: 'gpt-6-astra', modelOnly: 'true' } }, false],
     ['', { modelChange: [] }, false],
+    ['', { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } }, true],
+    ['Already sent the approval.', { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } }, false],
+    ['', { compactBoundary: [] }, false],
   ])('recovers remote compact failure only for a pure model marker (%j)', async (content, agentMeta, expected) => {
     const deps = makeDeps([
       msg('user', 'Continue the pending work', 'u1'),

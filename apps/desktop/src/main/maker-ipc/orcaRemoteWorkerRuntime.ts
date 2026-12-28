@@ -85,6 +85,7 @@ export const REMOTE_WORKER_FAST_POLL_MS = 2_000;
 export const REMOTE_WORKER_IDLE_POLL_MS = 15_000;
 const MISSING_REPLY_POLLS = 15;
 const MAX_REPORT_CHARS = 8_000;
+const LAST_ASSISTANT_PAGE_SIZE = 10;
 const REPORT_HISTORY_PAGE_SIZE = 100;
 const REPORT_HISTORY_MAX_PAGES = 20;
 
@@ -129,6 +130,12 @@ interface WorkerState {
   persistence: Promise<void>;
   reporting: Promise<void> | null;
   delivery: ReportDelivery | undefined;
+}
+
+function isCompactBoundaryMeta(meta: unknown): boolean {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  const boundary = (meta as { compactBoundary?: unknown }).compactBoundary;
+  return !!boundary && typeof boundary === 'object' && !Array.isArray(boundary);
 }
 
 function errorCode(err: unknown): string | null {
@@ -323,29 +330,45 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     text: string;
     terminalError: boolean;
   }> {
-    const page = (await deps.invoke(ref.deviceId, DL_HISTORY_MESSAGES_CHANNEL, [
-      {
-        sessionId: ref.remoteSessionId,
-        workdir: null,
-        fromMs: null,
-        toMs: null,
-        agentKind: null,
-        roles: ['assistant'],
-        includeRewound: false,
-        limit: 1,
-        cursor: null,
-        order: 'desc',
-        contentCharLimit: MAX_REPORT_CHARS,
-      },
-    ])) as {
-      items?: Array<{ id?: unknown; content?: unknown }>;
-      terminal?: { status?: unknown } | null;
-    };
-    const item = Array.isArray(page?.items) ? page.items[0] : undefined;
+    let cursor: HistoryCursor | null = null;
+    let terminalError = false;
+    for (let pageIndex = 0; pageIndex < REPORT_HISTORY_MAX_PAGES; pageIndex += 1) {
+      const page = (await deps.invoke(ref.deviceId, DL_HISTORY_MESSAGES_CHANNEL, [
+        {
+          sessionId: ref.remoteSessionId,
+          workdir: null,
+          fromMs: null,
+          toMs: null,
+          agentKind: null,
+          roles: ['assistant'],
+          includeRewound: false,
+          limit: LAST_ASSISTANT_PAGE_SIZE,
+          cursor,
+          order: 'desc',
+          contentCharLimit: MAX_REPORT_CHARS,
+        },
+      ])) as HistoryPage<
+        Pick<HistoryMessage, 'id' | 'content' | 'agentMeta'>
+      > & {
+        terminal?: { status?: unknown } | null;
+      };
+      if (cursor === null) terminalError = page?.terminal?.status === 'error';
+      for (const item of Array.isArray(page?.items) ? page.items : []) {
+        const meta = item.agentMeta as { parentUuid?: unknown; compactBoundary?: unknown } | null;
+        if (meta?.parentUuid || isCompactBoundaryMeta(meta)) continue;
+        return {
+          id: typeof item.id === 'string' ? item.id : null,
+          text: textOf(item.content).slice(-MAX_REPORT_CHARS),
+          terminalError,
+        };
+      }
+      if (!page?.hasMore || !page.nextCursor || page.nextCursor.id === cursor?.id) break;
+      cursor = page.nextCursor;
+    }
     return {
-      id: typeof item?.id === 'string' ? item.id : null,
-      text: textOf(item?.content).slice(-MAX_REPORT_CHARS),
-      terminalError: page?.terminal?.status === 'error',
+      id: null,
+      text: '',
+      terminalError,
     };
   }
 
@@ -426,8 +449,8 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       };
       if (scan.cursor === null) scan.terminalError = page?.terminal?.status === 'error';
       for (const item of Array.isArray(page?.items) ? page.items : []) {
-        const meta = item.agentMeta as { parentUuid?: unknown; autoResume?: unknown; delivery?: unknown } | null;
-        if (meta?.parentUuid) continue;
+        const meta = item.agentMeta as { parentUuid?: unknown; autoResume?: unknown; delivery?: unknown; compactBoundary?: unknown } | null;
+        if (meta?.parentUuid || isCompactBoundaryMeta(meta)) continue;
         if (item.role === 'assistant' && typeof item.id === 'string' && !scan.reply) {
           scan.reply = { id: item.id, text: textOf(item.content).slice(-MAX_REPORT_CHARS) };
         } else if (item.role === 'user') {

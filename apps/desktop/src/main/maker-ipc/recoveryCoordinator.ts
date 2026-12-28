@@ -13,6 +13,16 @@ export function isEmptyModelChangeMarker(message: {
     && 'modelOnly' in change && change.modelOnly === true;
 }
 
+export function isEmptyCompactBoundaryMarker(message: {
+  role: string;
+  content: unknown;
+  agentMeta?: Record<string, unknown> | null;
+}): boolean {
+  const boundary = message.agentMeta?.compactBoundary;
+  return message.role === 'assistant' && message.content === ''
+    && !!boundary && typeof boundary === 'object' && !Array.isArray(boundary);
+}
+
 export interface RecoveryContextSnapshot {
   contextTokens: number;
   contextWindow: number;

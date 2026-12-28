@@ -66,6 +66,7 @@ export function canonicalReplyVisibility() {
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.assistantPhase') IS NOT 'commentary')`,
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.parentToolUseId') IS NULL)`,
     sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.parent_tool_use_id') IS NULL)`,
+    sql`(${messages.agentMeta} IS NULL OR NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
     sql`(${canonicalReplyCompleted()} OR NOT EXISTS (
       SELECT 1 FROM (
         SELECT subsequent_tool.created_at FROM messages AS subsequent_tool

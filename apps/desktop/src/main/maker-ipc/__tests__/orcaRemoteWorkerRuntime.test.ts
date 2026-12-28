@@ -26,7 +26,12 @@ interface FakeHistoryMessage {
   clientId?: string;
   role: 'user' | 'assistant';
   content: unknown;
-  agentMeta?: { parentUuid?: string; autoResume?: boolean; delivery?: 'turn' | 'steer' };
+  agentMeta?: {
+    parentUuid?: string;
+    autoResume?: boolean;
+    delivery?: 'turn' | 'steer';
+    compactBoundary?: Record<string, unknown>;
+  };
 }
 
 interface FakeDevice {
@@ -1492,5 +1497,66 @@ describe('orca remote worker runtime', () => {
     expect(runtime.hasPendingReport('proxy-2')).toBe(false);
     expect(deps.onTurnEnded).toHaveBeenCalledOnce();
     expect(deps.onTurnEnded).toHaveBeenCalledWith('proxy-2', { status: 'done', finalText: 'Other peer result' });
+  });
+
+  it('ignores persisted compactBoundary rows after a remote worker reply in replyForInputs', async () => {
+    const { runtime, deps, state } = setup({ history: [] });
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'Lead task', clientId: 'c-1' });
+    state.receipts['c-1'] = 'accepted';
+    state.history = [
+      { id: 'lead-input', clientId: 'c-1', role: 'user', content: 'Lead task' },
+      { id: 'real-reply', role: 'assistant', content: 'Real worker final reply' },
+      {
+        id: 'compact-1',
+        role: 'assistant',
+        content: '',
+        agentMeta: { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } },
+      },
+    ];
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith('proxy-1', {
+      status: 'done',
+      finalText: 'Real worker final reply',
+    });
+    expect(deps.saveReport).toHaveBeenCalledWith('worker-1', null, 'real-reply');
+  });
+
+  it('skips trailing compactBoundary rows in latestReply and dispatch baseline across pages', async () => {
+    const trailingCompacts: FakeHistoryMessage[] = Array.from({ length: 12 }, (_, index) => ({
+      id: `compact-${index}`,
+      role: 'assistant',
+      content: '',
+      agentMeta: { compactBoundary: { trigger: 'auto', preTokens: 500000, postTokens: 50000 } },
+    }));
+    const { runtime, deps, state } = setup({
+      history: [
+        { id: 'prior-reply', role: 'assistant', content: 'Previous real reply' },
+        ...trailingCompacts,
+      ],
+    });
+    await expect(runtime.latestReply('proxy-1')).resolves.toBe('Previous real reply');
+    await runtime.dispatch({ proxySessionId: 'proxy-1', rawContent: 'Follow-up task', clientId: 'c-2' });
+    expect(deps.saveReport).toHaveBeenCalledWith('worker-1', {
+      clientIds: ['c-2'],
+      baselineMessageId: 'prior-reply',
+    }, undefined);
+    state.receipts['c-2'] = 'accepted';
+    state.history!.push(
+      { id: 'input-2', clientId: 'c-2', role: 'user', content: 'Follow-up task' },
+      { id: 'new-reply', role: 'assistant', content: 'Follow-up final reply' },
+      {
+        id: 'compact-after',
+        role: 'assistant',
+        content: '',
+        agentMeta: { compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 } },
+      },
+    );
+    await expect(runtime.latestReply('proxy-1')).resolves.toBe('Follow-up final reply');
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith('proxy-1', {
+      status: 'done',
+      finalText: 'Follow-up final reply',
+    });
+    expect(deps.saveReport).toHaveBeenLastCalledWith('worker-1', null, 'new-reply');
   });
 });
