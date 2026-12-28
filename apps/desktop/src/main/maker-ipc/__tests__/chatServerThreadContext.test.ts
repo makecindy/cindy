@@ -236,6 +236,8 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     await vi.advanceTimersByTimeAsync(30000);
     expect(inputs('nova')).toHaveLength(2);
     const state = payload(inputs('nova').at(-1)!.message).peerExecutionFailures;
+    expect(state.sourceMessageIds).toContain(assignment.id);
+    expect(inputs('nova').at(-1)!.message).toContain('peerExecutionFailures is the current failure snapshot');
     expect(state.failures).toEqual([expect.objectContaining({ sourceMessageId: assignment.id, botName: 'Pico', code: 'AUTH_REQUIRED', epoch: 1 })]);
     await settle('nova', 'Pico 本次失败');
     failed.epoch++;
@@ -243,8 +245,12 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(post('@Nova 再确认', { mentions: [bots[0].id], ...location }));
     await vi.advanceTimersByTimeAsync(30000);
     expect(inputs('nova')).toHaveLength(3);
-    expect(payload(inputs('nova').at(-1)!.message).peerExecutionFailures.failures).toEqual([]);
-    expect(inputs('nova').at(-1)!.message).not.toContain('AUTH_REQUIRED');
+    const recovered = inputs('nova').at(-1)!.message;
+    expect(payload(recovered).peerExecutionFailures).toMatchObject({
+      coverage: 'sources', sourceMessageIds: expect.arrayContaining([assignment.id]), failures: [],
+    });
+    expect(recovered).toContain('peerExecutionFailures is the current failure snapshot');
+    expect(recovered).not.toContain('AUTH_REQUIRED');
   });
 
   it('names a failed own companion as the participants do when a namesake shares the group', async () => {
@@ -307,6 +313,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     if (status === 403) expect(inputs()).toHaveLength(0);
     else {
       const data = payload(inputs('nova')[0].message).peerExecutionFailures;
+      expect(data.sourceMessageIds).toContain(source.id);
       expect(data.coverage).toBe(status === 404 ? 'recent-executions' : 'unavailable');
       expect(data.failures).toHaveLength(status === 404 ? 1 : 0);
     }
@@ -576,28 +583,91 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     return message;
   }
 
+  function claimPersonalReply(request: FakeMessage, intercept?: (route: string, body?: Record<string, unknown>) => unknown) {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    request.authorId = uuid(++ids);
+    const [execution] = trigger({ ...request, mentions: [bots[0].id] });
+    queue.clear();
+    Object.assign(execution, { mask_kind: 'reply', mask_owner_id: ownerId, requester_id: request.authorId });
+    fixture.handle.mockImplementation((route, method, body, actor) => {
+      if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        if (actor !== bots[0].id || execution.status !== 'queued') return { body: { execution: null } };
+        execution.status = 'running';
+        return { body: { execution } };
+      }
+      const override = intercept?.(route, body);
+      return override ?? handle(route, method, body, actor);
+    });
+    return execution;
+  }
+
+  it.each(['visible', 'refused', 'edited-mention', 'deleted', 'forbidden', 'wrong-id', 'no-mention', 'quoted-source', 'everyone'] as const)(
+    'rechecks a directed personal reply on the main timeline (%s)', async mode => {
+      const sequence: string[] = [];
+      const warn = vi.fn((message: string, meta?: Record<string, unknown>) => {
+        if (message === 'Group reply quote refused') sequence.push(String(meta?.downgrade));
+      });
+      deps.log = { warn };
+      const request = post('@Alex question', { mentions: mode === 'no-mention' ? [] : [ownerId] });
+      if (mode === 'everyone') Object.assign(request, { mentionAudience: 'everyone' });
+      if (mode === 'quoted-source') quoting(request, post('later'));
+      const attempts: Record<string, unknown>[] = [];
+      let settling = false;
+      let reread = false;
+      const execution = claimPersonalReply(request, (route, body) => {
+        if (settling && route.endsWith('/messages/' + request.id)) {
+          reread = true;
+          if (mode === 'forbidden') return { status: 403, body: {} };
+          if (mode === 'wrong-id') return { body: { ...request, id: uuid(++ids) } };
+        }
+        if (body?.action === 'complete') {
+          sequence.push('complete');
+          attempts.push(body);
+          if (mode === 'refused' && attempts.length === 1) return { status: 400, body: { error: {
+            code: 'INVALID_INPUT', message: 'private refusal', details: { author: request.authorId, text: request.content[0] },
+          } } };
+        }
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      settling = true;
+      if (mode === 'edited-mention') {
+        request.mentions = [];
+        request.content = [{ type: 'text', text: 'edited' }];
+      }
+      if (mode === 'deleted') request.deleted = true;
+      await settle('nova', 'answer');
+      expect(completed.map(row => row.executionId)).toEqual([execution.id]);
+      if (mode === 'edited-mention' || mode === 'deleted') expect(reread).toBe(true);
+      const reply = { type: 'text', text: 'answer' };
+      const processCard = expect.objectContaining({ namespace: 'cindy.work-record' });
+      const quote = expect.objectContaining({ namespace: 'cindy.quote',
+        data: expect.objectContaining({ messageId: request.id, excerpt: '@Alex question' }) });
+      expect(attempts[0].content).toEqual(mode === 'visible' || mode === 'refused'
+        ? [quote, reply, processCard] : [reply, processCard]);
+      if (mode === 'refused') {
+        expect(sequence).toEqual(['complete', 'drop-quote', 'complete']);
+        expect(attempts[0].operationId).toBeTruthy();
+        expect(attempts.map(attempt => attempt.operationId)).toEqual([attempts[0].operationId, attempts[0].operationId]);
+        expect(attempts[1].content).toEqual([reply, processCard]);
+        expect(warn.mock.calls.filter(([message]) => message === 'Group reply quote refused')).toEqual([
+          ['Group reply quote refused', { action: 'complete', downgrade: 'drop-quote', code: 'INVALID_INPUT', status: 400,
+            blocks: [{ type: 'card', namespace: 'cindy.quote', schemaRevision: 1 }, { type: 'text' },
+              { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1 }] }],
+        ]);
+      } else expect(attempts).toHaveLength(1);
+    },
+  );
+
   it.each(['mention', 'quote', 'personal reply', 'deleted', 'refused'] as const)('publishes one authorized reply target (%s)', async kind => {
     const personal = kind === 'personal reply';
     const original = post('previous answer', { by: personal ? 'owner' : 0 });
     const request = post('question', { mentions: [bots[0].id] });
     if (kind !== 'mention') quoting(request, original);
     if (personal) {
-      const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
-      onTestFinished(() => enabled.mockRestore());
-      request.authorId = uuid(++ids);
       request.mentions = [];
-      const [execution] = trigger({ ...request, mentions: [bots[0].id] });
-      queue.clear();
-      Object.assign(execution, { mask_kind: 'reply', mask_owner_id: ownerId, requester_id: request.authorId });
-      fixture.handle.mockImplementation((route, method, body, actor) => {
-        if (route === '/me') return { body: { actor: { id: ownerId }, capabilities: { personalMask: 1 } } };
-        if (route === '/mask/executions/claim') {
-          if (actor !== bots[0].id || execution.status !== 'queued') return { body: { execution: null } };
-          execution.status = 'running';
-          return { body: { execution } };
-        }
-        return handle(route, method, body, actor);
-      });
+      claimPersonalReply(request);
     } else {
       trigger(request);
       if (kind === 'refused') fixture.handle.mockImplementation((route, method, body, actor) => {
@@ -908,6 +978,35 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(ids).not.toContain(otherFile.content[1].mediaId);
     expect(inputs('nova')[0].message).not.toContain('main-board.png');
     expect(inputs('nova')[0].message).not.toContain('release-plan.png');
+  });
+
+  it('reads overlapping attachment and text pages once per companion while keeping separate cursors', async () => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    trigger(post('先看背景'));
+    await vi.advanceTimersByTimeAsync(2000);
+    for (const bot of bots) await settle(bot.local, '收到');
+
+    const oldest = post('早期正文', { media: ['old.png'] });
+    for (let i = 0; i < 110; i++) post(`前段 ${i}`);
+    const boundary = post('附件已读到这里');
+    const fresh = post('新增图片', { media: ['fresh.png'] });
+    for (let i = 0; i < 110; i++) post(`后段 ${i}`);
+    const added = messages.slice(messages.indexOf(oldest)).map(m => m.id);
+    fixture.handle.mockClear();
+    trigger(post('继续'), { attachment_after_seq: boundary.seq });
+    await vi.advanceTimersByTimeAsync(2000);
+
+    for (const bot of bots) {
+      const next = inputs(bot.local)[1];
+      expect(next.attachments?.map(a => a.id)).toEqual([fresh.content[1].mediaId]);
+      const ids = payload(next.message).messages.map((m: { id: string }) => m.id);
+      expect(ids.slice(-added.length)).toEqual(added);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+    const pages = fixture.handle.mock.calls.map(([route]) => route)
+      .filter(route => route.startsWith(`/conversations/${roomId}/messages?all=true&limit=100&before=`));
+    expect(new Set(pages).size).toBe(3);
+    for (const page of new Set(pages)) expect(pages.filter(route => route === page)).toHaveLength(bots.length);
   });
 
   it('delivers the current request file even behind another execution watermark', async () => {
@@ -1227,6 +1326,9 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(post('@Nova 再确认下时间', { mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     const second = inputs('nova')[1]!.message;
+    for (const prompt of [first, second, inputs('nova')[1]!.persistedContent!]) {
+      expect(payload(prompt).peerExecutionFailures).toStrictEqual({ coverage: 'sources', failures: [] });
+    }
     expect(second).toContain('Group chat turn: reply to currentRequest.');
     expect(second).toContain('group history in this turn is incremental');
     expect(second).not.toContain('currentRequest was posted in the main group.');

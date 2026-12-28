@@ -1,0 +1,170 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DeviceLinkError, REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
+import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { MachineStatusInvoker } from '@/device-link/machineStatusStore';
+import {
+  forceStopMobileRemoteDesktop,
+  lockMobileRemoteDesktopScreen,
+  MOBILE_REMOTE_DESKTOP_SESSION_COOLDOWN_MS,
+  mobileRemoteDesktopSessionStore,
+  probeMobileRemoteDesktopSessions,
+  probeMobileRemoteDesktopSessionsBatch,
+} from '@/device-link/remoteDesktopSessionStore';
+
+describe('mobileRemoteDesktopSessionStore', () => {
+  beforeEach(() => {
+    authOwnerTesting.reset();
+    setMobileAuthOwner('account-a');
+    mobileRemoteDesktopSessionStore.resetForTests();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('probes sessions, respects cooldown, marks legacy peers unsupported, and clears on account switch', async () => {
+    let clock = 10_000;
+    const invoke = vi.fn(async (deviceId: string, channel: string, args?: unknown[]) => {
+      expect(channel).toBe(REMOTE_DESKTOP_CHANNEL);
+      expect(args).toEqual([{ op: 'sessions' }]);
+      if (deviceId === 'legacy-mac') {
+        throw new DeviceLinkError('INTERNAL', 'INVALID_REQUEST');
+      }
+      if (deviceId === 'legacy-0198') {
+        throw new DeviceLinkError('INTERNAL', 'INVALID_LEASE');
+      }
+      return {
+        sessions: [
+          {
+            peerDeviceId: 'controller-mac',
+            displayIds: ['display:1'],
+            controlling: true,
+            kind: 'desktop',
+          },
+        ],
+      };
+    }) as unknown as MachineStatusInvoker;
+
+    const first = await probeMobileRemoteDesktopSessions(invoke, 'mac-1', { now: () => clock });
+    expect(first).toEqual({
+      kind: 'ready',
+      sessions: [
+        {
+          peerDeviceId: 'controller-mac',
+          displayIds: ['display:1'],
+          controlling: true,
+          kind: 'desktop',
+        },
+      ],
+      fetchedAt: 10_000,
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    clock += MOBILE_REMOTE_DESKTOP_SESSION_COOLDOWN_MS - 1;
+    await probeMobileRemoteDesktopSessions(invoke, 'mac-1', { now: () => clock });
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    const legacy = await probeMobileRemoteDesktopSessions(invoke, 'legacy-mac', { now: () => clock });
+    expect(legacy.kind).toBe('unsupported');
+
+    const legacyLease = await probeMobileRemoteDesktopSessions(invoke, 'legacy-0198', { now: () => clock });
+    expect(legacyLease.kind).toBe('unsupported');
+
+    setMobileAuthOwner('account-b');
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.size).toBe(0);
+  });
+
+  it('supports forceStop (optimistically updating cached sessions) and standalone lockScreen', async () => {
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args?: unknown[]) => {
+      expect(channel).toBe(REMOTE_DESKTOP_CHANNEL);
+      const req = args?.[0] as { op?: string; peerDeviceId?: string; lockScreen?: boolean };
+      if (req.op === 'sessions') {
+        return {
+          sessions: [
+            { peerDeviceId: 'peer-a', displayIds: ['display:1'], controlling: true, kind: 'desktop' },
+            { peerDeviceId: 'peer-b', displayIds: ['display:1'], controlling: false, kind: 'desktop' },
+          ],
+        };
+      }
+      if (req.op === 'forceStop') {
+        return { stopped: 1, locked: Boolean(req.lockScreen) };
+      }
+      if (req.op === 'lockScreen') {
+        return { locked: true };
+      }
+      throw new Error('unexpected');
+    }) as unknown as MachineStatusInvoker;
+
+    await probeMobileRemoteDesktopSessionsBatch(invoke, ['mac-1'], { force: true });
+    const singleStop = await forceStopMobileRemoteDesktop(invoke, 'mac-1', { peerDeviceId: 'peer-a' });
+    expect(singleStop).toEqual({ ok: true, stopped: 1, locked: false });
+    const afterSingle = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('mac-1');
+    expect(afterSingle?.kind === 'ready' ? afterSingle.sessions.map((s) => s.peerDeviceId) : []).toEqual(['peer-b']);
+
+    const stopAllAndLock = await forceStopMobileRemoteDesktop(invoke, 'mac-1', { lockScreen: true });
+    expect(stopAllAndLock).toEqual({ ok: true, stopped: 1, locked: true });
+    const afterAll = mobileRemoteDesktopSessionStore.getSnapshot().entries.get('mac-1');
+    expect(afterAll?.kind === 'ready' ? afterAll.sessions : null).toEqual([]);
+
+    const lockResult = await lockMobileRemoteDesktopScreen(invoke, 'mac-1');
+    expect(lockResult).toEqual({ ok: true, locked: true });
+  });
+
+  it('keeps transient and DESKTOP_UNAVAILABLE errors recoverable instead of marking peers unsupported, and drops stale probes after forceStop', async () => {
+    let clock = 50_000;
+    let releaseSlowProbe!: (value: unknown) => void;
+    let callIdx = 0;
+    const invoke = vi.fn(async (deviceId: string, _channel: string, args?: unknown[]) => {
+      const op = (args?.[0] as { op?: string })?.op;
+      if (deviceId === 'flaky-mac' && op === 'sessions') {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return {
+            sessions: [{ peerDeviceId: 'peer-1', displayIds: ['1'], controlling: true, kind: 'desktop' }],
+          };
+        }
+        if (callIdx === 2) {
+          throw new Error('network timeout');
+        }
+        if (callIdx === 3) {
+          throw new DeviceLinkError('INTERNAL', 'DESKTOP_UNAVAILABLE');
+        }
+        return new Promise((resolve) => {
+          releaseSlowProbe = resolve;
+        });
+      }
+      if (deviceId === 'flaky-mac' && op === 'forceStop') {
+        return { stopped: 1, locked: false };
+      }
+      throw new DeviceLinkError('INTERNAL', 'INVALID_LEASE');
+    }) as unknown as MachineStatusInvoker;
+
+    const initial = await probeMobileRemoteDesktopSessions(invoke, 'flaky-mac', { now: () => clock });
+    expect(initial.kind).toBe('ready');
+
+    clock += MOBILE_REMOTE_DESKTOP_SESSION_COOLDOWN_MS + 1;
+    const afterNetworkErr = await probeMobileRemoteDesktopSessions(invoke, 'flaky-mac', { now: () => clock });
+    expect(afterNetworkErr.kind).toBe('ready');
+
+    const afterForceUnavailable = await probeMobileRemoteDesktopSessions(invoke, 'flaky-mac', {
+      force: true,
+      now: () => clock,
+    });
+    expect(afterForceUnavailable.kind).toBe('unavailable');
+
+    const slowProbe = probeMobileRemoteDesktopSessions(invoke, 'flaky-mac', {
+      force: true,
+      now: () => clock,
+    });
+    await Promise.resolve();
+    const stopRes = await forceStopMobileRemoteDesktop(invoke, 'flaky-mac');
+    expect(stopRes).toEqual({ ok: true, stopped: 1, locked: false });
+    releaseSlowProbe({
+      sessions: [{ peerDeviceId: 'stale-peer', displayIds: ['1'], controlling: true, kind: 'desktop' }],
+    });
+    await slowProbe;
+    expect(mobileRemoteDesktopSessionStore.getSnapshot().entries.get('flaky-mac')?.kind).toBe(
+      'unavailable',
+    );
+  });
+});

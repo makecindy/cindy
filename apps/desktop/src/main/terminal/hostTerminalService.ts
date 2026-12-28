@@ -147,22 +147,35 @@ export class HostTerminalService {
     return entry;
   }
 
+  private async waitForPid(scope: HostTerminalScope, entry: ScopeEntry, snapshot: PtySnapshot, signal?: AbortSignal): Promise<PtySnapshot> {
+    const deadline = Date.now() + 5000;
+    while (snapshot.pid === 0) {
+      if (snapshot.status !== 'running' || Date.now() >= deadline) throw new Error('TERMINAL_START_FAILED');
+      await new Promise(resolve => setTimeout(resolve, 25));
+      signal?.throwIfAborted();
+      if (this.resolve(scope) !== entry) throw new Error('TERMINAL_SCOPE_CHANGED');
+      const current = this.manager.list(entry.owner).find(item => item.id === snapshot.id && item.generation === snapshot.generation);
+      if (!current) throw new TerminalNotFoundError();
+      snapshot = current;
+    }
+    return snapshot;
+  }
+
   async start(scope: HostTerminalScope, input: Partial<HostTerminalStart>, signal?: AbortSignal, admit?: () => void): Promise<PtySnapshot> {
     scope.assertCurrent(); signal?.throwIfAborted();
     const id = input.id ?? randomUUID();
     const existingEntry = scope.reattachExisting && this.manager.has(id) ? this.resolve(scope) : undefined;
     const retained = existingEntry && this.manager.list(existingEntry.owner).find(item => item.id === id);
-    if (retained) {
+    if (existingEntry && retained) {
       admit?.();
-      return retained;
+      return this.waitForPid(scope, existingEntry, retained, signal);
     }
     if (!dimensions(input.cols) || !dimensions(input.rows)) throw new Error('INVALID_TERMINAL_SIZE');
     const requested = input.cwd ?? scope.defaultCwd;
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
     this.deps.assertNewWork?.();
     const entry = this.resolve(scope, true)!;
-    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
-    if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
+    this.assertJobCapacity(entry);
     const pending = { id, startedAt: Date.now(), cancelled: false };
     entry.pendingStarts.add(pending);
     this.activePendingStarts.add(pending);
@@ -177,7 +190,9 @@ export class HostTerminalService {
       admit?.();
       const existing = this.manager.has(id);
       if (existing && !this.manager.isOwned(id, entry.owner)) throw new Error('TERMINAL_SCOPE_CHANGED');
-      if (existing && scope.reattachExisting) return this.manager.list(entry.owner).find(item => item.id === id)!;
+      if (existing && scope.reattachExisting) {
+        return this.waitForPid(scope, entry, this.manager.list(entry.owner).find(item => item.id === id)!, signal);
+      }
       const worktreeEnvironment = scope.environmentForCwd?.(requested);
       const env = worktreeEnvironment ? { ...scope.environment, ...worktreeEnvironment } : scope.environment;
       this.deps.assertNewWork?.();
@@ -185,7 +200,10 @@ export class HostTerminalService {
       const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
       if (!existing) createdGeneration = snapshot?.generation;
       scope.assertCurrent(); signal?.throwIfAborted();
-      return snapshot;
+      if (snapshot.pid !== 0) return snapshot;
+      entry.pendingStarts.delete(pending);
+      this.activePendingStarts.delete(pending);
+      return await this.waitForPid(scope, entry, snapshot, signal);
     } catch (error) {
       if (createdGeneration !== undefined) this.manager.dispose(id, createdGeneration);
       throw error;
@@ -205,6 +223,11 @@ export class HostTerminalService {
   list(scope: HostTerminalScope): PtySnapshot[] {
     const entry = this.resolve(scope);
     return entry ? this.manager.list(entry.owner) : [];
+  }
+
+  private assertJobCapacity(entry: ScopeEntry): void {
+    const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
+    if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
   }
 
   private require(scope: HostTerminalScope, id: string): ScopeEntry {
@@ -238,12 +261,17 @@ export class HostTerminalService {
     this.manager.stop(id);
   }
 
-  restart(scope: HostTerminalScope, id: string): PtySnapshot {
+  restart(scope: HostTerminalScope, id: string): Promise<PtySnapshot> {
     const entry = this.require(scope, id);
     this.deps.assertNewWork?.();
+    if (this.manager.list(entry.owner).find(item => item.id === id)?.status === 'exited') this.assertJobCapacity(entry);
     this.manager.restart(id, entry.owner);
     entry.owner.settled.delete(id);
-    return this.manager.list(entry.owner).find(item => item.id === id)!;
+    const snapshot = this.manager.list(entry.owner).find(item => item.id === id)!;
+    return this.waitForPid(scope, entry, snapshot).catch(error => {
+      this.manager.dispose(id, snapshot.generation);
+      throw error;
+    });
   }
 
   async stopAll(scope: HostTerminalScope, timeoutMs = 2500, before?: number): Promise<{ stopped: number; complete: boolean }> {

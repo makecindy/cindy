@@ -57,7 +57,7 @@ test('the quota port is built but no production module loads it yet', () => {
     }
   };
   walk(src);
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('assembly', 'provider-share-command.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 

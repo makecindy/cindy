@@ -2,6 +2,7 @@ import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadA
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
+import { applyRestoredModelRoute } from '../../restoreModelRouteCore.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
@@ -23,6 +24,7 @@ import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.j
 import { commitGoalEdit } from '../../../goal-host/goalEditCore.js';
 import { runGoalEditTransaction, type GoalEditArgs } from './goalEditTx.js';
 import { runTaskTagsTransaction } from './taskTagsTx.js';
+import { copyForkedImageRefs, insertTaskImageRefs } from './taskImageRefsCore.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
 import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
@@ -189,6 +191,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return compactSessionToolResults(db, txArgs);
     case 'session.agentSwitchFallback':
       return sessionAgentSwitchFallback(db, txArgs);
+    case 'session.agentSwitchWithBoundary':
+      return sessionAgentSwitchWithBoundary(db, txArgs, assertCommit);
     case 'context.rebuild':
       return contextRebuild(db, txArgs, assertCommit);
     case 'pluginTasks.createPage':
@@ -865,21 +869,25 @@ function botsReplaceCanonicalSession(
   return db.transaction(() => {
     const bot = db
       .prepare(
-        `SELECT status, current_version AS currentVersion
+        `SELECT status, current_version AS currentVersion, canonical_session_id AS canonicalSessionId
       FROM bot_profiles WHERE id = ?`,
       )
-      .get(botId) as { status: string; currentVersion: number } | undefined;
+      .get(botId) as { status: string; currentVersion: number; canonicalSessionId: string | null } | undefined;
     if (!bot) throw Object.assign(new Error('Bot 不存在'), { code: 'NOT_FOUND' });
     if (bot.status !== 'active')
       throw Object.assign(new Error('Bot 已暂停，不能创建新的任务'), {
         code: 'PRECONDITION_FAILED',
       });
-    const canonicalLink = db
+    const canonicalLinks = db
       .prepare(
-        `SELECT session_id AS sessionId FROM bot_session_links
-      WHERE bot_id = ? AND role = 'canonical'`,
+        `SELECT session_id AS sessionId, profile_version AS profileVersion, archived_at AS archivedAt
+      FROM bot_session_links WHERE bot_id = ? AND role = 'canonical' LIMIT 2`,
       )
-      .get(botId) as { sessionId: string } | undefined;
+      .all(botId) as Array<{ sessionId: string; profileVersion: number; archivedAt: number | null }>;
+    if (canonicalLinks.length > 1) {
+      throw Object.assign(new Error('Bot 存在多个 canonical link，拒绝自动选择'), { code: 'PRECONDITION_FAILED' });
+    }
+    const [canonicalLink] = canonicalLinks;
     const canonicalSessionId = canonicalLink?.sessionId ?? null;
     if (canonicalSessionId !== expectedCanonical) {
       return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
@@ -903,6 +911,20 @@ function botsReplaceCanonicalSession(
           .get(canonicalSessionId) as { source: string; status: string } | undefined)
       : undefined;
     if (previousSession && previousSession.status !== 'deleted') {
+      if (previousSession.status === 'archived') {
+        if (bot.canonicalSessionId !== canonicalSessionId || canonicalLink?.archivedAt !== null
+          || canonicalLink.profileVersion !== expectedVersion) {
+          throw Object.assign(new Error('Bot 主任务关联已变化，请刷新后重试'), { code: 'PRECONDITION_FAILED' });
+        }
+        const restored = db.prepare(`UPDATE sessions SET status = 'active', archived_at = NULL,
+          snoozed_until = NULL, snoozed_at = NULL, updated_at = ?
+          WHERE id = ? AND status = 'archived' AND source = 'bot'
+            AND orca_role IS NOT 'worker' AND orca_remote_lead IS NULL AND side_chat_close_pending = 0`)
+          .run(now, canonicalSessionId);
+        if (!restored.changes) {
+          throw Object.assign(new Error('Bot 主任务无法恢复'), { code: 'PRECONDITION_FAILED' });
+        }
+      }
       return { created: false, canonicalSessionId, archivedCanonicalSessionId: null };
     }
     insertBotSession(db, { ...s, id: sessionId, parentSessionId: null });
@@ -2298,6 +2320,35 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   transaction();
 }
 
+function sessionAgentSwitchWithBoundary(db: Database.Database, args: unknown, assertCommit?: () => void): void {
+  const payload = asRecord(args, 'session.agentSwitchWithBoundary args');
+  const sessionId = expectString(payload.sessionId, 'sessionId');
+  const row = asRecord(payload.row, 'row');
+  const rowSql = expectString(row.sql, 'row.sql');
+  if (!Array.isArray(row.params)) throw Object.assign(new Error('row.params must be an array'), { code: 'INVALID_PARAMS' });
+  const rowParams = row.params as unknown[];
+  if (!/^update "sessions" set /.test(rowSql) || !rowSql.endsWith(' where "sessions"."id" = ?') || rowParams[rowParams.length - 1] !== sessionId) {
+    throw Object.assign(new Error('Agent switch row must update only its own session'), { code: 'INVALID_PARAMS' });
+  }
+  const boundary = asRecord(payload.boundary, 'boundary');
+  const boundaryId = expectString(boundary.id, 'boundary.id');
+  const boundaryClientId = expectString(boundary.clientId, 'boundary.clientId');
+  const boundaryContent = expectString(boundary.content, 'boundary.content');
+  const boundaryCreatedAt = expectNumber(boundary.createdAt, 'boundary.createdAt');
+  const transaction = db.transaction(() => {
+    assertCommit?.();
+    if (db.prepare(rowSql).run(...rowParams).changes !== 1) {
+      throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
+    }
+    db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, NULL, ?)",
+    ).run(boundaryId, boundaryClientId, sessionId, boundaryContent, boundaryCreatedAt);
+    db.prepare('UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?').run(sessionId);
+    assertCommit?.();
+  });
+  return assertCommit ? transaction.immediate() : transaction();
+}
+
 function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () => void): { updatedAt: number; reused?: true } | undefined {
   const payload = asRecord(args, 'context.rebuild args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
@@ -2318,6 +2369,9 @@ function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () 
       const outcome = applyManualAcpRebuild(db, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
       if (outcome.reused) return outcome;
       timestamp = outcome.updatedAt;
+    } else if (payload.restoredModelRoute !== undefined) {
+      timestamp = applyRestoredModelRoute(db, sessionId, asRecord(payload.restoredModelRoute, 'restoredModelRoute'),
+        expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
     } else {
       const replacement = payload.replacementRoute === undefined
         ? null : asRecord(payload.replacementRoute, 'replacementRoute');
@@ -2344,12 +2398,12 @@ function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () 
     db.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
     ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
-    if (payload.manualAcp !== undefined) {
+    if (payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined) {
       assertCommit?.();
       return { updatedAt: timestamp };
     }
   });
-  return payload.manualAcp !== undefined ? transaction.immediate() : transaction();
+  return payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined ? transaction.immediate() : transaction();
 }
 
 function messageInsert(db: Database.Database, args: unknown): { changes: number } {
@@ -2685,6 +2739,7 @@ function messageDelete(
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
     const evidence = proof?.evidence ?? planMessageDelete(db, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
@@ -2730,9 +2785,9 @@ function messageDelete(
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId) as Array<{ id: string }>;
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
+      if (effectiveWindow) {
         const parentlessRows = (
-          subagentTurnWindow.startedAtExclusive === undefined
+          effectiveWindow.startedAtExclusive === undefined
             ? db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2741,7 +2796,7 @@ function messageDelete(
                     AND rewind_at IS NULL
                     AND deleted_at IS NULL
                     AND started_at >= ?`,
-              ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+              ).all(sessionId, effectiveWindow.startedAtInclusive)
             : db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2753,8 +2808,8 @@ function messageDelete(
                     AND started_at < ?`,
               ).all(
                 sessionId,
-                subagentTurnWindow.startedAtInclusive,
-                subagentTurnWindow.startedAtExclusive,
+                effectiveWindow.startedAtInclusive,
+                effectiveWindow.startedAtExclusive,
               )
         ) as Array<{ id: string }>;
         for (const row of parentlessRows) subagentRunIds.add(row.id);
@@ -3021,13 +3076,14 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
     throw invalidArgs('invalid archivedAt');
   }
   const transaction = db.transaction((): SessionsSetTerminalStatusResult => {
+    const now = Date.now();
     const guard = payload.projectGuard as ProjectArchiveGuard | undefined;
     if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
       sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, 'active',
     )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
     if (payload.idleArchiveCutoff !== undefined && (status !== 'archived'
       || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
-      || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
+      || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff, now))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
     if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
@@ -3058,7 +3114,6 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
     if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
     if ((status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
         || db.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
-    const now = Date.now();
     if (existing.source === 'bot') {
       db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
     }
@@ -3524,6 +3579,54 @@ function mergeTreeUserAgentMeta(
   return changed ? JSON.stringify(merged) : agentMeta;
 }
 
+const MESSAGE_INSERT_BATCH_SIZE = 200;
+
+function createBatchedValuesWriter(
+  db: Database.Database,
+  sqlPrefix: string,
+  rowPlaceholder: string,
+  sqlSuffix: string,
+  columnsPerRow: number,
+  batchSize: number = MESSAGE_INSERT_BATCH_SIZE,
+): { push: (...values: unknown[]) => void; flush: () => number } {
+  const batchParams: unknown[] = [];
+  let rowCount = 0;
+  let totalChanges = 0;
+  let fullBatchStmt: Database.Statement | null = null;
+  const flush = (): number => {
+    if (rowCount === 0) return totalChanges;
+    if (rowCount === batchSize) {
+      if (!fullBatchStmt) {
+        fullBatchStmt = db.prepare(
+          `${sqlPrefix}${Array.from({ length: batchSize }, () => rowPlaceholder).join(',')}${sqlSuffix}`,
+        );
+      }
+      totalChanges += fullBatchStmt.run(...batchParams).changes;
+    } else {
+      const tailStmt = db.prepare(
+        `${sqlPrefix}${Array.from({ length: rowCount }, () => rowPlaceholder).join(',')}${sqlSuffix}`,
+      );
+      totalChanges += tailStmt.run(...batchParams).changes;
+    }
+    batchParams.length = 0;
+    rowCount = 0;
+    return totalChanges;
+  };
+  return {
+    push: (...values: unknown[]) => {
+      if (values.length !== columnsPerRow) {
+        throw new RangeError(`Expected ${columnsPerRow} parameters, got ${values.length}`);
+      }
+      for (let i = 0; i < values.length; i += 1) {
+        batchParams.push(values[i]);
+      }
+      rowCount += 1;
+      if (rowCount === batchSize) flush();
+    },
+    flush,
+  };
+}
+
 function sessionTreeRehydrate(
   db: Database.Database,
   args: unknown,
@@ -3560,19 +3663,6 @@ function sessionTreeRehydrate(
   const hideVisible = db.prepare(
     'UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL',
   );
-  const upsert = db.prepare(
-    `INSERT INTO messages
-      (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-     ON CONFLICT(session_id, client_id) DO UPDATE SET
-       role = excluded.role,
-       content = excluded.content,
-       tool_use_id = excluded.tool_use_id,
-       agent_meta = excluded.agent_meta,
-       agent_kind = excluded.agent_kind,
-       created_at = excluded.created_at,
-       rewind_at = NULL`,
-  );
   const transaction = db.transaction((): string[] => {
     const session = db.prepare('SELECT id FROM sessions WHERE id = ? LIMIT 1').get(sessionId);
     if (!session) throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -3593,6 +3683,22 @@ function sessionTreeRehydrate(
     const hiddenClientIds = (selectVisibleClientIds.all(sessionId) as { client_id: string }[])
       .map((row) => row.client_id);
     hideVisible.run(now, sessionId);
+    const upsertBatch = createBatchedValuesWriter(
+      db,
+      `INSERT INTO messages
+        (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+       VALUES `,
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      ` ON CONFLICT(session_id, client_id) DO UPDATE SET
+         role = excluded.role,
+         content = excluded.content,
+         tool_use_id = excluded.tool_use_id,
+         agent_meta = excluded.agent_meta,
+         agent_kind = excluded.agent_kind,
+         created_at = excluded.created_at,
+         rewind_at = NULL`,
+      9,
+    );
     for (const row of rows) {
       let content = row.content;
       let agentMeta = row.agentMeta;
@@ -3616,7 +3722,7 @@ function sessionTreeRehydrate(
         content = mergeTreeUserAttachments(row.content, source);
         agentMeta = mergeTreeUserAgentMeta(row.agentMeta, source);
       }
-      upsert.run(
+      upsertBatch.push(
         row.id,
         row.clientId,
         sessionId,
@@ -3628,6 +3734,7 @@ function sessionTreeRehydrate(
         row.createdAt,
       );
     }
+    upsertBatch.flush();
     db.prepare(
       `UPDATE sessions
           SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?,
@@ -3774,11 +3881,6 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
-  const insertMessage = db.prepare(
-    `INSERT INTO messages
-      (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-  );
   const transaction = db.transaction(() => {
     assertCommit?.();
     if (payload.sourceAnchorClientId != null && !db.prepare(
@@ -3800,7 +3902,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       throw invalidArgs('Source history changed while preparing recovery fork');
     }
     const sourceMessages = db.prepare(
-      `SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
+      `SELECT rowid, client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at
        FROM messages
        WHERE session_id = ?
          AND (? IS NULL OR created_at > ?)
@@ -3808,10 +3910,17 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
          AND rewind_at IS NULL
        ORDER BY created_at ASC, rowid ASC`,
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt,
-      targetRowid, targetCreatedAt, targetRowid) as ForkSourceMessage[];
+      targetRowid, targetCreatedAt, targetRowid) as Array<ForkSourceMessage & { rowid: number }>;
+    let sourceDigest: string | undefined;
+    const getSourceDigest = (): string => {
+      if (sourceDigest === undefined) {
+        sourceDigest = computeForkSourceMessagesDigest(sourceMessages);
+      }
+      return sourceDigest;
+    };
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
-      if (computeForkSourceMessagesDigest(sourceMessages)
+      if (getSourceDigest()
         !== expectString(marker.sourceMessagesDigest, 'recoveryMarker.sourceMessagesDigest')) {
         throw invalidArgs('Source history changed while preparing recovery fork');
       }
@@ -3821,10 +3930,11 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         `newMessageIds length mismatch: expected ${sourceMessages.length}, got ${newMessageIds.length}`,
       );
     }
-    if (payload.sourceMessagesDigest != null && computeForkSourceMessagesDigest(sourceMessages)
+    if (payload.sourceMessagesDigest != null && getSourceDigest()
       !== expectString(payload.sourceMessagesDigest, 'sourceMessagesDigest')) {
       throw invalidArgs('Source history changed while preparing fork');
     }
+    const newSessionId = expectString(newSession.id, 'newSession.id');
     const childCreatedAt = expectNumber(newSession.createdAt, 'newSession.createdAt');
     const historyBoundary = newSession.source === 'side-chat' ? childCreatedAt
       : payload.recoveryMarker != null
@@ -3843,7 +3953,7 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         created_at, updated_at
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
-      expectString(newSession.id, 'newSession.id'),
+      newSessionId,
       expectString(newSession.title, 'newSession.title'),
       normalizeWorkingDirForStorage(nullableString(newSession.workingDir)),
       expectString(newSession.model, 'newSession.model'),
@@ -3871,28 +3981,51 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
       nullableString(newSession.parentSessionId),
       nullableString(newSession.forkedAtMessageId),
       nullableString(newSession.agentDeviceId),
-      expectNumber(newSession.createdAt, 'newSession.createdAt'),
+      childCreatedAt,
       expectNumber(newSession.updatedAt, 'newSession.updatedAt'),
     );
     db.prepare('UPDATE sessions SET project_dir = (SELECT project_dir FROM sessions WHERE id = ?) WHERE id = ?')
-      .run(sourceSessionId, expectString(newSession.id, 'newSession.id'));
+      .run(sourceSessionId, newSessionId);
     if (newSession.source === 'side-chat') {
       db.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
-        .run(sourceSessionId, sourceSessionId, expectString(newSession.id, 'newSession.id'));
+        .run(sourceSessionId, sourceSessionId, newSessionId);
     }
-    const forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+    let forkClientIds: Map<string, string> | undefined;
+    const getForkClientIds = (): Map<string, string> => {
+      if (!forkClientIds) {
+        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+      }
+      return forkClientIds;
+    };
+    const insertBatch = createBatchedValuesWriter(
+      db,
+      `INSERT INTO messages
+        (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+       VALUES `,
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '',
+      9,
+    );
+    const unmappedRefusalSwitches: Array<{
+      newClientId: string;
+      refusedTurnClientId: string;
+      parsed: Record<string, unknown>;
+    }> = [];
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
-      insertMessage.run(
+      insertBatch.push(
         ids.id,
         ids.clientId,
-        expectString(newSession.id, 'newSession.id'),
+        newSessionId,
         message.role,
         sanitizeForkedMessageContent(message, {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
-          forkClientIds,
+          getForkClientIds,
+          onUnmappedRefusalSwitch: (refusedTurnClientId, parsed) => {
+            unmappedRefusalSwitches.push({ newClientId: ids.clientId, refusedTurnClientId, parsed });
+          },
         }),
         message.tool_use_id,
         remapForkedAgentMeta(
@@ -3907,34 +4040,58 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
         message.created_at - historyTimeOffset,
       );
     }
+    insertBatch.flush();
+    if (unmappedRefusalSwitches.length > 0) {
+      remapDeletedRefusalSwitches(
+        db,
+        sourceSessionId,
+        newSessionId,
+        sourceClearedAt,
+        targetCreatedAt,
+        targetRowid,
+        historyTimeOffset,
+        sourceMessages,
+        newMessageIds,
+        unmappedRefusalSwitches,
+      );
+    }
+    copyForkedImageRefs(db, sourceSessionId, newSessionId, sourceMessages);
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
         ? childCreatedAt
         : expectNumber(marker.createdAt, 'recoveryMarker.createdAt');
+      const markerId = expectString(marker.id, 'recoveryMarker.id');
+      const markerClientId = expectString(marker.clientId, 'recoveryMarker.clientId');
+      const markerContent = expectString(marker.content, 'recoveryMarker.content');
+      const newAgentKind = expectString(newSession.agentKind, 'newSession.agentKind');
       db.prepare(
         "INSERT INTO messages (id, client_id, session_id, role, content, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?, ?)",
       ).run(
-        expectString(marker.id, 'recoveryMarker.id'),
-        expectString(marker.clientId, 'recoveryMarker.clientId'),
-        expectString(newSession.id, 'newSession.id'),
-        expectString(marker.content, 'recoveryMarker.content'),
-        expectString(newSession.agentKind, 'newSession.agentKind'),
+        markerId,
+        markerClientId,
+        newSessionId,
+        markerContent,
+        newAgentKind,
         markerCreatedAt,
         markerCreatedAt,
       );
-      const content = asRecord(JSON.parse(expectString(marker.content, 'recoveryMarker.content')), 'recoveryMarker content');
-      insertMessage.run(
-        expectString(marker.id, 'recoveryMarker.id') + ':card',
-        expectString(marker.clientId, 'recoveryMarker.clientId') + ':card',
-        expectString(newSession.id, 'newSession.id'),
+      const content = asRecord(JSON.parse(markerContent), 'recoveryMarker content');
+      db.prepare(
+        `INSERT INTO messages
+          (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      ).run(
+        markerId + ':card',
+        markerClientId + ':card',
+        newSessionId,
         'assistant', '', null,
         JSON.stringify({ contextRebuild: {
           reason: content.reason,
           handoff: content.handoffPreview ?? content.handoff,
           handoffCoverage: content.handoffCoverage,
         } }),
-        expectString(newSession.agentKind, 'newSession.agentKind'),
+        newAgentKind,
         markerCreatedAt,
       );
     }
@@ -3944,26 +4101,184 @@ function forkSession(db: Database.Database, args: unknown, assertCommit?: () => 
   return transaction();
 }
 
+function readRefusedTurnStartFromRecord(
+  value: unknown,
+): { afterClientId?: string; createdAt?: number } | undefined {
+  if (!isRecord(value)) return undefined;
+  const createdAt = typeof value.createdAt === 'number' && Number.isFinite(value.createdAt)
+    ? value.createdAt
+    : undefined;
+  const afterClientId = typeof value.afterClientId === 'string'
+    ? value.afterClientId.trim() || undefined
+    : undefined;
+  if (afterClientId) return createdAt === undefined ? { afterClientId } : { createdAt, afterClientId };
+  if (createdAt !== undefined && value.rowid === undefined) return { createdAt };
+  return undefined;
+}
+
+function remapDeletedRefusalSwitches(
+  db: Database.Database,
+  sourceSessionId: string,
+  newSessionId: string,
+  sourceClearedAt: number | null,
+  targetCreatedAt: number,
+  targetRowid: number | null,
+  historyTimeOffset: number,
+  sourceMessages: Array<ForkSourceMessage & { rowid: number }>,
+  newMessageIds: Array<{ id: string; clientId: string }>,
+  switches: Array<{ newClientId: string; refusedTurnClientId: string; parsed: Record<string, unknown> }>,
+): void {
+  const missingIds = [...new Set(switches.map((entry) => entry.refusedTurnClientId))];
+  const originByClientId = new Map<string, { createdAt: number; rowid: number }>();
+  for (let i = 0; i < missingIds.length; i += 500) {
+    const chunk = missingIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(
+      `SELECT client_id, created_at, rowid
+       FROM messages
+       WHERE session_id = ?
+         AND role IN ('user', 'message_tombstone')
+         AND client_id IN (${placeholders})
+         AND (? IS NULL OR created_at > ?)
+         AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))`,
+    ).all(
+      sourceSessionId,
+      ...chunk,
+      sourceClearedAt,
+      sourceClearedAt,
+      targetCreatedAt,
+      targetRowid,
+      targetCreatedAt,
+      targetRowid,
+    ) as Array<{ client_id: string; created_at: number; rowid: number }>;
+    for (const row of rows) {
+      originByClientId.set(row.client_id, { createdAt: row.created_at, rowid: row.rowid });
+    }
+  }
+  const fallbackAfterClientIds = [...new Set(
+    switches
+      .filter((entry) => !originByClientId.has(entry.refusedTurnClientId))
+      .map((entry) => readRefusedTurnStartFromRecord(entry.parsed.refusedTurnStart)?.afterClientId)
+      .filter((id): id is string => !!id),
+  )];
+  const afterOriginByClientId = new Map<string, { createdAt: number; rowid: number }>();
+  for (let i = 0; i < fallbackAfterClientIds.length; i += 500) {
+    const chunk = fallbackAfterClientIds.slice(i, i + 500);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(
+      `SELECT client_id, created_at, rowid
+       FROM messages
+       WHERE session_id = ?
+         AND client_id IN (${placeholders})
+         AND (? IS NULL OR created_at > ?)
+         AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?))`,
+    ).all(
+      sourceSessionId,
+      ...chunk,
+      sourceClearedAt,
+      sourceClearedAt,
+      targetCreatedAt,
+      targetRowid,
+      targetCreatedAt,
+      targetRowid,
+    ) as Array<{ client_id: string; created_at: number; rowid: number }>;
+    for (const row of rows) {
+      afterOriginByClientId.set(row.client_id, { createdAt: row.created_at, rowid: row.rowid });
+    }
+  }
+  const updateSwitch = db.prepare('UPDATE messages SET content = ? WHERE session_id = ? AND client_id = ?');
+  const localRefusedIds = new Map<string, string>();
+  for (const entry of switches) {
+    const dbOrigin = originByClientId.get(entry.refusedTurnClientId);
+    let origin: { createdAt: number; rowid: number } | undefined;
+    let inclusive = false;
+    if (dbOrigin) {
+      origin = dbOrigin;
+    } else {
+      const embedded = readRefusedTurnStartFromRecord(entry.parsed.refusedTurnStart);
+      if (!embedded) continue;
+      inclusive = true;
+      if (embedded.afterClientId) {
+        origin = afterOriginByClientId.get(embedded.afterClientId)
+          ?? (embedded.createdAt !== undefined ? { createdAt: embedded.createdAt, rowid: Number.POSITIVE_INFINITY } : undefined);
+      } else if (embedded.createdAt !== undefined) {
+        origin = { createdAt: embedded.createdAt, rowid: 0 };
+      }
+    }
+    if (!origin) continue;
+    let lo = 0;
+    let hi = sourceMessages.length - 1;
+    let lastBefore = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const candidate = sourceMessages[mid];
+      if (candidate.created_at < origin.createdAt
+        || (candidate.created_at === origin.createdAt
+          && (inclusive ? candidate.rowid <= origin.rowid : candidate.rowid < origin.rowid))) {
+        lastBefore = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const localStart = lastBefore >= 0
+      ? {
+          createdAt: sourceMessages[lastBefore].created_at - historyTimeOffset,
+          afterClientId: newMessageIds[lastBefore].clientId,
+        }
+      : { createdAt: sourceMessages[0].created_at - historyTimeOffset - 1 };
+    let localRefusedId = localRefusedIds.get(entry.refusedTurnClientId);
+    if (!localRefusedId) {
+      localRefusedId = `forked-refusal:${entry.newClientId}`;
+      localRefusedIds.set(entry.refusedTurnClientId, localRefusedId);
+    }
+    updateSwitch.run(
+      JSON.stringify({
+        ...entry.parsed,
+        refusedTurnClientId: localRefusedId,
+        refusedTurnStart: localStart,
+      }),
+      newSessionId,
+      entry.newClientId,
+    );
+  }
+}
+
 function sanitizeForkedMessageContent(
   message: { client_id: string; role: string; content: string },
-  opts: { detachAgentSwitchSessions: boolean; resetHandoffBoundaryClientId: string | null; forkClientIds: Map<string, string> },
+  opts: {
+    detachAgentSwitchSessions: boolean;
+    resetHandoffBoundaryClientId: string | null;
+    getForkClientIds: () => Map<string, string>;
+    onUnmappedRefusalSwitch?: (refusedTurnClientId: string, parsed: Record<string, unknown>) => void;
+  },
 ): string {
-  const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
   if (message.role !== 'agent_switch') {
     return message.content;
   }
+  const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
   try {
     const parsed = JSON.parse(message.content);
     if (!isRecord(parsed)) return message.content;
-    const refusedTurnClientId = typeof parsed.refusedTurnClientId === 'string'
-      ? opts.forkClientIds.get(parsed.refusedTurnClientId.trim()) : undefined;
-    if (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId) return message.content;
-    return JSON.stringify({
-      ...parsed,
-      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
-      ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-      ...(resetConsumed ? { consumed: false } : {}),
-    });
+    const rawRefusedId = typeof parsed.refusedTurnClientId === 'string'
+      ? parsed.refusedTurnClientId.trim()
+      : '';
+    const refusedTurnClientId = rawRefusedId
+      ? opts.getForkClientIds().get(rawRefusedId)
+      : undefined;
+    const nextParsed = (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId)
+      ? parsed
+      : {
+          ...parsed,
+          ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
+          ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
+          ...(resetConsumed ? { consumed: false } : {}),
+        };
+    if (rawRefusedId && !refusedTurnClientId) {
+      opts.onUnmappedRefusalSwitch?.(rawRefusedId, nextParsed);
+    }
+    if (nextParsed === parsed) return message.content;
+    return JSON.stringify(nextParsed);
   } catch {
     return message.content;
   }
@@ -3994,11 +4309,6 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
       fast_mode, plan_mode_enabled, agent_kind, orca_role, source, extra_dirs,
       codex_history_has_product_prompt, cleared_at, user_send_at, created_at, updated_at
     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  );
-  const insertMessage = db.prepare(
-    `INSERT INTO messages
-      (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertSessionWithMessages = (
     rawSession: Record<string, unknown>,
@@ -4048,9 +4358,18 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
         action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
       });
     }
+    const insertBatch = createBatchedValuesWriter(
+      db,
+      `INSERT INTO messages
+        (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at)
+       VALUES `,
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      '',
+      10,
+    );
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
-      insertMessage.run(
+      insertBatch.push(
         expectString(m.id, 'message.id'),
         expectString(m.clientId, 'message.clientId'),
         sessionId,
@@ -4063,6 +4382,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
         nullableNumber(m.rewindAt),
       );
     }
+    insertBatch.flush();
     return rawMessages.length;
   };
   const transaction = db.transaction(() => {
@@ -4076,6 +4396,7 @@ function sessionImportShare(db: Database.Database, args: unknown): { messageCoun
     }
     deleteDeletedSessionViewStates(db, replaceSessions.map(session => session.id));
     let messageCount = insertSessionWithMessages(session, messages);
+    if (payload.taskImages !== undefined) insertTaskImageRefs(db, expectString(session.id, 'session.id'), payload.taskImages as Parameters<typeof insertTaskImageRefs>[2]);
     if (orca) {
       const team = asRecord(orca.team, 'orca.team');
       db.prepare(
@@ -4180,6 +4501,12 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
   const errMsg = truncate(expectString(payload.errMsg, 'errMsg'), 2000);
   const now = expectNumber(payload.now, 'now');
   const terminal = payload.terminal === true;
+  const deferOffline = !terminal && payload.offline === true ? db.prepare(
+    `UPDATE embedding_jobs
+        SET scheduled_at = ? + CASE WHEN instr(last_error, '[NETWORK_ERROR]') = 1 THEN 300000 ELSE 30000 END,
+            last_error = ?
+      WHERE rowid = ? AND status = 'pending'`,
+  ) : null;
   const updReschedule = db.prepare(
     `UPDATE embedding_jobs
         SET attempts = ?, last_error = ?, scheduled_at = ?
@@ -4195,6 +4522,10 @@ function embeddingRecordFailures(db: Database.Database, args: unknown): { failCo
     for (const rawJob of jobs) {
       const job = asRecord(rawJob, 'failure job');
       const rowid = expectNumber(job.rowid, 'job.rowid');
+      if (deferOffline) {
+        deferOffline.run(now, errMsg, rowid);
+        continue;
+      }
       const nextAttempts = expectNumber(job.attempts, 'job.attempts') + 1;
       if (terminal || nextAttempts >= MAX_ATTEMPTS) {
         updFail.run(nextAttempts, errMsg, rowid);
@@ -4543,6 +4874,15 @@ function forkedOrcaReportId(
   return clientId || null;
 }
 
+function mayHaveOrcaSource(
+  message?: { client_id: string; role: string; content: string },
+): boolean {
+  if (!message || message.role !== 'user') return false;
+  const content = message.content;
+  if (!content || !content.trimStart().startsWith('{')) return false;
+  return content.includes('"orcaSource"') || content.includes('\\u');
+}
+
 function remapForkedAgentMeta(
   raw: string | null,
   map: Map<string, string>,
@@ -4551,9 +4891,21 @@ function remapForkedAgentMeta(
   nativeForkAnchorSessionMap: Map<string, string> = new Map(),
   message?: { client_id: string; role: string; content: string },
 ): string | null {
+  const checkOrca = mayHaveOrcaSource(message);
   if (!raw || raw === 'null') {
+    if (!checkOrca) return raw;
     const reportId = message ? forkedOrcaReportId(message, null) : null;
     return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
+  if (
+    !checkOrca &&
+    !raw.includes('\\u') &&
+    !raw.includes('"uuid"') &&
+    !raw.includes('"parentUuid"') &&
+    !raw.includes('"transcriptParentUuid"') &&
+    (nativeForkAnchorSessionMap.size === 0 || !raw.includes('"nativeForkAnchor"'))
+  ) {
+    return raw;
   }
   let parsed: unknown;
   try {
@@ -4600,7 +4952,7 @@ function remapForkedAgentMeta(
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
-  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  const reportId = checkOrca && message ? forkedOrcaReportId(message, next) : null;
   if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }

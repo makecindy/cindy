@@ -552,6 +552,190 @@ describe('provider model auto-refresh coordinator', () => {
   });
 });
 
+describe('standalone Codex retry takeover', () => {
+  type Query = { id: string; window: string; finish: ReturnType<typeof deferred> };
+
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+  async function retrying(retried: string[], healthy: string[] = []) {
+    const clock = { now: 1_000 };
+    const queries: Query[] = [];
+    const coordinator = createProviderModelRefreshCoordinator({
+      listProviders: async () => [], refreshProvider: async () => undefined,
+      now: () => clock.now, log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    function open(window: string) {
+      let closed = false;
+      const assertCurrent = () => { if (closed) throw new Error('Window closed'); };
+      const execution = {
+        assertCurrent: () => undefined,
+        assertStandaloneCurrent: assertCurrent,
+        listProviders: async () => [...retried, ...healthy].map(id => codexAccount(id)),
+        refreshProvider: async () => undefined,
+        refreshStandaloneCodex: async (id: string) => {
+          const finish = deferred();
+          queries.push({ id, window, finish });
+          await finish.promise;
+          return true;
+        },
+      };
+      return {
+        close: () => { closed = true; },
+        request: (trigger: 'network-restored' | 'model-selector-open' | 'providers-open') =>
+          coordinator.requestAutoRefresh(trigger, undefined, execution),
+      };
+    }
+    const sent = () => queries.map(query => `${query.window}:${query.id}`);
+    const first = open('first');
+    const initial = first.request('model-selector-open');
+    await settle();
+    for (const query of queries) {
+      if (retried.includes(query.id)) query.finish.reject(new Error('offline'));
+      else query.finish.resolve();
+    }
+    await initial;
+    queries.length = 0;
+    clock.now += 1_000;
+    const retry = first.request('network-restored');
+    await settle();
+    expect(sent()).toEqual(retried.map(id => `first:${id}`));
+    return { clock, queries, coordinator, open, sent, first, retry };
+  }
+
+  it.each(['model-selector-open', 'providers-open'] as const)('continues a closed window network retry for a window waiting through %s', async trigger => {
+    const f = await retrying(['account']);
+    const second = f.open('second');
+    const waiting = second.request(trigger);
+    await settle();
+    expect(f.sent()).toEqual(['first:account']);
+    f.first.close();
+    f.queries[0].finish.resolve();
+    await f.retry;
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'second:account']);
+    f.queries[1].finish.resolve();
+    await waiting;
+    await second.request('network-restored');
+    await second.request('model-selector-open');
+    expect(f.sent()).toHaveLength(2);
+  });
+
+  it('passes the network retry through successive closing windows', async () => {
+    const f = await retrying(['account']);
+    const second = f.open('second'), third = f.open('third');
+    const waiting = second.request('model-selector-open');
+    await settle();
+    const last = third.request('model-selector-open');
+    await settle();
+    f.first.close();
+    f.queries[0].finish.resolve();
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'second:account']);
+    second.close();
+    f.queries[1].finish.resolve();
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'second:account', 'third:account']);
+    f.queries[2].finish.resolve();
+    await Promise.all([f.retry, waiting, last]);
+    await third.request('providers-open');
+    expect(f.sent()).toHaveLength(3);
+  });
+
+  it('starts a new failure cooldown when the taken over retry fails', async () => {
+    const f = await retrying(['account']);
+    const second = f.open('second');
+    const waiting = second.request('model-selector-open');
+    await settle();
+    f.first.close();
+    f.queries[0].finish.resolve();
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'second:account']);
+    f.clock.now += 1_000;
+    f.queries[1].finish.reject(new Error('still offline'));
+    await waiting;
+    f.clock.now += PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS - 1;
+    await second.request('model-selector-open');
+    expect(f.sent()).toHaveLength(2);
+    f.clock.now += 1;
+    const next = second.request('model-selector-open');
+    await settle();
+    expect(f.sent()).toHaveLength(3);
+    f.queries[2].finish.resolve();
+    await next;
+  });
+
+  it('does not take over when the open first window reports its own failure', async () => {
+    const f = await retrying(['account']);
+    const second = f.open('second');
+    const waiting = second.request('model-selector-open');
+    await settle();
+    f.queries[0].finish.reject(new Error('still offline'));
+    await Promise.all([f.retry, waiting]);
+    await second.request('model-selector-open');
+    expect(f.sent()).toEqual(['first:account']);
+  });
+
+  it('keeps the old failure cooldown when no window was waiting for the closed retry', async () => {
+    const f = await retrying(['account']);
+    f.first.close();
+    f.queries[0].finish.resolve();
+    await f.retry;
+    const second = f.open('second');
+    await second.request('model-selector-open');
+    expect(f.sent()).toEqual(['first:account']);
+    f.clock.now = 1_000 + PROVIDER_MODEL_AUTO_REFRESH_FAILURE_COOLDOWN_MS;
+    const next = second.request('model-selector-open');
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'second:account']);
+    f.queries[1].finish.resolve();
+    await next;
+  });
+
+  it('does not take over an account replaced by another request while continuing the other account', async () => {
+    const f = await retrying(['account', 'replaced']);
+    const second = f.open('second');
+    const waiting = second.request('model-selector-open');
+    await settle();
+    f.coordinator.resetCooldowns('replaced');
+    f.first.close();
+    for (const query of f.queries.slice()) query.finish.resolve();
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'first:replaced', 'second:account']);
+    f.queries[2].finish.resolve();
+    await Promise.all([f.retry, waiting]);
+  });
+
+  it('continues only the retried account and leaves a healthy account on cooldown', async () => {
+    const f = await retrying(['account'], ['healthy']);
+    const second = f.open('second');
+    const waiting = second.request('model-selector-open');
+    await settle();
+    f.first.close();
+    f.queries[0].finish.resolve();
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'second:account']);
+    f.queries[1].finish.resolve();
+    await waiting;
+  });
+
+  it('keeps an unrelated failure cooldown when another account retry is taken over', async () => {
+    const f = await retrying(['account', 'unrelated']);
+    const second = f.open('second');
+    f.queries[1].finish.reject(new Error('still offline'));
+    await settle();
+    const waiting = second.request('model-selector-open');
+    await settle();
+    f.first.close();
+    f.queries[0].finish.resolve();
+    await settle();
+    expect(f.sent()).toEqual(['first:account', 'first:unrelated', 'second:account']);
+    f.queries[2].finish.resolve();
+    await waiting;
+    await second.request('model-selector-open');
+    expect(f.sent()).toHaveLength(3);
+  });
+});
+
 describe('app focus auto-refresh tracker', () => {
   it('only emits after a false-to-true transition beyond the background threshold', () => {
     let now = 0;

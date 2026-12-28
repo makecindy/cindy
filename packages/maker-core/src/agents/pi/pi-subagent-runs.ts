@@ -139,6 +139,7 @@ export interface PiSubagentUsageSegmentStatus {
   cacheRead: number;
   cacheWrite: number;
   cost: number;
+  requestedAt?: number;
 }
 
 export interface PiSubagentTaskStatus {
@@ -458,7 +459,7 @@ export async function clearStalePiSubagentLaunchFence(agentHome: string): Promis
         malformed = true;
       }
       if (artifact.kind === 'staging') {
-        if (fence ? launchFenceOwnerAlive(fence) : isProcessAlive(artifact.writerPid) !== false) return;
+        if (fence ? await launchFenceOwnerAliveAsync(fence) : isProcessAlive(artifact.writerPid) !== false) return;
         await removeLaunchFenceFile(file);
         return;
       }
@@ -466,18 +467,18 @@ export async function clearStalePiSubagentLaunchFence(agentHome: string): Promis
         await removeLaunchFenceFile(file);
         return;
       }
-      if (fence && launchFenceOwnerAlive(fence)) return;
+      if (fence && await launchFenceOwnerAliveAsync(fence)) return;
       await removeLaunchFenceFile(file);
     });
   }));
 }
 
-function launchFenceOwnerAlive(fence: PiSubagentLaunchFence): boolean {
+async function launchFenceOwnerAliveAsync(fence: PiSubagentLaunchFence): Promise<boolean> {
   if (isProcessAlive(fence.hostPid) === false) return false;
   if (fence.hostStartTimeSec === undefined) return true;
   const startTimeSec = fence.hostPid === process.pid
     ? ownProcessStartTimeSec()
-    : probeProcessStartTimeSec(fence.hostPid, Date.now());
+    : await readProcessStartTimeSecAsync(fence.hostPid);
   if (startTimeSec === null) return true;
   return Math.abs(startTimeSec - fence.hostStartTimeSec) <= OWNER_START_TIME_TOLERANCE_SEC;
 }
@@ -521,6 +522,10 @@ function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | unde
     const cacheWrite = finiteNonNegative(seg.cacheWrite) ? seg.cacheWrite : 0;
     const cost = finiteNonNegative(seg.cost) ? seg.cost : 0;
     const model = typeof seg.model === 'string' && seg.model.trim() ? seg.model.trim() : undefined;
+    const requestedAt =
+      typeof seg.requestedAt === 'number' && Number.isFinite(seg.requestedAt) && seg.requestedAt > 0
+        ? seg.requestedAt
+        : undefined;
     segments.push({
       id: seg.id.trim(),
       ...(model ? { model } : {}),
@@ -529,6 +534,7 @@ function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | unde
       cacheRead,
       cacheWrite,
       cost,
+      ...(requestedAt !== undefined ? { requestedAt } : {}),
     });
   }
   return segments;
@@ -800,11 +806,10 @@ export async function killVerifiedPiSubagentRunner(status: PiSubagentRunStatus):
   if (presence === 'unverifiable') return false;
   const pid = status.runnerPid!;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+    await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], {
       windowsHide: true,
-      stdio: 'ignore',
       timeout: 5_000,
-    });
+    }).catch(() => undefined);
     try { process.kill(pid, 'SIGKILL'); } catch { }
   } else {
     try { process.kill(pid, 'SIGTERM'); } catch { }
@@ -1941,7 +1946,7 @@ async function acquirePiSubagentResumeClaim(
       if (code !== 'EEXIST') throw error;
     }
     const holder = await readSettledClaim();
-    if (holder && isOwnerInstanceAlive({
+    if (holder && await isOwnerInstanceAliveAsync({
       pid: holder.hostPid,
       ...(holder.hostStartTimeSec !== undefined ? { startTimeSec: holder.hostStartTimeSec } : {}),
     })) {

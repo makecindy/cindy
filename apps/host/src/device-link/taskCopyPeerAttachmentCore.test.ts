@@ -333,12 +333,12 @@ test('policy and protocol gates block private relay, encrypted-only, direct pref
   assert.equal(env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason, 'private-relay-active');
   await assert.rejects(
     () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
-    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false,
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_RELAY_BLOCKED' && err.retryable === false,
   );
   const syntheticRef = buildPeerAttachmentRef({ ticket: randomUUID(), size: 16, sha256: 'b'.repeat(64) });
   await assert.rejects(
     () => env.hostAlpha.discardTaskMigrationFile('device-beta', syntheticRef, { preSend: () => {} }),
-    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_UNSUPPORTED' && err.retryable === false
+    (err: unknown) => err instanceof TaskCopyPeerDiscardError && err.code === 'MIGRATION_RELAY_BLOCKED' && err.retryable === false
       && !err.peerExpires,
   );
 
@@ -346,8 +346,9 @@ test('policy and protocol gates block private relay, encrypted-only, direct pref
   assert.equal(env.hostAlpha.inspectTaskCopyPeerAttachmentPolicy('device-beta').blockedReason, 'private-relay-unreadable');
   await assert.rejects(
     () => env.hostAlpha.uploadTaskMigrationFile('device-beta', sample, { preSend: () => {}, signal: new AbortController().signal }),
-    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_UNSUPPORTED',
+    (err: unknown) => err instanceof TaskCopyPeerUploadError && err.code === 'MIGRATION_RELAY_BLOCKED',
   );
+  assert.equal(env.relay.frames.length, framesBeforeBadRef);
   await fs.rm(relayCfgPath, { force: true });
 
   await fs.writeFile(

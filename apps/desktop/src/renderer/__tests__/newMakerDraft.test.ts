@@ -3074,6 +3074,53 @@ describe('confirmed provider deletion default recovery', () => {
     },
   );
 
+  it('preserves custom modelGroup across applyAppDefaultModelSelection, readAppDefaultModelRoute, and reload for ACP-first routes', async () => {
+    const { store, scope } = await setup();
+    const acpRoute = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+      modelGroup: 'acp-first',
+    };
+    expect(store.applyAppDefaultModelSelection({
+      requestId: 'acp-group-1',
+      expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+      route: acpRoute,
+      ownerStamp: scope,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(store.getDraft().modelGroup).toEqual({ type: 'route', id: 'acp-first' });
+    expect(store.getDraft().pluginEngineSourcePinned).toBe(false);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(acpRoute);
+
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    expect(store.getDraft().modelGroup).toEqual({ type: 'route', id: 'acp-first' });
+    expect(store.getDraft().pluginEngineSourcePinned).toBe(false);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(acpRoute);
+
+    const standaloneAcp = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+    };
+    expect(store.applyAppDefaultModelSelection({
+      requestId: 'acp-standalone-2',
+      expectedRoute: store.readAppDefaultModelRoute(store.getDraft()),
+      expectedOverlay: { modelGroupId: 'acp-first', pluginModel: null },
+      route: standaloneAcp,
+      ownerStamp: scope,
+      expiresAt: Date.now() + 5000,
+    })).toBe(true);
+    expect(store.getDraft().modelGroup).toBeNull();
+    expect(store.getDraft().pluginEngineSourcePinned).toBe(true);
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(standaloneAcp);
+  });
+
   it('preserves legacy root sourcePinned on upgrade while respecting explicit false in the new format', async () => {
     const { store, scope } = await setup();
     const key = `${store.__STORAGE_KEY}:${scope.dataOwnerId}`;
@@ -3321,6 +3368,39 @@ describe('remote engine is a window-local choice', () => {
   });
 });
 
+describe('applyLocalBuiltinDraftRoute', () => {
+  it('leaves the remote computer and selects the local source even while its engine is being followed', () => {
+    draftStore.patchDraft({
+      deviceLinkDeviceId: 'desk-9',
+      deviceLinkDeviceName: 'Lab Mac',
+      workingDir: '/remote/repo',
+      agentDeviceId: 'desk-2',
+      agentDeviceName: 'Office Mac',
+    });
+    engineFollow.nextRemoteDraftEngine({
+      ownerId: null, deviceId: 'desk-9', currentVendor: draftStore.getDraft().vendor,
+      defaultsReady: false, selectedAgentKind: undefined,
+    });
+
+    draftStore.applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' });
+
+    const draft = draftStore.getDraft();
+    expect(draft).toMatchObject({
+      vendor: 'codex',
+      deviceLinkDeviceId: null,
+      deviceLinkDeviceName: null,
+      workingDir: null,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    });
+    expect(draft.lastByVendor.codex).toMatchObject({ model: 'gpt-6.2-sol', providerId: 'openai' });
+    expect(draftStore.isDraftSourcePinned(draft)).toBe(true);
+    expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
+    draftStore.__reloadForTest();
+    expect(draftStore.getDraft().vendor).toBe('codex');
+  });
+});
+
 describe('applyPluginEngineDraftRoute', () => {
   it('selects draft.pluginEngine, routes off remote/SSH locations, leaves cc prefs untouched, and clears mutually exclusive selections', () => {
     draftStore.patchVendorPrefs('cc', { model: 'claude-opus-5', providerId: 'anthropic', effort: 'high' });
@@ -3385,6 +3465,42 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(mode(remoteWorktreeProjectKey('device-b', '/project'))).toBe('main');
     expect(mode('/project')).toBe('main');
     expect(reloaded.getDraft().worktreeEnabled).toBe(false);
+  });
+
+  it.each(['main', 'immediate', 'on-demand'] as const)('restores the latest global %s mode for just one project', async globalMode => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('C:\\Work\\App\\', true, 'on-demand');
+    store.setProjectWorktreePreference('/second', false);
+    const other = await openSecondWindow();
+    other.setWorktreePreference(globalMode !== 'main', globalMode);
+    other.setProjectWorktreePreference('/third', true, 'on-demand');
+    store.resetProjectWorktreePreference('c:/work/app');
+    const draft = store.getDraft();
+    expect(draft.worktreeEnabledByProject).toEqual({ '/second': false, '/third': true });
+    expect(draft.worktreeOnDemandByProject).toEqual({ '/third': true });
+    expect(store.resolveProjectWorktreeMode(draft, 'C:/Work/App')).toBe(globalMode);
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode);
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/second')).toBe('main');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/third')).toBe('on-demand');
+    reloaded.setWorktreePreference(globalMode === 'main', 'immediate');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), 'C:/Work/App')).toBe(globalMode === 'main' ? 'immediate' : 'main');
+  });
+
+  it('follows changes from another window only after the project override is removed', async () => {
+    const store = await loadModule();
+    store.setProjectWorktreePreference('/repo', false);
+    const other = await openSecondWindow();
+    const sync = () => onStorage?.({ key: store.__STORAGE_KEY, newValue: memStorage.getItem(store.__STORAGE_KEY) } as StorageEvent);
+    other.setWorktreePreference(true, 'immediate');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('main');
+    other.resetProjectWorktreePreference('/repo/');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('immediate');
+    other.setWorktreePreference(true, 'on-demand');
+    sync();
+    expect(store.resolveProjectWorktreeMode(store.getDraft(), '/repo')).toBe('on-demand');
   });
 
   it('defaults to on-demand and preserves explicit on/off and per-project modes across reload', async () => {

@@ -68,6 +68,12 @@ export function settleContextSheetDrag(input: SettleContextSheetDragInput): Cont
   return 'half';
 }
 
+const THUMB_SELECT_HIT_MIN_SIZE = 44;
+
+export function selectHitClearsThumbCentre(thumbSize: number, hitSize: number, margin = 4): boolean {
+  return thumbSize - Math.max(hitSize, THUMB_SELECT_HIT_MIN_SIZE) >= thumbSize / 2 + margin;
+}
+
 function normalizePositiveDimension(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
 }

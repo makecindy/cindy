@@ -152,10 +152,18 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     const previous = route(kind, resourceId);
     if (previous?.memberId && !previous.retired) remember({ ...previous, retired: true });
   }
+  function seedPersisted(version: Version) {
+    load(version);
+    return ciphertexts.get(version) !== null;
+  }
+  function persistSeed(version: Version) {
+    const doc = load(version);
+    if (ciphertexts.get(version) === null) save(doc);
+  }
   function identity(version: Version) {
     return identityFromSeed('cindy-agent-net/sharing-business/2', load(version).seed, device);
   }
-  function business(target: AgentNetSharingRoute, options: { refuseRetired?: boolean } = {}) {
+  function business(target: AgentNetSharingRoute, options: { refuseRetired?: boolean; beforeSend?: () => void } = {}) {
     guardRoute(target);
     if (options.refuseRetired && target.retired) throw new Error('PERMISSION_DENIED');
     const doc = load(target.v);
@@ -167,15 +175,15 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       base: target.server, networkId: target.networkId, rootPublicKey: target.rootPublicKey, privateSharing: target.v === 3,
       ownerPinnedHttp: Boolean(member), assertCurrent: check, hash: bytes => createHash('sha256').update(bytes).digest(),
       signer: { identity: signer, random: async () => randomBytes(18).toString('base64url'), sign: async data => signature(signer.signingPrivateKey, data) },
-      fetch: (...args) => { check(); return net.fetch(...args); },
+      fetch: (...args) => { check(); options.beforeSend?.(); return net.fetch(...args); },
       memberAuthorization: member ? (method, path, body) => { check(); return member.header(method, path, body); } : undefined,
       getIdentityCard: nonce => net.identityCard(nonce, check),
     });
     return { client, member, identity: signer };
   }
-  async function request(target: AgentNetSharingRoute, path: string, options: SharingRequestOptions) {
+  async function request(target: AgentNetSharingRoute, path: string, options: SharingRequestOptions, beforeSend?: () => void) {
     check();
-    const { client } = business(target);
+    const { client } = business(target, beforeSend ? { beforeSend } : {});
     try {
       const value = await client.request(path, options);
       check();
@@ -201,6 +209,12 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       resourceId: target.resourceId, hostDeviceId: target.hostDeviceId, region: target.region, invitation }, target.server, net.app);
   }
 
+  function afterVaultChange<T>(write: () => T): T {
+    try { return write(); } catch (error) {
+      if (!(error instanceof Error && error.message === 'AGENT_NET_SHARING_VAULT_CHANGED')) throw error;
+      return write();
+    }
+  }
   function providerShareAliasPorts(legacy: ProviderShareApi, extra: HostProviderShareAliasExtras): ProviderShareAliasPorts {
     const kind = 'provider-share';
     const captureScope = extra.captureScope ?? (() => ({ isCurrent() {
@@ -221,11 +235,17 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       },
       alias: (category, id) => alias(kind, category, id),
       route: resourceId => route(kind, resourceId),
-      rememberService,
-      rememberHost: (resourceId, selected) => { remember({ ...selected, kind, resourceId, guest: undefined }); },
-      rememberAliases: (target, aliases: Aliases) => { remember({ ...target, aliases: { ...target.aliases, ...aliases } }); },
-      rememberGuest,
-      retireGuest: resourceId => retireGuest(kind, resourceId),
+      rememberService: selected => afterVaultChange(() => rememberService(selected)),
+      rememberHost: (resourceId, selected) => afterVaultChange(() => { remember({ ...selected, kind, resourceId, guest: undefined }); }),
+      rememberAliases: (target, aliases: Aliases) => afterVaultChange(() => {
+        const latest = route(kind, target.resourceId) ?? target;
+        const merged: Aliases = { ...latest.aliases };
+        for (const category of Object.keys(aliases) as (keyof Aliases)[])
+          merged[category] = [...new Set([...latest.aliases?.[category] ?? [], ...aliases[category] ?? []])];
+        remember({ ...latest, aliases: merged });
+      }),
+      rememberGuest: (target, memberId) => afterVaultChange(() => rememberGuest(target, memberId)),
+      retireGuest: resourceId => afterVaultChange(() => retireGuest(kind, resourceId)),
       forgetMember: (memberId, target) => extra.forgetMember?.(memberId, target),
       captureMemberCommit: (memberId, target) => {
         if (extra.captureMemberCommit) return extra.captureMemberCommit(memberId, target);
@@ -240,5 +260,5 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
   }
 
   return { routes, route, alias, services, remember, rememberService, rememberGuest, retireGuest, pinnedMember, ownsRoute,
-    identity, business, request, invitationRoute, linkFor, providerShareAliasPorts };
+    seedPersisted, persistSeed, identity, business, request, invitationRoute, linkFor, providerShareAliasPorts };
 }

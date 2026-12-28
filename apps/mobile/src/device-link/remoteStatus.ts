@@ -1,3 +1,4 @@
+import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { remoteInputRefusal } from '@cindy/device-link';
 import {
   formatRemoteError as formatRemoteErrorShared,
@@ -62,6 +63,7 @@ export function connectionHealthCopy(input: {
   status: DeviceLinkStatus;
   issue: DeviceLinkConnectionIssue | null;
   deviceDisconnected?: boolean;
+  deviceSlow?: boolean;
   deviceUnresponsive?: boolean;
 }): { title: string; hint: string } | null {
   if (input.network === 'unavailable') return null;
@@ -74,6 +76,7 @@ export function connectionHealthCopy(input: {
   if (input.deviceDisconnected) {
     return { title: i18n.t('deviceLink.cachedHistory.title'), hint: i18n.t('deviceLink.cachedHistory.hint') };
   }
+  if (input.deviceSlow) return { title: i18n.t('deviceLink.slow.title'), hint: i18n.t('deviceLink.slow.hint') };
   return null;
 }
 
@@ -130,6 +133,8 @@ function localizedRuntimeErrorCopy(error: unknown): string | null {
   const formatted = typeof error === 'string' ? error : formatRemoteErrorShared(error);
   if (formatted.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED');
   if (formatted.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_MEMBER_BUDGET_PAUSED');
+  const attachmentKey = attachmentTransferErrorI18nKey(formatted);
+  if (attachmentKey) return i18n.t(attachmentKey);
   const agentCode = parseAgentErrorCode(formatted)?.code;
   if (agentCode && i18n.exists(`session.remoteError.${agentCode}`)) return i18n.t(`session.remoteError.${agentCode}`);
   if (formatted.includes('DEVICE_OFFLINE')) return i18n.t('session.menu.aiRenameOffline');

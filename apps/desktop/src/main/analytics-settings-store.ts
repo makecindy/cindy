@@ -1,4 +1,7 @@
-import { applyAnalyticsSetting, createAnalyticsPreferenceStore, DEFAULTS, MAX_SETTINGS_BYTES, normalize, type AnalyticsSettings } from './analyticsPreferenceStoreCore.js';
+import {
+  ANALYTICS_DEV_REPORTING_ENV, analyticsConsentGranted, applyAnalyticsSetting, createAnalyticsPreferenceStore, DEFAULTS,
+  isAnalyticsReportingBuild, MAX_SETTINGS_BYTES, normalize, type AnalyticsSettings,
+} from './analyticsPreferenceStoreCore.js';
 export type { AnalyticsSettings } from './analyticsPreferenceStoreCore.js';
 
 import { app } from 'electron';
@@ -32,6 +35,7 @@ const store = createAnalyticsPreferenceStore(settingsFilePath, log);
 
 type RecordProbe = 'none' | 'valid' | 'invalid';
 let recordProbe: RecordProbe | null = null;
+let lastRefreshInvalid = false;
 
 const BOOLEAN_FIELDS = [
   'privacyConsentAccepted',
@@ -46,8 +50,12 @@ function parseAnalyticsRecord(fileContent: string): Record<string, unknown> | nu
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
+  return analyticsRecord(parsed);
+}
+
+function analyticsRecord(raw: unknown): Readonly<Record<string, unknown>> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
   if (Object.keys(obj).length === 0) return null;
   for (const field of BOOLEAN_FIELDS) {
     if (field in obj && typeof obj[field] !== 'boolean') return null;
@@ -93,6 +101,7 @@ function probeRecordOnce(): RecordProbe {
 
 function refreshProbeAfterWrite(): void {
   recordProbe = store.readState().isCustomized ? 'valid' : 'none';
+  lastRefreshInvalid = false;
 }
 
 export function isAnalyticsConsentRecordReadable(): boolean {
@@ -107,12 +116,14 @@ export function readAnalyticsSettings(): AnalyticsSettings {
 
 export function refreshAnalyticsSettingsFromDisk(): void {
   probeRecordOnce();
+  lastRefreshInvalid = probeSettingsFileNow() === 'invalid';
   store.invalidateIfChanged();
 }
 
 export function acknowledgeConsent(): void {
   store.invalidateIfChanged();
   recordProbe = probeSettingsFileNow();
+  lastRefreshInvalid = recordProbe === 'invalid';
   if (recordProbe !== 'valid' || !store.read().privacyConsentAccepted) throw new Error('Consent receipt unavailable');
 }
 
@@ -121,13 +132,13 @@ export function readAnalyticsSettingsState(): OverrideSettingsState<AnalyticsSet
   return store.readState();
 }
 
-const DEV_REPORTING_ENV = 'XDT_TAPDB_DEV';
+const DEV_REPORTING_ENV = ANALYTICS_DEV_REPORTING_ENV;
 
 let buildGateLogged = false;
 
 export function isReportingBuild(): boolean {
   if (app.isPackaged === true) return true;
-  const devOptIn = process.env[DEV_REPORTING_ENV] === '1';
+  const devOptIn = isAnalyticsReportingBuild(false, process.env);
   if (!buildGateLogged) {
     buildGateLogged = true;
     log.info('analytics build gate evaluated', { packaged: false, devOptIn });
@@ -136,10 +147,15 @@ export function isReportingBuild(): boolean {
 }
 
 export function isAnalyticsAllowed(): boolean {
-  probeRecordOnce();
+  if (probeRecordOnce() === 'invalid' || lastRefreshInvalid) return false;
   if (!isReportingBuild()) return false;
-  const value = store.read();
-  return value.privacyConsentAccepted && value.analyticsEnabled;
+  return analyticsConsentGranted(store.read());
+}
+
+export function isAnalyticsAllowedInMemory(): boolean {
+  if (recordProbe !== 'valid' || lastRefreshInvalid || !isReportingBuild()) return false;
+  const record = analyticsRecord(store.readCachedOverrides());
+  return record?.privacyConsentAccepted === true && (record.analyticsEnabled ?? DEFAULTS.analyticsEnabled) === true;
 }
 
 export function readCompanyTokenReportingPreference(): boolean | null {
@@ -208,6 +224,7 @@ export function clearAnalyticsEnabledOverride(): AnalyticsSettings {
 export function resetAnalyticsSettings(): AnalyticsSettings {
   const value = store.reset();
   recordProbe = 'none';
+  lastRefreshInvalid = false;
   return value;
 }
 
@@ -219,6 +236,7 @@ export const __testing = {
   classifyAnalyticsContent,
   resetProbe(): void {
     recordProbe = null;
+    lastRefreshInvalid = false;
   },
   probe: () => recordProbe,
 };

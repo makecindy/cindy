@@ -5,15 +5,22 @@ import { shell } from 'electron';
 import { getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import { isBinaryVersionNotOlder, probeBinaryVersion } from '../agent-binaries/binary-version-probe.js';
-import { defaultPtySpawn } from '../terminal/ptyFactory.js';
+import { defaultPtySpawn, killWindowsPty, releaseWindowsPtyOnDispose, releaseWindowsPtyOnExit } from '../terminal/ptyFactory.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile.js';
 import { ensureCliProxyBridge } from './cli-proxy-bridge.js';
+import { desktopMakerLogger } from './logger-adapter.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 
 const MINIMUM_VERSION = '1.9.0';
 const loginTimeoutMs = 5 * 60_000;
+const log = desktopMakerLogger.child('pi-google-ai-ultra');
 let activeLogin: AbortController | undefined;
+
+function diagnosticCode(err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unexpected_error';
+}
 
 function ownerDirectory(): string | undefined {
   if (isAppSessionBoundaryPending() || !getActiveAppSession().dataOwnerId) return undefined;
@@ -150,23 +157,44 @@ function runLogin(
 ): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
+    const isWindows = os.platform() === 'win32';
     const terminal = defaultPtySpawn(binary, ['auth', 'login', PI_GOOGLE_AI_ULTRA_PROVIDER, '--no-browser'], {
       cwd: dir, cols: 8192, rows: 24,
+      ...(isWindows ? { useConptyDll: true } : {}),
       env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_OFFLINE: '1', NO_COLOR: '1',
         ...(proxy ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {}) },
     });
+    if (isWindows) releaseWindowsPtyOnExit(terminal);
     let pending = '';
     let opened = false;
-    const cancel = () => {
-      try { terminal.kill('SIGKILL'); } catch { }
-      finish(false);
-    };
-    const finish = (ok: boolean) => {
+    let settled = false;
+    const finish = (ok: boolean, terminate = false) => {
+      if (settled) return;
+      settled = true;
       output.dispose();
       exited.dispose();
       signal.removeEventListener('abort', cancel);
+      if (terminate) {
+        try {
+          if (isWindows) killWindowsPty(terminal);
+          else terminal.kill('SIGKILL');
+        } catch (err) {
+          const code = diagnosticCode(err);
+          if (code !== 'ESRCH') {
+            log.warn('pi_google_ai_ultra_login', { stage: 'terminate_pty', code });
+          }
+        }
+      }
+      if (isWindows) {
+        try {
+          releaseWindowsPtyOnDispose(terminal);
+        } catch (err) {
+          log.warn('pi_google_ai_ultra_login', { stage: 'dispose_windows_pty', code: diagnosticCode(err) });
+        }
+      }
       resolve(ok);
     };
+    const cancel = () => finish(false, true);
     const output = terminal.onData(chunk => {
       if (opened || signal.aborted) return;
       const lines = (pending + chunk).split(/\r?\n/);
@@ -180,7 +208,7 @@ function runLogin(
         break;
       }
     });
-    const exited = terminal.onExit(({ exitCode }) => finish(exitCode === 0 && opened));
+    const exited = terminal.onExit(({ exitCode }) => finish(!signal.aborted && exitCode === 0 && opened));
     signal.addEventListener('abort', cancel, { once: true });
   });
 }
@@ -213,7 +241,7 @@ export async function loginPiGoogleAiUltra(
       fs.writeFileSync(credential, JSON.stringify({ [PI_GOOGLE_AI_ULTRA_PROVIDER]: localLogin }), {
         mode: 0o600, flag: 'wx',
       });
-    } else if (!await runLogin(binary, directory, signal, onBrowserUrl, proxy) || !isCurrent()) {
+    } else if (!await runLogin(binary, directory, signal, onBrowserUrl, proxy) || signal.aborted || !isCurrent()) {
       return { ok: false, reason: controller.signal.aborted || !isCurrent() ? 'login_cancelled' : 'pi_login_failed' };
     }
     if (!hasCredential(credential)) return { ok: false, reason: 'pi_login_failed' };
@@ -237,6 +265,8 @@ export async function loginPiGoogleAiUltra(
   } finally {
     stopObservingSession?.();
     activeLogin = undefined;
-    if (directory && !committed) await fs.promises.rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    if (directory && !committed) {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => undefined);
+    }
   }
 }

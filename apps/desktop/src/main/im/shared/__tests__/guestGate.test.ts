@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -15,8 +16,9 @@ vi.mock('../../../logger', () => ({
 }));
 vi.mock('../chatSources', () => ({ imChatSource: () => null, locallyUsedImChats: async () => [] }));
 
-const { createPersonalGuestGate, __testing } = await import('../guestGate');
+const { createPersonalGuestGate, imChatMemberSettingsBotId, imCompanionChatSettingsBotId, __testing } = await import('../guestGate');
 const { readImChatSettings, writeImChatSettings, __testing: storeTesting } = await import('../chatSettingsStore');
+const { writePersonalChannelChoice } = await import('../personalChannelStore');
 
 function event(speakerIsOwner: boolean, chatId = 'oc_g1'): IMMessageEvent {
   return {
@@ -43,6 +45,18 @@ afterEach(async () => {
 });
 
 describe('personal guest gate', () => {
+  it('derives companion settings keys from an explicit root and keeps the default root behavior', async () => {
+    const otherRoot = path.join(h.root, 'other-root');
+    const key = (botId: string, buddy: string) =>
+      'companion.' + createHash('sha256').update(JSON.stringify([botId, buddy])).digest('hex');
+    writePersonalChannelChoice('feishu', { companionBotId: 'buddy-b' }, otherRoot);
+    expect(imCompanionChatSettingsBotId('feishu', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-b'));
+    expect(imChatMemberSettingsBotId('feishu', 'cli_bot', otherRoot)).toBe(key('cli_bot', 'buddy-b'));
+    expect(imChatMemberSettingsBotId('telegram', 'cli_bot', otherRoot)).toBe('cli_bot');
+    expect(imCompanionChatSettingsBotId('feishu', 'cli_bot')).toBe('cli_bot');
+    expect(imChatMemberSettingsBotId('feishu', 'cli_bot')).toBe('cli_bot');
+  });
+
   it('没勾「群成员也能提问」的群不回答成员', async () => {
     const gate = createPersonalGuestGate('feishu', () => 'paused');
     expect(await gate.admit(event(false), vi.fn())).toBe(false);
@@ -73,5 +87,32 @@ describe('personal guest gate', () => {
     gate.ownerSpoke(event(true));
     for (let i = 0; i < 9; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('按群调高上限: 问满该群的次数才暂停, 其他群仍是 10 次', async () => {
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true, memberLimit: 30 }, null);
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g2', { members: true }, null);
+    const gate = createPersonalGuestGate('feishu', () => 'paused');
+    const notify = vi.fn(async () => {});
+    for (let i = 0; i < 29; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
+    expect(await gate.admit(event(false), notify)).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(await gate.admit(event(false), notify)).toBe(false);
+
+    for (let i = 0; i < 10; i += 1) expect(await gate.admit(event(false, 'oc_g2'), notify)).toBe(true);
+    expect(await gate.admit(event(false, 'oc_g2'), notify)).toBe(false);
+  });
+
+  it('设为不限的群不会自动暂停, 但没开放成员提问时仍不回答', async () => {
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true, memberLimit: 0 }, null);
+    const gate = createPersonalGuestGate('feishu', () => 'paused');
+    const notify = vi.fn(async () => {});
+    for (let i = 0; i < 120; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
+    expect(readImChatSettings('feishu', 'cli_bot', 'oc_g1')?.membersPaused).toBe(false);
+
+    writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: false }, null);
+    expect(await gate.admit(event(false), notify)).toBe(false);
   });
 });

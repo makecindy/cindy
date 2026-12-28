@@ -107,6 +107,7 @@ try {
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
     protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
+    relocationSelections: true,
     entries: HOST_IPC_ROUTE_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
   for (const entry of HOST_IPC_NATIVE_INTERNAL_ENTRIES) {
@@ -159,6 +160,7 @@ try {
     ['local-db:sessions:project-archive', [{ directory: '/e2e', operation: 'apply', action: 'archive' }]],
     ['local-db:session-share:cancel', [{ draftId: 'e2e-draft' }]],
     ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]],
+    ['local-db:session-share:export', [{ start: true, sessionId: 'e2e-session' }]],
     ['local-db:session-share:inspect', [{ start: true }]],
     ['local-db:session-share:unlock', [{ draftId: 'e2e-draft', password: 'e2e-secret' }]],
     ['maker:compact-session', ['e2e-session', 'Keep the decision']],
@@ -325,8 +327,9 @@ try {
     const foreign = { isDestroyed: () => false, webContents: { id: 2 } };
     for (const window of [null, foreign]) {
       installSessionShareWindow({ window: () => window, owner: () => 'e2e-owner', fileTypeName: 'Share',
-        dialog: { showOpenDialog: () => assert.fail('the picker must not open without the original window') } });
-      for (const [channel, args] of [['local-db:session-share:inspect', [{}]], ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]]]) {
+        dialog: { showOpenDialog: () => assert.fail('the picker must not open without the original window'),
+          showSaveDialog: () => assert.fail('the save panel must not open without the original window') } });
+      for (const [channel, args] of [['local-db:session-share:export', [{ sessionId: 'e2e-session' }]], ['local-db:session-share:inspect', [{}]], ['local-db:session-share:commit', [{ draftId: 'e2e-draft', workingDir: profile }]]]) {
         await assert.rejects(invokeSessionShareImport(event, { id: 'e2e-document', signal: new AbortController().signal }, channel, args,
           body => { forwarded.push(body); return pinnedProxy.invoke(registry.get(channel), [body]); }), { code: 'PERMISSION_DENIED' }, channel);
       }
@@ -334,14 +337,18 @@ try {
     assert.deepEqual(forwarded, []);
     assert.equal(sent.length, requestsBefore);
   }
-  const upgradedScheduleChannels = new Set([
+  const upgradedV2Channels = new Set([
+    'local-db:messages:nav-index',
+    'maker:model-compaction:set', 'maker:model-context-limit:get',
+    'maker:model-context-limit:reset', 'maker:model-context-limit:set',
+    'maker:model-price-override:get', 'maker:model-price-override:reset', 'maker:model-price-override:set',
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
     'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
     ...forwardedEntries.map(entry => {
-      const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
+      const channel = upgradedV2Channels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),
   ]);
@@ -360,7 +367,7 @@ try {
   assert.equal(sent.length, requestsBeforeRefresh, 'provider refresh waits for a native window connection');
 
   sent.length = 0;
-  const legacyScheduleProxy = createHostIpcProxy({
+  const legacyV2Proxy = createHostIpcProxy({
     baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, readOwner: signedOut,
     applyAuthState: () => undefined,
     fetch: async (url, init) => {
@@ -369,19 +376,19 @@ try {
       const manifest = await response.json();
       return Response.json({
         ...manifest,
-        entries: manifest.entries.filter(entry => !upgradedScheduleChannels.has(entry.channel.replace(/:v2$/, ''))
+        entries: manifest.entries.filter(entry => !upgradedV2Channels.has(entry.channel.replace(/:v2$/, ''))
           || !entry.channel.endsWith(':v2')),
       });
     },
   });
-  for (const channel of upgradedScheduleChannels) {
-    await assert.rejects(legacyScheduleProxy.invoke(registry.get(channel), ['e2e-session']), {
+  for (const channel of upgradedV2Channels) {
+    await assert.rejects(legacyV2Proxy.invoke(registry.get(channel), ['e2e-session']), {
       code: 'PRECONDITION_FAILED',
     }, channel);
   }
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
-    ...[...upgradedScheduleChannels].map(channel => ({
+    ...[...upgradedV2Channels].map(channel => ({
       path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)),
     })),
   ]);

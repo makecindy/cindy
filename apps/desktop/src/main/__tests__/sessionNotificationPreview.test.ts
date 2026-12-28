@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../localDb/client/DbClient';
 import { setCurrentDbClient, clearCurrentDbClient } from '../localDb/client/current';
 import {
+  configureSessionNotificationPreviewHostReader,
   readBotNotificationIdentity,
   readScheduleNotificationTeammate,
   readSessionNotificationPreview,
@@ -26,7 +27,11 @@ beforeEach(() => {
   client = { drizzle: db } as unknown as DbClient;
   setCurrentDbClient(client, 'test-user');
 });
-afterEach(() => { clearCurrentDbClient(client); sqlite.close(); });
+afterEach(() => {
+  configureSessionNotificationPreviewHostReader(null);
+  clearCurrentDbClient(client);
+  sqlite.close();
+});
 function add(id: string, role: string, content: string, createdAt: number, meta = {}) {
   sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, id, 'main', role, content, createdAt, JSON.stringify(meta));
 }
@@ -132,4 +137,114 @@ it('resolves schedule teammate identity from botId, linked session, canonical wo
     sessionId: 'sched-ambiguous',
     workingDir: '/tmp/shared-dir',
   })).toBeUndefined();
+});
+
+it('resolves teammate identity and avatar for companion DM thread and routine sessions while skipping archived links', async () => {
+  const db = drizzle(sqlite);
+  db.update(botProfiles).set({ avatar: 'cindy://avatar/preset/cindy' }).run();
+  db.insert(sessions).values([
+    { id: 'thread-1', createdAt: 0, updatedAt: 0, source: 'bot', activeTurnStartedAt: 100, lastTurnEndedAt: 200 },
+    { id: 'routine-1', createdAt: 0, updatedAt: 0, source: 'bot', activeTurnStartedAt: 100, lastTurnEndedAt: 200 },
+    { id: 'archived-thread', createdAt: 0, updatedAt: 0, source: 'bot', activeTurnStartedAt: 100, lastTurnEndedAt: 200 },
+  ]).run();
+  db.insert(botSessionLinks).values([
+    { id: 'link-thread', createdAt: 0, sessionId: 'thread-1', botId: 'bot-1', role: 'thread' },
+    { id: 'link-routine', createdAt: 0, sessionId: 'routine-1', botId: 'bot-1', role: 'routine' },
+    { id: 'link-archived', createdAt: 0, sessionId: 'archived-thread', botId: 'bot-1', role: 'thread', archivedAt: 150 },
+  ]).run();
+  sqlite.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('t-msg', 't-msg', 'thread-1', 'assistant', '话题已处理完成', 150, JSON.stringify({ turnCompleted: true }));
+
+  expect(await readSessionNotificationPreview('thread-1')).toEqual({
+    teammateName: 'Cindy',
+    teammateBotId: 'bot-1',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+    linkToTeammate: false,
+    reply: { clientId: 't-msg', text: '话题已处理完成' },
+    eventId: 'turn:100:200',
+  });
+  expect(await readSessionNotificationPreview('routine-1', false, true)).toEqual({
+    teammateName: 'Cindy',
+    teammateBotId: 'bot-1',
+    teammateAvatar: { kind: 'preset', value: 'cindy' },
+    linkToTeammate: false,
+    eventId: 'turn:100:200',
+  });
+  expect(await readSessionNotificationPreview('archived-thread', false, true)).toEqual({
+    eventId: 'turn:100:200',
+  });
+});
+
+it('reads companion identity, avatar, and reply preview from the Host reader in hostClientMode when no local DbClient exists', async () => {
+  clearCurrentDbClient(client);
+  let replyContent: unknown = '已经帮你整理好了';
+  configureSessionNotificationPreviewHostReader({
+    async readSession(sessionId) {
+      if (sessionId !== 'host-thread' && sessionId !== 'host-main') return null;
+      return {
+        id: sessionId,
+        source: 'bot',
+        activeTurnStartedAt: 500,
+        lastTurnEndedAt: 600,
+        clearedAt: null,
+      };
+    },
+    async listBots() {
+      return [{
+        id: 'bot-host',
+        name: 'Mochi',
+        avatar: 'cindy://avatar/preset/dash',
+        status: 'active',
+        canonicalSessionId: 'host-main',
+        workingDir: '/tmp/owners/o1/bots/bot-host/workspace',
+        sessions: [
+          { id: 'host-main', role: 'canonical' },
+          { id: 'host-thread', role: 'thread' },
+        ],
+      }];
+    },
+    async listMessages(sessionId) {
+      if (sessionId !== 'host-thread' && sessionId !== 'host-main') return [];
+      return [{
+        clientId: 'host-reply-1',
+        role: 'assistant',
+        content: replyContent,
+        createdAt: new Date(550).toISOString(),
+        agentMeta: { turnCompleted: true },
+      }];
+    },
+  });
+
+  expect(await readSessionNotificationPreview('host-main')).toEqual({
+    teammateName: 'Mochi',
+    teammateBotId: 'bot-host',
+    teammateAvatar: { kind: 'preset', value: 'dash' },
+    reply: { clientId: 'host-reply-1', text: '已经帮你整理好了' },
+    eventId: 'turn:500:600',
+  });
+  expect(await readSessionNotificationPreview('host-thread')).toEqual({
+    teammateName: 'Mochi',
+    teammateBotId: 'bot-host',
+    teammateAvatar: { kind: 'preset', value: 'dash' },
+    linkToTeammate: false,
+    reply: { clientId: 'host-reply-1', text: '已经帮你整理好了' },
+    eventId: 'turn:500:600',
+  });
+  for (const jsonText of ['{"result":"ok"}', '[1,2,3]', 'true']) {
+    replyContent = jsonText;
+    expect((await readSessionNotificationPreview('host-thread')).reply).toEqual({
+      clientId: 'host-reply-1',
+      text: jsonText,
+    });
+  }
+  expect(await readBotNotificationIdentity('bot-host')).toEqual({
+    teammateBotId: 'bot-host',
+    teammateAvatar: { kind: 'preset', value: 'dash' },
+  });
+  expect(await readScheduleNotificationTeammate({
+    sessionId: 'host-thread',
+  })).toEqual({
+    teammateBotId: 'bot-host',
+    teammateAvatar: { kind: 'preset', value: 'dash' },
+  });
 });

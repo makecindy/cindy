@@ -21,6 +21,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
       const table: Record<string, string> = {
         'modelGroups.picker.mergedLabel': `${o.name} · Route (${o.count})`,
         'modelGroups.balance.cycleRemaining': `Cycle ${o.percent}%`,
+        'quotaCard.resetIn': `quotaCard.resetIn ${o.duration}`,
         'newChat.modelSelector.modelListAria': 'Models',
         'newChat.modelSelector.options': 'Options',
         'newChat.modelSelector.search.placeholderAll': 'Search models',
@@ -126,6 +127,7 @@ import {
   resolveActivePluginEngine,
   resolvePluginEngineSessionSwitchEffort,
   visiblePluginEngineChoices,
+  type PluginEngineSelection,
 } from '@/lib/pluginEngineSelection';
 import {
   pluginEngineFavoriteConfig,
@@ -136,7 +138,7 @@ import {
   addModelFavorite,
   listModelFavorites,
 } from '@/state/modelFavorites';
-import { listRecentModels } from '@/state/recentModels';
+import { __resetForTest as resetRecentModelsForTest, listRecentModels, recordRecentModel } from '@/state/recentModels';
 import { agentDeviceFavoriteSource, PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerShareFavoriteSource } from '@cindy/device-link';
 import { engineIconKindOf } from '@/components/sidebar/VendorIcon';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -161,7 +163,7 @@ import { installedGhostStoragePart } from '../../../../shared/pluginIdentity';
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import { createIpcError } from '../../../../shared/ipc-errors';
-import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
+import { BUILTIN_PROVIDERS, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 const modes: PluginEngineView['permissionModes'] = [
   { id: 'ask', displayName: 'Ask' },
@@ -234,6 +236,7 @@ const showFavorites = () => {
 afterEach(() => {
   cleanup();
   resetModelFavoritesForTest();
+  resetRecentModelsForTest();
 });
 
 it('reads the selected computer once and discards a former account’s directory reply', async () => {
@@ -1013,6 +1016,308 @@ describe('host-routed plugin engine trigger', () => {
     const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Model details unavailable' });
     expect(trigger.textContent).not.toContain(grokId);
   });
+
+  const hostRoutedFlyoutProvider = (): ProviderView => ({
+    ...source('xai', { ...row(grokId, 'Grok 4.7'), efforts: ['low', 'high'], defaultEffort: 'high' }, 'builtin'),
+    auth: { method: 'oauth', native: 'xai' },
+    models: {
+      codex: [
+        { ...row(grokId, 'Grok 4.7'), efforts: ['low', 'high'], defaultEffort: 'high' },
+        { ...row('grok-small', 'Grok Small'), efforts: ['low', 'high'], defaultEffort: 'high' },
+      ],
+    },
+  });
+
+  it('shows a saved Grok harness in its host provider favorites after reopening the picker', async () => {
+    const provider: ProviderView = {
+      ...BUILTIN_PROVIDERS.find(item => item.id === 'xai')!,
+      auth: { method: 'oauth', native: 'xai' }, connected: true,
+    };
+    const otherAccount = { ...provider, id: 'xai-second', name: 'Second xAI', source: 'user' as const };
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const onSelect = vi.fn<(selection: PluginEngineSelection) => void>();
+    const onModelChange = vi.fn();
+    const openProvider = (active: PluginEngineSelection | null) => {
+      render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="high" vendorKey="pi"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider, otherAccount]} pluginEngines={{ engines: [view], active, onSelect }}
+      />);
+      fireEvent.click(document.querySelector('[data-rail-item="provider:xai"]')!);
+    };
+    const customize = async () => {
+      const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+      fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+      return within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    };
+    openProvider(null);
+    const options = await customize();
+    await act(async () => { fireEvent.click(options.getByRole('button', { name: 'Grok' })); });
+    const selected = onSelect.mock.calls[0]![0];
+    expect(selected.providerId).toBe(pluginEngineHostRoutedProviderId(view.key, provider.id));
+    cleanup();
+    openProvider(selected);
+    const activeOptions = await customize();
+    await act(async () => { fireEvent.click(activeOptions.getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({ providerId: selected.providerId, modelId: selected.modelId })]);
+    cleanup();
+    openProvider(null);
+    const favorites = screen.getByRole('group', { name: 'Favorites' });
+    const favorite = within(favorites).getByRole('option');
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledTimes(2);
+    expect(onSelect).toHaveBeenLastCalledWith({ providerId: selected.providerId, modelId: selected.modelId, effort: selected.effort });
+    expect(onModelChange).not.toHaveBeenCalled();
+    fireEvent.click(document.querySelector('[data-rail-item="provider:xai-second"]')!);
+    expect(screen.getByRole('option', { name: /Grok 4\.7/ })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Favorites' })).toBeNull();
+  });
+
+  it('filters host-routed favorites by model brand without including a different computer', () => {
+    const provider: ProviderView = {
+      ...source('custom-host', row(grokId, 'Grok 4.7'), 'user'),
+      models: { codex: [row(grokId, 'Grok 4.7'), row('gpt-5.5', 'GPT'), row('gemini-3-pro', 'Gemini')] },
+    };
+    const providerId = pluginEngineHostRoutedProviderId(grok.key, provider.id);
+    const remote = { ...grok, deviceId: 'computer-b' };
+    addModelFavorite(pluginEngineFavoriteConfig({ providerId }, grokId, 'high')!);
+    addModelFavorite(pluginEngineFavoriteConfig({ providerId, deviceId: remote.deviceId }, grokId, 'low')!);
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="high" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[provider]} pluginEngines={{ engines: [grok, remote], active: null, onSelect: vi.fn() }}
+    />);
+    showFavorites();
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    fireEvent.click(document.querySelector('[data-rail-item="provider:custom-host"]')!);
+    fireEvent.click(document.querySelector('[data-picker-sub-tab="openai"]')!);
+    expect(screen.queryByRole('group', { name: 'Favorites' })).toBeNull();
+    fireEvent.click(document.querySelector('[data-picker-sub-tab="xai"]')!);
+    const favorites = screen.getByRole('group', { name: 'Favorites' });
+    expect(levelOf(within(favorites).getByRole('option'))).toBe('high');
+  });
+
+  it('saves the active host-routed plugin from the ordinary model flyout and reselects it after rebuild', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    function Picker({ active }: { active: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: active ? { providerId: routedProviderId, modelId: grokId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker active />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    expect(flyout.getByRole('button', { name: 'Grok' }).getAttribute('aria-pressed')).toBe('true');
+    const sliderValue = flyout.getByRole('slider').getAttribute('aria-valuetext');
+    expect(sliderValue).toBeTruthy();
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: routedProviderId, modelId: grokId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: sliderValue,
+    })]);
+    const [saved] = listModelFavorites();
+    expect(resolvePluginEngineFavorite(saved!, [view], { providers: [provider] })?.engine.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite({ ...saved!, modelId: 'grok-small' }, [view], { providers: [provider] })?.row.id).toBe('grok-small');
+    expect(resolvePluginEngineFavorite({ ...saved!, modelId: 'unknown-model' }, [view], { providers: [provider] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [{ ...view, deviceId: 'computer-b' }], { providers: [provider] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [{ ...view, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } }], { providers: [provider] })).toBeNull();
+    cleanup();
+    render(<Picker active={false} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /grok-4\.7/ });
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    expect(favorite.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort')).toBe(sliderValue);
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      providerId: routedProviderId, modelId: grokId, effort: sliderValue,
+    });
+    await act(async () => { fireEvent.click(within(favorite).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('saves the active host-routed plugin from the ordinary model row star', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    function Picker({ active }: { active: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: active ? { providerId: routedProviderId, modelId: grokId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker active />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: routedProviderId, modelId: grokId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: 'high',
+    })]);
+    cleanup();
+    render(<Picker active={false} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /grok-4\.7/ });
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      providerId: routedProviderId, modelId: grokId, effort: 'high',
+    });
+  });
+
+  it('does not show or dispatch a host-routed favorite after its host provider is removed', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    function Picker({ providers, active }: { providers: ProviderView[]; active: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+        providersOverride={providers}
+        pluginEngines={{ engines: [view], active: active ? { providerId: routedProviderId, modelId: grokId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker providers={[provider]} active />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    const [saved] = listModelFavorites();
+    expect(saved?.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite(saved!, [view], { providers: [] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved!, [view])).toBeNull();
+    cleanup();
+    render(<Picker providers={[]} active={false} />);
+    showFavorites();
+    expect(screen.queryByRole('option', { name: /grok-4\.7/ })).toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the ordinary flyout on the built-in favorite without an active plugin for that model', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    function Picker({ activeModelId }: { activeModelId: string | null }) {
+      return <ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: activeModelId ? { providerId: routedProviderId, modelId: activeModelId, effort: 'low' } : null, onSelect }}
+      />;
+    }
+    render(<Picker activeModelId={grokId} />);
+    showAllModels();
+    const small = screen.getByRole('option', { name: /Grok Small/ });
+    fireEvent.click(within(small).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok Small Options' }));
+    const sliderValue = flyout.getByRole('slider').getAttribute('aria-valuetext');
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: provider.id, modelId: 'grok-small', agent: 'codex', effort: sliderValue,
+    })]);
+    cleanup();
+    render(<Picker activeModelId={null} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /Grok Small/ });
+    await act(async () => { fireEvent.click(within(favorite).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('does not fall back to a built-in favorite while the active host-routed plugin is unavailable', async () => {
+    const view = { ...grok, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } as PluginEngineView['availability'] };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [view], active: { providerId: routedProviderId, modelId: grokId, effort: 'low' }, onSelect }}
+    />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    fireEvent.click(within(option).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Grok 4.7 Options' }));
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+  });
+
+  it('does not save a built-in favorite from the ordinary model row star while the active host-routed plugin is unavailable', async () => {
+    const view = { ...grok, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } as PluginEngineView['availability'] };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [view], active: { providerId: routedProviderId, modelId: grokId, effort: 'low' }, onSelect }}
+    />);
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+    expect(within(option).getByRole('button', { name: 'Add favorite' })).toBeTruthy();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+  });
+
+  it('saves a built-in favorite from the ordinary model row star for a model without the active host-routed plugin', async () => {
+    const view = { ...grok, iconDataUrl: DSH_ICON };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [view], active: { providerId: routedProviderId, modelId: grokId, effort: 'low' }, onSelect }}
+    />);
+    showAllModels();
+    const small = screen.getByRole('option', { name: /Grok Small/ });
+    await act(async () => { fireEvent.click(within(small).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: provider.id, modelId: 'grok-small', agent: 'codex', effort: 'high',
+    })]);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('saves a recent row star as the built-in recent configuration when a host-routed plugin is active (available: %s)', async (available) => {
+    const view = available ? { ...grok, iconDataUrl: DSH_ICON } : {
+      ...grok, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } as PluginEngineView['availability'],
+    };
+    const provider = hostRoutedFlyoutProvider();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    recordRecentModel({ providerId: provider.id, modelId: grokId, agent: 'codex', effort: 'low' }, 1000);
+    render(<ModelSelectorContent purpose="chat" modelId={grokId} effort="low" vendorKey="codex"
+      currentProviderId={provider.id} remoteAgent={undefined} onModelChange={vi.fn()} onEffortChange={vi.fn()}
+      providersOverride={[provider]}
+      pluginEngines={{ engines: [view], active: { providerId: routedProviderId, modelId: grokId, effort: 'low' }, onSelect }}
+    />);
+    showAllModels();
+    await act(async () => { fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":recent"]')!); });
+    const option = screen.getByRole('option', { name: /Grok 4\.7/ });
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: provider.id, modelId: grokId, agent: 'codex', effort: 'low',
+    })]);
+    expect(within(option).getByRole('button', { name: 'Remove favorite' })).toBeTruthy();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 });
 
 describe('BYOK host-routed plugin engine trigger', () => {
@@ -1179,6 +1484,52 @@ describe('BYOK host-routed plugin engine trigger', () => {
     expect(onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ providerId, modelId: sonnetId, effort: 'xhigh' }));
   });
 
+  it('saves the active host-routed plugin from a mixed model flyout and reselects it after rebuild', async () => {
+    const view = { ...droid, boundByokModels: { [byok.id]: [sonnetId] }, iconDataUrl: DSH_ICON };
+    const provider: ProviderView = {
+      ...byok,
+      models: { 'claude-code': [{ ...row(sonnetId, 'Mixed Sonnet'), efforts: ['medium', 'max'], defaultEffort: 'medium' }] },
+      byokPluginEngine: { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Factory Droid' },
+      byokPluginInstallState: 'installed',
+      byokPluginModels: [{
+        ...row(sonnetId, 'Mixed Sonnet'), efforts: ['low', 'high', 'xhigh'], defaultEffort: 'high',
+        byokPluginEngine: { wireProtocol: 'anthropic-messages' },
+      }],
+    };
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, byok.id);
+    function Picker({ bound }: { bound: boolean }) {
+      return <ModelSelectorContent purpose="chat" modelId={sonnetId} effort="medium" vendorKey="cc"
+        currentProviderId={byok.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines: [view], active: bound ? { providerId: routedProviderId, modelId: sonnetId, effort: 'xhigh' } : null, onSelect }}
+      />;
+    }
+    render(<Picker bound />);
+    showAllModels();
+    const mixed = screen.getByRole('option', { name: /Mixed Sonnet/ });
+    fireEvent.click(within(mixed).getByRole('button', { name: 'Customize' }));
+    const flyout = within(await screen.findByRole('group', { name: 'Mixed Sonnet Options' }));
+    expect(flyout.getByRole('slider').getAttribute('aria-valuetext')).toBe('xhigh');
+    await act(async () => { fireEvent.click(flyout.getByRole('button', { name: 'Add favorite' })); });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      providerId: routedProviderId, modelId: sonnetId, agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, effort: 'xhigh',
+    })]);
+    cleanup();
+    render(<Picker bound={false} />);
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: /Mixed Sonnet/ });
+    expect(within(favorite).getByText('xhigh')).toBeTruthy();
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({
+      providerId: routedProviderId, modelId: sonnetId, permissionMode: 'ask', effort: 'xhigh',
+    });
+  });
+
   it('does not restore hidden BYOK models as plugin-only rows', () => {
     const memberHidden = row('member-hidden-sonnet', 'Member-hidden Sonnet');
     const defaultHidden = { ...row('default-hidden-sonnet', 'Default-hidden Sonnet'), defaultEnabled: false };
@@ -1328,6 +1679,9 @@ describe('BYOK host-routed plugin engine trigger', () => {
       agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId,
     })]);
     expect(within(option).getByRole('button', { name: 'Remove favorite' })).toBeTruthy();
+    fireEvent.click(document.querySelector('[data-rail-item="provider:byok-claude-code"]')!);
+    const providerFavorites = screen.getByRole('group', { name: 'Favorites' });
+    expect(within(providerFavorites).getByRole('option', { name: /Bound Sonnet/ })).toBeTruthy();
     showFavorites();
     const favorite = () => screen.getByRole('option', { name: /Bound Sonnet/ });
     await act(async () => { fireEvent.click(favorite()); });
@@ -1356,6 +1710,178 @@ describe('BYOK host-routed plugin engine trigger', () => {
     await act(async () => { fireEvent.click(within(favorite()).getByRole('button', { name: 'Remove favorite' })); });
     expect(screen.queryByRole('option', { name: /Bound Sonnet/ })).toBeNull();
     expect(listModelFavorites()).toEqual([]);
+  });
+
+  it('keeps an unbound BYOK host-routed favorite selectable until its engine is unavailable', async () => {
+    const view: PluginEngineView = { ...droid, iconDataUrl: DSH_ICON };
+    const provider: ProviderView = {
+      ...byok,
+      access: { kind: 'managed' },
+      models: { 'claude-code': [{ ...row(sonnetId, 'Sonnet 5.5'), efforts: ['low', 'high'], defaultEffort: 'high' }] },
+    };
+    const routedProviderId = pluginEngineHostRoutedProviderId(view.key, provider.id);
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const makePicker = (engines: PluginEngineView[], active: { providerId: string; modelId: string; effort?: 'high' } | null) =>
+      <ModelSelectorContent purpose="chat" modelId={sonnetId} effort="high" vendorKey="cc"
+        currentProviderId={provider.id} remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[provider]}
+        pluginEngines={{ engines, active, onSelect }} />;
+    const mounted = render(makePicker([view], { providerId: routedProviderId, modelId: sonnetId, effort: 'high' }));
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Sonnet 5\.5/ });
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    expect(listModelFavorites()).toEqual([expect.objectContaining({
+      agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId, effort: 'high',
+    })]);
+    mounted.rerender(makePicker([view], null));
+    showFavorites();
+    const favorite = screen.getByRole('option', { name: new RegExp(sonnetId) });
+    expect(favorite.getAttribute('aria-disabled')).not.toBe('true');
+    expect(within(favorite).queryByText('Unavailable')).toBeNull();
+    expect(favorite.querySelector(`img[src="${DSH_ICON}"]`)).toBeTruthy();
+    await act(async () => { fireEvent.click(favorite); });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith({ providerId: routedProviderId, modelId: sonnetId, effort: 'high' });
+    expect(onModelChange).not.toHaveBeenCalled();
+    mounted.rerender(makePicker([{ ...view, availability: { state: 'unavailable', reason: 'not-installed', message: 'Missing' } }], null));
+    const unavailable = screen.getByRole('option', { name: new RegExp(sonnetId) });
+    expect(within(unavailable).getByText('Unavailable')).toBeTruthy();
+    expect(unavailable.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => { fireEvent.click(within(unavailable).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: 'unbound engine on plugin-only provider',
+      engines: () => [droid],
+      provider: (): ProviderView => ({ ...pluginOnlyProvider, access: { kind: 'managed' } }),
+    },
+    {
+      label: 'unbound engine after binding moved to another plugin',
+      engines: () => [droid, engine('other-droid:droid', 'Other Droid', {
+        byokModelRelay: true, hostModelRouting: { protocols: ['anthropic-messages'] }, boundByokModels: boundDroid.boundByokModels,
+      })],
+      provider: (): ProviderView => ({ ...pluginOnlyProvider, access: { kind: 'managed' } }),
+    },
+    {
+      label: 'disconnected normal BYOK provider',
+      engines: () => [droid],
+      provider: (): ProviderView => ({ ...byok, access: { kind: 'managed' }, connected: false }),
+    },
+    {
+      label: 'suspended normal BYOK provider',
+      engines: () => [droid],
+      provider: (): ProviderView => ({ ...byok, access: { kind: 'managed' }, suspended: true }),
+    },
+    {
+      label: 'revoked normal BYOK model',
+      engines: () => [droid],
+      provider: (): ProviderView => ({
+        ...byok,
+        access: { kind: 'managed' },
+        models: {
+          'claude-code': [{
+            ...row(sonnetId, 'Sonnet 5.5'),
+            upstreamAccess: { state: 'requires_application', reason: 'revoked' },
+          }],
+        },
+      }),
+    },
+  ])('keeps an unbound BYOK favorite unavailable for $label', async ({ engines, provider }) => {
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const initialProvider: ProviderView = { ...pluginOnlyProvider, access: { kind: 'managed' } };
+    const makePicker = (nextEngines: PluginEngineView[], nextProvider: ProviderView) => (
+      <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+        remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        providersOverride={[nextProvider]}
+        pluginEngines={{ engines: nextEngines, active: null, onSelect }} />
+    );
+    const mounted = render(makePicker([boundDroid], initialProvider));
+    showAllModels();
+    const option = screen.getByRole('option', { name: /Bound Sonnet/ });
+    await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+    showFavorites();
+    mounted.rerender(makePicker(engines(), provider()));
+    const favorite = screen.getByRole('option', { name: new RegExp(`${sonnetId}|Bound Sonnet`) });
+    expect(within(favorite).getByText('Unavailable')).toBeTruthy();
+    expect(favorite.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => {
+      fireEvent.click(favorite);
+      fireEvent.keyDown(favorite, { key: 'Enter' });
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onModelChange).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(favorite).getByRole('button', { name: 'Remove favorite' })); });
+    expect(listModelFavorites()).toEqual([]);
+  });
+
+  it.each([
+    { label: 'default-disabled normal BYOK model', defaultEnabled: false, memberHidden: false },
+    { label: 'member-hidden normal BYOK model', defaultEnabled: true, memberHidden: true },
+  ])('keeps an unbound BYOK favorite unavailable for $label', async ({ defaultEnabled, memberHidden }) => {
+    const onSelect = vi.fn();
+    const onModelChange = vi.fn();
+    const initialProvider: ProviderView = { ...pluginOnlyProvider, access: { kind: 'managed' } };
+    const nextProvider: ProviderView = {
+      ...byok,
+      access: { kind: 'managed' },
+      models: { 'claude-code': [{ ...row(sonnetId, 'Sonnet 5.5'), defaultEnabled }] },
+    };
+    const makePicker = (nextEngines: PluginEngineView[]) => (
+      <ModelSelectorContent purpose="chat" modelId="claude-opus-5" effort="high" vendorKey="cc"
+        remoteAgent={undefined} onModelChange={onModelChange} onEffortChange={vi.fn()}
+        pluginEngines={{ engines: nextEngines, active: null, onSelect }} />
+    );
+    catalog.push(initialProvider);
+    try {
+      const mounted = render(makePicker([boundDroid]));
+      showAllModels();
+      const option = screen.getByRole('option', { name: /Bound Sonnet/ });
+      await act(async () => { fireEvent.click(within(option).getByRole('button', { name: 'Add favorite' })); });
+      mounted.unmount();
+      catalog.splice(catalog.indexOf(initialProvider), 1, nextProvider);
+      if (memberHidden) visibility.hiddenModels.add(sonnetId);
+      render(makePicker([droid]));
+      showFavorites();
+      const favorite = screen.getByRole('option', { name: new RegExp(`${sonnetId}|Bound Sonnet`) });
+      expect(within(favorite).getByText('Unavailable')).toBeTruthy();
+      expect(favorite.getAttribute('aria-disabled')).toBe('true');
+      await act(async () => {
+        fireEvent.click(favorite);
+        fireEvent.keyDown(favorite, { key: 'Enter' });
+      });
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(onModelChange).not.toHaveBeenCalled();
+      await act(async () => { fireEvent.click(within(favorite).getByRole('button', { name: 'Remove favorite' })); });
+      expect(listModelFavorites()).toEqual([]);
+    } finally {
+      if (memberHidden) visibility.hiddenModels.delete(sonnetId);
+      const index = catalog.findIndex(item => item.id === byok.id);
+      if (index >= 0) catalog.splice(index, 1);
+    }
+  });
+
+  it('checks host-routed eligibility when resolving unbound BYOK plugin favorites', () => {
+    const routedProviderId = pluginEngineHostRoutedProviderId(droid.key, byok.id);
+    const saved = { uid: 'fav-byok', agent: PLUGIN_ENGINE_FAVORITE_WIRE_AGENT, providerId: routedProviderId, modelId: sonnetId };
+    const managedByok: ProviderView = { ...byok, access: { kind: 'managed' } };
+    const managedPluginOnly: ProviderView = { ...pluginOnlyProvider, access: { kind: 'managed' } };
+    expect(resolvePluginEngineFavorite(saved, [droid], { providers: [managedByok] })?.engine.providerId).toBe(routedProviderId);
+    expect(resolvePluginEngineFavorite(saved, [droid], { providers: [byok] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [droid], { providers: [managedPluginOnly] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [droid], { providers: [{ ...managedByok, connected: false }] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [droid], { providers: [{ ...managedByok, suspended: true }] })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [droid], {
+      providers: [{ ...managedByok, routing: { 'claude-code': { ...managedByok.routing!['claude-code']!, disabled: true } } }],
+    })).toBeNull();
+    expect(resolvePluginEngineFavorite(saved, [droid], {
+      providers: [{
+        ...managedByok,
+        models: { 'claude-code': [{ ...row(sonnetId, 'Sonnet 5.5'), upstreamAccess: { state: 'requires_application', reason: 'revoked' } }] },
+      }],
+    })).toBeNull();
   });
 
   it('opens the revoked bound plugin favorite guide by mouse and keyboard and allows removal', async () => {
@@ -2228,6 +2754,153 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  it('shows the enabled plugin account quota instead of the paused default in the session panel', async () => {
+    const now = Date.now();
+    const usage = (remainingPercent: number) => ({
+      updatedAt: now,
+      windows: [{ label: 'Gemini Models · weekly', remainingPercent, windowMinutes: 10080, models: ['gemini-4-neon'] }],
+    });
+    const reporting = engine('_root__cindy-antigravity-acp:agy', 'Antigravity', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    });
+    const previous = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async () => usage(15));
+    const invoke = vi.fn(async (_device: string, channel: string, args: { providerId: string }[]) => {
+      if (channel !== 'maker:subscription-accounts') return usage(15);
+      return {
+        providerId: args[0]?.providerId,
+        configured: true,
+        accounts: [
+          { id: 'default', paused: true, status: 'ready', running: 0, limit: 1, usage: { plugin: usage(15) } },
+          { id: 'second', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: usage(73) } },
+        ],
+      };
+    });
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage },
+      deviceLink: {
+        ...previous?.deviceLink,
+        invoke,
+        onRemotePush: () => () => {},
+        onStatusChanged: () => () => {},
+      },
+    } as unknown as typeof window.electronAPI;
+    try {
+      render(
+        React.createElement(ModelSelector, { purpose: 'chat',
+          modelId: 'gemini-4-neon',
+          effort: 'medium',
+          onModelChange: vi.fn(),
+          onEffortChange: vi.fn(),
+          deviceId: 'device-remote-host',
+          actualRoute: true,
+          remoteAgent: undefined,
+          pluginEngineSession: {
+            providerId: reporting.providerId,
+            engine: reporting,
+            engineName: reporting.name,
+            modelId: 'gemini-4-neon',
+            readCatalogue: vi.fn(),
+            onSelectModel: vi.fn(),
+          },
+        }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
+      expect(await screen.findByLabelText(/Gemini · 73%/)).toBeTruthy();
+      expect(screen.queryByLabelText(/Gemini · 15%/)).toBeNull();
+      expect(invoke).toHaveBeenCalledWith('device-remote-host', 'maker:subscription-accounts', [
+        { action: 'read', providerId: reporting.providerId },
+      ]);
+      expect(getPluginEngineUsage).not.toHaveBeenCalled();
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
+  it('advances the local clock for pooled account quotas in the session panel without re-fetching', async () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-11-23T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    const pooledUsage = {
+      updatedAt: baseNow,
+      windows: [
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 8, resetsAt: baseNow + 90_000, models: ['gemini-4-neon'] },
+        { label: 'Gemini Models · weekly', windowMinutes: 10080, remainingPercent: 73, resetsAt: baseNow + 3 * 3_600_000, models: ['gemini-4-neon'] },
+      ],
+    };
+    const reporting = engine('_root__cindy-antigravity-acp:clock', 'Antigravity', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    });
+    const previous = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async () => ({ updatedAt: baseNow, windows: [] }));
+    const invoke = vi.fn(async (_device: string, channel: string, args: { providerId: string }[]) => {
+      if (channel !== 'maker:subscription-accounts') return null;
+      return {
+        providerId: args[0]?.providerId,
+        configured: true,
+        accounts: [
+          { id: 'default', paused: true, status: 'ready', running: 0, limit: 1, usage: { plugin: { updatedAt: baseNow, windows: [] } } },
+          { id: 'second', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: pooledUsage } },
+        ],
+      };
+    });
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage },
+      deviceLink: {
+        ...previous?.deviceLink,
+        invoke,
+        onRemotePush: () => () => {},
+        onStatusChanged: () => () => {},
+      },
+    } as unknown as typeof window.electronAPI;
+    try {
+      render(
+        React.createElement(ModelSelector, { purpose: 'chat',
+          modelId: 'gemini-4-neon',
+          effort: 'medium',
+          onModelChange: vi.fn(),
+          onEffortChange: vi.fn(),
+          deviceId: 'device-remote-host',
+          actualRoute: true,
+          remoteAgent: undefined,
+          pluginEngineSession: {
+            providerId: reporting.providerId,
+            engine: reporting,
+            engineName: reporting.name,
+            modelId: 'gemini-4-neon',
+            readCatalogue: vi.fn(),
+            onSelectModel: vi.fn(),
+          },
+        }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
+      await act(async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+      const quotaButton = screen.getByLabelText(/Gemini · 73%/);
+      expect(quotaButton.querySelector('[data-quota-warning]')).toBeTruthy();
+
+      await act(async () => {
+        vi.advanceTimersByTime(95_000);
+      });
+      expect(screen.getByLabelText(/Gemini · 73%/).querySelector('[data-quota-warning]')).toBeNull();
+      const accountReads = invoke.mock.calls.filter(([, channel]) => channel === 'maker:subscription-accounts');
+      expect(accountReads).toEqual([
+        ['device-remote-host', 'maker:subscription-accounts', [{ action: 'read', providerId: reporting.providerId }]],
+      ]);
+      expect(getPluginEngineUsage).not.toHaveBeenCalled();
+    } finally {
+      window.electronAPI = previous;
+      vi.useRealTimers();
+    }
+  });
+
   it('advances the local clock while open to hide expired plugin windows without re-fetching', async () => {
     vi.useFakeTimers();
     const baseNow = new Date('2026-11-23T10:00:00.000Z').getTime();
@@ -2372,6 +3045,166 @@ describe('a task running on a plugin engine', () => {
       expect(getPluginEngineUsage).not.toHaveBeenCalled();
     } finally {
       window.electronAPI = prevApi;
+    }
+  });
+
+  it('switches the header and open details between model windows with the same group label', async () => {
+    const now = Date.now();
+    const reporting = engine('scoped-header:dsh', 'Scoped Header', {
+      reportsUsage: true,
+      models: [
+        { id: 'alpha', displayName: 'Alpha' },
+        { id: 'beta', displayName: 'Beta' },
+        { id: 'other', displayName: 'Other' },
+      ],
+    });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Pool · weekly', remainingPercent: 78, resetsAt: now + 2 * 3_600_000, models: ['alpha'] },
+        { label: 'Pool · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, models: ['beta'] },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      const picker = (modelId: string) => draftPickerElement({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId }, onSelect: vi.fn(),
+      });
+      const view = render(picker('alpha'));
+      fireEvent.click(screen.getByRole('button', { name: 'Scoped Header' }));
+      const header = await screen.findByLabelText(/Pool · 78%/);
+      expect(header.textContent).toContain('78%');
+      fireEvent.click(header);
+      const details = await screen.findByRole('tooltip');
+      expect(details.textContent).toContain('quotaCard.weeklyLabel');
+      expect(details.textContent).toContain('quotaCard.resetIn 2h');
+      expect(details.textContent).not.toContain('quotaCard.fiveHourLabel');
+
+      view.rerender(picker('beta'));
+      expect(header.getAttribute('aria-label')).toBe('quotaCard.fiveHourLabel · quotaCard.exhausted · quotaCard.resetIn 1h');
+      expect(header.textContent).not.toContain('78%');
+      expect(details.textContent).toContain('quotaCard.fiveHourLabel · quotaCard.exhausted · quotaCard.resetIn 1h');
+      expect(details.textContent).not.toContain('quotaCard.weeklyLabel');
+
+      view.rerender(picker('alpha'));
+      expect(header.textContent).toContain('78%');
+      expect(details.textContent).not.toContain('quotaCard.exhausted');
+      view.rerender(picker('other'));
+      expect(document.querySelector('[data-plugin-engine-quota]')).toBeNull();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  it.each([
+    ['iris-max', 'Iris-Max', 'nova'],
+    ['Iris-Max', 'iris-max', 'nova'],
+    ['iris-max', 'iris-max', 'IRIS-MAX'],
+    ['IRIS-MAX', 'IRIS-MAX', 'iris-max'],
+  ])('matches %s to the %s window without limiting %s', async (modelId, reportedId, otherId) => {
+    const now = Date.now();
+    const reporting = engine('case-' + reportedId + '-' + otherId + ':dsh', 'Case Picker', {
+      reportsUsage: true,
+      models: [{ id: modelId, displayName: 'First model' }, { id: otherId, displayName: 'Other model' }],
+    });
+    const windows = [
+      { label: 'Pool · weekly', remainingPercent: 64, resetsAt: now + 2 * 3_600_000 },
+      { label: 'Pool · 5h', remainingPercent: 0, models: [reportedId], resetsAt: now + 3_600_000 },
+    ];
+    const getPluginEngineUsage = vi.fn(async () => ({ updatedAt: now, windows }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      const picker = (id: string) => draftPickerElement({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: id }, onSelect: vi.fn(),
+      });
+      const view = render(picker(modelId));
+      fireEvent.click(screen.getByRole('button', { name: 'Case Picker' }));
+      const header = await screen.findByLabelText(/quotaCard\.fiveHourLabel · quotaCard\.exhausted · quotaCard\.resetIn 1h · Cycle 64%/);
+      expect(header.textContent).toBe('quotaCard.fiveHourLabel · quotaCard.exhausted · quotaCard.resetIn 1h');
+      const warning = (name: RegExp) => screen.getByRole('option', { name }).querySelector('[data-plugin-model-exhausted]');
+      expect(warning(/First model/)?.textContent).toBe(header.textContent);
+      expect(warning(/Other model/)).toBeNull();
+      view.rerender(picker(otherId));
+      expect(header.textContent).toContain('64%');
+      expect(header.textContent).not.toContain('quotaCard.exhausted');
+      expect(windows[1]?.models).toEqual([reportedId]);
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  it.each([
+    ['NOVA', 'NOVA', false],
+    ['NOVA', 'Nova', false],
+    ['NOVA', 'nova', true],
+    ['jade', 'Nova', true],
+    [null, 'NOVA', false],
+    [null, 'nova', true],
+  ] as const)('checks disabled model %s before matching window %s to nova', async (disabledId, reportedId, exhausted) => {
+    const reporting = engine('hidden-' + disabledId + '-' + reportedId + ':dsh', 'Quota catalogue', {
+      reportsUsage: true, defaultModelAllowed: false,
+      models: [{ id: 'nova', displayName: 'Enabled model' }],
+      disabledModels: disabledId ? [{ id: disabledId, displayName: 'Disabled model' }] : undefined,
+    });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: Date.now(),
+      windows: [
+        { label: 'Pool · weekly', remainingPercent: 64 },
+        { label: 'Pool · 5h', remainingPercent: 0, models: [reportedId], resetsAt: Date.now() + 3_600_000 },
+      ],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      renderDraftPicker({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: 'nova' }, onSelect: vi.fn(),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Quota catalogue' }));
+      const header = await screen.findByLabelText(/64%/);
+      const row = screen.getByRole('option', { name: /Enabled model/ });
+      expect(header.textContent?.includes('quotaCard.exhausted')).toBe(exhausted);
+      expect(!!row.querySelector('[data-plugin-model-exhausted]')).toBe(exhausted);
+      expect(screen.queryByRole('option', { name: /Disabled model/ })).toBeNull();
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  it('keeps the shared limit and balance when the only scoped window belongs to another model', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const reporting = engine('single-cap:dsh', 'Single Cap', {
+      reportsUsage: true, models: [{ id: 'alpha', displayName: 'Alpha' }, { id: 'beta', displayName: 'Beta' }],
+    });
+    const getPluginEngineUsage = vi.fn(async () => ({
+      updatedAt: now,
+      windows: [
+        { label: 'Pool · 5h', remainingPercent: 0, resetsAt: now + 90_000 },
+        { label: 'Pool · weekly', remainingPercent: 78, models: ['beta'] },
+      ],
+      balances: [{ currency: 'USD', amount: '12' }],
+    }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...prevApi, maker: { ...prevApi?.maker, getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      renderDraftPicker({
+        engines: [reporting], active: { providerId: reporting.providerId, modelId: 'alpha' }, onSelect: vi.fn(),
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Single Cap' }));
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByLabelText(/quotaCard.fiveHourLabel · quotaCard.exhausted/).getAttribute('aria-label'))
+        .not.toContain('78%');
+      await act(async () => { vi.advanceTimersByTime(90_000); });
+      expect(screen.getByLabelText('providerAccountUsage.deepSeek.chipBalance').hasAttribute('data-plugin-engine-quota')).toBe(true);
+      expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      window.electronAPI = prevApi;
+      vi.useRealTimers();
     }
   });
 

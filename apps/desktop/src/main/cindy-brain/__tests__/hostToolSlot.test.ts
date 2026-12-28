@@ -156,6 +156,7 @@ const serviceSamples: Record<string, Record<string, unknown>> = {
   click: pointer, double_click: pointer, right_click: pointer, scroll: pointer,
   drag: { pid: 1, window_id: 2, from_x: 1, from_y: 2, to_x: 3, to_y: 4 },
   set_value: { pid: 1, window_id: 2, element_index: 0 },
+  run_steps: { pid: 1, window_id: 2, steps: [{ tool: 'click', args: pointer }] },
   hotkey: { keys: ['cmd', 'c'] },
   verify_state: { pid: 1, window_id: 2, expect: [{ window: { exists: true } }] },
   start_recording: { output_dir: 'output' },
@@ -500,6 +501,8 @@ describe('plugin Host tool entry', () => {
     const handles: Array<SandboxHandle & { gone(): void }> = [];
     const noop = () => {};
     const retire = vi.fn(async () => {});
+    const cancelMediaPreferences = vi.fn();
+    const invocationState = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
@@ -521,9 +524,9 @@ describe('plugin Host tool entry', () => {
       GhostRuntime, retirement: gate, sandbox: { adapter: deps.electronSandboxAdapter }, log: deps.log,
       network: { disposeGhost: noop }, fsSlot: { disposePlugin: noop },
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
-      dispatcher: { onRuntimeState: noop },
+      dispatcher: { onRuntimeState: noop }, invocations: { runtimeState: invocationState },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
-      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(),
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
       routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
@@ -532,9 +535,14 @@ describe('plugin Host tool entry', () => {
       expect((await old.call('status')).content[0]).toMatchObject({ text: '1' });
       await runtime.spawn(ghost);
       expect((await old.call('status')).content[0]).toMatchObject({ text: '2' });
+      expect(cancelMediaPreferences).not.toHaveBeenCalled();
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
+      if (environment === 'host') {
+        expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
+        expect(invocationState).toHaveBeenCalledWith('dashboard', action === 'crash' ? 'crashed' : 'stopping');
+      }
       expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);

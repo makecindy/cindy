@@ -461,19 +461,37 @@ export function StorageManagementCard() {
       if (!result.cleared) return;
       toast.success(t(dir.clearedKey));
       void refreshStats();
-    } catch {
-      toast.error(t(dir.clearFailedKey));
+    } catch (error) {
+      toast.error(t(extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
+        ? 'settings.about.storage.legacyImagesClearUnavailable' : dir.clearFailedKey));
     } finally {
       directoryCleanupBusyRef.current = false;
     }
   };
 
-  const notifyCleanup = (result: CleanupResult) => {
+  const cleanupMessage = (result: CleanupResult, brief = false) => {
+    const summary = cleanupSummary(result);
     if (result.protectionComplete === false) {
-      toast.error(t('settings.about.storage.cleanupInterrupted', cleanupSummary(result)));
-    } else {
-      toast.success(t('settings.about.storage.cleanupDoneToast', { size: formatBytes(result.freedBytes) }));
+      return t('settings.about.storage.cleanupInterrupted', summary);
     }
+    const removed = result.tmpFilesRemoved;
+    const skipped = result.tmpFilesSkipped ?? 0;
+    const otherRemoved = result.zeroRef.deleted + result.cacheEvicted.deleted + result.deadDirs.removed.length;
+    if (result.freedBytes === 0 && otherRemoved === 0 && summary.skipped === skipped && removed + skipped > 0) {
+      return skipped > 0
+        ? t('settings.about.storage.cleanupTmpIncomplete', { removed, skipped })
+        : t('settings.about.storage.cleanupTmpDone', { removed });
+    }
+    if (skipped > 0) return t('settings.about.storage.cleanupPartial', summary);
+    return brief
+      ? t('settings.about.storage.cleanupDoneToast', { size: summary.size })
+      : t('settings.about.storage.cleanupResult', summary);
+  };
+
+  const notifyCleanup = (result: CleanupResult) => {
+    const message = cleanupMessage(result, true);
+    if (result.protectionComplete === false || (result.tmpFilesSkipped ?? 0) > 0) toast.error(message);
+    else toast.success(message);
     void refreshStats();
   };
 
@@ -820,9 +838,7 @@ export function StorageManagementCard() {
 
             {phase.kind === 'result' && (
               <p role="status" className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
-                {phase.result.protectionComplete === false
-                  ? t('settings.about.storage.cleanupInterrupted', cleanupSummary(phase.result))
-                  : t('settings.about.storage.cleanupResult', cleanupSummary(phase.result))}
+                {cleanupMessage(phase.result)}
               </p>
             )}
           </SettingsField>
@@ -1162,11 +1178,24 @@ function DatabaseSlimmingSection({
       if (!restartWaitAliveRef.current) return null;
       try {
         const reply = await window.electronAPI.localDb.maintenance.restartOutcome(attempt);
-        return reply.outcome;
+        return restartWaitAliveRef.current ? reply.outcome : null;
       } catch (error) {
         const code = extractIpcError(error)?.code;
+        if (code === 'OWNER_CHANGED') return restartWaitAliveRef.current ? 'owner-changed' : null;
         if (code !== 'RESULT_UNKNOWN' && code !== 'CONNECTION_TIMEOUT') return null;
       }
+    }
+  };
+
+  const reloadLastResult = async () => {
+    try {
+      const result = await window.electronAPI.localDb.maintenance.getLastResult();
+      if (!restartWaitAliveRef.current || busyRef.current) return;
+      setPhase((current) => (
+        current.kind === 'idle' && result ? { kind: 'done', result } : current
+      ));
+    } catch {
+      return;
     }
   };
 
@@ -1192,6 +1221,18 @@ function DatabaseSlimmingSection({
       }
       if (!result.restartAttempt) return;
       const outcome = await awaitRestartOutcome(result.restartAttempt);
+      if (outcome === 'owner-changed') {
+        if (!restartWaitAliveRef.current) return;
+        busyRef.current = false;
+        setExecutionLocked(false);
+        setReportOpen(false);
+        setScanErrorKey(null);
+        setPhase({ kind: 'idle' });
+        setBackupDirectory({ selected: false });
+        releaseInteractionLock();
+        void reloadLastResult();
+        return;
+      }
       if (outcome !== 'refused' || !restartWaitAliveRef.current) return;
       busyRef.current = false;
       setExecutionLocked(false);

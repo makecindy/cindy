@@ -22,7 +22,7 @@ export function blobFileName(digest: string): string {
 
 export function blobBaseName(file: string): string {
   if (!file.startsWith('sha256-')) return '';
-  return file.replace(/-partial(?:\.[^.]+)?$/, '').replace(/\.[^.]+$/, '');
+  return file.replace(/-partial(?:-\d+)?(?:\.[^.]+)?$/, '').replace(/\.[^.]+$/, '');
 }
 
 export function isIncompleteBlobName(file: string): boolean {
@@ -260,10 +260,16 @@ export async function purgeCancelledOllamaPull(opts: {
   const keep = new Set(
     (opts.keepDigests ?? []).map(blobFileName).filter((value) => value.startsWith('sha256-')),
   );
-  for (const file of blobEntries) {
+  const chunkPattern = /-partial-\d+(?:\.[^.]+)?$/;
+  const orderedEntries = [...blobEntries].sort((a, b) => Number(chunkPattern.test(b)) - Number(chunkPattern.test(a)));
+  const blockedMain = new Set<string>();
+  for (const file of orderedEntries) {
     const base = blobBaseName(file);
     if (!base || used.has(base) || keep.has(base)) continue;
     const incomplete = isIncompleteBlobName(file);
+    const chunk = chunkPattern.test(file);
+    const mainPartial = incomplete && !chunk && /-partial(?:\.[^.]+)?$/.test(file);
+    if (mainPartial && blockedMain.has(base)) continue;
     let recent = false;
     if (opts.touchedSinceMs != null && !incomplete) {
       try {
@@ -278,13 +284,21 @@ export async function purgeCancelledOllamaPull(opts: {
       (opts.deleteAllIncomplete === true && incomplete) ||
       opts.pruneUnreferenced === true ||
       recent;
-    if (!shouldDelete) continue;
+    if (!shouldDelete) {
+      if (chunk) blockedMain.add(base);
+      continue;
+    }
     const settled = owned && blobIdentity(blobsDir, file);
     if (owned && (!settled || !names.has(base) || (!incomplete && file !== base) ||
-        (!owned.has(settled.identity) && !(incomplete && owned.has(settled.snapshot))))) continue;
+        (!owned.has(settled.identity) && !(incomplete && owned.has(settled.snapshot))))) {
+      if (chunk) blockedMain.add(base);
+      continue;
+    }
     const eligible = () => !opts.inUse?.(base) &&
       (!settled || blobIdentity(blobsDir, file)?.snapshot === settled.snapshot);
-    if (await unlinkRetry(path.join(blobsDir, file), opts.verify, eligible)) deleted.push(file);
+    const removed = await unlinkRetry(path.join(blobsDir, file), opts.verify, eligible);
+    if (removed) deleted.push(file);
+    else if (chunk) blockedMain.add(base);
   }
   return { deleted };
 }

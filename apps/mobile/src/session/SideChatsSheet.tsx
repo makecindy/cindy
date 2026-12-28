@@ -227,12 +227,10 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
   };
   const busy = creating || closingId !== null;
   const actions: SessionDetailsAction[] = [
-    ...(session.source === 'side-chat' && parent ? [{
-      label: t('session.sideChat.returnMain'), testID: 'session.sideChat.parent',
-      disabled: busy, onPress: () => choose(parent),
-    }] : []),
-    { label: t('session.sideChat.create'), testID: 'session.sideChat.create',
-      disabled: busy || !parent, onPress: () => void create() },
+    ...(session.source === 'side-chat' ? [] : [{
+      label: t('session.sideChat.create'), testID: 'session.sideChat.create',
+      disabled: busy || !parent, onPress: () => void create(),
+    }]),
     ...rows.map((row, index) => {
       const itemTitle = t('session.sideChat.item', { index: index + 1 });
       const canCloseRow = !!onCloseSideChat && (row.pendingLocalCreation || remoteAvailable);

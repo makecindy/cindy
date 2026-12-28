@@ -249,7 +249,18 @@ export const mobileVoiceCallStore = {
   },
 
   retryCall(): void {
-    handlers?.retry();
+    const snapshot = state.snapshot;
+    const target = state.target;
+    if (!handlers || !target) return;
+    if (snapshot.phase !== 'error' && snapshot.phase !== 'paused') return;
+    mobileVoiceCallStore.setTargetAndSnapshot(target, {
+      ...snapshot,
+      phase: 'connecting',
+      error: null,
+      reconnecting: null,
+      exitCountdown: null,
+    });
+    handlers.retry();
   },
 
   openTranscript(): void {

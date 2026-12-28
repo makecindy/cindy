@@ -23,6 +23,7 @@ import {
   remoteResourceCollectionCooldown,
   subscribeRemoteResourcePeerEvents,
 } from '@/features/device-link/remoteResourceCollectionCooldown';
+import { createRemoteResourceReadRetry } from '@/features/device-link/remoteResourceReadRetry';
 import { useCompanionCloud, companionCloudApi } from './companionCloudStore';
 import { parseRemoteBots, remoteBotCreatedTaskIds, type RemoteBot } from './remoteBotRoster';
 import { setRemoteBotsSnapshot } from './remoteBotsSnapshot';
@@ -237,11 +238,42 @@ export function useRemoteBotSync(): void {
     const rosterRefreshes = new Map<string, ReturnType<typeof createCoalescedRefresh<void>>>();
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const restoredCheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const cooldownWakeTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; until: number }>();
     const taskRefreshes = new Set<string>();
     const delegationPushes = new Map<string, number>();
     const refreshedAtPeerEpoch = new Map<string, number>();
     let previousRevoked: ReadonlySet<string> = new Set();
     const current = () => !disposed && owner === nextOwner && isDataOwnerGenerationCurrent(dataOwner);
+    const readRetry = createRemoteResourceReadRetry(deviceLink, (deviceId) => {
+      if (!timers.has(deviceId)) void refresh(deviceId);
+    });
+    const clearCooldownWake = (deviceId: string) => {
+      const wake = cooldownWakeTimers.get(deviceId);
+      if (wake !== undefined) {
+        clearTimeout(wake.timer);
+        cooldownWakeTimers.delete(deviceId);
+      }
+    };
+    const clearAllCooldownWakes = () => {
+      for (const wake of cooldownWakeTimers.values()) clearTimeout(wake.timer);
+      cooldownWakeTimers.clear();
+    };
+    const scheduleCooldownWake = (deviceId: string, remainingMs: number, now: number) => {
+      const targetUntil = now + remainingMs;
+      const existing = cooldownWakeTimers.get(deviceId);
+      if (existing && existing.until === targetUntil) return;
+      if (existing) clearTimeout(existing.timer);
+      const timer = setTimeout(() => {
+        cooldownWakeTimers.delete(deviceId);
+        if (!current() || !relayAvailable || !eligibleHosts.get(deviceId)?.online || revokedDevicesStore.has(deviceId)) return;
+        if (timers.has(deviceId)) {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          return;
+        }
+        void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+      }, Math.max(1, Math.ceil(remainingMs)));
+      cooldownWakeTimers.set(deviceId, { timer, until: targetUntil });
+    };
     const awaitingFirstRead = (deviceId: string) => {
       const restoredDue = Date.now() >= (restoredCheckAt.get(deviceId) ?? Infinity);
       return snapshot.some(bot => {
@@ -263,6 +295,8 @@ export function useRemoteBotSync(): void {
         clearTimeout(restoredTimer);
         restoredCheckTimers.delete(deviceId);
       }
+      clearCooldownWake(deviceId);
+      readRetry.clear(deviceId);
       rosterRefreshes.delete(deviceId);
       refreshedAtPeerEpoch.delete(deviceId);
       generations.set(deviceId, (generations.get(deviceId) ?? 0) + 1);
@@ -271,17 +305,26 @@ export function useRemoteBotSync(): void {
     function refresh(deviceId: string, refreshTasks = false) {
       const host = eligibleHosts.get(deviceId);
       if (!host?.online || !relayAvailable || !current() || revokedDevicesStore.has(deviceId)) return;
+      if (readRetry.blocked(deviceId)) {
+        if (refreshTasks) taskRefreshes.add(deviceId);
+        return;
+      }
       const prePeerEpoch = getRemoteResourcePeerEpoch(deviceId);
-      if (
-        remoteResourceCollectionCooldown.active({
+      const preNow = Date.now();
+      const preRemainingMs = remoteResourceCollectionCooldown.remainingMs(
+        {
           ownerScope,
           deviceId,
           collectionId: 'teammates',
           epoch: prePeerEpoch,
-        })
-      ) {
+        },
+        preNow,
+      );
+      if (preRemainingMs > 0) {
+        scheduleCooldownWake(deviceId, preRemainingMs, preNow);
         return;
       }
+      clearCooldownWake(deviceId);
       refreshedAtPeerEpoch.set(deviceId, prePeerEpoch);
       if (refreshTasks) taskRefreshes.add(deviceId);
       const existingSchedule = rosterRefreshes.get(deviceId);
@@ -297,6 +340,7 @@ export function useRemoteBotSync(): void {
           || rosterRefreshes.get(deviceId) !== schedule
           || !liveHost?.online
           || revokedDevicesStore.has(deviceId)
+          || readRetry.blocked(deviceId)
         ) {
           return;
         }
@@ -307,9 +351,16 @@ export function useRemoteBotSync(): void {
           collectionId: 'teammates',
           epoch: callEpoch,
         };
-        if (remoteResourceCollectionCooldown.active(cooldownScope)) return;
+        const callNow = Date.now();
+        const remainingMs = remoteResourceCollectionCooldown.remainingMs(cooldownScope, callNow);
+        if (remainingMs > 0) {
+          scheduleCooldownWake(deviceId, remainingMs, callNow);
+          return;
+        }
+        clearCooldownWake(deviceId);
         refreshedAtPeerEpoch.set(deviceId, callEpoch);
         const cooldownSince = remoteResourceCollectionCooldown.begin();
+        const attempt = readRetry.begin(deviceId);
         updateRoster(snapshot.map(bot => bot.deviceId === deviceId ? { ...bot, online: true, connectionKnown: true } : bot));
         const onReadFailure = () => {
           if (!current() || generations.get(deviceId) !== epoch) return;
@@ -322,9 +373,11 @@ export function useRemoteBotSync(): void {
             limit: 200,
           };
           const result = await deviceLink.invoke(deviceId, REMOTE_RESOURCE_LIST_CHANNEL, [request]);
+          readRetry.succeeded(deviceId, attempt);
           if (getRemoteResourcePeerEpoch(deviceId) !== callEpoch) return;
           void applyRoster(deviceId, eligibleHosts.get(deviceId)?.name ?? liveHost.name, epoch, callEpoch, result).catch(onReadFailure);
         } catch (error) {
+          readRetry.failed(deviceId, attempt, error);
           if (
             current()
             && generations.get(deviceId) === epoch
@@ -432,6 +485,16 @@ export function useRemoteBotSync(): void {
       }
     }
 
+    const recover = (deviceId: string) => {
+      readRetry.clear(deviceId);
+      void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+    };
+
+    const refreshAfterLinkEvent = (deviceId: string) => {
+      if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+      if (readRetry.acceptLinkEvent(deviceId)) void refresh(deviceId);
+    };
+
     const reconcile = (
       nextDevices: readonly DeviceLinkDeviceView[] | null,
       nextRevoked: ReadonlySet<string>,
@@ -456,48 +519,64 @@ export function useRemoteBotSync(): void {
         return;
       }
 
+      const nextDevicesById = new Map<string, DeviceLinkDeviceView>();
       const nextEligible = new Map<string, DeviceLinkDeviceView>();
       for (const device of nextDevices) {
+        nextDevicesById.set(device.deviceId, device);
         if (!device.isSelf && device.controlEnabled && device.remoteControlEnabled && !nextRevoked.has(device.deviceId)) {
           nextEligible.set(device.deviceId, device);
+        }
+      }
+
+      const newlyRevoked = new Set<string>();
+      for (const deviceId of nextRevoked) {
+        if (!previousRevoked.has(deviceId)) {
+          newlyRevoked.add(deviceId);
+          invalidateRemoteResourcePeer(deviceId);
         }
       }
 
       for (const deviceId of [...eligibleHosts.keys()]) {
         if (!nextEligible.has(deviceId)) {
           cancelHost(deviceId);
-          invalidateRemoteResourcePeer(deviceId);
+          const nextDevice = nextDevicesById.get(deviceId);
+          const isTransientOffline =
+            !!nextDevice
+            && !nextDevice.isSelf
+            && nextDevice.controlEnabled
+            && !nextRevoked.has(deviceId)
+            && !nextDevice.online;
+          if (!isTransientOffline && !newlyRevoked.has(deviceId)) {
+            invalidateRemoteResourcePeer(deviceId);
+          }
           eligibleHosts.delete(deviceId);
         }
       }
 
       const toRefresh: string[] = [];
       for (const [deviceId, device] of nextEligible) {
-        const appVersion = normalizeRemotePeerAppVersion(device.appVersion);
+        const rawAppVersion = normalizeRemotePeerAppVersion(device.appVersion);
         const prev = eligibleHosts.get(deviceId);
+        const appVersion = rawAppVersion || prev?.appVersion || '';
         eligibleHosts.set(deviceId, { online: device.online, name: device.name, appVersion });
         if (!device.online) {
-          if (prev?.online) {
-            cancelHost(deviceId);
-            invalidateRemoteResourcePeer(deviceId);
-          }
+          if (prev?.online) cancelHost(deviceId);
           continue;
         }
         const unrevoked = previousRevoked.has(deviceId) && !nextRevoked.has(deviceId);
         if (!prev) {
           if (unrevoked) invalidateRemoteResourcePeer(deviceId);
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           toRefresh.push(deviceId);
           continue;
         }
         if (!prev.online) {
-          invalidateRemoteResourcePeer(deviceId);
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           toRefresh.push(deviceId);
           continue;
         }
-        if (prev.appVersion !== appVersion) {
-          noteRemoteResourcePeerVersion(deviceId, appVersion);
+        if (rawAppVersion && prev.appVersion !== rawAppVersion) {
+          noteRemoteResourcePeerVersion(deviceId, rawAppVersion);
           if (refreshedAtPeerEpoch.get(deviceId) !== getRemoteResourcePeerEpoch(deviceId)) {
             toRefresh.push(deviceId);
           }
@@ -531,7 +610,7 @@ export function useRemoteBotSync(): void {
       previousRevoked = nextRevoked;
 
       if (relayAvailable) {
-        for (const deviceId of toRefresh) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        for (const deviceId of toRefresh) recover(deviceId);
       }
     };
 
@@ -539,6 +618,8 @@ export function useRemoteBotSync(): void {
 
     const retryHost = async (deviceId: string) => {
       if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+      clearCooldownWake(deviceId);
+      readRetry.clear(deviceId);
       remoteResourceCollectionCooldown.clearScope({
         ownerScope,
         deviceId,
@@ -570,6 +651,7 @@ export function useRemoteBotSync(): void {
         const changed = parseRemoteResourceChangedPayload(push.payload);
         if (changed && changed.collectionId !== 'teammates') return;
         if (changed?.collectionId === 'teammates') {
+          clearCooldownWake(push.deviceId);
           remoteResourceCollectionCooldown.clearScope({
             ownerScope,
             deviceId: push.deviceId,
@@ -582,6 +664,7 @@ export function useRemoteBotSync(): void {
         push.deviceId,
         setTimeout(() => {
           timers.delete(push.deviceId);
+          readRetry.noteChange(push.deviceId);
           const refreshTasks = taskRefreshes.has(push.deviceId);
           void refresh(push.deviceId, refreshTasks);
         }, 500),
@@ -596,17 +679,20 @@ export function useRemoteBotSync(): void {
         if (state.dataPathChangedDeviceId && wasOnline && relayAvailable) {
           const changedId = state.dataPathChangedDeviceId.trim();
           if (changedId && eligibleHosts.get(changedId)?.online) {
-            void refresh(changedId, legacyDelegationHosts.has(changedId));
+            refreshAfterLinkEvent(changedId);
           }
           return;
         }
         if (relayAvailable) {
+          if (!wasOnline) readRetry.clearAll();
           for (const [deviceId, host] of eligibleHosts) {
-            if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+            if (host.online) refreshAfterLinkEvent(deviceId);
           }
         } else {
           timers.forEach(clearTimeout);
           timers.clear();
+          clearAllCooldownWakes();
+          readRetry.clearAll();
           rosterRefreshes.clear();
           refreshedAtPeerEpoch.clear();
           for (const id of eligibleHosts.keys()) generations.set(id, (generations.get(id) ?? 0) + 1);
@@ -617,12 +703,25 @@ export function useRemoteBotSync(): void {
       },
       onPeerReopen: (deviceId) => {
         if (!current() || !relayAvailable) return;
-        if (eligibleHosts.get(deviceId)?.online) {
-          void refresh(deviceId, legacyDelegationHosts.has(deviceId));
+        if (eligibleHosts.get(deviceId)?.online) refreshAfterLinkEvent(deviceId);
+      },
+      onPeerRestored: (deviceId) => {
+        if (!current() || !relayAvailable) return;
+        if (eligibleHosts.get(deviceId)?.online) recover(deviceId);
+      },
+      onResponsiveness: (deviceId, unresponsive, recovered) => {
+        if (!current() || !eligibleHosts.get(deviceId)?.online) return;
+        if (unresponsive) readRetry.markUnresponsive(deviceId);
+        else {
+          if (legacyDelegationHosts.has(deviceId)) taskRefreshes.add(deviceId);
+          readRetry.acceptResponsive(deviceId, recovered);
         }
       },
       onOwnershipResume: () => {
-        if (!current() || !relayAvailable) return;
+        if (!current()) return;
+        clearAllCooldownWakes();
+        readRetry.clearAll();
+        if (!relayAvailable) return;
         for (const [deviceId, host] of eligibleHosts) {
           if (host.online) void refresh(deviceId, legacyDelegationHosts.has(deviceId));
         }
@@ -648,6 +747,8 @@ export function useRemoteBotSync(): void {
       offPeerEvents();
       timers.forEach(clearTimeout);
       restoredCheckTimers.forEach(clearTimeout);
+      clearAllCooldownWakes();
+      readRetry.dispose();
     };
   }, [nextOwner, dataOwner]);
 

@@ -45,11 +45,12 @@ import { nativePluginUi, publishPluginUiControl } from '../mcp-apps/nativeRuntim
 import { releasePluginUiRegions } from '../mcp-apps/visibility.js';
 import { releasePluginAppearance } from '../mcp-apps/appearance.js';
 import { checkGhostSecret } from './runtime/ghostSecretCheck.js';
-import { PluginDeviceSync, supportsPluginAutomationHost, type AutomationHostSelectionChoice } from './deviceSyncSlot.js';
+import { PluginDeviceSync, supportsPluginAutomationHost } from './deviceSyncSlot.js';
 import { executePluginSettings, type AgentPluginOperation } from './agentPluginManagement.js';
 import { bindAgentPluginUninstall, createAgentPluginUninstallPreparer } from './agentPluginUninstall.js';
 import { pluginAutomationHostKey } from '../../shared/pluginIdentity.js';
-import { pluginAutomationAccount, type AutomationHostChoice } from '../device-link/pluginAutomationHost.desktop.js';
+import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
+import { createPluginAutomationHostAccess } from './pluginAutomationHostAccessCore.js';
 import { deviceSyncKeyStore } from '../device-sync-keys/keyStore.js';
 import { RemotePluginPreferences } from './remotePluginPreferences.js';
 import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
@@ -157,7 +158,7 @@ import {
   isPluginRouteHarnessInstalled,
   type RemotePluginRouteAgentStatus,
 } from './ghostModelPicker.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
 import {
@@ -171,6 +172,7 @@ import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
 import { handlePluginTaskRequest, type PluginTaskHandler } from './taskSlot.js';
 import { PluginTargetSlot, type PluginTargetAdapter } from './pluginTargetSlot.js';
+import { notePluginTargetFailure, pluginTargetRequestStage } from './pluginTargetDiagnostics.js';
 import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginObserveSlot.js';
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
 import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, pluginCapabilityApproval, PluginTaskApprovalGate, type PluginTaskCapability } from './taskCapability.js';
@@ -217,7 +219,7 @@ import {
   type Session,
   type WebContents,
 } from 'electron';
-import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
+import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, localCardActionReply, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
 import { createPluginWindowReplies, resolvePluginWindowReply } from './pluginWindowRepliesCore.js';
 import { captureLibraryRelocationReceipt, confirmLibraryDelete, captureLibrarySelection, finishLibraryRelocation, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -482,13 +484,11 @@ import {
   relocateGhostRecommendations,
 } from './ghostRecommendationStore.js';
 
+import { invalidateAgentSkillListCache } from '../maker-ipc/agentSkillListCacheCore.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   type GhostAppRegion,
-  GHOST_CARD_HEIGHT_DEFAULT,
-  GHOST_CARD_HEIGHT_MAX,
-  GHOST_CARD_HEIGHT_MIN,
   GHOST_INSTALL_MANIFEST_MAX_BYTES,
   GHOST_MEDIA_CAPABILITIES,
   GHOST_NETWORK_MAX_CONNECTIONS_PER_DECL,
@@ -520,6 +520,7 @@ import {
   type GhostSetupAssessment,
   type GhostSetupReauthSuggest,
   type GhostVideoRefMode,
+  type DesktopInstalledGhost,
   type InstalledGhost,
   type GhostLibraryOverview,
   GHOST_HANDOFF_REF_RE,
@@ -781,7 +782,8 @@ import {
   upsertGhostCard,
 } from './cardStoreDb.js';
 import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
-import { runAssistantReplyHook } from './assistantReplyHook.js';
+import { buildAssistantRenderCard } from './assistantRenderCard.js';
+import { hasEnabledAssistantReplyHook, runAssistantReplyHook } from './assistantReplyHook.js';
 
 import {
   deriveCindyMediaConfig,
@@ -841,6 +843,7 @@ import {
   publishedRouteModelsForGhost,
 } from './ghostRuntimeQueriesCore.js';
 import { GhostConfirmSlot } from './confirmSlot.js';
+import { RemoteGhostCallTracker } from './remoteGhostCallBase.js';
 import {
   type GhostConfirmDialogBridge,
   type GhostConfirmPush,
@@ -964,8 +967,8 @@ import { getDirDepositVault, getSaveDepositVault, isPathInsideDir } from './dirD
 import { readInstalledGhostManifestSnapshot } from '../installedGhostManifest.js';
 import {
   clearStalePluginPageActivityOnKeyChange,
+  readPluginSessionInstallationKey,
   resolvePluginSessionCleanupKey,
-  resolvePluginSessionInstallationKey,
 } from './pluginSessionInstallationKey.js';
 import { registerPluginUsageIpc } from '../plugin-usage/ipc.js';
 import {
@@ -994,22 +997,14 @@ import {
 import { createOrganizationPrefixStore } from '../plugin-market/organizationPrefixStore.js';
 import {
   type GhostSubscriptionGateway,
-  GhostActivityTracker,
-  GhostTurnTranslator,
   createGhostPrimarySessionFocusTracker,
   createGhostSessionFocusTracker,
-  GhostTapPendingQueue,
-  GhostTurnOriginTracker,
   resolveGhostPrimarySessionId,
-  isIndependentChildUsageReceipt,
-  type GhostInteractionActivityKind,
-  type MinimalAgentEvent,
 } from './subscriptionGateway.js';
 import { GhostTaskEventIndex } from './taskEventIndex.js';
+import { createGhostNativeRecoveryObserver, createGhostSessionNotifier, createGhostSessionTapWith, type GhostSessionTap } from './ghostTaskObserversCore.js';
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
-  TurnPrPublishTracker,
-  isPrPublishFallbackTurnOrigin,
   runPublishedPrCardFallback,
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
@@ -1023,6 +1018,7 @@ import {
 import type { PrRef } from '../git-context/prRefExtractor.js';
 import { trackCardPrRefs } from '../git-context/prRefsStore.js';
 import { setTaskChangeListener } from '../localDb/taskEvents.js';
+import { prepareMissingWorkspaceRestore } from '../worktree/restore.js';
 import {
   GhostExternalLinkGate,
   GhostPreviewGate,
@@ -1135,6 +1131,7 @@ import {
   registerByokImageChannels,
 } from './byokImageChannel.js';
 import { createCustomImageChannel, registerCustomImageChannels } from './customImageChannel.js';
+import { byokMediaModels, byokMediaOwnerScope, isByokMediaModelPaused, resolveByokMediaConnection } from '../model-access/byokMedia.js';
 import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, boundByokModelsForRecord, hasUnidentifiedByokPluginBinding, matchesByokBindingId, setByokPluginInstallState } from '../model-access/byokCredentials.js';
 import type { AgentKind } from '@cindy/model-providers';
 import { resolveCustomMediaConnection, isCustomVideoProvider, customMediaAgents as declaredCustomMediaAgents, customMediaGuideProtocol, mediaGuideScope, mediaGuideTarget, isCustomMediaGuideProvider } from './customMediaConnection.js';
@@ -1176,8 +1173,6 @@ import {
   supportsMediaCapability,
 } from '../model-access/mediaModels.js';
 import { getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
-import * as localDbSchema from '../localDb/schema.js';
-import { eq } from 'drizzle-orm';
 import { requireAppCapability } from '../appCapabilities.js';
 import {
   hasLegacyOwnerNamespaceClaim,
@@ -1605,6 +1600,12 @@ function availableGhosts(): InstalledGhost[] {
   return availableGhostsIn(getGhostManager);
 }
 
+function withGhostRestartState(ghost: InstalledGhost): DesktopInstalledGhost {
+  return pluginRetirement.hasFailed(installedGhostStoragePart(ghost))
+    ? { ...ghost, restartRequired: true }
+    : ghost;
+}
+
 function projectGhostForRenderer(
   ghost: InstalledGhost,
   timestamps?: GhostActivityTimestamps,
@@ -1783,11 +1784,16 @@ function getGhostFileOpenerSlot(): GhostFileOpenerSlot {
   return fileOpenerSlotSingleton;
 }
 
+export function listPluginFileOpeners(filePath: string) {
+  return getGhostFileOpenerSlot().list(filePath);
+}
+
 export function openFileWithPluginFileOpener(
   filePath: string,
   requestIsCurrent: () => boolean,
+  selectedInstanceId?: string,
 ): Promise<GhostFileOpenOutcome> {
-  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent);
+  return getGhostFileOpenerSlot().open(filePath, requestIsCurrent, selectedInstanceId);
 }
 
 export async function listInstalledGhostsAsync(): Promise<InstalledGhost[]> {
@@ -1865,6 +1871,7 @@ export function suspendCindyAccountGhosts(): void {
   for (const ghost of managerSingleton?.list() ?? []) {
     if (!ghostRequiresCindyAccount(ghost.manifest)) continue;
     const key = installedGhostStoragePart(ghost);
+    cancelCardActionPendingForGhost(key);
     runtimeSingleton.stop(key);
     getGhostNodeRuntimeBroker().stop(key);
   }
@@ -2910,6 +2917,7 @@ export function observePluginEngineTurn(id: string, sessionId?: string): ((sourc
 }
 
 const pluginRetirement = new PluginRetirement({
+  log,
   scopeOwner: () => isAppSessionBoundaryPending() ? null : JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]),
   identity: id => {
     const facts = managerSingleton?.readInstalledInstanceTarget(id);
@@ -2918,10 +2926,18 @@ const pluginRetirement = new PluginRetirement({
     return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
   },
   invalidate: id => {
+    cancelCardActionPendingForGhost(id);
     getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
     mobilePluginPages?.invalidateConfirmations(id);
+  },
+  onFailed: id => {
+    try {
+      if (pluginRetirement.hasFailed(id)) republishGhostRoster({ projectionOnly: true });
+    } catch {
+      log.warn('could not publish plugin restart requirement');
+    }
   },
   revoke: async (id, reason, wait) => {
     runtimeSingleton?.stop(id);
@@ -2982,6 +2998,7 @@ export function getGhostRuntime(): GhostRuntime {
         getGhostIdleReaper().onRuntimeStateChanged(storagePart, state);
         if (state === 'running') noteGhostRuntimeActivity(storagePart);
         if (['off', 'stopping', 'crashed', 'fused'].includes(state)) {
+          cancelCardActionPendingForGhost(storagePart);
           hostToolPollGuardSingleton?.clearPlugin(storagePart);
           pluginDeviceSync.invalidate(storagePart);
           pluginLiveScreenViews.invalidate(storagePart);
@@ -3004,7 +3021,6 @@ export function getGhostRuntime(): GhostRuntime {
   return runtimeSingleton;
 }
 
-let primaryChoiceOpen = false;
 function getLoadedPluginVersion(ghost: InstalledGhost): string | null {
   return runtimeSingleton?.isRunningInstall(ghost) || nodeRuntimeBrokerSingleton?.isRunningInstall(ghost)
     ? ghost.manifest.version
@@ -3022,88 +3038,15 @@ export async function observeLoadedPluginVersion(ghost: InstalledGhost, current:
   return null;
 }
 
-async function accessPluginAutomationHost(
-  ghost: InstalledGhost,
-  key: string,
-  choice: AutomationHostSelectionChoice | null,
-  current: () => boolean,
-  confirm: boolean,
-) {
-    const account = pluginAutomationAccount(key, current);
-    let role: AutomationHostChoice;
-    try { role = await account.read(); }
-    catch (error) {
-      if ((error as { statusCode?: number }).statusCode === 404) return { ok: false, errorCode: 'AUTOMATION_SERVICE_PENDING' };
-      return { ok: false, errorCode: 'AUTOMATION_HOST_UNAVAILABLE' };
-    }
-    if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-    const toHost = (selection: AutomationHostChoice) => ({
-      ...selection,
-      deviceId: selection.isPrimary ? getDeviceId() : selection.deviceId ?? null,
-    });
-    const previousHost = choice ? toHost(role) : undefined;
-    if (choice) {
-      if (choice.revision !== role.revision) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-      const { targetDeviceId, targetDeviceName, clearAnyDevice, useThisDevice, revision } = choice;
-      const crossDevice = targetDeviceId !== undefined || clearAnyDevice === true;
-      const select = crossDevice
-        ? account.prepareCrossDeviceSelection(role, { targetDeviceId, clearAnyDevice })
-        : () => account.select(revision, useThisDevice);
-      if (!select) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
-      const parent = confirm ? getDeepLinkMainWindow() : null;
-      if ((confirm && (!parent || parent.isDestroyed())) || primaryChoiceOpen) return { ok: false, errorCode: 'HOST_NOT_READY' };
-      primaryChoiceOpen = true;
-      try {
-        if (confirm && parent) {
-          const messageKey = targetDeviceId
-            ? 'settings.ghosts.detail.automationHostSelectOther'
-            : clearAnyDevice
-              ? 'settings.ghosts.detail.automationHostClearCurrent'
-              : useThisDevice
-                ? 'settings.ghosts.detail.automationHostSelect'
-                : 'settings.ghosts.detail.automationHostClear';
-          const deviceLabel = targetDeviceName || targetDeviceId?.slice(0, 8) || '';
-          const message = t(messageKey).replace(/\{\{(device|name)\}\}/g,
-            (_, field: string) => field === 'device' ? deviceLabel : ghost.manifest.name);
-          const confirmed = await confirmInWindow(parent, {
-            title: message,
-            message,
-            confirmText: t('commonUi.confirmDialog.confirm'),
-            cancelText: t('commonUi.confirmDialog.cancel'),
-          });
-          if (!confirmed) return { ok: false, errorCode: 'CANCELLED' };
-        }
-        if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-        try {
-          role = await select();
-        } catch (err) {
-          const statusCode = (err as { statusCode?: number }).statusCode;
-          if (statusCode === 409) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-          if (crossDevice && statusCode === 400) {
-            return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
-          }
-          if (targetDeviceId !== undefined && statusCode === 403) {
-            return { ok: false, errorCode: 'TARGET_UNAVAILABLE' };
-          }
-          return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' };
-        }
-        if (!confirm) {
-          try {
-            role = await account.read();
-            if (!role.isPrimary) return { ok: false, errorCode: 'HOST_CHOICE_CHANGED' };
-          } catch { return { ok: false, errorCode: 'AUTOMATION_HOST_RESULT_UNKNOWN' }; }
-        }
-      } finally { primaryChoiceOpen = false; }
-    }
-    if (!current()) return { ok: false, errorCode: 'SYNC_OFFLINE' };
-    if (getCurrentDbClientUserId() !== getActiveAppSession().dataOwnerId) return { ok: false, errorCode: 'HOST_NOT_READY' };
-    const schedules = localDbSchema.schedules;
-    const rows = await getDbClient().drizzle.select({ id: schedules.id, name: schedules.name, status: schedules.status })
-      .from(schedules).where(eq(schedules.primaryHostKey, key));
-    const localSchedule = rows.some(r => r.status === 'active') ? 'active' : rows.some(r => r.status === 'paused') ? 'paused' : rows.length ? 'expired' : 'none';
-    return { ok: true, ...toHost(role), localSchedule,
-      ...(!confirm ? { schedules: rows, ...(previousHost ? { previousHost } : {}) } : {}) };
-}
+const accessPluginAutomationHost = createPluginAutomationHostAccess({
+  account: pluginAutomationAccount,
+  async confirm(_ghost, dialog) {
+    const parent = getDeepLinkMainWindow();
+    if (!parent || parent.isDestroyed()) return null;
+    return confirmInWindow(parent, dialog);
+  },
+  t,
+});
 
 export async function executeAgentPluginOperation(
   ghost: InstalledGhost,
@@ -3532,7 +3475,10 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       authenticatedFetch: (ghostId, request, authorization, assertCurrent, signal) =>
         getGhostNetworkSlot().handleAuthenticatedNodeFetch(ghostId, request, authorization, assertCurrent, signal),
       hostToolRequest: requestPluginHostToolCall,
-      onStopped: (id) => disposePluginRuntimeHostServices(id),
+      onStopped: (id) => {
+        cancelCardActionPendingForGhost(id);
+        disposePluginRuntimeHostServices(id);
+      },
       networkRequest: (id, request) => request.op === 'fetch'
         ? getGhostNetworkSlot().handleFetchRequest(id, request)
         : getGhostNetworkSlot().handleNetworkRequest(id, request),
@@ -3646,6 +3592,12 @@ function clearCardActionPending(): void {
   previous?.tracker.clear();
 }
 
+function cancelCardActionPendingForGhost(ghostId: string): void {
+  const active = cardActionPendingSingleton;
+  if (!active || !isSameGhostMutationOwner(active.owner)) return;
+  active.tracker.cancelGhost(ghostId);
+}
+
 export function getCardActionPendingTracker(): CardActionPendingTracker {
   const owner = getActiveAppSession();
   if (cardActionPendingSingleton && isSameAppSession(cardActionPendingSingleton.owner, owner)) {
@@ -3753,6 +3705,8 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
       },
       prepareMailUpload: prepareMailAttachmentUpload,
       get pending() { return getCardActionPendingTracker(); },
+      prepareWorkspaceRestore: sessionId => prepareMissingWorkspaceRestore(sessionId),
+      restoringWorkspaceLabel: () => t('chat.worktreeRestoreBanner.restoring'),
       isModelRouteAvailable: isPluginModelRouteAvailableNow,
       onActivityStart: (key, sessionId, ghostId) => getGhostSessionActivityTracker().begin(key, sessionId, ghostId),
       now: () => Date.now(),
@@ -3824,232 +3778,22 @@ export const { getGhostSubscriptionGateway, hasEnabledUserMessageHookGhost, scre
   getGhostRuntimePluginControl, ghostToolLifecycleControl, composeGhostRuntimeContext, ghostTaskSystemPrompt,
   searchGhostRuntimeMemories, screenGhostControlPoint, resolveGhostControlPointPlugin, isPluginModelRouteAvailableNow } = runtimePluginHost;
 
-type PendingActivityRequest = {
-  kind: GhostInteractionActivityKind;
-  requestId: string;
-};
-
-export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): {
-  handleEvent(ev: MinimalAgentEvent & { turnOrigin?: { kind?: string } }): void;
-  interactionObserver: {
-    onStart(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
-    onEnd(request: PendingActivityRequest, route?: { origin?: { kind?: string } }): void;
-  };
-  dispose(): void;
-} {
-  let prPublishTranslator: GhostTurnTranslator | null = null;
-  let prPublishTracker: TurnPrPublishTracker | null = null;
-  let disposed = false;
-  let state: 'unknown' | 'resolving' | 'eligible' | 'pr-fallback-only' | 'ineligible' = 'unknown';
-  const origin = new GhostTurnOriginTracker();
-  let attempts = 0;
-  const MAX_ATTEMPTS = 5;
-  const MAX_PENDING = 32;
-  type Publication = Parameters<GhostSubscriptionGateway['publish']>;
-  const pending = new GhostTapPendingQueue<Publication>(MAX_PENDING, () => {
-    log.warn('ghost session tap pending overflow while resolving eligibility', {
-      sessionId,
-      cap: MAX_PENDING,
-    });
-  });
-  const prPending: MinimalAgentEvent[] = [];
-  const pushPrPending = (ev: MinimalAgentEvent): void => {
-    if (prPending.length >= MAX_PENDING) prPending.shift();
-    prPending.push(ev);
-  };
-  const dispatchPrPublishEvent = (ev: MinimalAgentEvent): void => {
-    if (!prPublishTranslator || !prPublishTracker) return;
-    if (ev.type === 'done') {
-      prPublishTracker.handleEvent(ev);
-      prPublishTranslator.handleEvent(ev);
-      return;
-    }
-    prPublishTranslator.handleEvent(ev);
-    prPublishTracker.handleEvent(ev);
-  };
-  const initPrPublishFallback = (agentKind: string | undefined): void => {
-    prPublishTracker = new TurnPrPublishTracker();
-    prPublishTranslator = new GhostTurnTranslator({
-      sessionId,
-      agent: agentKind ?? 'unknown',
-      trackModelRequests: false,
-      now: () => Date.now(),
-      sink: {
-        turnStart: () => {
-          prPublishTracker?.beginTurn();
-        },
-        turnEnd: (d) => {
-          const unhandledPrs = prPublishTracker?.finishTurn(d.endReason === 'completed') ?? [];
-          if (unhandledPrs.length > 0) {
-            runGhostPrPublishFallback(sessionId, unhandledPrs);
-          }
-        },
-      },
-    });
-  };
-
-  const publish = (...event: Publication): void => {
-    if (state === 'eligible') getGhostSubscriptionGateway().publish(...event);
-    else if (!disposed && (state === 'unknown' || state === 'resolving')) pending.push(event);
-  };
-  const activity = new GhostActivityTracker({
-    sessionId,
-    sink: { activity: (name, data) => publish('activity', name, data) },
-  });
-  let agent = initialAgent;
-  const translator = new GhostTurnTranslator({
-    sessionId,
-    get agent() { return agent; },
-    now: () => Date.now(),
-    sink: {
-      turnStart: d => {
-        publish('turn', 'did-turn-start', d);
-        activity.beginTurn();
-      },
-      subagentUsage: d => publish('turn', 'did-subagent-usage', d),
-      turnEnd: d => {
-        activity.finishTurn();
-        publish('turn', 'did-turn-end', d);
-      },
+export function createGhostSessionTap(sessionId: string, initialAgent = 'unknown'): GhostSessionTap {
+  return createGhostSessionTapWith({
+    gateway: getGhostSubscriptionGateway, isEligible: isGhostEligibleSession,
+    observeTool(id, ev) {
+      if (!taskEventIndex.wantsToolEvent(ev.type)) return;
+      const owner = getGhostOwnerPushStamp();
+      if (owner) taskEventIndex.publishTool(id, ev, owner, getGhostSubscriptionGateway);
     },
-  });
-  const discardSubscription = (): void => {
-    state = 'ineligible';
-    pending.clear();
-    translator.dispose();
-    activity.reset();
-  };
-
-  const kickResolve = (): void => {
-    if (state !== 'unknown') return;
-    if (attempts >= MAX_ATTEMPTS) {
-      discardSubscription();
-      prPending.length = 0;
-      return;
-    }
-    state = 'resolving';
-    attempts += 1;
-    void isGhostEligibleSession(sessionId).then((info) => {
-      if (disposed) return;
-      if (info.outcome === 'retry') {
-        state = 'unknown';
-        return;
-      }
-      if (info.outcome === 'ineligible') {
-        discardSubscription();
-        if (info.prPublishFallbackEligible) {
-          initPrPublishFallback(info.agentKind);
-          state = 'pr-fallback-only';
-          const replayPr = prPending.splice(0);
-          for (const ev of replayPr) dispatchPrPublishEvent(ev);
-          return;
-        }
-        prPending.length = 0;
-        return;
-      }
-      agent = info.agentKind ?? initialAgent;
-      initPrPublishFallback(info.agentKind);
-      state = 'eligible';
-      const replay = pending.drain();
-      const replayPr = prPending.splice(0);
-      log.debug('ghost session tap eligible', {
-        sessionId,
-        replay: replay.length,
-        ...(pending.dropped > 0 ? { droppedPending: pending.dropped } : {}),
-      });
-      for (const event of replay) publish(...event);
-      for (const ev of replayPr) dispatchPrPublishEvent(ev);
-    });
-  };
-
-  return {
-    handleEvent(ev) {
-      if (disposed) return;
-      if (taskEventIndex.wantsToolEvent(ev.type)) {
-        const owner = getGhostOwnerPushStamp();
-        try { if (owner) taskEventIndex.publishTool(sessionId, ev, owner, getGhostSubscriptionGateway); }
-        catch { log.warn('tool observation projection failed'); }
-      }
-      origin.noteEvent(ev);
-      const isChildReceipt = ev.type === 'account_usage' && isIndependentChildUsageReceipt(ev.data);
-      const isUserTurn = !ev.turnOrigin?.kind || ev.turnOrigin.kind === 'user' || isChildReceipt;
-      const isPrTurn = isPrPublishFallbackTurnOrigin(ev.turnOrigin?.kind);
-      if (!isUserTurn && !isPrTurn) return;
-      if (state === 'ineligible') return;
-      if (isUserTurn && state !== 'pr-fallback-only') {
-        activity.handleEvent(ev);
-        translator.handleEvent(ev);
-      }
-      if (state === 'eligible' || state === 'pr-fallback-only') {
-        if (isPrTurn) dispatchPrPublishEvent(ev);
-        return;
-      }
-      const snapshot: MinimalAgentEvent = {
-        type: ev.type,
-        data: ev.data,
-        source: ev.source,
-        ...(ev.turnContinuationId !== undefined
-          ? { turnContinuationId: ev.turnContinuationId }
-          : {}),
-      };
-      if (isPrTurn) {
-        pushPrPending(snapshot);
-      }
-      kickResolve();
-    },
-    interactionObserver: {
-      onStart(request, route) {
-        if (state === 'ineligible' || state === 'pr-fallback-only') return;
-        if (!origin.acceptsInteraction(route)) return;
-        activity.startInteraction(request.kind, request.requestId);
-        if (state !== 'eligible') kickResolve();
-      },
-      onEnd(request, route) {
-        if (state === 'ineligible' || state === 'pr-fallback-only') return;
-        void route;
-        activity.endInteraction(request.kind, request.requestId);
-        if (state !== 'eligible') kickResolve();
-      },
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      const guard = (stage: string, fn: () => void): void => {
-        try {
-          fn();
-        } catch (err) {
-          log.warn('ghost session tap dispose failed', {
-            sessionId,
-            stage,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      };
-      guard('activity', () => activity.finishAll());
-      guard('turn', () => translator.dispose());
-      guard('prPublish', () => prPublishTranslator?.dispose());
-      activity.reset();
-      prPublishTranslator = null;
-      prPublishTracker = null;
-      pending.clear();
-      prPending.length = 0;
-      state = 'ineligible';
-    },
-  };
+    onUnhandledPrs: runGhostPrPublishFallback, log,
+  }, sessionId, initialAgent);
 }
 
-export const ghostNativeRecoveryObserver: NonNullable<AgentDeps['nativeRecoveryObserver']> = sessionId => {
-  if (!taskEventIndex.wantsNativeRecovery()) return undefined;
-  const owner = getGhostOwnerPushStamp();
-  if (!owner) return undefined;
-  return {
-    publish(engine, nativeEvent, metadata) {
-      if (!taskEventIndex.wantsNativeRecovery() || !isGhostOwnerStampCurrent(owner) || isAppSessionBoundaryPending()) return;
-      try { taskEventIndex.publishNativeRecovery({ sessionId, engine, nativeEvent, metadata }, owner, getGhostSubscriptionGateway); }
-      catch { log.warn('native recovery event delivery failed'); }
-    },
-  };
-};
+export const ghostNativeRecoveryObserver = createGhostNativeRecoveryObserver({
+  index: () => taskEventIndex, ownerStamp: getGhostOwnerPushStamp, gateway: getGhostSubscriptionGateway, log,
+  isCurrent: owner => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending(),
+});
 const publishedModelsStore = () => createGhostKvStore({
   getRootDir: () => ownerScopedUserDataPath('ghost-published-models'),
   log,
@@ -4125,9 +3869,7 @@ export function broadcastGhostMessageRewritten(payload: {
 }
 
 export function hasEnabledGhostAssistantHook(): boolean {
-  return availableGhosts().some(
-    (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-assistant-message'),
-  );
+  return hasEnabledAssistantReplyHook(availableGhosts());
 }
 
 function broadcastGhostAssistantRewritten(
@@ -4163,50 +3905,23 @@ async function applyGhostAssistantRenderCard(
   ownerStamp?: DataOwnerPushStamp,
 ): Promise<void> {
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  const sanitized = sanitizeGhostCardHtml(card.html);
-  if (!sanitized.ok) {
+  const built = buildAssistantRenderCard(sessionId, clientId, card);
+  if (!built.ok) {
     log.warn('ghost assistant render card rejected by sanitizer', {
       sessionId,
-      reason: sanitized.reason,
+      reason: built.reason,
     });
     return;
   }
-  const heightRaw =
-    typeof card.height === 'number' && Number.isFinite(card.height)
-      ? Math.round(card.height)
-      : GHOST_CARD_HEIGHT_DEFAULT;
-  const height = Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, heightRaw));
-  const now = Date.now();
-  await upsertGhostCard({
-    callId: clientId,
-    ghostId: card.ghostId,
-    sessionId,
-    html: sanitized.html,
-    height,
-    v: 1,
-    updatedAt: now,
-  }).catch((err) => {
+  await upsertGhostCard(built.row).catch((err) => {
     log.warn('ghost assistant render card persist failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
   });
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  trackCardPrRefs({ sessionId, html: sanitized.html });
-  broadcastGhostWindowPush(
-    GHOST_CARD_UPDATED_CHANNEL,
-    {
-      callId: clientId,
-      sessionId,
-      ghostId: card.ghostId,
-      toolUseId: null,
-      html: sanitized.html,
-      animatedHtml: null,
-      height,
-      turnCard: true,
-    },
-    ownerStamp,
-  );
+  trackCardPrRefs(built.row);
+  broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, built.update, ownerStamp);
 }
 
 export function runGhostAssistantReplyHook(
@@ -4369,56 +4084,9 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
   );
 }
 
-export function notifyGhostSessionEvent(
-  kind: 'created' | 'archived' | 'switched' | 'updated',
-  data: { sessionId: string; workdir?: string; changes?: { title?: string } },
-  shouldPublish: () => boolean | Promise<boolean> = () => true,
-  onRetry: (resetPrimary?: boolean) => void = () => {},
-): void {
-  void (async () => {
-    try {
-      const owner = ghostOwnerScope.capture();
-      let publishSessionEvent: Awaited<ReturnType<GhostSubscriptionGateway['preparePublish']>>;
-      try {
-        publishSessionEvent = await getGhostSubscriptionGateway().preparePublish('session');
-      } catch {
-        onRetry(true);
-        return;
-      }
-      if (!publishSessionEvent) {
-        if (ghostOwnerScope.isCurrent(owner) && ghostOwnerScope.isStable(owner)) {
-          await shouldPublish();
-        }
-        return;
-      }
-      const info = await isGhostEligibleSession(
-        data.sessionId,
-        kind === 'switched' ? 'session-switch' : 'default',
-      );
-      if (info.outcome !== 'eligible') {
-        if (info.outcome === 'retry') onRetry();
-        return;
-      }
-      const payload =
-        data.workdir === undefined && info.workdir !== undefined
-          ? { ...data, workdir: info.workdir }
-          : data;
-      if (!(await shouldPublish())) return;
-      if (!ghostOwnerScope.isCurrent(owner) || !ghostOwnerScope.isStable(owner)) return;
-      publishSessionEvent(
-        kind === 'created'
-          ? 'did-session-created'
-          : kind === 'archived'
-            ? 'did-session-archived'
-            : kind === 'updated'
-              ? 'did-session-updated'
-              : 'did-session-switched',
-        payload,
-      );
-    } catch {
-    }
-  })();
-}
+export const notifyGhostSessionEvent = createGhostSessionNotifier({
+  ownerScope: ghostOwnerScope, gateway: getGhostSubscriptionGateway, isEligible: isGhostEligibleSession,
+});
 
 const ghostPrimarySessionFocusTracker = createGhostPrimarySessionFocusTracker(
   (sessionId) =>
@@ -4515,14 +4183,7 @@ function getPluginMarketLedger(): PluginMarketLedger {
 }
 
 export function getPluginSessionInstallationKey(ghost: InstalledGhost): string | undefined {
-  return resolvePluginSessionInstallationKey(
-    ghost,
-    (target) => getPluginMarketLedger().lookupInstallationForAuthorization(target),
-    (dir) => {
-      const snapshot = readInstalledGhostManifestSnapshot(dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
-      return snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null;
-    },
-  );
+  return readPluginSessionInstallationKey(ghost, getPluginMarketLedger);
 }
 
 export function getPluginSessionCleanupKey(ghost: InstalledGhost): string | undefined {
@@ -5132,12 +4793,30 @@ function ensureForgeOidcInstallConfirmBridge() {
   );
 }
 
+let remoteGhostCallTrackerSingleton: RemoteGhostCallTracker | null = null;
+
+export function getRemoteGhostCallTracker(): RemoteGhostCallTracker {
+  if (!remoteGhostCallTrackerSingleton) {
+    remoteGhostCallTrackerSingleton = new RemoteGhostCallTracker();
+  }
+  return remoteGhostCallTrackerSingleton;
+}
+
 export function getGhostConfirmSlot(): GhostConfirmSlot {
   if (!confirmSlotSingleton) {
     const bridge = ensureGhostConfirmDialogBridge();
     confirmSlotSingleton = new GhostConfirmSlot({
       beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
+      isRemoteCallActive: (id, callId) =>
+        getRemoteGhostCallTracker().isRemoteExecution(
+          id,
+          callId,
+          (ghostId, localCallId) => {
+            const sig = getGhostPipeDispatcher().getPendingCallSignal(ghostId, localCallId);
+            return Boolean(sig && !sig.aborted);
+          },
+        ),
       showConfirm: (params) => params.mobilePageId
         ? (mobilePluginPages?.confirm(params.mobilePageId, params) ?? Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE')))
         : bridge.request({
@@ -5277,6 +4956,15 @@ export function getGhostFormSlot(): GhostFormSlot {
     formSlotSingleton = new GhostFormSlot({
       beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
+      isRemoteCallActive: (id, callId) =>
+        getRemoteGhostCallTracker().isRemoteExecution(
+          id,
+          callId,
+          (ghostId, localCallId) => {
+            const sig = getGhostPipeDispatcher().getPendingCallSignal(ghostId, localCallId);
+            return Boolean(sig && !sig.aborted);
+          },
+        ),
       hasFocusedWindow: () => focusedTrustedWindow() !== null,
       showForm: (params) => bridge.request(params),
       log,
@@ -5338,8 +5026,11 @@ export function getGhostModelPicker(): GhostModelPicker {
       if (route.agentKind === 'acp') {
         const engines = route.agentDeviceId
           ? await readGhostAgentRemotePluginEngines?.(route.agentDeviceId).catch(() => []) ?? []
-          : getPluginModelPickerPluginEngines();
-        return owner === activeOwnerScopeKey() && isPluginEngineModelRouteAvailable(route, engines);
+          : await getPluginModelPickerPluginEngines(route.providerId, route.model);
+        const views = !route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)
+          ? await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true })
+          : undefined;
+        return owner === activeOwnerScopeKey() && isPluginEngineModelRouteAvailable(route, engines, views);
       }
       const { views, agents } = await readPluginModelRouteCatalog(route, {
         local: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true }),
@@ -5371,6 +5062,15 @@ export function getGhostPickSlot(): GhostPickSlot {
       holdCall: (id, callId, budget) => getGhostPipeDispatcher().holdCall(id, callId, budget),
       releaseCall: (id, callId) => getGhostPipeDispatcher().releaseCall(id, callId),
       getGhost: findGhostForInstanceId,
+      isRemoteCallActive: (id, callId) =>
+        getRemoteGhostCallTracker().isRemoteExecution(
+          id,
+          callId,
+          (ghostId, localCallId) => {
+            const sig = getGhostPipeDispatcher().getPendingCallSignal(ghostId, localCallId);
+            return Boolean(sig && !sig.aborted);
+          },
+        ),
       getMutationTarget: ghostInstallMutationTargetFor,
       issueDirectory: async (id, selected, assertCurrent) => {
         const directory = await fs.promises.realpath(selected), managed = await fs.promises.realpath(app.getPath('userData'));
@@ -6381,7 +6081,27 @@ function resolveImageChannelForModel(
 
 function customMediaAgents(provider: Provider, model: ProviderMediaModel, respectDisplaySwitch: boolean, capabilities: readonly MediaCapability[] = []): AgentKind[] {
   return declaredCustomMediaAgents(provider, model, capabilities).filter(agent => !respectDisplaySwitch ||
-    isCatalogMediaModelVisible(provider.id, model.id, provider.models[agent]?.find(member => member.id === model.id && member.mode === model.mode)?.defaultEnabled, agent, model.mode === 'video_generation' ? 'video' : 'image'));
+    isCatalogMediaModelVisible(provider.id, model.id, provider.models[agent]?.find(member => member.id === model.id && member.mode === model.mode)?.defaultEnabled, agent, model.mode === 'video_generation' ? 'video' : model.mode === 'audio_speech' ? 'audio' : 'image'));
+}
+
+function listGuideMediaModels(respectDisplaySwitch: boolean, capabilities: readonly MediaCapability[] = []): ProviderMediaRuntimeModel[] {
+  const access = readModelDisableOverrides();
+  return getActiveCatalog().providers.flatMap((provider): ProviderMediaRuntimeModel[] => {
+    if (isProviderDisabled(access, provider.id)) return [];
+    if (provider.source === 'organization') {
+      return byokMediaModels(provider).filter(model => !isModelDisabled(access, provider.id, model.id) &&
+        capabilities.every(capability => supportsMediaCapability(model.modalities, capability)));
+    }
+    if (!isCustomMediaGuideProvider(provider)) return [];
+    return (provider.audioModels ?? []).flatMap((model): ProviderMediaRuntimeModel[] => {
+      if (model.mode !== 'audio_speech' || model.disabled || isModelDisabled(access, provider.id, model.id)) return [];
+      const sourceAgents = customMediaAgents(provider, model, respectDisplaySwitch, capabilities)
+        .filter(agent => provider.models[agent]?.some(member => member.id === model.id && member.presetMedia));
+      if (!sourceAgents.length) return [];
+      return [{ providerId: provider.id, id: model.id, name: model.name, mode: 'audio_speech', guideDriven: true,
+        modalities: model.modalities ?? { input: ['text'], output: ['audio'] }, sourceAgent: sourceAgents[0], sourceAgents }];
+    });
+  });
 }
 
 function listLocalProviderMediaModels(respectDisplaySwitch = false, capabilities: readonly MediaCapability[] = []) {
@@ -6571,8 +6291,16 @@ configureProviderMediaRuntime({
     }
   },
   guideTarget: target => mediaGuideTarget(getActiveCatalog().providers.find(provider => provider.id === target.providerId), target),
+  guideOfficialOnly: target => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
+    provider.id === target.providerId && provider.byokMediaModels?.some(model => model.id === target.modelId)),
+  pausedModel: (providerId, modelId) => getActiveCatalog().providers.some(provider => provider.source === 'organization' &&
+    (providerId === undefined || provider.id === providerId) && isByokMediaModelPaused(provider.byokMediaModels, modelId)),
   guideProtocol: target => {
     const provider = getActiveCatalog().providers.find(provider => provider.id === target.providerId);
+    if (provider?.source === 'organization') {
+      const model = provider.byokMediaModels?.find(item => item.id === target.modelId);
+      if (model) return model.nativeApi;
+    }
     if (provider && isCustomMediaGuideProvider(provider)) return customMediaGuideProtocol(provider, target.modelId, target.agent);
     return customMediaGuideProtocol(provider, target.modelId, target.agent) ??
       (provider?.imageModels?.some(model => model.id === target.modelId)
@@ -6580,7 +6308,11 @@ configureProviderMediaRuntime({
         : target.providerId === 'xai' ? 'xai-videos' : undefined);
   },
   resolveHttpConnection: (providerId, modelId, capability, agent) => {
-    const kind = capability.startsWith('image.') ? 'image' : 'video';
+    if (getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'organization')) {
+      return resolveByokMediaConnection(providerId, modelId, capability, agent,
+        () => byokMediaOwnerScope(getActiveAppSession(), isGhostBoundaryPending()));
+    }
+    const kind = capability.startsWith('image.') ? 'image' : capability === 'audio.generate' ? 'audio' : 'video';
     const options = {
       getProvider: () => getActiveCatalog().providers.find(provider => provider.id === providerId),
       readApiKey: (runtime: AgentKind) => readCustomProviderKey(providerId, runtime),
@@ -6608,8 +6340,10 @@ configureProviderMediaRuntime({
     ? resolveNativeVideoConnection(providerId, modelId)
     : resolveCustomVideoConnection(providerId, modelId, agent),
   listModels: capabilities => listLocalProviderMediaModels(true, capabilities),
+  listGuideModels: capabilities => listGuideMediaModels(true, capabilities),
   listVideoModels: capabilities => listLocalProviderVideoModels(true, capabilities),
   listExecutableModels: () => listLocalProviderMediaModels(false),
+  listExecutableGuideModels: () => listGuideMediaModels(false),
   listExecutableVideoModels: () => listLocalProviderVideoModels(false),
   invoke: async (request) => {
     if (request.capability !== 'image.generate' && request.capability !== 'image.edit') {
@@ -7171,6 +6905,7 @@ function getGhostConnectionManager(): GhostConnectionManager {
     ghostConnectionManagerSingleton = new GhostConnectionManager({
       vault: {
         read: (ghostId, storageKey) => readGhostSecret(ghostId, storageKey),
+        readStrict: (ghostId, storageKey) => readGhostSecretStrict(ghostId, storageKey),
         store: (ghostId, storageKey, value) => storeGhostSecret(ghostId, storageKey, value),
         remove: (ghostId, storageKey) => removeGhostSecret(ghostId, storageKey),
         readTail: (ghostId, storageKey) => readGhostSecretTail(ghostId, storageKey),
@@ -8603,6 +8338,7 @@ async function updateLocalGhostPackageLocked(
     throwIpcError('PRECONDITION_FAILED', '本地文件不能更新企业插件实例，请安装 local 开发副本');
   }
   const instanceId = installedGhostStoragePart(previousGhost);
+  pluginRetirement.assertRestartNotRequired(instanceId);
   const approval = verifyGhostPackageApproval(consent, previousGhost, inspected.manifest, expectedPackageSha256);
   const { marketRecord, sourceChanged, authorizationOverrides } = readLocalGhostUpdateSource(
     manager, previousGhost, inspected, installOrigin,
@@ -8855,6 +8591,14 @@ function syncForgeDebugIdentityConfirmation(
   }
 }
 
+function warnGhostInstallRefreshFailure(message: string, error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const errorCode = typeof code === 'string' && ['EACCES', 'EPERM', 'ENOENT', 'EIO', 'EMFILE', 'ENOTDIR'].includes(code)
+    ? code
+    : error instanceof SyntaxError ? 'SYNTAX_ERROR' : error instanceof TypeError ? 'TYPE_ERROR' : 'UNKNOWN';
+  log.warn(message, { errorCode });
+}
+
 export async function installOrUpdateLocalGhostPackageFromForge(
   cindyFilePath: string,
   expected: {
@@ -9052,10 +8796,17 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           namespace: forgeNamespace,
           beforeStart: recordDebugConfirmation,
         }).then((installedGhost) => {
-          try {
-            markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
-          } catch {
-            log.warn('ghost recommendation install history unavailable');
+          if (expected.isCurrent?.() !== false && isSameGhostMutationOwner(expected.mutationOwner)) {
+            try {
+              markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
+            } catch {
+              log.warn('ghost recommendation install history unavailable');
+            }
+            try {
+              broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+            } catch (error) {
+              warnGhostInstallRefreshFailure('failed to refresh plugin list after forge installation', error);
+            }
           }
           return installedGhost;
         });
@@ -9726,6 +9477,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       requireAvailable: requireGhostAvailableForActiveSession,
       notFound: message => throwIpcError('NOT_FOUND', message),
       acquire: storagePart => {
+        pluginRetirement.assertRestartNotRequired(storagePart);
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
         const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
         return () => { releaseAdmission?.(); releaseSync(); };
@@ -9733,10 +9485,16 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       stop: async storagePart => {
         pluginDownloads.revokeConfirmations(storagePart);
         clearPluginImPairingCandidates(storagePart);
+        cancelCardActionPendingForGhost(storagePart);
         modelPickerSingleton?.cancel(storagePart);
         getGhostRuntime().stop(storagePart);
         getGhostNodeRuntimeBroker().stop(storagePart);
-        await pluginRetirement.retire(storagePart);
+        try {
+          await pluginRetirement.retire(storagePart);
+        } catch (error) {
+          pluginRetirement.assertRestartNotRequired(storagePart, error);
+          throw error;
+        }
         getGhostSubscriptionGateway().dropGhost(storagePart);
         getGhostAgentSlot().clearGhost(storagePart);
         getGhostErrandSlot().clearGhost(storagePart);
@@ -9823,9 +9581,17 @@ export async function installLocalPluginSharePackage(file: string, options: {
     if (existing) return await withGhostInstallLock(inspected.manifest.id, () => updateLocalGhostPackageLocked(
       manager, file, inspected, options.sha256, approval!, installedGhostStoragePart(existing), consent, undefined,
       () => { options.assertCurrent(); return true; }, updateSource?.sourceChanged, 'stored-release'));
-    return await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
+    const installed = await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
       registrySource: 'manual', manifestSource: 'stored-release', expectedPackageSha256: options.sha256,
       consent: { decision: consent, manifest: inspected.manifest }, beforePackagePlacement: options.assertCurrent });
+    if (isSameGhostMutationOwner(owner)) {
+      try {
+        broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+      } catch (error) {
+        warnGhostInstallRefreshFailure('failed to refresh plugin list after share installation', error);
+      }
+    }
+    return installed;
   } finally { release(); }
 }
 
@@ -9862,8 +9628,17 @@ async function installRemoteGhostFile(peer: string, attachment: string, target: 
       const current = () => { assertCurrent(); return true; };
       if (existing) await withGhostInstallLock(inspected.manifest.id, () => updateLocalGhostPackageLocked(
         manager, file, inspected, inspected.packageSha256, token!, installedGhostStoragePart(existing), consent, undefined, current, updateSource?.sourceChanged));
-      else await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
-        expectedPackageSha256: inspected.packageSha256, consent: { decision: consent, manifest: inspected.manifest }, beforePackagePlacement: assertCurrent });
+      else {
+        await installAndDock(manager, file, { ghostId: inspected.manifest.id, namespace: LOCAL_PLUGIN_NAMESPACE, enable: true,
+          expectedPackageSha256: inspected.packageSha256, consent: { decision: consent, manifest: inspected.manifest }, beforePackagePlacement: assertCurrent });
+        if (isSameGhostMutationOwner(owner)) {
+          try {
+            broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+          } catch (error) {
+            warnGhostInstallRefreshFailure('failed to refresh plugin list after remote installation', error);
+          }
+        }
+      }
     } finally { release(); }
   } finally { await fs.promises.rm(dir, { recursive: true, force: true }); }
 }
@@ -10056,12 +9831,13 @@ export function registerGhostIpc(
     },
     market: {
       installSource: true,
+      captureInstallationReporter: () => requireRemotePluginManagementServices().market.captureInstallationReporter?.() ?? null,
       snapshot: legacy => requireRemotePluginManagementServices().market.snapshot(legacy),
       query: input => requireRemotePluginManagementServices().market.query!(input),
       recommendations: publishers => requireRemotePluginManagementServices().market.recommendations!(publishers),
       detail: id => requireRemotePluginManagementServices().market.detail(id),
-      install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
-        requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation),
+      install: (id, options, prompt, assertCurrent, assertScope, remoteOperation, statistics) =>
+        requireRemotePluginManagementServices().market.install(id, options, prompt, assertCurrent, assertScope, remoteOperation, statistics),
       installedOperations: (items, controller, live) => {
         const services = requireRemotePluginManagementServices();
         return services.market.installedOperations ? services.market.installedOperations(items, controller, live)
@@ -10196,6 +9972,7 @@ export function registerGhostIpc(
     await waitForModelVisibilityMirror();
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     const { getMakerIfReady } = await import('../maker-host/index.js');
+    const pluginEngines = await getPluginModelPickerPluginEngines();
     const maker = getMakerIfReady();
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled || !maker) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model runtimes unavailable' };
@@ -10205,7 +9982,7 @@ export function registerGhostIpc(
         views,
         maker.listAvailableAgents(),
         getModelVisibilityOverride,
-        getPluginModelPickerPluginEngines(),
+        pluginEngines,
       ),
       describeGhostModel,
     );
@@ -10366,7 +10143,10 @@ export function registerGhostIpc(
       const response = await getGhostNodeRuntimeBroker().handleRequest(ghostId, {
         type: 'node-request', method, params, ...timing,
       });
-      return response.ok && isDataOwnerBroadcastScopeCurrent(owner) ? response.result : null;
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) return null;
+      if (response.ok) return response.result;
+      if (method === 'accountLogin' && response.errorCode === 'TIMEOUT') return { ok: false, error: 'timeout' };
+      return null;
     },
     accountRoot: pluginEngineAccountRoot,
     usagePersistence: createPluginHarnessUsagePersistence(),
@@ -10441,7 +10221,7 @@ export function registerGhostIpc(
           return stored;
         },
         remove: (id, key) => {
-          removeGhostSecret(id, key);
+          removeGhostSecret(id, key, { strict: true });
           getGhostSetupChangeBus().emit(id, { source: 'secret', ref: key });
         },
       },
@@ -10962,14 +10742,19 @@ export function registerGhostIpc(
         return owner.dataOwnerId === current.dataOwnerId && owner.ownerGeneration === current.ownerGeneration &&
           !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id && (!pageCurrent || pageCurrent());
       };
-      if (type === 'targets-request' && pageId !== undefined) throw new Error('UNSUPPORTED_CAPABILITY');
+      if (type === 'targets-request' && pageId !== undefined) {
+        notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), 'UNSUPPORTED_CAPABILITY', log);
+        throw new Error('UNSUPPORTED_CAPABILITY');
+      }
       if (type === 'targets-request' && findGhostForInstanceId(id)?.manifest.agent?.targets !== true) {
+        notePluginTargetFailure('capability', 'PERMISSION_DENIED', log);
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       const wantsDelegation = type === 'targets-request' &&
         (payload as { kind?: unknown })?.kind === 'send' &&
         (payload as { delegation?: unknown })?.delegation !== undefined;
       if (wantsDelegation && !pluginTargetSlot.supportsDelegationExecution()) {
+        notePluginTargetFailure('delegation', 'UNSUPPORTED_CAPABILITY', log);
         return { ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'UNSUPPORTED_CAPABILITY', retryable: false } };
       }
       const confirmCapability = (facts: GhostInstallConsentFacts) => {
@@ -10992,20 +10777,28 @@ export function registerGhostIpc(
         ensureAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability),
         ensureTargetsAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets'),
       });
-      if (type !== 'targets-request' || !result.ok) return result;
+      if (type !== 'targets-request') return result;
+      if (!result.ok) {
+        notePluginTargetFailure('authorization', result.error.code, log);
+        return result;
+      }
       try {
         if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets')) {
+          notePluginTargetFailure('authorization', 'PERMISSION_DENIED', log);
           return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
         }
       } catch {
+        notePluginTargetFailure('authorization', 'PERMISSION_DENIED', log);
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       if (wantsDelegation) {
         try {
           if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'delegation')) {
+            notePluginTargetFailure('delegation', 'PERMISSION_DENIED', log);
             return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
           }
         } catch {
+          notePluginTargetFailure('delegation', 'PERMISSION_DENIED', log);
           return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
         }
       }
@@ -11017,8 +10810,13 @@ export function registerGhostIpc(
       try { return { ok: true, data: await pluginTargetSlot.handle(id, payload, assertAuthorized) }; }
       catch (error) {
         const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : '');
-        const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
-        return { ok: false, error: { code, message: code, retryable: code === 'TASK_BUSY' } };
+        const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE', 'WORKTREE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
+        const rawMessage = (error as { message?: unknown })?.message;
+        const message = String(rawCode) === code && typeof rawMessage === 'string' && rawMessage.trim() !== '' && rawMessage !== code
+          ? rawMessage
+          : code;
+        notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), code, log);
+        return { ok: false, error: { code, message, retryable: code === 'TASK_BUSY' } };
       }
     }
     if (type === 'agent-errand-request') {
@@ -11269,7 +11067,7 @@ export function registerGhostIpc(
     'ghosts:card:action', pluginCommand(() => undefined, async (event, callId: unknown, actionId: unknown, prompt?: unknown, formValues?: unknown, formChange?: unknown, modelSelection?: unknown) => {
       assertTrustedAppRendererEvent(event);
       const r = await cardTarget.run({}, () => getGhostCardActionDispatcher().dispatch(callId, actionId, prompt, undefined, formValues, formChange === true, undefined, modelSelection));
-      return { ok: r.ok };
+      return localCardActionReply(r);
     }),
   );
 
@@ -11355,7 +11153,10 @@ export function registerGhostIpc(
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
   ipcMain.on('ghosts:list', (event) => {
-    event.returnValue = displayList();
+    const result = displayList();
+    event.returnValue = isTrustedAppRendererEvent(event)
+      ? { ghosts: result.ghosts.map(withGhostRestartState) }
+      : result;
   });
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, withGhostComposerHostRead(createGhostComposerListHandler({
     list: availableGhosts,
@@ -11797,6 +11598,7 @@ export function registerGhostIpc(
     }
     const { inspected, existingForUpdate } = await inspectLocalPluginUpdate(packageInspection(mutationOwner), lizFilePath,
       expectedPackageSha256, expectedInstalledApproval, expectedInstalledInstanceId, releaseTarget);
+    pluginRetirement.assertRestartNotRequired(installedGhostStoragePart(existingForUpdate));
     const previousReceipt = releaseTarget && existingForUpdate.approval.state === 'approved'
       ? manager.readApprovedInstallReceipt(expectedInstalledInstanceId, existingForUpdate.approval.revision)
       : null;
@@ -12642,6 +12444,31 @@ function broadcastGhostProvisioning(active: boolean): void {
   broadcastGhostWindowPush('ghosts:provisioning', { active });
 }
 
+const localPluginCatalogChangeListeners = new Set<() => void>();
+
+export function onLocalPluginCatalogChange(listener: () => void): () => void {
+  localPluginCatalogChangeListeners.add(listener);
+  const offSetup = getGhostSetupChangeBus().subscribeAny(() => {
+    try {
+      listener();
+    } catch {
+    }
+  });
+  return () => {
+    localPluginCatalogChangeListeners.delete(listener);
+    offSetup();
+  };
+}
+
+function notifyLocalPluginCatalogChangeListeners(): void {
+  for (const listener of localPluginCatalogChangeListeners) {
+    try {
+      listener();
+    } catch {
+    }
+  }
+}
+
 export function republishGhostRoster(opts?: { projectionOnly?: boolean }): void {
   if (opts?.projectionOnly && !managerSingleton) return;
   broadcastGhostsChanged(getGhostManager().list(), false, opts);
@@ -12654,6 +12481,7 @@ function broadcastGhostsChanged(
     projectionOnly?: boolean;
   },
 ): void {
+  notifyLocalPluginCatalogChangeListeners();
   if (!opts?.projectionOnly) {
     invalidatePluginUsageEnabledSample();
     setRuntimePluginDefaultsFrom(ghosts);
@@ -12705,7 +12533,18 @@ function broadcastGhostsChanged(
   const visible = available.map((ghost) =>
     projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
   );
-  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
+  invalidateAgentSkillListCache();
+  const rosterChanged = !opts?.projectionOnly;
+  const withRestartState = visible.map(withGhostRestartState);
+  if (withRestartState.some(ghost => ghost.restartRequired)) {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (window.isDestroyed()) continue;
+      const ghosts = isTrustedAppRendererWindow(window) ? withRestartState : visible;
+      sendGhostWindowPush(window, 'ghosts:changed', { ghosts, rosterChanged });
+    }
+  } else {
+    broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged });
+  }
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
     try {

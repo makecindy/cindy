@@ -74,6 +74,7 @@ export function RemoteAgentLimitsSection({
     return () => { sequence.current += 1; reading.current = null; window.clearInterval(timer); };
   }, [load]);
 
+  const separateOwnerLimits = view !== null && (view.value.ownerPerDevice !== undefined || view.value.ownerTotal !== undefined);
   const idleSupported = typeof view?.value.idleMinutes === 'number';
   const retentionSupported = typeof view?.value.guestHomeRetentionEnabled === 'boolean'
     && typeof view?.value.guestHomeRetentionDays === 'number';
@@ -145,7 +146,7 @@ export function RemoteAgentLimitsSection({
       <h3 id="remote-agent-limits-title" className={SETTINGS_SECTION_TITLE_CLASS}>
         {t('providerShare.runLimits.title')}
       </h3>
-      <p className="mt-1 text-12 leading-[1.5] text-[var(--settings-section-desc)]">{t('providerShare.runLimits.description')}</p>
+      <p className="mt-1 text-12 leading-[1.5] text-[var(--settings-section-desc)]">{t(separateOwnerLimits ? 'providerShare.runLimits.descriptionOwner' : 'providerShare.runLimits.description')}</p>
       {errorKey && <p role="alert" className="mt-3 text-12 leading-[1.5] text-[var(--text-danger)]">{t(errorKey)}</p>}
       {!view ? (
         <Button variant="secondary" size="sm" onClick={() => void load()}>{t(errorKey ? 'providerShare.runLimits.retry' : 'providerShare.runLimits.loading')}</Button>

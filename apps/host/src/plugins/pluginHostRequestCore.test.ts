@@ -72,7 +72,7 @@ test('resource usage drops a sample when the plugin changes mid-read, reuses one
   assert.deepEqual(warnings, ['plugin resource usage machine sample failed']);
 });
 
-test('media preference rechecks the plugin after preparing the catalog and never reads a revoked catalog', async () => {
+test('media preference rechecks the plugin after preparing the catalog and never reads a revoked catalog', async t => {
   let ghost: InstalledGhost | null = probeGhost();
   const prepared = Promise.withResolvers<void>();
   let configReads = 0;
@@ -87,19 +87,19 @@ test('media preference rechecks the plugin after preparing the catalog and never
     machineStatus: () => Promise.resolve(machine(1)),
     warn() {},
   });
-  const pending = requests.cindyPreference(() => ghost, 'image.generate', () => true);
+  const pending = requests.cindyPreference(() => ghost, 'image.generate', () => true, t.signal);
   ghost = probeGhost(false);
   prepared.resolve();
   assert.deepEqual(await pending, { ok: false, errorCode: 'NOT_AVAILABLE', message: '插件当前不可用' });
   assert.equal(configReads, 0);
 
   ghost = probeGhost();
-  assert.deepEqual(await requests.cindyPreference(() => ghost, 'image.generate', () => true),
+  assert.deepEqual(await requests.cindyPreference(() => ghost, 'image.generate', () => true, t.signal),
     { ok: true, capability: 'image.generate', modelId: 'img-a', providerId: 'xd' });
   assert.equal(configReads, 1);
 });
 
-test('media preference prepares the Host gateway catalog and answers with the default a media call would use', async () => {
+test('media preference prepares the Host gateway catalog and answers with the default a media call would use', async t => {
   let prepared = false;
   const image = hostPluginImageCatalog({
     disableOverrides: () => ({}),
@@ -121,7 +121,7 @@ test('media preference prepares the Host gateway catalog and answers with the de
     warn() {},
   });
   const ghost = probeGhost(true, { image: ['generate', 'edit'], video: ['generate'] });
-  const ask = (capability: unknown) => requests.cindyPreference(() => ghost, capability, () => true);
+  const ask = (capability: unknown) => requests.cindyPreference(() => ghost, capability, () => true, t.signal);
 
   assert.deepEqual(await ask('image.generate'), { ok: true, capability: 'image.generate', modelId: 'image-pro', providerId: 'xd' });
   assert.deepEqual(await ask('image.edit'), { ok: true, capability: 'image.edit', modelId: 'image-fast', providerId: 'xd' });

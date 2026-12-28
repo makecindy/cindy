@@ -74,6 +74,12 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
   const platform = ports.platform ?? process.platform;
   const publishable = platform === 'linux' || platform === 'darwin';
   const requests = new AsyncLocalStorage<Check>();
+  const provisioning = new Map<string, {
+    guards: Map<Check, string>;
+    firstIcon: string;
+    first: Promise<void>;
+    done: Promise<void>;
+  }>();
   let active: Active | undefined;
   let closed = false;
 
@@ -130,27 +136,41 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
     changed();
   }
   async function locked<T>(files: ReturnType<typeof layout>, mode: 'provision' | 'publish', guard: Check,
-    run: (parent: string, check: Check) => T) {
+    run: (parent: string, check: Check) => T, recoverUnavailable?: (error: unknown) => Check | undefined) {
     guard();
     const createTail = mode === 'provision' ? path.relative(profile, files.parent).split(path.sep).length : undefined;
     let parent: ReturnType<typeof openMaintenanceDirectory>;
     try { parent = openMaintenanceDirectory(files.parent, { createTail }); }
     catch { return changed(); }
     try {
-      const check = () => {
-        guard();
-        const current = pinDirectory(profile, files.parent);
-        try { if (current.stat.dev + ':' + current.stat.ino !== parent.identity) changed(); }
-        finally { current.close(); }
-      };
-      return await withMaintenanceAnchor(parent.path, files.parent, () =>
-        withCrossProcessLock(path.join(parent.path, files.lockName), {
-          label: 'plugin-market-icons', waitMs: ports.lockWaitMs, beforeAttempt: check,
+      let unavailable = false;
+      const attempt = (admit: Check, waitMs: number | undefined, requireAbsent = false) => {
+        const check = () => {
+          admit();
+          const current = pinDirectory(profile, files.parent);
+          try { if (current.stat.dev + ':' + current.stat.ino !== parent.identity) changed(); }
+          finally { current.close(); }
+        };
+        return withCrossProcessLock(path.join(parent.path, files.lockName), {
+          label: 'plugin-market-icons', waitMs, beforeAttempt: check,
         }, async lock => {
-          if (!lock.held) throwIpcError('PRECONDITION_FAILED', 'Icon cache writer is busy');
+          if (!lock.held) {
+            unavailable = lock.reason === 'unavailable';
+            throwIpcError('PRECONDITION_FAILED', 'Icon cache writer is busy');
+          }
           check();
+          if (requireAbsent && inspect(files.directory)) changed();
           return run(parent.path, check);
-        }));
+        });
+      };
+      return await withMaintenanceAnchor(parent.path, files.parent, async () => {
+        try { return await attempt(guard, ports.lockWaitMs); }
+        catch (error) {
+          const recheck = unavailable ? recoverUnavailable?.(error) : undefined;
+          if (!recheck) throw error;
+          return attempt(recheck, 0, true);
+        }
+      });
     } finally { parent.close(); }
   }
   function writer(entry: Active) {
@@ -188,32 +208,66 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
     active = entry;
     return entry.slot;
   }
-  async function provision(owner: string, guard: Check) {
+  async function provision(original: IconPartitionOwner, iconKey: string, guard: Check) {
     if (!publishable) throwIpcError('UNSUPPORTED_CAPABILITY', 'Private icon writer unavailable on this platform');
     guard();
-    if (!owned(owner)) changed();
+    const owner = original.owner ?? changed();
     const realm = ports.realm();
     const files = layout(owner, realm);
-    if (inspect(files.directory) && readKey(owner, realm)) return;
+    const scope = JSON.stringify([owner, original.ownerGeneration, original.holdGeneration, realm]);
     const current = () => {
       guard();
-      if (ports.realm() !== realm || !owned(owner)) changed();
+      if (ports.realm() !== realm) changed();
     };
-    await locked(files, 'provision', current, (parent, check) => {
-      if (!inspect(files.directory)) {
-        fs.mkdirSync(path.join(parent, realm), { mode: 0o700 });
-        check();
-      }
-      const identity = inspect(files.directory) ?? changed();
-      if (readKey(owner, realm)) return;
-      const key = randomBytes(32);
-      ports.credentials.write(files.record, encode(owner, realm, key), () => {
-        check();
-        if (!same(identity, inspect(files.directory) ?? changed())) changed();
-      });
-      const stored = readKey(owner, realm);
-      if (!stored || !timingSafeEqual(stored, key)) changed();
-    });
+    let pending = provisioning.get(scope);
+    if (!pending) {
+      const directory = inspect(files.directory);
+      if (directory && readKey(owner, realm)) return;
+      const guards = new Map<Check, string>();
+      const first = Promise.withResolvers<void>();
+      const forget = () => {
+        if (provisioning.get(scope)?.done === done) provisioning.delete(scope);
+      };
+      const admit = (excludedIcon?: string) => {
+        let denied: unknown;
+        for (const [check, requestedIcon] of guards) {
+          if (requestedIcon === excludedIcon) continue;
+          try { check(); return; }
+          catch (error) { guards.delete(check); denied = error; }
+        }
+        forget();
+        if (denied !== undefined) throw denied;
+        changed();
+      };
+      const done = Promise.resolve().then(() => locked(files, 'provision', () => admit(), (parent, check) => {
+        if (!inspect(files.directory)) {
+          fs.mkdirSync(path.join(parent, realm), { mode: 0o700 });
+          check();
+        }
+        const identity = inspect(files.directory) ?? changed();
+        if (readKey(owner, realm)) return;
+        const key = randomBytes(32);
+        ports.credentials.write(files.record, encode(owner, realm, key), () => {
+          check();
+          if (!same(identity, inspect(files.directory) ?? changed())) changed();
+        });
+        const stored = readKey(owner, realm);
+        if (!stored || !timingSafeEqual(stored, key)) changed();
+      }, error => {
+        if (directory || ![...guards.values()].some(requestedIcon => requestedIcon !== iconKey)) return;
+        first.reject(error);
+        return () => admit(iconKey);
+      })).finally(forget);
+      void done.then(first.resolve, first.reject);
+      pending = { guards, firstIcon: iconKey, first: first.promise, done };
+      provisioning.set(scope, pending);
+    }
+    pending.guards.set(current, iconKey);
+    try { await (pending.firstIcon === iconKey ? pending.first : pending.done); }
+    finally {
+      pending.guards.delete(current);
+      current();
+    }
   }
   const guardedFetch: GuardedImageFetch = async ({ url, signal, maxRedirects }) => {
     const guard = requests.getStore() ?? changed();
@@ -255,7 +309,7 @@ export function createIconPartitionRuntime(ports: IconPartitionPorts) {
         async 'plugin-market:cached-server-icon'(raw: unknown) {
           guard();
           const input = parseServerIconRequest(raw);
-          if (needsFetch(input)) await provision(original.owner ?? changed(), guard);
+          if (needsFetch(input)) await provision(original, input.variant + ':' + input.sha256, guard);
           else if (original.owner && !partition(original.owner)) {
             guard();
             return null;

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_request_error",
+    "message": "resolution \"768P\" is invalid for model \"wand-vega-video-1.5-lite\""
+  }
+}

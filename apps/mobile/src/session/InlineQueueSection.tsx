@@ -1,3 +1,4 @@
+import { remoteModelWindowPair } from '@cindy/maker-shared/agent-input-projection';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
@@ -15,6 +16,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  type PressableProps,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -31,7 +33,7 @@ import { Pause, Play } from 'lucide-react-native';
 import { describeAgentAuthError } from '@/device-link/remoteStatus';
 import type { InputProjection } from '@/session/types';
 import type { ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
-import { inputProjectionErrorI18nKey } from '@/session/inputProjectionError';
+import { inputProjectionErrorNotice } from '@/session/inputProjectionError';
 import { describeNonRetryableAgentError, localizeAgentError, requiresAgentErrorConfigurationChange, thirdPartyLimitKind, unclassifiedAgentErrorI18nKey } from '@/session/agentErrorI18n';
 import {
   fontWeight,
@@ -50,6 +52,8 @@ export interface InlineQueueSectionProps {
   projection: InputProjection;
   isRunning?: boolean;
   sessionSource?: string | null;
+  currentModel?: string | null;
+  pendingModel?: string | null;
   providerId?: string | null;
   providerName?: string | null;
   busy?: boolean;
@@ -72,6 +76,8 @@ export function InlineQueueSection({
   projection,
   isRunning,
   sessionSource,
+  currentModel,
+  pendingModel,
   providerId,
   providerName,
   busy,
@@ -149,9 +155,10 @@ export function InlineQueueSection({
       ...(boundByokLoginEngine ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
     },
   );
-  const projectionErrorKey = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
-    ? inputProjectionErrorI18nKey(projection.error, projection)
-    : null;
+  const { key: projectionErrorKey, windowRefusal } = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
+    ? inputProjectionErrorNotice(projection.error, projection)
+    : { key: null, windowRefusal: null };
+  const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;
@@ -173,7 +180,7 @@ export function InlineQueueSection({
   const projectionError = projection.error
     ? localizedAgentError
       ?? (projectionErrorKey
-        ? t(projectionErrorKey)
+        ? modelPair + t(projectionErrorKey)
         : (describeAgentAuthError(projection.error) ?? t(
           usageLimitResumeAt && unclassifiedErrorKey === 'session.tail.replyFailed'
             ? 'session.tail.usageLimitReached'
@@ -188,6 +195,11 @@ export function InlineQueueSection({
     : usageLimitResumeAt && !minuteLimit && onChangeModel
       ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
       : undefined;
+  const queueErrorChangeModel = !autoContinue && !modelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
+    && (windowRefusal || projectionErrorKey === 'models.unified.draftModelUnavailable')
+    && onChangeModel
+    ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
+    : undefined;
   const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
     && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
     ? t('session.tail.geminiSwitchSuggestion') : undefined;
@@ -207,6 +219,15 @@ export function InlineQueueSection({
       onPress={modelGroupSwitchOffer.onPress}
       testID="queue.inline.modelGroupSwitchButton"
     /> : null}
+    {queueErrorChangeModel ? <ErrorNoticeAction
+      primary
+      disabled={!!errorDisabledReason}
+      busy={busy}
+      hint={errorDisabledReason ?? undefined}
+      label={queueErrorChangeModel.label}
+      onPress={queueErrorChangeModel.onPress}
+      testID={queueErrorChangeModel.testID}
+    /> : null}
     {showSwitchModelAndRetry && onSwitchModelAndRetry ? <ErrorNoticeAction
       primary={!modelGroupSwitchOffer}
       disabled={!!errorDisabledReason}
@@ -217,11 +238,12 @@ export function InlineQueueSection({
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!autoContinue && !modelGroupSwitchOffer}
+      primary={!autoContinue && !modelGroupSwitchOffer && !queueErrorChangeModel}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}
-      label={t(projection.errorReason === 'codex_reconnect_stalled' ? 'session.tail.continueTask' : 'message.queue.retrySend')}
+      label={t(projection.errorReason === 'codex_reconnect_stalled' || (!projection.errorRetryText && !!onContinueAfterError)
+        ? 'session.tail.continueTask' : 'message.queue.retrySend')}
       onPress={projection.errorRetryText ? onRetryError : (onContinueAfterError ?? onRetryError)}
       testID="queue.inline.retryButton"
     /> : null}
@@ -237,6 +259,7 @@ export function InlineQueueSection({
         busy={busy}
         disabled={controlsDisabled || hasBlockingQueueLock}
         disabledReason={readOnlyReason ?? (hasBlockingQueueLock ? t('message.queuePresentation.row.interactionLocked') : null)}
+        hitSlop={autoContinue ? undefined : { top: 7, bottom: 7 }}
         onPress={onResume}
         style={autoContinue ? styles.queueAction : styles.resumePill}
         testID="queue.inline.resumeButton"
@@ -351,6 +374,7 @@ function QueueTouchButton({
   children,
   disabled = false,
   disabledReason,
+  hitSlop,
   onPress,
   style,
   testID,
@@ -360,6 +384,7 @@ function QueueTouchButton({
   children: ReactNode;
   disabled?: boolean;
   disabledReason?: string | null;
+  hitSlop?: PressableProps['hitSlop'];
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -373,6 +398,7 @@ function QueueTouchButton({
       accessibilityRole="button"
       accessibilityState={{ busy: busy || undefined, disabled: interactionDisabled }}
       disabled={interactionDisabled}
+      hitSlop={hitSlop}
       onPress={interactionDisabled ? undefined : onPress}
       style={({ pressed }) => [
         style,

@@ -104,12 +104,12 @@ export function RemoteMediaPlayerWebView({
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
-      if (state !== 'active') {
+      if (state === 'background') {
         lifecycleRef.current.onBackground();
         stopPlaybackAndLoading();
         return;
       }
-      if (lifecycleRef.current.consumeReloadOnActive()) {
+      if (state === 'active' && lifecycleRef.current.consumeReloadOnActive()) {
         setReloadGeneration(generation => generation + 1);
       }
     });
@@ -181,10 +181,9 @@ export function RemoteMediaPlayerWebView({
           onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onContentProcessDidTerminate={() => {
+          if (!renderer.finish()) return;
           logPlayerFailure('media player process terminated', {});
-          if (externalAudioControls || kind === 'video') {
-            onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
-          }
+          onStatusChange?.({ type: 'xdt-media-player/status', state: 'error' });
         }}
         onRenderProcessGone={() => {
           if (!renderer.finish()) return;

@@ -723,6 +723,12 @@ export async function awaitCondition(predicate: () => boolean, timeoutMs = 15_00
   return predicate();
 }
 
+export function publishProbeChallenge(challengePath: string, nonce: string): void {
+  const staged = `${challengePath}.tmp`;
+  fs.writeFileSync(staged, nonce);
+  fs.renameSync(staged, challengePath);
+}
+
 export function writeEarlyDescendantProbe(options: {
   root: string;
   observationPath: string;
@@ -746,7 +752,9 @@ export function writeEarlyDescendantProbe(options: {
     '    return;',
     '  }',
     '  if (fs.existsSync(challenge) && !fs.existsSync(answer)) {',
-    "    fs.writeFileSync(answer, JSON.stringify({ ...identity, nonce: fs.readFileSync(challenge, 'utf8') }));",
+    "    const staged = done + '.answer.tmp';",
+    "    fs.writeFileSync(staged, JSON.stringify({ ...identity, nonce: fs.readFileSync(challenge, 'utf8') }));",
+    '    fs.renameSync(staged, answer);',
     '  }',
     '}, 25);',
   ].join('\n');

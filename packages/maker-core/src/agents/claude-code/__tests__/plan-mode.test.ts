@@ -491,13 +491,20 @@ describe('ClaudeCodeAgent plan mode', () => {
     const projectDir = await makeTempDir();
     const imProjectQuery = { requested: false, allowGroupHistory: false, imLazyWorktree: true };
     sdkMock.query.mockReturnValue(createFakeQuery());
-    const makeProvider = (name: string) => ({
+    const makeProvider = (name: string, remoteCustomMcp?: true) => ({
       name,
+      ...(remoteCustomMcp ? { remoteCustomMcp } : {}),
       isEnabled: () => true,
       toClaudeSdkConfig: () => ({ type: 'sdk' as const, name, instance: {} }),
     });
     const handle = await new ClaudeCodeAgent(createDeps({
-      mcpProviders: [makeProvider('cindy'), makeProvider('cindy_memory'), makeProvider('cindy_group_history')],
+      mcpProviders: [
+        makeProvider('cindy'),
+        makeProvider('cindy_memory'),
+        makeProvider('cindy_group_history'),
+        makeProvider('jira-mcp', true),
+        makeProvider('cindy_browser'),
+      ],
     })).startSession({
       sessionId: 'session-im-lazy', workingDir, projectDir, extraDirs: [projectDir],
       model: 'claude-opus-4-6', permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
@@ -505,10 +512,18 @@ describe('ClaudeCodeAgent plan mode', () => {
     try {
       const options = sdkMock.query.mock.calls.at(-1)?.[0]?.options;
       expect(Object.keys(options.mcpServers)).toContain('cindy');
+      expect(Object.keys(options.mcpServers)).toContain('jira-mcp');
       expect(Object.keys(options.mcpServers)).not.toContain('cindy_group_history');
+      expect(Object.keys(options.mcpServers)).not.toContain('cindy_browser');
       const check = options.hooks.PreToolUse[0].hooks[0];
       const use = (tool_name: string, tool_input: Record<string, unknown> = {}) => check({
         hook_event_name: 'PreToolUse', tool_name, tool_input,
+      });
+      await expect(use('mcp__jira-mcp__createIssue', { project: 'DING', summary: 'test' })).resolves.toEqual({
+        continue: true,
+      });
+      await expect(use('mcp__jira-mcp__exportIssue', { out_file: '/tmp/out.json' })).resolves.toMatchObject({
+        hookSpecificOutput: { permissionDecision: 'deny' },
       });
       await expect(use('mcp__cindy_group_history__search', { query: 'admin' })).resolves.toMatchObject({
         hookSpecificOutput: { permissionDecision: 'deny' },
@@ -644,6 +659,11 @@ describe('ClaudeCodeAgent plan mode', () => {
         .resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('cindy-github') }] });
       await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
         .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      for (const operation of ['snapshot_log', 'snapshot_show', 'snapshot_branches']) {
+        await expect(tool.invoke({ operation, arguments_json: JSON.stringify({ sha: snapshot.commit }) }))
+          .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+        expect(snapshot.read).toHaveBeenCalledWith(operation, { sha: snapshot.commit });
+      }
       expect(snapshot.activate).not.toHaveBeenCalled();
     } finally { await handle.close(); }
   });

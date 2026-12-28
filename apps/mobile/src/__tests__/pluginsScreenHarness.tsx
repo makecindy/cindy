@@ -7,6 +7,7 @@ import { __retainedForTests } from "@/plugins/usePluginManagement";
 import { clearPluginMarketCache } from "@/plugins/usePluginMarket";
 import { __testing as slotTesting } from "@/plugins/pluginManagementSlot";
 import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
+import { forwardNavigationLock } from "@/utils/navigationLock";
 
 const fixture = vi.hoisted(() => ({
   props: new Map<string, any>(),
@@ -36,6 +37,10 @@ const fixture = vi.hoisted(() => ({
   refresh: vi.fn(),
   alert: vi.fn(),
   push: vi.fn(),
+  navigation: {
+    isFocused: () => fixture.focused,
+    addListener: () => () => undefined,
+  },
   blocks: [] as any[],
   stubTaskSettings: false,
   extraRows: [] as any[],
@@ -156,17 +161,22 @@ vi.mock("react-native-safe-area-context", async () => ({
   SafeAreaView: ({ children }: any) => createElement("div", null, children),
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
-vi.mock("expo-router", () => ({
-  Stack: {
-    Screen: (p: any) => {
-      fixture.props.set("stack", p.options);
-      return null;
+vi.mock("expo-router", async () => {
+  const { useEffect } = await import("react");
+  return {
+    Stack: {
+      Screen: (p: any) => {
+        fixture.props.set("stack", p.options);
+        return null;
+      },
     },
-  },
-  useIsFocused: () => fixture.focused,
-  useLocalSearchParams: () => ({}),
-  useRouter: () => ({ push: fixture.push }),
-}));
+    useIsFocused: () => fixture.focused,
+    useLocalSearchParams: () => ({}),
+    useNavigation: () => fixture.navigation,
+    useRouter: () => ({ push: fixture.push }),
+    useFocusEffect: (effect: () => void | (() => void)) => { useEffect(effect, [effect]); },
+  };
+});
 vi.mock("@/utils/backGuard", () => ({ goBackGuarded: vi.fn() }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -377,6 +387,7 @@ beforeEach(() => {
   fixture.listError = null;
   fixture.listFailedDeviceIds = null;
   fixture.push.mockClear();
+  forwardNavigationLock.reset();
   fixture.enabled = true;
   fixture.online = true;
   fixture.focused = true;

@@ -14,7 +14,7 @@ export interface PluginEventPublishResult {
   duplicate: boolean;
 }
 
-type Sink = (plugin: string, event: PluginPublishedEvent) => Promise<PluginEventPublishResult>;
+type Sink = (plugin: string, event: PluginPublishedEvent, assertBeforeAccept?: () => void) => Promise<PluginEventPublishResult>;
 
 const reports = new Map<string, { state: PluginEventListenState; reportedAt: number }>();
 const lastEvents = new Map<string, number>();
@@ -112,9 +112,13 @@ export function pluginEventSinkReady(): boolean {
   return sink !== null;
 }
 
-export async function publishPluginEvent(plugin: string, event: PluginPublishedEvent): Promise<PluginEventPublishResult> {
+export async function publishPluginEvent(
+  plugin: string,
+  event: PluginPublishedEvent,
+  assertBeforeAccept?: () => void,
+): Promise<PluginEventPublishResult> {
   if (!sink) return { accepted: 0, duplicate: false };
-  const result = await sink(plugin, event);
+  const result = await sink(plugin, event, assertBeforeAccept);
   lastEvents.set(plugin, Date.now());
   return result;
 }

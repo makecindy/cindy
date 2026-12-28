@@ -1,4 +1,5 @@
 import { parseRealtimeEndpoints } from './realtimeEndpoints.js';
+import { ModelIdentityConfigError, parseModelIdentityConfig } from './modelIdentity/index.js';
 import { modelInterfacesError } from './modelInterfaceContract.js';
 import { parseModelDisplayPricing } from './modelDisplayPricing.js';
 import { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
@@ -1374,7 +1375,7 @@ export function parseModelRegistry(
           "nativeApiRules",
           "localModels",
           "baseModels",
-          ...(value.schemaVersion === 6 ? ["interfaceProfiles", "recommendedAgents"] : []),
+          ...(value.schemaVersion === 6 ? ["interfaceProfiles", "recommendedAgents", "modelIdentity"] : []),
         ]
       : value.schemaVersion === MODEL_REGISTRY_V3_SCHEMA_VERSION
         ? [...MODEL_REGISTRY_FIELDS, "nativeApiRules"]
@@ -1396,6 +1397,14 @@ export function parseModelRegistry(
   if (interfacesError) return fail(interfacesError);
   if (!isIsoTimestamp(value.updatedAt)) {
     return fail("modelRegistry.updatedAt must be an ISO timestamp");
+  }
+  if (value.modelIdentity !== undefined) {
+    try {
+      parseModelIdentityConfig(value.modelIdentity, "modelRegistry.modelIdentity");
+    } catch (error) {
+      if (error instanceof ModelIdentityConfigError) return fail(error.message);
+      throw error;
+    }
   }
   if (
     value.localModels !== undefined &&

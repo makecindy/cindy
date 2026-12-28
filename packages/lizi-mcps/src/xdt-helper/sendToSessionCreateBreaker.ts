@@ -81,7 +81,7 @@ export interface SendToSessionCreateBreakerLimits {
   callerDailyLimit?: number;
   hostDailyWindowMs?: number;
   hostDailyLimit?: number;
-  maxDelegationDepth?: number;
+  maxDelegationDepth?: number | (() => number);
   maxTrackedCallers?: number;
   logThrottleMs?: number;
 }
@@ -226,7 +226,7 @@ export function formatSendToSessionCreateBreakerMessage(input: {
     '未创建新任务。请勿循环重试；可以继续给已有任务发消息（传 target_session_id 不受新建熔断限制）、用 list_dispatched_tasks / get_task_digest 跟进现有任务，或向用户汇报当前进度。';
   switch (reason) {
     case 'delegation_depth_limit':
-      return `已触发任务派单深度熔断：当前任务的嵌套派单深度已达 ${current} 层（上限 ${limit} 层），不允许继续向下派生新任务。请在当前任务或已有子任务内直接完成工作，或回传上游处理。${guidance}`;
+      return `已触发任务派单深度熔断：当前任务的嵌套派单深度已达 ${current} 层（上限 ${limit} 层），不允许继续向下派生新任务。派生任务沿来源链累计深度；如需重新开始，请让用户在界面手动新建独立任务，新任务从 0 层重新计算。请在当前任务或已有子任务内直接完成工作，或回传上游处理。${guidance}`;
     case 'concurrency_limit':
       return `已触发本机任务并发熔断：当前本机已有 ${current} 个正在运行或创建中的任务（当前内存档位上限 ${limit} 个）。请等待现有任务完成后再新建，或改派到其他在线电脑。${guidance}`;
     case 'caller_burst_limit':
@@ -297,10 +297,19 @@ export function createSendToSessionCreateBreaker(
     limits.hostDailyLimit,
     DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.hostDailyLimit,
   );
-  const maxDelegationDepth = clampNonNegativeInt(
-    limits.maxDelegationDepth,
-    DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxDelegationDepth,
-  );
+  const resolveMaxDelegationDepth = (): number => {
+    const configured = limits.maxDelegationDepth;
+    if (typeof configured === 'function') {
+      return clampNonNegativeInt(
+        configured(),
+        DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxDelegationDepth,
+      );
+    }
+    return clampNonNegativeInt(
+      configured,
+      DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxDelegationDepth,
+    );
+  };
   const maxTrackedCallers = clampPositiveInt(
     limits.maxTrackedCallers,
     DEFAULT_SEND_TO_SESSION_CREATE_BREAKER_LIMITS.maxTrackedCallers,
@@ -486,6 +495,7 @@ export function createSendToSessionCreateBreaker(
       if (input.signal?.aborted) {
         return input.cancelledResult();
       }
+      const maxDelegationDepth = resolveMaxDelegationDepth();
       if (input.callerSessionId && options.readDelegationDepth && maxDelegationDepth > 0) {
         let depth = 0;
         try {

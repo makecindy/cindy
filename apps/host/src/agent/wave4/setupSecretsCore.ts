@@ -4,6 +4,7 @@ import type { GhostManifest, InstalledGhost } from '../../../../desktop/src/shar
 import { extractIpcError } from '../../../../desktop/src/shared/ipcError.js';
 import { installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
 import { PROVIDER_SECRET_IDS, type ProviderSecretId } from '../../../../desktop/src/shared/providerSecrets.js';
+import { pluginItemKey } from '../../../../desktop/src/main/setup-migration/plan.js';
 import { findSetupGhost } from './setupPluginsCore.js';
 
 export interface SetupSecretPorts {
@@ -105,6 +106,27 @@ export function createSetupSecretWriter(ports: SetupSecretPorts, check: () => vo
         written += 1;
       }
       return written;
+    },
+  };
+}
+
+export function setupSecretFacts(ports: Pick<SetupSecretPorts, 'builtin' | 'plugins'>, check: () => void) {
+  return {
+    builtinKeys() {
+      check();
+      return new Set<string>(PROVIDER_SECRET_IDS.filter(id => ports.builtin.has(id)));
+    },
+    pluginSecretsComplete() {
+      check();
+      const complete = new Set<string>();
+      for (const ghost of ports.plugins.roster()) {
+        const keys = userSecretKeys(ghost.manifest);
+        const instanceKey = installedGhostStoragePart(ghost);
+        if (keys.size && [...keys].every(key => ports.plugins.saved(instanceKey, key))) {
+          complete.add(pluginItemKey({ ghostId: ghost.manifest.id, namespace: ghost.namespace ?? null }));
+        }
+      }
+      return complete;
     },
   };
 }

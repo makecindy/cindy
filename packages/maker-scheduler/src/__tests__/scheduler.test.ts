@@ -15,7 +15,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, ScheduleRemoteSourceError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   classifyPersistentPrecheckHookFailure,
@@ -33,6 +33,7 @@ class InMemoryStorage implements ScheduleStorage {
   latestClosureFailure?: ScheduleStorage['latestClosureFailure'];
   pruneExpiredSchedules?: ScheduleStorage['pruneExpiredSchedules'];
   pruneOldSkippedRuns?: ScheduleStorage['pruneOldSkippedRuns'];
+  hasFailureSinceSuccess?: ScheduleStorage['hasFailureSinceSuccess'];
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
     const all = [...this.schedules.values()];
@@ -408,9 +409,13 @@ it.each(['manual-get', 'manual-insert', 'automatic-claim', 'automatic-insert'] a
     expect(h.storage.runs.size).toBe(0);
     release();
     await settled;
-    expect([...h.storage.runs.values()]).toEqual([
-      expect.objectContaining({ status: 'aborted', readAt: h.clock.now() }),
-    ]);
+    if (boundary === 'automatic-claim') {
+      expect([...h.storage.runs.values()]).toEqual([]);
+    } else {
+      expect([...h.storage.runs.values()]).toEqual([
+        expect.objectContaining({ status: 'aborted', readAt: h.clock.now() }),
+      ]);
+    }
     expect(h.runner.fire).not.toHaveBeenCalled();
   },
 );
@@ -3863,6 +3868,43 @@ describe('Scheduler', () => {
     expect(updated2.workspaceKind).toBe('dialogue');
   });
 
+  it('update() 解绑 targetSessionId 或无目录非 worktree 更新时将 workspaceKind 归一化为 dialogue', async () => {
+    const bound = await h.scheduler.create({ ...baseInput, targetSessionId: 'sess-1' });
+    expect(bound.workspaceKind).toBe('project');
+    const unbound = await h.scheduler.update(bound.id, { targetSessionId: undefined });
+    expect(unbound.targetSessionId).toBeUndefined();
+    expect(unbound.workspaceKind).toBe('dialogue');
+
+    const boundWithDir = await h.scheduler.create({
+      ...baseInput,
+      targetSessionId: 'sess-2',
+      workingDir: '/real/project',
+    });
+    const unboundWithDir = await h.scheduler.update(boundWithDir.id, { targetSessionId: undefined });
+    expect(unboundWithDir.workspaceKind).toBe('project');
+
+    const clearedDir = await h.scheduler.update(unboundWithDir.id, { workingDir: undefined });
+    expect(clearedDir.workspaceKind).toBe('dialogue');
+
+    const legacyProject = await h.scheduler.create({ ...baseInput, workspaceKind: 'project' });
+    expect(legacyProject.workspaceKind).toBe('project');
+    const healed = await h.scheduler.update(legacyProject.id, {
+      groupDelivery: { groupId: '20000000-0000-4000-8000-000000000001', sender: 'assistant' },
+    });
+    expect(healed.workspaceKind).toBe('dialogue');
+
+    const explicitProject = await h.scheduler.update(healed.id, { workspaceKind: 'project' });
+    expect(explicitProject.workspaceKind).toBe('project');
+  });
+
+  it('updateFromCurrent() 返回 null 时不写存储也不推进 updatedAt', async () => {
+    const sch = await h.scheduler.create({ ...baseInput });
+    h.clock.advance(5_000);
+    const unchanged = await h.scheduler.updateFromCurrent(sch.id, async () => null);
+    expect(unchanged.updatedAt).toBe(sch.updatedAt);
+    expect(unchanged.scheduleRevision).toBe(sch.scheduleRevision);
+  });
+
   it('validates script-only schedule shape before insert/update', async () => {
     await expect(
       h.scheduler.create({
@@ -4331,9 +4373,13 @@ describe('Scheduler', () => {
 
   it('recurring fire updates lastFiredAt and recomputes nextFireAt', async () => {
     const sch = await h.scheduler.create({ ...baseInput });
+    const starts: SchedulerEvent[] = [];
+    h.scheduler.on('fired', (event) => starts.push(event));
     h.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await h.scheduler.tick();
     expect(h.runner.fire).toHaveBeenCalledTimes(1);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).not.toHaveProperty('lastFiredAt');
     const after = await h.storage.get(sch.id);
     expect(after?.status).toBe('active');
     expect(after?.lastFiredAt).toBe(Date.UTC(2026, 0, 1, 0, 1, 5));
@@ -4476,6 +4522,54 @@ describe('Scheduler', () => {
     }
   });
 
+  it('keeps event filters when a partial webhook edit omits events', async () => {
+    const source = { preset: 'github-app' as const, repositories: ['example/project'] };
+    const app = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source, events: ['issue_comment.created'], maxRuns: 3 } });
+    const endpointId = app.webhookTrigger!.endpointId;
+    const capped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: 5 } });
+    expect(capped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'], maxRuns: 5 });
+    const uncapped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: null } });
+    expect(uncapped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'] });
+    const moved = await h.scheduler.update(app.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/other'] } } });
+    expect(moved.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/other'] },
+      events: ['issue_comment.created'],
+    });
+    expect(moved.webhookTrigger?.endpointId).not.toBe(endpointId);
+
+    const manual = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { events: ['issues.opened'], source: { preset: 'github' } } });
+    const manualEndpointId = manual.webhookTrigger!.endpointId;
+    const unsigned = await h.scheduler.update(manual.id, { webhookTrigger: { source: { preset: 'github', signed: false } } });
+    expect(unsigned.webhookTrigger).toEqual({ endpointId: manualEndpointId, events: ['issues.opened'], source: { preset: 'github', signed: false } });
+    const cleared = await h.scheduler.update(manual.id, { webhookTrigger: { events: [] } });
+    expect(cleared.webhookTrigger).toEqual({ endpointId: manualEndpointId, source: { preset: 'github', signed: false } });
+  });
+
+  it('drops event filters when a webhook edit switches sender type without events', async () => {
+    const github = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const pluginSource = { preset: 'plugin' as const, sources: [{ plugin: 'public/feishu', events: ['message.received'] }] };
+    const plugin = await h.scheduler.update(github.id, { webhookTrigger: { source: pluginSource } });
+    expect(plugin.webhookTrigger).toEqual({ endpointId: expect.any(String), source: pluginSource });
+
+    const stripe = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'stripe' }, events: ['invoice.paid'] } });
+    const swapped = await h.scheduler.update(stripe.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/project'] } } });
+    expect(swapped.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/project'] },
+    });
+
+    const plain = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const plainEndpointId = plain.webhookTrigger!.endpointId;
+    const switched = await h.scheduler.update(plain.id, { webhookTrigger: { source: { preset: 'stripe' } } });
+    expect(switched.webhookTrigger).toEqual({ endpointId: plainEndpointId, source: { preset: 'stripe' } });
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -4602,6 +4696,32 @@ describe('Scheduler', () => {
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
   });
 
+  it('records which remote source failed the run but keeps its name out of the log', async () => {
+    const warn = vi.fn();
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+    const local = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        throw new ScheduleRemoteSourceError(reason, 'Shared by\nAlex');
+      },
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    const [run] = await local.scheduler.listRuns(sch.id);
+    expect(run.errorMsg).toBe(`${reason}\nSource: Shared by Alex`);
+    expect(warn).toHaveBeenCalledWith('schedule fire failed', expect.objectContaining({ error: reason }));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Alex');
+  });
+
+  it('only drops a trailing source line that follows a remote agent code', () => {
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] refused';
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office`)).toBe(reason);
+    expect(omitScheduleRemoteSource('disk full\nSource: Office')).toBe('disk full\nSource: Office');
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office\nmore`)).toBe(`${reason}\nSource: Office\nmore`);
+    expect(omitScheduleRemoteSource('[REMOTE_AGENT_A]'.repeat(50_000))).toHaveLength(16 * 50_000);
+  });
+
   it("script 任务失败消息含 'abort' 字样不误判成 aborted:记 failed 且照常重排(codex review 966)", async () => {
     const local = makeHarness({
       runnerImpl: async () => {
@@ -4681,6 +4801,8 @@ describe('Scheduler', () => {
     const events: string[] = [];
     let firedRunId: string | undefined;
     let deferredRunId: string | undefined;
+    const deferrals: SchedulerEvent[] = [];
+    local.scheduler.on('deferred', (event) => deferrals.push(event));
     local.scheduler.on('fired', (e) => { firedRunId = e.runId; });
     local.scheduler.on('completed', () => events.push('completed'));
     local.scheduler.on('failed', () => events.push('failed'));
@@ -4698,6 +4820,7 @@ describe('Scheduler', () => {
     expect(events).toContain('deferred');
     expect(deferredRunId).toBe(firedRunId);
     expect(after?.lastFiredAt).toBeUndefined();
+    expect(deferrals).toMatchObject([{ revertedFire: { firedAt: runAt, lastFiredAt: undefined } }]);
   });
 
   it('escalates retry delay and logs warning on sustained consecutive deferrals, then resets after running', async () => {
@@ -4954,6 +5077,30 @@ describe('Scheduler', () => {
       e.scheduleId === sch.id,
     );
     expect(changedAfterCompletedIndex).toBeGreaterThan(completedIndex);
+  });
+
+  it('publishes the persisted start while paused and retains it when a manual run is cancelled', async () => {
+    const started = Promise.withResolvers<void>();
+    const local = makeHarness({
+      runnerImpl: (_schedule, ctx) => new Promise((_, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        started.resolve();
+      }),
+    });
+    const sch = await local.scheduler.create(baseInput);
+    const paused = await local.scheduler.pause(sch.id);
+    const events: SchedulerEvent[] = [];
+    local.scheduler.on('fired', (event) => events.push(event));
+    local.scheduler.on('changed', (event) => events.push(event));
+    const running = local.scheduler.runNow(sch.id);
+    await started.promise;
+    const during = await local.storage.get(sch.id);
+    expect(during).toMatchObject({ status: 'paused', nextFireAt: paused.nextFireAt, lastFiredAt: local.clock.now() });
+    expect(events).toMatchObject([{ type: 'fired', scheduleId: sch.id, lastFiredAt: during?.lastFiredAt }]);
+    await local.scheduler.pause(sch.id);
+    await running;
+    expect((await local.scheduler.listRuns(sch.id))[0].status).toBe('aborted');
+    expect((await local.storage.get(sch.id))?.lastFiredAt).toBe(during?.lastFiredAt);
   });
 
   it('runNow updates lastFiredAt but keeps nextFireAt; emits changed', async () => {
@@ -6179,7 +6326,7 @@ describe('Scheduler', () => {
     expect(runs[0].id).toBe(runId);
     expect(runs[0].readAt).toBe(runs[0].finishedAt);
     expect(events).toEqual([
-      { type: 'fired', scheduleId: sch.id, runId, silent: true },
+      { type: 'fired', scheduleId: sch.id, runId, silent: true, lastFiredAt: runs[0].firedAt },
       { type: 'session-bound', scheduleId: sch.id, runId, sessionId: 'sess-silent' },
       { type: 'silenced', scheduleId: sch.id, runId, sessionId: 'sess-silent' },
       { type: 'completed', scheduleId: sch.id, runId, sessionId: 'sess-silent', silenced: true },
@@ -8514,7 +8661,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(sawAbort).toBe(false);
       expect(logger.warn).toHaveBeenCalledWith(
         'scheduler: absorbed event-loop stall gap into stall accounting',
-        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+        { stage: 'stall-accounting', reason: 'event-loop-stall' },
       );
       expect(logger.info).not.toHaveBeenCalledWith(
         'scheduler: absorbed system-suspend gap into stall accounting',
@@ -8590,11 +8737,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(gapLogs).toEqual([{
         level,
         message,
-        meta: expect.objectContaining({
-          cause,
-          gapMs: 49 * 60_000 - RUN_HEARTBEAT_INTERVAL_MS,
-          shiftedRuns: 1,
-        }),
+        meta: { stage: 'stall-accounting', reason: cause },
       }]);
       if (probe) expect(probe.mock.calls).toEqual([[lastHeartbeatAt]]);
       expect(sawAbort).toBe(false);
@@ -9812,6 +9955,126 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
     timedOut: false,
     aborted: false,
   };
+
+  it('only silences the first automatic dispatch failure with a recheck declaration across a skip and restart, then resets on success', async () => {
+    const storage = new InMemoryStorage();
+    storage.hasFailureSinceSuccess = async (scheduleId, firedAt) => {
+      const rows = await storage.listRuns(scheduleId);
+      const latest = rows.find(run => run.firedAt <= firedAt && ['success', 'failed', 'interrupted'].includes(run.status));
+      return latest?.status === 'failed' || latest?.status === 'interrupted';
+    };
+    const clock = new FakeClock();
+    const options = { storage, clock, generateId: makeIdGen() };
+    const error = 'schedule route unavailable: remote invoke expired before dispatch';
+    const sessionId = 'pr-task';
+    const notify = vi.fn();
+    const failed = vi.fn();
+    const hook = { ...baseHook, decision: 'run' as const, status: 'passed' as const, exitCode: 0, checkSucceeded: true as const, recheckPending: true as const };
+    let mode: 'fail' | 'skip' | 'success' = 'fail';
+    const runnerImpl = async (_schedule: Schedule, ctx: FireContext) => {
+      if (mode === 'skip') {
+        await ctx.onPreRunHookCompleted?.({ ...hook, decision: 'skip', status: 'skipped', exitCode: 2 });
+        return { sessionId: '', skipped: true };
+      }
+      await ctx.onPreRunHookCompleted?.(hook);
+      if (mode === 'success') return { sessionId };
+      const quiet = await ctx.tryQuietRecheckDispatchFailure?.(sessionId, error);
+      if (quiet) {
+        expect(storage.runs.get(ctx.runId)).toMatchObject({
+          status: 'failed', errorMsg: error, readAt: clock.now(), sessionId,
+          preRunHookResult: { ...hook, transientQuiet: true },
+        });
+      } else notify(ctx.runId);
+      throw new Error(error);
+    };
+    let h = makeHarness({ ...options, runnerImpl });
+    clock.setTo(Date.UTC(2026, 11, 21, 3));
+    const schedule = await h.scheduler.create({
+      ...baseInput, intervalMs: 300_000, targetSessionId: sessionId,
+      preRunHook: { command: 'gate' },
+    });
+    const due = async () => {
+      const next = await storage.get(schedule.id);
+      expect(next?.nextFireAt).toBeDefined();
+      clock.setTo(next!.nextFireAt!);
+      await h.scheduler.tick();
+    };
+    h.scheduler.on('failed', failed);
+    await h.scheduler.start();
+    try {
+      await due();
+      expect(notify).not.toHaveBeenCalled();
+      expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ silenced: true }));
+      mode = 'skip';
+      await due();
+      await h.scheduler.stop();
+      h = makeHarness({ ...options, runnerImpl });
+      h.scheduler.on('failed', failed);
+      await h.scheduler.start();
+      mode = 'fail';
+      await h.scheduler.runNow(schedule.id, {
+        trigger: { kind: 'watch', source: 'pr-status', detail: 'https://github.com/o/r/pull/1' },
+        deferToCaller: true,
+      });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(failed.mock.lastCall?.[0].silenced).toBeUndefined();
+      mode = 'success';
+      await due();
+      mode = 'fail';
+      await due();
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(failed).toHaveBeenLastCalledWith(expect.objectContaining({ silenced: true }));
+    } finally {
+      await h.scheduler.stop();
+    }
+  });
+
+  it.each(['immediate', 'one-shot', 'low-frequency', 'expiry', 'history-error', 'save-error'] as const)(
+    'keeps the first recheck dispatch failure audible for %s', async mode => {
+      const storage = new InMemoryStorage();
+      storage.hasFailureSinceSuccess = async () => {
+        if (mode === 'history-error') throw new Error('history unavailable');
+        return false;
+      };
+      const updateRun = storage.updateRun.bind(storage);
+      vi.spyOn(storage, 'updateRun').mockImplementation(async (id, patch) => {
+        if (mode === 'save-error' && patch.preRunHookResult?.transientQuiet) throw new Error('cannot persist');
+        return updateRun(id, patch);
+      });
+      const notify = vi.fn();
+      const h = makeHarness({
+        storage,
+        runnerImpl: async (_schedule, ctx) => {
+          await ctx.onPreRunHookCompleted?.({ ...baseHook, decision: 'run', status: 'passed', exitCode: 0, checkSucceeded: true, recheckPending: true });
+          if (!await ctx.tryQuietRecheckDispatchFailure?.('pr-task', 'route timeout')) notify(ctx.runId);
+          throw new Error('route timeout');
+        },
+      });
+      h.clock.setTo(Date.UTC(2026, 11, 21, 3));
+      const schedule = await h.scheduler.create({
+        ...baseInput, intervalMs: mode === 'low-frequency' ? 600_000 : 300_000,
+        ...(mode === 'one-shot' ? { recurring: false }
+          : { prTrigger: { url: 'https://github.com/o/r/pull/1', change: 'any' } }),
+        ...(mode === 'expiry' ? { expireAt: h.clock.now() + 600_000 } : {}),
+        targetSessionId: 'pr-task',
+        preRunHook: { command: 'gate https://github.com/o/r/pull/1' },
+      });
+      await h.scheduler.start();
+      try {
+        if (mode === 'immediate') await h.scheduler.runNow(schedule.id);
+        else {
+          h.clock.setTo(schedule.nextFireAt!);
+          await h.scheduler.tick();
+        }
+        expect(notify).toHaveBeenCalledTimes(1);
+        const [run] = await storage.listRuns(schedule.id);
+        expect(run).toMatchObject({ status: 'failed', errorMsg: 'route timeout' });
+        expect(run.preRunHookResult?.transientQuiet).toBeUndefined();
+      } finally {
+        await h.scheduler.stop();
+      }
+    },
+  );
 
   it.each([
     ['prCheck rate-limit', { ...baseHook, prCheckDiagnosis: { kind: 'rate-limit', device: 'Mac', failures: 1, retryAt: 2000 } }, true],
@@ -11916,5 +12179,160 @@ describe('persistent pre-run hook failure bounded exponential backoff', () => {
       process.off('unhandledRejection', onUnhandled);
       await scheduler.stop();
     }
+  });
+});
+
+describe('Scheduler pause/delete during the pre-registration window', () => {
+  class PreRegistrationWindowStorage extends InMemoryStorage {
+    readonly claimReadEntered = Promise.withResolvers<void>();
+    readonly releaseClaimRead = Promise.withResolvers<void>();
+    readonly insertEntered = Promise.withResolvers<void>();
+    readonly releaseInsert = Promise.withResolvers<void>();
+    gateInserts = false;
+    claimReadResult: Schedule | null = null;
+    insertAttempts: ScheduleRun[] = [];
+
+    override async claimDueFire(id: string, expectedNextFireAt: number, expectedUpdatedAt?: number): Promise<Schedule | null> {
+      const ex = this.schedules.get(id);
+      if (!ex || ex.status !== 'active' || ex.nextFireAt !== expectedNextFireAt
+        || (expectedUpdatedAt !== undefined && ex.updatedAt !== expectedUpdatedAt)) return null;
+      ex.nextFireAt = undefined;
+      this.claimReadResult = { ...ex };
+      this.claimReadEntered.resolve();
+      await this.releaseClaimRead.promise;
+      return this.claimReadResult;
+    }
+
+    override async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
+      this.insertAttempts.push({ ...run });
+      if (this.gateInserts) {
+        this.insertEntered.resolve();
+        await this.releaseInsert.promise;
+      }
+      if (!this.schedules.has(run.scheduleId)) {
+        throw new Error('FOREIGN KEY constraint failed');
+      }
+      return super.insertRun(run);
+    }
+
+    override async delete(id: string): Promise<void> {
+      this.schedules.delete(id);
+      for (const [runId, run] of this.runs) {
+        if (run.scheduleId === id) this.runs.delete(runId);
+      }
+    }
+  }
+
+  it.each(['pause', 'delete'] as const)(
+    '%s during the claim-read window drops the prewarm fire without extra runs or foreign key errors',
+    async (action) => {
+      const storage = new PreRegistrationWindowStorage();
+      const clock = new FakeClock();
+      const errors: unknown[] = [];
+      const h = makeHarness({
+        storage,
+        clock,
+        generateId: () => 'prewarm-run',
+        logger: { error: (...args: unknown[]) => { errors.push(args); } },
+      });
+      const sch = await h.scheduler.create(baseInput);
+      clock.setTo(sch.nextFireAt!);
+      const tick = h.scheduler.tick();
+      await storage.claimReadEntered.promise;
+      expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([
+        expect.objectContaining({ runId: 'prewarm-run', source: 'automatic', phase: 'claiming' }),
+      ]);
+
+      let operationSettled = false;
+      const operation = (action === 'pause' ? h.scheduler.pause(sch.id) : h.scheduler.delete(sch.id))
+        .then((value) => {
+          operationSettled = true;
+          return value;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const settledBeforeRead = operationSettled;
+      storage.releaseClaimRead.resolve();
+      await operation;
+      await tick;
+
+      expect(settledBeforeRead).toBe(false);
+      expect(storage.insertAttempts).toEqual([]);
+      expect([...storage.runs.values()]).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(h.scheduler.getInflightCount(sch.id)).toBe(0);
+      expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([]);
+      if (action === 'pause') {
+        expect(await storage.get(sch.id)).toMatchObject({ status: 'paused' });
+      } else {
+        expect(await storage.get(sch.id)).toBeNull();
+      }
+      await h.scheduler.stop();
+    },
+  );
+
+  it('delete during the insertRun wait cancels the prewarm attempt before removing the schedule', async () => {
+    const storage = new PreRegistrationWindowStorage();
+    storage.gateInserts = true;
+    storage.releaseClaimRead.resolve();
+    const clock = new FakeClock();
+    const errors: unknown[] = [];
+    const h = makeHarness({
+      storage,
+      clock,
+      generateId: () => 'persisting-run',
+      logger: { error: (...args: unknown[]) => { errors.push(args); } },
+    });
+    const sch = await h.scheduler.create(baseInput);
+    clock.setTo(sch.nextFireAt!);
+    const tick = h.scheduler.tick();
+    await storage.insertEntered.promise;
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([
+      expect.objectContaining({ runId: 'persisting-run', source: 'automatic', phase: 'persisting' }),
+    ]);
+
+    let deleteSettled = false;
+    const deletion = h.scheduler.delete(sch.id).then(() => { deleteSettled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const settledBeforeInsert = deleteSettled;
+    storage.releaseInsert.resolve();
+    await deletion;
+    await tick;
+
+    expect(settledBeforeInsert).toBe(false);
+    expect(errors).toEqual([]);
+    expect([...storage.runs.values()]).toEqual([]);
+    expect(await storage.get(sch.id)).toBeNull();
+    expect(h.scheduler.getInflightCount(sch.id)).toBe(0);
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([]);
+    await h.scheduler.stop();
+  });
+
+  it('pause with exemptRunId keeps a prewarm attempt running to completion', async () => {
+    const storage = new PreRegistrationWindowStorage();
+    const clock = new FakeClock();
+    const h = makeHarness({
+      storage,
+      clock,
+      generateId: () => 'exempt-run',
+    });
+    const sch = await h.scheduler.create(baseInput);
+    clock.setTo(sch.nextFireAt!);
+    const tick = h.scheduler.tick();
+    await storage.claimReadEntered.promise;
+    const paused = await h.scheduler.pause(sch.id, { exemptRunId: 'exempt-run' });
+    expect(paused.status).toBe('paused');
+    expect(storage.insertAttempts).toEqual([]);
+    expect(h.scheduler.getRuntimeSnapshot().inFlightRuns).toEqual([
+      expect.objectContaining({ runId: 'exempt-run', phase: 'claiming' }),
+    ]);
+
+    storage.releaseClaimRead.resolve();
+    await tick;
+    expect(storage.insertAttempts.map((run) => run.id)).toEqual(['exempt-run']);
+    expect([...storage.runs.values()]).toEqual([
+      expect.objectContaining({ id: 'exempt-run', status: 'success' }),
+    ]);
+    expect(await storage.get(sch.id)).toMatchObject({ status: 'paused' });
+    await h.scheduler.stop();
   });
 });

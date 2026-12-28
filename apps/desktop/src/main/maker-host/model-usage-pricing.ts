@@ -19,9 +19,11 @@ interface UsageKey {
   outputTokens: number;
   cacheReadTokens: number;
 }
-type ObservedUsage = { priceVariant?: PriceVariant; model?: string };
+type ObservedUsage = { priceVariant?: PriceVariant; model?: string; requestedAt?: number };
 type Receipt = UsageKey & ObservedUsage;
 const sessions = new Map<string, Receipt[]>();
+const claudeRequestStartedAtBySession = new Map<string, Map<string, number>>();
+const MAX_CLAUDE_REQUEST_TIMESTAMPS = 128;
 const MAX_DECOMPRESSED_BYTES = 4 * 1024 * 1024;
 const MAX_COMPRESSED_BUFFER_BYTES = 2 * 1024 * 1024;
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
@@ -45,17 +47,48 @@ export function registerUsagePricing(sessionId: string, includeModel = false) {
     const ambiguous = receipts.filter(matches);
     if (ambiguous.some(other => other.model !== receipt.model)) {
       for (const other of ambiguous) other.model = undefined;
-      return receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {};
+      return {
+        ...(receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {}),
+        ...(receipt.requestedAt !== undefined ? { requestedAt: receipt.requestedAt } : {}),
+      };
     }
     return {
       ...(receipt.priceVariant ? { priceVariant: receipt.priceVariant } : {}),
       ...(receipt.model ? { model: receipt.model } : {}),
+      ...(receipt.requestedAt !== undefined ? { requestedAt: receipt.requestedAt } : {}),
     };
   };
 }
 
+export function registerClaudeRequestStartedAt(sessionId: string): (messageId: string) => number | undefined {
+  const timestamps = new Map<string, number>();
+  claudeRequestStartedAtBySession.set(sessionId, timestamps);
+  return (messageId: string) => {
+    const startedAt = timestamps.get(messageId);
+    if (startedAt !== undefined) timestamps.delete(messageId);
+    return startedAt;
+  };
+}
+
+export function captureClaudeRequestStartedAt(
+  sessionId: string,
+  messageId: string,
+  requestedAt: number,
+): void {
+  if (!messageId || !Number.isFinite(requestedAt) || requestedAt <= 0) return;
+  const timestamps = claudeRequestStartedAtBySession.get(sessionId);
+  if (!timestamps) return;
+  timestamps.delete(messageId);
+  timestamps.set(messageId, requestedAt);
+  if (timestamps.size > MAX_CLAUDE_REQUEST_TIMESTAMPS) {
+    const oldest = timestamps.keys().next().value;
+    if (oldest !== undefined) timestamps.delete(oldest);
+  }
+}
+
 export function clearUsagePricing(sessionId: string): void {
   sessions.delete(sessionId);
+  claudeRequestStartedAtBySession.delete(sessionId);
 }
 
 export function readResponseUsage(value: unknown) {
@@ -79,8 +112,17 @@ export function readResponseUsage(value: unknown) {
   return { responseId: response.id, inputTokens, outputTokens, cacheReadTokens, model: response.model };
 }
 
-export function captureUsagePricing(sessionId: string, priceVariant?: PriceVariant, threadId?: string) {
+export function captureUsagePricing(
+  sessionId: string,
+  priceVariant?: PriceVariant,
+  threadId?: string,
+  requestedAt?: number,
+) {
   const receipts = sessions.get(sessionId);
+  const validRequestedAt =
+    typeof requestedAt === 'number' && Number.isFinite(requestedAt) && requestedAt > 0
+      ? requestedAt
+      : undefined;
   return (value: unknown): void => {
     if (!receipts) return;
     const usage = readResponseUsage(value);
@@ -88,7 +130,15 @@ export function captureUsagePricing(sessionId: string, priceVariant?: PriceVaria
     const { inputTokens, outputTokens, cacheReadTokens } = usage;
     if (receipts.length >= 64) receipts.shift();
     const model = typeof usage.model === 'string' && usage.model.length <= 256 ? usage.model.trim() || undefined : undefined;
-    receipts.push({ threadId, inputTokens, outputTokens, cacheReadTokens, priceVariant, model });
+    receipts.push({
+      threadId,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      priceVariant,
+      model,
+      ...(validRequestedAt !== undefined ? { requestedAt: validRequestedAt } : {}),
+    });
   };
 }
 

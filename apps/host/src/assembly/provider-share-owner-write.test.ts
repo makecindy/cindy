@@ -99,7 +99,7 @@ function setup(t: TestContext, options: { agentNet?: boolean } = {}) {
   const local = createHostProviderShareOwnerWrite({
     lifecycle, lists, authEndpoint: () => PARITY_ENDPOINT, deviceId: () => deviceId, profileHoldGeneration: () => state.hold,
     ...(options.agentNet === false ? {} : { agentNet: {
-      active: () => false, allowsLegacy: () => state.legacy, selectedRoute: () => null, alias: () => null,
+      active: () => false, allowsLegacy: () => state.legacy, selectedRoute: () => null, alias: () => null, route: () => null,
     } }),
     assertCurrent() {},
   });
@@ -130,7 +130,7 @@ test('the owner write assembly is dormant: no production importer and no host IP
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
     && /provider-share-owner-write|providerShareOwnerWriteHostCore|createHostProviderShareOwnerWrite\b/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-owner-write.ts')]);
+  assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), path.join('assembly', 'provider-share-owner-write.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 });
 

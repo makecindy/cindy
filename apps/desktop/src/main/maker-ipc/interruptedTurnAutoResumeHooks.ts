@@ -1,4 +1,5 @@
 import {
+  isNetworkishErrorMessage,
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
@@ -20,7 +21,7 @@ import {
 } from './interruptedTurnAutoResume.js';
 import {
   MODEL_GROUP_SAME_SOURCE_RETRIES, canResumeAfterRuntimeFallback, isBotCandidateUnavailable,
-  isRemoteLocationUnavailableError, isStartupTakeoverReason,
+  isConnectionUnreachableError, isRemoteLocationUnavailableError, isStartupTakeoverReason,
   modelGroupFailureScope, modelGroupSwitchCause, type ModelGroupRecovery, type ModelGroupSwitchCause, type RuntimeFallbackResult,
 } from './botCandidateRecovery.js';
 import {
@@ -44,6 +45,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   };
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
   rearmScheduledModelPreparation?: (sessionId: string, item: AgentInputQueuedMessage) => void;
+  onScheduledStartupRejected?: (sessionId: string, item: AgentInputQueuedMessage, message: string) => void;
   settlePausedResumeIntoHistory?: boolean;
   autoResumeBookkeeping: Pick<
     AutoResumeBookkeeping,
@@ -107,7 +109,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
-  settlePausedResumeIntoHistory, rearmScheduledModelPreparation,
+  settlePausedResumeIntoHistory, rearmScheduledModelPreparation, onScheduledStartupRejected,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
   maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
@@ -229,6 +231,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         log.debug('interrupted-turn auto-resume not granted', {
           sessionId,
           action: decision.action,
+          ...(groupRecovery && decision.action === 'exhausted'
+            ? { stop: 'recovery-budget-exhausted', budget: decision.reason }
+            : {}),
         });
         if (signals.reason === 'codex_reconnect_stalled') {
           if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
@@ -307,6 +312,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
                   : sanitizeRouteChangeReason(signals.reason) ?? undefined;
+              const connectionUnreachable = isConnectionUnreachableError(signals)
+                || (groupSwitch && isNetworkishErrorMessage(signals.message ?? ''));
               const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation || catalogRecovery
                 ? { session: null, outcome: 'unchanged' }
                 : await maybeApplySessionRuntimeFallback(
@@ -319,7 +326,8 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                     : isCurrent,
                   modelGroupPolicy !== undefined ? {
                     retrySameSource: !groupSwitch,
-                    accountUnavailable: groupScope === 'connection',
+                    accountUnavailable: groupScope === 'connection' || connectionUnreachable,
+                    ...(connectionUnreachable ? { connectionUnreachable: true as const } : {}),
                     ...(groupScope === 'safety-refusal' ? {
                       excludeCurrentModel: true as const,
                       ...deriveSafetyRefusalRetryIds(item),
@@ -344,6 +352,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   resumeQuotaWait?.(sessionId, item, signals);
                 } else if (released && !modelStartupRejection && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
                   resumeNetworkWait?.(sessionId, item, signals);
+                } else if (
+                  released &&
+                  modelStartupRejection &&
+                  item.origin?.kind === 'scheduler' &&
+                  (fallback.outcome === 'exhausted' || fallback.outcome === 'failed' || fallback.outcome === 'unchanged')
+                ) {
+                  onScheduledStartupRejected?.(sessionId, item, signals.message ?? '');
                 }
                 return;
               }

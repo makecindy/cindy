@@ -1,4 +1,5 @@
 import { captureCompanionSchedules, type CompanionScheduleSource } from '../agent/m8/companionSchedulesCore.js';
+import type { Schedule } from '@cindy/maker-scheduler';
 import type { createHostScheduler } from '../agent/scheduler.js';
 import type { createHandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -6,7 +7,7 @@ import { createScheduleWebhooksCore } from '../agent/maintenance/scheduleWebhook
 import { createPluginEventReceiverKeeper } from '../agent/maintenance/pluginEventReceiverCore.js';
 
 type HostScheduler = CompanionScheduleSource & Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>
-  & Partial<Pick<ReturnType<typeof createHostScheduler>, 'onStarted'>>;
+  & Partial<Pick<ReturnType<typeof createHostScheduler>, 'onStarted' | 'taskMoveBindings'>>;
 type Provisioning = Pick<ReturnType<typeof createHandoffProvisioningService>, 'retryProvisioning'>;
 type WebhookResources = Parameters<typeof createScheduleWebhooksCore>[1];
 type Lease = WebhookResources['lifetime'] & { assertDeliveryCurrent?(): void };
@@ -30,6 +31,7 @@ export function createMaintenanceServices(ports: {
   let draining: Promise<void> = Promise.resolve();
   let receiver: { lease: Lease; scheduler: WebhookResources['scheduler']; full: boolean; stop(): Promise<void>;
     handle: { start(): Promise<void>; startPlugins(): Promise<void>; stop(): Promise<void>;
+      status(schedule: Schedule): ReturnType<ReturnType<typeof createScheduleWebhooksCore>['status']>;
       operations: ReturnType<typeof createScheduleWebhooksCore>['operations'] } } | null = null;
   function stopReceiver() {
     const previous = receiver;
@@ -79,6 +81,16 @@ export function createMaintenanceServices(ports: {
         });
         return track(work);
       }),
+      taskMoveBindings: scheduler && ports.scheduler.taskMoveBindings && ((owner: NonNullable<HostScheduler['taskMoveBindings']>) => ({
+        restore(input: Parameters<typeof owner.restore>[0], move: Parameters<typeof owner.restore>[1], check: () => void) {
+          checkScheduler();
+          return track(owner.restore(input, move, () => { checkScheduler(); check(); }));
+        },
+        settle(id: string, decide: Parameters<typeof owner.settle>[1], check: () => void) {
+          checkScheduler();
+          return track(owner.settle(id, decide, () => { checkScheduler(); check(); }));
+        },
+      }))(ports.scheduler.taskMoveBindings),
       retryProvisioning: provisioning && (async (sessionId: string) => {
         const check = () => {
           assertCurrent();
@@ -93,6 +105,12 @@ export function createMaintenanceServices(ports: {
         if (typeof id !== 'string' || !scheduler) return false;
         checkScheduler();
         return (await scheduler.get(id))?.webhookTrigger?.source?.preset === 'plugin';
+      },
+      webhookStatus(schedule: Schedule) {
+        if (schedule.webhookTrigger?.source?.preset !== 'plugin') return null;
+        if (!scheduler || receiver?.lease !== lease || receiver.scheduler !== scheduler) return null;
+        try { assertCurrent(); } catch { return null; }
+        return receiver.handle.status(schedule);
       },
       webhookReceiver(scope: 'webhooks' | 'plugins' = 'webhooks') {
         if (!scheduler) return null;
@@ -139,6 +157,7 @@ export function createMaintenanceServices(ports: {
             }
             return stoppedAt ?? draining;
           },
+          status: core.status,
           operations: core.operations,
         };
         receiver = { lease, scheduler, full, handle, async stop() {

@@ -108,10 +108,14 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     expect(sendNavigate).toBeGreaterThan(sendCollab);
 
     const goalHandler = source.slice(source.indexOf('const handleCreateGoal = useCallback('));
-    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, {');
-    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPending);
-    expect(goalPending).toBeGreaterThan(-1);
-    expect(goalCollab).toBeGreaterThan(goalPending);
+    const goalPayload = goalHandler.indexOf('const remoteGoal:');
+    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPayload);
+    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, remoteGoal);');
+    const goalNavigate = goalHandler.indexOf('navigate(`/cc-agent/${remoteSessionId}`', goalPending);
+    expect(goalPayload).toBeGreaterThan(-1);
+    expect(goalCollab).toBeGreaterThan(goalPayload);
+    expect(goalPending).toBeGreaterThan(goalCollab);
+    expect(goalNavigate).toBeGreaterThan(goalPending);
   });
 
   it('keeps both device-link enable paths on the shared remote collab helper', () => {
@@ -128,13 +132,14 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
   });
 
   it('locks the composer for the whole remote handoff, not just the collab wait', () => {
+    expect(sessionViewSource).toContain('const [remoteHandoffPreparingSessionIds, setRemoteHandoffPreparingSessionIds]');
     expect(sessionViewSource).toContain(
-      'const [remoteHandoffPreparing, setRemoteHandoffPreparing]',
+      'const remoteHandoffPreparing = !!sessionId && remoteHandoffPreparingSessionIds.has(sessionId);',
     );
-    expect(sessionViewSource.match(/setRemoteHandoffPreparing\(true\)/g)).toHaveLength(2);
-    expect(sessionViewSource.match(/setRemoteHandoffPreparing\(false\)/g)).toHaveLength(2);
+    expect(sessionViewSource.match(/setRemoteHandoffPreparing\(sessionId, true\)/g)).toHaveLength(2);
+    expect(sessionViewSource.match(/setRemoteHandoffPreparing\(sessionId, false\)/g)).toHaveLength(2);
     const finallyUnlocks = sessionViewSource.match(
-      /\} finally \{\s*\n\s*(?:if \(holdComposer\) )?setRemoteHandoffPreparing\(false\);/g,
+      /\} finally \{\s*\n\s*(?:if \(holdComposer\) )?setRemoteHandoffPreparing\(sessionId, false\);/g,
     );
     expect(finallyUnlocks).toHaveLength(2);
 
@@ -303,9 +308,10 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       expect(sendCommit).toBeGreaterThan(-1);
       expect(sendCommit).toBeLessThan(sendRemember);
       expect(sendRemember).toBeLessThan(rehome);
-      expect(source.lastIndexOf('setPendingGoal(remoteSessionId, {', goalRemember)).toBeGreaterThan(
-        -1,
-      );
+      const goalPending = source.lastIndexOf('setPendingGoal(remoteSessionId, remoteGoal);', goalRemember);
+      expect(goalPending).toBeGreaterThan(-1);
+      expect(source.slice(goalPending, goalRemember)).not.toContain('await ');
+      expect(source.indexOf('await deliverRecoverableHandoff(remoteSessionId', goalRemember)).toBeGreaterThan(goalRemember);
       expect(source.match(/rememberRecoverableHandoff\(remoteSessionId, 'message'/g)).toHaveLength(
         2,
       );
@@ -314,10 +320,10 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
 
     it('首条消息:等协同 → 经 deliver 发送 → 锁覆盖整条交接', () => {
       const branch = messageBranch();
-      const lock = branch.indexOf('if (holdComposer) setRemoteHandoffPreparing(true)');
+      const lock = branch.indexOf('if (holdComposer) setRemoteHandoffPreparing(sessionId, true)');
       const awaitCollab = branch.indexOf('await consumePendingRemoteCollab(pending.remoteCollab');
       const send = branch.indexOf('sendMessage(');
-      const unlock = branch.indexOf('if (holdComposer) setRemoteHandoffPreparing(false)');
+      const unlock = branch.indexOf('if (holdComposer) setRemoteHandoffPreparing(sessionId, false)');
 
       expect(lock).toBeGreaterThan(-1);
       expect(awaitCollab).toBeLessThan(send);
@@ -331,7 +337,7 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
 
     it('新建目标:锁从消费一路盖到 setGoal 结束,setGoal 成功后才清副本', () => {
       const branch = goalBranch();
-      const lock = branch.indexOf('setRemoteHandoffPreparing(true)');
+      const lock = branch.indexOf('setRemoteHandoffPreparing(sessionId, true)');
       const awaitSubscribe = branch.indexOf('await goalSubscription.subscribe(');
       expect(branch).toContain('const deviceId = getStickySessionDeviceId(sessionId);');
       expect(branch).toContain('createRemoteSessionSubscription(deviceId, sessionId)');
@@ -341,8 +347,9 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       );
       const setGoal = branch.indexOf('await goalApiFor(sessionId).setGoal(');
       const forget = branch.indexOf('deliverRecoverableHandoff(sessionId, async () => {');
-      const unlock = branch.indexOf('setRemoteHandoffPreparing(false)');
+      const unlock = branch.indexOf('setRemoteHandoffPreparing(sessionId, false)');
 
+      expect(lock).toBeGreaterThan(-1);
       expect(lock).toBeLessThan(awaitSubscribe);
       expect(lock).toBeLessThan(awaitCollab);
       expect(awaitCollab).toBeLessThan(setGoal);

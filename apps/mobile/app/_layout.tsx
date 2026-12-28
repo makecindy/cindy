@@ -17,6 +17,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { MobileUpdateNoticeSheet } from '@/update/MobileUpdateNoticeSheet';
 import { useMobileReleaseNotice } from '@/update/useMobileReleaseNotice';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
+import { FileDownloadBridge } from '@/session/FileDownloadBridge';
 import { CloudComputerEntryPrefetchBridge } from '@/device-link/CloudComputerEntryPrefetchBridge';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
@@ -53,13 +54,10 @@ import { AdaptiveWindowProvider } from '@/platform/AdaptiveWindow';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { AuthProvider, useAuth } from '@/auth/AuthContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { dismissStackToRoot } from '@/utils/navigationReset';
-import {
-  clearQrAddAccountSession,
-  startQrAddAccountSession,
-  takeQrLoginIntentForNavigation,
-  usePendingQrLoginIntent,
-} from '@/auth/qrLoginIntent';
+import { clearQrAddAccountSession, usePendingQrLoginIntent } from '@/auth/qrLoginIntent';
+import { useQrLoginLinkNavigation } from '@/auth/useQrLoginLinkNavigation';
 import { useLoginFirstLaunchLight } from '@/auth/loginFirstLaunchGate';
 import { loginText } from '@/auth/loginMessages';
 import { resolveStartupSplashHandoff } from '@/auth/startupSplashContinuity';
@@ -133,7 +131,7 @@ import { usePendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskIn
 import { usePendingRelayJoinIntent } from '@/device-link/relayJoinIntent';
 import { removeLegacyClipboardInvitationHistory } from '@/device-link/legacyClipboardInvitationHistory';
 import { useHomeStartupSplashRelease } from '@/session/useHomeMode';
-import { prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
+import { getHomeDeviceDirectoryScopeKey, prefetchCachedHomeListState } from '@/session/mobileHomeListCache';
 import { prefetchHistoryDiskIndex } from '@/session/remoteHistoryDiskCache';
 import { useMobileOnboardingState } from '@/onboarding/mobileOnboardingStore';
 import { RemoteDesktopHost } from '@/remote-desktop/RemoteDesktopHost';
@@ -216,7 +214,6 @@ function NavigationGate() {
   const pendingSharedTaskInvitation = usePendingSharedTaskInvitationIntent();
   const pendingRelayJoin = Boolean(usePendingRelayJoinIntent()?.link);
   const pendingQrLogin = usePendingQrLoginIntent();
-  const { t } = useTranslation();
   const auth = useAuth();
   const router = useRouter();
   const segments = useSegments();
@@ -249,7 +246,9 @@ function NavigationGate() {
   useHomeStartupSplashRelease(preferenceReady ? releaseSplash : holdSplash);
   useEffect(() => {
     if (auth.isAuthenticated && auth.user?.id) {
-      prefetchCachedHomeListState(auth.user.id);
+      const owner = getMobileAuthOwner();
+      const scopeKey = owner.accountKey ? getHomeDeviceDirectoryScopeKey(owner.accountKey) : auth.user.id;
+      prefetchCachedHomeListState(auth.user.id, scopeKey);
       prefetchHistoryDiskIndex();
     }
   }, [auth.isAuthenticated, auth.user?.id]);
@@ -328,18 +327,7 @@ function NavigationGate() {
     }
   }, [segments]);
 
-  useEffect(() => {
-    if (!auth.initialized || auth.recoveringSession || !pendingQrLogin) return;
-    const intent = takeQrLoginIntentForNavigation(pendingQrLogin.id, auth.isAuthenticated);
-    if (!intent) return;
-    if (!intent.payload) {
-      Alert.alert(t('settings.qrLogin.wrongCode'));
-      return;
-    }
-    startQrAddAccountSession();
-    void auth.beginQrLogin(intent.payload);
-    if (segments[0] !== 'add-account') router.push('/add-account');
-  }, [auth, pendingQrLogin, router, segments, t]);
+  useQrLoginLinkNavigation();
 
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.accountDeletionRestored) return;
@@ -541,6 +529,7 @@ function RootAfterUpdateChannel({ channel }: { channel: UpdateChannel }) {
         <NotificationActionBridge />
         <TaskBadgeBridge />
         <PeerFileTransport />
+        <FileDownloadBridge />
         <PrecreatedWorktreeRecoveryBridge />
         <MobileOutboxBridge />
         <StructuredDiagnosticsBridge />

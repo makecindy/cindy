@@ -111,6 +111,18 @@ test('an old or unknown window never seals, and a preview-only plan cannot be ha
   assert.deepEqual(lines(dir, 'writes.log'), []);
 });
 
+test('a Skill key outside the handed snapshot cannot be skipped as already installed', async t => {
+  const dir = account(t);
+  const desktop = await start(t, dir, 'desktop');
+  const host = await start(t, dir, 'host');
+  await desktop.value({ cmd: 'confirm', planId: 'plan-1', key: 'skill:unknown', binding });
+  relay(host, desktop);
+  assert.deepEqual(await host.call({ cmd: 'run', planId: 'plan-1', binding }), { ok: false, code: 'SETUP_PLAN_EXPIRED' });
+  assert.deepEqual(lines(dir, 'writes.log'), []);
+  assert.equal(setupMigrationStateStore(dir).readStrict().lastRun, null);
+  assert.deepEqual(role(dir), { writer: 'desktop', epoch: 2 });
+});
+
 test('switching the original window after the handoff stops the host and returns the role without writing', async t => {
   const dir = account(t);
   const desktop = await start(t, dir, 'desktop');

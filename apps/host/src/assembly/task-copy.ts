@@ -6,11 +6,12 @@ import type { TaskCopySourceLink } from '../agent/wave4/taskSendCore.js';
 function notReady(): never { throw new Error('MIGRATION_HOST_NOT_READY'); }
 
 export function assembleTaskCopySource(
-  profile: string, input: Pick<BatchTwoPorts, 'engine' | 'records' | 'device' | 'drainTaskHistories' | 'taskLink' | 'taskVersion' | 'taskTurns'>,
+  profile: string, input: Pick<BatchTwoPorts, 'engine' | 'records' | 'device' | 'drainTaskHistories' | 'taskLink' | 'taskVersion' | 'taskTurns' | 'taskBindings'>,
   holdGeneration: () => number, background: TaskCopyBackground,
 ) {
   return createTaskCopySource({
     holdGeneration, background,
+    bindings: () => input.taskBindings?.(),
     taskLink() {
       const link = input.taskLink?.() as Partial<TaskCopySourceLink> | null | undefined;
       return link && typeof link.captureRemoteAgentAccess === 'function' && typeof link.invokeTaskMigration === 'function' &&

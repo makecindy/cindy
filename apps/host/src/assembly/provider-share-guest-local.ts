@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   forgetProviderShareGuestPrefs,
+  withProviderShareGuestLeave,
   dropProviderShareGuestPrefsReadCache,
   isProviderShareCredentialConsentSkipped,
   retryProviderShareGuestPrefsRemovals,
@@ -8,11 +9,17 @@ import {
 } from '../../../desktop/src/main/device-link/providerShareGuestPrefs.js';
 import { PROVIDER_SHARE_ACTIONABLE_CODES } from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { AgentNetSharingRoute } from '../../../desktop/src/main/device-link/agentNetSharing.js';
+import type { SharingVaultCodec } from '../../../desktop/src/main/device-link/agentNetSharingVaultCore.js';
+import { createHostAgentNetShareRoutes, type HostSharingNetwork } from '../agent/wave4/agentNetShareRoutesCore.js';
 import type { HostReceivedShareAccess } from '../agent/wave4/providerShareAccessCore.js';
 import {
   createProviderShareGuestLocal,
+  type ProviderShareGuestLocalAgentNet,
+  type ProviderShareGuestLocalCrossRegion,
   type ProviderShareGuestLocalNetwork,
   type ProviderShareGuestLocalPrefs,
+  type ProviderShareGuestLocalVault,
 } from '../agent/wave4/providerShareGuestLocalCore.js';
 import type { HostReceivedSharesDeps } from '../agent/provider-share-received.js';
 import type { createHostServerApi } from '../server-api.js';
@@ -20,9 +27,21 @@ import type { createHostServerApi } from '../server-api.js';
 const ALLOWED_REDACTED_CODES = Object.keys(PROVIDER_SHARE_ACTIONABLE_CODES);
 const PREVIEW_PATH = '/api/device-link/provider-shares/preview';
 
+export interface HostProviderShareGuestAgentNetContext {
+  profile: string;
+  owner: string;
+  device: string;
+  codec: SharingVaultCodec;
+  network: Omit<HostSharingNetwork, 'legacyRequest'>;
+}
+
 export interface HostProviderShareGuestLocalDeps {
   receivedShares(): HostReceivedShareAccess | null;
   serverApi?: ReturnType<typeof createHostServerApi>;
+  agentNet?(): HostProviderShareGuestAgentNetContext | null;
+  vault?(): ProviderShareGuestLocalVault | null;
+  crossRegion?(): ProviderShareGuestLocalCrossRegion | null;
+  forgetMember?(memberId: string, route: AgentNetSharingRoute | null): void;
   endpoint(): string;
   authApiBaseUrl(): string;
   encryptedSharing(): boolean;
@@ -89,7 +108,47 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
     last = { key, network: next };
     return next;
   };
+  const throughWriter = (vault: ProviderShareGuestLocalVault): ProviderShareGuestLocalAgentNet => {
+    const generation = deps.holdGeneration();
+    const admitted = (check: () => void) => () => {
+      deps.writable();
+      if (deps.holdGeneration() !== generation) refused();
+      check();
+    };
+    return {
+      allowLegacy: () => vault.open(() => {}).allowsLegacy(),
+      ...deps.forgetMember ? { forgetMember: deps.forgetMember } : {},
+      routes: () => throwIpcError('PRECONDITION_FAILED', 'Provider share routes are written through the share writer'),
+      vault: {
+        open: check => vault.open(admitted(check)),
+        commit: (check, change) => vault.commit(admitted(check), change),
+        withRoutes: (check, use) => vault.withRoutes(admitted(check), use),
+      },
+    };
+  };
+  const agentNet = (): ProviderShareGuestLocalAgentNet | null => {
+    if (deps.vault) {
+      const vault = deps.vault();
+      return vault ? throughWriter(vault) : null;
+    }
+    const context = deps.agentNet?.();
+    if (!context) return null;
+    const generation = deps.holdGeneration();
+    return {
+      allowLegacy: () => context.network.allowLegacy(),
+      ...deps.forgetMember ? { forgetMember: deps.forgetMember } : {},
+      routes: check => createHostAgentNetShareRoutes({
+        ...context,
+        check: () => {
+          deps.writable();
+          if (deps.holdGeneration() !== generation) refused();
+          check();
+        },
+      }),
+    };
+  };
   const prefs: ProviderShareGuestLocalPrefs = {
+    withLeave: withProviderShareGuestLeave,
     forget: (shareId, guard) => forgetProviderShareGuestPrefs(shareId, () => { deps.writable(); guard(); }),
     setCredentialConsent: (shareId, region, skip, guard) =>
       setProviderShareCredentialConsent(shareId, region, skip, () => { deps.writable(); guard(); }),
@@ -101,6 +160,8 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
   return createProviderShareGuestLocal({
     receivedShares: () => deps.receivedShares(),
     network,
+    ...(deps.crossRegion ? { crossRegion: deps.crossRegion } : {}),
+    agentNet,
     prefs,
     sha256Hex: value => createHash('sha256').update(value).digest('hex'),
     assertCurrent: () => deps.assertCurrent(),

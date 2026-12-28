@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import type { Schedule } from '@cindy/maker-scheduler';
+import { BuddyModelPanel } from '../../../src/renderer/components/settings/BuddyModelPanel';
 import { ScheduleFormDialog } from '../../../src/renderer/features/scheduler/components/ScheduleFormDialog';
 import { updateScheduleOnDevice } from '../../../src/renderer/features/scheduler/lib/schedulerTransport';
 import { mountPage, subscription, forbid } from '../../ui-page/harness';
 import { ModelSelectorContent } from '../../../src/renderer/components/new-chat/ModelSelector';
 import { useControlledModelLocations } from '../../../src/renderer/hooks/useControlledModelLocations';
+import { usePickerPluginEngines } from '../../../src/renderer/hooks/usePickerPluginEngines';
 import { CreateWorkerPopover } from '../../../src/renderer/features/cc-agent/CreateWorkerPopover';
 import { useOrcaWorkerSelection } from '../../../src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
+import type { BotModelRoute } from '../../../src/shared/botModelChain';
 import { modelCatalogKey } from '../../../src/shared/controlledModelCatalog';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
@@ -65,6 +68,100 @@ function RevokedWorker() {
   return <><CreateWorkerPopover open deviceId="device-b" catalogHostDeviceId="device-b" leadAgentDeviceId="device-a"
     remoteAgentDevices={[{ deviceId: 'device-a', name: 'Computer A' }]} onCreate={handleCreateWorker}
     onClose={() => {}} /><ToastContainer /></>;
+}
+
+function RemoteSessionPluginShare() {
+  const sources = useControlledModelLocations('device-b');
+  const devices = sources?.map(({ agentDeviceId, name, favoriteSource }) => ({ deviceId: agentDeviceId, name, favoriteSource })) ?? [];
+  const pickerPlugins = usePickerPluginEngines({
+    enabled: true,
+    hostDeviceId: 'device-b',
+    rememberedDeviceIds: ['share:b-plugin'],
+  });
+  const [activePlugin, setActivePlugin] = useState<{ providerId: string; deviceId?: string; modelId: string } | null>({
+    providerId: sharedPluginEngine.providerId,
+    deviceId: 'share:b-plugin',
+    modelId: 'gemini-4-neon',
+  });
+  return (
+    <main className="mx-auto w-full max-w-[720px] p-4" data-testid="remote-session-plugin-share">
+      <ModelSelectorContent
+        purpose="chat"
+        actualRoute
+        modelId="gemini-4-neon"
+        currentProviderId={sharedPluginEngine.providerId}
+        effort="high"
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        deviceId="device-b"
+        remoteAgent={{
+          devices,
+          selectedDeviceId: 'share:b-plugin',
+          homeDeviceId: 'device-b',
+          catalogHostDeviceId: 'device-b',
+          homeDeviceName: 'Computer B',
+          onRelocate: async (selection) => {
+            lastSelection = selection;
+            setActivePlugin(null);
+            return true;
+          },
+        }}
+        pluginEngines={{
+          engines: pickerPlugins.engines,
+          active: activePlugin,
+          readCatalogue: pickerPlugins.readCatalogue,
+          onSelect: (selection) => {
+            lastSelection = selection;
+            setActivePlugin({
+              providerId: selection.providerId,
+              ...(selection.deviceId ? { deviceId: selection.deviceId } : {}),
+              modelId: selection.modelId,
+            });
+          },
+        }}
+      />
+    </main>
+  );
+}
+
+function RemoteBuddyPluginShare() {
+  const defaultChain: BotModelRoute[] = [{
+    harness: 'codex',
+    model: 'shared-model',
+    providerId: 'shared',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'share:b-only',
+  }];
+  const [buddyChain, setBuddyChain] = useState<BotModelRoute[]>([{
+    harness: 'codex',
+    model: 'b-main-model',
+    providerId: 'b-main',
+    effort: 'high',
+    fastMode: false,
+  }]);
+  return (
+    <main className="min-h-screen bg-[var(--surface)] p-8 text-[var(--text-primary)]">
+      <div className="mx-auto max-w-[740px]" data-testid="remote-buddy-plugin-share">
+        <BuddyModelPanel
+          deviceId="device-b"
+          defaultChain={defaultChain}
+          onDefaultChange={() => {}}
+          buddies={[{
+            id: 'cindy-dev',
+            name: 'Cindy-Dev',
+            avatar: { id: 'cindy-dev', name: 'Cindy-Dev', avatar: '🤖', avatarColor: 'violet' },
+            capabilities: { modelChain: buddyChain, modelChainOverride: buddyChain },
+          }]}
+          onSetBuddy={(_id, chain) => {
+            if (!chain) return;
+            lastSelection = chain;
+            setBuddyChain(chain);
+          }}
+        />
+      </div>
+    </main>
+  );
 }
 
 function RemoteAutomation() {
@@ -152,7 +249,9 @@ void mountPage({ route: '/', host: ctx => {
         if (channel === 'maker:model-catalog:read') {
           const request = args[0] as { op: string; agentDeviceId: string; channel: string; args?: Array<{ includeSharedGroupStatus?: boolean }> };
           if (request.op === 'locations') {
-            if (ctx.case === 'automation-plugin-share') return { locations: pluginSharePaused ? locations : pluginShareLocations };
+            if (ctx.case === 'automation-plugin-share' || ctx.case === 'buddy-plugin-share' || ctx.case === 'session-plugin-share') {
+              return { locations: pluginSharePaused ? locations : pluginShareLocations };
+            }
             return { locations: ctx.case === 'revoked'
               ? locations.filter(source => source.agentDeviceId !== 'device-a') : locations };
           }
@@ -161,7 +260,10 @@ void mountPage({ route: '/', host: ctx => {
         }
         if (channel === 'maker:list-plugin-engines') {
           if (source === 'share:b-plugin' && pluginSharePaused) throw new Error('[REMOTE_AGENT_SHARE_PAUSED] paused');
-          return source === 'share:b-plugin' && ctx.case === 'automation-plugin-share' ? [sharedPluginEngine] : [];
+          if (source === 'share:b-plugin' && (ctx.case === 'automation-plugin-share' || ctx.case === 'buddy-plugin-share' || ctx.case === 'session-plugin-share')) {
+            return [sharedPluginEngine];
+          }
+          return [];
         }
         if (channel === 'maker:provider:list' && source === 'share:b-only' && ctx.case === 'shared-group-status') {
           return { providers: catalogs[source].map(p => ({ ...p, groupSize: 2,
@@ -186,4 +288,10 @@ void mountPage({ route: '/', host: ctx => {
         throw new Error(`Unexpected mock read: ${channel}`);
       } },
   };
-}, render: ctx => (ctx.case === 'automation' || ctx.case === 'automation-plugin-share') ? <RemoteAutomation /> : <Fixture scenario={ctx.case} /> });
+}, render: ctx => (ctx.case === 'automation' || ctx.case === 'automation-plugin-share')
+  ? <RemoteAutomation />
+  : ctx.case === 'buddy-plugin-share'
+    ? <RemoteBuddyPluginShare />
+    : ctx.case === 'session-plugin-share'
+      ? <RemoteSessionPluginShare />
+      : <Fixture scenario={ctx.case} /> });

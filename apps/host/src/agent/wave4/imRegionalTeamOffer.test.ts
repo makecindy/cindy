@@ -715,6 +715,51 @@ test('regional WeCom teammate registration refuses before QR fetch when the init
   assert.deepEqual([...f.a.pushes, ...f.b.pushes].filter(p => p.channel === 'botImConnection:wecom-registration-status'), []);
 });
 
+test('regional adoption delivers broadcast and returns the committed connection when hold advances at final ledger publication', { timeout: 30000 }, async t => {
+  const routeId = 'fixture_hold_pub';
+  let broadcasts = 0, broadcastsAtHold = -1, bumps = 0;
+  let wecomIm: WecomIM | undefined;
+  let configuredWecom = false;
+  const origWecomStatus = WecomIM.prototype.getStatus;
+  t.mock.method(WecomIM.prototype, 'getStatus', function (this: WecomIM) {
+    const status = origWecomStatus.call(this);
+    if (configuredWecom && this === wecomIm && status.kind === 'connected') return { kind: 'connected' as const, appId: routeId };
+    return status;
+  });
+  const origSetConfig = WecomIM.prototype.setConfig;
+  t.mock.method(WecomIM.prototype, 'setConfig', async function (this: WecomIM, ...args: Parameters<WecomIM['setConfig']>) {
+    wecomIm = this;
+    const result = await origSetConfig.apply(this, args);
+    configuredWecom = true;
+    return result;
+  });
+  const f = await fixture(t, { onConnectionsChanged() { broadcasts++; } });
+  assert.ok(f.secrets.write('wecom-bot-id', 'fixture'));
+  assert.ok(f.secrets.write('wecom-bot-secret', 'original'));
+  const ledger = ownerScopedUserDataPath('bot-im-connections.json');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (to === ledger && (Object.values(JSON.parse(fs.readFileSync(to, 'utf8')).connections) as Array<{ botContextId?: string }>)
+      .some(row => row.botContextId === routeId)) {
+      bumps++;
+      f.state.held = true;
+      f.state.generation++;
+      broadcastsAtHold = broadcasts;
+    }
+  });
+  const result = await f.a.call('adopt', { channel: 'wecom', botId: 'bot' }) as {
+    connection: { id: string }; connections: unknown[];
+  };
+  assert.equal(bumps, 1);
+  assert.ok(result.connection.id);
+  assert.equal(result.connections.length, 1);
+  assert.equal(listBotImConnections().length, 1);
+  assert.ok(broadcasts > broadcastsAtHold, 'committed broadcast must be delivered after hold advanced');
+  assert.equal(f.state.held, true);
+  assert.throws(() => f.team.runtime.onConnectionsChanged({ connections: [] }));
+});
+
 test('regional WeCom teammate registration status reaches only the initiating window', { timeout: 30000 }, async t => {
   const f = await fixture(t, { canSend: () => true });
   const { runId, ok } = await f.b.call('wecom-registration-begin', start);

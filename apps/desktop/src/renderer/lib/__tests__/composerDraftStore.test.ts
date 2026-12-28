@@ -23,6 +23,7 @@ import {
   hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
   markComposerVoiceDictation,
+  mergeIncomingAttachments,
   moveDraftToSession,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
@@ -67,6 +68,45 @@ it('appends a local MCP attachment without replacing the existing draft', () => 
   expect(getDraft(key)).toEqual({ ...existing, attachments: [...existing.attachments, added] });
   appendMcpAppComposerAttachment(key, added);
   expect(getDraft(key)?.attachments).toHaveLength(2);
+  clearDraft(key);
+});
+
+it('keeps the creator skill intent and pending plugin when a browser comment is appended', () => {
+  const key = 'browser-comment-keeps-draft-markers';
+  const intent = { name: 'cindy-plugin-creator', commandName: 'cindy:cindy-plugin-creator' };
+  const text = plainTextToTiptapDoc('/cindy:cindy-plugin-creator make a page');
+  saveDraft(key, { text, attachments: [], builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  appendBrowserCommentToDraft(key, browserComment('comment-b', 2));
+  expect(getDraft(key)).toMatchObject({ text, builtInSkillIntent: intent, pendingGhostId: 'plugin-1' });
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a', 'comment-b']);
+  clearDraft(key);
+});
+
+it('keeps a group reply quote, topic title, mentions and an edit in progress when a browser comment is appended', () => {
+  const key = 'bot-group:browser-comment';
+  const groupFields = {
+    botGroupQuote: {
+      messageId: 'message-1',
+      authorName: 'Leo',
+      authorKind: 'user' as const,
+      excerpt: 'original message',
+      attachmentCount: 0,
+      attachmentName: null,
+      sequence: 7,
+    },
+    botGroupTopicTitle: 'Release notes',
+    botGroupMentions: [{ botId: 'mimi', label: 'Mimi', start: 0 }],
+    botGroupEdit: {
+      clientId: 'edit-1',
+      source: { groupId: 'browser-comment', clientId: 'message-2', revision: 3 },
+      signature: 'signature-1',
+    },
+  };
+  saveDraft(key, { text: plainTextToTiptapDoc('@Mimi please check'), attachments: [], ...groupFields });
+  appendBrowserCommentToDraft(key, browserComment('comment-a', 1));
+  expect(getDraft(key)).toMatchObject(groupFields);
+  expect(getDraft(key)?.browserComments?.map((comment) => comment.id)).toEqual(['comment-a']);
   clearDraft(key);
 });
 
@@ -1702,5 +1742,38 @@ describe('restart persistence (text only)', () => {
       vi.unstubAllGlobals();
       setComposerDraftOwner(null);
     }
+  });
+
+  it('preserves both clipboard path and cacheUrlShared when a synced clipboard image echoes back', () => {
+    const blobUrl = `cindy-media://blobs/${'d'.repeat(64)}.png`;
+    const existing: AttachedFile = {
+      id: 'clip-shared-1',
+      name: 'clipboard-1.png',
+      path: 'clipboard://paste-1',
+      ext: '.png',
+      size: 64,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+      cacheUrlShared: true,
+    };
+    const incoming: AttachedFile = {
+      id: 'clip-shared-1',
+      name: 'clipboard-1.png',
+      path: blobUrl,
+      ext: '.png',
+      size: 64,
+      category: 'image',
+      mimeType: 'image/png',
+      url: blobUrl,
+    };
+    const first = mergeIncomingAttachments([existing], [incoming]);
+    expect(first).toHaveLength(1);
+    expect(first[0]?.path).toBe('clipboard://paste-1');
+    expect(first[0]?.cacheUrlShared).toBe(true);
+    const second = mergeIncomingAttachments(first, [incoming]);
+    expect(second).toHaveLength(1);
+    expect(second[0]?.path).toBe('clipboard://paste-1');
+    expect(second[0]?.cacheUrlShared).toBe(true);
   });
 });

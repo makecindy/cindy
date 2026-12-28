@@ -80,11 +80,18 @@ function AccountTicket({
     connections?: ConnectionCounts;
   } | null>(null);
   const mounted = useRef(true);
+  const backgrounded = useRef(false);
   const visible = !gift || (!!invitation && invitation === show);
   useEffect(() => {
     mounted.current = true;
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') setNow(new Date());
+      if (state === 'background') backgrounded.current = true;
+      else if (state === 'active') {
+        const away = backgrounded.current;
+        backgrounded.current = false;
+        const next = new Date();
+        setNow((previous) => (away || next.toDateString() !== previous.toDateString() ? next : previous));
+      }
     });
     return () => {
       mounted.current = false;
@@ -106,7 +113,7 @@ function AccountTicket({
   useEffect(() => {
     if (!visible || open) return;
     let live = true;
-    setBusy(true);
+    setBusy(ready === null);
     void refreshLibrary(owner, generation, route, availability, {
       list: () => readDeviceList({ fresh: true }),
       request: (id, args) => invoke(id, 'maker:usage:device-rows', args),

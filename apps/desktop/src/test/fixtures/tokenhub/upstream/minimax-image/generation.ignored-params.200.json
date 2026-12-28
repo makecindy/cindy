@@ -1,0 +1,15 @@
+{
+  "created": 1797833138,
+  "data": [
+    {
+      "revised_prompt": "The image is a professional studio still-life photograph featuring a single glossy red apple resting on a pristine white tabletop. The apple is centered in the composition, positioned slightly below the midline. It has a vibrant, deep red skin with subtle yellow-orange speckles and a small green leaf still attached to its short brown stem. The lighting is soft and directional from the upper left, casting a gentle, realistic shadow and a soft reflection of the apple on the smooth white surface. The clean white background curves seamlessly upward at the back to form an infinity backdrop, creating a bright and minimalist aesthetic. The high-resolution image captures the crisp micro-texture of the fruit's skin, tiny water droplets scattered across its surface, and glossy highlights on the upper-left curve. The overall composition is balanced and elegant, with a shallow depth of field that keeps the apple and its immediate surroundings sharply in focus against the crisp studio environment.",
+      "size": "4096x4096",
+      "url": "https://aigc-output-image-1326893053.cos.ap-guangzhou.myqcloud.com/1000000000/1000000000-minimax_image_h3_highspeed-00000000000000000000000000000003_0.jpg"
+    }
+  ],
+  "output_format": "jpeg",
+  "request_id": "00000000-0000-4000-8000-000000000005",
+  "tokenhub_usage": {
+    "total_tokens": 84500
+  }
+}

@@ -1361,4 +1361,114 @@ describe('provider share usage store', () => {
       readSyncSpy.mockRestore();
     }
   });
+
+  it.each(['legacy-marker', 'dated-invalid-row'] as const)(
+    'retains incompleteThroughDay across 7d recovery and flushes until leaving the 30-day window (%s)',
+    async (damage) => {
+      let now = new Date(2026, 9, 22, 12).getTime();
+      const file = path.join(dir, `usage-30d-${damage}.json`);
+      const damagedDay = damage === 'dated-invalid-row' ? '2026-10-21' : '2026-10-22';
+      fs.writeFileSync(file, JSON.stringify({
+        version: 1,
+        rows: damage === 'dated-invalid-row' ? [{ day: damagedDay, inputTokens: -1 }] : [],
+        ...(damage === 'legacy-marker' ? { incomplete: true } : {}),
+      }));
+
+      let store = createProviderShareUsageStore(file, { now: () => now });
+      const snapshot7d = () => store.memberTokenSnapshot(new Set(['s']), 'p', 'alice', now, 7);
+      const snapshot30d = () => store.memberTokenSnapshot(new Set(['s']), 'p', 'alice', now, 30);
+      expect(snapshot7d().available).toBe(false);
+      expect(snapshot30d().available).toBe(false);
+      await store.flush();
+
+      now = new Date(2026, 9, damage === 'dated-invalid-row' ? 28 : 29, 12).getTime();
+      store = createProviderShareUsageStore(file, { now: () => now });
+      expect(snapshot7d().available).toBe(true);
+      expect(snapshot30d().available).toBe(false);
+      store.record('s', 'alice', { kind: 'codex', providerId: 'p', memberKey: 'local', samples: [sample('model', 10, 5)] });
+      await store.flush();
+
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).incompleteThroughDay).toBe(damagedDay);
+      store = createProviderShareUsageStore(file, { now: () => now });
+      expect(snapshot7d()).toMatchObject({ available: true, models: [{ model: 'model', tokens: 15 }] });
+      expect(snapshot30d().available).toBe(false);
+
+      now = new Date(2026, 10, damage === 'dated-invalid-row' ? 19 : 20, 12).getTime();
+      store = createProviderShareUsageStore(file, { now: () => now });
+      expect(snapshot7d().available).toBe(true);
+      expect(snapshot30d().available).toBe(false);
+      store.record('s', 'alice', { kind: 'codex', providerId: 'p', memberKey: 'local', samples: [sample('model', 4, 6)] });
+      await store.flush();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).incompleteThroughDay).toBe(damagedDay);
+      store = createProviderShareUsageStore(file, { now: () => now });
+      expect(snapshot30d().available).toBe(false);
+
+      now = new Date(2026, 10, damage === 'dated-invalid-row' ? 20 : 21, 12).getTime();
+      store = createProviderShareUsageStore(file, { now: () => now });
+      expect(snapshot30d()).toMatchObject({ available: true, models: [{ model: 'model', tokens: 25 }] });
+      store.record('s', 'alice', { kind: 'codex', providerId: 'p', memberKey: 'local', samples: [sample('model', 2, 3)] });
+      await store.flush();
+
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      expect(saved.incompleteThroughDay).toBeUndefined();
+      expect(saved.incomplete).toBeUndefined();
+      store = createProviderShareUsageStore(file, { now: () => now });
+      expect(snapshot7d().available).toBe(true);
+      expect(snapshot30d()).toMatchObject({ available: true, models: [{ model: 'model', tokens: 30 }] });
+    },
+  );
+
+  it('retains incompleteThroughDay across delta writes on days 8-30 and clears it on day 31', async () => {
+    let now = new Date(2026, 9, 15, 12).getTime();
+    const file = path.join(dir, 'usage-30d-delta.json');
+    const deltaFile = `${file}.delta.json`;
+    const seedRoute = directRoute(now);
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...seedRoute,
+      sessionId: `seed-30d-${i}`,
+      committedAt: now - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+      incomplete: true,
+      incompleteThroughDay: '2026-10-01',
+      rows: [],
+      directTaskLocations: seedLocations,
+    }));
+
+    const writeDeltaRoute = async (suffix: string) => {
+      const store = createProviderShareUsageStore(file, { now: () => now });
+      await store.registerDirectReceiptRoute({
+        ...directRoute(now),
+        sessionId: `delta-30d-${suffix}`,
+        generation: `ffffffff-ffff-4fff-8fff-${suffix.padStart(12, '0')}`,
+      });
+      return store;
+    };
+
+    await writeDeltaRoute('1');
+    expect(fs.existsSync(deltaFile)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(deltaFile, 'utf8')).incompleteThroughDay).toBeUndefined();
+    let reloaded = createProviderShareUsageStore(file, { now: () => now });
+    expect(reloaded.memberTokenSnapshot(new Set([seedRoute.shareId]), seedRoute.providerId, seedRoute.memberId, now, 7).available).toBe(true);
+    expect(reloaded.memberTokenSnapshot(new Set([seedRoute.shareId]), seedRoute.providerId, seedRoute.memberId, now, 30).available).toBe(false);
+
+    now = new Date(2026, 9, 30, 12).getTime();
+    await writeDeltaRoute('2');
+    expect(JSON.parse(fs.readFileSync(deltaFile, 'utf8')).incompleteThroughDay).toBeUndefined();
+    reloaded = createProviderShareUsageStore(file, { now: () => now });
+    expect(reloaded.memberTokenSnapshot(new Set([seedRoute.shareId]), seedRoute.providerId, seedRoute.memberId, now, 30).available).toBe(false);
+
+    now = new Date(2026, 9, 31, 12).getTime();
+    const clearingStore = await writeDeltaRoute('3');
+    expect(JSON.parse(fs.readFileSync(deltaFile, 'utf8')).incompleteThroughDay).toBeNull();
+    reloaded = createProviderShareUsageStore(file, { now: () => now });
+    expect(reloaded.memberTokenSnapshot(new Set([seedRoute.shareId]), seedRoute.providerId, seedRoute.memberId, now, 30).available).toBe(true);
+
+    await clearingStore.flush();
+    const compacted = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(compacted.incompleteThroughDay).toBeUndefined();
+    expect(compacted.incomplete).toBeUndefined();
+  });
 });

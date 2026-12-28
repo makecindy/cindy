@@ -46,6 +46,7 @@ describe('supplier import enables engines that use an offered API', () => {
   });
 
   it.each([
+    ['moonshot-kimi-code', 'k3.2-flash', 1_048_576],
     ['moonshot-kimi-code', 'k3.1-pro', 262_144],
     ['moonshot-kimi-code', 'k3', 262_144],
     ['moonshot-kimi-code', 'k3-256k', 262_144],
@@ -167,7 +168,9 @@ describe('supplier import enables engines that use an offered API', () => {
         (wire === 'openai-chat' ? 'openai-completions' : wire) ?? (agent === 'pi' ? undefined : harnessApi[agent]);
       expect(model.defaultEnabled, message).toBe(usesOfferedApi(agent, api));
     }
-    expect(checked + nonChat).toBe(agents.reduce((total, agent) => total + (preset.runtimes[agent]?.models.length ?? 0), 0));
+    const injected = preset.runtimes.pi?.media?.models ?? [];
+    expect(provider.models.pi?.filter(model => model.presetMedia).map(model => model.id) ?? []).toEqual(injected.map(model => model.id));
+    expect(checked + nonChat).toBe(agents.reduce((total, agent) => total + (preset.runtimes[agent]?.models.length ?? 0), injected.length));
   });
 
   it('audits more than 4000 conversational models across all presets', () => {

@@ -1,17 +1,21 @@
-import type { AgentKind } from '@cindy/maker-core';
+import type { AgentKind, ModelCompactionPolicy } from '@cindy/maker-core';
 import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
+import { readModelCompactionPct } from '../maker-host/model-context-limit-store.js';
 import type { resolveDesktopHandoffWindow } from '../maker-host/model-context-settings.js';
 import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppression.js';
+import { readSessionContextWindowBudget } from '../maker-host/session-context-budget-store.js';
+import { resolveProviderShareClientBudget } from '../maker-host/sessionContextBudgetCore.js';
 import { getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider, normalizeSessionProviderId, setSessionProvider } from '../maker-host/session-provider-store.js';
 import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { remoteWindowFailureMessage } from './modelSelectionDiagnosticsCore.js';
+import { projectPendingAgentSwitchIntent, rememberExplicitAgentSelection, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
   acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
@@ -109,13 +113,14 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
         ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
       };
-      const remoteChoice = {
+      const remoteChoice: PendingAgentSwitchIntent = {
         ...intent,
         ...(runtimeStatus.agentDeviceId && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
           !internalOptions.configStaged && !internalOptions.runtimeSource
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),
       };
+      rememberExplicitAgentSelection(agentSwitchPending, remoteChoice, currentAgentDeviceId);
       await agentSwitchPending.set(sessionId, remoteChoice, {
         beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
       });
@@ -207,11 +212,27 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
     const verifyWindowOnSend = orcaSelectionOnSend || ownerWindowRebuild;
     let wireModelId: string | undefined;
     let verifiedCurrentWindow: number | undefined;
+    let remoteCatalogStale: boolean | undefined;
+    const remoteTargetScope = isProviderShareAgentDeviceId(runtimeStatus.agentDeviceId)
+      ? runtimeStatus.agentDeviceId
+      : null;
+    const sessionContextWindowBudget = remoteTargetScope ? readSessionContextWindowBudget(sessionId) : null;
+    let resolvedShareTargetProviderId = remoteTargetScope ? targetProviderId : null;
+    let rawRemoteContextWindowBudget = remoteTargetScope
+      ? resolveProviderShareClientBudget({
+          agentDeviceId: remoteTargetScope,
+          agentKind,
+          providerId: resolvedShareTargetProviderId,
+          model,
+          sessionBudget: sessionContextWindowBudget,
+        })
+      : null;
     const recheckExecutor = (verifyExecutionRouteOnApply || orcaSelectionOnSend || (ownerWindowRebuild && agentKind !== 'codex')) && runtimeStatus.agentDeviceId;
     if (recheckExecutor) {
       const catalog = await readUsableAgentDeviceCatalog(
         recheckExecutor, agentKind, model, targetProviderId,
       );
+      remoteCatalogStale = catalog.stale;
       if (supersededByOwnerBoundary()) return { deferred: false, superseded: true };
       assertRuntimeOwnerCurrent();
       if (startSelectedDeviceRuntime) {
@@ -227,12 +248,38 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         targetEffort = axes.effort;
         targetFastMode = axes.fastMode;
       }
-      targetContextWindow = resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, model, targetProviderId) ?? undefined;
+      if (remoteTargetScope) {
+        resolvedShareTargetProviderId = targetProviderId ?? effectiveSourceIdForModel(catalog.views, null, model, agentKind);
+        rawRemoteContextWindowBudget = resolveProviderShareClientBudget({
+          agentDeviceId: remoteTargetScope,
+          agentKind,
+          providerId: resolvedShareTargetProviderId,
+          model,
+          sessionBudget: sessionContextWindowBudget,
+        });
+      }
+      targetContextWindow = resolveDeviceHandoffWindow(
+        catalog, recheckExecutor, agentKind, model, targetProviderId, rawRemoteContextWindowBudget,
+      ) ?? undefined;
+      const currentShareProviderId = remoteTargetScope && runtimeStatus.model
+        ? (currentProviderId ?? effectiveSourceIdForModel(catalog.views, null, runtimeStatus.model, agentKind))
+        : null;
+      const rawCurrentWindowBudget = remoteTargetScope && runtimeStatus.model
+        ? resolveProviderShareClientBudget({
+            agentDeviceId: remoteTargetScope,
+            agentKind,
+            providerId: currentShareProviderId,
+            model: runtimeStatus.model,
+            sessionBudget: sessionContextWindowBudget,
+          })
+        : null;
       verifiedCurrentWindow =
         runtimeStatus.model === model && (currentProviderId === targetProviderId || currentProviderId === null) && targetContextWindow !== undefined
           ? targetContextWindow
           : runtimeStatus.model
-            ? (resolveDeviceHandoffWindow(catalog, recheckExecutor, agentKind, runtimeStatus.model, currentProviderId) ?? undefined)
+            ? (resolveDeviceHandoffWindow(
+                catalog, recheckExecutor, agentKind, runtimeStatus.model, currentProviderId, rawCurrentWindowBudget,
+              ) ?? undefined)
             : undefined;
     }
     let live = maker.getSession(sessionId);
@@ -240,12 +287,23 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       if (runtimeStatus.sdkSessionId && (!targetContextWindow || agentKind === 'pi')) {
         throwIpcError('PRECONDITION_FAILED', agentKind === 'pi'
           ? 'Pi final context window on the execution computer could not be verified; runtime selection was not changed'
-          : 'target context window could not be verified; runtime selection was not changed');
+          : remoteWindowFailureMessage(runtimeStatus.model, model, remoteCatalogStale));
       }
     }
     if (live && isSessionInTurn(sessionId)) {
       if (internalOptions.source !== 'user') return { deferred: false, superseded: true };
       throwIpcError('PRECONDITION_FAILED', 'the agent is still working; change the model after this turn');
+    }
+    let prefetchedHandoffWindow: number | null | undefined;
+    if (!recheckExecutor && remoteTargetScope && (live || verifyWindowOnSend) && contextOverflowRolloverHolder) {
+      prefetchedHandoffWindow = await resolveHandoffWindow(sessionId, {
+        agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId,
+      });
+      if (prefetchedHandoffWindow !== null) {
+        targetContextWindow = prefetchedHandoffWindow;
+      } else if (rawRemoteContextWindowBudget !== null && targetContextWindow !== undefined) {
+        targetContextWindow = Math.min(targetContextWindow, rawRemoteContextWindowBudget);
+      }
     }
     let rebuiltForWindow = false;
     if (verifyWindowOnSend && targetContextWindow && !contextOverflowRolloverHolder) {
@@ -257,9 +315,11 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         ...(verifiedCurrentWindow !== undefined ? { verifiedCurrentWindow } : {}),
         verifiedHandoffWindow: recheckExecutor
           ? targetContextWindow
-          : await resolveHandoffWindow(sessionId, {
-              agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId,
-            }),
+          : prefetchedHandoffWindow !== undefined
+            ? prefetchedHandoffWindow
+            : await resolveHandoffWindow(sessionId, {
+                agentKind, model, providerId: targetProviderId, agentDeviceId: runtimeStatus.agentDeviceId,
+              }),
         nextInputChars: internalOptions.nextInputChars,
         recheckTargetPressure: true,
         confirmedTargetPressure: ownerWindowRebuild ||
@@ -298,6 +358,24 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         }
       },
     } : undefined;
+    const remoteClientCompactionPct = remoteTargetScope && resolvedShareTargetProviderId
+      ? readModelCompactionPct(resolvedShareTargetProviderId, model, remoteTargetScope)
+      : null;
+    const remoteCompactionPolicy: ModelCompactionPolicy | undefined = remoteTargetScope && resolvedShareTargetProviderId
+      ? (remoteClientCompactionPct !== null ? { mode: 'pct', pct: remoteClientCompactionPct } : { mode: 'native' })
+      : undefined;
+    const verifiedShareTargetWindow = recheckExecutor
+      ? targetContextWindow
+      : (prefetchedHandoffWindow ?? undefined);
+    const remoteContextWindowBudget: number | null | undefined = remoteTargetScope && resolvedShareTargetProviderId
+      ? (rawRemoteContextWindowBudget !== null
+          ? (verifiedShareTargetWindow ?? rawRemoteContextWindowBudget)
+          : null)
+      : undefined;
+    const remoteModelSwitchPrefs = {
+      ...(remoteCompactionPolicy ? { compactionPolicy: remoteCompactionPolicy } : {}),
+      ...(remoteContextWindowBudget !== undefined ? { contextWindowBudget: remoteContextWindowBudget } : {}),
+    };
     if (startSelectedDeviceRuntime) {
       const assertCanApply = () => {
         assertRuntimeOwnerCurrent();
@@ -305,7 +383,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       };
       const runtimeAxes = { effort: targetEffort, fastMode: targetFastMode };
       const rebuild = !live || rebuiltForWindow || await live.requiresModelSwitchRebuild(model, {
-        providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes,
+        providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, ...remoteModelSwitchPrefs,
       });
       await internalOptions.beforeMutation?.();
       assertCanApply();
@@ -320,7 +398,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       } else if (live) {
         try {
           await live.setModel(model, { ...scheduledModelGuard, providerId: targetProviderId, remoteRuntimeAxes: runtimeAxes, remoteRuntimeWireModelId: wireModelId,
-            ...(targetEffort ? { effort: targetEffort } : {}) });
+            ...(targetEffort ? { effort: targetEffort } : {}), ...remoteModelSwitchPrefs });
         } catch (error) {
           await withRehydrateCloseSuppressed(sessionId, () => maker.closeSessionIfCurrent(live, 'runtime-refresh'));
           throw error;
@@ -330,7 +408,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       const axisOnly = internalOptions.routeExplicit === false &&
         runtimeStatus.model === model && currentProviderId === targetProviderId;
       const rebuild = axisOnly ? false
-        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId }) ?? false;
+        : await live.requiresModelSwitchRebuild?.(model, { providerId: targetProviderId, ...remoteModelSwitchPrefs }) ?? false;
       if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
       assertRuntimeOwnerCurrent();
       assertSharedTaskCurrent.admit();
@@ -342,6 +420,7 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           providerId: targetProviderId,
           ...(targetEffort ? { effort: targetEffort } : {}),
           ...(agentKind === 'pi' && atomicSelection?.thinking !== undefined ? { thinkingEnabled: atomicSelection.thinking } : {}),
+          ...remoteModelSwitchPrefs,
         });
         if (atomicSelection) {
           if (targetEffort && (axisOnly || agentKind === 'codex')) await live.setEffort?.(targetEffort);

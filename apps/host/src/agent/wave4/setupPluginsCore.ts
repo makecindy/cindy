@@ -1,9 +1,11 @@
-import type { SetupSnapshotMarketSource } from '@cindy/device-link';
+import type { SetupSnapshotMarketSource, SetupSnapshotPlugin } from '@cindy/device-link';
 import type { GhostInstallConsentPrompt } from '../../../../desktop/src/main/cindy-brain/ghostInstallConsent.js';
 import type { InstalledGhostRef, SetupApplyDeps } from '../../../../desktop/src/main/setup-migration/apply.js';
+import type { TargetCatalogFact, TargetGhostFact } from '../../../../desktop/src/main/setup-migration/plan.js';
 import type { SetupWriter } from '../../../../desktop/src/main/setup-migration/setupExecutionCore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { ghostInstallApprovalToken, type GhostManifest, type InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
+import { evaluateGhostInstallConsent } from '../../../../desktop/src/shared/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
 
 export interface SetupPluginMarketSelection {
@@ -96,4 +98,53 @@ export function createSetupPluginWriter(ports: SetupPluginPorts, check: () => vo
       await ports.setEnabled(ghost.instanceKey, enabled, ghost.approval, check);
     },
   };
+}
+
+export interface SetupPluginCatalogPorts {
+  visible(pluginIds: readonly string[]): Promise<readonly string[]>;
+  release(pluginId: string): Promise<{ releaseId: string; version: string; manifest: GhostManifest }>;
+  roster(): readonly InstalledGhost[];
+  unavailable?(ghostId: string, error: unknown): void;
+}
+
+export function setupGhostFacts(roster: readonly InstalledGhost[]): TargetGhostFact[] {
+  return roster.map(ghost => ({
+    ghostId: ghost.manifest.id,
+    namespace: ghost.namespace,
+    instanceKey: installedGhostStoragePart(ghost),
+    enabled: ghost.enabled,
+    builtin: ghost.builtin === true,
+  }));
+}
+
+export async function setupPluginCatalog(ports: SetupPluginCatalogPorts, plugins: readonly SetupSnapshotPlugin[],
+  check: () => void): Promise<Map<string, TargetCatalogFact>> {
+  const out = new Map<string, TargetCatalogFact>();
+  const ids = [...new Set(plugins.flatMap(plugin => plugin.pluginId ? [plugin.pluginId] : []))];
+  const visible = new Set<string>();
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    check();
+    for (const id of await ports.visible(ids.slice(offset, offset + 100))) visible.add(id);
+  }
+  check();
+  const roster = ports.roster();
+  const wanted = plugins.filter(plugin => plugin.pluginId && visible.has(plugin.pluginId) &&
+    !findSetupGhost(roster, plugin.ghostId, plugin.namespace));
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, wanted.length) }, async () => {
+    while (next < wanted.length) {
+      const plugin = wanted[next++]!;
+      try {
+        check();
+        const detail = await ports.release(plugin.pluginId!);
+        out.set(plugin.pluginId!, { pluginId: plugin.pluginId!, releaseId: detail.releaseId, version: detail.version,
+          consent: evaluateGhostInstallConsent(null, detail.manifest) });
+      } catch (error) {
+        check();
+        ports.unavailable?.(plugin.ghostId, error);
+      }
+    }
+  }));
+  check();
+  return out;
 }

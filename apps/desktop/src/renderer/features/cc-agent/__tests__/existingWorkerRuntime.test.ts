@@ -6,7 +6,7 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelGroupCandidateKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pickWorkerMergedRoute, readWorkerRuntime,
+  changeWorkerRouteTaskEffort, confirmWorkerRuntimeWrite, pendingWorkerRoute, pickWorkerMergedRoute, readWorkerRuntime,
   resolveWorkerRuntimeTarget, saveWorkerRuntime, selectWorkerModelGroup, workerRuntimeFeatures, workerRuntimeSelection,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
 } from '../existingWorkerRuntime';
@@ -43,7 +43,8 @@ const modern = {
   availableModels: [], effortLevels: [], permissionModes: [], hasFastMode: true,
 } satisfies AgentCapabilities;
 const baseline = (): WorkerRuntimeRead => ({
-  session: settings, effective: workerRuntimeSelection(settings), pending: null, binding: null, groupSupport: 'available', intentKnown: true,
+  session: settings, effective: workerRuntimeSelection(settings), pending: null, binding: null, groupSupport: 'available',
+  intentKnown: true, intentFailed: false,
 });
 
 beforeEach(() => {
@@ -195,6 +196,51 @@ describe('runtime writes', () => {
       workerRuntimeFeatures(remoteTarget, modern), async () => { throw new WorkerRuntimeUnavailable('scope'); }))
       .rejects.toThrow('scope');
     expect(api.invoke).not.toHaveBeenCalled();
+  });
+
+  it('shows the pending source model without replacing the active runtime or a different selection', async () => {
+    const selection = { type: 'route' as const, id: 'next' };
+    const candidate = { agentKind: 'codex' as const, providerId: 'pool', model: 'new-model' };
+    const route = { id: selection.id, name: 'Next', strategy: 'order' as const, candidates: [candidate],
+      parent: { id: 'pool', name: 'Pool', model: 'new-model' } };
+    const binding = { selection, routeName: route.name, pendingSwitch: true, isSourceRoute: true, autoSwitch: true };
+    api.getSessionBinding.mockResolvedValue(binding);
+    const read = await readWorkerRuntime(localTarget, team, current);
+    expect(pendingWorkerRoute(read, { routes: [route] })).toEqual({ binding, model: 'new-model' });
+    expect(read.pending?.model).toBe(settings.model);
+    expect(read.effective.model).toBe(settings.model);
+    expect(pendingWorkerRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
+    const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
+    expect(pendingWorkerRoute(read, { routes: [disabled] })?.model).toBeUndefined();
+    expect(pendingWorkerRoute({ ...read, binding: { ...binding, pendingSwitch: false } }, { routes: [route] })).toBeUndefined();
+    expect(pendingWorkerRoute({ ...read, binding: { ...binding, isSourceRoute: false } }, { routes: [route] }))
+      .toEqual({ binding: { ...binding, isSourceRoute: false }, model: 'new-model' });
+    expect(pendingWorkerRoute({ ...read, pending: read.effective }, { routes: [route] })).toBeUndefined();
+  });
+
+  it('resolves a pending custom route model only when every enabled candidate shares it', async () => {
+    const selection = { type: 'route' as const, id: 'custom' };
+    const candidate = { agentKind: 'pi' as const, providerId: 'cindy-ui-gateway', model: 'gpt-6-luna' };
+    const route = { id: selection.id, name: 'QA Luna 低档路由', strategy: 'order' as const, candidates: [candidate] };
+    const binding = { selection, routeName: route.name, pendingSwitch: true, autoSwitch: true };
+    api.getSessionBinding.mockResolvedValue(binding);
+    const read = await readWorkerRuntime(localTarget, team, current);
+    expect(pendingWorkerRoute(read, { routes: [route] })).toEqual({ binding, model: 'gpt-6-luna' });
+    expect(pendingWorkerRoute(read, { routes: [] })).toEqual({ binding, model: undefined });
+    const mixed = { ...route, candidates: [candidate, { ...candidate, model: 'gpt-6.2-sol' }] };
+    expect(pendingWorkerRoute(read, { routes: [mixed] })).toEqual({ binding, model: undefined });
+    const disabled = { ...route, candidates: [{ ...candidate, off: true }] };
+    expect(pendingWorkerRoute(read, { routes: [disabled] })).toEqual({ binding, model: undefined });
+    const plugin = { agentKind: 'acp' as const, providerId: 'acp-plugin:demo:acp', model: 'plugin-model' };
+    const acpOnly = { ...route, candidates: [plugin] };
+    expect(pendingWorkerRoute(read, { routes: [acpOnly] })).toEqual({ binding, model: undefined });
+    for (const candidates of [[plugin, candidate], [candidate, plugin]]) {
+      expect(pendingWorkerRoute(read, { routes: [{ ...route, candidates }] })).toEqual({ binding, model: undefined });
+    }
+    const same = { ...route, candidates: [{ ...plugin, model: candidate.model }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [same] })?.model).toBe(candidate.model);
+    const pluginOff = { ...route, candidates: [{ ...plugin, off: true }, candidate] };
+    expect(pendingWorkerRoute(read, { routes: [pluginOff] })?.model).toBe(candidate.model);
   });
 
   it('follows the route effort instead of the previous model effort when no route task effort is chosen', async () => {
@@ -364,6 +410,38 @@ describe('runtime writes', () => {
     });
   });
 
+  it.each([
+    { name: 'another account', current: 'account-A', target: 'account-B', staged: true },
+    { name: 'an unknown current account', current: undefined, target: 'account-B', staged: true },
+    { name: 'the same account', current: 'account-A', target: 'account-A', staged: false },
+  ])('stages an ACP model group route unless its account matches the current binding ($name)', async ({ current: currentAccountId, target, staged }) => {
+    const group = { type: 'route' as const, id: 'pool-route' };
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:test:engine', model: 'plugin-model', accountId: target };
+    const session = { ...settings, agentKind: 'acp', providerId: route.providerId, model: route.model } as unknown as Session;
+    api.localSession.mockResolvedValue(session);
+    api.getSessionBinding.mockResolvedValue({
+      selection: group, routeName: 'Pool', autoSwitch: true,
+      ...(currentAccountId ? { currentAccountId } : {}),
+    });
+    const read = await readWorkerRuntime(localTarget, { ...team, leadDeviceId: null }, current);
+    api.resolve.mockResolvedValue({ outcome: 'routed', supportsDeferredSessionSelection: true, decisionId: 'choice', route });
+    api.bindSession.mockImplementation(async ({ selection, deferSelection }) => deferSelection
+      ? { deferred: true }
+      : { deferred: false, sessionId: settings.id, selection, pickedKey: modelGroupCandidateKey(route) });
+    api.commit.mockResolvedValue(true);
+    const write = await saveWorkerRuntime(localTarget, read, { ...read.effective, group },
+      workerRuntimeFeatures(localTarget, modern), check);
+    if (staged) {
+      expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({ sessionId: settings.id, selection: group, deferSelection: {} });
+      expect(write.decision).toBe('deferred');
+    } else {
+      expect(api.bindSession).toHaveBeenCalledExactlyOnceWith({
+        sessionId: settings.id, selection: group, route, confirmBinding: true, taskEffort: false,
+      });
+      expect(write.decision).toBe('effective');
+    }
+  });
+
   it('stages a route over a pending model change instead of racing an agent switch intent', async () => {
     const hostTeam = { ...team, leadDeviceId: null };
     const group = { type: 'route' as const, id: 'demo-group' };
@@ -452,6 +530,120 @@ function setupHook(target: WorkerRuntimeTarget = localTarget) {
   return { ...view, observed };
 }
 
+describe('pending worker model selection', () => {
+  const staged = {
+    agentKind: 'codex', model: 'staged', providerId: 'old-source', agentDeviceId: 'old-device',
+    effort: 'low', fastMode: true,
+  } as const;
+  const runtimePending = { generation: 2, source: 'agent', profile: staged } as const;
+  const choice = {
+    targetAgentKind: 'codex', model: 'chosen', providerId: 'new-source', agentDeviceId: null,
+    effort: 'medium', fastMode: false,
+  } as const;
+
+  it('reopens on the complete switch target and follows withdrawal and settlement separately from the active profile', async () => {
+    api.localSession.mockResolvedValue({ ...settings, agentDeviceId: 'active-device', runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue(choice);
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.runtime?.model).toBe(choice.model));
+    const chosen = {
+      agentKind: 'codex', model: 'chosen', providerId: 'new-source', agentDeviceId: null,
+      effort: 'medium', fastMode: false, group: null, routeTaskEffort: null,
+    } as const;
+    expect(result.current.runtime).toEqual(chosen);
+    expect(confirmWorkerRuntimeWrite(result.current.loaded!.read, { decision: 'deferred', selection: chosen })).toBe('deferred');
+    expect(result.current.loaded?.read.effective).toMatchObject({ model: settings.model, agentDeviceId: 'active-device' });
+    expect(result.current.runtimeDirty).toBe(false);
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue(null);
+    act(() => result.current.retryLoad());
+    await waitFor(() => expect(result.current.runtime).toMatchObject(staged));
+    api.localSession.mockResolvedValue(settings);
+    act(() => result.current.retryLoad());
+    await waitFor(() => expect(result.current.runtime?.model).toBe(settings.model));
+    expect(result.current.loaded?.read.pending).toBeNull();
+    api.localSession.mockResolvedValue({ ...settings, runtimeEffective: chosen });
+    act(() => result.current.retryLoad());
+    await waitFor(() => expect(result.current.loaded?.read.effective).toEqual(chosen));
+    expect(result.current.loaded?.read.pending).toBeNull();
+  });
+
+  it('keeps omitted switch options at their defaults when a staged profile also exists', async () => {
+    api.localSession.mockResolvedValue({ ...settings, fastMode: 'ultrafast', runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: 'codex', model: 'chosen', providerId: 'new-source',
+    });
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.runtime?.model).toBe('chosen'));
+    const read = result.current.loaded!.read;
+    expect(read.effective).toMatchObject({ effort: 'high', fastMode: 'ultrafast' });
+    expect(result.current.runtime).toMatchObject({ effort: null, fastMode: false });
+    const selection = { ...read.pending!, effort: null, fastMode: false };
+    expect(confirmWorkerRuntimeWrite(read, { decision: 'deferred', selection })).toBe('deferred');
+    expect(() => confirmWorkerRuntimeWrite(read, {
+      decision: 'deferred', selection: { ...selection, effort: 'high' },
+    })).toThrow('[CONFLICT]');
+  });
+
+  it('reads a preparing switch from the worker host without borrowing the staged device', async () => {
+    api.invoke.mockImplementation(async (_device, channel) => {
+      if (channel === 'local-db:sessions:get') return { ...settings, agentDeviceId: 'current-device', runtimePending };
+      if (channel === 'maker:get-session-agent-switch-intent') return {
+        targetAgentKind: 'pi', model: 'remote-choice', providerId: null, preparation: 'preparing', fastMode: 'ultrafast',
+      };
+      return null;
+    });
+    const read = await readWorkerRuntime(remoteTarget, team, current);
+    expect(read.pending).toMatchObject({
+      agentKind: 'pi', model: 'remote-choice', providerId: null, agentDeviceId: 'current-device', effort: null, fastMode: 'ultrafast',
+    });
+    expect(api.local.getSessionAgentSwitchIntent).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the staged profile when preparation fails or the intent cannot be read', async () => {
+    api.localSession.mockResolvedValue({ ...settings, runtimePending });
+    api.local.getSessionAgentSwitchIntent.mockResolvedValueOnce({ ...choice, preparation: 'failed' })
+      .mockRejectedValueOnce(new Error('unavailable'));
+    const localTeam = { ...team, leadDeviceId: null };
+    expect(await readWorkerRuntime(localTarget, localTeam, current)).toMatchObject({ pending: staged, intentKnown: true });
+    expect(await readWorkerRuntime(localTarget, localTeam, current)).toMatchObject({ pending: staged, intentKnown: false });
+  });
+
+  it('keeps permission changes deferred while a failed engine switch is retained for retry', async () => {
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue({ ...choice, targetAgentKind: 'pi', preparation: 'failed' });
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.loaded).toBeDefined());
+    act(() => result.current.changePermission('auto'));
+    const sections = { runtime: false, permission: true };
+    await act(async () => {
+      expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+      expect(await result.current.saveSections(sections)).toEqual({ runtime: 'skipped', permission: 'deferred-engine', ok: false });
+    });
+    expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+    expect(result.current.permissionDirty).toBe(true);
+    expect(result.current.permission).toBe('auto');
+  });
+
+  it.each(['conflicting', 'failed', 'unreadable'] as const)('retains a draft when the staged profile matches but the switch is %s', async scenario => {
+    const { result } = setupHook();
+    await waitFor(() => expect(result.current.loaded).toBeDefined());
+    const wanted = { ...result.current.runtime!, model: 'wanted' };
+    act(() => result.current.changeRuntime(wanted));
+    api.local.setModel.mockImplementation(async () => {
+      api.localSession.mockResolvedValue({ ...settings, runtimePending: { ...runtimePending, profile: wanted } });
+      if (scenario === 'unreadable') api.local.getSessionAgentSwitchIntent.mockRejectedValue(new Error('unavailable'));
+      else api.local.getSessionAgentSwitchIntent.mockResolvedValue(scenario === 'failed' ? { ...choice, preparation: 'failed' } : choice);
+      return { deferred: true };
+    });
+    await act(() => result.current.saveSections({ runtime: true, permission: false }));
+    expect(result.current.runtimeFeedback).toEqual({
+      error: scenario === 'unreadable' ? new WorkerRuntimeUnavailable('loadFailed') : new Error('[CONFLICT]'),
+    });
+    expect(result.current.runtimeDirty).toBe(true);
+    expect(result.current.runtime).toEqual(wanted);
+    expect(result.current.loaded?.read.pending?.model).toBe(scenario === 'conflicting' ? choice.model : wanted.model);
+  });
+});
+
 it('rejects validation and saves while the newly selected member is still loading', async () => {
   const { result, rerender } = setupHook();
   await waitFor(() => expect(result.current.loaded).toBeDefined());
@@ -524,6 +716,43 @@ it('saves permissions on the remote task host without requiring relocation capab
   expect(api.local.setPermissionMode).not.toHaveBeenCalled();
 });
 
+it('resolves a model group on a remote task host using that host’s own providers', async () => {
+  const group = { type: 'route' as const, id: 'local-group' };
+  const route = { agentKind: 'codex' as const, providerId: 'local-provider', model: 'local-model', effort: 'high' };
+  let task: Session = { ...settings };
+  let binding: Record<string, unknown> | null = null;
+  api.invoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+    if (channel === 'local-db:sessions:get') return task;
+    if (channel === 'maker:get-capabilities') return modern;
+    if (channel === 'maker:get-session-agent-switch-intent') return null;
+    if (channel === 'model-groups:get-session-binding') return binding;
+    if (channel === 'model-groups:resolve') {
+      const request = args[0] as { remoteInvocableOnly?: boolean };
+      return request.remoteInvocableOnly
+        ? { outcome: 'unavailable', groupName: 'Local', trace: [] }
+        : { outcome: 'routed', route, supportsDeferredSessionSelection: false };
+    }
+    if (channel === 'maker:set-model') {
+      task = { ...task, model: route.model, providerId: route.providerId, effort: route.effort };
+      return { deferred: false };
+    }
+    if (channel === 'model-groups:bind-session') {
+      binding = { selection: group, routeName: 'Local', autoSwitch: false };
+      return { deferred: false, sessionId: 'worker-task', selection: group, pickedKey: modelGroupCandidateKey(route) };
+    }
+    return null;
+  });
+  const { result } = setupHook(remoteTarget);
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changeRuntime(selectWorkerModelGroup(result.current.runtime!, group)));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
+  expect(result.current.runtimeFeedback).toEqual({ result: 'effective' });
+  expect(result.current.runtimeDirty).toBe(false);
+  expect(task).toMatchObject({ model: 'local-model', providerId: 'local-provider' });
+  expect(api.invoke.mock.calls.find(([, channel]) => channel === 'model-groups:resolve')?.[2])
+    .toEqual([{ selection: group, context: {}, existingSession: true }]);
+});
+
 it('saves same-engine model changes before permissions and only retries the failed section', async () => {
   const { result } = setupHook();
   await waitFor(() => expect(result.current.loaded).toBeDefined());
@@ -552,6 +781,113 @@ it('saves same-engine model changes before permissions and only retries the fail
   });
   expect(api.local.setModel).toHaveBeenCalledOnce();
   expect(result.current.permissionDirty).toBe(false);
+});
+
+it.each([
+  { providerId: null, combined: true },
+  { providerId: 'openai', combined: true },
+  { providerId: null, combined: false },
+])('saves permission with a pending Codex model (from $providerId, combined: $combined)', async ({ providerId, combined }) => {
+  const original = { ...settings, providerId, permissionMode: 'auto' as const };
+  const pending = { targetAgentKind: 'codex', model: 'wanted-model', providerId: 'openai' };
+  api.localSession.mockResolvedValue(original);
+  if (!combined) api.local.getSessionAgentSwitchIntent.mockResolvedValue(pending);
+  api.local.setModel.mockImplementation(async () => {
+    api.local.getSessionAgentSwitchIntent.mockResolvedValue(pending);
+    return { deferred: true, pendingUntilSend: true };
+  });
+  api.local.setPermissionMode.mockImplementation(async () => {
+    api.localSession.mockResolvedValue({ ...original, permissionMode: 'ask' });
+  });
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    if (combined) result.current.changeRuntime({ ...result.current.runtime!, model: pending.model, providerId: pending.providerId });
+    result.current.changePermission('ask');
+  });
+  const sections = { runtime: combined, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(sections, () => true)).toBe('ready');
+    expect(await result.current.saveSections(sections))
+      .toEqual({ runtime: combined ? 'deferred' : 'skipped', permission: 'effective', ok: true });
+  });
+  expect(api.local.switchSessionAgent).not.toHaveBeenCalled();
+  expect(api.local.setModel).toHaveBeenCalledTimes(combined ? 1 : 0);
+  expect(api.local.setPermissionMode).toHaveBeenCalledExactlyOnceWith('worker-task', 'ask');
+  expect(result.current.loaded?.read).toMatchObject({
+    session: { permissionMode: 'ask' },
+    effective: { model: settings.model, providerId },
+    pending: { model: pending.model, providerId: pending.providerId },
+  });
+  expect(result.current.permissionDirty).toBe(false);
+  expect(result.current.runtimeDirty).toBe(false);
+});
+
+it.each(['preflight', 'before write'])('rejects a concurrent effective provider change at %s', async stage => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changePermission('bypassPermissions'));
+  const sections = { runtime: false, permission: true };
+  if (stage === 'before write') api.localSession.mockResolvedValueOnce(settings);
+  api.localSession.mockResolvedValue({ ...settings, providerId: 'other' });
+  await act(async () => {
+    if (stage === 'preflight') expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+    else expect(await result.current.saveSections(sections)).toMatchObject({ permission: 'failed', ok: false });
+  });
+  expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it.each([
+  { change: 'permission', deferred: true },
+  { change: 'provider', deferred: true },
+  { change: 'permission', deferred: false },
+])('preserves concurrent $change changes during a combined save (deferred: $deferred)', async ({ change, deferred }) => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  const next = { ...result.current.runtime!, providerId: 'chosen', model: 'new-model' };
+  act(() => {
+    result.current.changeRuntime(next);
+    result.current.changePermission('bypassPermissions');
+  });
+  api.local.setModel.mockImplementation(async () => {
+    if (deferred) api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: next.agentKind, model: next.model, providerId: next.providerId,
+    });
+    api.localSession.mockResolvedValue({
+      ...settings, ...(!deferred && { model: next.model, providerId: next.providerId }),
+      ...(change === 'permission' ? { permissionMode: 'auto' } : { providerId: 'concurrent' }),
+    });
+    return { deferred };
+  });
+  const both = { runtime: true, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(both, () => true)).toBe('ready');
+    expect(await result.current.saveSections(both))
+      .toEqual({ runtime: deferred ? 'deferred' : 'effective', permission: 'failed', ok: false });
+  });
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
+  expect(result.current.permissionDirty).toBe(true);
+  expect(result.current.runtimeDirty).toBe(false);
+});
+
+it.each([
+  { agentKind: 'codex', agentDeviceId: 'other-computer', providerId: settings.providerId },
+  { agentKind: 'acp', agentDeviceId: null, providerId: 'acp-plugin:other' },
+] as const)('holds permission during a pending $agentKind location change', async pending => {
+  api.localSession.mockResolvedValue({ ...settings, agentKind: pending.agentKind });
+  api.local.getSessionAgentSwitchIntent.mockResolvedValue({ ...pending, targetAgentKind: pending.agentKind, model: 'next' });
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changePermission('auto'));
+  const sections = { runtime: false, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(sections, () => true)).toBe('permission');
+    expect(await result.current.saveSections(sections)).toMatchObject({ permission: 'deferred-engine', ok: false });
+  });
+  expect(result.current.permissionDirty).toBe(true);
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
 });
 
 it.each(['effective', 'deferred'] as const)('retains permission for explicit review after an %s engine switch', async decision => {
