@@ -72,7 +72,7 @@ async function projectedContents(root: string, runId: string): Promise<string[]>
 
 async function readCommandsIfPresent(
   file: string,
-): Promise<Array<{ type?: string; message?: string; id?: string }> | null> {
+): Promise<Array<{ type?: string; message?: string; id?: string; value?: string }> | null> {
   let text: string;
   try {
     text = await readFile(file, 'utf8');
@@ -82,7 +82,7 @@ async function readCommandsIfPresent(
   }
   const trimmed = text.trim();
   if (!trimmed) return null;
-  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string });
+  return trimmed.split('\n').map((line) => JSON.parse(line) as { type?: string; message?: string; id?: string; value?: string });
 }
 
 async function publishControlsAtomically(
@@ -1541,6 +1541,35 @@ describe('Cindy durable PI Subagent runner', () => {
       expect.objectContaining({ type: 'extension_ui_response', id: 'approval-1' }),
     );
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it('rejects oversized tool hooks without publishing a partial request', async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle',
+      approvalPayload: { phase: 'call', toolName: 'read', toolCallId: 'call', input: { path: 'x'.repeat(600000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request too large"}',
+    });
+  });
+
+  it.each([
+    ['cindy:permission', 'user-deny:' + '拒'.repeat(240), true],
+    ['cindy:permission', 'allow:invalid', false],
+    ['cindy:tool-lifecycle', JSON.stringify({ input: { path: 'x'.repeat(40000) } }), true],
+    ['cindy:tool-lifecycle', 'x'.repeat(1048577), false],
+  ] as const)('finishes a bounded mailbox reply for %s (#%#)', async (approvalTitle, value, valid) => {
+    const approvalPayload = { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle, approvalPayload });
+    const pending = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingApproval ?? null);
+    expect(pending.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+    await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: pending.id, value })).resolves.toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = await readCommandsIfPresent(fixture.commandsFile);
+    expect(commands?.find(command => command.type === 'extension_ui_response')?.value).toEqual(
+      valid ? value : approvalTitle === 'cindy:permission' ? 'system-deny' : '{"error":"Invalid internal response"}',
+    );
   });
 
   it('forwards a source-aware child approval value through the durable mailbox', async () => {

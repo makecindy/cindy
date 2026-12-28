@@ -1,3 +1,4 @@
+import { isPiInternalInput, piSubagentInputResponse } from './subagent-response.js';
 import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
 import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
@@ -11,6 +12,8 @@ export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
+const isInternalInput = ${isPiInternalInput.toString()};
+const inputResponse = ${piSubagentInputResponse.toString()};
 const fitApprovalPayload = ${fitPiSubagentApprovalPayload.toString()};
 let controlMarkerKey = '';
 const controlRequestMarker = ${createControlRequestMarker.toString()}({
@@ -680,7 +683,7 @@ function main() {
           type: 'extension_ui_response',
           id: control.approvalId,
           ...(typeof control.value === 'string'
-            ? { value: control.value }
+            ? { value: inputResponse(task.pendingApprovals[pendingIndex].title, control.value) }
             : { confirmed: control.confirmed }),
         });
         if (delivered) {
@@ -1073,6 +1076,17 @@ function main() {
               return;
             }
             if (payload === null) payload = '{}';
+          }
+          if (typeof event.title === 'string' && event.title.startsWith('cindy:') && !permission
+            && !(event.title === 'cindy:turn-change-capture' && event.method === 'confirm')) {
+            const supported = event.method === 'input' && isInternalInput(event.title);
+            if (!supported || typeof event.placeholder !== 'string' || Buffer.byteLength(JSON.stringify(event.placeholder)) > approvalBudgetBytes) {
+              send(task, { type: 'extension_ui_response', id: event.id,
+                ...(event.method === 'input' ? { value: JSON.stringify({ error: supported ? 'Internal request too large' : 'Unsupported internal request' }) }
+                  : { cancelled: true }) });
+              return;
+            }
+            payload = event.placeholder;
           }
           const pending = {
             id: typeof event.id === 'string' ? event.id : 'approval-' + randomUUID(),

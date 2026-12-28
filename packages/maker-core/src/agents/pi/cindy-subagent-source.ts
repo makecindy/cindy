@@ -1,3 +1,4 @@
+import { piSubagentInputResponse } from './subagent-response.js';
 import { commonObservedThinking, PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { PI_GLOBAL_CONTEXT_FILE_NAMES } from './global-context.js';
 
@@ -727,6 +728,8 @@ async function managementResult(params, ctx, signal, delivery) {
   return writeDurableControl(status, action, message, childId, signal);
 }
 
+const inputResponse = ${piSubagentInputResponse.toString()};
+
 function writeApprovalControl(runDir, childId, approvalId, response) {
   const control = {
     action: 'approval',
@@ -773,7 +776,7 @@ async function waitForDurableRun(launched, signal, ctx, onStatus) {
                 approval.title || 'cindy:permission',
                 approval.placeholder || '{}',
               );
-              response = typeof value === 'string' && value.length > 0 ? value : 'system-deny';
+              response = inputResponse(approval.title, typeof value === 'string' ? value : '');
             } else if (approval.method === 'confirm' && ctx && ctx.ui && typeof ctx.ui.confirm === 'function') {
               response = await ctx.ui.confirm(
                 approval.title || 'cindy:permission',

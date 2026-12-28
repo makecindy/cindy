@@ -1,3 +1,4 @@
+import { piSubagentInputResponse } from './subagent-response.js';
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -1736,10 +1737,7 @@ export async function controlPiSubagentRuns(
     action === 'approval'
     && (
       !options.approvalId
-      || (
-        typeof options.confirmed !== 'boolean'
-        && (typeof options.value !== 'string' || options.value.length === 0 || options.value.length > 64)
-      )
+      || (typeof options.confirmed !== 'boolean' && typeof options.value !== 'string')
     )
   ) {
     throw new Error('approval requires approvalId and a confirmed or value response');
@@ -1748,19 +1746,22 @@ export async function controlPiSubagentRuns(
     (run) => {
       if (!matchesRunReference(run, id) || isPiSubagentTerminal(run.state)) return false;
       if (options.runtimeOwnerId !== undefined && run.runtimeOwnerId !== options.runtimeOwnerId) return false;
-      if (!options.childId) return true;
+      if (!options.childId || action === 'approval') return true;
       const task = run.tasks.find((candidate) => candidate.childId === options.childId);
       if (!task) return false;
-      if (action === 'approval') {
-        return task.pendingApproval?.id === options.approvalId;
-      }
       if (action === 'steer' && task.resultReady === true) return false;
       return task.status === 'queued' || task.status === 'running';
     },
   );
   const written = await Promise.all(runs.map(async (run) => {
+    const pending = action === 'approval' ? run.tasks.find(task =>
+      (!options.childId || task.childId === options.childId) && task.pendingApproval?.id === options.approvalId,
+    )?.pendingApproval : undefined;
+    if (action === 'approval' && !pending) return null;
+    const response = pending && typeof options.value === 'string'
+      ? { ...options, value: piSubagentInputResponse(pending.title, options.value) } : options;
     if (options.beforeMailboxWrite && !options.beforeMailboxWrite()) return null;
-    return { run, request: await writeRunControl(root, run.runId, action, options) };
+    return { run, request: await writeRunControl(root, run.runId, action, response) };
   }));
   options.onMailboxWritesSettled?.();
   const outcomes = await Promise.all(written.map(async (entry) => {
