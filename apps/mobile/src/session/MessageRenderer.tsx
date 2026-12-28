@@ -4816,7 +4816,7 @@ export function MessageRenderer(incomingProps: {
       onTouchEnd={handleHistoryTouchEnd}
       onTouchCancel={handleHistoryTouchCancel}
     >
-      <View style={styles.messageList} accessibilityElementsHidden={!listRevealed}
+      <View collapsable={false} style={styles.messageList} accessibilityElementsHidden={!listRevealed}
         importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
       <SidebarReplyLayouts.Provider value={sidebarReplies}><PaneContentWidth.Provider value={paneEdge === undefined || Platform.OS !== 'ios' ? undefined : viewportLayout.contentWidth}><PaneTableWidth.Provider value={paneTableWidth}>
       <LegendList
