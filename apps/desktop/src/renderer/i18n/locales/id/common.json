@@ -2729,6 +2729,11 @@
       "deviceUnavailable": "Tidak tersedia"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Laporan Worker",
+        "preview": "Pratinjau",
+        "oneLine": "Satu baris"
+      },
       "userBubble": {
         "title": "Warna balon pesanmu",
         "presets": "Warna",

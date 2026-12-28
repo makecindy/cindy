@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
+import { updateMessageContent } from '../../localDb/ipc/messages.js';
 import { ghostCards, messages, sessions } from '../../localDb/schema.js';
 import { openOwnerDatabase } from '../../localDb/startupCore.js';
 import { getGhostCard } from '../cardStoreDb.js';
@@ -108,4 +109,24 @@ it.each([
 it('keeps the card of a reply that is still on its way to the database', async () => {
   await finishReply(CARD);
   expect(await outcome()).toEqual({ text: undefined, card: CARD.html, notices: [CARD.html] });
+});
+
+it.each([true, false, null])('leaves a tool result with outcome %s alone when it is undone just as it is being saved', async toolResultIsError => {
+  await client.drizzle.insert(messages).values({ id: 'result', clientId: 'result', sessionId: 'task', role: 'tool_result',
+    toolUseId: 'call', content: 'Old', agentMeta: '{"model":"m"}', createdAt: 3 }).run();
+  const mark = (rewindAt: number | null) => client.drizzle.update(messages).set({ rewindAt }).where(eq(messages.clientId, 'result')).run();
+  const save = (content: string, unlessRewound: boolean | undefined, assertCommit?: () => void) => updateMessageContent('task', 'result', content,
+    undefined, { isCurrent: () => true, role: 'tool_result', toolResultIsError, ...(assertCommit ? { assertCommit } : {}) }, unlessRewound);
+  const saved = async () => {
+    const [row] = await client.drizzle.select().from(messages).where(eq(messages.clientId, 'result'));
+    return [row!.content, JSON.parse(row!.agentMeta!)];
+  };
+  const shown = ['Shown', toolResultIsError === null ? { model: 'm' } : { model: 'm', toolResultIsError }];
+  expect(await save('Shown', true)).toMatchObject({ clientId: 'result', content: 'Shown' });
+  expect(await saved()).toEqual(shown);
+  await expect(save('Late', true, () => { void mark(5); })).rejects.toThrow('Message was undone');
+  expect(await saved()).toEqual(shown);
+  await mark(null);
+  expect(await save('Late', undefined, () => { void mark(5); })).toBeNull();
+  expect(await saved()).toEqual(shown);
 });

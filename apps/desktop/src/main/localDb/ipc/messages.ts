@@ -1052,6 +1052,7 @@ export async function updateMessageContent(
     assertCommit?: () => void;
     role?: MessageRole;
     remoteReadCursor?: Parameters<typeof writeMessageContentRow>[6];
+    toolResultIsError?: boolean | null;
   },
   unlessRewound?: boolean,
 ): Promise<Message | null> {
@@ -1068,7 +1069,7 @@ export async function updateMessageContent(
   let updated: Awaited<ReturnType<typeof writeMessageContentRow>>;
   try {
     updated = await writeMessageContentRow(dbClient, sessionId, clientId, content, autoReviewAnswer,
-      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor, unlessRewound);
+      finalSnapshot?.assertCommit, finalSnapshot?.remoteReadCursor, finalSnapshot?.toolResultIsError, unlessRewound);
   } finally {
     invalidateSessionGetFlight(sessionId);
   }

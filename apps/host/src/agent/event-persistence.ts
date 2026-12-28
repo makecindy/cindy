@@ -132,6 +132,7 @@ export function createHostEventPersistence(deps: {
         answer,
         finalSnapshot?.assertCommit,
         undefined,
+        undefined,
         unlessRewound,
       );
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
