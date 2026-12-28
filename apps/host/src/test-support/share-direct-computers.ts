@@ -394,7 +394,7 @@ export async function shareComputer(space: Space, server: ShareServer, network: 
     guestHosting: { getMaker: () => engine.maker as never },
   });
   const host = createRemoteAgentHost({
-    ...inbound.remoteAgentHostDeps, isAgentAvailable: () => true, directGuestExecution: direct.direct,
+    ...inbound.remoteAgentHostDeps, checkHostedReserve: async () => 'ok' as const, isAgentAvailable: () => true, directGuestExecution: direct.direct,
     captureOwner: () => key() ?? 'held', isOwnerCurrent: owner => owner === key(), runsRoot: path.join(dir, 'remote-agent'),
     purgeHostedTranscripts: async () => {},
   });

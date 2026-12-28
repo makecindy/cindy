@@ -15,9 +15,15 @@ export interface ProjectWorkspaceRename {
   to: string;
 }
 
+export interface ProjectRemovalChange {
+  directory: string;
+  removed: boolean;
+}
+
 export interface ProjectWorkspacePlan {
   workspaces: Record<string, string>;
   retired: Record<string, string>;
+  removed: Record<string, string>;
   renames: ProjectWorkspaceRename[];
   changed: boolean;
   mappingChanged: boolean;
@@ -107,35 +113,63 @@ export function planProjectWorkspaces(input: {
   current: Readonly<Record<string, string>>;
   retired: Readonly<Record<string, string>>;
   projects: readonly ProjectCatalogEntry[];
+  removed?: Readonly<Record<string, string>>;
+  change?: ProjectRemovalChange;
+  isRegistered?: (directory: string) => boolean;
   platform?: NodeJS.Platform;
 }): ProjectWorkspacePlan {
   const platform = input.platform ?? process.platform;
   const keyOf = (directory: string): string =>
     projectKeyComparisonKey(`local:${directory}`, platform) ?? directory;
 
+  const previouslyRemoved = Object.entries(input.removed ?? {});
+  const changedKey = input.change ? keyOf(input.change.directory) : null;
+  const registeredKeys = new Set(input.projects.map((project) => keyOf(project.path)));
+  const removed: Record<string, string> = {};
+  const removedKeys = new Set<string>();
+  const markRemoved = (alias: string, directory: string): void => {
+    const key = keyOf(directory);
+    if (removedKeys.has(key) || !isUsableName(alias)) return;
+    removedKeys.add(key);
+    removed[alias] = directory;
+  };
+  for (const [alias, directory] of previouslyRemoved) {
+    const key = keyOf(directory);
+    if (key === changedKey && !input.change!.removed) continue;
+    if (registeredKeys.has(key) || input.isRegistered?.(directory)) markRemoved(alias, directory);
+  }
+  if (input.change?.removed) {
+    for (const [alias, directory] of Object.entries(input.current)) {
+      if (keyOf(directory) === changedKey) markRemoved(alias, directory);
+    }
+  }
+  const known = [
+    ...Object.entries(input.current),
+    ...previouslyRemoved.filter(([, directory]) => !removedKeys.has(keyOf(directory))),
+  ];
+
   const projects: ProjectCatalogEntry[] = [];
   const seen = new Set<string>();
   for (const project of input.projects) {
     const key = keyOf(project.path);
-    if (seen.has(key)) continue;
+    if (seen.has(key) || removedKeys.has(key)) continue;
     seen.add(key);
     projects.push(project);
   }
 
   const currentAliasByKey = new Map<string, string>();
-  for (const [alias, directory] of Object.entries(input.current)) {
+  for (const [alias, directory] of known) {
     const key = keyOf(directory);
     if (!currentAliasByKey.has(key)) currentAliasByKey.set(key, alias);
   }
 
   const catalogKeys = new Set(projects.map((project) => keyOf(project.path)));
   const ownerOfName = new Map<string, string>();
-  for (const source of [input.retired, input.current]) {
-    for (const [alias, directory] of Object.entries(source)) {
-      const key = keyOf(directory);
-      if (catalogKeys.has(key)) ownerOfName.set(alias, key);
-    }
+  for (const [alias, directory] of [...Object.entries(input.retired), ...known]) {
+    const key = keyOf(directory);
+    if (catalogKeys.has(key)) ownerOfName.set(alias, key);
   }
+  for (const [alias, directory] of Object.entries(removed)) ownerOfName.set(alias, keyOf(directory));
 
   const bases = projects.map((project) => projectWorkspaceBaseName(project.name));
   const assigned = new Map<number, string>();
@@ -163,7 +197,7 @@ export function planProjectWorkspaces(input: {
   });
   const nameByKey = new Map(projects.map((project, index) => [keyOf(project.path), assigned.get(index)!] as const));
   const renames: ProjectWorkspaceRename[] = [];
-  for (const [alias, directory] of Object.entries(input.current)) {
+  for (const [alias, directory] of known) {
     const name = nameByKey.get(keyOf(directory));
     if (name !== undefined && name !== alias) renames.push({ from: alias, to: name });
   }
@@ -183,7 +217,7 @@ export function planProjectWorkspaces(input: {
     retiredEntries.push([alias, current]);
   };
   for (const [alias, directory] of Object.entries(input.retired)) pushRetired(alias, directory);
-  for (const [alias, directory] of Object.entries(input.current)) pushRetired(alias, directory);
+  for (const [alias, directory] of known) pushRetired(alias, directory);
   const retired: Record<string, string> = {};
   for (const [alias, directory] of retiredEntries) retired[alias] = directory;
 
@@ -194,8 +228,12 @@ export function planProjectWorkspaces(input: {
   return {
     workspaces,
     retired,
+    removed,
     renames,
-    changed: !sameRecord(workspaces, input.current, true) || !sameRecord(retired, input.retired, false),
+    changed:
+      !sameRecord(workspaces, input.current, true) ||
+      !sameRecord(retired, input.retired, false) ||
+      !sameRecord(removed, input.removed ?? {}, false),
     mappingChanged,
   };
 }
@@ -229,15 +267,21 @@ export function retiredAliasPairs(
   return pairs;
 }
 
+interface ProjectNameHolders {
+  workspaces: Readonly<Record<string, string>>;
+  retired: Readonly<Record<string, string>>;
+  removed?: Readonly<Record<string, string>>;
+}
+
 export function releasedProjectNames(
-  before: { workspaces: Readonly<Record<string, string>>; retired: Readonly<Record<string, string>> },
-  after: { workspaces: Readonly<Record<string, string>>; retired: Readonly<Record<string, string>> },
+  before: ProjectNameHolders,
+  after: ProjectNameHolders,
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   const keyOf = (directory: string): string =>
     projectKeyComparisonKey(`local:${directory}`, platform) ?? directory;
-  const previous = lookupWorkspaces(before.workspaces, before.retired);
-  const next = lookupWorkspaces(after.workspaces, after.retired);
+  const previous = lookupWorkspaces(before.workspaces, { ...before.retired, ...before.removed });
+  const next = lookupWorkspaces(after.workspaces, { ...after.retired, ...after.removed });
   return Object.entries(previous)
     .filter(([name, directory]) => !Object.hasOwn(next, name) || keyOf(next[name]!) !== keyOf(directory))
     .map(([name]) => name);
