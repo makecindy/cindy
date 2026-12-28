@@ -1205,6 +1205,7 @@ export class Session {
           }
         }
         this.turnGeneration = previousTurnGeneration;
+        this.retireAbortRecoveryForGeneration(reservedTurnGeneration);
         const reservationWindowTerminal = this.consumeReservationWindowPriorTerminal();
         if (
           !dispatchUnconfirmed &&

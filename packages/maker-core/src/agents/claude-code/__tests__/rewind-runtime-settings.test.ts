@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentDeps, StartSessionOptions } from '../../base-agent.js';
-import { Session } from '../../../session.js';
+import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../../session.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type AuthAdapter } from '../../../interfaces/auth-adapter.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
@@ -3377,6 +3377,53 @@ describe('ClaudeCodeAgent runtime settings during rewind window', () => {
         data: { reason: 'bridge_aborted', total_cost_usd: 0.42, usage: { output_tokens: 10 } } });
       expect(session.isTurnRunning()).toBe(true);
     } finally {
+      release();
+      await sending;
+      await session.close();
+    }
+  });
+
+  it('keeps retried session open past manual abort recovery grace after stopping rewind rebuild replay', async () => {
+    const { agent, handle, workingDir } = await startRewindableSession();
+    const session = new Session({
+      id: 'stop-replay-grace',
+      agentKind: 'claude-code',
+      workDir: workingDir,
+      handle,
+      capabilities: agent.capabilities,
+      logger: createNoopLogger(),
+      turnStallMs: 0,
+    });
+    const blocked = createFakeQuery();
+    const retry = createFakeQuery();
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let waiting = false;
+    blocked.applyFlagSettings.mockImplementation(async () => {
+      waiting = true;
+      await hold;
+    });
+    let sending: ReturnType<Session['send']> | undefined;
+    try {
+      await session.commitRewindFiles('user-uuid-1', 'assistant-uuid-1');
+      sdkMock.query.mockImplementationOnce(() => {
+        void session.setModel('claude-sonnet-5');
+        return blocked;
+      }).mockReturnValue(retry);
+      sending = session.send('stop before dispatch');
+      await vi.waitFor(() => expect(waiting).toBe(true));
+
+      vi.useFakeTimers();
+      await session.abort();
+      await expect(sending).resolves.toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      await expect(session.send('retry')).resolves.toEqual({ accepted: true });
+      await vi.advanceTimersByTimeAsync(MANUAL_ABORT_RECOVERY_GRACE_MS + 1);
+
+      expect(session.getStatus()).toBe('active');
+      expect(session.isTurnRunning()).toBe(true);
+      expect(retry.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
       release();
       await sending;
       await session.close();
