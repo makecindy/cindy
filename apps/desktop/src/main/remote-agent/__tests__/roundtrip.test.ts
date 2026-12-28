@@ -8835,26 +8835,22 @@ it.each([false, true])('rechecks reporting capability when local policy becomes 
 it('drives remote ExecutorGate from executionPlanMode so Full Access writes succeed while armed planMode stays preserved', async () => {
   let armedPlanMode = true;
   let execPlanMode = true;
-  let remoteEvents: ReturnType<typeof queue> | null = null;
-  const host = createHost(undefined, undefined, (input) => {
-    const events = queue();
-    remoteEvents = events;
-    return {
-      ...fakeHostedAgent(input),
-      getPlanMode: () => armedPlanMode,
-      getExecutionPlanMode: () => execPlanMode,
-      async setPlanMode(enabled: boolean) {
-        armedPlanMode = enabled;
-      },
-      async send(_msg, opts) {
-        execPlanMode = opts?.planMode ?? armedPlanMode;
-        if (execPlanMode && !opts?.preservePlanMode) armedPlanMode = false;
-        events.push({ type: 'status', source: input.kind, data: { status: 'Working', isRunning: true } });
-      },
-      events: () => events,
-      async close() { events.end(); },
-    };
-  });
+  const events = queue();
+  const host = createHost(undefined, undefined, (input) => ({
+    ...fakeHostedAgent(input),
+    getPlanMode: () => armedPlanMode,
+    getExecutionPlanMode: () => execPlanMode,
+    async setPlanMode(enabled: boolean) {
+      armedPlanMode = enabled;
+    },
+    async send(_msg, opts) {
+      execPlanMode = opts?.planMode ?? armedPlanMode;
+      if (execPlanMode && !opts?.preservePlanMode) armedPlanMode = false;
+      events.push({ type: 'status', source: input.kind, data: { status: 'Working', isRunning: true } });
+    },
+    events: () => events,
+    async close() { events.end(); },
+  }));
   let handle: AgentSessionHandle | undefined;
   const confirmations: InteractionRequest[] = [];
   try {
@@ -8887,7 +8883,7 @@ it('drives remote ExecutorGate from executionPlanMode so Full Access writes succ
     expect(confirmations).toHaveLength(1);
 
     execPlanMode = false;
-    remoteEvents?.push({ type: 'text', source: 'codex', data: { text: 'implementing approved plan' } });
+    events.push({ type: 'text', source: 'codex', data: { text: 'implementing approved plan' } });
     await vi.waitFor(() => expect(handle!.getExecutionPlanMode?.()).toBe(false));
     expect(handle.getPlanMode?.()).toBe(true);
 
