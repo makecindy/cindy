@@ -7001,12 +7001,13 @@ function HomeSessionRowInner({
     if (primary) onOpenSession(primary);
   };
   const groupRowOpensPrimary = !!group && (attention || rightStatus === 'error') && !groupExpanded;
-  const accessibilityTitle = [item.title, pluginName,
-    sideChatCount && runningSideChats ? t('session.sideChat.runningSummary', { count: sideChatCount, running: runningSideChats })
-      : sideChatCount ? t('session.sideChat.summary', { count: sideChatCount })
-      : runningSideChats ? t('session.sideChat.running', { count: runningSideChats }) : undefined,
-    sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
+  const accessibilityTitle = [item.title, pluginName, sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');
+  const sideChatSummary = sideChatCount && runningSideChats
+    ? t('session.sideChat.runningSummary', { count: sideChatCount, running: runningSideChats })
+    : sideChatCount ? t('session.sideChat.summary', { count: sideChatCount })
+      : runningSideChats ? t('session.sideChat.running', { count: runningSideChats }) : '';
+  const rowAccessibilityTitle = sideChatSummary ? `${accessibilityTitle}, ${sideChatSummary}` : accessibilityTitle;
   const attributedTo = !group && taskTeammate
     ? ', ' + t((latestItem.session as RemoteSession).companion ? 'devices.list.a11y.ownedBy' : 'devices.list.a11y.createdBy', { name: taskTeammate.name }) : '';
   const followedBy = !attributedTo && !group && followers.length
@@ -7016,7 +7017,7 @@ function HomeSessionRowInner({
     ? groupRowOpensPrimary
       ? t('devices.list.a11y.openAutomationLatest', { title: accessibilityTitle })
       : t('devices.list.a11y.automationTask', { title: accessibilityTitle })
-    : t('devices.list.a11y.openConversation', { title: accessibilityTitle }) + attributedTo + followedBy;
+    : t('devices.list.a11y.openConversation', { title: rowAccessibilityTitle }) + attributedTo + followedBy;
   const handlePress = selectionMode && onPressSelection
     ? onPressSelection
     : group
@@ -7795,7 +7796,7 @@ const makeWallpaperStyles = (colors: ThemeColors, reading: ReadingLayout) => mak
 const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: string = colors.surface) => StyleSheet.create({
   ...homeListStyles(colors, reading, listSurface),
   sideChatIndicator: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  sideChatCount: { fontSize: typeScale.caption, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  sideChatCount: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   safeArea: { flex: 1, backgroundColor: listSurface },
   pressed: mobileInteractionStyles.pressed,
   disabled: { opacity: 0.45 },

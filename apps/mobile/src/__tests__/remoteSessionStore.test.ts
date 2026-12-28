@@ -146,6 +146,74 @@ it('resolves running side chats omitted by the home list in one device read and 
   } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
 });
 
+it('materializes deferred running side chats when their parent arrives on a later page without refetching', async () => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  const page1 = { filter: 'active' as const, cursors: [{ status: 'active' as const, before: { id: 'p1', updatedAt: 100 } }], legacy: false };
+  const page2 = { filter: 'active' as const, cursors: [], legacy: false };
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('p1')], { status: 'active', subscription: 1 }, page1);
+  const child = session('side-p2', { source: 'side-chat', parentSessionId: 'p2' });
+  const invoke = vi.fn().mockResolvedValue([child]);
+  const off = observeUnlistedSideChats(invoke, () => true);
+  try {
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ sessionId: 'side-p2', isTurnRunning: true }]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    expect(remoteSessionStore.getSessionDeviceId('side-p2')).toBeUndefined();
+    expect(remoteSessionStore.appendDeviceTaskPage('dev-1', page1, page2, [session('p2')])).toBe(true);
+    expect(runningSideChatIds('dev-1', 'p2')).toEqual(['side-p2']);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
+it('preserves needs-interaction activity across a batch of unlisted running side chats', async () => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('main')]);
+  const first = session('side-run', { source: 'side-chat', parentSessionId: 'main' });
+  const second = session('side-wait', { source: 'side-chat', parentSessionId: 'main' });
+  const invoke = vi.fn().mockResolvedValue([first, second]);
+  const off = observeUnlistedSideChats(invoke, () => true);
+  try {
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [
+      { sessionId: 'side-run', isTurnRunning: true, activityPhase: 'running', activityAttention: false },
+      { sessionId: 'side-wait', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true },
+    ]);
+    await vi.waitFor(() => expect(remoteSessionStore.getSessionDeviceId('side-wait')).toBe('dev-1'));
+    expect(remoteSessionStore.getSessionLiveActivity('side-wait')?.phase).toBe('needs-interaction');
+    expect(runningSideChatIds('dev-1', 'main')).toEqual(['side-run']);
+  } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
+it('reconciles parent sideChatCount when indexed side chats are deleted, promoted, archived, or discarded as drafts', () => {
+  remoteSessionStore.clear();
+  try {
+    const side = (id: string, patch: Partial<RemoteSession> = {}) =>
+      session(id, { source: 'side-chat', parentSessionId: 'main', ...patch });
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [
+      session('main', { sideChatCount: 2 }),
+      side('c1'),
+      side('c2'),
+      side('c3-arch'),
+      side('draft', { pendingLocalCreation: true }),
+    ]);
+    const count = () => remoteSessionStore.getHomeSessions().find(row => row.id === 'main')?.sideChatCount;
+    remoteSessionStore.applySessionPatch('dev-1', 'draft', { status: 'deleted' });
+    expect(count()).toBe(2);
+    remoteSessionStore.applySessionPatch('dev-1', 'c3-arch', { status: 'archived' });
+    expect(count()).toBe(2);
+    remoteSessionStore.applySessionPatch('dev-1', 'c1', { sideChatPromoted: true });
+    expect(count()).toBe(1);
+    remoteSessionStore.applySessionPatch('dev-1', 'c2', { status: 'deleted' });
+    expect(count()).toBe(0);
+    const reseed = vi.fn();
+    const offReseed = remoteSessionStore.registerReseedHandler('dev-1', reseed);
+    try {
+      remoteSessionStore.applySessionPatch('dev-1', 'unindexed-side', { sideChatPromoted: true });
+      expect(reseed).toHaveBeenCalledTimes(1);
+    } finally { offReseed(); }
+  } finally { remoteSessionStore.clear(); }
+});
+
 it.each(['side-chat', 'bot'] as const)('retains hidden %s details across list refresh without changing composer availability', source => {
   remoteSessionStore.clear();
   try {

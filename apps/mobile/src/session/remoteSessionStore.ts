@@ -2624,7 +2624,14 @@ function recomputeSessions(): void {
     }
   }
   for (const sessionId of [...sessionLiveActivity.keys()]) {
-    if (!sessionDeviceIndex.has(sessionId)) deleteSessionLiveActivity(sessionId);
+    if (!sessionDeviceIndex.has(sessionId)) {
+      const sourceDevice = sessionRuntimeSources.get(sessionId);
+      const keepUnlistedRunning = !previousStatusOwnership.get(sessionId)?.indexed
+        && sessionRunning.get(sessionId) === true
+        && !!sourceDevice
+        && shards.has(sourceDevice);
+      if (!keepUnlistedRunning) deleteSessionLiveActivity(sessionId);
+    }
   }
   const previousSubscribedUsage = sessionUsageSubs.size > 0
     ? new Map<string, RemoteSessionUsage | undefined>(
@@ -5220,11 +5227,38 @@ export const remoteSessionStore = {
       if (patch.status === 'deleted' || patch.status === 'archived') {
         sessionRemovalListeners.forEach(listener => listener(deviceId, sessionId));
       }
-      if (patch.status === 'active' || patch.status === 'deleted' || patch.status === 'archived') {
+      if (patch.status === 'active' || patch.status === 'deleted' || patch.status === 'archived'
+        || patch.sideChatPromoted === true) {
         reseedHandlers.get(deviceId)?.forEach((handler) => handler());
       }
       return;
     }
+    const countedSideChatParent = (session: RemoteSession | undefined): string | null =>
+      session && session.source === 'side-chat' && session.parentSessionId
+        && !session.sideChatPromoted && !session.pendingLocalCreation && session.status !== 'deleted'
+        ? session.parentSessionId
+        : null;
+    const adjustParentSideChatCount = (parentId: string | null, delta: number): void => {
+      if (!parentId || !delta) return;
+      let targetShard: DeviceShard | undefined = shard;
+      let parentIdx = shard.sessions.findIndex((s) => s.id === parentId);
+      if (parentIdx === -1) {
+        const parent = sessionById(parentId);
+        if (!parent?.deviceLinkDeviceId
+          || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
+        targetShard = shards.get(parent.deviceLinkDeviceId);
+        parentIdx = targetShard?.sessions.findIndex((s) => s.id === parentId) ?? -1;
+      }
+      if (!targetShard || parentIdx === -1) return;
+      const parent = targetShard.sessions[parentIdx];
+      if (typeof parent.sideChatCount !== 'number' || !Number.isSafeInteger(parent.sideChatCount)) return;
+      const nextCount = Math.max(0, parent.sideChatCount + delta);
+      if (nextCount === parent.sideChatCount) return;
+      const updatedShard = targetShard.sessions.slice();
+      updatedShard[parentIdx] = { ...parent, sideChatCount: nextCount };
+      targetShard.sessions = updatedShard;
+    };
+    const previousSideChatParent = countedSideChatParent(shard.sessions[idx]);
     let shouldReseedAfterPatch = false;
     const turnEnded = historyTurnEnded(shard.sessions[idx], patch);
     if (turnEnded) {
@@ -5236,6 +5270,7 @@ export const remoteSessionStore = {
     }
     if (patch.status === 'deleted' || patch.status === 'archived') {
       shard.sessions = shard.sessions.filter((s) => s.id !== sessionId);
+      if (patch.status === 'deleted') adjustParentSideChatCount(previousSideChatParent, -1);
       cleanupRemovedSession(deviceId, sessionId);
     } else {
       const wasPinned = shard.sessions[idx].pinnedAt != null;
@@ -5251,6 +5286,11 @@ export const remoteSessionStore = {
       const nextShard = shard.sessions.slice();
       nextShard[idx] = patched;
       shard.sessions = nextShard;
+      const nextSideChatParent = countedSideChatParent(patched);
+      if (previousSideChatParent !== nextSideChatParent) {
+        adjustParentSideChatCount(previousSideChatParent, -1);
+        adjustParentSideChatCount(nextSideChatParent, 1);
+      }
       if (Object.keys(patch).every((key) => SESSION_USAGE_FIELDS.has(key))) {
         if (sessionDeviceIndex.get(sessionId) === deviceId) {
           const mergedIdx = mergedSessions.findIndex((session) => session.id === sessionId);
