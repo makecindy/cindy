@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
@@ -13,8 +14,10 @@ import { buildUserProvider, mergeDiscoveredRuntimeModels, type CustomProviderCon
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../../desktop/src/main/logger.js';
 import { setCustomProviders } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { UNRECOVERABLE_PROVIDER_CREDENTIAL } from '../../../../desktop/src/main/secrets/providerCredentialState.js';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { createHostIpcRoute } from '../../ipc-route.mjs';
 import { getHostDocumentLifetime } from '../../ipc/document-lifetime.js';
@@ -24,6 +27,17 @@ import { providerCustomFamily } from '../../assembly/provider-custom.js';
 import { createProviderSettingsQueues } from '../../ipc-bindings/provider-custom.js';
 import { getCustomProvider, createCustomProvider } from '../../../../desktop/src/main/maker-host/custom-provider-store.js';
 import type { HostAssemblyContext } from '../../assembly/context.js';
+
+const PROBE_LOG_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'provider-fetch-logs-')));
+initLogger({ logDir: PROBE_LOG_DIR, level: 'warn', isPackaged: true, version: 'provider-fetch-fixture' });
+after(() => rmSync(PROBE_LOG_DIR, { recursive: true, force: true }));
+
+function readProbeLogs(): string {
+  flushMainLogSync();
+  const logPath = getCurrentMainLogPath();
+  if (!logPath) return '';
+  try { return readFileSync(logPath, 'utf8'); } catch { return ''; }
+}
 
 type CaptureDocument = Parameters<typeof createProviderFetchSources>[0]['document'];
 
@@ -59,6 +73,7 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
   let owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
   const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {},
     savedKey: 'fixture-token' as string | null,
+    readKeyOverride: null as (() => string | null) | null,
     savedHeaders: { 'x-saved': 'yes' } as Record<string, string> | null };
   const makeCaller = (abort = new AbortController()): HostIpcHandlerContext => ({
     caller: 'local', callerDocument: 'fixture-doc', owner: { ...owner }, signal: abort.signal,
@@ -78,7 +93,7 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
     oauthStorage: { read: readToken, readStrict: readToken, write(id, value) {
       return db.prepare('UPDATE tokens SET value=? WHERE id=?').run(value, id).changes === 1;
     }, remove: () => assert.fail() },
-    readHeaders: () => state.savedHeaders, readKey: () => state.savedKey,
+    readHeaders: () => state.savedHeaders, readKey: () => (state.readKeyOverride ? state.readKeyOverride() : state.savedKey),
     outbound: (input, init, check) => hostOutbound.outboundFetch(input, init, () => { state.beforeDispatch(); check!(); }),
   });
   t.after(async () => {
@@ -312,6 +327,101 @@ test('adhoc connection probes retain saved credential headers only for header-on
   assert.equal(req5.headers['x-api-key'], undefined);
   assert.equal(req5.headers['x-tenant'], undefined);
   assert.equal(req5.headers['x-trace'], 'trace-5');
+});
+
+test('adhoc connection probes log one throttled controlled diagnostic without secrets when Host saved-key lookup fails', async t => {
+  const f = await fixture(t);
+  const headerSecret = 'synthetic-host-probe-header-secret';
+  const ciphertextSecret = 'synthetic-host-probe-ciphertext-payload';
+  f.state.savedHeaders = {
+    Authorization: `Bearer ${headerSecret}`,
+    'X-API-Key': 'synthetic-host-probe-api-key',
+    'X-Tenant': 'stored',
+  };
+  f.state.readKeyOverride = () => {
+    const err = new Error(`decrypt failed for ${ciphertextSecret}`) as NodeJS.ErrnoException;
+    err.code = 'ERR_OSSL_BAD_DECRYPT';
+    throw err;
+  };
+  const beforeLogs = readProbeLogs();
+  const extractWarnings = (text: string) =>
+    [...text.matchAll(/\[WARN \] \[host-provider-fetch\] read saved custom provider key for connection probe failed \{[\s\S]*?\n\s*\}/g)]
+      .map(m => m[0]);
+
+  const probe = () => f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: f.url,
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: null,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'X-Trace': 'trace-err' },
+    },
+  });
+
+  const firstIndex = f.requests.length;
+  const first = await probe();
+  const second = await probe();
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.equal(second.ok, true, JSON.stringify(second));
+  const req1 = f.requests[firstIndex]!;
+  assert.equal(req1.headers.authorization, undefined);
+  assert.equal(req1.headers['x-api-key'], undefined);
+  assert.equal(req1.headers['x-tenant'], 'stored');
+  assert.equal(req1.headers['x-trace'], 'trace-err');
+
+  const afterDecryptDelta = readProbeLogs().slice(beforeLogs.length);
+  const decryptWarnings = extractWarnings(afterDecryptDelta);
+  assert.equal(decryptWarnings.length, 1, `expected 1 throttled decrypt warning, got ${decryptWarnings.length}: ${afterDecryptDelta}`);
+  assert.ok(decryptWarnings[0]!.includes('provider-connection-probe'));
+  assert.ok(decryptWarnings[0]!.includes('probe-saved-key-check'));
+  assert.ok(decryptWarnings[0]!.includes('codex'));
+  assert.ok(decryptWarnings[0]!.includes('CREDENTIAL_UNRECOVERABLE'));
+
+  f.state.readKeyOverride = () => {
+    const err = new Error(`EACCES open ${ciphertextSecret}`) as NodeJS.ErrnoException;
+    err.code = 'EACCES';
+    throw err;
+  };
+  await probe();
+  const afterAccessDelta = readProbeLogs().slice(beforeLogs.length);
+  const accessWarnings = extractWarnings(afterAccessDelta).filter(entry => entry.includes('EACCES'));
+  assert.equal(accessWarnings.length, 1, `expected 1 EACCES warning, got ${accessWarnings.length}: ${afterAccessDelta}`);
+
+  const freshFixture = await fixture(t);
+  freshFixture.state.savedHeaders = {
+    Authorization: `Bearer ${headerSecret}`,
+    'X-Tenant': 'stored',
+  };
+  freshFixture.state.readKeyOverride = () => UNRECOVERABLE_PROVIDER_CREDENTIAL as unknown as string | null;
+  const sentinelBefore = readProbeLogs().length;
+  const sentinelIndex = freshFixture.requests.length;
+  await freshFixture.sources.testConnection(freshFixture.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      baseUrl: freshFixture.url,
+      agent: 'codex',
+      authMethod: 'apiKey',
+      apiKey: null,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'X-Trace': 'trace-sentinel' },
+    },
+  });
+  assert.equal(freshFixture.requests[sentinelIndex]!.headers.authorization, undefined);
+  const sentinelDelta = readProbeLogs().slice(sentinelBefore);
+  const sentinelWarnings = extractWarnings(sentinelDelta);
+  assert.equal(sentinelWarnings.length, 1, `expected 1 sentinel warning, got ${sentinelWarnings.length}: ${sentinelDelta}`);
+  assert.ok(sentinelWarnings[0]!.includes('CREDENTIAL_UNRECOVERABLE'));
+
+  const totalDelta = readProbeLogs().slice(beforeLogs.length);
+  for (const secret of [headerSecret, 'synthetic-host-probe-api-key', ciphertextSecret]) {
+    assert.equal(totalDelta.includes(secret), false, `log leaked secret: ${secret}`);
+  }
 });
 
 test('adhoc connection probes reject malformed savedProviderId', async t => {

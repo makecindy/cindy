@@ -9,9 +9,15 @@ import { bindModelSourceSnapshot } from '../../../../desktop/src/main/maker-host
 import type { ProviderListing } from '../../../../desktop/src/main/maker-ipc/providerMutationCore.js';
 import { isCompleteModelListing } from '../../../../desktop/src/shared/customProviderUpdate.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
+import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { createProviderDiagnostics } from '../../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
 import { createProviderModelFetch, type ProviderModelsFetchSpec } from '../../../../desktop/src/main/maker-host/providerModelFetchCore.js';
-import { mergeStoredProbeHeaders, type ProviderConnectionTestRequest } from '../../../../desktop/src/shared/providerConnectionTest.js';
+import {
+  createProbeDiagnosticThrottle,
+  mergeStoredProbeHeaders,
+  probeSavedKeyReadDiagnosticCode,
+  type ProviderConnectionTestRequest,
+} from '../../../../desktop/src/shared/providerConnectionTest.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -68,10 +74,24 @@ function beginListing(id: string, agent: AgentKind) {
   return controller.signal;
 }
 
+const log = createLogger('host-provider-fetch');
+
 export function createProviderFetchSources(ports: Ports) {
   type Operation = { id?: string; controller: AbortController };
   const operations = new WeakMap<object, Map<string, Operation>>();
   const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void; listing: ProviderListing }>();
+  const shouldWarnProbeKeyRead = createProbeDiagnosticThrottle();
+  const warnProbeKeyReadFailure = (agent: AgentKind, code: string) => {
+    const decision = shouldWarnProbeKeyRead(`probe-saved-key-check:${agent}:${code}`);
+    if (!decision.emit) return;
+    log.warn('read saved custom provider key for connection probe failed', {
+      operation: 'provider-connection-probe',
+      stage: 'probe-saved-key-check',
+      agent,
+      code,
+      ...(decision.suppressed ? { suppressed: decision.suppressed } : {}),
+    });
+  };
 
   function capture(caller: HostIpcHandlerContext) {
     const document = ports.document(caller);
@@ -243,10 +263,15 @@ export function createProviderFetchSources(ports: Ports) {
             let retainCredentialHeaders = false;
             if (!input.spec.apiKey?.trim()) {
               try {
-                const savedKey = ports.readKey(input.savedProviderId, input.spec.agent);
-                retainCredentialHeaders =
-                  savedKey === null || (typeof savedKey === 'string' && !savedKey.trim());
-              } catch {
+                const savedKey: unknown = ports.readKey(input.savedProviderId, input.spec.agent);
+                if (typeof savedKey === 'symbol') {
+                  warnProbeKeyReadFailure(input.spec.agent, 'CREDENTIAL_UNRECOVERABLE');
+                } else {
+                  retainCredentialHeaders =
+                    savedKey === null || (typeof savedKey === 'string' && !savedKey.trim());
+                }
+              } catch (error) {
+                warnProbeKeyReadFailure(input.spec.agent, probeSavedKeyReadDiagnosticCode(error));
                 retainCredentialHeaders = false;
               }
             }

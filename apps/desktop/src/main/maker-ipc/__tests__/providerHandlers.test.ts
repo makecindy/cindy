@@ -5827,6 +5827,86 @@ describe('provider:test-connection handler', () => {
     });
   });
 
+  it('logs one throttled controlled diagnostic when Desktop probe saved-key lookup fails outside providerSecretStore', async () => {
+    const harness = new IpcHarness();
+    const testConnection = vi.fn(async () => ({ ok: true as const, latencyMs: 1 }));
+    let keyReadImpl: () => string | null | UnrecoverableProviderCredential = () => {
+      throw new Error('provider credential encryption is unavailable');
+    };
+    const secretPayload = 'synthetic-probe-key-secret';
+    const headerSecret = 'synthetic-probe-header-secret';
+    registerProviderHandlers(harness, makeDeps({
+      testConnection,
+      readSavedProviderRoute: () => savedProbeRoute,
+      readCustomProviderHeadersForMutation: vi.fn(() => ({
+        Authorization: `Bearer ${headerSecret}`,
+        'X-Tenant': 'stored',
+      })),
+      readCustomProviderKeyForMutation: vi.fn(() => keyReadImpl()),
+    }));
+
+    modelRefreshDiagnostics.mockClear();
+    const invokeProbe = () => harness.invoke(MAKER_INVOKE.PROVIDER_TEST_CONNECTION, {
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: {
+        agent: 'codex',
+        baseUrl: 'https://saved.example/v1',
+        modelId: 'm',
+        authMethod: 'apiKey',
+        apiKey: null,
+        headers: { 'X-Trace': 'trace-err' },
+      },
+    });
+
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(testConnection).toHaveBeenLastCalledWith({
+      kind: 'adhoc',
+      savedProviderId: 'saved-1',
+      spec: expect.objectContaining({
+        headers: { 'X-Tenant': 'stored', 'X-Trace': 'trace-err' },
+      }),
+    });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read saved custom provider key for connection probe failed',
+      {
+        operation: 'provider-connection-probe',
+        stage: 'probe-saved-key-check',
+        agent: 'codex',
+        code: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE',
+      },
+    ]]);
+
+    modelRefreshDiagnostics.mockClear();
+    keyReadImpl = () => {
+      throw new Error(`unexpected key decode failure: ${secretPayload}`);
+    };
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read saved custom provider key for connection probe failed',
+      {
+        operation: 'provider-connection-probe',
+        stage: 'probe-saved-key-check',
+        agent: 'codex',
+        code: 'CREDENTIAL_READ_FAILED',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain(secretPayload);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain(headerSecret);
+
+    modelRefreshDiagnostics.mockClear();
+    keyReadImpl = () => UNRECOVERABLE_PROVIDER_CREDENTIAL;
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    keyReadImpl = () => {
+      throw new Error('existing provider credential is unreadable');
+    };
+    await expect(invokeProbe()).resolves.toMatchObject({ ok: true });
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([]);
+  });
+
   const unrecoverableHeaderReadCases: Array<
     [string, () => Record<string, string> | null | UnrecoverableProviderCredential]
   > = [
