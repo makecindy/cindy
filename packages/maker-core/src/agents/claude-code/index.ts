@@ -5,7 +5,7 @@ import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -2396,6 +2396,31 @@ export class ClaudeCodeAgent extends BaseAgent {
       directorySensitive?: boolean;
     };
     const pendingInteractions = new Map<string, PendingEntry>();
+    const unapprovedActions = new Map<string, number>();
+    let unapprovedActionSequence = 0;
+    const clearUnapprovedActions = (through: number, sendOpts?: SendOptions): void => {
+      if (!isAutoReviewNewUserInput(sendOpts) || sendOpts?.[ASYNC_QUESTION_ANSWER]) return;
+      for (const [key, sequence] of unapprovedActions) {
+        if (sequence <= through) unapprovedActions.delete(key);
+      }
+    };
+    const permissionActionKey = (toolName: string, input: unknown, action: ReviewableAction): string => {
+      let identity: unknown[];
+      if (action.kind === 'file-write' && action.path) {
+        const paths = (hosted ? hosted.pathPlatform ?? hosted.platform : process.platform) === 'win32' ? path.win32 : path.posix;
+        identity = [action.kind, paths.resolve(hosted?.workingDir ?? opts.workingDir, action.path)];
+      } else if (action.kind === 'exec' && action.command) {
+        identity = [action.kind, action.command];
+      } else {
+        const params = { ...(input as Record<string, unknown> | null) };
+        if (!toolName.startsWith('mcp__')) delete params.description;
+        identity = [toolName, params];
+      }
+      return createHash('sha256').update(JSON.stringify(identity, (_name, value: unknown) =>
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+          : value)).digest('hex');
+    };
 
     const CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE =
       'The question was dismissed before the user answered it. Do not assume an answer or proceed as if the user approved; ask again if needed or wait for the user.';
@@ -2408,7 +2433,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     async function dispatchInteraction(
       req: InteractionRequest,
-      opts?: { directorySensitive?: boolean },
+      opts?: { directorySensitive?: boolean; actionKey?: string },
     ): Promise<InteractionDecision> {
       if (!interactionResolver) {
         return safeDefaultDecision(req.kind, 'no_resolver_attached');
@@ -2417,7 +2442,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       return new Promise<InteractionDecision>((resolve) => {
         const entry: PendingEntry = {
           kind: req.kind,
-          resolve,
+          resolve: (decision) => {
+            if (opts?.actionKey && (decision.kind !== 'permission' || decision.behavior !== 'allow')) {
+              unapprovedActions.set(opts.actionKey, ++unapprovedActionSequence);
+            }
+            resolve(decision);
+          },
           settled: false,
           ...(opts?.directorySensitive ? { directorySensitive: true } : {}),
           ...(req.kind === 'permission' && isAutoReviewUnavailableMetadata(req.metadata)
@@ -2429,7 +2459,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (entry.settled) return;
           entry.settled = true;
           pendingInteractions.delete(req.requestId);
-          resolve(d);
+          entry.resolve(d);
         };
         resolver(req)
           .then(finalize)
@@ -2661,6 +2691,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       let reviewedWritePath: string | null | undefined;
       let executionInput = input;
       const normalizedAction = normalizeBuiltinToolForAutoReview(toolName, input);
+      const actionKey = permissionActionKey(toolName, input, normalizedAction);
+      let oneTimeConfirmation = false;
       const mcpTarget = resolveMcpToolTarget(toolName, registeredMcpServerNames);
       const reviewInput = (mcpTarget && this.deps.getMcpToolApprovalEvidence?.({
         ...mcpTarget, toolParams: input,
@@ -2742,7 +2774,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (modeAfterReview !== reviewPermissionMode) {
           forcePrompt = true;
         } else if (!forcePrompt && autoDecision.verdict === 'allow') {
-          return { behavior: 'allow', updatedInput: executionInput };
+          if (!unapprovedActions.has(actionKey)) return { behavior: 'allow', updatedInput: executionInput };
+          oneTimeConfirmation = true;
+          forcePrompt = true;
         } else if (!forcePrompt && reviewPermissionMode === 'auto' && autoDecision.verdict === 'block') {
           return {
             behavior: 'deny',
@@ -2783,6 +2817,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(options.blockedPath ? { blockedPath: options.blockedPath } : {}),
           ...(options.decisionReason ? { decisionReason: options.decisionReason } : {}),
           ...(options.agentID ? { agentID: options.agentID } : {}),
+          ...(oneTimeConfirmation ? { permissionScope: 'once' } : {}),
         },
       };
       const requestLogId = permissionRequest.requestId ? approvalLogId('request', permissionRequest.requestId) : '';
@@ -2798,7 +2833,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           unavailable: unavailableHandoff,
           reason: autoReviewAskReason,
         }), executionInput === input ? linkedReads : []),
-        { directorySensitive: directorySensitivePermission },
+        { directorySensitive: directorySensitivePermission, actionKey },
       );
       logToolApproval(options.toolUseID, {
         stage: 'approval',
@@ -6658,6 +6693,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async send(message: UserMessage, sendOpts?: SendOptions) {
+        const unapprovedBeforeMessage = unapprovedActionSequence;
         while (idleResumeRebuildGate || planModeEntering()) {
           await (idleResumeRebuildGate ?? planModeEntry?.settled);
         }
@@ -6990,6 +7026,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             throw new Error('Claude input queue is closed');
           }
           userInputAccepted = true;
+          clearUnapprovedActions(unapprovedBeforeMessage, sendOpts);
           autoCompactController?.onUserInputAccepted();
           for (const message of invalidImageNotices) {
             eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
@@ -7023,6 +7060,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       },
       async steer(message: UserMessage, sendOpts?: SendOptions) {
+        const unapprovedBeforeMessage = unapprovedActionSequence;
         if (sendOpts?.signal?.aborted) {
           throw new Error('Claude steer cancelled before acceptance');
         }
@@ -7073,6 +7111,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
+        clearUnapprovedActions(unapprovedBeforeMessage, sendOpts);
         for (const message of invalidImageNotices) {
           eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
         }
