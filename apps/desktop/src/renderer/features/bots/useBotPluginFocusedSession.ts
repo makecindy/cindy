@@ -4,13 +4,12 @@ import { useEffect, useLayoutEffect } from 'react';
 
 export function useBotPluginFocusedSession(sessionId: string | null, verificationPending = false) {
   const focused = useSplitPaneFocus();
-  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
+  const setPending = useTabGroupHost()?.setCompanionVerificationPending;
   useLayoutEffect(() => {
-    if (!focused || !verificationPending || !setCompanionVerificationPending) return;
-    setCompanionVerificationPending(true);
-    return () => setCompanionVerificationPending(false);
-  }, [focused, verificationPending, setCompanionVerificationPending]);
-
+    if (!focused || !verificationPending || !setPending) return;
+    setPending(true);
+    return () => setPending(false);
+  }, [focused, verificationPending, setPending]);
   useEffect(() => {
     if (!focused) return;
     window.electronAPI?.ghosts?.noteSessionFocused?.(sessionId);

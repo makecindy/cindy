@@ -1446,6 +1446,8 @@
     "permissionHint": "Di komputer, izinkan Rekam Layar dan Aksesibilitas di pengaturan sistem, lalu sambungkan lagi.",
     "inputUnsupported": "Cindy belum mendukung kontrol keyboard dan mouse jarak jauh untuk lingkungan desktop komputer ini saat ini.",
     "controlUnavailable": "Kontrol keyboard dan mouse jarak jauh sementara tidak tersedia. Sambungkan lagi untuk mencoba.",
+    "standbyHint": "Jika diaktifkan, layanan dapat menunggu koneksi di latar belakang setelah Anda keluar dari Cindy. Perangkat dapat terhubung kembali setelah Anda memutus koneksi. Matikan opsi ini untuk menghentikan layanan.",
+    "windowsStandbyHint": "Layanan latar belakang dapat dimulai saat Anda masuk ke Windows dan menunggu koneksi setelah Anda keluar dari Cindy. Perangkat dapat terhubung kembali setelah Anda memutus koneksi. Matikan opsi ini untuk menghentikan layanan.",
     "backgroundService": "Desktop jarak jauh tetap berjalan di latar belakang setelah Anda keluar dari Cindy. Matikan opsi ini untuk menghentikan layanan.",
     "beingControlled": "Desktop-mu sedang dikendalikan dari jarak jauh",
     "beingViewed": "Desktop-mu sedang dilihat dari jarak jauh",
@@ -2756,6 +2758,11 @@
         "wide": "Lebar",
         "width": "Lebar konten",
         "hint": "Bagian dari ruang di antara margin obrolan. Panel sempit menyesuaikan otomatis."
+      },
+      "draftInputPosition": {
+        "label": "Posisi kolom input di obrolan baru",
+        "center": "Tengah",
+        "bottom": "Bawah"
       },
       "selectionMenuPlacement": {
         "label": "Posisi menu pemilihan teks",
@@ -4990,6 +4997,7 @@
         "deleteConfirm": {
           "title": "Hapus penyedia?",
           "description": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti.",
+          "sharedDescription": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -5672,6 +5680,7 @@
         "deleteFromCindy": "Hapus dari Cindy",
         "deleteConfirmTitle": "Hapus Ollama dari Cindy?",
         "deleteConfirmBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti.",
+        "deleteConfirmSharedBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
         "deleteModel": "Hapus model ini",
         "deleteModelConfirmTitle": "Hapus {{name}}?",
         "deleteModelConfirmBody": "Berkas model yang sudah diunduh akan dihapus dari komputer ini dan juga dari Cindy. Kamu bisa mengunduhnya lagi nanti.",
@@ -6675,6 +6684,7 @@
       },
       "emptySlot": "Belum dipilih",
       "customHint": "Model dicoba sesuai urutan pilihanmu dan juga dipakai sebagai cadangan tinjauan otomatis ketika model tinjauan bawaannya tidak tersedia. Penyedia yang dipilih akan menerima konteks tinjauan, termasuk pesan dan kutipan, teks publik Agent (hanya sebagai rujukan), detail tugas dan tindakan beserta catatan pemblokiran, identitas dan izin, path berkas, serta sistem operasi.",
+      "singleCandidateHint": "Hanya satu kandidat tambahan yang dipilih. Jika model bawaan dan kandidat ini tidak bisa mengambil keputusan, kamu perlu mengonfirmasi tindakan ini. Kamu bisa menambahkan model cadangan.",
       "autoReviewBillingHint": "Tinjauan otomatis aplikasi menggunakan model tinjauannya terlebih dahulu sebelum model bantu: pertama model tinjauan berbayar Cindy AI, lalu model tinjauan langganan OpenAI bawaan yang tersedia. Karena itu, mengganti hanya model bantu tidak mencegah tinjauan menggunakan saldo Cindy AI kamu. Rantai model bantu khusus hanya dicoba setelah kandidat bawaan tersebut tidak tersedia. Tinjauan native engine sendiri terpisah dari tinjauan otomatis aplikasi ini.",
       "autoReviewDisableCindyHint": "Untuk tidak menggunakan Cindy AI sama sekali, nonaktifkan penyedia Cindy AI di Penyedia model dan, di Kustom, pilih model dari penyedia lain. Menonaktifkan penyedia bersifat global: model penyedia tersebut tidak tersedia di mana pun, bukan hanya untuk tinjauan atau fitur bantu, dan rekomendasi otomatis tidak akan tersedia. Meski begitu, model tinjauan langganan OpenAI yang tersedia tetap dicoba sebelum cadangan khususmu.",
       "compatibilityHint": "Hanya model teks yang kompatibel ditampilkan. Sumber khusus gambar dan protokol yang belum didukung, termasuk Google native, tidak ditampilkan. Untuk teks Gemini, tambahkan koneksi Google Gemini API dengan OpenAI Chat.",
@@ -11392,8 +11402,8 @@
         "includesHighRisk": "Risiko tinggi",
         "heroDownloads": "Total unduhan",
         "heroUsage": "Total pemakaian",
-        "heroWeeklyUsage": "Pemakaian 7 hari terakhir",
-        "heroWeeklyUsageExplanation": "Panggilan alat dalam 7 hari terakhir di semua rilis pada audiens yang diizinkan.",
+        "heroWeeklyUsage": "Panggilan 7 hari terakhir",
+        "heroWeeklyUsageExplanation": "Panggilan fungsi plugin yang dicatat Cindy pada semua versi dalam 7 hari terakhir, termasuk panggilan otomatis dan yang gagal.",
         "heroInstalledVersion": "Versi terpasang",
         "heroListedVersion": "Versi terbit",
         "heroLatestUpdate": "Terakhir diperbarui",
@@ -18007,8 +18017,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "Penyedia tinjauan otomatis sudah kehabisan kuota. Periksa pemakaian atau tagihannya, atau sesuaikan Model tambahan di Pengaturan pada komputer yang menjalankan Agent. Tindakan yang perlu ditinjau tetap memerlukan konfirmasi kamu.",
           "autoReviewNoAvailableModel": "Tidak ada model peninjauan otomatis yang tersedia. Di komputer yang menjalankan Agent, buka “Penyedia model” untuk mengaktifkan dan menghubungkan penyedia peninjauan, atau atur “Model bantu” sendiri di Pengaturan. Tindakan yang butuh peninjauan tetap menunggu konfirmasimu.",
-          "autoReviewUnavailable": "Peninjauan otomatis untuk sementara tidak dapat mengambil keputusan, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Ganti tugas ini ke “Akses penuh” jika tidak ingin sering terganggu. Mode itu risikonya lebih tinggi.",
-          "autoReviewUnavailableWechat": "Peninjauan otomatis saat ini tidak tersedia, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Tugas WeChat Pribadi belum tentu mendukung “Akses penuh”. Jika ada permintaan yang tertunda, putuskan sendiri apakah tindakan tersebut akan diizinkan.",
+          "autoReviewUnavailable": "Peninjauan otomatis untuk sementara tidak dapat mengambil keputusan, jadi tindakan ini perlu konfirmasimu. Ganti tugas ini ke “Akses penuh” jika tidak ingin sering terganggu. Mode itu risikonya lebih tinggi.",
+          "autoReviewUnavailableWechat": "Peninjauan otomatis saat ini tidak tersedia, jadi tindakan ini perlu konfirmasimu. Tugas WeChat Pribadi belum tentu mendukung “Akses penuh”. Jika ada permintaan yang tertunda, putuskan sendiri apakah tindakan tersebut akan diizinkan.",
           "autoReviewConfirmUndelivered": "Peninjauan otomatis tidak selesai, dan konfirmasinya tidak terkirim atau tidak diklik. Penolakan kali ini bukan dari kamu.",
           "rateLimitRetrying": "Permintaan terkena pembatasan laju. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "Layanan model sedang sibuk. Mencoba ulang otomatis ({{attempt}}/{{maxAttempts}})…",
@@ -20982,6 +20992,7 @@
       "loading": "Memuat berkas…",
       "oversizeTitle": "Berkas terlalu besar untuk dipratinjau",
       "oversizeBody": "Berkas ini berukuran {{size}}, melebihi batas pratinjau {{limit}} MB. Buka dengan aplikasi bawaan sistem.",
+      "oversizeDownloadBody": "Berkas ini berukuran {{size}}, melebihi batas pratinjau {{limit}} MB. Unduh untuk melihatnya.",
       "openInSystem": "Buka di aplikasi sistem",
       "closeHint": "atau klik latar untuk menutup"
     },
@@ -21607,8 +21618,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "Lampiran berkas/gambar lokal tidak dapat diakses di tugas jarak jauh. Tempel isinya secara langsung.",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Penyedia tinjauan otomatis sudah kehabisan kuota. Periksa pemakaian atau tagihannya, atau sesuaikan Model tambahan di Pengaturan pada komputer yang menjalankan Agent. Tindakan yang perlu ditinjau tetap memerlukan konfirmasi kamu.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "Tidak ada model peninjauan otomatis yang tersedia. Di komputer yang menjalankan Agent, buka “Penyedia model” untuk mengaktifkan dan menghubungkan penyedia peninjauan, atau atur “Model bantu” sendiri di Pengaturan. Tindakan yang butuh peninjauan tetap menunggu konfirmasimu.",
-      "AUTO_REVIEW_UNAVAILABLE": "Peninjauan otomatis tidak dapat mengambil keputusan, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Ganti tugas ini ke “Akses penuh” jika tidak ingin sering terganggu. Mode itu risikonya lebih tinggi.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Peninjauan otomatis saat ini tidak tersedia, jadi tindakan yang perlu ditinjau kini perlu konfirmasimu. Tugas WeChat Pribadi belum tentu mendukung “Akses penuh”. Jika ada permintaan yang tertunda, putuskan sendiri apakah tindakan tersebut akan diizinkan.",
+      "AUTO_REVIEW_UNAVAILABLE": "Peninjauan otomatis tidak dapat mengambil keputusan, jadi tindakan ini perlu konfirmasimu. Ganti tugas ini ke “Akses penuh” jika tidak ingin sering terganggu. Mode itu risikonya lebih tinggi.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "Peninjauan otomatis saat ini tidak tersedia, jadi tindakan ini perlu konfirmasimu. Tugas WeChat Pribadi belum tentu mendukung “Akses penuh”. Jika ada permintaan yang tertunda, putuskan sendiri apakah tindakan tersebut akan diizinkan.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "Peninjauan otomatis tidak tersedia, dan permintaan konfirmasi tidak selesai. Ini bukan penolakan manual darimu.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Tugas jarak jauh tidak dapat memakai jalur kompatibilitas komputer ini. Beralih ke Cindy AI, atau lanjutkan di tugas lokal.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Kredensial Cindy AI belum siap (diterbitkan otomatis setelah masuk). Coba lagi sebentar lagi; jika terus terjadi, periksa status koneksi Cindy AI di “Pengaturan → Penyedia Model”.",
@@ -23418,6 +23429,7 @@
         "remoteNotSupported": "Berkas tugas jarak jauh berada di komputer jarak jauh, jenis ini belum bisa dipratinjau",
         "remoteOversize": "Berkas terlalu besar, tugas jarak jauh belum mendukung pratinjau",
         "cachedLocally": "Sudah diambil ke perangkat ini — buka dengan aplikasi lokal",
+        "cachedProgram": "Sudah diambil ke perangkat ini. Program dan skrip dari tugas jarak jauh tidak dibuka langsung",
         "openInSystem": "Buka di aplikasi sistem",
         "revealFolder": "Tampilkan di folder"
       },
@@ -29813,6 +29825,16 @@
       "routeSettings": "Pengaturan rute",
       "customEffort": "Kustom",
       "restoreCustomEffort": "Kembali ke kustom"
+    },
+    "recovery": {
+      "exhausted": "Tidak ada model dalam grup ini yang bisa melanjutkan tugas. Coba model lain.",
+      "budget": "Pemulihan otomatis mencapai batas percobaan dan berhenti mengganti model. Anda bisa mencoba lagi secara manual.",
+      "retryLimit": "Batas percobaan ulang untuk sumber ini tercapai",
+      "visited": "Sudah dicoba pada giliran ini",
+      "failed": "Permintaan gagal",
+      "auth": "Masuk kembali",
+      "refused": "Model menolak permintaan",
+      "location": "Lokasi ini tidak tersedia untuk tugas ini"
     },
     "why": {
       "expiringQuota": "Sisa kuota {{left}}%, di-reset {{reset}}, jadi dipakai dulu",

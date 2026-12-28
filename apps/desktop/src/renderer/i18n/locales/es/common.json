@@ -1464,6 +1464,8 @@
     "permissionHint": "En la computadora, permite la grabación de pantalla y la accesibilidad en la configuración del sistema y luego vuelve a conectarte. En macOS 27.3 o posterior, el permiso de control está en «System & App Protection Override». En versiones anteriores, está en Accesibilidad.",
     "inputUnsupported": "El entorno de escritorio actual de esta computadora no admite el control remoto del teclado y el ratón en Cindy.",
     "controlUnavailable": "El control remoto de teclado y mouse no está disponible temporalmente. Vuelve a conectarte para intentarlo de nuevo.",
+    "standbyHint": "Al activar esta opción, el servicio puede esperar conexiones en segundo plano tras salir de Cindy. Los dispositivos pueden volver a conectarse tras la desconexión. Desactiva esta opción para detener el servicio.",
+    "windowsStandbyHint": "El servicio en segundo plano puede iniciarse al entrar en Windows y seguir esperando conexiones al salir de Cindy. Los dispositivos pueden volver a conectarse tras la desconexión. Desactiva esta opción para detener el servicio.",
     "backgroundService": "El escritorio remoto sigue activo en segundo plano al salir de Cindy. Desactiva esta opción para detener el servicio.",
     "beingControlled": "Tu escritorio está siendo controlado",
     "beingViewed": "Tu escritorio está siendo visto",
@@ -2807,6 +2809,11 @@
         "wide": "Ancho",
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
+      },
+      "draftInputPosition": {
+        "label": "Posición del campo de entrada en chats nuevos",
+        "center": "Centro",
+        "bottom": "Abajo"
       },
       "selectionMenuPlacement": {
         "label": "Posición del menú de selección de texto",
@@ -5074,6 +5081,7 @@
         "deleteConfirm": {
           "title": "¿Eliminar proveedor?",
           "description": "Cindy ya no usará «{{name}}». El historial de mensajes se conserva y puedes volver a agregar el proveedor más tarde.",
+          "sharedDescription": "Cindy ya no usará «{{name}}». El historial de mensajes se conserva y puedes volver a agregar el proveedor más tarde. También se deja de compartir con otras personas; tendrás que volver a compartirlo después de agregarlo de nuevo.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -5763,6 +5771,7 @@
         "deleteFromCindy": "Quitar de Cindy",
         "deleteConfirmTitle": "¿Quitar Ollama de Cindy?",
         "deleteConfirmBody": "Esto solo elimina la conexión Cindy. Los modelos ya descargados en Ollama permanecen en el disco y el servicio sigue ejecutándose.",
+        "deleteConfirmSharedBody": "Esto solo elimina la conexión Cindy. Los modelos ya descargados en Ollama permanecen en el disco y el servicio sigue ejecutándose. También se deja de compartir con otras personas; tendrás que volver a compartirlo después de agregarlo de nuevo.",
         "deleteModel": "Eliminar este modelo",
         "deleteModelConfirmTitle": "¿Eliminar {{name}}?",
         "deleteModelConfirmBody": "Esto elimina los archivos de modelo descargados de esta computadora y los elimina de Cindy. Podrás descargar el modelo nuevamente más tarde.",
@@ -6769,6 +6778,7 @@
       },
       "emptySlot": "No seleccionado",
       "customHint": "Los modelos se prueban en el orden elegido y también sirven como alternativa para la revisión automática cuando sus modelos integrados no están disponibles. Los proveedores seleccionados reciben el contexto de revisión: mensajes y referencias, texto público del Agent (solo como referencia), detalles de tareas y acciones (incluidas las bloqueadas), identidad y permisos, rutas de archivos y sistema operativo.",
+      "singleCandidateHint": "Solo hay un candidato auxiliar. Si ni los modelos integrados ni este candidato pueden decidir, tendrás que confirmar esta acción. Puedes añadir un modelo de respaldo.",
       "autoReviewBillingHint": "La revisión automática de la aplicación usa sus modelos de revisión integrados antes que los modelos auxiliares: primero el modelo de revisión de pago de Cindy AI y, después, los modelos de revisión por suscripción de OpenAI integrados disponibles. Cambiar solo el modelo auxiliar no evita, por tanto, que las revisiones usen tu saldo de Cindy AI. Una cadena auxiliar personalizada solo se intenta después de que esos candidatos integrados no estén disponibles. La revisión nativa propia de un motor es independiente de esta revisión automática de la aplicación.",
       "autoReviewDisableCindyHint": "Para no usar Cindy AI en absoluto, desactiva el proveedor de Cindy AI en Proveedores de modelos y, en Personalizado, elige modelos de otros proveedores. Desactivar un proveedor es global: los modelos de ese proveedor no están disponibles en ningún sitio, no solo para la revisión o las funciones auxiliares, y las recomendaciones automáticas no estarán disponibles. Aun así, los modelos de revisión por suscripción de OpenAI disponibles se siguen intentando antes que tu alternativa personalizada.",
       "compatibilityHint": "Solo se muestran modelos de texto compatibles. Se omiten las fuentes solo de imágenes y los protocolos no compatibles, incluido el nativo de Google. Para texto de Gemini, añade una conexión Google Gemini API con OpenAI Chat.",
@@ -11516,8 +11526,8 @@
         "includesHighRisk": "Riesgo alto",
         "heroDownloads": "Descargas totales",
         "heroUsage": "Usos totales",
-        "heroWeeklyUsage": "Usos en los últimos 7 días",
-        "heroWeeklyUsageExplanation": "Llamadas a herramientas de todas las versiones en los últimos 7 días dentro del ámbito compartido actual.",
+        "heroWeeklyUsage": "Llamadas en 7 días",
+        "heroWeeklyUsageExplanation": "Llamadas a funciones del complemento registradas por Cindy en todas las versiones durante los últimos 7 días, incluidas las automáticas y fallidas.",
         "heroInstalledVersion": "Versión instalada",
         "heroListedVersion": "Versión publicada",
         "heroLatestUpdate": "Última actualización",
@@ -18258,8 +18268,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "Un modelo de revisión automática ha agotado su cuota. Revisa el uso o la facturación, o personaliza los modelos auxiliares en los ajustes del ordenador que ejecuta el Agent. Las acciones que requieren revisión siguen necesitando tu confirmación.",
           "autoReviewNoAvailableModel": "No hay ningún modelo disponible para la revisión automática. En el ordenador donde se ejecuta el agente, activa y conecta un proveedor de revisión en Proveedores de modelos, o configura los modelos auxiliares en Ajustes. Las acciones que requieren revisión seguirán necesitando tu confirmación.",
-          "autoReviewUnavailable": "La revisión automática no pudo tomar una decisión, así que las acciones que requieren revisión ahora necesitan tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
-          "autoReviewUnavailableWechat": "La revisión automática no está disponible ahora, así que las acciones que requieren revisión necesitan tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
+          "autoReviewUnavailable": "La revisión automática no pudo tomar una decisión, así que esta acción necesita tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
+          "autoReviewUnavailableWechat": "La revisión automática no está disponible ahora, así que esta acción necesita tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
           "autoReviewConfirmUndelivered": "La revisión automática no terminó y la confirmación no se entregó o no se respondió. Este rechazo no lo hiciste tú.",
           "rateLimitRetrying": "Solicitud limitada por frecuencia. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
           "overloadRetrying": "El servicio del modelo está ocupado. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
@@ -21242,6 +21252,7 @@
       "loading": "Cargando archivo…",
       "oversizeTitle": "El archivo es demasiado grande para mostrar una vista previa",
       "oversizeBody": "Este archivo ocupa {{size}} y supera el límite de {{limit}}MB para la vista previa. Ábrelo con la aplicación predeterminada del sistema.",
+      "oversizeDownloadBody": "Este archivo ocupa {{size}} y supera el límite de {{limit}}MB para la vista previa. Descárgalo para verlo.",
       "openInSystem": "Abrir con el sistema",
       "closeHint": "o haz clic en el fondo para cerrar"
     },
@@ -21873,8 +21884,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "No se puede acceder a los archivos o imágenes adjuntos locales en tareas remotas. En su lugar, pega el contenido directamente.",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "Un modelo de revisión automática ha agotado su cuota. Revisa el uso o la facturación, o personaliza los modelos auxiliares en los ajustes del ordenador que ejecuta el Agent. Las acciones que requieren revisión siguen necesitando tu confirmación.",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "No hay ningún modelo disponible para la revisión automática. En el ordenador donde se ejecuta el agente, activa y conecta un proveedor de revisión en Proveedores de modelos, o configura los modelos auxiliares en Ajustes. Las acciones que requieren revisión seguirán necesitando tu confirmación.",
-      "AUTO_REVIEW_UNAVAILABLE": "La revisión automática no pudo tomar una decisión, así que las acciones que requieren revisión ahora necesitan tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revisión automática no está disponible ahora, así que las acciones que requieren revisión necesitan tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
+      "AUTO_REVIEW_UNAVAILABLE": "La revisión automática no pudo tomar una decisión, así que esta acción necesita tu confirmación. Cambia esta tarea a Acceso completo si prefieres evitar las interrupciones. Ese modo implica un mayor riesgo.",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "La revisión automática no está disponible ahora, así que esta acción necesita tu confirmación. Las tareas de WeChat personal pueden no admitir Acceso completo. Si hay una solicitud pendiente, decide directamente si permites esta acción.",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "La revisión automática no estaba disponible y la solicitud de confirmación no se completó. Esto no constituye un rechazo del usuario.",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "Las tareas remotas no pueden usar la ruta de compatibilidad de esta computadora. Cambia a Cindy AI o continúa en una tarea local.",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Las credenciales de Cindy AI aún no están listas (se emiten automáticamente después de iniciar sesión). Vuelve a intentarlo en breve; si el problema persiste, revisa el estado de Cindy AI en Configuración → Proveedores de modelos.",
@@ -23797,6 +23808,7 @@
         "remoteNotSupported": "Este archivo está en el equipo remoto y aún no se puede obtener una vista previa",
         "remoteOversize": "El archivo es demasiado grande para obtener una vista previa en una tarea remota",
         "cachedLocally": "Descargado en este dispositivo; ábrelo con una aplicación local",
+        "cachedProgram": "Descargado en este dispositivo. Los programas y scripts de tareas remotas no se abren directamente",
         "openInSystem": "Abrir con el sistema",
         "revealFolder": "Mostrar en carpeta"
       },
@@ -30290,6 +30302,16 @@
       "routeSettings": "Ajustes de ruta",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Volver a personalizado"
+    },
+    "recovery": {
+      "exhausted": "Ningún modelo de este grupo puede continuar. Prueba con otro modelo.",
+      "budget": "La recuperación automática alcanzó el límite de reintentos y dejó de cambiar de modelo. Puedes volver a intentarlo manualmente.",
+      "retryLimit": "Se alcanzó el límite de reintentos para esta fuente",
+      "visited": "Ya se probó en este turno",
+      "failed": "La solicitud falló",
+      "auth": "Vuelve a iniciar sesión",
+      "refused": "El modelo rechazó la solicitud",
+      "location": "Esta tarea no puede usar esta ubicación"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",
