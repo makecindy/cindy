@@ -10,6 +10,7 @@ export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';
+export * from './botGroupPluginShare.js';
 export { isOwnBotGroupSpeaker };
 
 export const BOT_GROUP_PERSONAL_REPLIES_ENABLED: boolean = false;
@@ -1595,12 +1596,18 @@ export interface ChatMaskOriginal {
 }
 export interface ChatReactor { actorId: string; name: string | null; isSelf: boolean; formerMember: boolean }
 export interface BotGroupMessageReader { actorId: string; name: string | null; readAt: number | null; formerMember: boolean }
+export interface BotGroupMessageRelevantReaders {
+  readers: BotGroupMessageReader[];
+  unread: BotGroupMessageReader[];
+  truncated?: boolean;
+}
 export interface BotGroupMessageReaders {
   messageId: string;
   eligibleCount: number;
   readCount: number;
   listed: boolean;
   readers: BotGroupMessageReader[];
+  relevant?: BotGroupMessageRelevantReaders;
 }
 export interface ChatInvitePreview {
   groupId: string; name: string; expiresAt: string | null; joined: boolean;
@@ -1917,25 +1924,19 @@ export function activeBotGroupSlowmodeSeconds(input: {
 export interface BotGroupSlowmodeBucket {
   lastSentAt?: number;
   serverRetryAt?: number;
-  knownIntervalSeconds?: number;
+  limitReceivedAt?: number;
 }
 
 export function reconcileBotGroupSlowmodeInterval(
   bucket: BotGroupSlowmodeBucket,
   intervalSeconds: number,
-  previousIntervalSeconds?: number,
-  now = Date.now(),
 ): BotGroupSlowmodeBucket {
   if (bucket.serverRetryAt === undefined) return bucket;
   const interval = normalizeBotGroupSlowmodeSeconds(intervalSeconds);
   if (!interval) return { lastSentAt: bucket.lastSentAt };
-  const previous = bucket.knownIntervalSeconds ?? previousIntervalSeconds;
-  if (previous && interval < previous) {
-    const startedAt = Math.min(now, bucket.serverRetryAt - previous * 1_000);
-    return { ...bucket, serverRetryAt: startedAt + interval * 1_000, knownIntervalSeconds: interval };
-  }
-  if (bucket.knownIntervalSeconds !== undefined) return bucket;
-  return { ...bucket, knownIntervalSeconds: previous || interval };
+  if (bucket.limitReceivedAt === undefined) return bucket;
+  const cap = bucket.limitReceivedAt + interval * 1_000;
+  return cap < bucket.serverRetryAt ? { ...bucket, serverRetryAt: cap } : bucket;
 }
 
 export function computeBotGroupSlowmodeCooldownMs(input: {

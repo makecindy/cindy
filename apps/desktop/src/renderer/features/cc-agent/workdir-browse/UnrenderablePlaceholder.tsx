@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { isCindyPackageFilePath } from '../../../../shared/cindyFile';
+import { isRemoteFileOpenBlocked } from '../../../../shared/remoteFileOpenSafety';
 import { OpenInSystemActions } from './OpenInSystemActions';
 import { FileTypeTile } from '@/components/ui/file-type-tile';
 import { basename, formatBytes, formatMtime, joinPath } from './lib/fileMeta';
@@ -30,6 +31,8 @@ export function UnrenderablePlaceholder({
   const absPath = joinPath(workdir, relPath);
   const isCindyPackage =
     isCindyPackageFilePath(relPath) && !oversize && (!remote || Boolean(localCopyPath));
+  const canOpenCopy =
+    localCopyPath !== null && ![relPath, localCopyPath].some(isRemoteFileOpenBlocked);
 
   return (
     <div className="flex h-full w-full flex-col items-center justify-center gap-5 px-8">
@@ -51,7 +54,9 @@ export function UnrenderablePlaceholder({
             isCindyPackage
               ? 'cindyFiles.packageReadyHint'
               : localCopyPath
-                ? 'ccAgent.workdirBrowse.unrenderable.cachedLocally'
+                ? canOpenCopy
+                  ? 'ccAgent.workdirBrowse.unrenderable.cachedLocally'
+                  : 'ccAgent.workdirBrowse.unrenderable.cachedProgram'
                 : oversize
                   ? 'ccAgent.workdirBrowse.unrenderable.remoteOversize'
                   : remote
@@ -61,7 +66,7 @@ export function UnrenderablePlaceholder({
         </div>
       </div>
       {localCopyPath ? (
-        <OpenInSystemActions absPath={localCopyPath} fileName={relPath} systemPreview={false} />
+        <OpenInSystemActions absPath={localCopyPath} fileName={relPath} systemPreview={false} canOpen={canOpenCopy} />
       ) : (
         !remote && <OpenInSystemActions absPath={absPath} fileName={relPath} />
       )}

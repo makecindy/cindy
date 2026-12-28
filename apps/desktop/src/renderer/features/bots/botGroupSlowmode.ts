@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { TFunction } from 'i18next';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
   BOT_GROUP_SLOWMODE_PRESET_SECONDS,
   computeBotGroupSlowmodeCooldownMs,
@@ -14,7 +15,8 @@ const listeners = new Set<() => void>();
 let snapshotVersion = 0;
 
 function keyOf(groupId: string, scope: BotGroupSlowmodeScope): string {
-  return `${groupId}:${scope}`;
+  const { dataOwnerId, generation } = getDataOwnerGeneration();
+  return JSON.stringify([dataOwnerId ?? generation, groupId, scope]);
 }
 
 function notify(): void {
@@ -55,7 +57,7 @@ export function recordBotGroupSlowmodeLimit(
   const key = keyOf(groupId, scope);
   const current = buckets.get(key) ?? {};
   if (current.serverRetryAt !== undefined && current.serverRetryAt >= retryAt) return;
-  buckets.set(key, { lastSentAt: current.lastSentAt, serverRetryAt: retryAt });
+  buckets.set(key, { lastSentAt: current.lastSentAt, serverRetryAt: retryAt, limitReceivedAt: Date.now() });
   notify();
 }
 
@@ -90,19 +92,20 @@ export function useBotGroupSlowmodeCooldown(input: {
   const interval = normalizeBotGroupSlowmodeSeconds(input.intervalSeconds);
   const [now, setNow] = useState(() => Date.now());
 
-  const key = keyOf(input.groupId, input.scope);
+  const key = useSyncExternalStore(subscribeDataOwnerGeneration, () => keyOf(input.groupId, input.scope));
   const bucket = buckets.get(key);
   const previous = useRef({ key, interval });
   useEffect(() => {
     const previousInterval = previous.current.key === key ? previous.current.interval : undefined;
     previous.current = { key, interval };
+    if (previousInterval === undefined || interval >= previousInterval) return;
     const current = buckets.get(key);
     if (!current) return;
-    const next = reconcileBotGroupSlowmodeInterval(current, interval, previousInterval);
+    const next = reconcileBotGroupSlowmodeInterval(current, interval);
     if (next === current) return;
     buckets.set(key, next);
-    if (next.serverRetryAt !== current.serverRetryAt) notify();
-  }, [key, interval, bucket]);
+    notify();
+  }, [key, interval]);
 
   const lastSentAt = Math.max(
     bucket?.lastSentAt ?? 0,

@@ -276,6 +276,16 @@ describe('TeammatesSection group chats', () => {
     writeTeammatesViewMode('owner', 'list');
   });
 
+  it('keeps the group timestamp and unread count in the compact list', async () => {
+    mocks.groups = [group({ serverBacked: true, serverUnread: { count: 2, mentioned: false } })];
+    writeTeammatesViewMode('owner', 'compact');
+    const view = await renderSidebar();
+    const row = view.container.querySelector('[data-bot-group-id="g1"]')!;
+    expect(row.querySelector('.w-9.h-9')).toBeTruthy();
+    expect(row.querySelector('[data-teammate-timestamp]')).toBeTruthy();
+    expect(row.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+  });
+
   it('leaves archived groups out of the section', async () => {
     mocks.groups = [group(), group({ id: 'saved', name: '已完成的旅行', archived: true })];
     const view = await renderSidebar();
@@ -719,6 +729,35 @@ it('shows unread counts for current hosts and the one-message fallback for older
   try {
     await renderSidebar();
     expect(Array.from(document.querySelectorAll('[data-teammate-unread-count]'), node => node.textContent)).toEqual(['2', '1']);
+  } finally {
+    resetBotReadStateForTests();
+    window.localStorage.clear();
+  }
+});
+
+it('updates the group unread badge when read state advances without clearing all unread messages', async () => {
+  window.localStorage.clear();
+  resetBotReadStateForTests();
+  markBotRead(botGroupReadKey('g1'), 5);
+  const at = (ms: number) => new Date(ms).toISOString();
+  mocks.groups = [
+    group({ teammateActivity: { phase: 'idle' }, lastReplyAt: 30, incomingMessageTimes: [at(10), at(20), at(30)] } as Partial<BotGroupSummary>),
+  ];
+  try {
+    await renderSidebar();
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 15);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 25);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('1');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 30);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')).toBeNull();
   } finally {
     resetBotReadStateForTests();
     window.localStorage.clear();

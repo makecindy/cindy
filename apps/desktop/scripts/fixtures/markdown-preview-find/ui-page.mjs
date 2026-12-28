@@ -40,6 +40,9 @@ export default {
     'source-find': { about: 'Markdown source search owns Find and Escape ahead of global search' },
     'source-background-editor': { about: 'Source search reopens without stealing or closing a covered editor search' },
     'nested-mermaid': { about: 'A diagram opened from the document owns shortcuts until it closes' },
+    'sequence-svg': { about: 'Save a dark or forest sequence diagram and view the exported SVG on white without application styles' },
+    'sequence-svg-default': { about: 'Save a sequence diagram using the application theme and check its preview background' },
+    'sequence-svg-inherited': { about: 'Open a saved diagram whose message color comes from the surrounding preview' },
     'loading-editor': { about: 'The foreground document owns find and Escape before its file read completes' },
     'focus-restore': { about: 'Closing find restores the document toolbar opener for keyboard navigation' },
     'ime-escape': { about: 'An IME-cancelling Escape and its repeats keep search open until a new press' },
@@ -52,6 +55,50 @@ export default {
     'toolbar-tooltip': { about: 'Focused and hovered toolbar tooltips own Escape before document find' },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('sequence-svg')) {
+      await page.getByTestId('open-preview').click();
+      const card = page.locator('[data-text-lightbox-card]');
+      await card.getByRole('button', { name: await ui.t('chat.mermaid.clickToZoom'), exact: true }).click();
+      const overlay = page.locator('[data-mermaid-lightbox-overlay]');
+      await overlay.locator('svg[aria-roledescription="sequence"] .messageText').first().waitFor();
+      await ui.capture('sequence-preview');
+      await overlay.getByRole('button', { name: await ui.t('chat.media.saveAs'), exact: true }).click();
+      const saved = page.locator('img[data-saved-diagram]');
+      await saved.waitFor();
+      const pixel = await saved.evaluate(image => {
+        const ctx = image.ownerDocument.createElement('canvas').getContext('2d');
+        ctx.drawImage(image, 0, 0);
+        return { type: image.src.split(';', 1)[0], rgba: [...ctx.getImageData(1, 1, 1, 1).data] };
+      });
+      await ui.capture('sequence-saved');
+      assert.equal(pixel.type, 'data:image/svg+xml');
+      if (ui.case === 'sequence-svg-inherited' && ui.theme === 'dark' && ui.role !== 'before') {
+        const label = await overlay.locator('svg[aria-roledescription="sequence"] .messageText').first().evaluate(el => {
+          const box = el.getBoundingClientRect();
+          const frame = el.ownerSVGElement.getBoundingClientRect();
+          return [(box.x - frame.x) / frame.width, (box.y - frame.y) / frame.height, box.width / frame.width, box.height / frame.height];
+        });
+        const brightPixels = await saved.evaluate((image, [x, y, w, h]) => {
+          const canvas = image.ownerDocument.createElement('canvas');
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0);
+          const { data } = ctx.getImageData(x * canvas.width, y * canvas.height, w * canvas.width, h * canvas.height);
+          let bright = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            if (Math.min(data[i], data[i + 1], data[i + 2]) > 160 && data[i + 3] > 200) bright++;
+          }
+          return bright;
+        }, label);
+        assert.ok(brightPixels > 10, `Expected visible light message pixels, found ${brightPixels}`);
+      }
+      if (ui.role !== 'before') {
+        assert.equal(pixel.rgba[3], ui.theme === 'dark' || ui.case === 'sequence-svg-default' ? 255 : 0);
+        if (ui.theme === 'dark') assert.ok(Math.max(...pixel.rgba.slice(0, 3)) < 128);
+      }
+      return;
+    }
     const findKey = ui.platform === 'darwin' ? 'Meta+f' : 'Control+f';
     if (ui.case === 'markdown-images-preview') {
       await page.getByTestId('open-preview').click();

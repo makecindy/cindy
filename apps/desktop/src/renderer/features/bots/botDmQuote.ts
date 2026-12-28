@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 
@@ -37,7 +38,7 @@ export function usePendingBotReplyQuote(sessionId: string | null | undefined): C
 type QuotableMessage = Pick<ChatMessage, 'clientId' | 'role' | 'content' | 'images' | 'files' | 'automationOrigin' | 'hookSource'>;
 
 function readableText(message: QuotableMessage): string {
-  if (message.role === 'assistant') return richAnswerText(message.content);
+  if (message.role === 'assistant') return richAnswerText(stripGoalVerdictBlock(message.content));
   if (isFeishuIm(message.hookSource?.im)) return resolveUserDisplayText(message);
   return message.automationOrigin?.kind === 'session' && !message.hookSource
     ? forwardedRequestDisplayText(message.content) : message.content;

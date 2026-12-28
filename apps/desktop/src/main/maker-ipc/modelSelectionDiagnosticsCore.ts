@@ -3,7 +3,7 @@ import { BUNDLED_CATALOG, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID } from '@cindy/m
 import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId.js';
 
 const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
-const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
+const confirmedSelectionModel = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*(?::[a-z0-9][a-z0-9._-]*)?$/i;
 const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
 const credentialBoundary = /[._:/@~-]/g;
 const knownSelectionCredential = /(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[abposr]-|hf_[a-z0-9]{20,}|npm_[a-z0-9]{36}|glpat-[a-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-z0-9]{16,}|gsk_[a-z0-9]{52}|xai-[a-z0-9]{80})/;
@@ -57,7 +57,7 @@ export function displayDiagnosticModel(model: string, catalogConfirmed = false):
   const confirmed = catalogConfirmed || BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model) === true;
   if (!safeSelectionIdentifier(model, confirmed)) return '[redacted]';
   if (plainSelectionIdentifier.test(model)) return model;
-  return namespacedSelectionModel.test(model) && confirmed ? model : '[redacted]';
+  return confirmedSelectionModel.test(model) && confirmed ? model : '[redacted]';
 }
 
 export function displayScheduledSource(providerId: string | null, runtimeConfirmed: boolean): string {

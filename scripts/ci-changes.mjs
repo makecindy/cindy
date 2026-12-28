@@ -190,9 +190,11 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-package-launch.ts",
 	"apps/host/scripts/host-regression-durations.tsv",
 	"apps/host/scripts/host-shard-plan.ts",
+	"apps/host/scripts/host-shard-steps.ts",
 	"apps/host/scripts/host-windows-startup-mutex-tests.txt",
 	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
+	"apps/host/src/loaders/test-file-timing.mjs",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",
@@ -212,7 +214,7 @@ const FULL_CI_ROOT_FILES = new Set([
 
 export const HOST_SHARD_COUNTS = Object.freeze({
 	"ubuntu-latest": 8,
-	"windows-latest": 14,
+	"windows-latest": 16,
 	"macos-latest": 12,
 });
 

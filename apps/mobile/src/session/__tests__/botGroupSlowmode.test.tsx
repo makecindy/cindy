@@ -101,6 +101,21 @@ describe('botGroupSlowmode per-account isolation', () => {
     expect(remaining).toBe(0);
   });
 
+  it('preserves a fresh server deadline when a stale interval catches up', () => {
+    setMobileAuthOwner('account-a', 'global');
+    let remaining = -1;
+    const probe = (interval: number) => (
+      <SlowmodeProbe groupId="g" scope="message" intervalSeconds={interval}
+        onResult={result => { remaining = result.remainingSeconds; }} />
+    );
+    const page = render(probe(60));
+    act(() => recordMobileBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+    page.rerender(probe(10));
+    expect(remaining).toBe(9);
+    act(() => { vi.advanceTimersByTime(9_000); });
+    expect(remaining).toBe(0);
+  });
+
   it('does not apply the previous account’s interval to a new account or revive a disabled limit', () => {
     setMobileAuthOwner('account-a', 'global');
     let remaining = -1;

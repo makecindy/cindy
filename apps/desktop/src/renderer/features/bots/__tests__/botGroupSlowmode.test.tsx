@@ -48,7 +48,7 @@ it('honors a fresh server deadline and clears it when slowmode is disabled', () 
   expect(page.result.current.active).toBe(false);
 });
 
-it('uses the mounted interval when the first rejection and settings change arrive together', () => {
+it('caps a simultaneous rejection and settings change without inferring a send time', () => {
   const page = renderHook((intervalSeconds: number) => useBotGroupSlowmodeCooldown({
     groupId: 'g', scope: 'message', intervalSeconds,
   }), { initialProps: 60 });
@@ -56,5 +56,22 @@ it('uses the mounted interval when the first rejection and settings change arriv
     recordBotGroupSlowmodeLimit('g', 'message', Date.now() + 40_000);
     page.rerender(10);
   });
+  expect(page.result.current.remainingSeconds).toBe(10);
+  act(() => { vi.advanceTimersByTime(10_000); });
+  expect(page.result.current.active).toBe(false);
+});
+
+it('keeps a fresh deadline with an inactive composer and a stale foreground interval', () => {
+  const useCooldown = (intervalSeconds: number) => useBotGroupSlowmodeCooldown({
+    groupId: 'g', scope: 'message', intervalSeconds,
+  });
+  const hidden = renderHook(useCooldown, { initialProps: 0 });
+  const page = renderHook(useCooldown, { initialProps: 60 });
+  act(() => recordBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+  expect(hidden.result.current.active).toBe(false);
+  expect(page.result.current.remainingSeconds).toBe(9);
+  page.rerender(10);
+  expect(page.result.current.remainingSeconds).toBe(9);
+  act(() => { vi.advanceTimersByTime(9_000); });
   expect(page.result.current.active).toBe(false);
 });

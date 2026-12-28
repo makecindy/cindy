@@ -1,5 +1,6 @@
 import type { SecretStorageIo } from './providerSecretStore.js';
 import { migrateGhostSecretAliases } from './ghostSecretAliasMigration.js';
+import { createLegacyPluginAccountRecords } from './legacyPluginAccountRecordCore.js';
 import { ghostSecretStorageKey, ghostSecretHintStorageKey, deriveGhostSecretTail,
   GHOST_SECRET_PREFIX, GHOST_SECRET_HINT_PREFIX } from '../../shared/providerSecrets.js';
 
@@ -8,9 +9,42 @@ export interface GhostSecretStorageIo extends SecretStorageIo {
   saved(key: string): boolean;
 }
 
+const STORAGE_ERROR_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EDQUOT', 'EROFS',
+  'CREDENTIAL_STORE_UNAVAILABLE',
+]);
+
+const FIXED_MESSAGE_CODES = new Map([
+  ['safeStorage is unavailable', 'CREDENTIAL_STORE_UNAVAILABLE'],
+  ['VAULT_WRITE_FAILED', 'VAULT_WRITE_FAILED'],
+  ['Plugin OAuth mutation lock is busy or unavailable', 'OAUTH_LOCK_UNAVAILABLE'],
+]);
+
+export function credentialErrorCode(error: unknown): string {
+  try {
+    if (!(error instanceof Error)) return 'UNKNOWN';
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== undefined && STORAGE_ERROR_CODES.has(code)) return code;
+    return FIXED_MESSAGE_CODES.get(error.message) ?? 'UNKNOWN';
+  } catch {
+    return 'UNKNOWN';
+  }
+}
+
+function secretKeyWithoutIds(secretKey: string): string {
+  return secretKey.replace(/-(rt|avatar|token)-.*$/s, '-$1');
+}
+
 export function createGhostSecretStore(io: GhostSecretStorageIo, log: {
   warn(details: Record<string, unknown>, message: string): void;
 }) {
+const { legacyPluginAccountRecord, recordBeforeRemoval } = createLegacyPluginAccountRecords(io, (ghostId, error) => {
+  log.warn(
+    { ghostId, stage: 'legacy-account-record', code: error === undefined ? 'VAULT_WRITE_FAILED' : credentialErrorCode(error) },
+    'record handled legacy plugin account failed',
+  );
+});
+
 function migrateInstalledGhostSecretAliases(target: Parameters<typeof migrateGhostSecretAliases>[0]): boolean {
   return migrateGhostSecretAliases(target, { ...io, read: io.readStrict });
 }
@@ -20,7 +54,7 @@ function readGhostSecret(instanceKey: string, secretKey: string): string | null 
     return io.read(ghostSecretStorageKey(instanceKey, secretKey));
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'read', code: credentialErrorCode(err) },
       'read ghost secret failed',
     );
     return null;
@@ -46,7 +80,7 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
         else io.remove(hintKey);
       } catch (err) {
         log.warn(
-          { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+          { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'write-tail', code: credentialErrorCode(err) },
           'store ghost secret tail failed',
         );
       }
@@ -54,7 +88,7 @@ function storeGhostSecret(instanceKey: string, secretKey: string, value: string)
     return ok;
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'write', code: credentialErrorCode(err) },
       'store ghost secret failed',
     );
     return false;
@@ -76,7 +110,7 @@ function readGhostSecretTailFromIo(
     return tail;
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'read-tail', code: credentialErrorCode(err) },
       'read ghost secret tail failed',
     );
     return null;
@@ -94,6 +128,7 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     'ghost_hint__local__' + instanceKey + '_' + secretKey,
   ];
   if (options?.strict) {
+    recordBeforeRemoval(instanceKey, secretKey);
     for (const key of keys) {
       let result: { success: boolean };
       try {
@@ -110,10 +145,11 @@ function removeGhostSecret(instanceKey: string, secretKey: string, options?: { s
     return;
   }
   try {
+    recordBeforeRemoval(instanceKey, secretKey);
     for (const key of keys) io.remove(key);
   } catch (err) {
     log.warn(
-      { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, secretKey: secretKeyWithoutIds(secretKey), stage: 'remove', code: credentialErrorCode(err) },
       'remove ghost secret failed',
     );
   }
@@ -126,6 +162,7 @@ function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: tru
     `ghost_hint__local__${instanceKey}_`,
   ];
   try {
+    recordBeforeRemoval(instanceKey);
     for (const key of io.list()) {
       if (!prefixes.some((prefix) => key.startsWith(prefix))) continue;
       const result = io.remove(key);
@@ -134,7 +171,7 @@ function removeGhostSecrets(instanceKey: string, options?: { requireRemoved: tru
   } catch (err) {
     if (options?.requireRemoved) throw err;
     log.warn(
-      { ghostId: instanceKey, err: err instanceof Error ? err.message : String(err) },
+      { ghostId: instanceKey, stage: 'remove-all', code: credentialErrorCode(err) },
       'remove ghost secrets failed',
     );
   }
@@ -180,6 +217,7 @@ function migrateGhostSecrets(
   storage: SecretStorageIo = io,
 ): () => void {
   if (fromGhostId === toGhostId) return () => {};
+  if (storage === io) recordBeforeRemoval(fromGhostId);
   const pairs = ghostSecretRelocationPrefixes(fromGhostId, toGhostId);
   const moves: Array<{ from: string; to: string; value: string; destinationExisted: boolean }> = [];
   for (const key of storage.list()) {
@@ -231,5 +269,5 @@ function migrateGhostSecrets(
   return rollback;
 }
 
-  return { migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets };
+  return { legacyPluginAccountRecord, migrateInstalledGhostSecretAliases, readGhostSecret, readGhostSecretStrict, ghostSecretSaved, storeGhostSecret, readGhostSecretTailFromIo, readGhostSecretTail, removeGhostSecret, removeGhostSecrets, listGhostAccountReferenceKeys, assertGhostSecretsCanRelocate, migrateGhostSecrets };
 }

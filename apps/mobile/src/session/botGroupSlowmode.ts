@@ -60,7 +60,7 @@ export function recordMobileBotGroupSlowmodeLimit(
   const key = keyOf(owner.accountKey, groupId, scope);
   const current = buckets.get(key) ?? {};
   if (current.serverRetryAt !== undefined && current.serverRetryAt >= retryAt) return;
-  buckets.set(key, { lastSentAt: current.lastSentAt, serverRetryAt: retryAt });
+  buckets.set(key, { lastSentAt: current.lastSentAt, serverRetryAt: retryAt, limitReceivedAt: Date.now() });
   notify();
 }
 
@@ -104,13 +104,14 @@ export function useMobileBotGroupSlowmodeCooldown(input: {
   useEffect(() => {
     const previousInterval = previous.current.key === key ? previous.current.interval : undefined;
     previous.current = { key, interval };
+    if (previousInterval === undefined || interval >= previousInterval) return;
     const current = buckets.get(key);
     if (!current) return;
-    const next = reconcileBotGroupSlowmodeInterval(current, interval, previousInterval);
+    const next = reconcileBotGroupSlowmodeInterval(current, interval);
     if (next === current) return;
     buckets.set(key, next);
-    if (next.serverRetryAt !== current.serverRetryAt) notify();
-  }, [key, interval, bucket]);
+    notify();
+  }, [key, interval]);
 
   const lastSentAt = Math.max(
     bucket?.lastSentAt ?? 0,

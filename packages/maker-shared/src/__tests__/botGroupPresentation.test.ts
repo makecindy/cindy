@@ -1633,15 +1633,20 @@ describe('topic mode pure rules and permissions', () => {
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 0, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(0);
   });
 
-  it('keeps the original slowmode start across changes and respects newer local sends', () => {
-    const first = reconcileBotGroupSlowmodeInterval({ serverRetryAt: 70_000, lastSentAt: 13_000 }, 60, undefined, 15_000);
-    const shorter = reconcileBotGroupSlowmodeInterval(first, 30, 60, 16_000);
+  it('caps from receipt across changes and respects newer local sends', () => {
+    const first = { serverRetryAt: 70_000, limitReceivedAt: 10_000, lastSentAt: 13_000 };
+    const shorter = reconcileBotGroupSlowmodeInterval(first, 30);
     expect(shorter.serverRetryAt).toBe(40_000);
-    expect(reconcileBotGroupSlowmodeInterval(shorter, 60, 30, 17_000)).toBe(shorter);
-    const final = reconcileBotGroupSlowmodeInterval(shorter, 10, 60, 18_000);
+    expect(reconcileBotGroupSlowmodeInterval(shorter, 60)).toBe(shorter);
+    const final = reconcileBotGroupSlowmodeInterval(shorter, 10);
     expect(final.serverRetryAt).toBe(20_000);
     expect(computeBotGroupSlowmodeCooldownMs({ ...final, intervalSeconds: 10, now: 18_000 })).toBe(5_000);
-    expect(reconcileBotGroupSlowmodeInterval(final, 0, 10, 19_000)).toEqual({ lastSentAt: 13_000 });
+    expect(reconcileBotGroupSlowmodeInterval(final, 0)).toEqual({ lastSentAt: 13_000 });
+  });
+
+  it('preserves a server deadline already within the shorter interval', () => {
+    const fresh = { serverRetryAt: 19_000, limitReceivedAt: 10_000 };
+    expect(reconcileBotGroupSlowmodeInterval(fresh, 10)).toBe(fresh);
   });
 
   it('enforces topic lock permissions across modes and preserves locked state when merging threads', () => {
