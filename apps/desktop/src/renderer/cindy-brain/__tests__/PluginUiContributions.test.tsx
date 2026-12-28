@@ -5,16 +5,17 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
 import { webcrypto } from 'node:crypto';
 import { composerPetApproval, messageActionApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
-import { MessageActionContext, PluginMessageSurface } from '../PluginMessageSurface';
+import { MessageActionContext, MessageLayoutContext, MessageSpan, PluginMessageBody, PluginMessageSurface } from '../PluginMessageSurface';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/ghost';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { NativePluginUiState } from '../../../main/mcp-apps/nativeState';
 import { parsePluginUiUpdates } from '../../../main/mcp-apps/pluginUiInterests';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge';
-import type { PluginUiStateChange } from '../../../shared/pluginUi';
+import type { PluginMessageItem, PluginUiControlState, PluginUiStateChange } from '../../../shared/pluginUi';
 import { getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { registerPluginUiDraftEditor, pluginUiDraftSnapshot, subscribePluginUiDraft, startPluginUiComposerAction, finishPluginUiComposerAction } from '../pluginUiContext';
@@ -43,7 +44,7 @@ vi.mock('../PluginUiView', async () => {
     return <div>Local page{petSurface !== undefined && <button onClick={onUnavailable}>Fail</button>}</div>;
   } };
 });
-import { createRef, memo } from 'react';
+import { createRef, memo, useContext } from 'react';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, PluginUiBody, PluginUiComposerActionScope, PluginUiComposerActionStatus, PluginUiProvider, PluginUiSlot, PluginUiSlotControls, PluginUiWorkdirButton, PluginUiSidebarSections, readPluginUiEntries, renderPluginUiBody, usePluginUiMessageCandidates, type PluginUiMessageCandidates } from '../PluginUiContributions';
 
 let receive: ((update: { epoch: string; updates: PluginUiStateChange[] }) => void) | undefined;
@@ -242,6 +243,92 @@ it('releases the older button from busy when its final replacement is rejected a
   fireEvent.click(liveButton);
   await waitFor(() => expect(calls()).toHaveLength(3));
 });
+
+it('resets the restored transform button and keeps independent notes through the next click', async () => {
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  installed.ghosts = (['transform', 'append'] as const).map(messageAccess => {
+    const contributions: GhostHostUiContribution[] = [{ id: 'inspect', title: messageAccess === 'transform' ? 'Translate' : 'Annotate',
+      icon: 'languages', iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess }];
+    return { enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+      approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: messageAccess, name: messageAccess,
+        kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+          ui: { resources: [], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+        } } };
+  });
+  const authority = {};
+  host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
+    messageHost: instance => {
+      const ghost = installed.ghosts.find(candidate => installedGhostStoragePart(candidate) === instance);
+      return ghost && getApprovedGhostHostUi(ghost);
+    },
+    send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
+  const target = { sessionId: 'restore-task', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <PluginMessageBody surface={surface}><RestoreScenarioReply /></PluginMessageBody>
+    <PluginUiSlot position="message.actions" role="assistant" {...target} />
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  const click = async (title: string, count: number) => {
+    fireEvent.click(screen.getByRole('button', { name: title }));
+    await waitFor(() => expect(calls()).toHaveLength(count));
+    return calls()[count - 1];
+  };
+  const publish = async (call: ReturnType<typeof calls>[number], state: Omit<PluginUiControlState, 'message'>,
+    items: PluginMessageItem[], busy = false) => act(async () => {
+    expect(host.publish(call.instanceId, 'inspect', target, () =>
+      ({ ...state, message: { version: call.input.version, items, busy } }))).toBe(true);
+  });
+
+  const notes = await click('Annotate', 1);
+  await publish(notes, { title: 'Notes expanded' }, [{ block: '0.0', position: 'after', text: 'Independent note' }], true);
+  const notesButton = await screen.findByRole<HTMLButtonElement>('button', { name: 'Notes expanded' });
+  expect(notesButton.getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('Independent note')).toBeTruthy();
+
+  const first = await click('Translate', 2);
+  await publish(first, { title: 'Translating', disabled: true }, [{ block: '0.0', position: 'replace', text: 'First translation' }], true);
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Translating' })).disabled).toBe(true);
+  expect(screen.getByText('First translation')).toBeTruthy();
+  expect(screen.queryByText('Original')).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'pluginUi.restoreOriginal' }));
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('First translation')).toBeNull();
+  const restored = screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' });
+  expect({ disabled: restored.disabled, busy: restored.getAttribute('aria-busy') }).toEqual({ disabled: false, busy: 'false' });
+  expect(screen.getByRole('button', { name: 'Notes expanded' })).toBe(notesButton);
+  expect(notesButton.getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('Independent note')).toBeTruthy();
+
+  await publish(first, { title: 'Late replacement' }, [{ block: '0.0', position: 'replace', text: 'Late translation' }]);
+  await publish(first, { title: 'Late progress', disabled: true }, [], true);
+  expect(screen.getByText('Original')).toBeTruthy();
+  expect(screen.queryByText('Late translation')).toBeNull();
+  expect(restored.getAttribute('aria-label')).toBe('Translate');
+  expect(restored.getAttribute('aria-busy')).toBe('false');
+  expect(restored.disabled).toBe(false);
+
+  const second = await click('Translate', 3);
+  expect(second.instanceId).toBe(first.instanceId);
+  await publish(second, { title: 'Translating again' }, [], true);
+  expect((await screen.findByRole<HTMLButtonElement>('button', { name: 'Translating again' })).disabled).toBe(true);
+  await publish(second, { title: 'Translated again' }, [{ block: '0.0', position: 'replace', text: 'New translation' }]);
+  expect(screen.getByText('New translation')).toBeTruthy();
+  expect(restored.getAttribute('aria-busy')).toBe('false');
+  expect(restored.disabled).toBe(false);
+  expect(notesButton.getAttribute('aria-busy')).toBe('true');
+});
+
+function RestoreScenarioReply() {
+  const layout = useContext(MessageLayoutContext);
+  const replaced = layout?.get('0.0')?.has('replace');
+  return <p>{replaced ? <MessageSpan data-cindy-message-slot="0.0/replace" /> : <span>Original</span>}
+    <MessageSpan data-cindy-message-slot="0.0/after" /></p>;
+}
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {
   setDataOwnerGeneration('owner', 1);

@@ -10,6 +10,7 @@ import type { PluginUiEntry } from './PluginUiContributions';
 
 const PluginUiView = lazy(() => import('./PluginUiView').then(module => ({ default: module.PluginUiView })));
 type Layer = { entry: PluginUiEntry; display: PluginMessageDisplay };
+type Restoration = { awaitingClick: boolean };
 type Addition = { entry: PluginUiEntry; item: PluginMessageItem };
 const identity = (entry: PluginUiEntry) => JSON.stringify([entry.instanceId, entry.contribution.id, ghostInstallApprovalToken(entry.ghost.approval)]);
 const storageKey = 'cindy.message-display.v1';
@@ -30,6 +31,7 @@ export class PluginMessageSurface {
   private layers = new Map<string, Layer>();
   private listeners = new Set<() => void>();
   private preparedTransforms = new Set<string>();
+  private restorations = new Map<string, Restoration>();
   private owner = getDataOwnerGeneration();
   constructor(readonly sessionId: string, readonly clientId: string, private source: string,
     private read: () => PluginMessageBlock[], private canReplace: boolean, private preservePosition?: () => void) {}
@@ -50,6 +52,8 @@ export class PluginMessageSurface {
     if (this.owner !== getDataOwnerGeneration() || !this.owner.dataOwnerId) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
     if (entry.contribution.messageAccess === 'transform' && this.canReplace) {
       const key = identity(entry);
+      const restoration = this.restorations.get(key);
+      if (restoration) restoration.awaitingClick = false;
       this.preparedTransforms.delete(key);
       this.preparedTransforms.add(key);
     }
@@ -82,10 +86,23 @@ export class PluginMessageSurface {
     this.preparedTransforms.delete(key);
     this.set(key);
   };
+  restoration(entry: PluginUiEntry) {
+    return this.restorations.get(identity(entry));
+  }
+
+  restore(entry: PluginUiEntry) {
+    const key = identity(entry);
+    if (!this.layers.has(key)) return;
+    this.restorations.set(key, { awaitingClick: true });
+    this.remove(entry);
+  }
+
   async publish(entry: PluginUiEntry, display: PluginMessageDisplay, signal: AbortSignal, visible = true) {
     if (entry.contribution.messageAccess !== 'append' && entry.contribution.messageAccess !== 'transform') return;
     const key = identity(entry);
-    if (await this.version(entry) !== display.version || signal.aborted || this.owner !== getDataOwnerGeneration()) return;
+    const restoration = this.restorations.get(key);
+    if (restoration?.awaitingClick || await this.version(entry) !== display.version ||
+      restoration !== this.restorations.get(key) || signal.aborted || this.owner !== getDataOwnerGeneration()) return;
     if (!visible) { this.remove(entry); return true; }
     const replacesOriginal = display.items.some(item => item.position === 'replace');
     if (replacesOriginal) {
@@ -109,7 +126,10 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
   const context = useContext(MessageActionContext);
   const surface = entry.contribution.messageAccess && context?.sessionId === sessionId && context.clientId === clientId ? context : null;
   const display = observed?.message;
-  const [accepted, setAccepted] = useState<{ surface: PluginMessageSurface; entry: PluginUiEntry; state: PluginUiControlState }>();
+  const transformSurface = entry.contribution.messageAccess === 'transform' ? surface : null;
+  const restoration = useSyncExternalStore(transformSurface?.subscribe ?? noSubscription, () => transformSurface?.restoration(entry));
+  const [accepted, setAccepted] = useState<{ surface: PluginMessageSurface; entry: PluginUiEntry;
+    state: PluginUiControlState; restoration?: Restoration }>();
   const current = useRef(surface);
   useLayoutEffect(() => {
     current.current = surface;
@@ -119,18 +139,21 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
     if (!surface || !active || !observed) return;
     if (!display) { surface.remove(entry); setAccepted(undefined); return; }
     const request = new AbortController();
+    const publicationRestoration = surface.restoration(entry);
+    const isCurrent = () => !request.signal.aborted && surface.restoration(entry) === publicationRestoration;
     void surface.publish(entry, display, request.signal, observed.visible).then(applied => {
-      if (request.signal.aborted) return;
+      if (!isCurrent()) return;
       if (applied) {
-        setAccepted({ surface, entry, state: observed });
+        setAccepted({ surface, entry, state: observed, restoration: publicationRestoration });
       } else if (!display.busy) {
         setAccepted(previous => {
           const message = previous?.state.message;
-          if (previous?.surface !== surface || previous.entry !== entry || !message?.busy || message.version !== display.version) return previous;
+          if (previous?.surface !== surface || previous.entry !== entry || previous.restoration !== publicationRestoration ||
+            !message?.busy || message.version !== display.version) return previous;
           return { ...previous, state: { ...previous.state, message: { ...message, busy: false } } };
         });
       }
-    }).catch(() => { if (!request.signal.aborted) surface.remove(entry); });
+    }).catch(() => { if (isCurrent()) surface.remove(entry); });
     return () => request.abort();
   }, [surface, active, entry, observed, display]);
   const prepare = surface && (async () => {
@@ -138,7 +161,8 @@ export function useMessageAction(entry: PluginUiEntry, sessionId: string | null,
     if (surface !== current.current) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
     return input;
   });
-  const state = !display ? observed : accepted?.surface === surface && accepted.entry === entry ? accepted.state : undefined;
+  const state = !display ? observed : accepted?.surface === surface && accepted.entry === entry &&
+    accepted.restoration === restoration ? accepted.state : undefined;
   return { prepare, state };
 }
 
@@ -161,7 +185,7 @@ function RestoreOriginal({ entry, surface }: { entry: PluginUiEntry; surface: Pl
   const { t } = useTranslation();
   return <div data-chat-copy-exclude className="mb-1 flex select-none items-center gap-1 text-12 text-[var(--text-secondary)]">
     <span className="truncate">{entry.ghost.manifest.name}</span>
-    <Button variant="secondary" size="xs" compact onClick={() => surface.remove(entry)}>{t('pluginUi.restoreOriginal')}</Button>
+    <Button variant="secondary" size="xs" compact onClick={() => surface.restore(entry)}>{t('pluginUi.restoreOriginal')}</Button>
   </div>;
 }
 
