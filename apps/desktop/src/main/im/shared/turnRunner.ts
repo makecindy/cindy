@@ -142,7 +142,7 @@ import {
   registerPending,
   rejectAllPending,
 } from './pendingInteractions';
-import { publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
+import { failedInteractionDecision, publishMigratedCard, resolveMigratedFailure } from './migratedInteractionCard';
 import { resolveMigratedTextInteraction } from './textInteractionSettlement';
 import type { MigratedDecisionResolver } from '../../maker-ipc/sessionExecutionActions';
 import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
@@ -6241,22 +6241,10 @@ export function createTurnRunner(
             ...(confirmationTimeoutMs ? { timeoutMs: confirmationTimeoutMs } : {}),
           });
         }
-        if (req.kind === 'ask_user_question') {
-          return { kind: 'ask_user_question', answers: {} };
-        }
-        if (req.kind === 'plan_review') {
-          return {
-            kind: 'plan_review',
-            behavior: 'deny',
-            reason: 'desktop_confirmation_not_installed',
-            dismissed: true,
-          };
-        }
-        return {
-          kind: 'permission',
-          behavior: 'deny',
-          reason: 'desktop_confirmation_not_installed',
-        };
+        return failedInteractionDecision(
+          req.kind as InteractionDecision['kind'],
+          'desktop_confirmation_not_installed',
+        );
       }
 
       if (hardDenyDestructive && req.kind === 'permission') {
@@ -6279,9 +6267,6 @@ export function createTurnRunner(
           break;
         case 'ask_user_question':
           spec = cards.buildAskUserCard(req);
-          if (!spec) {
-            return { kind: 'ask_user_question', answers: {} };
-          }
           break;
         case 'plan_review':
           spec = cards.buildPlanReviewCard(req);
@@ -6291,11 +6276,7 @@ export function createTurnRunner(
       }
 
       if (denyReason || !spec) {
-        const kind = req.kind as InteractionDecision['kind'];
-        if (kind === 'ask_user_question') {
-          return { kind, answers: {} };
-        }
-        return { kind, behavior: 'deny', reason: denyReason ?? 'no_card' };
+        return failedInteractionDecision(req.kind as InteractionDecision['kind'], denyReason ?? 'no_card');
       }
 
       const sessionState = sessionStates.get(localSessionId);
@@ -6374,11 +6355,7 @@ export function createTurnRunner(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`sendInteractiveCard failed: ${msg}`);
-          const kind = req.kind as InteractionDecision['kind'];
-          if (kind === 'ask_user_question') {
-            return { kind, answers: {} };
-          }
-          return { kind, behavior: 'deny', reason: `card send failed: ${msg}` };
+          return failedInteractionDecision(req.kind as InteractionDecision['kind'], `card send failed: ${msg}`);
         }
 
         try {
@@ -6413,11 +6390,7 @@ export function createTurnRunner(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error(`pending interaction failed: ${msg}`);
-          const kind = req.kind as InteractionDecision['kind'];
-          if (kind === 'ask_user_question') {
-            return { kind, answers: {} };
-          }
-          return { kind, behavior: 'deny', reason: `pending failed: ${msg}` };
+          return failedInteractionDecision(req.kind as InteractionDecision['kind'], `pending failed: ${msg}`);
         }
       } finally {
         if (cardLeavesChat && sessionState && activeTurn) {

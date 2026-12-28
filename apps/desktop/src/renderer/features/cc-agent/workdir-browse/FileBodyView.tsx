@@ -197,18 +197,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const initialContentRef = useRef('');
   const initialResolvedPathRef = useRef<string | undefined>(undefined);
   const initialContentNormalizedRef = useRef('');
-  const latestDiskContentRef = useRef('');
-  const latestResolvedPathRef = useRef<string | undefined>(undefined);
+  const latestDiskRef = useRef<Extract<FileContent, { kind: 'text' }> | null>(null);
   const confirmedExternalContentRef = useRef<string | null>(null);
   const externalWarningActiveRef = useRef(false);
   const inFlightWriteContentRef = useRef<string | null>(null);
 
-  const setBaseline = useCallback((raw: string, resolvedPath?: string) => {
+  const setBaseline = useCallback((raw: string, resolvedPath?: string, keepExternalWarning = false) => {
     initialResolvedPathRef.current = resolvedPath;
     initialContentRef.current = raw;
     initialContentNormalizedRef.current = normalizeBaseline(raw);
     confirmedExternalContentRef.current = null;
-    if (externalWarningActiveRef.current) {
+    if (!keepExternalWarning && externalWarningActiveRef.current) {
       externalWarningActiveRef.current = false;
       setSaveError(null);
     }
@@ -421,10 +420,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     };
   }, [autosave]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (content.kind === 'text') {
-      latestDiskContentRef.current = content.content;
-      latestResolvedPathRef.current = content.resolvedPath;
+      latestDiskRef.current = content;
     }
   }, [content]);
 
@@ -526,11 +524,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       setDirty(false);
       return true;
     }
+    const diskAtStart = latestDiskRef.current;
     const targetChanged =
       initialResolvedPathRef.current !== undefined &&
-      latestResolvedPathRef.current !== undefined &&
-      initialResolvedPathRef.current !== latestResolvedPathRef.current;
-    const externalDiskNormalized = normalizeBaseline(latestDiskContentRef.current);
+      diskAtStart?.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== diskAtStart.resolvedPath;
+    const externalDiskNormalized = normalizeBaseline(diskAtStart?.content ?? '');
     const externalChanged = externalDiskNormalized !== originalNormalized;
     if (opts?.guardExternalChange && (targetChanged || externalChanged)) {
       const msg = targetChanged
@@ -598,18 +597,22 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           return false;
         }
         const resolvedPath = res.resolvedPath ?? expectedResolvedPath;
-        if (isCurrent()) {
-          setBaseline(next, resolvedPath);
-          latestDiskContentRef.current = next;
-          latestResolvedPathRef.current = resolvedPath;
-        }
-        onSaved?.({
+        const saved = {
           content: next,
           size: res.size,
           mtimeMs: res.mtimeMs,
           truncated: false,
           resolvedPath,
-        });
+        };
+        if (isCurrent()) {
+          const latest = latestDiskRef.current;
+          const superseded = latest !== null && latest !== diskAtStart && latest.relPath === relPath &&
+            latest.mtimeMs > res.mtimeMs && normalizeBaseline(latest.content) !== nextNormalized;
+          setBaseline(next, resolvedPath, superseded);
+          if (superseded) return false;
+          latestDiskRef.current = { kind: 'text', relPath, ...saved };
+        }
+        onSaved?.(saved);
         if (!opts?.silent) {
           toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
         }
