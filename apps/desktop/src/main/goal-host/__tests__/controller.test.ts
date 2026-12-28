@@ -6395,6 +6395,151 @@ it('keeps a busy manual Resume queued when /goal rejects the deferred boundary i
   }
 });
 
+it.each([
+  { maxTurns: null, status: 'active', lastReason: null },
+  { maxTurns: 1, status: 'budgetLimited', lastReason: 'max turns reached (1/1)' },
+])('settles an old refinement against the edited goal and budget ($status)', async ({ maxTurns, status, lastReason }) => {
+  const entered = Promise.withResolvers<void>();
+  const accountLimit = Promise.withResolvers<AccountLimitInfo | null>();
+  const getAccountLimit = vi.fn(async (): Promise<AccountLimitInfo | null> => null);
+  const local = makeController({ getAccountLimit });
+  await startGoal(local, 'old objective');
+  getAccountLimit.mockImplementationOnce(() => {
+    entered.resolve();
+    return accountLimit.promise;
+  });
+  local.session.emitGoalTurn({
+    toolUse: true, tokens: 17,
+    verdictJson: '```json\n{"goal_status":"continue","reason":"old reason","refined_objective":"old refinement"}\n```',
+  });
+  await entered.promise;
+  const edit = local.controller.updateGoal('s1', { objective: 'new objective', maxTurns });
+  void edit.catch(() => {});
+  try {
+    await vi.waitFor(async () => expect((await local.storage.get('s1'))?.objective).toBe('new objective'));
+    accountLimit.resolve(null);
+    await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'new objective', turnsUsed: 1, tokensUsed: 17, status, lastReason,
+    }));
+    await expect(edit).resolves.toMatchObject({ objective: 'new objective' });
+    expect(local.userMessages.filter(message => message.updated).map(message => message.content)).toEqual(['new objective']);
+  } finally {
+    accountLimit.resolve(null);
+    await edit.catch(() => {});
+    await local.controller.dispose();
+  }
+});
+
+it.each(['complete', 'blocked', 'waiting'] as const)(
+  'settles a %s verdict against an edit committed during the first state read',
+  async goalStatus => {
+    const local = makeController();
+    await startGoal(local, 'old objective');
+    const snapshot = await local.storage.get('s1');
+    const readStarted = Promise.withResolvers<void>();
+    const firstRead = Promise.withResolvers<GoalState | null>();
+    vi.spyOn(local.storage, 'get').mockImplementationOnce(() => {
+      readStarted.resolve();
+      return firstRead.promise;
+    });
+    local.session.emitGoalTurn({
+      toolUse: true, tokens: 17,
+      verdictJson: `\`\`\`json\n{"goal_status":"${goalStatus}","reason":"old reason"}\n\`\`\``,
+    });
+    await readStarted.promise;
+    const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+    void edit.catch(() => {});
+    try {
+      await vi.waitFor(async () => expect((await local.storage.get('s1'))?.objective).toBe('new objective'));
+      firstRead.resolve(snapshot);
+      await expect(edit).resolves.toMatchObject({
+        objective: 'new objective', status: 'active', turnsUsed: 1, tokensUsed: 17, lastReason: null,
+      });
+      expect(local.completions).toEqual([]);
+    } finally {
+      firstRead.resolve(snapshot);
+      await edit.catch(() => {});
+      await local.controller.dispose();
+    }
+  },
+);
+
+it('does not commit a panel edit read while the goal is completing', async () => {
+  const completing = Promise.withResolvers<void>();
+  const finishCompletion = Promise.withResolvers<void>();
+  const local = makeController({
+    persistGoalCompletion: () => {
+      completing.resolve();
+      return finishCompletion.promise;
+    },
+  });
+  await startGoal(local, 'old objective');
+  const snapshot = await local.storage.get('s1');
+  const readStarted = Promise.withResolvers<void>();
+  const editRead = Promise.withResolvers<GoalState | null>();
+  vi.spyOn(local.storage, 'get').mockImplementationOnce(() => {
+    readStarted.resolve();
+    return editRead.promise;
+  });
+  const edit = local.controller.updateGoal('s1', { objective: 'new objective' });
+  void edit.catch(() => {});
+  await readStarted.promise;
+  local.session.emitGoalTurn({
+    toolUse: true, tokens: 17,
+    verdictJson: '```json\n{"goal_status":"complete","reason":"done"}\n```',
+  });
+  try {
+    await completing.promise;
+    editRead.resolve(snapshot);
+    await tick();
+    finishCompletion.resolve();
+    await expect(edit).resolves.toBeNull();
+    expect(local.userMessages.filter(message => message.updated)).toHaveLength(0);
+  } finally {
+    editRead.resolve(snapshot);
+    finishCompletion.resolve();
+    await edit.catch(() => {});
+    await local.controller.dispose();
+  }
+});
+
+it('keeps a clarification already writing when an old refinement settles', async () => {
+  const local = makeController();
+  await startGoal(local, 'old objective');
+  const writeStarted = Promise.withResolvers<void>();
+  const finishWrite = Promise.withResolvers<void>();
+  const update = local.storage.update.bind(local.storage);
+  vi.spyOn(local.storage, 'update').mockImplementationOnce(async (id, patch) => {
+    writeStarted.resolve();
+    await finishWrite.promise;
+    return update(id, patch);
+  });
+  const answer = local.controller.applyClarificationAnswer('s1', { q: 'clarified objective' }, [
+    { options: [{ label: 'old objective' }, { label: 'clarified objective' }] },
+  ]);
+  try {
+    await writeStarted.promise;
+    local.session.emitGoalTurn({
+      toolUse: true, tokens: 17,
+      verdictJson: '```json\n{"goal_status":"continue","reason":"continue","refined_objective":"old refinement"}\n```',
+    });
+    await vi.waitFor(async () => expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'old objective', turnsUsed: 1, tokensUsed: 17,
+    }));
+    finishWrite.resolve();
+    await answer;
+    expect(await local.storage.get('s1')).toMatchObject({
+      objective: 'clarified objective', turnsUsed: 1, tokensUsed: 17,
+    });
+    expect(local.userMessages.filter(message => message.updated).map(message => message.content))
+      .toEqual(['clarified objective']);
+  } finally {
+    finishWrite.resolve();
+    await answer;
+    await local.controller.dispose();
+  }
+});
+
 it('drops the stale verdict after a panel edit on a goal that auto-resumed from a rejected busy /goal', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);

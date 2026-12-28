@@ -23,6 +23,7 @@ import {
 import { parseVerdict, type GoalVerdict } from './verdict';
 import {
   TERMINAL_GOAL_STATUSES,
+  type AccountLimitInfo,
   type GoalControllerDeps,
   type GoalTurnReservation,
   type GoalTurnEventObserver,
@@ -333,6 +334,15 @@ interface TurnAccumulator {
   pendingPersistence: Promise<void> | null;
   pendingCompletion: Promise<void> | null;
   cancelModelRecoveryWakeWait?: () => void;
+}
+
+interface GoalTurnSettlement {
+  event: AgentEvent;
+  errored: boolean;
+  sleepInterrupted: boolean;
+  editing: TurnAccumulator['editing'];
+  accountLimit?: AccountLimitInfo | null;
+  modelGroupRecovered?: boolean;
 }
 
 function freshTurn(
@@ -836,7 +846,7 @@ export class GoalController {
       if (this.turns.get(sessionId) !== operationBoundary) return reconcileLifecycleChange();
       entryGeneration = operationBoundary.generation;
       const state = await this.deps.storage.get(sessionId);
-      if (entryChanged()) return reconcileLifecycleChange();
+      if (entryChanged() || operationBoundary.pendingCompletion) return reconcileLifecycleChange();
       if (!state) return null;
       objectiveChanged =
         normalized.objective != null && normalized.objective !== state.objective;
@@ -1965,9 +1975,9 @@ export class GoalController {
     const reservation = turn.reservation;
     const sleepInterrupted = errored && this.deps.sleepGate?.isHeld() === true;
     if (reservation) turn.terminalSubmitted = true;
-    const settle = async () => {
+    const settle = async (editing: TurnAccumulator['editing']) => {
       if (this.turns.get(sessionId) === turn && turn.generation === generation && turn.reservation === reservation) {
-        await this.finalizeTurn(sessionId, event, errored, sleepInterrupted);
+        await this.finalizeTurn(sessionId, { event, errored, sleepInterrupted, editing });
       }
     };
     const submit = () => {
@@ -1980,8 +1990,9 @@ export class GoalController {
       void completion.promise.then(clear, clear);
       const finish = async () => {
         try {
-          if (turn.editing?.generation === generation) await turn.editing.gate.done(settle);
-          else await settle();
+          const editing = turn.editing;
+          if (editing?.generation === generation) await editing.gate.done(() => settle(editing));
+          else await settle(undefined);
           completion.resolve();
         } catch (error) {
           completion.reject(error);
@@ -1996,18 +2007,37 @@ export class GoalController {
     else submit();
   }
 
-  private async finalizeTurn(sessionId: string, event: AgentEvent, errored: boolean, sleepInterrupted: boolean): Promise<void> {
+  private async finalizeTurn(sessionId: string, settlement: GoalTurnSettlement): Promise<void> {
     const turn = this.turns.get(sessionId);
     if (!turn || turn.cancelled || turn.finalized) return;
     turn.finalized = true;
-    const acpUsage = pluginEngineTurnTokens(event.data);
+    const acpUsage = pluginEngineTurnTokens(settlement.event.data);
     if (acpUsage !== null) turn.tokensThisTurn = turn.continuationTokens + acpUsage;
+    await this.settleFinalizedTurn(sessionId, turn, settlement);
+  }
+
+  private async settleFinalizedTurn(
+    sessionId: string, turn: TurnAccumulator, settlement: GoalTurnSettlement,
+  ): Promise<void> {
+    const { event, errored, sleepInterrupted } = settlement;
+    const origin = event.turnOrigin?.kind === 'goal' ? 'goal' : 'other';
     const generation = turn.generation;
     const isCurrentTurn = (): boolean =>
       this.turns.get(sessionId) === turn && turn.generation === generation;
 
+    const settleAfterLateEdit = (): Promise<void> | undefined => {
+      const editing = turn.editing;
+      if (errored || origin !== 'goal' || editing?.generation !== generation || editing === settlement.editing) return;
+      settlement.editing = editing;
+      return editing.gate.done(async () => {
+        if (isCurrentTurn()) await this.settleFinalizedTurn(sessionId, turn, settlement);
+      });
+    };
+
     const state = await this.deps.storage.get(sessionId);
     if (!isCurrentTurn()) return;
+    const afterRead = settleAfterLateEdit();
+    if (afterRead) return afterRead;
     if (!state) {
       this.stopSession(sessionId);
       return;
@@ -2018,7 +2048,6 @@ export class GoalController {
       return;
     }
 
-    const origin: 'goal' | 'other' = event.turnOrigin?.kind === 'goal' ? 'goal' : 'other';
     const errorMessage = errored ? extractErrorMessage(event.data) : undefined;
     const errorReason = errored ? extractErrorReason(event.data) : undefined;
     const heldForSleep = errored && (classifyTurnNetworkOutage(event.data) || classifyTurnOverload(event.data)) &&
@@ -2169,7 +2198,7 @@ export class GoalController {
       usageResetAt = reportedResetAt;
       shouldFire = false;
     } else if (status === 'usageLimited' || shouldFire) {
-      const limit = this.deps.getAccountLimit
+      const limit = settlement.accountLimit !== undefined ? settlement.accountLimit : this.deps.getAccountLimit
         ? await this.deps
             .getAccountLimit(
               event.source ?? this.listenerSessions.get(sessionId)?.agentKind ?? state.agentKind,
@@ -2179,6 +2208,9 @@ export class GoalController {
             .catch(() => null)
         : null;
       if (!isCurrentTurn()) return;
+      settlement.accountLimit = limit;
+      const afterLimit = settleAfterLateEdit();
+      if (afterLimit) return afterLimit;
       if (status === 'usageLimited') {
         usageResetAt = limit?.limited ? limit.resetAtMs : null;
         shouldFire = false;
@@ -2219,7 +2251,7 @@ export class GoalController {
         if (!isCurrentTurn()) return;
       }
       if (!isCurrentTurn()) return;
-      const recovered = await this.deps
+      const recovered = settlement.modelGroupRecovered ?? await this.deps
         .tryModelGroupRecovery(sessionId, {
           message: lastReason ?? undefined,
           errorKind: outcome.errorKind,
@@ -2229,6 +2261,9 @@ export class GoalController {
         })
         .catch(() => false);
       if (!isCurrentTurn()) return;
+      settlement.modelGroupRecovered = recovered;
+      const afterRecovery = settleAfterLateEdit();
+      if (afterRecovery) return afterRecovery;
       if (recovered) {
         switchedByModelGroup = true;
         status = 'active';
