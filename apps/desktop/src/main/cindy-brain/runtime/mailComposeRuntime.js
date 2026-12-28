@@ -1633,12 +1633,16 @@ var cindyMail = (function () {
         }
         if (!(edit.additions || []).includes(message.mailAttachment) && !edit.savedAttachments?.has(message.mailAttachment))
           return { ok: false, execution: 'not_executed', message: copy.failed };
+        let handoff = 'pending';
         try {
           await navigator.locks.request("mail-compose:" + key, async () => {
             await mailRecords(function (records) {
-              if (mailEdits.get(key) !== edit || edit.savedAttachments?.has(message.mailAttachment)) return;
+              if (mailEdits.get(key) !== edit) { handoff = 'closed'; return; }
+              if (edit.savedAttachments?.has(message.mailAttachment)) { handoff = 'saved'; return; }
+              if (edit.error) { handoff = 'error'; return; }
+              if (!(edit.additions || []).includes(message.mailAttachment)) { handoff = 'dropped'; return; }
               const current = records[key];
-              if (!current || current.callId !== record.callId || current.state !== 'draft') return;
+              if (!current || current.callId !== record.callId || current.state !== 'draft') { handoff = 'unavailable'; return; }
               const pending = Array.isArray(current.pendingAttachments) ? current.pendingAttachments : [];
               if (!pending.some(a => attachmentKey(a) === attachmentKey(message.mailAttachment)))
                 current.pendingAttachments = [...pending, message.mailAttachment];
@@ -1665,6 +1669,14 @@ var cindyMail = (function () {
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
         if (!liveForAttachment())
+          return { ok: false, execution: 'not_executed', message: copy.failed };
+        if (handoff === 'saved')
+          return { ok: true, accepted: true };
+        if (handoff === 'error') {
+          const currentError = edit.error;
+          return { ok: false, execution: currentError?.execution || 'not_executed', message: currentError?.message || copy.failed };
+        }
+        if (handoff !== 'pending')
           return { ok: false, execution: 'not_executed', message: copy.failed };
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };

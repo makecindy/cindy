@@ -3028,6 +3028,65 @@ test('an attachment pick reconciles a save that starts during failed pending sto
   assert.equal(f.writes.filter((write) => write.send).length, 0);
 });
 
+test('a tool get save failure after the post-render record check rejects the attachment', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let queueGet = false;
+  let getting;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    write: async (request) => {
+      if (request.attachments.some((file) => file.filename === 'race.txt'))
+        return { ok: false, execution: 'not_executed', message: '保存失败' };
+      return null;
+    },
+    sendCard: (card) => {
+      if (queueGet && card.type === 'mail-draft-update' && card.draft?.status === '修改已保留，等待同步') {
+        queueGet = false;
+        getting = f.tool('get');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-get-save-error',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'race.txt', bytes: 8 },
+  });
+  await renderHeld.promise;
+  queueGet = true;
+  heldRender.shift()();
+  await pending;
+  await getting;
+  const receipt = f.receipts.find((item) => item.clickId === 'attach-get-save-error');
+  assert.equal(receipt?.status, 'rejected');
+  assert.match(receipt?.note ?? '', /保存失败/);
+  assert.equal(f.records()['card-call']?.pendingAttachments, undefined);
+  await f.advance(2000);
+  assert.equal(f.current().attachments.some((file) => file.filename === 'race.txt'), false);
+});
+
 test('a rejected attachment admission fails a waiting send', async () => {
   const selectStarted = Promise.withResolvers();
   const releaseSelect = Promise.withResolvers();
