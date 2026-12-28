@@ -11,6 +11,7 @@ import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createComposerClipboardBridge } from './composerClipboard';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
@@ -1215,9 +1216,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   } satisfies SetupMigrationApi,
   botMarket: {
-    list: () => ipcRenderer.invoke('companion-import', 'packages'),
-    invite: (input: import('../shared/botMarket').BotPackageIdentity & { locale?: string }) => ipcRenderer.invoke('companion-import', 'invite-package', input),
-    status: (requestId: string) => ipcRenderer.invoke('companion-import', 'status', requestId),
+    list: () => ipcRenderer.invoke('companion-packages:list'),
+    invite: (input: import('../shared/botMarket').BotPackageIdentity & { locale?: string }) => ipcRenderer.invoke('companion-packages:invite', input),
+    status: (requestId: string) => ipcRenderer.invoke('companion-packages:status', requestId),
   } satisfies import('../shared/botMarket').BotMarketApi,
   companionImport: {
     sources: () => ipcRenderer.invoke('companion-import', 'sources'),
@@ -1231,6 +1232,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   } satisfies CompanionImportApi,
   platform: process.platform,
   accessibilitySupport: createAccessibilitySupportBridge(),
+  composerClipboard: createComposerClipboardBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),
   supportsBetaUpdateChannel: supportsBetaUpdateChannel(process.platform, process.arch),
@@ -2394,6 +2396,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     hasAccountDeletionReceipt: boolean;
     accountDeletionRestored: boolean;
     recoveringSession?: boolean;
+    localSessionBlock?: 'other-instance' | 'unavailable';
   }> => ipcRenderer.invoke('auth:initialize'),
   authGetLoginState: (): Promise<DesktopLoginActionResult> =>
     ipcRenderer.invoke('auth:get-login-state'),
@@ -2956,10 +2959,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setSyncDesktopReplies: (enabled: boolean): Promise<{
       version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-sync-desktop-replies', enabled),
-    chooseWorkingDirectory: (): Promise<{
-      canceled: boolean;
-      state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
-    }> => ipcRenderer.invoke('wechatBot:choose-working-directory'),
+    chooseWorkingDirectory: (): Promise<
+      | {
+          canceled: true;
+          state?: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+        }
+      | {
+          canceled: false;
+          state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
+        }
+    > => ipcRenderer.invoke('wechatBot:choose-working-directory'),
     resetWorkingDirectory: (): Promise<{
       version: 1;
       workingDir: string | null;
@@ -3095,8 +3104,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     version?: string;
     error?: 'manifest_failed' | 'download_failed';
   }> => Promise.resolve({ hasUpdate: false, action: 'none' }),
-  getUpdateStatus: (): Promise<{ status: string; version?: string; errorCode?: string }> =>
-    ipcRenderer.invoke('update-get-status'),
+  getUpdateStatus: (): Promise<{
+    status: string;
+    version?: string;
+    errorCode?: string;
+    downloadingVersion?: string;
+    download?: import('../shared/downloadProgress').DownloadProgress;
+  }> => ipcRenderer.invoke('update-get-status'),
   getAutoUpdateSettings: (): Promise<{
     autoRelaunchOnIdle: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
@@ -3891,6 +3905,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       exists?: boolean;
       error?: string;
     }> => ipcRenderer.invoke('skillhub:has-snapshot', { name }),
+
+    getIdleSkills: (): Promise<import('../shared/idleSkills').IdleSkillsResult> =>
+      ipcRenderer.invoke('skillhub:get-idle-skills'),
 
     getUsageSummary: (params: {
       name: string;
@@ -5803,6 +5820,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('maker:hook-control:set-provider-enabled', { provider, enabled }),
     addProject: (directory: string): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:add-project', { directory }),
+    removeProject: (directory: string): Promise<{ hook: unknown }> =>
+      ipcRenderer.invoke('maker:hook-control:remove-project', { directory }),
     setXCompanion: (botId: string | null, expectedBotId: string | null): Promise<{ hook: unknown }> =>
       ipcRenderer.invoke('maker:hook-control:set-x-companion', { botId, expectedBotId }),
     setProviderCompanion: (
@@ -6364,6 +6383,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:touchUserSend', id, Number.isFinite(atMs) ? atMs : undefined, owner),
       setPinnedCardSummaries: (enabled: boolean): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
+      recap: (
+        request: import('../shared/sessionRecap').SessionRecapRequest,
+      ): Promise<import('../shared/sessionRecap').SessionRecapResult> =>
+        ipcRenderer.invoke('maker:session-recap', request),
       interruptedPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-pending'),
       interruptedAwaitingAnswer: (): Promise<InterruptedAwaitingAnswer[]> =>

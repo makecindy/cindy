@@ -490,10 +490,9 @@ function admitTreeRequest<A>(
   channel: string,
   listener: (event: IpcMainInvokeEvent, args: A) => unknown,
 ): (event: IpcMainInvokeEvent, args: A) => unknown {
-  if (options.hostClientMode !== true) return listener;
   return async (event, args) => {
     assertTrustedAppRendererEvent(event);
-    if (routesToDesktopSsh(channel, args)) {
+    if (options.hostClientMode === true && routesToDesktopSsh(channel, args)) {
       throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} over SSH is not supported in host client mode`);
     }
     return listener(event, args);
@@ -637,7 +636,7 @@ export function registerFileBrowserIpc(): void {
     fetchBigFile: fetchRemoteBigFile,
     fetchSshAbsFile: fetchRemoteSshAbsFile,
     deviceMediaFetch: async (deviceId, url, signal, onProgress) => {
-      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress });
+      return readRemoteDeviceFile(deviceId, url, remoteInvoke, { signal, onProgress, yieldsToReads: true });
     },
     downloadToFile,
     removeRemote: (key) => void removeRemote(key),

@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
+import { getDataOwnerLifetime } from './appSessionState';
 import { createLogger } from './logger';
 import { parseGroupThreadLink } from '../shared/groupThreadLink';
-import { buildSessionDeepLink } from './sessionDeepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkValue } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
 import { restoreOpenFolderArgument } from './openFolderArgument';
 import { isValidGhostId } from '../shared/ghost';
@@ -149,13 +150,7 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     return { type: 'settings', tab: 'remote-control', focusDeviceId: rawValue };
   }
   if (type === 'session') {
-    const messageClientId = parseSessionQueryParam(rawValue, 'message');
-    const deviceId = parseSessionQueryParam(rawValue, 'device');
-    return {
-      type: 'session', id: decoded,
-      ...(messageClientId ? { messageClientId } : {}),
-      ...(deviceId ? { deviceId } : {}),
-    };
+    return parseSessionDeepLinkValue(decoded, rawValue);
   }
   if (type === 'project') {
     return { type: 'project', workingDir: decoded };
@@ -241,28 +236,7 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
   return null;
 }
 
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
-  const hashIdx = rawValue.indexOf('#');
-  const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
-  const queryIdx = noHash.indexOf('?');
-  if (queryIdx < 0) return null;
-  const query = noHash.slice(queryIdx + 1);
-  for (const pair of query.split('&')) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx <= 0 || pair.slice(0, eqIdx) !== key) continue;
-    const rawParam = pair.slice(eqIdx + 1);
-    if (!rawParam) return null;
-    try {
-      const decoded = decodeURIComponent(rawParam);
-      return decoded || null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-export { buildAskDeepLink, buildSessionDeepLink };
+export { buildAskDeepLink, buildSessionDeepLink, buildSessionMessageDeepLink };
 
 export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: string): string {
   const separator = sessionKey.indexOf('::');
@@ -271,15 +245,6 @@ export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: s
   return buildSessionDeepLink(sessionId, {
     deviceId: deviceId === 'local' ? localDeviceId : deviceId,
   });
-}
-
-export function buildSessionMessageDeepLink(
-  sessionId: string,
-  messageClientId: string,
-  opts?: { deviceId?: string | null },
-): string {
-  const device = opts?.deviceId ? `&device=${encodeURIComponent(opts.deviceId)}` : '';
-  return `${URL_PREFIX}session/${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
 }
 
 function strictEncodeURIComponent(value: string): string {
@@ -299,10 +264,12 @@ export function buildFocusDeepLink(source: string): string {
 
 let pendingDeepLink: DeepLinkPayload | null = null;
 let pendingDeepLinkOwner: DataOwnerBroadcastScope | undefined;
+let mainLayoutOwnerLifetime = -1;
 const pendingChatInvitations: Array<Extract<DeepLinkPayload, { type: 'chat-invite' | 'chat-invite-malformed' | 'public-group' }>> = [];
 let mainWindowRef: BrowserWindow | null = null;
 
 export function setDeepLinkMainWindow(win: BrowserWindow | null): void {
+  if (win !== mainWindowRef) mainLayoutOwnerLifetime = -1;
   mainWindowRef = win;
 }
 
@@ -488,6 +455,11 @@ function safeDeepLinkLog(payload: DeepLinkPayload) {
   return payload.type === 'chat-invite' || payload.type === 'shared-task-join' || payload.type === 'provider-share-join' || payload.type === 'local-plugin-share' || payload.type === 'gift-card' ? { type: payload.type } : payload;
 }
 
+function waitsForMainLayout(payload: DeepLinkPayload, owner?: DataOwnerBroadcastScope): boolean {
+  if (owner || (payload.type !== 'session' && payload.type !== 'project' && payload.type !== 'settings')) return false;
+  return getDataOwnerLifetime() !== mainLayoutOwnerLifetime;
+}
+
 function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: DataOwnerBroadcastScope): void {
   if (payload.type === 'focus') {
     if (shouldFocus) focusMainWindow();
@@ -495,7 +467,8 @@ function dispatchDeepLink(payload: DeepLinkPayload, shouldFocus = true, owner?: 
   }
   const win = mainWindowRef;
   const windowReady = win && !win.isDestroyed() && win.webContents
-    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading());
+    && !(win.webContents.isLoadingMainFrame?.() ?? win.webContents.isLoading())
+    && !waitsForMainLayout(payload, owner);
   if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
     if (!pendingChatInvitations.some(invitation => invitation.type === payload.type
       && (payload.type === 'chat-invite-malformed' || (invitation.type === 'chat-invite' && payload.type === 'chat-invite' && invitation.token === payload.token)
@@ -534,6 +507,7 @@ export function takePendingDeepLinkFromRenderer(
   if (!mainWindowRef || mainWindowRef.isDestroyed()
     || event.sender !== mainWindowRef.webContents
     || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return null;
+  mainLayoutOwnerLifetime = getDataOwnerLifetime();
   return takePendingDeepLink();
 }
 

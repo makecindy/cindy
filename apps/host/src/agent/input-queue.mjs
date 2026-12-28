@@ -1,4 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
+import { invalidateShownCards } from '../../../desktop/src/main/git-context/shownCards.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { applyMonotonicSessionClearBoundary, captureSessionClearCommit } from './session-clear-boundary.js';
 import { resolveClearSessionBoundary, tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
@@ -19,6 +20,7 @@ import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionR
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
+import { isAcpToolFreeTurnUnsupportedError } from '../../../desktop/src/shared/inputError.ts';
 import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
@@ -58,6 +60,7 @@ import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/se
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { botGroupRuntimeFailureCode, isReadOnlyEngineUnsupportedError } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -707,9 +710,14 @@ export function createInputQueue(deps) {
         const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
         return run ? withGroupInput(id, run, send) : send();
       },
-      onGroupDispatchRejected(id, item) {
+      onGroupDispatchRejected(id, item, error, queueHead) {
+        const failure = error ?? coordinator.getProjection(id).error;
+        const unsupported = item.toolsDisabled && isAcpToolFreeTurnUnsupportedError(failure);
+        if (queueHead && (!unsupported || !getGroupRun(id, item.clientId) || !coordinator.discardRejectedInput(id, item))) return;
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
-          resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
+          resultText: '', failureCode: botGroupRuntimeFailureCode(failure), undispatched: true,
+          readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure),
+          ...(unsupported ? { capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } : {}) });
       },
       mayStartQueuedDispatch,
       assertQueuedDispatchAllowed,
@@ -1180,7 +1188,7 @@ export function createInputQueue(deps) {
             coordinator.cancelUsageLimitWait(id);
             await cancelStartupWait(id, assertWritable);
             assertOwner();
-            return coordinator.getProjection(id);
+            return project(coordinator.getProjection(id));
           },
           clearSession: (id, clearedAt) => api.clearSession(id, clearedAt, request),
           compactInput: (id, options, userName) => api.compactInput(id, options, userName, request),
@@ -1611,6 +1619,7 @@ export function createInputQueue(deps) {
       readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
         ? executor.readErrorBinding(id, instance) : undefined,
       accountSelectionReplay: (id, clientId) => coordinator.accountSelectionReplay(id, clientId),
+      scheduledQuotaOrigin: (id, clientId) => coordinator.scheduledQuotaOrigin(id, clientId),
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {
@@ -2043,6 +2052,10 @@ export function createInputQueue(deps) {
             }
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
+            }
+            if (handoff?.delivery === 'steer' && !handoffSteerFallbackReason
+              && (coordinator.shouldQueueNewTurn(id) || !mayStartQueuedDispatch(id))) {
+              handoffSteerFallbackReason = 'INPUT_BOUNDARY_BUSY';
             }
             pausedBeforeWrite = pauseForWrite(id);
             handoff?.onQueueAcceptanceStarted?.();
@@ -3036,6 +3049,8 @@ export function createInputQueue(deps) {
       drainingHold = null;
     }
     if (!sameHold()) return false;
+    const database = getCurrentDbClientSnapshot();
+    if (database) invalidateShownCards(database.client);
     deps.beforeProfileReopen?.();
     profileHold = null;
     runtime = createRuntime();

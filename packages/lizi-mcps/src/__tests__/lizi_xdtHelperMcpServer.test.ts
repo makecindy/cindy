@@ -1297,6 +1297,7 @@ describe("cindy_helper MCP server", () => {
       const matchingEntries = topLevelTools.tools.filter((tool) => tool.description?.includes("send_to_session"));
       expect(matchingEntries.map((tool) => tool.name)).toEqual(["list_tools", "call_tool"]);
       expect(matchingEntries[0].description).toContain("仅本机");
+      expect(matchingEntries[1].description).not.toContain("可带 device");
       const list = async (args: Record<string, string>) => parsePayload(
         await client.callTool({ name: "list_tools", arguments: args }),
       );
@@ -2431,6 +2432,27 @@ it.each(['default', 'bot-main'] as const)('discovers controls from the root and 
       expect(settings).toHaveBeenCalledTimes(1);
     } finally { await client.close(); await server.close(); }
   }
+});
+
+it('在协同任务的静默操作摘要中保留最后一步和最终交付前恢复提醒的指引', async () => {
+  const ctx = { agentKind: 'acp', workingDir: '/fixture', sessionId: 'lead' };
+  const server = createXdtHelperMcpServer({
+    turnNotification: { setCurrentTurnNotification: vi.fn() },
+  }, { ...ctx, agentKind: 'claude-code', getSessionContext: () => ctx });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'turn-notification-discovery', version: '1' });
+  await Promise.all([server.connect(st), client.connect(ct)]);
+  try {
+    const search = parsePayload(await client.callTool({ name: 'list_tools', arguments: { query: 'silence_current_turn' } }));
+    const [item] = search.items as Array<{ key: string; next: { tool: string; args: Record<string, unknown> } }>;
+    expect(item!.key).toBe('tasks.turn-notification');
+    const detail = parsePayload(await client.callTool({ name: item!.next.tool, arguments: item!.next.args }));
+    const { operations } = detail.control as { operations: Array<{ name: string; description: string }> };
+    const silence = operations.find(op => op.name === 'silence_current_turn')!;
+    expect(silence.description).toMatch(/最终交付.*notify_current_turn 恢复提醒/);
+    expect(silence.description).toMatch(/最后一步/);
+    expect(silence.description).toMatch(/Lead.*Worker.*提前静默/);
+  } finally { await client.close(); await server.close(); }
 });
 
 it('keeps the control directory compact and reports gaps and invalid continuations', async () => {

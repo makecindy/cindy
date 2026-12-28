@@ -35,7 +35,7 @@ import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
 import { ComposerFolderTransfers, useComposerFolderTransfers } from './ComposerFolderTransfers';
-import type { PendingFolder } from '@/hooks/useAttachments';
+import type { PendingFolder, UseAttachmentsReturn } from '@/hooks/useAttachments';
 import { FullAccessConfirmContent } from './FullAccessConfirmContent';
 import { useEditor, EditorContent } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -326,6 +326,7 @@ import {
   replacePastedTextChipWithPlainText,
   type PastedTextChipAttrs,
 } from './PastedTextChipNode';
+import { ComposerClipboardOrigin } from './ComposerClipboardOrigin';
 import { QuickStartPillMark } from './QuickStartPillMark';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
@@ -501,6 +502,8 @@ import {
   type SessionFavoriteAnchor,
 } from '@/state/favoriteAnchorMemory';
 import {
+  clearSkipDraftMoveOnStorageKeyChange,
+  consumeSkipDraftMoveOnStorageKeyChange,
   getDraft,
   patchVendorPrefs,
   patchVendorPrefsFromTaskModelSwitch,
@@ -557,6 +560,7 @@ import {
   type ComposerLongPressVoiceGesture,
 } from '@/voice-input/composerLongPressGesture';
 import { COMPOSER_ATTACHMENT_MIME, composerAttachmentDropError, isComposerAttachmentDrag } from '@/lib/composerDrop';
+import { resolveOwnComposerHtml } from '@/lib/composerClipboardOrigin';
 import { COMPOSER_MENTION_MIME, decodeComposerMentionPayload } from '@/lib/composerMentionDrag';
 import { createWorkLouderCodexVoiceGesture } from '@/lib/workLouderCodexVoiceGesture';
 import { appendMentionChip } from './mentionChipInsertion';
@@ -565,7 +569,7 @@ import { readSessionProviderGroup } from '@/features/provider-group/sessionProvi
 import { providersSettingsPath } from '@/features/provider-share/providerShareNavigation';
 import { openRemoteDeviceSettings } from '@/features/cc-agent/sidebar/remoteScheduleNavigation';
 import { makerApiFor, makerApiForDevice, makerApiForSticky, subscribeRemoteCredentialSwitchOutcome } from '@/lib/makerTransport';
-import { SESSION_LINK_DROP_MIME } from '@/lib/sessionLinkDrop';
+import { readSessionLinkDrop } from '@/lib/sessionLinkDrop';
 
 const log = createLogger('ChatInput');
 const perfLog = createLogger('perf/session-switch');
@@ -739,6 +743,7 @@ interface ChatInputProps {
     pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
+    captureFilePicker?: UseAttachmentsReturn['captureFilePicker'];
     addClipboardImage: (blob: Blob) => Promise<void>;
     rejections: { id: string; message: string }[];
     dismissRejection: (id: string) => void;
@@ -1464,6 +1469,7 @@ export function ChatInput({
     deviceLinkDeviceId,
   });
   const suggestionFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingFilePicker = useRef<ReturnType<UseAttachmentsReturn['captureFilePicker']> | null>(null);
 
   const syntheticAtAnchorRef = useRef<number | null>(null);
   const syntheticAtRangeEndRef = useRef<number | null>(null);
@@ -1610,10 +1616,7 @@ export function ChatInput({
     initialPermissionMode ?? localVendorDefaults.permissionMode;
 
   const currentSessionIdRef = useRef(sessionId);
-  const [makePreflight, setMakePreflight] = useState<
-    Omit<CindyMakePreflightProps, 'onOpenChange'> | null
-  >(null);
-  useEffect(() => setMakePreflight(null), [sessionId]);
+  const [makePreflight, setMakePreflight] = useState<CindyMakePreflightProps | null>(null);
   currentSessionIdRef.current = sessionId;
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(
     initialProviderId ?? null,
@@ -2153,6 +2156,7 @@ export function ChatInput({
       MentionChipNode,
       ComposerQuoteNode,
       PastedTextChipNode,
+      ComposerClipboardOrigin,
       WindowsSelectionReplacement.configure({
         enabled: window.electronAPI.platform === 'win32',
       }),
@@ -2294,7 +2298,8 @@ export function ChatInput({
         const text = event.clipboardData?.getData('text/plain');
         const html = event.clipboardData?.getData('text/html');
 
-        if (html && htmlCarriesOwnChipMarkup(html)) return false;
+        const carriesChips = !!html && htmlCarriesOwnChipMarkup(html);
+        if (carriesChips && resolveOwnComposerHtml(html) !== null) return false;
 
         if (text && isLongPasteText(text)) {
           event.preventDefault();
@@ -2371,10 +2376,10 @@ export function ChatInput({
           }
           return true;
         }
-        return text ? handleComposerTextPaste(view, text, html, slice) : false;
+        return text ? handleComposerTextPaste(view, text, html, carriesChips ? Slice.empty : slice) : false;
       },
       handleDrop(_view, event) {
-        if (event.dataTransfer?.getData(SESSION_LINK_DROP_MIME).trim()) {
+        if (readSessionLinkDrop(event.dataTransfer)) {
           event.preventDefault();
           return true;
         }
@@ -2775,7 +2780,7 @@ export function ChatInput({
   const insertSessionLinkDrop = useCallback(
     (e: ReactDragEvent<HTMLElement>): boolean => {
       if (!editor || editor.isDestroyed) return false;
-      const href = e.dataTransfer.getData(SESSION_LINK_DROP_MIME).trim();
+      const href = readSessionLinkDrop(e.dataTransfer);
       if (!href) return false;
       const at = lastComposerSelectionFromRef.current ?? editor.state.selection.from;
       appendMentionChip(editor, pastedSessionChipAttrs({ href, label: null }), { at });
@@ -3826,6 +3831,9 @@ export function ChatInput({
     const storageKeyFocusAnchor = document.activeElement;
     if (prevEditorKey === storageKey) {
       storageKeyTransitionRecoveryRef.current = null;
+      if (!hasHydratedRef.current && moveDraftOnStorageKeyChangeRef.current) {
+        clearSkipDraftMoveOnStorageKeyChange();
+      }
       if (storageKey !== undefined) {
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
@@ -3948,6 +3956,7 @@ export function ChatInput({
 
     const movedToNextDraft =
       moveDraftOnStorageKeyChangeRef.current &&
+      !consumeSkipDraftMoveOnStorageKeyChange() &&
       !pendingStopAndSend &&
       !voiceInputBusyRef.current &&
       prevEditorKey !== undefined &&
@@ -4277,6 +4286,7 @@ export function ChatInput({
     subscribeDataOwnerGeneration,
     getDataOwnerGeneration,
   );
+  useEffect(() => setMakePreflight(null), [sessionId, storageKey, slashOwnerGeneration, deviceLinkDeviceId]);
   const slashCommandContextKey = JSON.stringify([
     slashOwnerGeneration.dataOwnerId,
     slashOwnerGeneration.generation,
@@ -4580,6 +4590,11 @@ export function ChatInput({
       }
       const remoteDeviceId =
         deviceLinkDeviceId ?? (sessionId ? getSessionDeviceId(sessionId) : undefined);
+      if (isSharedTaskPeer(remoteDeviceId)) {
+        atScanSeqRef.current += 1;
+        setAtState({ kind: 'ready', items: [], truncated: false });
+        return;
+      }
       const normalizedQuery = query?.trim() ?? '';
       if (remoteDeviceId && !workingDir?.trim() && !normalizedQuery) {
         atScanSeqRef.current += 1;
@@ -5379,6 +5394,7 @@ export function ChatInput({
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
+      if (makePreflight) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
           (!(await waitForFolders()) || editor.isDestroyed)) return;
@@ -5538,6 +5554,7 @@ export function ChatInput({
               editorStorageKey: storageKeyForDraftRef.current,
               sourceStorageKey,
             });
+          const submittedDoc = editor.state.doc;
           const makeResult = await tryStartCindyMakeCommand({
             text: editorText,
             commands: slashCommandsReady ? mergedCommands : null,
@@ -5571,16 +5588,27 @@ export function ChatInput({
             return;
           }
           if (makeResult.kind === 'started' || makeResult.kind === 'preflight') {
-            isRestoringRef.current = true;
-            try {
-              editor.commands.clearContent(true);
-            } finally {
-              isRestoringRef.current = false;
-            }
-            historyIndexRef.current = -1;
-            hydratedHistoryDocumentRef.current = null;
-            draftRef.current = null;
-            if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+            const clearSubmittedDraft = () => {
+              if (
+                !isMakeSourceCurrent() ||
+                currentSessionIdRef.current !== sourceSessionId ||
+                editor.state.doc !== submittedDoc ||
+                latestAttachmentsRef.current.length ||
+                browserCommentsRef.current.length ||
+                (sourceStorageKey && getComposerDraft(sourceStorageKey)?.quotes?.length)
+              ) return;
+              isRestoringRef.current = true;
+              try {
+                editor.commands.clearContent(true);
+              } finally {
+                isRestoringRef.current = false;
+              }
+              historyIndexRef.current = -1;
+              hydratedHistoryDocumentRef.current = null;
+              draftRef.current = null;
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
+            };
+            if (makeResult.kind === 'started') clearSubmittedDraft();
             if (makeResult.kind === 'preflight') {
               const {
                 agentKind,
@@ -5592,6 +5620,11 @@ export function ChatInput({
                 planModeEnabled,
               } = makeResult.createOptions ?? {};
               setMakePreflight({
+                onOpenChange: (open, result) => {
+                  if (open) return;
+                  if (result === 'created') clearSubmittedDraft();
+                  setMakePreflight(null);
+                },
                 request: makeResult.request,
                 sessionId: sourceSessionId,
                 createOptions: {
@@ -6204,6 +6237,7 @@ export function ChatInput({
       disabled,
       sendBlocked,
       sessionModelLoading,
+      makePreflight,
       bindReviewAction,
       waitForFolders,
       folderTransfers.hasPending,
@@ -9251,10 +9285,7 @@ export function ChatInput({
           ? { key: pluginCompletionKey, trigger: trigger.kind === 'at' ? '@' : '/', query: trigger.query, from: trigger.from } satisfies PluginUiCompletionRequest
           : null} />}
       {makePreflight && makePreflight.sessionId === sessionId && (
-        <CindyMakePreflightDialog
-          {...makePreflight}
-          onOpenChange={(open) => !open && setMakePreflight(null)}
-        />
+        <CindyMakePreflightDialog {...makePreflight} />
       )}
       {planModeEntry && planModeEnabled && (
         <div className="-mb-2 w-full">
@@ -9705,10 +9736,13 @@ export function ChatInput({
                     multiple
                     disabled={composerMutationLocked}
                     className="hidden"
+                    onClick={() => { pendingFilePicker.current = attachmentState.captureFilePicker?.() ?? addFiles; }}
                     onChange={(event) => {
+                      const receive = pendingFilePicker.current ?? addFiles;
+                      pendingFilePicker.current = null;
                       const files = Array.from(event.currentTarget.files ?? []);
                       event.currentTarget.value = '';
-                      if (files.length > 0) void addFiles(files);
+                      if (files.length > 0) void receive(files);
                     }}
                   />
                 )}

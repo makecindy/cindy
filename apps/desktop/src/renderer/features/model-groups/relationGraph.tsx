@@ -777,6 +777,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       providerLabel: string,
       agentDeviceId: string | undefined,
       scope: EdgeQuotaScope = {},
+      allowRemoteCredits = false,
     ): { reason?: string; resetAtMs: number | null } => {
       if (account.apiKey) return { resetAtMs: null };
       if (account.status === 'signed-out') return { reason: t('modelGroups.settings.notConnected'), resetAtMs: null };
@@ -794,6 +795,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         matchOptions,
         allowLocalCredits: !agentDeviceId,
       });
+      if (allowRemoteCredits) return { resetAtMs };
       return resetAtMs === null
         ? { resetAtMs: null }
         : { reason: quotaResetText(resetAtMs, t, now, locale), resetAtMs };
@@ -1177,6 +1179,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     const addRemoteAccounts = (
       from: string, agentDeviceId: string, providerId: string, providerLabel: string,
       location?: string, allOff = false, iconDataUrl?: string, scope?: EdgeQuotaScope,
+      allowRemoteCredits = false,
     ): Landing => {
       const listed = (remotePools.get(remoteAccountPoolKey({ deviceId: agentDeviceId, providerId }))?.accounts ?? [])
         .map((account, index) => ({ account, index }))
@@ -1200,7 +1203,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const cell = (account.accountKey ? sameLogin.get(account.accountKey) : undefined) ?? own;
         if (account.accountKey && cell === own) sameLogin.set(account.accountKey, own);
         const paused = allOff || !!account.paused;
-        const quota = !paused ? accountEdgeUnavailable(account, providerId, providerLabel, agentDeviceId, scope) : { resetAtMs: null };
+        const quota = !paused
+          ? accountEdgeUnavailable(account, providerId, providerLabel, agentDeviceId, scope, allowRemoteCredits)
+          : { resetAtMs: null };
         const node = leaf(from, cell.key, cell.make, paused, quota.reason);
         if (cell !== own && !cell.deviceId && location) {
           const devices = locations.get(node.id) ?? new Map<string | null, string>([[null, t('providerGroup.member.local')]]);
@@ -1361,6 +1366,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       };
       return { drawn: false, read: summary.usableNowPercent != null };
     };
+    const remoteCreditsAllowedNodes = new Set<string>();
     const addRemoteLanding = (node: MapNode, candidate: CandidateRef): Landing => {
       if (!candidate.agentDeviceId) return { drawn: false, read: false };
       const names = namesOf(candidate);
@@ -1371,12 +1377,17 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         deviceId: candidate.agentDeviceId, providerId: candidate.providerId,
       }));
       if (groupMembers) return settleRemoteGroup(node, candidate, groupMembers);
+      let allowRemoteCredits = false;
       if (isSameAccountRemoteOpenAiSubscription(candidate.agentDeviceId, names.provider)) {
         const pool = remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }));
         const model = node.provider ? scopedModel?.id : candidate.model;
-        const quota = codexSourceQuota(singleRemoteCreditsAccount(names.provider, pool), model, now);
+        const single = singleRemoteCreditsAccount(names.provider, pool);
+        const quota = codexSourceQuota(single, model, now);
         node.remoteCredits = quota?.credits ?? null;
         node.subscriptionQuota = quota;
+        allowRemoteCredits = !candidate.accountId
+          && remoteCreditsAllowedNodes.has(node.id)
+          && Boolean(single && pool?.configured && (single.status === 'ready' || single.status === 'limited') && quota?.credits);
       }
       return addRemoteAccounts(
         node.id,
@@ -1387,6 +1398,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         false,
         names.pluginEngine?.iconDataUrl,
         scope,
+        allowRemoteCredits,
       );
     };
     const addConnections = (from: string, groupId: string, groupName: string, items: readonly ProviderGroupMember[], scope?: EdgeQuotaScope): Landing => {
@@ -1505,6 +1517,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const merged = candidate.merged && owners.has(candidate.merged.id) ? candidate.merged : null;
         const to = merged ? reference({ ...candidate, merged }) : source(candidate);
         if (!placed.has(to)) placed.set(to, placed.size);
+        if (!candidate.off && !merged && candidate.agentDeviceId && !candidate.accountId && candidate.allowCredits === true) {
+          remoteCreditsAllowedNodes.add(to);
+        }
         list.push({ from: id, to, off: candidate.off, unavailable: candidate.off ? undefined : input.availability?.candidate(route, candidate, { resolveAccount }) || undefined });
       }
       return { id, kind: 'route', name: route.name, open: () => onOpenRoute(route.id), openLabel: t('modelGroups.overview.openRoute', { name: route.name }) };
@@ -1625,6 +1640,9 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             ...(memberModels.length > 0 ? { quotaModels: memberModels } : {}),
             ...(geminiScoped ? { geminiScope: true } : {}),
           });
+        }
+        if (!off.has(sourceKey) && candidate.agentDeviceId && !candidate.accountId && candidate.allowCredits === true) {
+          remoteCreditsAllowedNodes.add(memberId);
         }
         list.push({ from: id, to: memberId, off: off.has(sourceKey), unavailable: off.has(sourceKey) ? undefined : input.availability?.source(candidate, { resolveAccount, models: nativeModels }) || undefined });
       }
