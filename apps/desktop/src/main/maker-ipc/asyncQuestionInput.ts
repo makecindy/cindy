@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Maker, Session, SendOrigin, AskUserQuestionImageAttachment } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice } from '../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { stampMobileClientOrigin } from './mobileClientPromptNote.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from './queuedInputOrigin.js';
@@ -70,8 +70,9 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    if (!sharedTask && (channelAnswer ? isOwnerChannelQuestionAnswer(origin)
-      : rendererInput || remote || origin?.surface !== 'im' || isOwnerDirectImOrigin(origin))) noteUserAnswer(session.id, item.clientId);
+    const ownDevice = rendererInput || readDeviceLinkModelSelectionOrigin() === 'owner';
+    if (!sharedTask && (ownDevice || (channelAnswer ? isOwnerChannelQuestionAnswer(origin)
+      : origin?.surface !== 'im' || isOwnerDirectImOrigin(origin)))) noteUserAnswer(session.id, item.clientId);
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
       const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),

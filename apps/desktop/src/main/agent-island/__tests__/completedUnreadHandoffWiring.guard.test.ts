@@ -48,7 +48,8 @@ describe('completed unread handoff wiring', () => {
 
   it('tracks a card answer only when the owner gives it, before it is delivered', () => {
     const dispatcher = readFileSync(new URL('../../maker-ipc/asyncQuestionInput.ts', import.meta.url), 'utf8');
-    const track = dispatcher.indexOf("if (!sharedTask && (channelAnswer ? isOwnerChannelQuestionAnswer(origin)\n      : rendererInput || remote || origin?.surface !== 'im' || isOwnerDirectImOrigin(origin))) noteUserAnswer(session.id, item.clientId);");
+    expect(dispatcher).toContain("const ownDevice = rendererInput || readDeviceLinkModelSelectionOrigin() === 'owner';");
+    const track = dispatcher.indexOf("if (!sharedTask && (ownDevice || (channelAnswer ? isOwnerChannelQuestionAnswer(origin)\n      : origin?.surface !== 'im' || isOwnerDirectImOrigin(origin)))) noteUserAnswer(session.id, item.clientId);");
     expect(track).toBeGreaterThan(0);
     expect(track).toBeLessThan(dispatcher.indexOf('inputCoordinator.steerControlInput('));
     expect(dispatcher.match(/noteUserAnswer\(/g)).toHaveLength(2);
