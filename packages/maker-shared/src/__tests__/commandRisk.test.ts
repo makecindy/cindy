@@ -11,6 +11,52 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "bash -c 'n=1; eval \"${!n}\"' _ 'true; git push'", "bash -c 'n=1; eval \"${!n}\"' _ 'git push'",
+    "bash -c 'n=2; eval \"${!n}\"' _ ok 'rm -rf dist'", "bash -c 'eval \"${!#}\"' _ ok 'sudo a'",
+    "bash -c 'n=0; eval \"${!n}\"' 'git push'", "bash -c 'n=1; git \"${!n}\"' _ push",
+    "bash -c 'n=1; rm \"${!n}\" dist' _ -rf", "bash -c 'for x; do eval \"$x\"; done' _ 'true; git push'",
+    "bash -c 'for x\ndo eval \"$x\"; done' _ 'git push'", "zsh -c 'n=1; eval \"${(P)n}\"' _ 'true; git push'",
+    "zsh -c 'eval \"$argv[1]\"' _ 'git push'", "bash -c 'n=1; eval \"\\$$n\"' _ 'true; git push'",
+    "bash -c 'shopt -s extdebug; \"${BASH_ARGV[0]}\"' _ 'git push'",
+    "bash -c \"n=1; eval '\\$'$n\" _ 'true; git push'",
+  ])('retains arguments referenced through indirect expansion: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "bash -c 'n=HOME; echo \"${!n}\"'", "bash -c 'n=1; echo \"${!n}\"' _ 'hello world'",
+    "bash -c 'n=1; eval \"${!n}\"' _ 'echo ok'", "bash -c 'for x in a b; do echo \"$x\"; done' _ 'git push'",
+    "bash -c 'echo \"$foo\"' _ 'git push'", "bash -c 'echo $$' _ 'git push'",
+    "zsh -c 'echo \"${(U)foo}\"' _ 'git push'",
+  ])('leaves safe or unreferenced indirect expansions alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$line" =~ ^(sudo)$ ]]', '[[ "$line" =~ ^(git push)$ ]]', '[[ "$line" =~ ^(rm -rf)$ ]]',
+    '[[ "$line" =~ ^(foo|sudo)$ ]]', '[[ "$line" =~ ^[[:space:]]*(sudo|pkill)$ ]]',
+    '[[ "$line" =~ (]]|sudo) ]]', '[[ "$line" == @(sudo|pkill) ]]',
+    '[[ ( "$a" == 1 && "$line" =~ ^(sudo)$ ) ]]', '[[ ( "sudo" == "$a" ) || ( "pkill" == "$b" ) ]]',
+    '[[("$line" =~ ^(sudo)$)]]', 'if [[ "$line" =~ ^(sudo)$ ]]; then echo ok; fi',
+    'if ! [[ "$line" =~ ^(sudo)$ ]]; then echo ok; fi',
+    '[[ "$a" == 1 &&\n  # comment ]]\n  "$line" =~ ^(sudo)$ ]]',
+    '[[ "$line" =~ ^(foo|sudo$(printf \'%s\' ok))$ ]]', "bash -c '[[ \"$line\" =~ ^(sudo)$ ]]'",
+  ])('excludes conditional regex groups from executable commands: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$line" =~ ^($(git push))$ ]]', '[[ "$line" =~ ^(`git push`)$ ]]',
+    '[[ "$(sudo a)" =~ ^ok$ ]]', '[[ -e <(sudo a) ]]', '[[ -e >(sudo a) ]]',
+    '[[ "$line" =~ <(sudo a) ]]', '[[ "$line" =~ ^(sudo)$ ]] && sudo a',
+    '[[ "$line" =~ ^(sudo)$ ]];git push', 'if [[ "$line" =~ ^(sudo)$ ]]; then rm -rf dist; fi',
+    '[[ "$line" =~ ^(sudo)$\nrm -rf dist', "[[ \"$line\" =~ ^($(eval 'true; git push'))$ ]]",
+    "bash <<'EOF' && [[ \"$a\" == 1\nrm -rf x\nEOF\n\"$b\" == 2 ]]",
+  ])('checks executable commands inside and after conditional expressions: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     "bash -c 'true' \"$(eval 'true; git push')\"", "bash -c 'true' `eval 'true; git push'`",
     "bash -c 'true' <(eval 'true; git push')", "bash -c true >(eval 'git push')",
     "bash -c true 'ignored' \"$(eval 'git push')\"", "bash -c true \"$(echo $(eval 'true; git push'))\"",
@@ -290,6 +336,10 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['indirect expansions', "bash -c '" + '${!'.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
+    ['zsh indirect flags', "zsh -c '" + '${(P)'.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
+    ['repeated zsh indirect flags', "zsh -c '${(" + 'P'.repeat(50_000) + "' _ x"],
+    ['conditional regex groups', '[[ "$x" =~ ^(sudo|pkill)$ ]] && '.repeat(6_000) + 'true'],
     ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
     ['case arms', 'case x in\n' + 'foo|sudo) echo ok ;;\n'.repeat(10_000) + 'esac'],
     ['unused substitutions', 'bash -c true ' + '"$(echo ok)" '.repeat(15_000)],
