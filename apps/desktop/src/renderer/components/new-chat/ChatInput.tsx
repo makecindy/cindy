@@ -6988,7 +6988,20 @@ export function ChatInput({
       const hasVerifiedUsage = trustedContextTokens !== undefined;
       const acceptedWindow = stagingSameAgentSelection && hasVerifiedTargetWindow && hasVerifiedUsage
         ? targetContextWindow! : true;
+      const showUnverifiedWindowReason = () => {
+        toast.error(
+          t(
+            !hasVerifiedTargetWindow
+              ? 'ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
+              : !hasVerifiedWindows
+                ? 'ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN'
+                : 'ipcError.MODEL_CONTEXT_USAGE_UNKNOWN',
+          ),
+          { duration: 5000 },
+        );
+      };
       if (requireDestructiveConfirmation && (!hasVerifiedTargetWindow || !hasVerifiedUsage)) {
+        showUnverifiedWindowReason();
         return false;
       }
       if (
@@ -7010,7 +7023,10 @@ export function ChatInput({
       ) {
         return acceptedWindow;
       }
-      if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;
+      if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) {
+        showUnverifiedWindowReason();
+        return false;
+      }
       if (!requireDestructiveConfirmation && (!trustedContextTokens || trustedContextTokens <= 0)) {
         return acceptedWindow;
       }

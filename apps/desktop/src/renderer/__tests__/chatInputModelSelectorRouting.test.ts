@@ -276,7 +276,12 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(legacyPiGuard, zeroUsagePass)).toContain('return false;');
     expect(sshHostGuard).toBeGreaterThan(-1);
     expect(sshHostGuard).toBeLessThan(catalogTargetResolution);
-    expect(guard).toContain('if (remoteHostId && (!hasVerifiedWindows || !hasVerifiedUsage)) return false;');
+    expect(guard).toMatch(
+      /if \(remoteHostId && \(!hasVerifiedWindows \|\| !hasVerifiedUsage\)\) \{\s*showUnverifiedWindowReason\(\);\s*return false;\s*\}/,
+    );
+    expect(guard).toContain('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+    expect(guard).toContain('ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN');
+    expect(guard).toContain('ipcError.MODEL_CONTEXT_USAGE_UNKNOWN');
     expect(remoteGuard).toBeLessThan(remoteBlock);
     const shrinkGate = guard.slice(remoteGuard, remoteBlock);
     expect(shrinkGate).toContain('targetContextWindow >= currentContextWindow');

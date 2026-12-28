@@ -2454,10 +2454,14 @@ describe('Claude Code model picker during a running turn', () => {
     makerChatStore.purgeSession(sessionId);
   });
 
-  async function openPicker(remoteHostId: string | null, contextWindow: number) {
+  async function openPicker(
+    remoteHostId: string | null,
+    contextWindow: number,
+    provider: ProviderView = codeagentClaudeProvider(),
+  ) {
     h.renderRealModelSelector = true;
     h.remoteStatus = 'error';
-    h.localProviders = [codeagentClaudeProvider()];
+    h.localProviders = [provider];
     makerChatStore.__applyStatusUpdateForTest(sessionId, {
       sessionId, status: 'Working', isRunning: true, tokenUsage: 0, contextTokens: 5_000, contextWindow,
     });
@@ -2503,6 +2507,41 @@ describe('Claude Code model picker during a running turn', () => {
     h.setModel.mockResolvedValueOnce({ deferred: true, superseded: false });
     await checkDeferredChoice('builder', contextWindow);
     expect(h.setModel.mock.calls.map(call => call.slice(0, 3))).toEqual([[sessionId, target, 'codeagent']]);
+  });
+
+  function codeagentProviderWith(models: ReturnType<typeof sshModel>[]): ProviderView {
+    return {
+      ...sshProvider('codeagent', models, 'claude-code'),
+      name: 'Remote Codeagent',
+      source: 'user',
+    };
+  }
+
+  it('explains the blocked switch over SSH when the running session\'s current window is unknown', async () => {
+    const provider = codeagentProviderWith([sshModel(target, { name: 'Claude Sonnet 4.6', contextWindow: 200_000 })]);
+    const { trigger, option } = await openPicker('builder', 0, provider);
+    expect(option.getAttribute('aria-disabled')).not.toBe('true');
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'error', message: 'ipcError.MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN',
+    }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('explains the blocked switch over SSH when the running session\'s target window is unknown', async () => {
+    const provider = codeagentProviderWith([
+      sshModel('codeagent/maas-qwen4-max-aliyun-codeagent', { name: 'Qwen4 Max', contextWindow: 200_000 }),
+      sshModel(target, { name: 'Claude Sonnet 4.6', contextWindow: 0 }),
+    ]);
+    const { trigger, option } = await openPicker('builder', 200_000, provider);
+    expect(option.getAttribute('aria-disabled')).not.toBe('true');
+    await act(async () => { fireEvent.click(option); });
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(getToastSnapshot()).toContainEqual(expect.objectContaining({
+      variant: 'error', message: 'ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+    }));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
   });
 });
 
