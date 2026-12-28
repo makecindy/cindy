@@ -32,11 +32,13 @@ import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
 import { assertSharedTaskWorkdir } from '../device-link/sharedTaskFileAccess.js';
+import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
 import {
+  admitGuestFileOp,
   bad,
   decodeWriteContent,
   encodeReadFileResult,
@@ -171,6 +173,8 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   if (!decoded.ok) return bad('invalid contentGz');
   const writeContent = decoded.content;
 
+  const guestLimits = sharedTask && exec.kind === 'local'
+    ? await admitGuestFileOp(await openSharedTaskPathScope(workdir), args, sharedTaskOperation === 'file.write') : {};
   if (sharedTask && sharedTaskEndpoint) {
     const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
     if (current.remoteHostId !== sharedTaskEndpoint.remoteHostId)
@@ -365,7 +369,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return { ok: true as const, ...status };
     }
     default:
-      return runLocalFileOp(workdir, args, writeContent, { rgPath: getRipgrepBinaryPath, logger: log });
+      return runLocalFileOp(workdir, args, writeContent, { rgPath: getRipgrepBinaryPath, logger: log, ...guestLimits });
   }
 }
 

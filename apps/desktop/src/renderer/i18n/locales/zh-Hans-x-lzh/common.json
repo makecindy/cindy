@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 所报",
+        "preview": "预览",
+        "oneLine": "仅一行"
+      },
       "userBubble": {
         "title": "君讯气泡之色",
         "presets": "色",
@@ -14768,6 +14773,12 @@
       "terminateConfirmDescription": "将强制终止此 Agent 进程，凡用之差事皆将中断；其后于任一受累差事中再遣讯，即可按需重启 Agent。",
       "terminated": "{{name}} 进程已止",
       "terminateFailed": "不能终止此进程，或已自行退出；列表将随下次采样自更",
+      "running": "行中",
+      "idle": "闲置",
+      "shared": "共用之务",
+      "openSession": "启差事",
+      "unavailable": "差事不可启",
+      "trend": "近 5 分钟之峰",
       "sessionDetail": "差事：{{title}}"
     }
   },
@@ -15236,6 +15247,7 @@
       "hideFailed": "同伴隐显未能更易",
       "moreActions": "{{name}} 之余事",
       "viewIcons": "头像",
+      "viewCompact": "密列",
       "showCollapsedTeammateAvatars": "收时示头像",
       "sectionExpand": "展同伴",
       "showLess": "收",
@@ -19900,7 +19912,7 @@
       "setAsDefault": "设为默认",
       "isolateOnDemand": "需时乃建",
       "isolateNow": "即建",
-      "onDemandHint": "先交谈，及需用项目，乃建独立工作区。",
+      "onDemandHint": "先阅只读快照。若编辑、构建、测试、外查或操控桌面，或须建工作区。",
       "immediateHint": "先备独立工作区，再启任务。",
       "slowProjectHint": "此项目备之甚久，宜需时乃建。",
       "globalDefault": "诸案通例",
@@ -20706,7 +20718,7 @@
       "enablePlugin": "启法器",
       "dismissTitle": "阖往昔未成之示"
     },
-    "worktreeCheckoutPending": "工作区待检出。及正式检出，始建所预留之分支 {{branch}}。未检出时，法器调用及外部访问皆受限。此时工具不见，未可据以断法器之装设、授权或网关之常否。",
+    "worktreeCheckoutPending": "工作区 {{workspace}} 待检出，届时始建分支 {{branch}}。只读快照限法器调用及外访，亦不可操控桌面。可于本差事请 Cindy 检出而续办。工具不见，未可据以断法器之装设、授权或网关之常否。",
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目录不存）。",
       "textAutoRestoreFailed": "发言之时，worktree「{{name}}」未能自复：{{message}}。",
@@ -23587,6 +23599,17 @@
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
+    "runNotification": {
+      "failed": "{{channel}}之讯未发。{{reason}}",
+      "unknown": "{{channel}}之讯达否未明，请往{{channel}}察之。",
+      "feishu": "飞书",
+      "wecom": "企业微信群",
+      "NO_OWNER": "机器人未系收者，请先于飞书致机器人一言。",
+      "CONNECTION": "机器人未连。",
+      "OFF": "群讯已闭，或未设群机器人之址。",
+      "FAILED": "遣送有误。",
+      "code": "彼方拒之（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "静默，未发",
       "boundConversation": "{{name}}所系飞书之谈",
@@ -24015,7 +24038,6 @@
         "silentRunTooltip": "默行之时，事成默不告，亦不自遣至飞书、企业微信、群聊。任务所述有当告之情，AI 可请告。败仍依通知之设而告；同一之误未复，或不再告。",
         "finishSendToFeishu": "毕则遣至飞书机器人",
         "finishSendToWecomGroup": "毕则遣至企业微信群",
-        "hostChatNotifyPaused": "由 Cindy 后台服务运行时，暂不遣飞书与企业微信消息，任务照行",
         "configWecomGroup": "设企微群之告",
         "configFeishu": "设飞书机器人",
         "finishSendToGroup": "发到群聊",
@@ -24575,6 +24597,7 @@
       "urlUnavailable": "受信之址暂不可用。",
       "unsupportedFormat": "此版不纳此发信方之格式。",
       "quotaNotifyTitle": "Webhook 受信之数已尽",
+      "skippedBacklog": "诸事至于更新未竟之时，故不补行。",
       "quotaExhausted": "今日 Webhook 受信之数 {{limit}} 次已尽，{{time}} 乃复。未复之时，外事不触差事；定时之行与模型耗用皆不受影响。",
       "signedOut": "登录 Cindy 名籍，则复受信；所设皆存。",
       "serviceUnavailable": "此境暂无 Webhook 受信之服务。",
@@ -25326,6 +25349,8 @@
       "usageDiagnosisAgentDescription": "将新开一差事，以统计信息与言谈索引填入输入框，不自遣。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "法器引擎",
       "usageDiagnosisCancel": "罢",
       "usageCurrentCount": "今版 30 日",
       "usageTotalCount": "近 30 日用",
@@ -25970,7 +25995,6 @@
       "schedulePluginEngineUnsupported": "此装置尚不支援以法器引擎行自运之务",
       "scheduleScriptCapabilityUnsupported": "此装置尚不支援能遣任务或读设置之自运脚本",
       "schedulePluginAccountUnsupported": "此装置尚不支援行此法器之自运之务",
-      "scheduleEventTriggerUnsupported": "此装置尚不支援由 Webhook 或 PR 之变触发自运之务",
       "scheduleLegacyRoutineUnsupported": "此装置尚不支援旧版同伴例行差事",
       "schedulePluginNotReady": "司预检之法器未备，此番未行",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
