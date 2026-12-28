@@ -15499,6 +15499,7 @@
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15624,6 +15625,7 @@
       "keepMine": "Manter minhas alterações",
       "saveFailed": "Não salvo",
       "unsavedTitle": "Alterações não salvas",
+      "draftRestored": "Alterações não salvas restauradas",
       "unsavedDescription": "Sair descartará estas alterações na memória.",
       "discard": "Descartar alterações",
       "continueEditing": "Continuar editando"
@@ -20251,7 +20253,7 @@
       "setAsDefault": "Definir padrão",
       "isolateOnDemand": "Sob demanda",
       "isolateNow": "Imediatamente",
-      "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
+      "onDemandHint": "Comece no modo somente leitura. Edições, compilações, testes, algumas consultas e ações na área de trabalho podem exigir um espaço de trabalho.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
       "globalDefault": "Padrão global",
@@ -21057,7 +21059,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
-    "worktreeCheckoutPending": "Checkout pendente. O branch reservado {{branch}} será criado ao fazer checkout do espaço de trabalho da tarefa. Até lá, as chamadas de plugins e o acesso externo são limitados. A ausência de uma ferramenta nesse estado não permite diagnosticar a instalação do plugin, a autorização ou o estado do gateway.",
+    "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O branch {{branch}} só será criado no checkout. O snapshot somente leitura limita as chamadas de plugins e o acesso externo e bloqueia ações na área de trabalho. Peça à Cindy para fazer checkout e continuar aqui. A ausência de uma ferramenta não indica se o plugin está instalado e autorizado ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
