@@ -27,6 +27,7 @@ import type { AgentKind, EngineKind, Effort, PermissionMode, ReasoningDisplay, U
 import type {
   Capabilities,
   EffortDescriptor,
+  ManualCompactReading,
   ManualCompactResult,
   ModelDescriptor,
   NavigateSessionTreeOptions,
@@ -360,6 +361,7 @@ export interface CodexAppServerProcessRegistration {
   pid: number;
   child?: ChildProcess;
   role: CodexAppServerProcessRole;
+  sessionId?: string;
 }
 
 export interface LocalAgentProcessRegistration {
@@ -1753,7 +1755,7 @@ export interface AgentSessionHandle {
 
   exportSessionHtml?(outputPath?: string): Promise<string>;
 
-  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
+  compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading): Promise<ManualCompactResult>;
 
   getSessionTree?(): Promise<SessionTreeSnapshot>;
   readonly navigationDispatchGuard?: boolean;

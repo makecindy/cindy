@@ -191,6 +191,29 @@ function plainText(clientId: string, groupId = 'room') {
   return row;
 }
 
+it.each(['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE', 'PERMISSION_DENIED', 'SERVICE_ERROR', 'SLOWMODE_LIMITED'] as const)(
+  'only releases a prepared attachment head after a definitive content rejection across restart (%s)', async errorCode => {
+    const sender = windowSender().sender; const storage = make();
+    const head = plainText('attachment-head'); const next = plainText('next');
+    const file = { id: 'f', name: 'a.png', url: 'cindy-media://a.png' };
+    head.files = [file];
+    await enqueue(storage, sender, head); await enqueue(storage, sender, next);
+    const execution = await claim(storage, sender, head);
+    await command(storage, sender, { action: 'prepared', execution, prepared: [file], attachments: [] });
+    await storage.send(sender, { ...head.input, attachments: [{ ...file, originalName: file.name }] } as unknown as BotGroupSendInput, execution,
+      async () => ({ ok: false, errorCode, message: 'refused' }));
+    const reopened = make();
+    const send = reopened.send(sender, next.input as unknown as BotGroupSendInput, await claim(reopened, sender, next), success);
+    if (['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(errorCode)) {
+      await expect(send).resolves.toMatchObject({ ok: true });
+      expect((await command(reopened, sender, { action: 'snapshot' })).entries[0])
+        .toMatchObject({ status: 'failed', prepared: [file], retryable: false });
+    } else {
+      await expect(send).rejects.toThrow('WAITING_FOR_HEAD');
+    }
+  },
+);
+
 it.each([
   'INVALID_PARAMS',
   'MENTION_UNAVAILABLE',
