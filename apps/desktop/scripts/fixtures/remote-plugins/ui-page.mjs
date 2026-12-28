@@ -8,8 +8,21 @@ export default {
     default: { about: '在同一目录中切换两台电脑，打开所选电脑的插件详情和发布预览' },
     'file-unavailable-catalog': { about: '目标电脑关闭文件传包；列表提示仍保留已装插件，隐藏文件安装入口' },
     'file-unavailable-detail': { about: '目标电脑关闭文件传包；已装插件的更多操作中隐藏文件更新入口' },
+    'account-reconnect': { about: '所选电脑上的账号可能需要重新连接；列表和详情写明是哪台电脑' },
+    'account-reconnect-narrow': { about: '窄窗口下同样的提示可以换行', viewport: { width: 480, height: 850 } },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('account-reconnect')) {
+      const here = await ui.t('settings.ghosts.remote.accountReconnect', { device: '设计电脑' });
+      const source = await ui.t('settings.ghosts.remote.accountReconnectInSource', { device: '设计电脑' });
+      await page.getByText(here).first().waitFor();
+      await page.getByText(source).first().waitFor();
+      await ui.capture('account-reconnect-catalog');
+      await page.getByRole('button', { name: '个人笔记', exact: true }).click();
+      await page.getByText(here).first().waitFor();
+      await ui.capture('account-reconnect-detail');
+      return;
+    }
     if (ui.case.startsWith('file-unavailable')) {
       await page.getByText(await ui.t('settings.ghosts.remote.fileInstallUnavailable', { device: '设计电脑' })).waitFor();
       await ui.capture('file-unavailable-catalog');

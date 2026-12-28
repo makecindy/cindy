@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
-import { applyMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
+import { applyMailInlineEdits, evaluateMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument, validateMailBodyContent } from '../mailTextEdit';
 import {
   ghostCardSessionLinkId,
   parseGhostCardSessionLink,
@@ -13,6 +13,7 @@ import {
   releaseGhostCardFormDelivery,
   pendingGhostCardFormDelivery,
   ghostCardRecipients,
+  ghostCardSummaryRecipients,
   fitGhostCardRecipients,
   mailCardStatus,
   parseMailCard,
@@ -229,6 +230,66 @@ describe("declarative card forms", () => {
       parseGhostCardForm([{ ...field, kind: "future" }])?.[0].kind,
     ).toBeUndefined();
   });
+  it("keeps ordinary names and shows the delivery address when a name reads like another one", () => {
+    const label = (value: string) => ghostCardRecipients(value).map((entry) => entry.label);
+    expect(label("Anna <anna@example.test>, 设计团队 <team@example.test>, 👩‍💻 Mia <mia@example.test>, solo@example.test, <bare@example.test>"))
+      .toEqual(["Anna", "设计团队", "👩‍💻 Mia", "solo@example.test", "<bare@example.test>"]);
+    expect(label('"Anna@Example.test" <anna@example.test>')).toEqual(["Anna@Example.test"]);
+    for (const name of [
+      '"team@company.example"',
+      "team@company.example",
+      "Team team@company.example",
+      "team＠company.example",
+      "team﹫company.example",
+      "te\u200bam@company.example",
+      "te\u0000am@company.example",
+      "te\u200dam＠company.example",
+      "\u202eelpmaxe.ynapmoc@maet",
+      '"team\\@company.example"',
+      '"Team \\"<team@company.example>\\""',
+      "(team@company.example)",
+      "'team@company.example'",
+    ]) {
+      expect(label(`${name} <other@example.test>`)).toEqual(["other@example.test"]);
+    }
+    expect(label("(team@company.example) other@example.test")).toEqual(["other@example.test"]);
+    expect(label("Team <other@example.test> (team@company.example)")).toEqual(["other@example.test"]);
+    expect(label('"bank@example.test" <ban\u212a@example.test>')).toEqual(["ban\u212a@example.test"]);
+  });
+  it("keeps folded lists, quoted separators and nested comments in their own entries", () => {
+    const header = '  "Anna, A." <a@example.test>,\r\n\t(Ben (team, sales)) b@example.test; Cam <c@example.test>  ';
+    expect(ghostCardRecipients(header).map(entry => entry.label)).toEqual(["Anna, A.", "b@example.test", "Cam"]);
+  });
+  it("shows the original text in full when no single delivery address can be read", () => {
+    for (const value of [
+      "team@company.example <<other@example.test>>",
+      "Team <team@company.example> <other@example.test>",
+      "Team <team@company.example> other@example.test",
+      "team@company.example other@example.test",
+      '"team@company.example"@example.test',
+      '"team@company.example, other@example.test',
+      "team@company.example <other@example.test",
+      "Team <other>",
+    ]) {
+      expect(ghostCardRecipients(value)).toEqual([{ address: value, label: value, unresolved: true }]);
+    }
+    expect(ghostCardRecipients("Anna <an\u200bna@example.test>")[0]).toMatchObject({
+      label: "Anna <an\ufffdna@example.test>",
+      unresolved: true,
+    });
+    expect(ghostCardRecipients("\u202eAnna <anna@example.test>")[0].address).toBe("\ufffdAnna <anna@example.test>");
+  });
+  it("summarizes every recipient field that has content and hides only empty optional ones", () => {
+    const field = (name: string, value: string, collapsed?: boolean) => ({ name, label: name, value, ...(collapsed ? { collapsed } : {}) });
+    const names = (...fields: ReturnType<typeof field>[]) => ghostCardSummaryRecipients(fields).map(({ field: f }) => f.name);
+    const to = field("to", "to@example.test"), cc = field("cc", "");
+    expect(names(to, cc, field("bcc", "", true))).toEqual(["to", "cc"]);
+    expect(names(to, cc, field("bcc", " "))).toEqual(["to", "cc"]);
+    expect(names(to, cc, field("bcc", "private@example.test"))).toEqual(["to", "cc", "bcc"]);
+    expect(names(to, cc, field("bcc", "private@example.test", true))).toEqual(["to", "cc", "bcc"]);
+    const groups = [30, 30, 30].map((label) => ({ label, chips: [120, 120], more: [12, 20, 20] }));
+    expect(fitGhostCardRecipients(170, groups)).toEqual([0, 0, 0]);
+  });
   it("holds chat behind edits in flight and fails closed until a new delivery succeeds", async () => {
     let resolve!: (ok: boolean) => void;
     trackGhostCardFormDelivery(
@@ -363,4 +424,28 @@ it('accepts only bounded navigation-only task IDs and optional device IDs for ca
     expect(ghostCardSessionLinkId(value)).toBeNull();
     expect(parseGhostCardSessionLink(value)).toBeNull();
   }
+});
+
+describe('mail body length and NUL validation', () => {
+  it('validates exact text and HTML boundaries against +1 overflow and NUL', () => {
+    expect(validateMailBodyContent('<p>ok</p>', 'a'.repeat(16000))).toBeNull();
+    expect(validateMailBodyContent('<p>ok</p>', 'a'.repeat(16001))).toBe('tooLong');
+    expect(validateMailBodyContent('a'.repeat(64000), 'ok')).toBeNull();
+    expect(validateMailBodyContent('a'.repeat(64001), 'ok')).toBe('tooLong');
+    expect(validateMailBodyContent('<p>ok</p>', 'bad\0text')).toBe('invalidCharacter');
+    expect(validateMailBodyContent('<p>bad\0html</p>', 'ok')).toBe('invalidCharacter');
+  });
+
+  it('distinguishes invalidRun from tooLong and invalidCharacter in evaluateMailInlineEdits', () => {
+    const source = '<p>First</p><p>Second</p>';
+    expect(evaluateMailInlineEdits(source, { '99': 'forged' })).toEqual({ ok: false, error: 'invalidRun' });
+    expect(evaluateMailInlineEdits(source, {}, { '99': 'tooLong' })).toEqual({ ok: false, error: 'invalidRun' });
+    expect(evaluateMailInlineEdits(source, { '0': 'a'.repeat(16001) })).toEqual({ ok: false, error: 'tooLong' });
+    expect(evaluateMailInlineEdits(source, { '0': 'a\0b' })).toEqual({ ok: false, error: 'invalidCharacter' });
+    expect(evaluateMailInlineEdits(source, { '1': 'ok' }, { '0': 'tooLong' })).toEqual({ ok: false, error: 'tooLong' });
+    expect(evaluateMailInlineEdits(source, { '0': 'a'.repeat(10000), '1': 'b'.repeat(6000) })).toEqual({ ok: false, error: 'tooLong' });
+    const exactCombined = evaluateMailInlineEdits(source, { '0': 'a'.repeat(10000), '1': 'b'.repeat(5998) });
+    expect(exactCombined.ok).toBe(true);
+    if (exactCombined.ok) expect(exactCombined.text.length).toBe(16000);
+  });
 });

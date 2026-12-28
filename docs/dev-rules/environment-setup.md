@@ -10,4 +10,12 @@
 - 隔离测试需要保留失败现场时默认执行 `--cleanup slim`：删除能重建的 `node_modules`、`offline-deps`、`deps.tar`、tsx 缓存与 Node 编译缓存（`tmp/node-compile-cache`），仅保留轻量日志、脚本与回执。`all` 删除整个沙箱，`none` 只删 tsx 缓存。反复使用同一个 `--sandbox` 时，`slim` 之后的下一轮要重新编译；想复用编译缓存就用 `--cleanup none`，用完自行删除沙箱。
 - Desktop runtime pin（`tools/<kind>/latest.json` 与 Claude Agent SDK）由每日 `vendor-update` CI（`scripts/vendor-update.mjs`）升级：取发布满 24 小时的上游版本并校验上游校验和，在无凭证 job 里用真实二进制跑冒烟与 maker-core `integration` tier，失败的组件留在原 pin，其余开 PR。普通改动不手改 pin；改 pin 的 PR 同样要过这个测试门（本机 `pnpm vendors:gate`）。Codex 只升到 `native-auto-review-policy.ts` 已核验的版本。有版本打包缺省 `--vendors pinned`，只核对 pin 的 SHA-256 与大小，不执行上游代码。
 - macOS 构建与签名可以分机：不持有密钥的打包机跑 `package-desktop.mjs --version … --region … --stage build`，产出未签名 zip 与 `signing.mode = pending` 的 build-info（要开 Touch ID 时设公开的 `APPLE_TEAM_ID`）；签名机跑 `pnpm --dir apps/desktop release:sign --build-info <文件>`，核对 zip 的 SHA-256 与大小后签名、公证、出 DMG 与热更 ZIP，不跑 forge、pnpm install 或任何 Agent 运行时代码。分机只让密钥离开打包机，不证明包的内容，打包机仍按发版环境管理。Windows 继续用 `CINDY_WIN_SIGN_CMD`，Linux 包不签名。
+- **发版启动检查**：有版本的包必须从最终安装包（签名公证后的 DMG、Windows 热更 ZIP、deb）里取出 App，用全新数据启动到主界面，退出后用同一份数据再启动一次。通过前 `build-info.json` 的 `files` 为空、文件列在 `unverifiedFiles`；没通过会删除本次产物，日志和截图留在 `apps/desktop/release/startup-evidence/`。检查全程用隔离的临时数据且不联网，不读写打包机上真实的 Cindy 目录。`--skip-smoke` 只对不带 `--version` 的本地包和 CI 功能包有效，有版本的包会直接报错。
+  - 单机打包：`package-desktop.mjs` 在打包前确认本机能启动目标架构，打完自动检查，不用多敲命令。
+  - 分机签名：签名机不启动 App。`release:sign` 之后把产物目录拷到能启动它的 Mac，执行 `pnpm --dir apps/desktop release:verify-startup --build-info <文件>`，通过后才有可发布文件。
+  - 上传灰度前执行 `pnpm --dir apps/desktop release:verify-startup --build-info <文件> --check`：不启动 App，只核对已通过检查、文件没被替换过，不满足就以非零退出。
+  - macOS：需要已登录的桌面会话。Apple 芯片机器打 x64 要装 Rosetta（`softwareupdate --install-rosetta --agree-to-license`）；Intel 机器启动不了 arm64 包，要分机检查。
+  - Linux：不需要桌面，自动使用虚拟显示和独立 D-Bus 会话，`sudo apt-get install -y xvfb xauth dbus dpkg coreutils`。单次启动最多 2 分钟，整个检查最多 5 分半，到点强制结束整组进程，不会卡住打包机。用 root 打包，或系统禁止普通用户使用 user namespace（Ubuntu 24.04 默认如此）时，只在检查时关闭 Chromium 沙箱。
+  - Windows：在能运行桌面程序的会话里打包；检查用与安装包同一份内容的热更 ZIP，不在打包机上运行安装程序，也不改文件关联和右键菜单。「应用数据」文件夹被系统策略重定向到固定位置的机器不能做这项检查，打包前会报错。
+  - 内置 Host 的包（`--managed-host`）：第二次启动会把数据交给后台 Host 并由它重新打开 App，检查还不支持。产物会保留，但一直标为未通过，不能发布。
 - 不要用 `--no-sandbox` 绕过 Linux Electron SUID sandbox；Mobile 编译需 Rust >= 1.88。

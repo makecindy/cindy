@@ -13,6 +13,7 @@ import { HOST_SHARD_COUNTS } from '../ci-changes.mjs';
 import { acquireLocalWorkBudget } from '../shared/local-work-budget.mjs';
 
 const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
+const { hostShardSteps } = await tsImport('../../apps/host/scripts/host-shard-steps.ts', import.meta.url);
 
 test('Host release smoke includes each packaged startup, renderer and realm input in its PR paths', () => {
   const workflow = load(readFileSync(new URL('../../.github/workflows/host-release.yml', import.meta.url), 'utf8'));
@@ -30,6 +31,11 @@ const tableColumn = { linux: 1, darwin: 2, win32: 3 };
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
 const shardPlan = fileURLToPath(new URL('../../apps/host/scripts/host-shard-plan.ts', import.meta.url));
 const durationsScript = fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url));
+function copyDurationsScript(directory, steps = []) {
+  copyFileSync(durationsScript, join(directory, 'regression-durations.ts'));
+  copyFileSync(shardPlan, join(directory, 'host-shard-plan.ts'));
+  writeFileSync(join(directory, 'host-shard-steps.ts'), `export const hostShardSteps = ${JSON.stringify(steps)};`);
+}
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'host-regressions-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -174,6 +180,31 @@ test('Host shards balance each platform by its own measured weights and assign n
   }
 });
 
+test('every CI step after the Host tests is listed with its shard and a time on exactly the platforms that run it', () => {
+  const { jobs } = load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  const { steps } = jobs['host-regressions'];
+  const tests = steps.findIndex(step => step.name === 'Run Host regressions');
+  assert.ok(tests >= 0);
+  const runs = (condition, os, shard) => condition.split('&&').every(term => {
+    const match = /^matrix\.(?:shard == (\d+)|os (==|!=) '([a-z]+-latest)')$/.exec(term.trim());
+    assert.ok(match, `cannot tell which Host shard runs: ${condition}`);
+    return match[1] ? shard === Number(match[1]) : (os === match[3]) === (match[2] === '==');
+  });
+  const inCi = steps.slice(tests + 1).map(step => {
+    assert.ok(step.name && step.if, `a step after the Host tests needs a name and a shard: ${JSON.stringify(step)}`);
+    const where = Object.entries(HOST_SHARD_COUNTS).flatMap(([os, count]) => Array.from({ length: count }, (_, index) => index + 1)
+      .filter(shard => runs(step.if, os, shard)).map(shard => `${os.replace('-latest', '')} ${shard}`));
+    return [step.name, where.sort()];
+  });
+  const listed = hostShardSteps.map(({ step, shard, ms }) => {
+    for (const time of Object.values(ms)) assert.ok(Number.isFinite(time) && time > 0, `${step} needs a time`);
+    return [step, Object.keys(ms).map(platform => `${platform} ${shard}`).sort()];
+  });
+  const byName = ([a], [b]) => a < b ? -1 : a > b ? 1 : 0;
+  assert.ok(inCi.every(([name, where]) => where.length > 0), 'a step after the Host tests never runs');
+  assert.deepEqual(listed.sort(byName), inCi.sort(byName));
+});
+
 test('a Host shard starts its files alphabetically, the order its plan is timed in, however long they are', t => {
   const cwd = fixture(t);
   const entry = copyRunner(cwd);
@@ -189,14 +220,13 @@ test('a Host shard starts its files alphabetically, the order its plan is timed 
   assert.equal(readFileSync(journal, 'utf8'), 'a.test.mjs b.test.ts c.test.mjs ');
 });
 
-test('the duration plan simulates each platform with its own weights, test workers and Windows serial batch', t => {
+test('the duration plan simulates each platform with its own weights, test workers, Windows serial batch and CI steps', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'host-durations-plan-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   mkdirSync(join(cwd, 'scripts'));
   mkdirSync(join(cwd, 'src'));
   const script = join(cwd, 'scripts/regression-durations.ts');
-  copyFileSync(durationsScript, script);
-  copyFileSync(shardPlan, join(cwd, 'scripts/host-shard-plan.ts'));
+  copyDurationsScript(join(cwd, 'scripts'), [{ step: 'after', shard: 2, ms: { macos: 90_000 } }]);
   writeFileSync(join(cwd, 'scripts/host-windows-startup-mutex-tests.txt'), 'src/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
   const minutes = [['src/a.test.mjs', 1, 1, 1], ['src/b.test.mjs', 8, 2, 8], ['src/c.test.ts', 9, 9, 3], ['src/d.test.ts', 2],
     ['src/e.test.ts', 3, 3, 3], ['src/f.test.mjs', 4, 4, 4], ['src/g.test.ts', 5, 5, 5]];
@@ -211,7 +241,7 @@ test('the duration plan simulates each platform with its own weights, test worke
   ]));
   assert.deepEqual(blocks, {
     'ubuntu 2x3': ['1 2 10.0 9.0', '2 5 22.0 8.0'],
-    'macos 2x2': ['1 3 12.0 9.0', '2 4 14.0 8.0'],
+    'macos 2x2': ['1 3 12.0 9.0', '2 4 14.0 9.5'],
     'windows 3x3': ['1 1 8.0 8.0', '2 3 8.0 8.0', '3 3 10.0 7.0'],
   });
 });
@@ -366,13 +396,15 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
       '2026-12-20T03:00:00.0000000Z \\x1b[36;1mpnpm test\\x1b[0m',
       '2026-12-20T03:00:00.5000000Z Host shard file: src/a.test.mjs',
       '2026-12-20T03:00:00.6000000Z Host shard file: src/b c.test.ts',
-      '2026-12-20T03:00:01.0000000Z ok 1 - has \\\\# hash # SKIP',
-      '2026-12-20T03:00:01.0000000Z   duration_ms: 1500.5',
-      '2026-12-20T03:00:02.0000000Z     ok 1 - nested',
-      '2026-12-20T03:00:02.0000000Z       duration_ms: 99',
-      '2026-12-20T03:00:02.0000000Z not ok 2 - second',
+      '2026-12-20T03:00:00.7000000Z Host shard file: src/untimed.test.ts',
       '2026-12-20T03:00:02.0000000Z   duration_ms: 250',
       '2026-12-20T03:00:03.0000000Z # duration_ms 1800',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/a.test.mjs\\t1500',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/b c.test.ts\\t700',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/b c.test.ts\\t250',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/untimed.test.ts',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/untimed.test.ts\\tsoon',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/a.test.mjs\\t' + '9'.repeat(310),
     ].join('\\n'));
   `);
   const script = durationsScript;
@@ -384,65 +416,95 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), {
       run: '7', sha: 'abc123',
-      jobs: [{ os: 'windows', shard: 1, count: 2, tests: [{ name: 'has # hash', ms: 1500.5 }, { name: 'second', ms: 250 }], batchMs: [1800],
-        files: ['src/a.test.mjs', 'src/b c.test.ts'] }],
+      jobs: [{ os: 'windows', shard: 1, count: 2, batchMs: [1800], files: ['src/a.test.mjs', 'src/b c.test.ts', 'src/untimed.test.ts'],
+        fileMs: { 'src/a.test.mjs': 1500, 'src/b c.test.ts': 700 } }],
     });
   }
 });
-test('duration refresh writes each platform\'s per-file median over several runs and scales new files by that platform', t => {
+test('duration refresh writes the per-file median of the times CI logged and names the files that have none', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'host-durations-build-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const host = join(cwd, 'apps/host');
-  mkdirSync(join(host, 'scripts'), { recursive: true });
-  mkdirSync(join(host, 'src'));
-  const script = join(host, 'scripts/regression-durations.ts');
-  copyFileSync(durationsScript, script);
-  copyFileSync(shardPlan, join(host, 'scripts/host-shard-plan.ts'));
-  writeFileSync(join(host, 'scripts/host-regression-durations.tsv'), 'src/a.test.mjs\t5000\nsrc/b.test.mjs\t5000\n');
-  for (const file of ['a', 'b', 'n']) writeFileSync(join(host, `src/${file}.test.mjs`), '');
-  const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
-  const git = (...args) => {
-    const result = spawnSync('git', ['-c', 'user.name=Host Durations', '-c', 'user.email=host-durations@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-      { cwd, encoding: 'utf8', env: gitEnv });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  git('init', '-q');
-  git('add', '.');
-  git('commit', '-q', '-m', 'fixture');
-  const sha = git('rev-parse', 'HEAD');
-  const local = join(cwd, 'local.json');
-  writeFileSync(local, JSON.stringify({ node: 'v22.0.0', platform: 'darwin', concurrency: 1, files: [
-    { file: 'src/a.test.mjs', wallMs: 1200, code: 0, tests: [{ name: 'a1', ms: 1000 }] },
-    { file: 'src/b.test.mjs', wallMs: 600, code: 0, tests: [{ name: 'b1', ms: 500 }] },
-    { file: 'src/n.test.mjs', wallMs: 300, code: 0, tests: [{ name: 'n1', ms: 200 }] },
-  ] }));
-  const job = (os, a1, b1) => ({ os, shard: 1, count: 1, batchMs: [a1 + b1], tests: [{ name: 'a1', ms: a1 }, { name: 'b1', ms: b1 }] });
-  const loggedShards = [
-    { os: 'ubuntu', shard: 1, count: 2, batchMs: [500], tests: [{ name: 'b1', ms: 500 }], files: ['src/b.test.mjs'] },
-    { os: 'ubuntu', shard: 2, count: 2, batchMs: [1000], tests: [{ name: 'a1', ms: 1000 }], files: ['src/a.test.mjs', 'src/n.test.mjs'] },
-  ];
-  const runs = [
-    [job('ubuntu', 800, 500), job('macos', 2000, 1000), job('windows', 3000, 1500)],
-    [job('ubuntu', 1000, 500), job('macos', 9000, 1000), job('windows', 5000, 2500)],
-    [...loggedShards, job('macos', 2200, 1100)],
-  ].map((jobs, index) => {
-    const path = join(cwd, `ci-${index + 1}.json`);
-    writeFileSync(path, JSON.stringify({ run: String(index + 1), sha, jobs }));
+  mkdirSync(join(cwd, 'scripts'));
+  mkdirSync(join(cwd, 'src'));
+  const script = join(cwd, 'scripts/regression-durations.ts');
+  copyDurationsScript(join(cwd, 'scripts'));
+  for (const file of ['a', 'b', 'c', 'n']) writeFileSync(join(cwd, `src/${file}.test.mjs`), '');
+  const job = (os, a, b, c) => ({ os, shard: 1, count: 1, batchMs: [1],
+    fileMs: { 'src/a.test.mjs': a, 'src/b.test.mjs': b, ...(c ? { 'src/c.test.mjs': c } : {}), 'src/gone.test.mjs': 9 } });
+  const record = (name, jobs) => {
+    const path = join(cwd, `${name}.json`);
+    writeFileSync(path, JSON.stringify({ run: name, sha: 'abc123', jobs }));
     return path;
-  });
+  };
+  const runs = [
+    record('1', [job('ubuntu', 1000, 500, 100), job('macos', 2000, 1000), job('windows', 3000, 1500, 700)]),
+    record('2', [job('ubuntu', 1200, 500, 300), job('macos', 9000, 1000), job('windows', 5000, 2500, 700)]),
+    record('3', [job('ubuntu', 1100, 800, 200), job('macos', 2200, 1200), job('windows', 4000, 2000, 700)]),
+  ];
   const out = join(cwd, 'out.tsv');
-  const result = spawnSync(process.execPath, ['--experimental-strip-types', script, 'build', local, runs.join(','), out], { cwd, encoding: 'utf8', env: gitEnv });
+  const build = paths => spawnSync(process.execPath, ['--experimental-strip-types', script, 'build', paths.join(','), out], { cwd, encoding: 'utf8', env });
+  const result = build(runs);
   assert.equal(result.status, 0, result.stderr);
   const lines = readFileSync(out, 'utf8').trim().split('\n');
-  assert.match(lines[0], /^# Columns: test file, then its wall time in ms on the ubuntu, macos, windows CI runners/);
-  assert.match(lines[1], /median over client-ci runs 1 \(\w+\), 2 \(\w+\), 3 \(\w+\)/);
+  assert.match(lines[0], /^# Columns: test file, then its wall time in ms, process startup included, on the ubuntu, macos, windows CI runners/);
+  assert.match(lines[1], /in client-ci runs 1 \(abc123\), 2 \(abc123\), 3 \(abc123\)/);
   assert.deepEqual(lines.filter(line => !line.startsWith('#')), [
-    'src/a.test.mjs\t1200\t2627\t4800',
-    'src/b.test.mjs\t600\t1213\t2400',
-    'src/n.test.mjs\t300\t640\t1200',
+    'src/a.test.mjs\t1100\t2200\t4000',
+    'src/b.test.mjs\t500\t1000\t2000',
+    'src/c.test.mjs\t200\t1000\t700',
   ]);
+  assert.match(result.stdout, /^ubuntu: 3\/4 files timed; without a time: src\/n\.test\.mjs$/m);
+  assert.match(result.stdout, /^macos: 2\/4 files timed; without a time: src\/c\.test\.mjs, src\/n\.test\.mjs$/m);
+  const untimed = build([record('4', [job('ubuntu', 1, 1), job('macos', 1, 1), { os: 'windows', shard: 1, count: 1, batchMs: [1] }])]);
+  assert.notEqual(untimed.status, 0);
+  assert.match(untimed.stderr, /no "Host shard file ms:" lines of current test files for windows/);
+  const written = readFileSync(out, 'utf8');
+  const stale = ms => ({ os: 'windows', shard: 1, count: 1, batchMs: [1], fileMs: ms });
+  for (const fileMs of [{ 'src/gone.test.mjs': 952 }, { 'src/a.test.mjs': null }]) {
+    const unusable = build([record('5', [job('ubuntu', 1, 1), job('macos', 1, 1), stale(fileMs)])]);
+    assert.notEqual(unusable.status, 0);
+    assert.match(unusable.stderr, /current test files for windows/);
+  }
+  assert.equal(readFileSync(out, 'utf8'), written);
 });
+
+test('CI logs each Host test file\'s time once, startup included, and never changes the result', t => {
+  const cwd = fixture(t);
+  copyFileSync(new URL('../../apps/host/src/loaders/test-file-timing.mjs', import.meta.url), join(cwd, 'src/loaders/test-file-timing.mjs'));
+  writeFileSync(join(cwd, 'src/loaders/test-region.mjs'), "await new Promise(done => setTimeout(done, 300));\nawait import('./test-file-timing.mjs');");
+  writeFileSync(join(cwd, 'src/again.test.mjs'), `
+    import { spawnSync } from 'node:child_process';
+    if (!process.env.AGAIN) spawnSync(process.execPath, [...process.execArgv, process.argv[1]], { env: { ...process.env, AGAIN: '1' } });
+  `);
+  writeFileSync(join(cwd, 'src/ok.test.mjs'), '');
+  writeFileSync(join(cwd, 'src/killed.test.mjs'), "process.kill(process.pid, 'SIGKILL');");
+  const temp = join(cwd, 'runner-temp');
+  mkdirSync(temp);
+  const { RUNNER_TEMP: _temp, GITHUB_ACTIONS: _ci, ...local } = env;
+  const run = (files, extra) => {
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', runner, '--test-files-env', 'FILES'],
+      { cwd, encoding: 'utf8', env: { ...local, ...extra, FILES: JSON.stringify(files) } });
+    const times = [...result.stdout.matchAll(/^Host shard file ms: (.*)$/gm)].map(match => match[1].split('\t'));
+    return { status: result.status, names: times.map(([file]) => file), ms: times.map(([, ms]) => Number(ms)), stdout: result.stdout };
+  };
+  const passing = ['src/again.test.mjs', 'src/ok.test.mjs'];
+  const quiet = run(passing, {});
+  assert.equal(quiet.status, 0, quiet.stdout);
+  assert.doesNotMatch(quiet.stdout, /file ms|file times/);
+  assert.doesNotMatch(run(passing, { RUNNER_TEMP: temp }).stdout, /file ms|file times/);
+  const timed = run(passing, { GITHUB_ACTIONS: 'true', RUNNER_TEMP: temp });
+  assert.equal(timed.status, 0, timed.stdout);
+  assert.deepEqual(timed.names, passing);
+  assert.ok(timed.ms.every(ms => ms >= 300 && ms < 60_000), timed.ms.join(', '));
+  assert.ok(timed.ms[0] >= 600, timed.ms.join(', '));
+  const failing = run([...passing, 'src/killed.test.mjs'], { GITHUB_ACTIONS: 'true', RUNNER_TEMP: temp });
+  assert.equal(failing.status, 1, failing.stdout);
+  assert.deepEqual(failing.names, passing);
+  const unwritable = run(passing, { GITHUB_ACTIONS: 'true', RUNNER_TEMP: join(cwd, 'missing') });
+  assert.equal(unwritable.status, 0, unwritable.stdout);
+  assert.deepEqual(unwritable.names, []);
+});
+
 test('slow Host shards annotate CI without failing the test job', t => {
   const cwd = fixture(t);
   writeFileSync(join(cwd, 'src/fast.test.mjs'), '');

@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, globSync, readFileSync } from 'node:fs';
-import { basename, sep } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { withHostTestBudget } from '../../../scripts/shared/node-test-budget.mjs';
-import { hostPlatformOf, planHostShards, shardFileMarker, windowsLiveTermination } from './host-shard-plan.ts';
+import { hostPlatformOf, planHostShards, readFileTimes, shardFileMarker, shardFileTimeMarker, windowsLiveTermination } from './host-shard-plan.ts';
 
 const [flag, selector] = process.argv.slice(2);
 const all = flag === '--all';
@@ -77,8 +77,10 @@ const warning = all ? undefined : setTimeout(() => {
   }
 }, 12 * 60_000).unref();
 
+const times = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, `host-shard-times-${process.pid}.tsv`);
+
 async function runTests([node, ...args]: string[]) {
-  const child = spawn(node, args, { stdio: 'inherit' });
+  const child = spawn(node, args, { stdio: 'inherit', env: times ? { ...process.env, CINDY_HOST_TEST_TIMES: times } : process.env });
   let forwarded: NodeJS.Signals | undefined;
   const forward = (signal: NodeJS.Signals) => { forwarded = signal; child.kill(signal); };
   for (const signal of signals) process.on(signal, forward);
@@ -105,3 +107,13 @@ for (const batch of batches) {
   }
 }
 clearTimeout(warning);
+if (times) {
+  try {
+    const measured = readFileTimes(readFileSync(times, 'utf8').split('\n'));
+    console.log(`::group::Host ${label} file times`);
+    for (const file of selected) if (measured.has(file)) console.log(`${shardFileTimeMarker}${file}\t${measured.get(file)}`);
+    console.log('::endgroup::');
+  } catch {
+    console.warn('::warning::Could not read the Host test file times.');
+  }
+}

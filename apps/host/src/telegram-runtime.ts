@@ -93,6 +93,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   official?: OfficialTelegramPorts;
   onStatusInvalidated?(provider: 'telegram' | 'feishu' | 'discord'): void;
   feishuCompanions?: FeishuCompanionPorts;
+  onIngressReady?: () => void;
   createFeishuIm?: HostFeishuPorts['createIm'];
   discordMakeRequest?: HostDiscordPorts['makeRequest'];
 }
@@ -680,6 +681,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
             officialProjection.start();
             registerChatSources();
             bindingChanges.refresh();
+            ports.onIngressReady?.();
           } catch (error) {
             stopIngress();
             throw error;
@@ -687,6 +689,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
         });
       },
       stopIngress,
+      isIngressOpen: () => Boolean(boundary),
       async pause() {
         if (closing) return closing;
         stopIngress();

@@ -144,6 +144,10 @@ export function InlineQueueSection({
   const showSwitchModelAndRetry = safetyRefusalNeedsModelSwitch && Boolean(onSwitchModelAndRetry);
   const retryDisabledReason = errorDisabledReason
     || (!projection.errorRetryText && !onContinueAfterError ? t('message.queue.noRetryContent') : null);
+  const { key: projectionErrorKey, windowRefusal } = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
+    ? inputProjectionErrorNotice(projection.error, projection)
+    : { key: null, windowRefusal: null };
+  const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
   const localizedAgentError = localizeAgentError(
     projection.errorReason,
     projection.toolLoop ?? null,
@@ -152,13 +156,11 @@ export function InlineQueueSection({
     projection.reconnectHandoff,
     {
       providerId, providerName, actionRequired: projection.actionRequired,
+      networkRecoveryWait: projection.networkRecoveryWait,
+      queuedModelUnavailable: projectionErrorKey === 'models.unified.draftModelUnavailable',
       ...(boundByokLoginEngine ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
     },
   );
-  const { key: projectionErrorKey, windowRefusal } = projection.errorReason !== ACP_ACTION_REQUIRED_REASON && projection.error
-    ? inputProjectionErrorNotice(projection.error, projection)
-    : { key: null, windowRefusal: null };
-  const modelPair = remoteModelWindowPair(windowRefusal, currentModel, pendingModel);
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)
     : null;

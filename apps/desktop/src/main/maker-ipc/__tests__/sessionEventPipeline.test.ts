@@ -440,6 +440,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       getActiveInputClientId: vi.fn((): string | null => null),
       getAcceptedInputProvenance: vi.fn((): { clientId: string; autoResume?: boolean; retrySourceClientId?: string } | null => null),
       getActiveInputClientIds: vi.fn((): string[] => []),
+      getPendingSteerAcceptance: vi.fn((): Promise<boolean> | undefined => undefined),
       isActiveTaskCoordination: vi.fn(() => false),
       getQueueControlSnapshot: vi.fn(() => ({ pendingQueue: [] as unknown[] })),
       onTurnEvent: vi.fn(),
@@ -5658,26 +5659,83 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
       event: expect.objectContaining({ agentMeta: expect.objectContaining({ botPrivateReply: true, botGroupLane: true }) }),
     }));
-    h.emit(event('done', { result: '我来补充' }));
+    const ids = ['bot-group:g1:turn:bot-a', 'human'];
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(ids);
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('human');
+    h.emit(event('done', { result: '我来补充' }, { sessionTurnGeneration: 7 }));
     await microtasks();
+    expect(h.deps.agentInputCoordinatorHolder.getActiveInputClientIds).toHaveBeenCalledExactlyOnceWith('task', 7);
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'task', activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'done', resultText: '我来补充',
+      sessionId: 'task', activeInputClientId: 'human', activeInputClientIds: ids, outcome: 'done', resultText: '我来补充',
     }));
     await h.dispose();
   });
 
-  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+  it('group steering snapshots the late acknowledgement before clearing the turn', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    Object.assign(h.deps, { botGroupChatServiceHolder: { settleLaneTurn } });
+    const input = h.deps.agentInputCoordinatorHolder;
+    const ack = Promise.withResolvers<boolean>();
+    input.getActiveInputClientId.mockReturnValue('group-cindy:b:1');
+    input.getActiveInputClientIds.mockReturnValue(['group-cindy:a:1']);
+    input.getPendingSteerAcceptance.mockReturnValue(ack.promise);
+    input.onTurnEvent.mockImplementation(() => { input.getPendingSteerAcceptance.mockReturnValue(undefined); });
+    h.emit(event('done', { result: 'answer' }, { sessionTurnGeneration: 7 }));
+    await microtasks();
+    expect(input.getPendingSteerAcceptance).toHaveBeenCalledExactlyOnceWith('task', 'group-cindy:b:1', 7);
+    expect(settleLaneTurn.mock.calls[0]![0].pendingSteerAcceptance).toBe(ack.promise);
+    ack.resolve(true);
+    await h.dispose();
+  });
+
+  it('leaves a group turn without a recorded input to the accepted-turn fallback', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(null);
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+    h.emit(event('done', { result: 'answer' }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledOnce();
+    expect(settleLaneTurn.mock.calls[0]![0]).toMatchObject({ activeInputClientId: null, activeInputClientIds: undefined });
+    await h.dispose();
+  });
+
+  it.each([
+    [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_tokens' }, 'max_tokens'],
+    [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_turn_requests' }, 'max_turn_requests'],
+    [{ type: 'acp/prompt_end', status: 'cancelled', stopReason: 'cancelled' }, 'Turn ended with status: cancelled'],
+    [{ raw: { status: 'interrupted' } }, 'Turn ended with status: interrupted'],
+    [{ cancelled: true }, 'Turn ended with status: cancelled'],
+    [{ status: 'failed' }, 'Turn ended with status: failed'],
+  ] as const)('keeps the group-lane failure status for %j separate from partial output', async (data, summary) => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
-    h.emit(event('done', {
-      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
-    }));
+    h.emit(event('done', { ...data, result: 'partial' }));
     await microtasks();
-    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+    expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
-      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
+      failureCode: 'RUNTIME_ERROR',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary }),
+    }));
+    await h.dispose();
+  });
+
+  it('keeps the failure status while group recovery is pending', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { isTerminal: true, status: 'interrupted' }));
+    await microtasks();
+    expect(settleLaneTurn).not.toHaveBeenCalled();
+    expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', expect.objectContaining({
+      outcome: 'error', resultText: '', failureCode: 'RUNTIME_ERROR',
+      failureDiagnostic: expect.objectContaining({ summary: 'Turn ended with status: interrupted' }),
     }));
     await h.dispose();
   });
@@ -5688,12 +5746,14 @@ describe('Bot adapters in the shared event pipeline', () => {
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
     const clientId = 'bot-group:g1:turn:bot-a';
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    const activeInputClientIds = ['group-task:other:1', clientId];
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(activeInputClientIds);
     h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
     h.emit(event('error', {
       isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
     }));
     await microtasks();
-    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, activeInputClientIds, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
     if (pending) {
       expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
       expect(settleLaneTurn).not.toHaveBeenCalled();
