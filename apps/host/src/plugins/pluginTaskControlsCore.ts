@@ -22,9 +22,17 @@ import {
 } from '../../../desktop/src/main/maker-ipc/pluginTaskModelRoute.js';
 import { createPluginTaskService, PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createPluginTaskStore } from '../../../desktop/src/main/maker-ipc/pluginTaskStore.js';
+import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskRoute, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { readHostModelVisibility } from '../ipc-bindings/model-visibility.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import {
+  pluginTaskDefaultsOf,
+  readHostPluginTaskModelPreference,
+  resolveHostPluginTaskDefaultRoute,
+  type HostPluginTaskDefaultRoutePorts,
+} from './pluginTaskDefaultRouteCore.js';
 
 type SessionControl = ReturnType<typeof createSessionControlService>;
 type ModelRouteSources = ReturnType<RuntimePluginHostPorts['modelRouteSources']>;
@@ -216,12 +224,30 @@ export function preparePluginTaskModelChange(input: HostPluginTaskControlInput &
   request: SetModelRequest;
   control: HostPluginTaskRuntimeControl;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+  defaultRoute?: HostPluginTaskDefaultRoutePorts;
+  getGhost?(id: string): InstalledGhost | null;
 }) {
-  const { pluginId, request, check } = input;
-  if (!isLocalTaskRoute(request.route)) unsupported();
+  const { pluginId, request, check, defaultRoute, getGhost } = input;
+  const followDefault = request.route === 'plugin-default';
+  if (followDefault ? !defaultRoute : !isLocalTaskRoute(request.route)) unsupported();
+  const readDefaults = () => {
+    const config = readPluginTaskConfig(pluginId, { allowMigrate: false });
+    return getGhost ? pluginTaskDefaultsOf(getGhost(pluginId), config) : config;
+  };
   const writer = hostTaskRouteWriter(input.control, input.client, check);
   const service = createHostTaskControlService(input, {
-    resolveRoute: (_id, route) => verifyLocalTaskRoute(route, input.modelRouteSources, check),
+    readModelPreference: () => readHostPluginTaskModelPreference(readDefaults(), defaultRoute),
+    readModelGroupId: taskId => {
+      const selection = peekModelGroupSessionBinding(taskId)?.selection;
+      return selection?.type === 'route' ? selection.id : undefined;
+    },
+    resolveRoute: async (_id, route) => {
+      if (route !== undefined) return verifyLocalTaskRoute(route, input.modelRouteSources, check);
+      if (!defaultRoute) unsupported();
+      check();
+      const resolved = await resolveHostPluginTaskDefaultRoute(readDefaults(), defaultRoute, check);
+      return verifyLocalTaskRoute(resolved, input.modelRouteSources, check);
+    },
     setModel: (taskId, route, assertUnchanged) => applyPluginTaskModelRoute(writer, taskId, route, async () => {
       check();
       await assertUnchanged();

@@ -89,7 +89,8 @@ type VoiceInputReadinessWire = {
     | 'custom-asr-config-missing'
     | 'custom-asr-key-missing'
     | 'custom-asr-provider-unavailable'
-    | 'codex-realtime-unsupported';
+    | 'codex-realtime-unsupported'
+    | 'local-asr-model-unavailable';
 };
 type VoiceInputModelSelectionWire = {
   serviceMode: 'cindy' | 'byok';
