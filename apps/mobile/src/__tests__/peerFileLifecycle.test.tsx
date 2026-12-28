@@ -33,7 +33,8 @@ const state = vi.hoisted(() => ({
   upload: undefined as any,
   read: undefined as any,
   download: undefined as any,
-  cache: { read: vi.fn(), store: vi.fn(), prune: vi.fn(), invalidate: vi.fn() },
+  cache: { read: vi.fn(), store: vi.fn(), prune: vi.fn(), invalidate: vi.fn() } as Record<string, ReturnType<typeof vi.fn>>,
+  adopt: vi.fn(),
   deleted: vi.fn(),
   reset: undefined as any,
   commands: [] as any[],
@@ -179,6 +180,7 @@ vi.mock("expo-file-system", () => ({
   Paths: { cache: "/cache", get availableDiskSpace() { return state.diskSpace; } },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `id-${++state.sequence}` }));
+vi.mock("@/device-link/videoRangeCache", () => ({ adoptDownloadPrefix: state.adopt }));
 vi.mock("@/device-link/peerFileCache", () => ({
   createPeerFileCache: async () => state.cache,
 }));
@@ -824,6 +826,57 @@ it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice",
       expect(opens).toBe(2);
     }
   } finally { off(); }
+});
+
+it.each(["gives way", "interrupted", "cancelled"])("keeps a large download that is %s and continues only the missing part", async mode => {
+  const MB = 1024 * 1024, size = 16 * MB, version = "a".repeat(64), key = `${"d".repeat(64)}-${version}-${size}`;
+  const metadata = { ossKey: "", size, mimeType: "application/zip", version, yieldsToReads: true };
+  const off = installPeerStreamTransport(() => true, () => "direct", () => 5);
+  const abort = new AbortController();
+  const opened: string[] = [];
+  let preview: Promise<unknown> | undefined;
+  let partial = false;
+  state.adopt.mockReset().mockImplementation(() => { partial = true; return true; });
+  Object.assign(state.cache, {
+    partialKey: vi.fn(async (_device: string, _url: string, file: { size: number }) => file.size === size ? key : undefined),
+    hasPartial: vi.fn(() => partial),
+    resumeDownload: vi.fn(async (_device, _url, _file, _active, _fetch, _progress, turn) => {
+      await turn(async () => { opened.push("range"); });
+      return { ossKey: "", size, mimeType: "application/zip", version };
+    }),
+  });
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, sessionBound: true, rangeReads: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: "c".repeat(36) };
+    if (request.action === "open") {
+      const small = request.url.endsWith("preview.png");
+      opened.push(small ? "preview" : "download");
+      return { ticket: (small ? "b" : "a").repeat(36), version, size: small ? 4 : size, mimeType: small ? "image/png" : "application/zip" };
+    }
+    if (request.action === "stream-read") {
+      const total = request.ticket === "b".repeat(36) ? 4 : size;
+      if (total === size && request.offset >= 6 * MB) {
+        if (mode === "cancelled") abort.abort();
+        if (mode !== "gives way") throw Object.assign(new Error("interrupted"), { code: "DEVICE_OFFLINE" });
+        preview ??= state.download("device", "cindy-file://unit/preview.png", undefined, 2);
+      }
+      return Buffer.alloc(Math.max(0, Math.min(request.maxBytes, total - request.offset)), 7).toString("base64");
+    }
+    return { ok: true };
+  });
+  try {
+    const job = state.download("device", "cindy-file://unit/big.zip", abort.signal, 1, metadata);
+    if (mode === "cancelled") await expect(job).rejects.toThrow("FILE_PEER_CANCELLED");
+    else expect(await job).toMatchObject({ size, version });
+    await preview;
+    expect(state.adopt).toHaveBeenCalledExactlyOnceWith(key, "/staging");
+    expect(opened).toEqual({
+      "gives way": ["download", "preview", "range"], interrupted: ["download", "range"], cancelled: ["download"],
+    }[mode]);
+  } finally {
+    off();
+    for (const name of ["partialKey", "hasPartial", "resumeDownload"]) delete state.cache[name];
+  }
 });
 
 it.each([false, true])("downloads over the Agent-Net session when the computer offers stream transport, without WebRTC (range=%s)", async (range) => {

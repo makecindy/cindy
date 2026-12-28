@@ -1006,6 +1006,64 @@ describe('authorized file peer source', () => {
     },
   );
 
+  it.each(['cancelled', 'interrupted', 'gives way'] as const)('hands over what a large download received when it is %s', async mode => {
+    const MB = 1024 * 1024;
+    const big = Buffer.alloc(16 * MB);
+    for (let i = 0; i < 16; i++) big.fill(i + 1, i * MB, (i + 1) * MB);
+    await writeFile(file, big);
+    mock.resolve.mockResolvedValue({ absPath: file, mimeType: 'application/zip', maxBytes: 64 * MB });
+    const peer = 'partial-' + mode.replace(' ', '-'), abort = new AbortController();
+    const hostInvoke = async (channel: string, args: unknown[]): Promise<unknown> => {
+      if (channel !== 'device-link:file-peer') throw new Error('unexpected channel');
+      return requestFilePeer('device-ctl', args[0], hostInvoke);
+    };
+    const order: string[] = [];
+    let other: Promise<unknown> | undefined;
+    let dropped = false;
+    const invoke = vi.fn(async (_peer: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { action: string; offset: number; url?: string };
+      if (req.action === 'open') order.push(req.url!);
+      if (req.action === 'stream-read' && req.offset >= 6 * MB && !other && !dropped) {
+        if (mode === 'cancelled') abort.abort();
+        dropped = true;
+        if (mode !== 'gives way') throw Object.assign(new Error('connection interrupted'), { code: 'DEVICE_OFFLINE' });
+        other = tryPeerFile(peer, 'xdt-file://local/?path=/preview', invoke).then(result => result?.dispose());
+      }
+      return { ok: true, result: await requestFilePeer('device-ctl', args[0], hostInvoke) };
+    });
+    setFilePeerStreamTransport(() => true, () => 'direct', () => 5);
+    try {
+      let kept: { received: number; intact: boolean; size: number } | undefined;
+      let keptPath = '';
+      const keep = vi.fn(async (staged: string, received: number, from: { size: number }) => {
+        keptPath = staged;
+        kept = { received, size: from.size, intact: (await readFile(staged)).subarray(0, received).equals(big.subarray(0, received)) };
+      });
+      const transfer = tryPeerFile(peer, 'xdt-file://local/?path=/big', invoke, abort.signal, undefined, undefined, undefined,
+        { yieldsToReads: true, keep });
+      if (mode === 'cancelled') await expect(transfer).rejects.toThrow('FILE_PEER_CANCELLED');
+      else expect(await transfer).toBeNull();
+      expect(keep).toHaveBeenCalledOnce();
+      expect(kept).toMatchObject({ intact: true, size: big.length });
+      expect(kept!.received).toBeGreaterThanOrEqual(4 * MB);
+      expect(kept!.received).toBeLessThan(big.length);
+      await expect(readFile(keptPath)).rejects.toThrow('ENOENT');
+      if (mode === 'gives way') {
+        await other;
+        expect(order).toEqual(['xdt-file://local/?path=/big', 'xdt-file://local/?path=/preview']);
+      }
+      if (mode !== 'cancelled') {
+        const again = await tryPeerFile(peer, 'xdt-file://local/?path=/big', invoke);
+        expect(again?.size).toBe(big.length);
+        await again?.dispose();
+      }
+    } finally {
+      await other;
+      setFilePeerStreamTransport(() => false);
+      stopFilePeers();
+    }
+  });
+
   it('adjusts desktop stream-read pipelining dynamically when route switches between direct and relay', async () => {
     const block = 256 * 1024;
     const blocks = 10;
