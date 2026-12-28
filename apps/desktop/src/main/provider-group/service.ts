@@ -1790,8 +1790,9 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         config,
       };
     }
-    const pick = await source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model, exclude: new Set(),
-      allowOffline: true })
+    const choose = (allowOffline: boolean) => source.pick({ sessionId, providerId: groupProviderId, config, agentKind, model,
+      exclude: new Set(), allowOffline });
+    let pick = await choose(true)
       .catch(async (error): Promise<SourcePick> => {
         if (isProviderGroupLocalCapacityError(error)) {
           deps.log.warn('provider group: local routing capacity is exhausted', { sessionId });
@@ -1803,6 +1804,16 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         }
         return { kind: 'none' };
       });
+    if (pick.kind === 'unavailable' && pick.cooling?.model === model && agentKind === 'claude-code'
+      && config.members.some(member => member.kind === 'share' && !member.paused)) {
+      await sleep(2_000);
+      const current = await deps.readSessionRow(sessionId);
+      if (!current || current.agentDeviceId !== ownerDeviceId || current.model !== row.model
+        || current.agentKind !== row.agentKind || current.sdkSessionId || await deps.hasAssistantHistory(sessionId)
+        || await remoteProviderId({ ...current, agentKind, model }) !== groupProviderId) throw providerGroupUnavailableError(pick);
+      const retry = await choose(false).catch(() => null);
+      if (retry && retry.kind !== 'none') pick = retry;
+    }
     if (pick.kind === 'none') return null;
     if (pick.kind === 'unavailable') {
       deps.log.warn('provider group: no computer available for a new task', { sessionId, groupProviderId, remote: true });

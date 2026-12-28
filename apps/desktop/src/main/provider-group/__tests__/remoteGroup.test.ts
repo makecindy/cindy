@@ -307,6 +307,29 @@ describe('assigning through a group on another computer', () => {
     expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
 
+  it.each(['available', 'cooling', 'offline'])('rechecks a cooling group once before first dispatch (%s)', async state => {
+    const blocked = { kind: 'unavailable' as const, cooling: { model: MODEL, resetAtMs: 1_900_000_000_000 } };
+    const h = harness({ picks: [blocked, state === 'available' ? SHARED : state === 'offline' ? new Error('offline') : blocked] });
+    const start = h.service.assignBeforeStart(START);
+    if (state === 'available') {
+      expect(await start).toMatchObject({ member: SHARED });
+      expect(h.deps.persistRoute).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(start).rejects.toMatchObject({ cooling: blocked.cooling });
+      expect(h.deps.persistRoute).not.toHaveBeenCalled();
+    }
+    expect(h.remote.pick).toHaveBeenCalledTimes(2);
+  });
+
+  it('abandons the pending group retry when the user changes computers', async () => {
+    const cooling = { model: MODEL, resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }, SHARED] });
+    vi.mocked(h.deps.sleep!).mockImplementationOnce(async () => { h.row.agentDeviceId = 'other'; });
+    await expect(h.service.assignBeforeStart(START)).rejects.toMatchObject({ cooling });
+    expect(h.remote.pick).toHaveBeenCalledTimes(1);
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
+  });
+
   it('preserves the cooling model and recovery time before starting an agent', async () => {
     const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
     const h = harness({ picks: [{ kind: 'unavailable', cooling }] });

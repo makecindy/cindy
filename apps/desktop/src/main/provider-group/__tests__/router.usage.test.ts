@@ -5,7 +5,7 @@ import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubs
 import { normalizeProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup';
 import { ROUTE_STRATEGIES } from '../../../shared/routeStrategy';
 import { createProviderGroupDirectory } from '../directory';
-import { createProviderGroupRouter, type ProviderGroupRouterDeps } from '../router';
+import { createProviderGroupRouter, type ProviderGroupPersistedCooling, type ProviderGroupRouterDeps } from '../router';
 import { providerGroupCodexUsageSnapshot, providerGroupShareQuotaFromInsights } from '../usage';
 
 const NOW = 1_000_000;
@@ -504,7 +504,7 @@ describe('received share computers in a provider group', () => {
     ] }] },
     usage: null,
   });
-  function shareHarness(strategy: 'expiring' | 'order', readShare = async () => [view('anthropic')]) {
+  function shareHarness(strategy: 'expiring' | 'order', readShare = async () => [view('anthropic')], restored = false) {
     let now = NOW;
     const config = normalizeProviderGroupConfig({ strategy, members: [
       { kind: 'local' },
@@ -514,6 +514,7 @@ describe('received share computers in a provider group', () => {
     const [local, mini, shared] = config.members.map((member) => member.key);
     const usage = new Map<string, ClaudeSubscriptionUsageSnapshot>([[local, snapshot(10, 50)], [mini, snapshot(10, 50)]]);
     let shareInsights: unknown = null;
+    const invalidateUsage = vi.fn();
     const readShareQuota = vi.fn(async () => providerGroupShareQuotaFromInsights(shareInsights, now, { providerKind: 'claude' }));
     const directory = createProviderGroupDirectory({
       listLocalProviders: async () => [view('anthropic')], localDeviceName: () => 'local',
@@ -525,16 +526,16 @@ describe('received share computers in a provider group', () => {
         status: 'active', hostOnline: true, hostCapable: true } as ProviderShareReceived],
       isMobilePlatform: () => false, now: () => now,
       readClaudeUsage: async (member) => usage.get(member.key) ?? null,
-      readShareQuota,
+      readShareQuota, invalidateUsage,
     });
     const bindings = Object.fromEntries([...Array(3)].map((_, i) => [`dp${i}`, { providerId: 'anthropic', memberKey: local }])
       .concat([...Array(2)].map((_, i) => [`dhl${i}`, { providerId: 'anthropic', memberKey: mini }])));
     const router = createProviderGroupRouter({ directory, readGroup: () => config,
       listBindings: () => bindings as unknown as ReturnType<ProviderGroupRouterDeps['listBindings']>,
       isTurnRunning: () => true, now: () => now,
-      coolingStore: { read: () => ({}), write: vi.fn() } });
+      coolingStore: { read: (): ProviderGroupPersistedCooling => restored ? { anthropic: { [shared]: { 'claude:opus': NOW + 83 * HOUR } } } : {}, write: vi.fn() } });
     const pick = () => router.pick({ providerId: 'anthropic', agentKind: 'claude-code', model: OPUS });
-    return { router, pick, config, local, mini, usage, shared, readShareQuota, advance: (ms: number) => { now += ms; },
+    return { router, pick, config, local, mini, usage, shared, readShareQuota, invalidateUsage, advance: (ms: number) => { now += ms; },
       setShare: (raw: unknown) => { shareInsights = raw; } };
   }
 
@@ -624,6 +625,21 @@ describe('received share computers in a provider group', () => {
         expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBe(until);
       }
     });
+
+  it('refreshes a restored share cooldown after an empty first quota read', async () => {
+    const h = shareHarness('order', undefined, true);
+    h.usage.set(h.local, snapshot(0, 100));
+    h.usage.set(h.mini, snapshot(0, 100));
+    h.advance(2000);
+    const quota = insights(13, NOW + 57 * HOUR);
+    const accounts = [13, 86].map(left => ({ ...insights(left, NOW + 57 * HOUR).quota.accounts[0], updatedAt: NOW + 1000 }));
+    h.setShare({ ...quota, quota: { ...quota.quota, accounts } });
+    h.readShareQuota.mockResolvedValueOnce(null);
+    expect(await h.pick()).toMatchObject({ kind: 'member', member: { key: h.shared } });
+    expect(h.invalidateUsage).toHaveBeenCalledWith({ agentDeviceId: 'share:s1', providerIds: ['anthropic'] });
+    expect(h.readShareQuota).toHaveBeenCalledTimes(2);
+    expect(h.router.coolingUntil('anthropic', h.shared, OPUS)).toBeNull();
+  });
 
   it.each(['new', 'failover'])('reuses a cooled Claude share with two fresh usable accounts on %s', async mode => {
     const h = shareHarness('expiring');
