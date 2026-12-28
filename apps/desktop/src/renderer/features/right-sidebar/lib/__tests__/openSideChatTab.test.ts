@@ -1172,6 +1172,34 @@ describe('side chat task entry', () => {
     expect(getPendingSideChat('tab-1')?.initialSubmit?.text).toBe('Explain further');
   });
 
+  it('keeps slash-prefixed side-chat prompts in draft for remote Device Link peers while auto-submitting plain prompts', async () => {
+    mocks.device = 'execution-host';
+    mocks.createRemote.mockResolvedValue({ id: 'remote-child', agentKind: 'cc' });
+    const remoteParent = {
+      id: 'parent',
+      status: 'active',
+      source: 'desktop',
+      agentKind: 'cc',
+      deviceLinkDeviceId: 'execution-host',
+    } as unknown as Session;
+
+    expect(await openSideChatTab('parent', {
+      deviceId: 'execution-host',
+      parentSession: remoteParent,
+      prompt: '/compact explain this command',
+    })).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
+
+    expect(await openSideChatTab('parent', {
+      deviceId: 'execution-host',
+      parentSession: remoteParent,
+      prompt: 'Explain further',
+    })).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-1')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-1')?.initialSubmit?.text).toBe('Explain further');
+  });
+
   it('pins explicit remote device origin before creating a side chat from an unvisited task menu', async () => {
     mocks.device = null;
     expect(await openSideChatTab('remote-parent', { deviceId: 'dev-remote' })).toBe(true);

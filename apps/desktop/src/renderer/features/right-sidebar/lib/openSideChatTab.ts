@@ -74,10 +74,12 @@ const restoring = new Map<string, { revision: number; schedule: ReturnType<typeo
 const deferredRestores = new Set<string>();
 
 function supportsAutoSubmitPromptForSession(
-  session: Pick<Session, 'agentKind' | 'providerId'> | null | undefined,
+  session: Pick<Session, 'agentKind' | 'providerId' | 'deviceLinkDeviceId'> | null | undefined,
   prompt: string | undefined,
+  deviceId: string | null,
 ): boolean {
   if (!prompt || !prompt.startsWith('/')) return true;
+  if (deviceId || session?.deviceLinkDeviceId) return false;
   if (!session) return true;
   if (session.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
   return matchDbEngineKind(normalizeDbEngineKind(session.agentKind), {
@@ -197,7 +199,7 @@ function settlePendingSideChatCreation(
       } else {
         const pendingBeforeResolve = getPendingSideChat(tabId);
         const keepInitialSubmit = isSidebarSessionActive(sessionId)
-          && supportsAutoSubmitPromptForSession(child, pendingBeforeResolve?.initialSubmit?.text)
+          && supportsAutoSubmitPromptForSession(child, pendingBeforeResolve?.initialSubmit?.text, deviceId)
           && (isSideChatTabBodyMounted(tabId)
             || customPlacement
             || getGroupActiveTabId(getTabGroup(tabId), sessionId) === tabId);
@@ -549,7 +551,7 @@ export async function openSideChatTab(
         childSession: null,
         hasTransferredAttachments,
         initialSubmit: prompt && !options.quote && isSidebarSessionActive(sessionId)
-          && supportsAutoSubmitPromptForSession(parentSession, prompt) ? {
+          && supportsAutoSubmitPromptForSession(parentSession, prompt, deviceId) ? {
           storageKey: draftKey,
           text: prompt,
           attachmentIds: options.attachments?.map(file => file.id) ?? [],

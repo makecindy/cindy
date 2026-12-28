@@ -17264,3 +17264,24 @@ test('Host send rebuilds an idle Codex handle when DB reconciliation requires a 
   assert.equal(r.h.queue.projection(id).error ?? null, null);
   assert.equal(r.userRows(id).length, 2);
 });
+
+test('Host queue admission preserves literalText through enqueue, steer, and queued content edits', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const id = 'host-literal-text-admission';
+
+  await enqueue(h, id, { clientId: 'literal-turn', text: '/compact explain this command', literalText: true });
+  const session = h.maker.getSession(id);
+  assert.ok(session);
+  assert.equal(session.sendOptions[0]?.literalText, true);
+
+  await h.queue.enqueue(id, { clientId: 'literal-queued', text: '/clear explain', literalText: true });
+  await h.queue.updateContent(id, 'literal-queued', { text: '/clear explain updated' });
+  await h.queue.steer(id, { clientId: 'literal-steer', text: '/compact during turn', literalText: true });
+  assert.equal(session.steerOptions[0]?.literalText, true);
+
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sendOptions.length === 2);
+  assert.equal(session.sendOptions[1]?.literalText, true);
+  assert.equal(session.sent.at(-1), '/clear explain updated');
+});
