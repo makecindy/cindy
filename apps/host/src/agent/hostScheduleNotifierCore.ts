@@ -130,7 +130,7 @@ export function createHostScheduleNotifier(deps: {
       }
     } catch (error) {
       if (error instanceof AlreadyHandledNotification) return 'done';
-      if (error instanceof PendingClaimDeferred) return 'held';
+      if (error instanceof PendingClaimDeferred) return isWriteStopped(deps.assertWritable) ? 'held' : 'retry';
       const stopped = guard.isStopped();
       if (!beganSend && stopped) return isWriteStopped(deps.assertWritable) ? 'held' : 'retry';
       if (!beganSend && item.channel === 'feishu' && persisted && ports.feishuPendingStart?.()) return 'waiting';
@@ -144,68 +144,73 @@ export function createHostScheduleNotifier(deps: {
     return 'done';
   }
 
-  const notifier: HostScheduleNotifier = {
-    async notify(schedule: Schedule, run: ScheduleRun) {
-      const ports = deps.ports();
-      if (!ports || !(schedule.notify.feishu || schedule.notify.wecomGroup)) return;
-      const notifyGuard = guardCheck();
-      try { notifyGuard.check(); } catch (error) { rememberDeferred(schedule, run); throw error; }
-      const collected: PendingRunNotification[] = [], key = runNotificationKey(run.id);
-      const collect = (channel: RunNotificationChannel, markdown: string, sessionId?: string) => {
-        collected.push({ key, channel, markdown, ...(sessionId ? { sessionId } : {}) });
-        return Promise.resolve();
-      };
-      await new ScheduleNotifier({
-        shouldSendFeishuOwnerNotification: async ({ targetSessionId }) => {
-          notifyGuard.check();
-          const associated = targetSessionId ? await hasFeishuOutputAssociation(targetSessionId) : false;
-          notifyGuard.check();
-          return !associated;
-        },
-        hasUnrecoveredMatchingFailure: deps.hasUnrecoveredMatchingFailure,
-        feishuIm: {
-          getOwnerOpenId: () => 'host-owner',
-          sendMarkdownText: (_owner: string, text: string) => collect('feishu', text),
-        } as unknown as FeishuIM,
-        sendFeishuSessionNotification: (sessionId, text) => collect('feishu', text, sessionId),
-        wecomGroupPublisher: {
-          publishMarkdown: text => collect('wecom', text),
-        },
-        logger: deps.logger,
-        shouldNotifyDesktop: () => false,
-        isRunAlertShownElsewhere: () => false,
-      }, {
-        getMobileNotifyGeneration: () => 0,
-        isSessionNotificationsMutedSync,
-        isRunProjectMuted: async ({ sessionId, workingDir }) =>
-          isSessionProjectMutedSync(sessionId ? await getSessionRowSnapshot(sessionId) : { workingDir }),
-        showSessionNotification() {},
-        sendMobileSessionNotify() {},
-      }).notify(schedule, run);
-      if (notifyGuard.isStopped()) {
-        rememberDeferred(schedule, run);
+  async function notifyInternal(schedule: Schedule, run: ScheduleRun, fromFlush: boolean): Promise<void> {
+    const ports = deps.ports();
+    if (!ports || !(schedule.notify.feishu || schedule.notify.wecomGroup)) return;
+    const notifyGuard = guardCheck();
+    try { notifyGuard.check(); } catch (error) { rememberDeferred(schedule, run); throw error; }
+    const collected: PendingRunNotification[] = [], key = runNotificationKey(run.id);
+    const collect = (channel: RunNotificationChannel, markdown: string, sessionId?: string) => {
+      collected.push({ key, channel, markdown, ...(sessionId ? { sessionId } : {}) });
+      return Promise.resolve();
+    };
+    await new ScheduleNotifier({
+      shouldSendFeishuOwnerNotification: async ({ targetSessionId }) => {
         notifyGuard.check();
-        throw new Error('Profile hold changed');
+        const associated = targetSessionId ? await hasFeishuOutputAssociation(targetSessionId) : false;
+        notifyGuard.check();
+        return !associated;
+      },
+      hasUnrecoveredMatchingFailure: deps.hasUnrecoveredMatchingFailure,
+      feishuIm: {
+        getOwnerOpenId: () => 'host-owner',
+        sendMarkdownText: (_owner: string, text: string) => collect('feishu', text),
+      } as unknown as FeishuIM,
+      sendFeishuSessionNotification: (sessionId, text) => collect('feishu', text, sessionId),
+      wecomGroupPublisher: {
+        publishMarkdown: text => collect('wecom', text),
+      },
+      logger: deps.logger,
+      shouldNotifyDesktop: () => false,
+      isRunAlertShownElsewhere: () => false,
+    }, {
+      getMobileNotifyGeneration: () => 0,
+      isSessionNotificationsMutedSync,
+      isRunProjectMuted: async ({ sessionId, workingDir }) =>
+        isSessionProjectMutedSync(sessionId ? await getSessionRowSnapshot(sessionId) : { workingDir }),
+      showSessionNotification() {},
+      sendMobileSessionNotify() {},
+    }).notify(schedule, run);
+    if (notifyGuard.isStopped()) {
+      rememberDeferred(schedule, run);
+      notifyGuard.check();
+      throw new Error('Profile hold changed');
+    }
+    let toDeliver = collected, persisted = true;
+    if (collected.length) {
+      const guard = guardCheck();
+      try { toDeliver = await enqueuePendingRunNotifications(collected, guard.check); }
+      catch (error) {
+        if (guard.isStopped()) { rememberDeferred(schedule, run); throw error; }
+        persisted = false;
+        deps.logger.warn?.('scheduled run notification could not be recorded', error);
       }
-      let toDeliver = collected, persisted = true;
-      if (collected.length) {
-        const guard = guardCheck();
-        try { toDeliver = await enqueuePendingRunNotifications(collected, guard.check); }
-        catch (error) {
-          if (guard.isStopped()) { rememberDeferred(schedule, run); throw error; }
-          persisted = false;
-          deps.logger.warn?.('scheduled run notification could not be recorded', error);
-        }
-      }
-      deferred.delete(run.id);
-      let retry = false;
-      for (const item of toDeliver) {
-        const status = await deliverPending(item, persisted);
-        if (status === 'held') return;
-        if (status === 'retry') retry = true;
-      }
-      if (retry && persisted && !isWriteStopped(deps.assertWritable)) await notifier.flushPending();
-    },
+    }
+    deferred.delete(run.id);
+    let retry = false;
+    for (const item of toDeliver) {
+      const status = await deliverPending(item, persisted);
+      if (status === 'held') return;
+      if (status === 'retry') retry = true;
+    }
+    if (retry && persisted && !isWriteStopped(deps.assertWritable)) {
+      if (fromFlush) flushAgain = true;
+      else await notifier.flushPending();
+    }
+  }
+
+  const notifier: HostScheduleNotifier = {
+    notify: (schedule, run) => notifyInternal(schedule, run, false),
     flushPending() {
       if (flushing) { flushAgain = true; return flushing; }
       flushing = (async () => {
@@ -216,7 +221,7 @@ export function createHostScheduleNotifier(deps: {
           for (const [id, entry] of [...deferred]) {
             if (activeOwnerScopeKey() !== ownerScope || isWriteStopped(deps.assertWritable)) return;
             deferred.delete(id);
-            await notifier.notify(entry.schedule, entry.run).catch(() => undefined);
+            await notifyInternal(entry.schedule, entry.run, true).catch(() => undefined);
           }
           for (const item of listPendingRunNotifications()) {
             if (activeOwnerScopeKey() !== ownerScope || isWriteStopped(deps.assertWritable)) return;

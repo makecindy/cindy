@@ -641,4 +641,13 @@ test('Bugbot regressions: pre-ingress Feishu stays pending without blocking WeCo
   assert.equal(delivered.length, 3);
   assert.deepEqual(listPendingRunNotifications(), []);
   assert.equal(readRunNotificationSummaries()('transient-in-notify'), '');
+
+  f.state.writable = false;
+  await assert.rejects(notifier.notify(schedule({ feishu: true }), run('deferred-replay-retry')), /profile held/);
+  f.state.writable = true;
+  transientInNotify = true;
+  await notifier.flushPending();
+  assert.equal(delivered.length, 4);
+  assert.deepEqual(listPendingRunNotifications(), []);
+  assert.equal(readRunNotificationSummaries()('deferred-replay-retry'), '');
 });
