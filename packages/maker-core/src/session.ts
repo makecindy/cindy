@@ -1123,9 +1123,8 @@ export class Session {
           const runtimeSlashInput = isRuntimeSlashInput(msg.content, this.handle);
           const releaseNotice = this.orcaQuestionReleaseNoticePending
             && !handleOpts.toolsDisabled && !runtimeSlashInput;
-          const recoveryNote = this.pendingToolLoopRecovery && !runtimeSlashInput
-            ? buildToolLoopRecoveryNote(this.pendingToolLoopRecovery)
-            : null;
+          const recoverySummary = !runtimeSlashInput ? this.pendingToolLoopRecovery : null;
+          const recoveryNote = recoverySummary ? buildToolLoopRecoveryNote(recoverySummary) : null;
           const outbound: UserMessage = releaseNotice ? {
             ...msg,
             content: [
@@ -1137,7 +1136,7 @@ export class Session {
             recoveryNote ? withToolLoopRecoveryNote(outbound, recoveryNote) : outbound,
             providerOptions,
           );
-          if (recoveryNote) this.pendingToolLoopRecovery = null;
+          if (recoverySummary && this.pendingToolLoopRecovery === recoverySummary) this.pendingToolLoopRecovery = null;
           if (releaseNotice) this.orcaQuestionReleaseNoticePending = false;
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;

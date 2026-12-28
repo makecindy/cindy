@@ -266,6 +266,26 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(lastSentText(t.handle)).toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
   });
 
+  it('keeps a recovery summary recorded while a continuation send is still in flight', async () => {
+    const t = setup(agentKind);
+    await t.session.send('update the python script');
+    await t.repeatIdenticalEdits();
+    expect(t.errors()).toHaveLength(1);
+
+    let releaseSend!: () => void;
+    const sendMock = t.handle.send as unknown as { mockImplementationOnce: (fn: () => Promise<void>) => void };
+    sendMock.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseSend = resolve; }));
+    const pending = t.session.send(CONTINUE_AFTER_ERROR_PROMPT);
+    await t.repeatIdenticalEdits();
+    expect(t.errors()).toHaveLength(2);
+    releaseSend();
+    await pending;
+
+    await t.end();
+    await t.session.send('继续');
+    expect(lastSentText(t.handle)).toContain('[CINDY_TOOL_LOOP_RECOVERY v1]');
+  });
+
   it('preserves full results, emits one terminal error with origin, and permits a fresh turn', async () => {
     const t = setup(agentKind);
     await t.session.send('investigate', { origin: { kind: 'scheduler', scheduleId: 'schedule-1' } });
