@@ -78,6 +78,7 @@ vi.mock('../providerShareCrossRegion.js', () => ({
 }));
 vi.mock('../providerShareGuestPrefs.js', () => {
   return {
+    withProviderShareGuestLeave: (_shareId: string, leave: () => Promise<void>) => leave(),
     forgetProviderShareGuestPrefs: vi.fn(async () => undefined),
     isProviderShareCredentialConsentSkipped: () => state.credentialConsentSkipped,
     retryProviderShareGuestPrefsRemovals: vi.fn(),
@@ -466,6 +467,41 @@ describe('provider share guest polling (characterization of the received-list po
     const crossResult = await guest.sendProviderShareRequest({ invitation: 'cross-direct-secret', server: 'https://cn.test' });
     expect(crossResult.status).toBe('approved');
     expect(cross.refreshProviderShareCrossRegion).toHaveBeenCalledWith('cn');
+  });
+
+  it('refreshes received shares again after an in-flight pre-join list finishes when direct join returns approved', async () => {
+    const staleList = Promise.withResolvers<ProviderShareReceived[]>();
+    const listMock = vi.mocked(api.listReceived);
+    listMock
+      .mockImplementationOnce(async () => {
+        state.listCalls.push(Date.now());
+        return staleList.promise;
+      })
+      .mockImplementationOnce(async () => {
+        state.listCalls.push(Date.now());
+        return [share('m-direct', 'share-direct')];
+      });
+    vi.mocked(api.sendRequest).mockResolvedValueOnce({
+      requestId: 'req-direct-overlap',
+      status: 'approved',
+      pairingCode: '0000',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+      shareId: 'share-direct',
+      memberId: 'm-direct',
+    });
+
+    guest.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await settle();
+    expect(state.listCalls).toHaveLength(1);
+
+    const sending = guest.sendProviderShareRequest({ invitation: 'direct-join-overlap', server: '' });
+    await settle();
+    staleList.resolve([]);
+    const result = await sending;
+
+    expect(result.status).toBe('approved');
+    expect(state.listCalls).toHaveLength(2);
+    expect(guest.getReceivedShares().map(s => s.shareId)).toEqual(['share-direct']);
   });
 
   it('refuses share requests, withdrawals and leaving once the signed-in account is no longer current', async () => {

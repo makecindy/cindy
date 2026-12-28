@@ -1,6 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
-import { isLegacyMiniMaxPlanSeed, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata, stripLegacyMiniMaxPlanMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -632,7 +632,14 @@ export function buildUserProvider(
         ? resolvedModels.findLast(candidate => candidate.m.id === 'glm-5.3') : undefined;
       const glmDefaults = glmPredecessor && glmPredecessor.automaticProfile === automaticProfile && glmPredecessor.protocol === protocol
         ? findBaseModel(interfaceRegistry, glmPredecessor.m.id)?.defaults : undefined;
+      const planRoute = {
+        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
+        wireProtocol: m.route?.wireProtocol ?? protocol,
+        requestPath: m.route ? m.route.requestPath : rt.requestPath,
+      };
       const generationDefaults = mergeModelMetadata(
+        supportsReasoning !== false && m.reasoning !== false && isMiniMaxPlanDeepSeekFlash(m.id, oauth, planRoute)
+          ? { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' } : undefined,
         glmDefaults?.efforts ? { efforts: glmDefaults.efforts, defaultEffort: glmDefaults.defaultEffort } : undefined,
         ...codingPlanDefaults,
         ...previousModelGenerations(m.id, generationCandidates, candidate => candidate.id)
@@ -651,11 +658,6 @@ export function buildUserProvider(
         ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
         : undefined;
       const openAiSpecialized = openAiSpecializedModelDefaults(m.id, m.route?.baseUrl ?? resolvedBaseUrl);
-      const planRoute = {
-        baseUrl: m.route?.baseUrl ?? resolvedBaseUrl,
-        wireProtocol: m.route?.wireProtocol ?? protocol,
-        requestPath: m.route ? m.route.requestPath : rt.requestPath,
-      };
       const planMetadata = miniMaxPlanModelMetadata(m.id, oauth, planRoute);
       let publishedPlanDefaults: ModelMetadata | undefined;
       if (planMetadata && publishedPlanPreset) {
@@ -672,11 +674,11 @@ export function buildUserProvider(
           if (withoutTrailingSlashes(route.baseUrl) !== withoutTrailingSlashes(planRoute.baseUrl) ||
               route.wireProtocol !== planRoute.wireProtocol ||
               !miniMaxPlanModelMetadata(m.id, oauth, route)) continue;
-          publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
+          publishedPlanDefaults = stripLegacyMiniMaxPlanMetadata(mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
             ...model,
             efforts: model.reasoning === false ? [] : model.reasoningEfforts,
             defaultEffort: model.reasoningDefaultEffort,
-          }));
+          })));
           break;
         }
       }
@@ -690,12 +692,13 @@ export function buildUserProvider(
             miniMaxPlanModelMetadata(m.id, oauth, candidate.route))
         : m.selectedInterface;
       const interfaceDefaults = metadataInterface?.defaults;
-      const publishedContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax;
+      const planContextMax = interfaceDefaults?.contextWindowMax ?? publishedPlanDefaults?.contextWindowMax
+        ?? m.contextWindowMax ?? m.discoveredMetadata?.contextWindowMax;
       const planFallback = planMetadata?.contextWindow !== undefined &&
         publishedPlanDefaults?.contextWindow === undefined &&
         interfaceDefaults?.contextWindow === undefined &&
-        publishedContextMax !== undefined && publishedContextMax < planMetadata.contextWindow
-        ? { ...planMetadata, contextWindow: publishedContextMax }
+        planContextMax !== undefined && planContextMax < planMetadata.contextWindow
+        ? { ...planMetadata, contextWindow: planContextMax }
         : planMetadata;
       const defaults = imported || catalogDefaults || presetDefaults || openAiSpecialized || planMetadata
         ? mergeModelMetadata(
@@ -860,7 +863,8 @@ export function buildUserProvider(
     }
   }
   for (const agent of agents) for (const model of models[agent] ?? []) {
-    if (model.userModelConfig?.defaultEnabled === undefined && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
+    if (model.userModelConfig?.defaultEnabled === undefined && model.mode !== 'evaluation'
+      && (!providerMediaField(model.mode) || model.supportsChatOutput)) {
       model.defaultEnabled = nativeModelAgents({ id: config.id, routing, source: 'user' }, { [agent]: model }).includes(agent);
     }
   }

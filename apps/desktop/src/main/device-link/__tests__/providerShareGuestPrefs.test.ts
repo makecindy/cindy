@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { setProviderShareCredentialConsentFromIpc } from '../providerShareGuestPrefsIpc.js';
 import * as crossProcessLock from '../crossProcessLock.js';
+import * as modelContextLimitStore from '../../maker-host/model-context-limit-store.js';
 
 const warnings = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: warnings, error: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
@@ -488,6 +489,19 @@ describe('provider share guest prefs', () => {
     expect(isProviderShareCredentialConsentSkipped('trusted')).toBe(true);
     restart();
     expect(isProviderShareCredentialConsentSkipped('trusted')).toBe(true);
+  });
+
+  it('does not clear shared-model preferences when the guard refuses forget', async () => {
+    const clearSpy = vi.spyOn(modelContextLimitStore, 'clearRemoteModelContextPrefs').mockImplementation(() => {});
+    await expect(
+      forgetProviderShareGuestPrefs('guarded-share', () => {
+        throw new Error('profile held');
+      }),
+    ).rejects.toThrow('profile held');
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    await forgetProviderShareGuestPrefs('guarded-share', () => {});
+    expect(clearSpy).toHaveBeenCalledWith('share:guarded-share');
   });
 });
 

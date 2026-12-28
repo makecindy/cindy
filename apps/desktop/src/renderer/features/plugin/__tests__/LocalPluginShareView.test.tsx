@@ -1,7 +1,7 @@
 /** @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseRemoteActionInvokeRequest } from '@cindy/device-link';
 import { parseLocalPluginShareSnapshot } from '@cindy/plugin-protocol';
 import { createIpcError } from '../../../../shared/ipc-errors';
@@ -278,4 +278,104 @@ it('cancels only the original target when the receiver leaves and discards its l
   await act(async () => { finish({ effects: [], result: { operationId: originalId, phase: 'succeeded' } }); });
   expect(installed).not.toHaveBeenCalled();
   expect(io.install).not.toHaveBeenCalled();
+});
+
+type HostRequest = { actionId?: string; input: { operationId: string } };
+async function installRemotely(begin: (request: HostRequest) => unknown, operation: (request: HostRequest) => unknown) {
+  remoteHost();
+  const host = io.invoke.getMockImplementation()!;
+  io.invoke.mockImplementation(async (...args) => {
+    const request = args[2][0];
+    if (request.actionId === 'management:begin') return begin(request);
+    if (request.actionId === 'management:operation') return operation(request);
+    return host(...args);
+  });
+  const installed = vi.fn(); render(view(installed, control()));
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'sharing.localInstallButton' });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  const requests = (action: string) => io.invoke.mock.calls.map(([, , [r]]) => r).filter(r => r.actionId === `management:${action}`);
+  const reads = requests('snapshot').length;
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(button); });
+  return { installed, button, requests, reads, advance: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }) };
+}
+const receipt = (request: HostRequest, phase: string) => ({ effects: [], result: { operationId: request.input.operationId, phase } });
+const forgotten = () => { throw createIpcError('NOT_FOUND', 'Operation not found'); };
+
+describe('remote share installation after a lost receipt', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('unlocks and refreshes once the target forgets an accepted install, without replaying it', async () => {
+    const page = await installRemotely(request => receipt(request, 'running'), forgotten);
+    expect(page.button.disabled).toBe(true);
+    await page.advance(10_000);
+    expect(page.button.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'settings.ghosts.remote.device' }).disabled).toBe(false);
+    expect(screen.getByRole('alert').textContent).toBe('settings.ghosts.remote.receiptLost');
+    expect(screen.queryByText('settings.ghosts.remote.actionFailed')).toBeNull();
+    expect(screen.queryByText('settings.ghosts.remote.unknown')).toBeNull();
+    expect(page.requests('snapshot')).toHaveLength(page.reads + 1);
+    expect(page.requests('operation')).toHaveLength(1);
+    expect(page.requests('begin')).toHaveLength(1);
+    expect(page.installed).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(page.button); });
+    const begins = page.requests('begin');
+    expect(begins).toHaveLength(2);
+    expect(begins[1].input.operationId).not.toBe(begins[0].input.operationId);
+  });
+
+  it('closes a consent prompt whose install was forgotten without answering it', async () => {
+    remoteHost();
+    const host = io.invoke.getMockImplementation()!;
+    let signal: AbortSignal | undefined;
+    io.confirm.mockImplementation((_options, next: AbortSignal) => new Promise(resolve => {
+      signal = next;
+      next.addEventListener('abort', () => resolve(false));
+    }));
+    const begin = async (request: HostRequest) => host(target.deviceId, 'invoke', [request]);
+    const page = await installRemotely(begin, forgotten);
+    expect(signal?.aborted).toBe(false);
+    await page.advance(10_000);
+    expect(signal?.aborted).toBe(true);
+    expect(page.button.disabled).toBe(false);
+    expect(page.requests('answer')).toHaveLength(0);
+  });
+
+  it.each(['pending', 'timed out'])('stays locked when the original request is %s and the target has no receipt', async outcome => {
+    const page = await installRemotely(() => {
+      if (outcome === 'pending') return new Promise(() => {});
+      throw new Error('Request timed out');
+    }, forgotten);
+    await page.advance(10_000);
+    expect(page.requests('operation').length).toBeGreaterThan(1);
+    expect(page.button.disabled).toBe(true);
+    expect(screen.getByText('settings.ghosts.remote.unknown')).toBeTruthy();
+    expect(screen.queryByText('settings.ghosts.remote.receiptLost')).toBeNull();
+    expect(page.requests('snapshot')).toHaveLength(page.reads);
+    expect(page.requests('begin')).toHaveLength(1);
+  });
+
+  it.each(['[DEVICE_LINK_NOT_CONNECTED] offline', 'Request timed out', '[PERMISSION_DENIED] denied'])(
+    'stays locked when reading the accepted install fails with %s', async message => {
+      const page = await installRemotely(request => receipt(request, 'running'), () => { throw new Error(message); });
+      await page.advance(10_000);
+      expect(page.requests('operation').length).toBeGreaterThan(1);
+      expect(page.button.disabled).toBe(true);
+      expect(screen.getByText('settings.ghosts.remote.unknown')).toBeTruthy();
+      expect(screen.queryByText('settings.ghosts.remote.receiptLost')).toBeNull();
+      expect(page.requests('snapshot')).toHaveLength(page.reads);
+      expect(page.requests('begin')).toHaveLength(1);
+    },
+  );
+
+  it.each(['succeeded', 'failed', 'cancelled'])('keeps the ordinary %s outcome', async phase => {
+    const page = await installRemotely(request => receipt(request, 'running'), request => receipt(request, phase));
+    await page.advance(10_000);
+    expect(page.button.disabled).toBe(false);
+    expect(page.installed).toHaveBeenCalledTimes(phase === 'succeeded' ? 1 : 0);
+    expect(!!screen.queryByText('settings.ghosts.remote.actionFailed')).toBe(phase === 'failed');
+    expect(screen.queryByText('settings.ghosts.remote.receiptLost')).toBeNull();
+    expect(page.requests('operation')).toHaveLength(1);
+    expect(page.requests('begin')).toHaveLength(1);
+  });
 });

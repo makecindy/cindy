@@ -1,7 +1,7 @@
 import { ModelSwitchFailure } from "./ModelSwitchFailure";
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
-import { knownMobileDeviceName } from "@/device-link/deviceName";
+import { deviceDisplayName, knownMobileDeviceName } from "@/device-link/deviceName";
 import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
@@ -44,6 +44,7 @@ import {
   subscribeAgentCapabilities,
 } from "./agentCapabilitiesCache";
 import { isRetryableAgentCapabilitiesError } from "./loadMobileAgentCapabilities";
+import { ModelComputerUnresponsiveError } from "./modelSelectionCapabilities";
 import type { MobileAgentCapabilities } from "./agentCapabilities";
 import type { ModelPickerSheetProps } from "./ModelPickerSheet";
 import {
@@ -381,6 +382,11 @@ export type UnifiedMobileFavoriteItem =
   | { kind: "model"; row: UnifiedMobileRow }
   | { kind: "pluginEngine"; row: UnifiedMobilePluginEngineRow }
   | { kind: "modelGroup"; row: UnifiedMobileModelGroupRow };
+
+function favoriteBrand(item: UnifiedMobileFavoriteItem): ModelBrand | undefined {
+  if (item.kind === "modelGroup") return undefined;
+  return modelBrand({ id: item.kind === "model" ? item.row.entry.modelId : item.row.modelId });
+}
 
 export interface UnifiedMobileGroup {
   key: string;
@@ -1794,6 +1800,8 @@ function UnifiedModelPickerSheetBody(
     const shownFavorites = all || listFilter === "favorites" ? favoriteItems : favoriteItems.filter((item) =>
       item.kind === "pluginEngine"
         ? pluginEngineFilterId(item.row.providerId, item.row.deviceId) === listFilter
+          || (!item.row.deviceId && displayProviderById.has(listFilter)
+            && pluginEngineHostProviderIdFromProviderId(item.row.providerId) === listFilter)
         : item.kind === "modelGroup"
           ? false
           : (item.row.remoteDevice
@@ -1928,6 +1936,7 @@ function UnifiedModelPickerSheetBody(
     shownFilter,
     smartRouteSubPick,
     displayProviders,
+    displayProviderById,
     p.existingSessionRoute,
     p.agentKind,
     otherChoiceActive,
@@ -2283,6 +2292,11 @@ function UnifiedModelPickerSheetBody(
       setPluginFavoriteEdit(null);
     }
   }, [pluginTarget, activePluginRow]);
+  const computerNameOf = (deviceId: string) => deviceDisplayName(
+    deviceId,
+    remoteCatalogs.find((catalog) => catalog.deviceId === deviceId)?.name
+      ?? (deviceId === capabilityDeviceId ? p.unified.catalogDeviceLabel ?? p.unified.remote?.hostDeviceName : undefined),
+  );
   const transact = async (
     action: (isCurrent: () => boolean) => Promise<void>,
     options?: { requirePrefsReady?: boolean; modelKey?: string },
@@ -2298,9 +2312,11 @@ function UnifiedModelPickerSheetBody(
     try {
       await action(isCurrent);
     } catch (cause) {
-      if (cause instanceof ModelSwitchFailure) {
-        if (isCurrent()) setError(cause);
-      } else if (isCurrent()) setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
+      if (!isCurrent()) return;
+      if (cause instanceof ModelSwitchFailure) setError(cause);
+      else if (cause instanceof ModelComputerUnresponsiveError) {
+        setError(t("models.unified.computerUnresponsive", { device: computerNameOf(cause.deviceId) }));
+      } else setError(t(options?.modelKey ? "models.switchOutcome.failed" : "models.unified.saveFailed"));
     } finally {
       lock.current = false;
       setPendingAction(null);
@@ -3402,10 +3418,14 @@ function UnifiedModelPickerSheetBody(
   const { shownGroups, brandTabs, activeBrand } = useMemo(() => {
     const brandsInView = new Map<string, ModelBrand>();
     if (brandFilterId) {
+      const addBrand = (brand: ModelBrand | undefined) => {
+        if (brand && !brandsInView.has(brand.key)) brandsInView.set(brand.key, brand);
+      };
       for (const group of groups) {
-        for (const item of group.rows) {
-          const brand = modelBrand({ id: item.entry.modelId });
-          if (brand && !brandsInView.has(brand.key)) brandsInView.set(brand.key, brand);
+        if (group.items) {
+          for (const item of group.items) addBrand(favoriteBrand(item));
+        } else {
+          for (const row of group.rows) addBrand(modelBrand({ id: row.entry.modelId }));
         }
       }
     }
@@ -3418,9 +3438,9 @@ function UnifiedModelPickerSheetBody(
           .map((group) => ({
             ...group,
             rows: group.rows.filter((item) => modelBrand({ id: item.entry.modelId })?.key === active),
-            ...(group.items ? { items: group.items.filter((item) => item.kind === "model" && modelBrand({ id: item.row.entry.modelId })?.key === active) } : {}),
+            ...(group.items ? { items: group.items.filter((item) => favoriteBrand(item)?.key === active) } : {}),
           }))
-          .filter((group) => group.rows.length > 0);
+          .filter((group) => group.rows.length > 0 || !!group.items?.length);
     return { shownGroups: filteredGroups, brandTabs: tabs, activeBrand: active };
   }, [brandFilterId, groups, subPicks]);
   const hasSmartRouteSubTabs =

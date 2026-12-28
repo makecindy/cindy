@@ -2392,6 +2392,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       if (document.activeElement !== desktopFocusTarget()) return;
       if (desktopUsesTextInput() && (e.isComposing || composing)) return;
+      if (desktopUsesTextInput() && e.code === "CapsLock") return;
     }
     if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
     const rawCode = normalizedKey(e.code);
@@ -2448,7 +2449,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       code === "CapsLock" &&
       control &&
       isAllowedKey(code) &&
-      (!config.desktop || document.activeElement === desktopFocusTarget())
+      (!config.desktop || (!desktopUsesTextInput() && document.activeElement === desktopFocusTarget()))
     ) {
       e.preventDefault();
       queue({ kind: "key", code, down: true });
@@ -2562,6 +2563,48 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     }
   }
   /* BEGIN RTC */
+
+  function withOpusStereoOffer(sdp) {
+    if (typeof sdp !== "string" || !sdp) return sdp;
+    const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
+    const lines = sdp.split(eol);
+    const trailing = lines[lines.length - 1] === "" ? lines.pop() : undefined;
+    const sections = [[]];
+    for (const line of lines) {
+      if (line.startsWith("m=")) sections.push([]);
+      sections[sections.length - 1].push(line);
+    }
+    const out = [];
+    for (const section of sections) {
+      if (!section[0] || !section[0].startsWith("m=audio")) {
+        for (const line of section) out.push(line);
+        continue;
+      }
+      const opus = new Set();
+      for (const line of section) {
+        const match = /^a=rtpmap:(\d+) opus\/48000(?:\/2)?$/i.exec(line);
+        if (match) opus.add(match[1]);
+      }
+      if (!opus.size) {
+        for (const line of section) out.push(line);
+        continue;
+      }
+      const written = new Set();
+      for (const line of section) {
+        const match = /^a=fmtp:(\d+) (.*)$/.exec(line);
+        if (!match || !opus.has(match[1])) {
+          out.push(line);
+          continue;
+        }
+        written.add(match[1]);
+        const kept = match[2].split(";").filter((part) => part && !/^(?:sprop-)?stereo=/i.test(part.trim()));
+        out.push("a=fmtp:" + match[1] + " " + kept.concat("stereo=1").join(";"));
+      }
+      for (const pt of opus) if (!written.has(pt)) out.push("a=fmtp:" + pt + " stereo=1");
+    }
+    if (trailing !== undefined) out.push(trailing);
+    return out.join(eol);
+  }
 
   var moveDc = null, lastChannelSequence = 0;
   let statsTimer = null,
@@ -3227,7 +3270,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (videoPresented) post({ type: "streaming", attemptId });
         }
       };
-      await rtc.setLocalDescription(await rtc.createOffer());
+      const offer = await rtc.createOffer();
+      const offerSdp = withOpusStereoOffer(offer.sdp);
+      await rtc.setLocalDescription(offerSdp === offer.sdp ? offer : { type: offer.type, sdp: offerSdp });
       if (!trickleIce)
         await new Promise((resolve) => {
           if (rtc.iceGatheringState === "complete") return resolve();

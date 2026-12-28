@@ -4,9 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
-  listeners: new Set<() => void>(), rowRenders: [] as string[] }));
+  listeners: new Set<() => void>(), rowRenders: [] as string[], query: vi.fn() }));
+vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: h.query }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
+  LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID, style: Object.assign({}, ...[style].flat().filter(Boolean)) }, children),
   Pressable: ({ children, testID, accessibilityLabel, disabled, onPress, onLongPress, style }: any) => {
     if (testID?.startsWith('teammates.item.')) h.rowRenders.push(testID);
@@ -41,7 +43,7 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? el('i', { 'data-testid': 'ring' }) : null }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
-  BotGroupListRow: ({ row, active, pinned, onPress, onLongPress, onTogglePin, statusOverride }: any) => el('div', null,
+  BotGroupListRow: ({ row, active, pinned, onPress, onLongPress, onTogglePin, statusOverride, trailingAction }: any) => el('div', null,
     el('button', {
       'data-testid': `group.${row.item.ref.id}`,
       'data-group-status': statusOverride,
@@ -50,6 +52,7 @@ vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
       onClick: onPress,
       onContextMenu: onLongPress ? (event: MouseEvent) => { event.preventDefault(); onLongPress(); } : undefined,
     }, row.item.display.title),
+    trailingAction ?? null,
     onTogglePin ? el('button', { 'data-testid': `group.pin.${row.item.ref.id}`, onClick: onTogglePin }, 'pin') : null) }));
 vi.mock('@/session/SwipeableCompanionRow', () => ({
   SwipeableCompanionRow: ({ children, enabled = true, registry, onTogglePin, actionTestID }: any) => el('div', null,
@@ -62,10 +65,14 @@ vi.mock('@/components/MobilePrimitives', () => ({ MainWindowEmptyState: ({ title
   StatusDot: ({ tone }: any) => el('i', { 'data-testid': 'status-dot', 'data-tone': tone }) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('lucide-react-native', () => ({
+  ChevronDown: () => null, ChevronRight: () => null, MessageSquare: () => null,
   Pin: ({ testID }: any) => el('i', { 'data-testid': testID ?? 'icon-pin' }),
   PinOff: () => null, RefreshCw: () => null, Search: () => null, X: () => null,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key}:${options.count}`,
+  i18n: { language: 'en' },
+}) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/theme', async () => {
@@ -113,6 +120,183 @@ it.each(['dark', 'light'] as const)('backs the real companion name and reply pre
       wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
   }
 });
+function topicList() {
+  const row = { ...item, item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'dm' } }] } };
+  const onSelect = vi.fn();
+  const onOpen = vi.fn();
+  const toggle = vi.fn();
+  const show = (expanded = true, online = true) => act(async () => root.render(el(Rows, {
+    items: [row] as never, isOnline: () => online, onSelect,
+    teammateKeyForRow: () => 'tm', onToggleTeammateTasks: toggle, expandedTasksByKey: { tm: expanded },
+    threads: { active: true, refreshKey: 1, onOpen },
+  })));
+  return { row, onSelect, onOpen, toggle, show };
+}
+
+it('uses generic disclosure labels when only conversation topics can be shown', async () => {
+  const { show } = topicList();
+  h.query.mockReturnValue({ online: true, value: [] });
+  const toggle = () => node.querySelector('[data-testid="teammates.tasksToggle.host.bot"]');
+  await show(false);
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.glance.showMore');
+  await show(true);
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.glance.showLess');
+  await show(false, false);
+  expect(toggle()).toBeNull();
+});
+
+it('opens an existing topic under its companion without querying collapsed rows or changing the main conversation', async () => {
+  const { row, onSelect, onOpen, toggle, show } = topicList();
+  const first = { sessionId: 'old', rootSessionId: 'dm', rootClientId: 'm1', lastReplyAt: 42, replyCount: 1 };
+  const recent = { ...first, sessionId: 'recent', rootClientId: 'm2', lastReplyAt: 162 };
+  const session = { id: 'recent', title: 'Trip details', status: 'active', source: 'bot' };
+  h.query.mockReset().mockImplementation((_device, channel, args) => ({
+    online: true,
+    value: channel === 'local-db:bots:dm-thread:list'
+      ? [first, { ...recent, sessionId: 'foreign', rootSessionId: 'another' }, recent]
+      : args[0] === 'recent' ? session : { ...session, id: args[0], title: 'Earlier plans' },
+  }));
+  const button = (id: string) => node.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+  await show(false);
+  expect(h.query).not.toHaveBeenCalled();
+  expect(button('teammates.tasksToggle.host.bot')).not.toBeNull();
+  await act(async () => button('teammates.tasksToggle.host.bot')!.click());
+  expect(toggle).toHaveBeenCalledWith('tm', false);
+  await show(true);
+  expect(h.query).toHaveBeenCalledWith('host', 'local-db:bots:dm-thread:list', [{ botId: 'bot', rootSessionId: 'dm' }],
+    expect.objectContaining({ active: true, refreshKey: 1 }));
+  expect(node.textContent).toMatch(/Trip details.*Earlier plans/);
+  expect(h.query.mock.calls.some(([, , args]) => args[0] === 'foreign')).toBe(false);
+  await act(async () => button('home.teammateThread.recent')!.click());
+  expect(onOpen).toHaveBeenCalledWith(row, session, recent);
+  expect(onSelect).not.toHaveBeenCalled();
+  await act(async () => button('teammates.item.host.bot')!.click());
+  expect(onSelect).toHaveBeenCalledWith(row);
+  await show(true, false);
+  expect(button('home.teammateThread.recent')).toBeNull();
+  await show(false);
+  expect(button('home.teammateThread.recent')).toBeNull();
+});
+
+it('loads only visible topic titles and excludes archived, empty or mismatched sessions', async () => {
+  const topics = Array.from({ length: 8 }, (_, i) => ({
+    rootSessionId: 'dm', rootClientId: 'm' + i, sessionId: 'thread' + i, replyCount: i, lastReplyAt: i,
+  }));
+  const titles = new Set<string>();
+  h.query.mockReset().mockImplementation((_device, channel, args) => {
+    if (channel === 'local-db:bots:dm-thread:list') return { online: true, value: topics };
+    const id = args[0];
+    titles.add(id);
+    return { online: true, value: {
+      id: id === 'thread1' ? 'other' : id, title: id,
+      status: id === 'thread2' ? 'archived' : 'active', source: id === 'thread3' ? 'desktop' : 'bot',
+    } };
+  });
+  await topicList().show();
+  expect([...titles]).toEqual(['thread7', 'thread6', 'thread5']);
+  const toggle = node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThreadsMore.bot"]')!;
+  await act(async () => toggle.click());
+  expect(titles.has('thread0')).toBe(false);
+  expect(node.textContent).toContain('thread4');
+  expect(node.textContent).not.toMatch(/thread[123]/);
+  await act(async () => toggle.click());
+  expect(node.textContent).not.toContain('thread4');
+});
+
+it('offers a retry for a failed topic list and keeps older hosts usable', async () => {
+  const retry = vi.fn();
+  const { show } = topicList();
+  const renderIssue = async (cause: unknown) => {
+    h.query.mockReturnValue({ online: true, value: null, error: true, cause, refresh: retry });
+    await show();
+  };
+  await renderIssue(new Error('unavailable'));
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateTasks.tm"] button')!.click());
+  expect(retry).toHaveBeenCalledOnce();
+  await renderIssue({ code: 'CHANNEL_NOT_ALLOWED' });
+  expect(node.textContent).toContain('groupChat.thread.unavailableTitle');
+  expect(node.textContent).not.toContain('devices.resources.retry');
+  expect(node.querySelector('[data-testid="teammates.item.host.bot"]')).not.toBeNull();
+});
+
+it('distinguishes a pending title from a missing row and only opens a recovered topic', async () => {
+  const thread = { sessionId: 'topic-1', rootSessionId: 'dm', rootClientId: 'root-1', lastReplyAt: 10, replyCount: 1 };
+  const session = { id: 'topic-1', title: 'Notes', status: 'active', source: 'bot' };
+  const { show, onOpen, row } = topicList();
+  const refresh = vi.fn();
+  const button = () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.topic-1"]')!;
+  const renderTitle = async (missing: boolean, value: typeof session | null) => {
+    h.query.mockReset().mockImplementation((_device, channel) => channel === 'local-db:bots:dm-thread:list'
+      ? { online: true, value: [thread] }
+      : { online: true, error: false, missing, value, refresh });
+    await show();
+  };
+  await renderTitle(false, null);
+  expect(button().textContent).toContain('devices.resources.loading');
+  expect(button().getAttribute('aria-label')).toBe('devices.resources.loading');
+  expect(button().disabled).toBe(true);
+  await act(async () => button().click());
+  expect(refresh).not.toHaveBeenCalled();
+  await renderTitle(true, null);
+  expect(button().textContent).toContain('devices.resources.retry');
+  expect(button().getAttribute('aria-label')).toBe('devices.resources.retry');
+  expect(button().disabled).toBe(false);
+  await act(async () => button().click());
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(onOpen).not.toHaveBeenCalled();
+  await renderTitle(false, session);
+  expect(button().textContent).toContain(session.title);
+  await act(async () => button().click());
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith(row, session, thread);
+});
+
+it('opens each same-named companion topic on its own device and retries a failed title row', async () => {
+  const rowA = { ...item, key: 'device-a:bot', host: { deviceId: 'device-a', deviceName: 'Device A' },
+    item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'dm' } }] } };
+  const rowB = { ...item, key: 'device-b:bot', host: { deviceId: 'device-b', deviceName: 'Device B' },
+    item: { ...item.item, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'dm' } }] } };
+  const threadA = { sessionId: 'thread-a', rootSessionId: 'dm', rootClientId: 'm-a', lastReplyAt: 10, replyCount: 1 };
+  const threadB = { sessionId: 'thread-b', rootSessionId: 'dm', rootClientId: 'm-b', lastReplyAt: 10, replyCount: 1 };
+  const sessionA = { id: 'thread-a', title: 'Topic A', status: 'active', source: 'bot' };
+  const sessionB = { id: 'thread-b', title: 'Topic B', status: 'active', source: 'bot' };
+  let failedB = true;
+  const refreshB = vi.fn();
+  h.query.mockReset().mockImplementation((device: string, channel: string, args: string[]) => {
+    if (channel === 'local-db:bots:dm-thread:list') {
+      return { online: true, value: device === 'device-a' ? [threadA] : [threadB] };
+    }
+    if (device === 'device-b' && failedB) {
+      return { online: true, value: null, error: true, cause: new Error('unavailable'), refresh: refreshB };
+    }
+    return { online: true, value: args[0] === 'thread-a' ? sessionA : sessionB };
+  });
+  const onOpen = vi.fn();
+  const show = () => act(async () => root.render(el(Rows, {
+    items: [rowA, rowB] as never, isOnline: () => true, onSelect: vi.fn(),
+    teammateKeyForRow: row => row.host.deviceId, onToggleTeammateTasks: vi.fn(),
+    expandedTasksByKey: { 'device-a': true, 'device-b': true },
+    threads: { active: true, refreshKey: 1, onOpen },
+  })));
+  await show();
+  expect(h.query).toHaveBeenCalledWith('device-a', 'local-db:bots:dm-thread:list', [{ botId: 'bot', rootSessionId: 'dm' }],
+    expect.objectContaining({ active: true, refreshKey: 1 }));
+  expect(h.query).toHaveBeenCalledWith('device-b', 'local-db:bots:dm-thread:list', [{ botId: 'bot', rootSessionId: 'dm' }],
+    expect.objectContaining({ active: true, refreshKey: 1 }));
+  expect(node.textContent).toContain('Topic A');
+  expect(node.textContent).toContain('devices.resources.retry');
+  expect(node.textContent).not.toContain('Topic B');
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.thread-b"]')!.click());
+  expect(refreshB).toHaveBeenCalledOnce();
+  expect(onOpen).not.toHaveBeenCalled();
+  failedB = false;
+  await show();
+  expect(node.textContent).toContain('Topic B');
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.thread-b"]')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith(rowB, sessionB, threadB);
+  await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="home.teammateThread.thread-a"]')!.click());
+  expect(onOpen).toHaveBeenLastCalledWith(rowA, sessionA, threadA);
+});
+
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
@@ -208,6 +392,78 @@ it('prefixes a teammate stopped on a question or permission with 「等你确认
   h.awaiting = new Set();
 });
 
+it('labels nested task toggles by awaiting count while keeping other tasks expandable', async () => {
+  const makeSummary = (awaitingCount: number, total: number) => {
+    const tasks = Array.from({ length: total }, (_, index) => ({
+      session: { id: `child-task-${index}`, title: `Child task ${index}`, status: 'active', deviceLinkDeviceId: 'host' },
+      status: index < awaitingCount ? 'awaiting' : 'running',
+    }));
+    const awaiting = tasks.slice(0, awaitingCount);
+    const working = tasks.slice(awaitingCount);
+    return {
+      sidebarTasks: tasks,
+      allTasks: tasks,
+      inbox: awaiting,
+      working,
+      snoozed: [],
+      archived: [],
+      inboxCount: awaiting.length,
+      workingCount: working.length,
+      snoozedCount: 0,
+      archivedCount: 0,
+      awaitingCount,
+      errorCount: 0,
+      unreadDoneCount: awaitingCount > 0 ? 0 : working.length,
+      unreadDoneKeys: [],
+    };
+  };
+  const props = (awaiting: number, expanded = false) => ({
+    items: [item],
+    isOnline: () => true,
+    onSelect: vi.fn(),
+    teammateKeyForRow: () => 'tm',
+    taskSummaries: new Map([['tm', makeSummary(awaiting, 3) as any]]),
+    expandedTasksByKey: { tm: expanded },
+    onToggleTeammateTasks: vi.fn(),
+    onOpenTask: vi.fn(),
+  });
+  const toggle = () => node.querySelector('[data-testid="teammates.tasksToggle.host.bot"]');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(2)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.needsResponse:2');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(0)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.expandNested');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(2, true)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.collapseNested');
+
+  const group = {
+    key: 'host:g1',
+    host: item.host,
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' },
+      revision: '1',
+      links: [],
+      display: { title: 'Launch' },
+    },
+  };
+  const groupProps = (awaiting: number, expanded = false) => ({
+    items: [],
+    isOnline: () => true,
+    onSelect: vi.fn(),
+    groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+    groupTaskSummaries: new Map([['g1', makeSummary(awaiting, 3) as any]]),
+    expandedTasksByKey: { 'group:g1': expanded },
+    onOpenTask: vi.fn(),
+    onToggleTeammateTasks: vi.fn(),
+  });
+  const groupToggle = () => node.querySelector('[data-testid="botGroups.tasksToggle.host.g1"]');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(2)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.needsResponse:2');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(0)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.expandNested');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(2, true)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.collapseNested');
+});
+
 it('mixes group chats into the list by latest activity', async () => {
   const older = { ...item, item: { ...item.item, display: { title: 'Mimi', preview: 'Old', timestamp: 1 } } };
   const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1', links: [],
@@ -225,8 +481,8 @@ it('mixes group chats into the list by latest activity', async () => {
 it.each([
   [false, false, 'idle'],
   [true, false, 'unread'],
-  [true, true, 'awaiting'],
-] as const)('keeps group status with a failed assistant task (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
+  [true, true, 'unread'],
+] as const)('keeps group status independent of failed or waiting assistant tasks (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
   const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1',
     links: [{ rel: 'assistant-session', target: { kind: 'session' as const, sessionId: 'assistant' } }],
     display: { title: 'Launch', teammateActivity: waiting ? { phase: 'needs-interaction' } : undefined } } };

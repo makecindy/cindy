@@ -189,6 +189,24 @@ function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
   return full;
 }
 
+const SCHEDULE_SUMMARY_FIELDS = [
+  'executionMode', 'source', 'projectConfigId', 'kind', 'cronExpr', 'timezone',
+  'recurring', 'manual', 'intervalMs', 'agentKind', 'workspaceKind', 'workingDir', 'targetSessionId',
+  'persistentSession', 'silentWhenIdle', 'createdAt', 'updatedAt', 'lastFiredAt', 'lastFinishedAt',
+  'nextFireAt', 'expireAt',
+] as const satisfies readonly (keyof RemoteSchedule)[];
+
+function toScheduleSummary(schedule: RemoteSchedule): RemoteSchedule {
+  const listed = SCHEDULE_SUMMARY_FIELDS.filter((field) => schedule[field] !== undefined);
+  return {
+    ...Object.fromEntries(listed.map((field) => [field, schedule[field]])),
+    id: schedule.id,
+    name: schedule.name,
+    status: schedule.status,
+    summaryOnly: true,
+  };
+}
+
 export function useAutomationsData(focused: boolean) {
   const auth = useAuth();
   const {
@@ -706,7 +724,17 @@ export function useAutomationsData(focused: boolean) {
     [isCurrent, makeTransport, openLink],
   );
 
-  const cacheFullSchedule = useCallback((deviceId: string, raw: unknown) => {
+  const updateDeviceSchedules = useCallback(
+    (deviceId: string, update: (schedules: RemoteSchedule[]) => RemoteSchedule[]) => {
+      setByDevice((prev) => {
+        const current = prev[deviceId] ?? { schedules: [], loading: false, loadedOnce: false, error: null };
+        return { ...prev, [deviceId]: { ...current, schedules: update(current.schedules) } };
+      });
+    },
+    [],
+  );
+
+  const cacheFullSchedule = useCallback((deviceId: string, raw: unknown, options?: { updateList?: boolean }) => {
     const normalized = normalizeSingleSchedule(raw);
     if (!normalized) return;
     const key = automationItemKey(deviceId, normalized.id);
@@ -722,7 +750,13 @@ export function useAutomationsData(focused: boolean) {
         MAX_CACHED_DETAILS,
       ),
     );
-  }, []);
+    if (!options?.updateList) return;
+    const summary = toScheduleSummary(normalized);
+    updateDeviceSchedules(deviceId, (schedules) => {
+      const index = schedules.findIndex((schedule) => schedule.id === summary.id);
+      return index < 0 ? [...schedules, summary] : schedules.map((schedule, at) => (at === index ? summary : schedule));
+    });
+  }, [updateDeviceSchedules]);
 
   const items = useMemo<HostedAutomationItem[]>(() => {
     const cache = deviceItemsCacheRef.current;
@@ -1008,13 +1042,15 @@ export function useAutomationsData(focused: boolean) {
             deleteDetailRunsCacheKey(key);
             return next;
           });
-          await loadDeviceSchedules(item.deviceId, { silent: true });
+          updateDeviceSchedules(item.deviceId, (schedules) =>
+            schedules.filter((schedule) => schedule.id !== item.schedule.id));
+          void loadDeviceSchedules(item.deviceId, { silent: true });
         }
       } finally {
         if (isCurrent()) setKeyBusy(key, false);
       }
     },
-    [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
+    [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy, updateDeviceSchedules],
   );
 
   const resolveScheduleDesktopNotificationSupport = useCallback(
@@ -1123,8 +1159,8 @@ export function useAutomationsData(focused: boolean) {
         applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
       );
       if (isCurrent()) {
-        cacheFullSchedule(deviceId, created);
-        await loadDeviceSchedules(deviceId, { silent: true });
+        cacheFullSchedule(deviceId, created, { updateList: true });
+        void loadDeviceSchedules(deviceId, { silent: true });
       }
     },
     [
@@ -1151,8 +1187,8 @@ export function useAutomationsData(focused: boolean) {
         applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
       );
       if (isCurrent()) {
-        cacheFullSchedule(deviceId, updated);
-        await loadDeviceSchedules(deviceId, { silent: true });
+        cacheFullSchedule(deviceId, updated, { updateList: true });
+        void loadDeviceSchedules(deviceId, { silent: true });
       }
     },
     [

@@ -41,25 +41,20 @@ import { toast } from '@/lib/toast';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import { isLocalOrcaWorkerTask, localOrcaWorkerSessionIds, useOrcaWorkerTaskAttentionKinds } from './lib/orcaWorkerTaskAttention';
-import { hasProviderLogo, resolveProviderLogoKind } from '@/components/icons/ProviderLogoMark';
-import { ModelIconMark } from '@/components/new-chat/ModelIconMark';
-import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
-import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
+import { resolveProviderLogoKind } from '@/components/icons/ProviderLogoMark';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { agentOptionOf } from '@/components/new-chat/agentOptions';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
-import { useProviders } from '@/hooks/useProviders';
 import { useRemoteSessionsPhaseMap } from '@/features/device-link/remoteSessionActivityStore';
-import { useDeviceProviders } from '@/hooks/useDeviceProviders';
-import { getModel } from '@cindy/model-providers';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
-import { VendorIcon, agentKindToVendor } from '@/components/sidebar/VendorIcon';
+import { agentKindToVendor } from '@/components/sidebar/VendorIcon';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { usePluginEngineIdentity, useRemotePluginEngines } from '@/hooks/usePluginEngines';
 import type { WorkerInfo } from './hooks/useWorkers';
 import type { WorkerFocusSync } from './hooks/useOrcaWorkerSelection';
 import type { WorkerExecutionDevice } from './hooks/workerProjectionStore';
 import { orcaAgentLabel } from './lib/orcaAgentDisplay';
+import { hasWorkerModelSourceLogo, useWorkerModelSource, WorkerModelSourceIcon } from './WorkerModelSourceMark';
 import { getBuiltinWorkerPillLabel, getWorkerDisplayIdentity, shouldShowWorkerLabel } from './workerLabel';
 import { useWorkerModelName } from './workerModelName';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
@@ -287,11 +282,12 @@ function WorkerAvatar({
   statusLabel?: string;
 }) {
   const { agent, providerId, status, executionDevice, agentDeviceId, modelGroupRouteName } = worker;
-  const deviceId = useWorkerCatalogDeviceId(worker);
-  const plugin = useWorkerEngineIdentity(worker);
-  const local = useProviders();
-  const remote = useDeviceProviders(agent !== 'acp' && providerId && executionDevice?.reachable !== false ? deviceId : undefined);
-  const provider = (deviceId ? remote.providers : local.providers).find((item) => item.id === providerId);
+  const leadDeviceId = useContext(WorkerEngineDeviceContext);
+  const source = useWorkerModelSource({
+    agent, providerId, agentDeviceId, taskDeviceId: executionDevice?.deviceId ?? leadDeviceId,
+    readRemote: executionDevice?.reachable !== false,
+  });
+  const { provider } = source;
   const unreachable = executionDevice?.reachable === false;
   const running = status === 'running' && !unreachable && !isError;
   const color = !unreachable && isError ? 'text-[var(--error-flat)]'
@@ -336,36 +332,18 @@ function WorkerAvatar({
       </>
     );
   }
-  const icon = agent === 'acp' && providerId ? (
-    <PluginEngineIcon size={markSize} iconDataUrl={plugin.providerIconDataUrl} className="text-current" />
-  ) : providerId && agent !== 'acp' && (provider || hasProviderLogo(providerId)) ? (
-    <ModelIconMark icon={provider && worker.model ? getModel(provider, worker.model, agent)?.icon : undefined}
-      providerId={providerId} name={provider?.name} routing={provider?.routing}
-      logoKind={provider?.logoKind} customIcon={provider?.customIcon}
-      colorClass="text-current" withMargin={false} dense={compact} />
-  ) : null;
   return (
     <>
       <span ref={mark} data-worker-source-mark className={cn(
         'inline-flex shrink-0 items-center justify-center',
-        icon && 'translate-y-[0.5px]',
+        hasWorkerModelSourceLogo(agent, providerId, source) && 'translate-y-[0.5px]',
         listRow ? 'h-[18px] w-[15px]' : statusLabel ? 'size-[15px]' : 'size-[18px]',
         compact && (modelGroupRouteName || hasRemoteMark) && 'mr-0.5',
         color, running && 'session-status-breathing',
       )} aria-hidden>
-        {icon ? (
-          modelGroupRouteName ? <RouteSourceMark markSize={routeMarkSize} compact={compact}>{icon}</RouteSourceMark>
-            : hasRemoteMark ? <RemoteSourceMark markSize={markSize}>{icon}</RemoteSourceMark> : icon
-        ) : modelGroupRouteName ? (
-          <RouteSourceMark markSize={routeMarkSize} compact={compact}>
-            <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
-              size={markSize} className={color} iconDataUrl={plugin.iconDataUrl} />
-          </RouteSourceMark>
-        ) : (
-          <VendorIcon vendor={agent === 'acp' ? 'acp' : agentKindToVendor(agent)}
-            size={markSize} remote={hasRemoteMark}
-            className={color} iconDataUrl={plugin.iconDataUrl} />
-        )}
+        <WorkerModelSourceIcon agent={agent} providerId={providerId} modelId={worker.model} source={source}
+          routed={Boolean(modelGroupRouteName)} remote={hasRemoteMark} markSize={markSize} routeMarkSize={routeMarkSize}
+          compact={compact} colorClassName={color} />
       </span>
       {statusLabel && (
         <span className={cn(

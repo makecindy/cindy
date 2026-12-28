@@ -5,6 +5,7 @@ import {
   projectScheduleEvent,
   type ScheduleEventProjection,
 } from '@cindy/maker-shared/schedule-events';
+import { applyAutoRunTimings, type RemoteScheduleAutoRun } from '@cindy/maker-shared/session-list';
 import {
   deviceHasFailedScheduleInIndexCache,
   hasCurrentScheduleIndexRecord,
@@ -256,6 +257,7 @@ export function applyRemoteScheduleTimingsToIndex<
     scheduleId: string;
     running: boolean;
     nextFireAt?: number;
+    autoRuns?: readonly RemoteScheduleAutoRun[];
     latestRunAt?: number;
     scheduleStatus?: string;
     latestFailedRun?: { scheduleId?: string; scheduleStatus?: string; nextFireAt?: number; firedAt: number; finishedAt?: number };
@@ -272,7 +274,8 @@ export function applyRemoteScheduleTimingsToIndex<
     const patch = timings.get(info.scheduleId);
     const failedScheduleId = info.latestFailedRun?.scheduleId ?? info.scheduleId;
     const failedPatch = failedScheduleId === info.scheduleId ? patch : timings.get(failedScheduleId);
-    if (!patch && !failedPatch) continue;
+    const nextAutoRuns = applyAutoRunTimings(info.autoRuns, timings);
+    if (!patch && !failedPatch && nextAutoRuns === info.autoRuns) continue;
     const failedRunAt = info.latestFailedRun?.finishedAt ?? info.latestFailedRun?.firedAt;
     const failedTimingIsCurrent = !!failedPatch && !isScheduleTimingOlderThanRun(failedPatch, failedRunAt);
     const applyPrimary = !!patch && !isScheduleTimingOlderThanRun(patch, info.latestRunAt)
@@ -295,6 +298,7 @@ export function applyRemoteScheduleTimingsToIndex<
     if (
       nextRunning === info.running
       && nextFireAt === info.nextFireAt
+      && nextAutoRuns === info.autoRuns
       && nextLatestRunAt === info.latestRunAt
       && nextFailedRun === info.latestFailedRun
     ) {
@@ -305,6 +309,7 @@ export function applyRemoteScheduleTimingsToIndex<
       ...info,
       running: nextRunning,
       nextFireAt,
+      ...(nextAutoRuns ? { autoRuns: nextAutoRuns } : {}),
       ...(nextLatestRunAt !== undefined ? { latestRunAt: nextLatestRunAt } : {}),
       ...(nextFailedRun !== info.latestFailedRun ? { latestFailedRun: nextFailedRun } : {}),
     });

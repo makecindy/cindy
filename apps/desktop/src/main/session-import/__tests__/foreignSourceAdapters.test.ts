@@ -15,6 +15,8 @@ import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { readShownCardClientIds } from '../../git-context/shownCards';
 import * as dbClient from '../../localDb/client/current';
 import { runSessionImportTransaction } from '../../localDb/worker/opHandlers/sessionImportTx';
 import * as codexSessions from '../../maker-host/codex-local-sessions';
@@ -126,6 +128,43 @@ describe('foreign source adapters', () => {
         .toEqual([{ text: ordinary }, { text: '> 继续吗？\n\n继续' }]);
     } finally {
       discovery.mockRestore();
+      client.mockRestore();
+      db.close();
+    }
+  });
+
+  it.each(['before a later batch failed', 'but its own reply was lost'])('finds cards from the part of an import that was saved %s', async outcome => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+    `);
+    let batches = 0;
+    const fake = {
+      drizzle: drizzle(db),
+      tx: async (_name: string, args: unknown) => {
+        if ((batches += 1) > 1) throw new Error('disk full');
+        const saved = runSessionImportTransaction(db, args);
+        if (outcome === 'but its own reply was lost') throw new Error('reply lost');
+        return saved;
+      },
+    } as unknown as ReturnType<typeof dbClient.getDbClient>;
+    const client = vi.spyOn(dbClient, 'getDbClient').mockReturnValue(fake);
+    try {
+      const shown = () => readShownCardClientIds(fake, 'session', null, () => true);
+      expect(await shown()).toEqual(new Map());
+      const sink = createMessageSink({ sessionId: 'session', agentKind: 'codex' });
+      await sink.push({ key: 'card', role: 'tool_result', content: { ok: true, xdt_card_id: 'card-imported' }, createdAt: 1 } as NormalizedMessage);
+      if (outcome === 'but its own reply was lost') {
+        await expect(sink.flush()).rejects.toThrow('reply lost');
+      } else {
+        await sink.flush();
+        await sink.push({ key: 'rest', role: 'user', content: 'rest', createdAt: 2 });
+        await expect(sink.flush()).rejects.toThrow('disk full');
+      }
+      expect([...(await shown())!.keys()]).toEqual(['card-imported']);
+    } finally {
       client.mockRestore();
       db.close();
     }
@@ -581,6 +620,44 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('Claude Code skips compact summaries and meta entries instead of importing them as user messages', async () => {
+    const claudeDir = path.join(home, '.claude-meta-test');
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = claudeDir;
+    const sessionId = '019dcd5a-6e54-7960-95e0-000000000777';
+    const common = { entrypoint: 'cli', cwd: project(), sessionId };
+    try {
+      await put(path.join('.claude-meta-test', 'projects', '-work-meta', `${sessionId}.jsonl`), [
+        { ...common, type: 'user', timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: 'fix the login bug' } },
+        { ...common, type: 'assistant', timestamp: '2026-11-26T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'on it' }] } },
+        {
+          ...common, type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: '2026-11-26T10:00:02Z',
+          message: { role: 'user', content: 'This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.' },
+        },
+        {
+          ...common, type: 'user', isMeta: true, timestamp: '2026-11-26T10:00:03Z',
+          message: { role: 'user', content: 'Another Claude session sent a message:\n<agent-message from="subagent">\n[Subagent hand-back] internal report\n</agent-message>' },
+        },
+        { ...common, type: 'user', timestamp: '2026-11-26T10:00:04Z', message: { role: 'user', content: 'add a regression test' } },
+        { ...common, type: 'assistant', timestamp: '2026-11-26T10:00:05Z', message: { role: 'assistant', content: [{ type: 'text', text: 'added' }] } },
+      ]);
+      const listed = await claudeAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      const session = listed.sessions.find((s) => s.sourceSessionId === sessionId);
+      expect(session?.title).toBe('fix the login bug');
+      const read: NormalizedMessage[] = [];
+      for await (const m of claudeAdapter.read(session!, { cindySessionId: 'x' })) read.push(m);
+      expect(brief(read)).toEqual([
+        'user:fix the login bug',
+        'assistant:on it',
+        'user:add a regression test',
+        'assistant:added',
+      ]);
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+
   it('detects Cindy self-import signals across tool calls, Orca Worker prompts, Pi, and DB history', async () => {
     expect(isCindyToolName('mcp__cindy_orca__send_to_worker')).toBe(true);
     expect(isCindyToolName('mcp_cindy_memory_call_tool')).toBe(true);
@@ -825,6 +902,97 @@ describe('foreign source adapters', () => {
       });
       expect(alreadyImported.result.candidates.map((item) => item.key)).toEqual(['t3:th-unique']);
       expect(alreadyImported.imported).toEqual(new Set(['paseo:paseo-1', 't3:th-native', 'claude:claude-u1']));
+
+      const dialogueRoot = path.join(home, 'Library', 'Application Support', 'CindyGlobal', 'owners', 'other', 'dialogues');
+      const dialogueWrapper: SourceSession = {
+        source: 't3',
+        sourceSessionId: 'th-dialogue',
+        title: 'Wrapper dialogue',
+        cwd: path.join(dialogueRoot, '2026-12-20', 'chat-9'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'th-dialogue',
+        underlyingNativeKey: 'claude:missing-native',
+      };
+      const recoveredWrapper = mergeScannedSessions({
+        env: defaultClassifyEnv({
+          appDataDir: null,
+          dialogueRoots: [],
+          peerEditionDirs: [path.join(home, 'Library', 'Application Support', 'CindyGlobal')],
+        }),
+        settled: [{ adapter: { id: 't3', label: 'T3 Code' }, result: { sessions: [dialogueWrapper], internalCount: 0 }, error: null }],
+        existing: { imported: new Set(['t3:th-dialogue']), nativeDeleted: new Set() },
+      });
+      expect(recoveredWrapper.sessions.get('t3:th-dialogue')?.dialogue).toBe(true);
+
+      const customRoot = path.join(home, 'CustomDialogues');
+      const customManaged: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-custom-dialogue',
+        title: 'Custom root dialogue',
+        cwd: path.join(customRoot, '2026-12-20', 'chat-1'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-custom-dialogue',
+      };
+      const customProject: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-custom-project',
+        title: 'Ordinary project',
+        cwd: path.join(customRoot, 'my-repo'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-custom-project',
+      };
+      const customMerged = mergeScannedSessions({
+        env: defaultClassifyEnv({ appDataDir: null, dialogueRoots: [customRoot] }),
+        settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [customManaged, customProject], internalCount: 0 }, error: null }],
+        existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      expect(customMerged.sessions.get('pi:pi-custom-dialogue')?.dialogue).toBe(true);
+      expect(customMerged.sessions.get('pi:pi-custom-project')?.dialogue).toBe(false);
+
+      const worktreeRoot = path.join(home, 'repo', '.worktrees', 'feature', 'dialogues', 'user');
+      const worktreeManaged: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-worktree-dialogue',
+        title: 'Worktree root dialogue',
+        cwd: path.join(worktreeRoot, '2026-12-20', 'chat-2'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-worktree-dialogue',
+      };
+      const worktreeProject: SourceSession = {
+        source: 'pi',
+        sourceSessionId: 'pi-worktree-project',
+        title: 'Worktree ordinary project',
+        cwd: path.join(worktreeRoot, 'my-project'),
+        dialogue: false,
+        createdAt: 10,
+        updatedAt: 20,
+        archived: false,
+        sizeBytes: 50,
+        locator: 'pi-worktree-project',
+      };
+      const worktreeMerged = mergeScannedSessions({
+        env: defaultClassifyEnv({ appDataDir: null, dialogueRoots: [worktreeRoot] }),
+        settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [worktreeManaged, worktreeProject], internalCount: 0 }, error: null }],
+        existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      expect(worktreeMerged.sessions.get('pi:pi-worktree-dialogue')?.dialogue).toBe(true);
+      expect(worktreeMerged.sessions.get('pi:pi-worktree-project')?.dialogue).toBe(false);
     } finally {
       if (prevT3 === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = prevT3;
       if (prevOrca === undefined) delete process.env.ORCA_DATA_DIR; else process.env.ORCA_DATA_DIR = prevOrca;
@@ -954,6 +1122,76 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     }
     expect((await readFile(copy, 'utf8')).split('\n').slice(1)).toEqual(original.split('\n').slice(1));
     expect(await readFile(source, 'utf8')).toBe(original);
+  });
+
+  it('preserves a later session name on a Pi copy imported by the other edition', async () => {
+    await put('Library/Application Support/CindyGlobal/pi-agent-home/sessions/imported/named.jsonl', [
+      ...piTask('named', project(), 'first request'),
+      { type: 'session_info', id: 'info', parentId: 'a', name: 'Custom title' },
+    ]);
+    const { sessions } = await piAdapter.list(scanContext());
+    expect(sessions.find((s) => s.sourceSessionId === 'named')).toMatchObject({
+      title: 'Custom title', ranByCindy: true,
+    });
+  });
+
+  it('keeps the other edition\'s imported Pi copies and nested imported folders', async () => {
+    const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
+    await put('.pi/agent/sessions/external-original.jsonl', piTask('external-original', project(), 'fix the build'));
+    await put(`${peerSessions}/imported/peer-import-copy.jsonl`, piTask('peer-import-copy', project(), injected('fix the build')));
+    await put(`${peerSessions}/imported/continued-only.jsonl`, piTask('continued-only', project(), injected('continued in the other edition')));
+    await put(`${peerSessions}/native-peer-task.jsonl`, piTask('native-peer-task', project(), injected('ship it')));
+    await put(`${peerSessions}/proj/imported/nested-peer-task.jsonl`, piTask('nested-peer-task', project(), 'nested task'));
+    await put('Library/Application Support/Cindy/pi-agent-home/sessions/imported/own-imported-copy.jsonl', piTask('own-imported-copy', project(), injected('local copy')));
+    const ids = ['external-original', 'peer-import-copy', 'continued-only', 'native-peer-task', 'nested-peer-task', 'own-imported-copy'];
+
+    const listed = await piAdapter.list(scanContext());
+    const byId = new Map(listed.sessions.map((s) => [s.sourceSessionId, s]));
+    expect(byId.get('external-original')).toMatchObject({ cwd: project(), title: 'fix the build' });
+    expect(byId.get('external-original')?.ranByCindy).toBeUndefined();
+    expect(byId.get('external-original')?.peerEdition).toBeUndefined();
+    expect(byId.get('native-peer-task')).toMatchObject({ peerEdition: true, title: 'ship it' });
+    expect(byId.get('native-peer-task')?.ranByCindy).toBeUndefined();
+    expect(byId.get('nested-peer-task')).toMatchObject({ peerEdition: true, title: 'nested task' });
+    expect(byId.get('nested-peer-task')?.ranByCindy).toBeUndefined();
+    for (const id of ['peer-import-copy', 'continued-only', 'own-imported-copy']) {
+      expect(byId.get(id)).toMatchObject({ ranByCindy: true });
+      expect(byId.get(id)?.peerEdition).toBeUndefined();
+    }
+
+    const merged = mergeScannedSessions({
+      settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: {
+        sessions: listed.sessions.filter((s) => ids.includes(s.sourceSessionId)),
+        internalCount: 0,
+      }, error: null }],
+      existing: { imported: new Set(), nativeDeleted: new Set() },
+      env: {
+        ...defaultClassifyEnv({
+          appDataDir: appSupport(),
+          dialogueRoots: [path.join(ownUserData(), 'owners', 'u1', 'dialogues')],
+          peerEditionDirs: scanContext().peerEditionUserDataDirs,
+        }),
+        homeDir: home,
+        tempRoots: [],
+      },
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect(candidates.get('pi:external-original')?.hidden).toBeNull();
+    expect(candidates.get('pi:native-peer-task')?.hidden).toBeNull();
+    expect(candidates.get('pi:nested-peer-task')?.hidden).toBeNull();
+    expect(candidates.get('pi:peer-import-copy')?.hidden).toBe('cindy');
+    expect(candidates.get('pi:continued-only')?.hidden).toBe('cindy');
+    expect(candidates.get('pi:own-imported-copy')?.hidden).toBe('cindy');
+    expect(merged.result.hiddenCounts.cindy).toBe(3);
+
+    const fromPeer = await piAdapter.list({
+      homeDir: home,
+      cindyUserDataDir: peerUserData(),
+      peerEditionUserDataDirs: peerEditionUserDataDirs(peerUserData()),
+    });
+    const ownCopyFromPeer = fromPeer.sessions.find((s) => s.sourceSessionId === 'own-imported-copy');
+    expect(ownCopyFromPeer).toMatchObject({ ranByCindy: true });
+    expect(ownCopyFromPeer?.peerEdition).toBeUndefined();
   });
 
   it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
@@ -1100,6 +1338,56 @@ describe('tasks another identity ran in this Cindy edition', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
       ownDb.close();
+    }
+  });
+
+  it('expands Pi settings.json backslash tilde sessionDir on win32 without altering ~name or POSIX behavior', async () => {
+    const makeSession = (id: string, prompt: string) => [
+      { type: 'session', id, version: 3, cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: prompt } },
+    ];
+    await put('custom-pi-sessions/s1.jsonl', makeSession('pi-tilde-custom', 'from custom'));
+    const backslashDir = path.resolve(`${home}\\custom-pi-sessions`);
+    await mkdir(backslashDir, { recursive: true });
+    onTestFinished(() => rm(backslashDir, { recursive: true, force: true }));
+    await writeFile(path.join(backslashDir, 's1.jsonl'), makeSession('pi-tilde-custom', 'from custom').map((l) => JSON.stringify(l)).join('\n') + '\n');
+    await put('root-tilde-session.jsonl', makeSession('pi-tilde-root', 'from home root'));
+    await put('.pi/agent/~other/s2.jsonl', makeSession('pi-tilde-named', 'from named'));
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+      const winBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBackslash.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+      const winForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~' }));
+      const winBare = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBare.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-root');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~other' }));
+      const winNamed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winNamed.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-named');
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+        const posixBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixBackslash.sessions.map((s) => s.sourceSessionId)).not.toContain('pi-tilde-custom');
+
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+        const posixForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+      } finally {
+        posixSpy.mockRestore();
+      }
     }
   });
 });

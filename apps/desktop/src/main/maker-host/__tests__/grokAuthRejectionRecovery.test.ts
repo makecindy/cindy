@@ -34,6 +34,7 @@ vi.mock('../../secrets/providerSecretStore.js', () => ({
       return { success: true };
     },
   }),
+  readStoredGrokLogin: (id: string) => store.get(id) ?? null,
   genericOAuthSecretIo: {
     read: (id: string) => store.get(id) ?? null,
     write: (id: string, value: string) => { store.set(id, value); return true; },

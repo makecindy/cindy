@@ -4,13 +4,18 @@ import {
   REMOTE_AGENT_POLL_MIN_BYTES,
   REMOTE_AGENT_READ_WAIT_MS,
   parseRemoteAgentPollResult,
+  type InvokeRequestTiming,
   type RemoteAgentWalkApproval,
   type RemoteAgentErrorInfo,
   type RemoteAgentPollResult,
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: {
+  preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void;
+  onRequestTiming?: (timing: InvokeRequestTiming) => void;
+  assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal;
+}) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;
@@ -46,14 +51,8 @@ export interface PolledRun {
 
 interface RemoteReadSleepGate {
   now(): number;
-  shareRefusalNow?(): number;
   hold(): boolean;
   subscribeAwake(listener: () => void): () => void;
-}
-
-interface OutageTime {
-  transport: number;
-  shareRefusal: number;
 }
 
 interface PollAdmission {
@@ -98,7 +97,7 @@ export function isSharedTaskAuthorizationDenied(error: unknown): boolean {
   return /\[REMOTE_AGENT_INVALID\] this shared task is not authorized on this computer/i.test(message);
 }
 
-function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
+export function isAuthoritativeShareAuthRevocation(error: unknown): boolean {
   const info = remoteAgentErrorFrom(error);
   const rawCode = (error as { code?: unknown } | null)?.code;
   const code = typeof rawCode === 'string' && rawCode !== 'IPC_ERROR' ? rawCode : info.code;
@@ -127,9 +126,9 @@ export class RemoteAgentPoller {
   private readonly entries = new Map<string, Entry>();
   private inflight = 0;
   private needFresh = false;
-  private unreachableSince: OutageTime | null = null;
+  private unreachableSince: number | null = null;
   private upgradeOnlyOutage = false;
-  private congestedSince: OutageTime | null = null;
+  private congestedSince: number | null = null;
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
   private readonly completedForcedReauth = new WeakMap<PolledRun, number>();
@@ -480,8 +479,7 @@ export class RemoteAgentPoller {
       }
     }
     const wallNow = this.now();
-    const transport = this.sleepGate?.now() ?? wallNow;
-    const now: OutageTime = { transport, shareRefusal: this.sleepGate?.shareRefusalNow?.() ?? transport };
+    const now = this.sleepGate?.now() ?? wallNow;
     this.congestedSince ??= now;
     this.upgradeOnlyOutage = upstreamUpgrading && (this.unreachableSince === null || this.upgradeOnlyOutage);
     if (!upstreamUpgrading && !shareRefused && this.isPeerDelivering?.() === true) {
@@ -489,9 +487,8 @@ export class RemoteAgentPoller {
     } else {
       this.unreachableSince ??= now;
     }
-    const clock = shareRefused ? 'shareRefusal' : 'transport';
-    const unreachableMs = now[clock] - this.unreachableSince[clock];
-    const congestedMs = now[clock] - this.congestedSince[clock];
+    const unreachableMs = now - this.unreachableSince;
+    const congestedMs = now - this.congestedSince;
     if (
       (unreachableMs > REMOTE_AGENT_READ_GIVE_UP_MS || congestedMs > REMOTE_AGENT_CONGESTED_GIVE_UP_MS)
       && (shareRefused || (!this.sleepGate?.hold() && wallNow >= this.wakeReconnectUntil))

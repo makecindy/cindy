@@ -122,6 +122,9 @@ class CopyJournal {
 }
 
 async function flushFile(file: string): Promise<void> {
+  const { mode } = await fs.promises.stat(file, { bigint: true });
+  const modeBits = Number(mode);
+  if ((modeBits & 0o200) === 0) await fs.promises.chmod(file, modeBits | 0o200);
   const handle = await fs.promises.open(file, 'r+');
   try {
     await handle.datasync();

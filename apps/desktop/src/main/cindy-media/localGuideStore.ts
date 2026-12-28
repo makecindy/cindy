@@ -55,5 +55,14 @@ export function createLocalGuideStore(filePath: () => string) {
       atomicWriteFileSync(filePath(), encoded);
       return entry;
     },
+    clear(target: MediaGuideTarget, connectionScope: string, expectedRevision: string): void {
+      const guides = readAll();
+      const key = keyOf(target);
+      const existing = guides[key];
+      if (!expectedRevision || !existing || existing.connectionScope !== connectionScope ||
+          existing.guide.revision !== expectedRevision) throw new Error('GUIDE_REVISION_CONFLICT');
+      const { [key]: _removed, ...remaining } = guides;
+      atomicWriteFileSync(filePath(), JSON.stringify({ version: 1, guides: remaining }));
+    },
   };
 }

@@ -196,19 +196,27 @@ function overlayScheduleRowFacts(
   schedules: RemoteSchedule[],
   snapshot: LightweightScheduleSnapshot,
 ): RemoteSchedule[] {
-  const facts = new Map<string, Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>();
+  const facts = new Map<string, Partial<Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>>();
   for (const value of Array.isArray(snapshot?.runs) ? snapshot.runs : []) {
     if (!value || typeof value !== 'object') continue;
     const row = value as Record<string, unknown>;
-    if (typeof row.scheduleId !== 'string' || facts.has(row.scheduleId)) continue;
+    if (typeof row.scheduleId !== 'string') continue;
     const schedule = normalizeScheduleList([{
       id: row.scheduleId, name: row.scheduleName, status: row.scheduleStatus, nextFireAt: row.nextFireAt,
     }])[0];
-    if (schedule) facts.set(row.scheduleId, { name: schedule.name, status: schedule.status, nextFireAt: schedule.nextFireAt });
+    if (!schedule) continue;
+    const fact = facts.get(row.scheduleId) ?? { name: schedule.name, status: schedule.status };
+    if (row.nextFireAt != null) fact.nextFireAt = schedule.nextFireAt;
+    facts.set(row.scheduleId, fact);
   }
   return schedules.map(schedule => {
     const fact = facts.get(schedule.id);
-    return fact ? { ...schedule, ...fact } : schedule;
+    if (!fact) return schedule;
+    return {
+      ...schedule,
+      ...fact,
+      ...(fact.nextFireAt === undefined && fact.status !== 'active' ? { nextFireAt: undefined } : {}),
+    };
   });
 }
 
@@ -718,7 +726,16 @@ function scheduleInfoEqual(a: RemoteSessionScheduleInfo, b: RemoteSessionSchedul
     && a.nextFireAt === b.nextFireAt
     && a.allSchedulesStopped === b.allSchedulesStopped
     && !!a.hasActiveFollowUp === !!b.hasActiveFollowUp
+    && autoRunsEqual(a.autoRuns ?? [], b.autoRuns ?? [])
     && stringListsEqual(a.unreadRunIds, b.unreadRunIds);
+}
+
+function autoRunsEqual(
+  a: NonNullable<RemoteSessionScheduleInfo['autoRuns']>,
+  b: NonNullable<RemoteSessionScheduleInfo['autoRuns']>,
+): boolean {
+  return a.length === b.length
+    && a.every((run, index) => run.scheduleId === b[index].scheduleId && run.nextFireAt === b[index].nextFireAt);
 }
 
 function stringListsEqual(a: readonly string[], b: readonly string[]): boolean {

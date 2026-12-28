@@ -186,6 +186,9 @@ const STAY_CODEX_ERRORS: ReadonlyMap<string, ProviderGroupStayReason> = new Map(
 const USER_DECISION_TEXT = /\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/i;
 const TOOL_FAILURE_TEXT = /\btool (?:execution|call) failed\b|\bworking directory is missing\b/i;
 const AUTH_TEXT = /\b(?:authentication[_ ](?:failed|error)|invalid[_ -]?(?:x-)?api[_ -]?key|unauthorized|not (?:logged in|authenticated)|login (?:has )?expired|oauth token (?:has )?expired|token (?:has been )?revoked)\b/i;
+const INVALID_AUTHENTICATION_TYPE = /(?:^\s*invalid_authentication_error\s*:|"type"\s*:\s*"invalid_authentication_error")/i;
+const PROVIDER_ERROR_TYPE = /(?:^\s*[a-z][a-z0-9_]*_error\s*:|"type"\s*:\s*"[a-z][a-z0-9_]*_error")/i;
+const AUTH_FALLBACK_TEXT = /\b(?:invalid[_ -]?authentication[_ ]?(?:failed|error)|api[_ -]?key\s+(?:appears?\s+to\s+be|is|was)\s+invalid)\b/i;
 const LEADING_CODE = /^\s*\[([A-Z][A-Z0-9_]+)\]/;
 const REMOTE_CODE = /\[(REMOTE_AGENT_[A-Z_]+)\]/;
 const TASK_STATE_CODES = new Set([
@@ -294,13 +297,17 @@ export function decideProviderGroupFailure(
     || signals.codexErrorInfo === 'unauthorized'
     || signals.errorStatus === 401
     || AUTH_TEXT.test(message)
+    || (signals.errorStatus === undefined && (signals.sdkError === 'invalid_authentication_error'
+      || INVALID_AUTHENTICATION_TYPE.test(message)))
+    || (!signals.sdkError && !PROVIDER_ERROR_TYPE.test(message) && AUTH_FALLBACK_TEXT.test(message))
   ) {
     return switchTo('auth', null);
   }
 
+  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
     signals.sdkError === 'invalid_request'
-    || signals.errorStatus === 400
+    || (signals.errorStatus === 400 && !explicitModelUnavailable)
     || signals.errorStatus === 413
     || signals.errorStatus === 422
   ) {

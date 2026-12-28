@@ -18,6 +18,7 @@ export interface MultimodalCapability {
 export interface Capabilities {
   switchModel: CapabilityStatus;
   availableModels: ModelDescriptor[];
+  availableModelsOmitted?: true;
 
   hasFastMode: boolean;
 
@@ -58,6 +59,11 @@ export interface ManualCompactResult {
   tokensBefore?: number;
   estimatedTokensAfter?: number;
   noop?: boolean;
+}
+
+export interface ManualCompactReading {
+  contextTokens?: number;
+  contextWindow?: number;
 }
 
 export type SessionTreeEntryKind =

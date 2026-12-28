@@ -7,12 +7,12 @@ import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
 import { MentionRow } from './BotGroupThreadHint';
-import type { GroupMaskMention } from './groupMaskPresentation';
+import { useGroupMentionPopoverPresence, type GroupMaskMention } from './groupMaskPresentation';
 
 interface Props {
   mentions?: readonly GroupMaskMention[];
   onLocate(entry: GroupMaskMention): void;
-  onOpen(): void;
+  onOpen?: () => void;
   onMarkAllRead?: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -24,10 +24,11 @@ export function GroupMentionHistoryButton({ mentions = [], onLocate, onOpen, onM
   const { t } = useTranslation();
   const [internalOpen, setOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
+  useGroupMentionPopoverPresence(open);
   const locating = useRef(false);
   const title = t('bots.groupChat.mask.catchup.title');
   const changeOpen = (value: boolean) => {
-    if (value) onOpen();
+    if (value) onOpen?.();
     if (controlledOpen === undefined) setOpen(value);
     onOpenChange?.(value);
   };

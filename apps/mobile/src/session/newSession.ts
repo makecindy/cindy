@@ -34,6 +34,7 @@ import type { MobileModelOption } from './agentCapabilities';
 import { isCindyAutoModelId, providerCatalogId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
+import { toIsoTimestamp } from './sessionTimestamps';
 import type { RemoteSession } from './types';
 import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
@@ -212,7 +213,15 @@ export function resolvePermissionModeForNewSessionAgent(
   return resolvePermissionModeForOptions(preferred, options, 'ask');
 }
 
+export const NEW_TASK_DEFAULT_PERMISSIONS = ['auto', 'bypassPermissions'] as const;
+export type NewTaskDefaultPermission = (typeof NEW_TASK_DEFAULT_PERMISSIONS)[number];
+
+export function normalizeNewTaskDefaultPermission(value: unknown): NewTaskDefaultPermission | null {
+  return NEW_TASK_DEFAULT_PERMISSIONS.find((mode) => mode === value) ?? null;
+}
+
 export interface NewSessionStoredPreferences {
+  defaultPermissionMode?: NewTaskDefaultPermission | 'unreadable';
   worktreeModeByProject?: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode>;
   agentKind: NewSessionAgentKind | null;
   device: NewSessionDeviceOption | null;
@@ -225,6 +234,30 @@ export interface NewSessionStoredPreferences {
   pluginEngineByDevice?: Record<string, import('./pluginEngines').MobilePluginEngineSelection>;
   runtimeByDevice?: Record<string, NewSessionRuntime & { fastMode?: boolean | 'ultrafast' }>;
   modelGroupByDevice?: Record<string, NewSessionModelGroupSelection>;
+}
+
+function withoutRememberedFullAccess(stored: NewSessionStoredPreferences): NewSessionStoredPreferences {
+  const limit = (mode: string) => (mode === 'bypassPermissions' ? 'auto' : mode);
+  return {
+    ...stored,
+    ...(stored.lastPermissionMode ? { lastPermissionMode: limit(stored.lastPermissionMode) } : {}),
+    permissionModeByAgent: Object.fromEntries(
+      Object.entries(stored.permissionModeByAgent).map(([agent, mode]) => [agent, limit(mode)]),
+    ),
+  };
+}
+
+export function startNewTaskWithDefaultPermission(
+  stored: NewSessionStoredPreferences,
+  pickedInThisTask?: string | null,
+): NewSessionStoredPreferences {
+  if (!pickedInThisTask && stored.defaultPermissionMode === 'unreadable') return withoutRememberedFullAccess(stored);
+  const permission = pickedInThisTask ?? stored.defaultPermissionMode;
+  return permission ? { ...stored, lastPermissionMode: permission } : stored;
+}
+
+export function withStartingPermission(draft: NewSessionDraft, permissionMode: string): NewSessionDraft {
+  return draft.permissionMode === 'plan' || draft.permissionMode === permissionMode ? draft : { ...draft, permissionMode };
 }
 
 export interface NewSessionDraftSummary {
@@ -530,7 +563,7 @@ export function buildRecentWorkspaceOptions(
     const members = membersByPath.get(pathKey) ?? [];
     members.push(session);
     membersByPath.set(pathKey, members);
-    const lastActivityAt = getSessionListActivityAt(session) ?? session.createdAt;
+    const lastActivityAt = toIsoTimestamp(getSessionListActivityAt(session)) ?? toIsoTimestamp(session.createdAt) ?? '';
     const current = byPath.get(pathKey);
     if (!current) {
       byPath.set(pathKey, {

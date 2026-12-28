@@ -1013,8 +1013,11 @@ export class RemoteDaemonEdgeManager {
     return this.activeEdge?.sendNotify(payload) ?? false;
   }
 
-  reconcileUpstreamCapabilities(nextCapabilities: readonly string[]): void {
-    this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities);
+  reconcileUpstreamCapabilities(
+    nextCapabilities: readonly string[],
+    options?: { resetNonDesktopInboundLinks?: boolean },
+  ): void {
+    this.activeEdge?.reconcileUpstreamCapabilities(nextCapabilities, options);
   }
 
   async loadDesktopVideoIce(peer: string): Promise<DesktopVideoIceConfig> {

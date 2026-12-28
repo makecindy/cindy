@@ -1,7 +1,6 @@
 import { parseSharedTaskPeer } from '@cindy/device-link';
 import { i18n } from '@/i18n';
-import { formatRemoteError } from '@/device-link/remoteStatus';
-import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from './attachmentUploadFailure';
+import { attachmentFailureDiagnostic, attachmentFailureMessage } from './attachmentUploadFailure';
 import type { DurableOutboxRecord, DurableUpload, DurableUploadPendingTransfer } from './durableOutbox';
 import { matchesPendingOssUpload, persistDurableUploadResult } from './durableOutbox';
 import { finishDurableUploadTransfer } from './durableOutboxUpload';
@@ -190,9 +189,8 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
               stage: 'outbox',
             });
           }
-          const key = attachmentUploadFailureKey(error);
           const formatted = new Error(i18n.t('session.screen.fileUploadFailed', {
-            name: source.name, reason: key ? i18n.t(key) : formatRemoteError(error),
+            name: source.name, reason: attachmentFailureMessage(error, (key) => i18n.t(key)),
           })) as Error & { code?: unknown; retryable?: boolean; cause?: unknown };
           if (error && typeof error === 'object') {
             if ('code' in error && (error as { code?: unknown }).code !== undefined) {
