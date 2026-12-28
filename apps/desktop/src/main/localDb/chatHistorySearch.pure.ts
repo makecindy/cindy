@@ -3,7 +3,7 @@ import {
   extractCompoundSearchTokens,
   hasCompoundSearchConnector,
 } from '../../shared/conversationSearch.js';
-import { cjkSeg } from './cjkSeg';
+import { cjkSeg, cjkSegAligned } from './cjkSeg';
 
 export const RRF_K = 60;
 
@@ -41,6 +41,8 @@ const FTS_TOKEN_CAP = 32;
 const FTS_TOKEN_CHAR_CAP = 256;
 const FTS_MATCH_CHAR_CAP = 2_048;
 const FTS_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]*/gu;
+const FTS_TOKEN_START_RE = /[\p{L}\p{N}]/u;
+const FTS_TOKEN_PART_RE = /[\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}]/u;
 const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
 const HAN_CHAR_RE = /\p{Script=Han}/u;
 const ATTACH_TO_PREV_RE = /[\p{M}\u{E0100}-\u{E01EF}]/u;
@@ -236,6 +238,63 @@ export function visibleTextMatchesMessagesFtsQuery(
   if (haystack.length === 0) return false;
   const matches = (token: string) => visibleTextMatchesToken(lowerVisibleText, haystack, token);
   return join === 'AND' ? tokens.every(matches) : tokens.some(matches);
+}
+
+export function findVisibleMessagesFtsMatchAnchor(visibleText: string, query: string): number {
+  if (!visibleText) return -1;
+  const tokens = extractMessagesFtsTokens(query);
+  if (tokens.length === 0) return -1;
+  const aligned = cjkSegAligned(visibleText);
+  if (!aligned || aligned.segChars.length === 0) return -1;
+  const { segChars, segToOrig } = aligned;
+  const haystack: Array<{ token: string; start: number }> = [];
+  let i = 0;
+  while (i < segChars.length) {
+    const ch = segChars[i]!;
+    if (!FTS_TOKEN_START_RE.test(ch)) {
+      i += 1;
+      continue;
+    }
+    let part = '';
+    let firstOrig = -1;
+    let lastOrig = -1;
+    while (i < segChars.length && FTS_TOKEN_PART_RE.test(segChars[i]!)) {
+      part += segChars[i];
+      const orig = segToOrig[i]!;
+      if (orig >= 0) {
+        if (firstOrig < 0) firstOrig = orig;
+        lastOrig = orig;
+      }
+      i += 1;
+    }
+    if (part && firstOrig >= 0) {
+      haystack.push({ token: foldConversationSearchCase(part), start: Math.min(firstOrig, lastOrig) });
+    }
+  }
+  const haystackTokens = haystack.map(entry => entry.token);
+  const lowerVisibleChars = [...foldConversationSearchCase(visibleText)];
+  let anchor = Number.POSITIVE_INFINITY;
+  for (const token of tokens) {
+    if (hasCompoundSearchConnector(token)) {
+      const needle = [...foldConversationSearchCase(token)];
+      let at = -1;
+      for (let pos = 0; pos <= lowerVisibleChars.length - needle.length; pos += 1) {
+        if (needle.every((ch, j) => lowerVisibleChars[pos + j] === ch)) {
+          at = pos;
+          break;
+        }
+      }
+      if (at < 0) return -1;
+      anchor = Math.min(anchor, at);
+      continue;
+    }
+    const needle = tokenizeVisibleMessagesFtsText(token);
+    if (needle.length === 0) return -1;
+    const start = indexOfTokenSequence(haystackTokens, needle);
+    if (start < 0) return -1;
+    anchor = Math.min(anchor, haystack[start]!.start);
+  }
+  return Number.isFinite(anchor) ? anchor : -1;
 }
 
 export function visibleTextMatchesAllMessagesFtsTokens(visibleText: string, query: string): boolean {

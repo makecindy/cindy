@@ -348,6 +348,26 @@ test('recall_current_session searches retained original messages beyond the comp
   const rareHits = body(await call('recall_current_session', { query: 'rareword' })).data.hits;
   assert.equal(rareHits.length, 1);
   assert.equal(rareHits[0].messageId, 'visible-rare');
+
+  const extra2 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','user',?,?,50)`);
+  extra2.run('internal', 'internal', JSON.stringify('checklist internal-child'), '{"parentUuid":"toolu_child"}');
+  extra2.run('scalar', 'scalar', '42', null);
+  extra2.run('punct', 'punct', JSON.stringify('x'.repeat(48) + '边，界'), null);
+  extra2.run('many', 'many', JSON.stringify('a '.repeat(150_000)), null);
+  const scalarHits = body(await call('recall_current_session', { query: '42' })).data.hits;
+  assert.equal(scalarHits.length, 1);
+  assert.equal(scalarHits[0].messageId, 'scalar');
+  assert.equal(scalarHits[0].excerpt, '42');
+  const punctHits = body(await call('recall_current_session', { query: '边界' })).data.hits;
+  assert.equal(punctHits.length, 1);
+  assert.equal(punctHits[0].messageId, 'punct');
+  assert.ok(punctHits[0].excerpt.includes('边，界'));
+  const manyHits = body(await call('recall_current_session', { query: 'a' })).data.hits;
+  assert.ok(manyHits.length >= 1);
+  assert.ok(manyHits.every(hit => [...hit.excerpt].length <= 80));
+  const checklistHits = body(await call('recall_current_session', { query: 'internal-child' })).data.hits;
+  assert.deepEqual(checklistHits, []);
 });
 
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {

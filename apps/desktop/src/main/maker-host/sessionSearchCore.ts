@@ -1,10 +1,12 @@
 import type { SessionSearchOptions, SessionSearchHit } from '@cindy/mcps';
+import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 
 import { buildSessionDeepLink } from '../sessionDeepLink.js';
 import { getDbClient } from '../localDb/client/current.js';
 import {
   buildMessagesFtsMatch,
   extractMessagesFtsTokens,
+  findVisibleMessagesFtsMatchAnchor,
   visibleTextMatchesMessagesFtsQuery,
 } from '../localDb/chatHistorySearch.pure.js';
 import { buildRecallExcerpt, buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from '../localDb/cjkSeg.js';
@@ -18,7 +20,7 @@ const RECALL_CANDIDATE_LIMIT = 200;
 
 const RECALL_TEXT_SQL = `CASE
   WHEN NOT json_valid(m.content) THEN m.content
-  WHEN json_type(m.content) = 'text' THEN json_extract(m.content, '$')
+  WHEN json_type(m.content) NOT IN ('array', 'object') THEN CAST(json_extract(m.content, '$') AS TEXT)
   WHEN json_type(m.content) = 'object' AND json_type(m.content, '$.text') = 'text'
     THEN json_extract(m.content, '$.text')
   WHEN json_type(m.content) = 'array' THEN (
@@ -29,6 +31,21 @@ const RECALL_TEXT_SQL = `CASE
      END
   )
 END`;
+function isInternalRecallRow(agentMeta: string | null): boolean {
+  if (!agentMeta) return false;
+  try {
+    const parsed = JSON.parse(agentMeta) as {
+      parentToolUseId?: unknown;
+      parent_tool_use_id?: unknown;
+      parentUuid?: unknown;
+    };
+    const parent = parsed.parentToolUseId ?? parsed.parent_tool_use_id ?? parsed.parentUuid;
+    return typeof parent === 'string' && isSubagentParentToolUseId(parent);
+  } catch {
+    return false;
+  }
+}
+
 export async function searchSessionsWithBotScopeCore(
   query: string,
   opts: SessionSearchOptions,
@@ -62,6 +79,7 @@ export async function searchSessionsWithBotScopeCore(
            m.role AS role,
            m.created_at AS ts,
            ${recall ? RECALL_TEXT_SQL : 'substr(m.content, 1, ?)'} AS content,
+           ${recall ? 'm.agent_meta AS agentMeta,' : ''}
            bm25(${TABLE}) AS score
     FROM ${TABLE}
     JOIN messages m ON m.id = ${TABLE}.message_id
@@ -75,6 +93,16 @@ export async function searchSessionsWithBotScopeCore(
   }
   if (recall) {
     sql += ` AND m.role IN ('user', 'assistant')
+      AND NOT (
+        COALESCE(json_valid(m.agent_meta), 0) = 1 AND (
+          json_extract(m.agent_meta, '$.parentUuid') GLOB 'toolu[-_]*'
+          OR json_extract(m.agent_meta, '$.parentUuid') GLOB 'call[-_]*'
+          OR json_extract(m.agent_meta, '$.parentUuid') GLOB 'chatcmpl-tool-*'
+          OR json_extract(m.agent_meta, '$.parentToolUseId') GLOB 'toolu[-_]*'
+          OR json_extract(m.agent_meta, '$.parentToolUseId') GLOB 'call[-_]*'
+          OR json_extract(m.agent_meta, '$.parentToolUseId') GLOB 'chatcmpl-tool-*'
+        )
+      )
       AND EXISTS (
         SELECT 1 FROM sessions s WHERE s.id = m.session_id
           AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
@@ -107,11 +135,14 @@ export async function searchSessionsWithBotScopeCore(
       role: string;
       ts: number;
       content: string | null;
+      agentMeta?: string | null;
       score: number;
     }>(sql, params);
     const deviceId = scopeOptions.readDeviceId();
     const visibleRows = recall
-      ? rows.filter(r => r.content !== null && visibleTextMatchesMessagesFtsQuery(r.content, query, 'AND')).slice(0, limit)
+      ? rows.filter(r => r.content !== null
+        && !isInternalRecallRow(r.agentMeta ?? null)
+        && visibleTextMatchesMessagesFtsQuery(r.content, query, 'AND')).slice(0, limit)
       : rows;
     return visibleRows.map((r) => ({
       messageId: r.messageId,
@@ -120,7 +151,14 @@ export async function searchSessionsWithBotScopeCore(
       role: r.role,
       ts: r.ts,
       ...(recall
-        ? { snippet: '', excerpt: buildRecallExcerpt(r.content, queryTokens) }
+        ? {
+          snippet: '',
+          excerpt: buildRecallExcerpt(
+            r.content,
+            findVisibleMessagesFtsMatchAnchor(r.content, query),
+            queryTokens,
+          ),
+        }
         : { snippet: buildSnippetFromContent(r.content, queryTokens) }),
       score: r.score,
     }));
