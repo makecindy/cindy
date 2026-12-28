@@ -10581,9 +10581,11 @@ describe('async questions handed off across a restart', () => {
     const changed = vi.fn();
     service.subscribeTaskOverview(changed);
     expect(view(service).waitingCount).toBe(1);
+    mocks.tapWindowBroadcast.mockClear();
     vi.advanceTimersByTime(61_000);
     expect(changed).toHaveBeenCalled();
     expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    expect(mocks.tapWindowBroadcast).toHaveBeenCalledWith(SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false });
   });
 
   it('stays through viewing, automatic continuation and scheduled runs', async () => {
@@ -10713,16 +10715,61 @@ describe('async questions handed off across a restart', () => {
     }
   });
 
-  it('restores without a sound, a notification or relayed activity', async () => {
+  it('restores without a sound, a notification or relayed activity, and clearing only tells phones the wait is over', async () => {
     const dir = await quitAsking();
     const sounds = { native: vi.fn(() => true), helper: vi.fn() };
     mocks.tapWindowBroadcast.mockClear();
     const service = await restart(dir, sounds);
+    const relayed = () => mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1');
+    expect(relayed()).toEqual([]);
     service.noteUserInput('s1', 'user-1');
     service.noteInputAccepted('s1', 'user-1');
     expect(sounds.native).not.toHaveBeenCalled();
     expect(sounds.helper).not.toHaveBeenCalled();
-    expect(mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1')).toEqual([]);
+    expect(relayed()).toEqual([[SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false }]]);
+  });
+
+  async function quitAgainAfterSessionsClose(service: AgentIslandService, dir: string, beforeSecondWrite = () => {}) {
+    registerAwaitingQuestionSource(() => [{ sessionId: 's1', minutes: 120, questions: [card('q2')] }]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    beforeSecondWrite();
+    service.handleSessionAttentionCleared('s1', 'passive');
+    service.resetRuntimeState();
+    return view(await restart(dir));
+  }
+
+  it('keeps a new card asked in this launch when the handoff is written again after the tasks close', async () => {
+    const dir = await quitAsking({ asking: false, unread: true });
+    const service = await restart(dir);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    expect(await quitAgainAfterSessionsClose(service, dir)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('keeps a new card asked after the restored dot was cleared when the handoff is written again after the tasks close', async () => {
+    const dir = await quitAsking();
+    const service = await restart(dir);
+    service.noteUserInput('s1', 'user-1');
+    service.noteInputAccepted('s1', 'user-1');
+    expect(view(service).restored).toEqual([]);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    expect(await quitAgainAfterSessionsClose(service, dir)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+  });
+
+  it('does not bring back a card answered or archived between the two handoff writes', async () => {
+    for (const settle of [
+      (service: AgentIslandService) => { service.noteUserInput('s1', 'question-reply:answered:q2:abc'); service.noteInputAccepted('s1', 'question-reply:answered:q2:abc'); },
+      (service: AgentIslandService) => service.noteAcceptedUserInput('s1'),
+      (service: AgentIslandService) => service.handleSessionStatusChanged('s1', 'archived'),
+    ]) {
+      const dir = await quitAsking({ asking: false, unread: true });
+      const service = await restart(dir);
+      handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+      service.handleAgentEvent(meta, doneEvent());
+      expect(await quitAgainAfterSessionsClose(service, dir, () => settle(service))).toMatchObject({ waitingCount: 0, restored: [] });
+    }
   });
 
   it('changes nothing when no question was restored', async () => {

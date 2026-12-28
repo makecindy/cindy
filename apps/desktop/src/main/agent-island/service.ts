@@ -521,6 +521,7 @@ export class AgentIslandService {
   private readonly orcaWorkerLeadsLoading = new Set<string>();
   private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
   private unreadHandoffWritten = false;
+  private handoffPendingQuestions: Map<string, AwaitingQuestionCard[]> | null = null;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
     sessionId: string;
@@ -1941,15 +1942,21 @@ export class AgentIslandService {
       }
       const now = Date.now();
       const awaiting = new Map([...this.restoredAwaitingQuestions].map(([sessionId, { cards }]) => [sessionId, [...cards]]));
-      let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
-      try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
-      for (const { sessionId, minutes, questions } of pending) {
-        const session = this.state.sessions.get(sessionId);
-        const from = session?.running ? now : session?.lastActivityAt;
-        if (from === undefined || isOrcaWorkerForActivity(sessionId)) continue;
-        const until = Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000);
+      if (!this.handoffPendingQuestions) {
+        this.handoffPendingQuestions = new Map();
+        let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
+        try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
+        for (const { sessionId, minutes, questions } of pending) {
+          const session = this.state.sessions.get(sessionId);
+          const from = session?.running ? now : session?.lastActivityAt;
+          if (from === undefined || isOrcaWorkerForActivity(sessionId)) continue;
+          const until = Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000);
+          this.handoffPendingQuestions.set(sessionId, questions.map((card) => ({ ...card, until })));
+        }
+      }
+      for (const [sessionId, pendingCards] of this.handoffPendingQuestions) {
         const cards = awaiting.get(sessionId) ?? [];
-        for (const card of questions) if (!cards.some((item) => item.clientId === card.clientId)) cards.push({ ...card, until });
+        for (const card of pendingCards) if (!cards.some((item) => item.clientId === card.clientId)) cards.push(card);
         awaiting.set(sessionId, cards);
       }
       writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting].flatMap(([sessionId, cards]) => {
@@ -1997,7 +2004,9 @@ export class AgentIslandService {
   forgetRestoredAwaitingQuestion(sessionId: string): void {
     this.restoredQuestionChecks.delete(sessionId);
     this.restoredAwaitingInputs.delete(sessionId);
+    this.handoffPendingQuestions?.delete(sessionId);
     if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
+    this.replaySessionActivity(undefined, sessionId);
     this.restoredQuestionsChanged(sessionId);
   }
 
@@ -2005,11 +2014,8 @@ export class AgentIslandService {
     const current = this.restoredAwaitingQuestions.get(sessionId);
     if (!current?.cards.some((card) => card.clientId === clientId)) return;
     const cards = current.cards.filter((card) => card.clientId !== clientId);
-    if (cards.length) this.restoredAwaitingQuestions.set(sessionId, { ...current, cards });
-    else {
-      this.restoredAwaitingQuestions.delete(sessionId);
-      this.restoredAwaitingInputs.delete(sessionId);
-    }
+    if (!cards.length) return this.forgetRestoredAwaitingQuestion(sessionId);
+    this.restoredAwaitingQuestions.set(sessionId, { ...current, cards });
     this.restoredQuestionsChanged(sessionId);
   }
 
@@ -2019,7 +2025,7 @@ export class AgentIslandService {
   }
 
   noteUserInput(sessionId: string, clientId: string): void {
-    if (!this.restoredAwaitingQuestions.has(sessionId)) return;
+    if (!this.restoredAwaitingQuestions.has(sessionId) && !this.handoffPendingQuestions?.has(sessionId)) return;
     const inputs = this.restoredAwaitingInputs.get(sessionId) ?? new Set<string>();
     inputs.add(clientId);
     this.restoredAwaitingInputs.set(sessionId, inputs);
@@ -2068,8 +2074,8 @@ export class AgentIslandService {
     const valid = await verifyRestoredAsyncQuestions(sessionId, current.cards);
     const latest = this.restoredAwaitingQuestions.get(sessionId);
     if (latest !== current || valid.length === current.cards.length) return;
-    if (valid.length) this.restoredAwaitingQuestions.set(sessionId, { ...current, cards: valid });
-    else this.restoredAwaitingQuestions.delete(sessionId);
+    if (!valid.length) return this.forgetRestoredAwaitingQuestion(sessionId);
+    this.restoredAwaitingQuestions.set(sessionId, { ...current, cards: valid });
     this.restoredQuestionsChanged(sessionId);
   }
 
