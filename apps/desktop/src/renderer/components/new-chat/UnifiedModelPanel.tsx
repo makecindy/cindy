@@ -1762,7 +1762,7 @@ function UnifiedModelPanelContent({
     }
     let rowTop: number;
     let rowBottom: number;
-    let rowMounted = true;
+    let rowMeasured = true;
     if (windowEnabled) {
       const selectedIndex = modelWindow.items.findIndex((item) => item.row && (item.row.boundPluginOnly ? boundSelected(item.row) : isSelectedRow(item.row.anchor, item.row.entry)));
       const geometry = modelWindow.virtualizer.measurementsCache[selectedIndex];
@@ -1774,7 +1774,8 @@ function UnifiedModelPanelContent({
         return;
       }
       const item = modelWindow.items[selectedIndex];
-      rowMounted = modelWindow.virtualizer.elementsCache.has(geometry.key);
+      const row = modelWindow.virtualizer.elementsCache.get(geometry.key);
+      rowMeasured = row instanceof HTMLElement && row.offsetHeight === geometry.size;
       rowTop = geometry.start + (item?.row && item.rowIndex > 0 ? 4 : 0);
       rowBottom = geometry.end;
     } else {
@@ -1804,7 +1805,7 @@ function UnifiedModelPanelContent({
       return;
     }
     if (Math.abs(alignment.scrollTop - el.scrollTop) <= 1) {
-      needsEnsureVisibleRef.current = !rowMounted;
+      needsEnsureVisibleRef.current = !rowMeasured;
       return;
     }
     const before = el.scrollTop;

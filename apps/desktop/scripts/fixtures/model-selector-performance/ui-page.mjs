@@ -11,10 +11,10 @@ export default {
     'groups-configured': { about: 'Configured mode: model-groups rail remains usable', data: { count: 20, groups: true } },
     'groups-other-computer': { about: "Another computer's modes in its own cell, chosen mode in the trigger", data: { count: 20, groups: true, device: 'short', selected: true } },
     'groups-other-computer-long': { about: 'Long computer and mode names in that cell', data: { count: 20, groups: true, device: 'long' } },
-    default: { about: '20 models; open All, then filter OpenAI with the hidden width probe', data: { count: 20 } },
-    large: { about: '200 models across two engines', data: { count: 200 } },
-    stress: { about: '600 models across two engines', data: { count: 600 } },
-    scale: { about: '2,000 models across two engines', data: { count: 2000 } },
+    default: { about: '20 models; open All, then filter OpenAI with the hidden width probe', data: { count: 20, openAll: true } },
+    large: { about: '200 models across two engines', data: { count: 200, openAll: true } },
+    stress: { about: '600 models across two engines', data: { count: 600, openAll: true } },
+    scale: { about: '2,000 models across two engines', data: { count: 2000, openAll: true } },
     'opening-click': { about: 'Click the same visible model coordinates across two opening frames', data: { count: 20 } },
     keyboard: { about: 'A selected model deep in a long list, keyboard traversal and Chinese search', data: { count: 200, keyboard: true } },
     threshold: { about: 'Favoriting from an open configuration keeps the anchor when crossing the virtualization threshold', data: { count: 79 } },
@@ -70,21 +70,17 @@ export default {
     }
     if (ui.data.compactionSwitch) {
       const list = page.getByRole('listbox');
-      const progress = ui.role === 'before' ? null
-        : page.getByText(await ui.t('newChat.chatInput.agentSwitch.waitingForCompaction'));
+      const progress = page.getByText(await ui.t('newChat.chatInput.agentSwitch.waitingForCompaction'));
       await trigger.click();
+      await page.getByRole('button', { name: 'Anthropic', exact: true }).click();
       await list.getByRole('option', { name: /Claude Model 0 Coding/ }).click();
-      if (progress) {
-        await list.waitFor({ state: 'hidden' });
-        await progress.waitFor();
-      } else {
-        await list.getByRole('option', { name: /Claude Model 0 Coding/ }).and(page.locator('[aria-disabled="true"]')).waitFor();
-      }
+      await list.waitFor({ state: 'hidden' });
+      await progress.waitFor();
       await ui.capture('switch-waiting');
       await page.getByRole('button', { name: 'Finish compaction' }).click();
       await list.waitFor({ state: 'hidden' });
       await trigger.getByText('Claude Model 0 Coding').waitFor();
-      await progress?.waitFor({ state: 'hidden' });
+      await progress.waitFor({ state: 'hidden' });
       return;
     }
     if (ui.data.offlineFavorites) {
@@ -190,19 +186,21 @@ export default {
         return;
       }
       await row(78).waitFor();
-      await page.waitForFunction(() => {
+      const selectionAligned = () => {
         const selected = document.querySelector('[data-unified-anchor="model::openai::openai-model-78"]');
         const viewport = selected?.closest('[data-model-list-scroll]')?.getBoundingClientRect();
         if (!selected || !viewport?.height) return false;
         const row = selected.getBoundingClientRect();
         const alignment = ((row.top + row.bottom) / 2 - viewport.top) / viewport.height;
         return Math.abs(alignment - 0.35) < 0.06;
-      }, undefined, { timeout: 2_000 });
+      };
+      await page.waitForFunction(selectionAligned, undefined, { timeout: 2_000 });
       const searchBox = await search.boundingBox();
       const listBox = await scroller.boundingBox();
       assert.ok(searchBox && listBox && searchBox.y >= 0 && searchBox.y + searchBox.height <= listBox.y,
         'Search must stay visible above the list after scrolling to the selected model');
       await ui.capture('selected-model');
+      assert.ok(await page.evaluate(selectionAligned), 'Selected model moved after rendering the virtual rows');
       const openAI = page.getByRole('button', { name: 'OpenAI', exact: true });
       await openAI.click();
       const focusedInList = () => list.evaluate(el => el.contains(document.activeElement));
@@ -327,6 +325,7 @@ export default {
         await page.waitForTimeout(280);
         const after = await metrics();
         allShape = await readShape();
+        assert.equal(await page.locator('[data-rail-item="all"]').getAttribute('aria-pressed'), 'true');
         assert.ok(Math.abs(timing.openingWidth - allShape.width) <= 1,
           `Opening targeted ${timing.openingWidth}px but the list settled at ${allShape.width}px`);
         assert.equal(timing.openingWidthInFlight, false, 'Selectable models moved during the opening transition');
@@ -340,6 +339,7 @@ export default {
         await page.waitForTimeout(280);
         const filterAfter = await metrics();
         shape = await readShape();
+        assert.equal(await page.getByRole('button', { name: 'OpenAI', exact: true }).getAttribute('aria-pressed'), 'true');
         samples.push({ ...timing, layoutMs: (after.LayoutDuration - before.LayoutDuration) * 1000,
           layoutCount: after.LayoutCount - before.LayoutCount,
           scriptMs: (after.ScriptDuration - before.ScriptDuration) * 1000,
