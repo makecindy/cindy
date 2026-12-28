@@ -1255,6 +1255,14 @@ function fileChangesPreview(files: readonly PermissionFileChange[]): string {
   }).join('\n');
 }
 
+function patchText(input: Record<string, unknown>, changesShown: boolean): string {
+  const others = withoutEmptyFields(input);
+  const bodies = [others.patch, others.input].filter((value) => value !== undefined).map(previewOf);
+  if (!bodies.length) return '';
+  for (const key of ['file_path', 'path', 'notebook_path', 'patch', 'input', ...(changesShown ? ['changes'] : [])]) delete others[key];
+  return [...(Object.keys(others).length ? [JSON.stringify(others)] : []), ...new Set(bodies)].join('\n');
+}
+
 function browserStep(args: Record<string, unknown>): string {
   const action = readString(args.action);
   if (!action) return previewOf(args);
@@ -1324,12 +1332,13 @@ export function describePermissionAction(toolName: string, input: Record<string,
     const kind = FILE_READ_TOOLS.has(name) ? 'file-read' : 'file-write';
     const direct = directFilePath(input, FILE_READ_TOOLS.has(name) && name !== 'read');
     const changes = !direct || PATCH_TOOLS.has(name) ? fileChanges(input) : [];
+    const patch = PATCH_TOOLS.has(name) ? patchText(input, changes.length > 0) : '';
     if (changes.length) {
       const files = [...filePaths(input).filter((path) => !changes.some((change) => change.path === path)).map((path) => ({ path })), ...changes];
-      return { kind, preview: fileChangesPreview(files), files };
+      const preview = fileChangesPreview(files);
+      return patch ? { kind, preview: `${preview}\n${patch}` } : { kind, preview, files };
     }
-    const hasPatchText = name === 'apply_patch' && !!(readString(input.patch) ?? readString(input.input));
-    if (direct && !hasPatchText) return { kind, preview: direct };
+    if (direct) return { kind, preview: patch ? `${direct}\n${patch}` : direct };
   }
   const mcp = parseMcpToolName(toolName);
   if (mcp) {

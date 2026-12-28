@@ -1651,7 +1651,19 @@ describe('interaction shared model', () => {
       kind: 'file-write', preview: '/a.ts\ndelete /b.ts', files: [{ path: '/a.ts' }, { path: '/b.ts', change: 'delete' }],
     });
     expect(describePermissionAction('write', { path: '/a.ts', content: 'x', changes: [{ path: '/b.ts' }] })).toEqual({ kind: 'file-write', preview: '/a.ts' });
-    expect(describePermissionAction('apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }).preview).toContain('*** Delete File: /b.ts');
+  });
+
+  it.each([
+    ['apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }, '/a.ts\n*** Delete File: /b.ts'],
+    ['apply_patch', { file_path: '/a.ts', input: '*** Delete File: /b.ts' }, '/a.ts\n*** Delete File: /b.ts'],
+    ['patch', { path: '/a.ts', patch: '+one', input: '+two' }, '/a.ts\n+one\n+two'],
+    ['apply_patch', { path: '/a.ts', patch: ['+one'] }, '/a.ts\n[\n  "+one"\n]'],
+    ['apply_patch', { path: '/a.ts', patch: '+one', cwd: '/repo' }, '/a.ts\n{"cwd":"/repo"}\n+one'],
+    ['apply_patch', { changes: [{ path: '/b.ts', kind: 'delete' }], patch: '+one' }, 'delete /b.ts\n+one'],
+  ])('shows the whole patch of %s %j as a file change', (toolName, input, preview) => {
+    expect(describePermissionAction(toolName, input)).toEqual({ kind: 'file-write', preview });
+    const request = { kind: 'permission', requestId: 'req-1', toolName, input };
+    expect(buildPermissionReviewPresentation(request)).toMatchObject({ title: '允许修改文件？', code: preview });
   });
 });
 
