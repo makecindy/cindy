@@ -118,6 +118,7 @@ describe('standalone remote viewer authority', () => {
       request.mockResolvedValueOnce({ id: 'test' });
       expect(await connection.clipboard(generation, 'paste')).toMatchObject({ ok: true });
       expect(read).toHaveBeenCalledOnce();
+      expect(read).toHaveBeenCalledWith(expect.any(Function), true);
       expect(request.mock.calls.map(([, m]) => m).filter(m => m.op === 'clipboardContent')
         .map(m => m.action)).toEqual(['begin', 'write', 'commit', 'cancel']);
       connection.deactivate();

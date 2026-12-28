@@ -69,6 +69,8 @@ const GROUP = {
     supportsDissolve: flag,
     supportsListRemoval: flag,
     supportsMemberAvatar: flag,
+    supportsGroupAvatar: optionalFlag,
+    avatarUrl: optionalText,
     supportsMessageReaders: optionalFlag,
     supportsNotificationSettings: flag,
     notificationMode: { ...optionalText, enum: ['all', 'mentions', 'none'] },

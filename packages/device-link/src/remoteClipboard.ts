@@ -17,6 +17,7 @@ export type ClipboardContentRequest = {
   inline?: boolean;
 } & (
   | { op: "clipboardContent"; lease: string; action: "copy" }
+  | { op: "clipboardContent"; lease: string; action: "clear" }
   | { op: "clipboardContent"; lease: string; action: "paste"; data: string }
   | { op: "clipboardContent"; lease: string; action: "begin"; length: number }
   | {
@@ -57,7 +58,7 @@ export function parseClipboardContentRequest(
   if (v.inline !== undefined && typeof v.inline !== "boolean")
     throw new Error("INVALID_REQUEST");
   if (
-    (v.inline === true || v.action === "paste") &&
+    (v.inline === true || v.action === "paste" || v.action === "clear") &&
     (v.sync !== true || typeof v.version !== "string" || !v.version)
   )
     throw new Error("INVALID_REQUEST");
@@ -73,7 +74,8 @@ function parseTransferRequest(
   lease: string,
 ): ClipboardContentRequest {
   const op = "clipboardContent";
-  if (v.action === "copy") return { op, lease, action: v.action };
+  if (v.action === "copy" || v.action === "clear")
+    return { op, lease, action: v.action };
   if (v.action === "paste") {
     if (
       typeof v.data !== "string" ||

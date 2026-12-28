@@ -42,7 +42,7 @@ type TaskLocation = 'local' | 'ssh' | 'unknown';
 export interface AttachmentNormalizerPorts extends AttachmentNormalizerIO {
   getTempDir(): string;
   getTaskLocation?(sessionId: string): Promise<TaskLocation>;
-  rejectAttachment?(cause: unknown): never;
+  rejectAttachment?(cause: unknown, reason: string): never;
   isRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').isRemoteAttachmentRef;
   parseRemoteAttachmentRef: typeof import('../device-link/remoteAttachment.js').parseRemoteAttachmentRef;
   captureIO?(sessionId: string): AttachmentNormalizerIO;
@@ -397,7 +397,7 @@ function attachmentFailureReason(cause: unknown): string {
 function rejectAttachmentTransfer(cause?: unknown, event = 'attachment normalization rejected'): never {
   const reason = attachmentFailureReason(cause);
   log.warn(event, { reason });
-  if (ports.rejectAttachment) return ports.rejectAttachment(cause);
+  if (ports.rejectAttachment) return ports.rejectAttachment(cause, reason);
   if ((cause as { code?: string })?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') throw cause;
   const suffix = reason === 'unknown' ? '' : ` (${reason})`;
   throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', `Attachment transfer failed${suffix}`);
@@ -676,10 +676,11 @@ async function materializeQueuedOssAttachmentsInternal(
   sessionId: string,
   item: unknown,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean; keepRemoteRefs?: ReadonlySet<string> },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
+  cleanupRemoteAfterRejection?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
@@ -739,11 +740,13 @@ async function materializeQueuedOssAttachmentsInternal(
 
   const byRef = new Map<string, MaterializedRef>();
   const ossKeys = new Set<string>();
+  const keptKeys = new Set([...(options?.keepRemoteRefs ?? [])]
+    .flatMap(ref => isRemoteAttachmentRef(ref) ? parseRemoteAttachmentRef(ref)?.ossKey ?? [] : []));
   let cleanedUp = false;
-  const cleanupOss = () => {
+  const cleanupOss = (keep?: ReadonlySet<string>) => {
     if (cleanedUp) return;
     cleanedUp = true;
-    for (const key of ossKeys) void removeRemote(key);
+    for (const key of ossKeys) if (!keep?.has(key)) void removeRemote(key);
   };
   const localParts: MaterializedAttachmentPart[] = [];
   const addLocalPart = (refs: string[], receipt: QueuedAttachmentReceipt, cleanup: MaterializedCleanup): void => {
@@ -876,7 +879,7 @@ async function materializeQueuedOssAttachmentsInternal(
       if (ref.ossKey) ossKeys.add(ref.ossKey);
       return entry;
     } catch (e) {
-      if (ref.ossKey && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
+      if (ref.ossKey && !keptKeys.has(ref.ossKey) && isIntegrityMismatch(e)) void removeRemote(ref.ossKey);
       rejectAttachmentTransfer(e, 'materialize queued oss attachment failed');
     } finally {
       if (tmp) await fs.rm(tmp, { force: true }).catch(() => {});
@@ -929,7 +932,8 @@ async function materializeQueuedOssAttachmentsInternal(
       item: materializedItem,
       ...(ossKeys.size > 0 || localParts.length > 0
         ? {
-            cleanupAfterAcceptance: cleanupOss,
+            cleanupAfterAcceptance: () => cleanupOss(),
+            cleanupRemoteAfterRejection: () => cleanupOss(keptKeys),
             cleanupBeforeAcceptance,
             ...(localParts.length > 0
               ? {
@@ -949,10 +953,11 @@ async function materializeQueuedOssAttachmentsInternal(
 async function materializeQueuedOssAttachmentsDeferred(
   sessionId: string,
   item: unknown,
-  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean },
+  options?: { deferRemoteOssMaterialization?: boolean; peerDeviceId?: string; reportMissingSource?: boolean; keepRemoteRefs?: ReadonlySet<string> },
 ): Promise<{
   item: unknown;
   cleanupAfterAcceptance?: () => void;
+  cleanupRemoteAfterRejection?: () => void;
   cleanupBeforeAcceptance?: () => Promise<void>;
   cleanupLocalMaterialization?: () => Promise<void>;
   materializedParts?: MaterializedAttachmentPart[];
@@ -1193,5 +1198,6 @@ return {
   materializeQueuedOssAttachmentsDeferred, collectQueuedAttachmentRefs, materializeDirectSendOssAttachments,
   restoreQueuedAttachmentParts,
   cleanupSessionTempAttachments, cleanupOrphanedTempAttachments,
+  attachmentFailureReason,
 };
 }

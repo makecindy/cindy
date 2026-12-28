@@ -336,6 +336,10 @@ export class RemoteDesktopService {
             clipboardText: true,
             clipboardContent: true,
             ...(supportsClipboardSync && { clipboardSync: true, clipboardInline: true }),
+            ...(this.adapter.platform === 'win32' && {
+              clipboardClear: true,
+              clipboardEmptyIsCleared: true,
+            }),
           } : {}),
         };
       },

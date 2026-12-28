@@ -5,13 +5,15 @@ import { beforeEach, afterEach, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   update: vi.fn(),
   tick: vi.fn(),
-  remotePlatform: undefined as string | undefined,
   request: vi.fn(),
   privacy: false,
   hostMute: false,
   trace: (_stage: string, _code?: string) => {},
+  engine: {} as ClipboardSyncDeps,
+  platform: { OS: "ios" },
 }));
 vi.mock("react-native", () => ({
+  Platform: h.platform,
   AppState: {
     currentState: "active",
     addEventListener: () => ({ remove() {} }),
@@ -33,16 +35,14 @@ vi.mock("../../modules/cindy-remote-presentation/src", () => ({
 }));
 vi.mock("./clipboardSync", () => ({
   ClipboardSync: class {
-    constructor(options: {
-      trace: (stage: string, code?: string) => void;
-      remotePlatform?: string;
-    }) {
-      h.remotePlatform = options.remotePlatform;
-      h.trace = options.trace;
+    constructor(options: ClipboardSyncDeps) {
+      h.engine = options;
+      h.trace = options.trace!;
     }
     tick = h.tick;
   },
 }));
+import type { ClipboardSyncDeps } from "./clipboardSync";
 import { useRemoteDesktopSafety } from "./useRemoteDesktopSafety";
 let root: Root;
 let latest: ReturnType<typeof useRemoteDesktopSafety>;
@@ -73,7 +73,7 @@ function Probe({ focused = true }: { focused?: boolean }) {
   return null;
 }
 beforeEach(() => {
-  h.remotePlatform = undefined;
+  h.platform.OS = "ios";
   caps.platform = "darwin";
   h.privacy = false;
   h.hostMute = false;
@@ -89,10 +89,10 @@ beforeEach(() => {
 
 it("uses the negotiated host platform when configuring clipboard sync", async () => {
   await act(async () => root.render(createElement(Probe)));
-  expect(h.remotePlatform).toBe("darwin");
+  expect(h.engine.remotePlatform).toBe("darwin");
   caps.platform = "win32";
   await act(async () => root.render(createElement(Probe)));
-  expect(h.remotePlatform).toBe("win32");
+  expect(h.engine.remotePlatform).toBe("win32");
 });
 
 it("privacy requests cannot clear a mute failure, and mute success clears its own failure", async () => {
@@ -399,3 +399,16 @@ it("keeps clipboardSyncPermission across idle polls and remote writes until a lo
   });
   expect(latest.safetyNotice).toBeNull();
 });
+
+it.each(["ios", "android"])(
+  "never clears the phone itself, and trusts an empty read only on iOS: %s",
+  async (os) => {
+    h.platform.OS = os;
+    await act(async () => root.render(createElement(Probe)));
+    expect(h.engine).toMatchObject({
+      localEmptyIsCleared: os === "ios",
+      remoteClear: false,
+    });
+    expect(h.engine.clearLocal).toBeUndefined();
+  },
+);

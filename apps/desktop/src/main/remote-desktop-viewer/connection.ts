@@ -696,7 +696,7 @@ export class RemoteViewerConnection {
           check,
           {
             read: async () => {
-              pasted = await this.deps.clipboard!.read(current);
+              pasted = await this.deps.clipboard!.read(current, true);
               return pasted;
             },
             write: async (json) => {
