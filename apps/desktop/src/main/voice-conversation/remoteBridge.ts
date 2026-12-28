@@ -587,7 +587,12 @@ export class RemoteVoiceCallBridge {
       return;
     }
 
-    if (inner.type === 'draft' || inner.type === 'speaker-filtered' || inner.type === 'error') {
+    if (inner.type === 'error') {
+      this.pushWireEvent(call, { type: 'error', text: 'recognition_failed' }, event.inputGeneration);
+      return;
+    }
+
+    if (inner.type === 'draft' || inner.type === 'speaker-filtered') {
       this.pushWireEvent(call, inner as RemoteVoiceCallWireEvent, event.inputGeneration);
       return;
     }

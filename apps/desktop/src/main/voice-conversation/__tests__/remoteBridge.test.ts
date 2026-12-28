@@ -956,6 +956,14 @@ describe('RemoteVoiceCallBridge', () => {
     expect(started).toMatchObject({ callId: 'call-speech-1', mode: 'speech', modelName: 'GPT-4o Mini TTS' });
 
     const sender = start.mock.calls[0]![0];
+    for (const text of ['quota', '用户说到一半的话', '']) {
+      bridge.handleServiceEvent(sender, {
+        callId: 'call-speech-1', inputGeneration: 1, event: { type: 'error', text },
+      });
+      expect(pushed.at(-1)?.payload).toMatchObject({
+        callId: 'call-speech-1', event: { type: 'error', text: 'recognition_failed' },
+      });
+    }
     for (const [id, text] of [['farewell', '再见。'], ['exit', '结束语音']]) {
       bridge.handleServiceEvent(sender, {
         callId: 'call-speech-1',

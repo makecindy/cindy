@@ -70,22 +70,22 @@
 
 #### 电脑为什么结束通话
 
-`MOBILE_VOICE_CALL_DROPPED` 的 `action` 不是 `microphone` 时，`stage` 说明手机从哪里得知通话结束：
+`MOBILE_VOICE_CALL_DROPPED` 的 `action` 不是 `microphone` 时，`stage` 是手机最先收到的结束信号来自哪里。电脑可能既推送事件又拒绝请求，两者到达的先后不固定，手机只记先到的一个：
 
 | `stage` | 含义 |
 | --- | --- |
 | `start_rejected` | 发起通话的请求失败，包括手机没能发出请求 |
-| `host_error` | 电脑推来通话错误。实时语音启动失败时，电脑会先推错误再拒绝请求，所以也记为这一项 |
-| `host_ended` | 还没接通，电脑就推来通话已结束。不带 `reason` |
+| `host_error` | 电脑推来通话错误。实时语音启动失败时，电脑通常先推错误再拒绝请求，所以多半记为这一项 |
+| `host_ended` | 正在接通或重连时，电脑推来通话已结束。两种情况看 `phase` 是 `connecting` 还是 `reconnecting`。不带 `reason` |
 | `request_rejected` | 通话中的心跳、音频或取消静音请求被拒绝，且能确定通话已不存在或电脑不可用 |
 | 没有这个字段 | 手机先发现与电脑的连接断开 |
 
 `reason` 只取代码里写死的值，不记录电脑返回的原文：
 
-- 电脑与语音服务之间：`quota` 额度用完，`socket_close_<关闭码>` 和 `socket_error_<HTTP 状态码>` 是语音服务断开或拒绝握手（不在固定清单里的码只记 `socket_close`、`socket_error`），`dial_timeout`、`dial_rate_limit`、`pong_timeout`、`provider_error`、`response_failed`、`native_server_error` 等沿用电脑日志 `realtime session disconnected` 的 `reason`。`connection_changed` 是通话期间账号或模型连接变了。`phase=reconnecting` 时，`reason` 是最后一次重连失败的原因。
-- 语音合成模式：`send` 没能把话交给任务，`speech` 合成失败，`speech_format_unsupported` 模型的音频格式不能传到手机。
+- 电脑与语音服务之间：`quota` 额度用完，`socket_close_<关闭码>` 和 `socket_error_<HTTP 状态码>` 是语音服务断开或拒绝握手（不在固定清单里的码只记 `socket_close`、`socket_error`），`dial_timeout`、`dial_rate_limit`、`pong_timeout`、`provider_error`、`response_failed`、`native_server_error` 等沿用电脑日志 `realtime session disconnected` 的 `reason`。`native_idle_timeout` 是语音服务在接通前因空闲关闭。`connection_changed` 是通话期间语音服务的连接配置变了，不能据此断定换了账号。`stage=host_error` 且 `phase=reconnecting` 时，`reason` 通常是最后一次重连失败的原因；配置在重试之间变化时是 `connection_changed`。
+- 语音合成模式：`send` 没能把话交给任务，`speech` 合成失败，`speech_format_unsupported` 模型的音频格式不能传到手机，`recognition_failed` 听写中断。旧版电脑端会把用户说到一半的话放在错误里，所以这个模式只认这四个值；内容和手机上的草稿相同时，也记为 `recognition_failed`。
 - 请求被拒：`busy`、`model_unavailable`、`invalid_request`、`invalid_session`、`invalid_companion`、`changing_account`、`call_ended`，以及 `not_connected`、`link_not_open`、`device_offline`、`invoke_timeout` 等设备连接错误码。`voice_call_failed` 是电脑没有给出可识别的原因。
-- `unspecified` 是电脑没有说明原因，通常是旧版电脑端。`other` 是带了内容但不在清单里，例如听写服务的报错原文。两者都不能当成网络问题。
+- `unspecified` 是电脑推来的错误没有内容，通常是旧版电脑端。`other` 是推来的内容不在清单里，或请求被拒时没有可识别的错误码。两者都不能当成网络问题。
 
 #### 远程桌面为什么退回截图画面
 

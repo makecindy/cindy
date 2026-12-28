@@ -693,7 +693,7 @@ it('aborts realtime reconnect if connection config changes and falls back to err
   let rejectAll = false;
   server.on('connection', (socket) => {
     if (rejectAll) {
-      socket.terminate();
+      socket.close(1013);
       return;
     }
     peer = socket;
@@ -764,7 +764,7 @@ it('aborts realtime reconnect if connection config changes and falls back to err
   await vi.waitFor(() =>
     expect(first.emit).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ callId: 'exhaust-call', event: { type: 'error', text: 'socket_close_1006' } }),
+      expect.objectContaining({ callId: 'exhaust-call', event: { type: 'error', text: 'socket_close_1013' } }),
     ),
   );
   expect(

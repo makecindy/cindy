@@ -22,6 +22,7 @@ import type {
   MobileVoiceCallAudioHandle,
 } from '@/session/mobileRealtimeAudio';
 import {
+  classifySpeechCallHostFailure,
   classifyVoiceCallAudioFailure,
   classifyVoiceCallHostFailure,
   classifyVoiceCallRejection,
@@ -193,23 +194,11 @@ function errorDetails(error: unknown): { code: string; msg: string } {
   };
 }
 
-function isHostOffline(error: unknown): boolean {
-  const { code, msg } = errorDetails(error);
-  return (
-    code === 'DEVICE_OFFLINE' ||
-    code === 'REMOTE_DISABLED' ||
-    code === 'ACCESS_REVOKED' ||
-    msg.includes('DEVICE_OFFLINE') ||
-    msg.includes('REMOTE_DISABLED')
-  );
-}
-
-function classifyStartError(error: unknown, isOrdinarySession = false): MobileVoiceCallErrorCode {
+function classifyCallError(error: unknown, isOrdinarySession = false): MobileVoiceCallErrorCode {
   const { code, msg } = errorDetails(error);
   if (
     code === 'CHANNEL_NOT_ALLOWED' ||
     msg.includes('CHANNEL_NOT_ALLOWED') ||
-    msg.includes('VOICE_CALL_UNAVAILABLE') ||
     (isOrdinarySession && msg.includes('invalid_request'))
   ) {
     return 'unsupported_host';
@@ -236,12 +225,23 @@ function classifyStartError(error: unknown, isOrdinarySession = false): MobileVo
     return 'invalid_session';
   }
   if (
-    isHostOffline(error) ||
-    code === 'NOT_CONNECTED' ||
-    code === 'LINK_NOT_OPEN'
+    code === 'DEVICE_OFFLINE' ||
+    code === 'REMOTE_DISABLED' ||
+    code === 'ACCESS_REVOKED' ||
+    msg.includes('DEVICE_OFFLINE') ||
+    msg.includes('REMOTE_DISABLED')
   ) {
     return 'host_offline';
   }
+  return 'connection';
+}
+
+function classifyStartError(error: unknown, isOrdinarySession: boolean): MobileVoiceCallErrorCode {
+  const known = classifyCallError(error, isOrdinarySession);
+  if (known !== 'connection') return known;
+  const { code, msg } = errorDetails(error);
+  if (msg.includes('VOICE_CALL_UNAVAILABLE')) return 'unsupported_host';
+  if (code === 'NOT_CONNECTED' || code === 'LINK_NOT_OPEN') return 'host_offline';
   return 'connection';
 }
 
@@ -385,6 +385,7 @@ export class MobileVoiceCallController {
       muted: false,
       level: 0,
       transcript: '',
+      mode: undefined,
       serverModel: undefined,
       reconnecting: null,
       speakerFiltered: false,
@@ -1025,7 +1026,9 @@ export class MobileVoiceCallController {
         this.showSpeakerFiltered();
         return;
       case 'error': {
-        const reason = classifyVoiceCallHostFailure(ev.text);
+        const reason = this.snapshot.mode === 'speech'
+          ? classifySpeechCallHostFailure(ev.text, this.snapshot.transcript)
+          : classifyVoiceCallHostFailure(ev.text);
         this.fail(
           reason === 'speech_format_unsupported' ? 'model_unavailable' : 'connection',
           'host_error',
@@ -1252,7 +1255,7 @@ export class MobileVoiceCallController {
   private failIfCallLost(error: unknown): boolean {
     const { msg } = errorDetails(error);
     const ended = msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended');
-    if (!ended && !isHostOffline(error)) return false;
+    if (!ended && classifyCallError(error) !== 'host_offline') return false;
     this.fail(
       ended ? 'connection' : 'host_offline',
       'request_rejected',

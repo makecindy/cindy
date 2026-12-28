@@ -1574,6 +1574,7 @@ describe('MobileVoiceCallController', () => {
       ['quota', 'quota'],
       ['send', 'send'],
       ['socket_close_1011', 'socket_close_1011'],
+      ['native_idle_timeout', 'native_idle_timeout'],
       ['private words', 'other'],
     ])('names why the computer dropped the call: %j', async (text, reason) => {
       const h = makeHarness();
@@ -1583,6 +1584,82 @@ describe('MobileVoiceCallController', () => {
       expect(droppedMeta()).toEqual({
         action: 'connection', phase: 'thinking', durationMs: 0, stage: 'host_error', reason,
       });
+    });
+
+    it.each([
+      ['quota', 'quota', 'connection', 'recognition_failed'],
+      ['send', 'send', 'connection', 'recognition_failed'],
+      ['speech_format_unsupported', 'speech_format_unsupported', 'connection', 'recognition_failed'],
+      ['', 'quota', 'connection', 'other'],
+      ['', '', 'connection', 'unspecified'],
+      ['quota', 'recognition_failed', 'connection', 'recognition_failed'],
+      ['quota', 'send', 'connection', 'send'],
+      ['quota', 'speech_format_unsupported', 'model_unavailable', 'speech_format_unsupported'],
+    ])('never takes dictated words for a failure reason: heard %j, got %j', async (draft, text, action, reason) => {
+      const h = makeHarness();
+      h.invokeImpl.mockResolvedValueOnce({
+        callId: 'call-1', inputGeneration: 1, mode: 'speech', modelName: 'TTS', voice: 'coral',
+      } as never);
+      await h.controller.start();
+      h.emitPush({ callId: 'call-1', event: { type: 'draft', text: draft } });
+      h.emitPush({ callId: 'call-1', event: { type: 'error', text } });
+      expect(droppedMeta()).toEqual({
+        action, phase: 'listening', durationMs: 0, stage: 'host_error', reason,
+      });
+      expect(h.controller.getSnapshot().error).toBe(action);
+    });
+
+    it('reads a refused start by its own rules after an earlier speech call', async () => {
+      const h = makeHarness();
+      h.invokeImpl.mockResolvedValueOnce({
+        callId: 'call-1', inputGeneration: 1, mode: 'speech', modelName: 'TTS', voice: 'coral',
+      } as never);
+      await h.controller.start();
+      h.emitPush({ callId: 'call-1', event: { type: 'error', text: 'speech' } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      sink.mockClear();
+
+      let refuse!: (error: Error) => void;
+      h.invokeImpl.mockImplementationOnce(() => new Promise<never>((_, reject) => { refuse = reject; }));
+      const starting = h.controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+      h.emitPush({ callId: 'call-1', event: { type: 'error', text: 'quota' } });
+      refuse(new Error('VOICE_CALL_FAILED: realtime_unavailable'));
+      await starting;
+      expect(sink).toHaveBeenCalledTimes(1);
+      expect(droppedMeta()).toEqual({
+        action: 'connection', phase: 'connecting', durationMs: 0, stage: 'host_error', reason: 'quota',
+      });
+    });
+
+    it.each([
+      [new DeviceLinkError('REMOTE_DISABLED', 'busy'), 'listening'],
+      [new DeviceLinkError('ACCESS_REVOKED', 'invalid_session'), 'listening'],
+      [new Error('VOICE_CALL_UNAVAILABLE: voice_call_unavailable'), 'listening'],
+      [new DeviceLinkError('REMOTE_DISABLED', 'private words'), 'error'],
+      [new DeviceLinkError('ACCESS_REVOKED', 'private words'), 'error'],
+      [new DeviceLinkError('REMOTE_DISABLED', 'VOICE_CALL_ENDED: busy'), 'error'],
+    ])('hangs up mid-call on the same refusals as before: %s', async (refusal, phase) => {
+      const pinged = makeHarness();
+      await pinged.controller.start();
+      pinged.invokeImpl.mockRejectedValueOnce(refusal);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(pinged.controller.getSnapshot().phase).toBe(phase);
+
+      const spoken = makeHarness();
+      await spoken.controller.start();
+      spoken.invokeImpl.mockRejectedValueOnce(refusal);
+      spoken.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(spoken.controller.getSnapshot().phase).toBe(phase);
+
+      const unmuted = makeHarness();
+      await unmuted.controller.start();
+      await unmuted.controller.toggleMute();
+      unmuted.invokeImpl.mockRejectedValueOnce(refusal);
+      await unmuted.controller.toggleMute();
+      expect(unmuted.controller.getSnapshot().phase).toBe(phase);
+      for (const h of [pinged, spoken, unmuted]) await h.controller.end();
     });
 
     it.each([

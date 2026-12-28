@@ -13,6 +13,7 @@ import {
   configureOpeningGreetingAudioCacheDir,
   isPromptEchoTranscript,
   readRealtimeHandshakeRefusal,
+  realtimeFailureText,
   type ReconnectAudioBuffer,
   type RealtimeDisconnectInfo,
   type RealtimeHandshakeRefusal,
@@ -3696,6 +3697,44 @@ describe('DashScope native realtime session', () => {
       interrupted: () => undefined,
     });
     await expect(badSession.start()).rejects.toThrow('realtime_unavailable');
+  });
+
+  it('names an idle timeout that arrives before the session is ready', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('listener');
+    server.on('connection', (socket) => {
+      socket.on('message', () => socket.close(1000, 'response_idle_timeout'));
+    });
+    cleanups.push(async () => {
+      for (const socket of server.clients) socket.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'qwen-audio-realtime',
+        providerId: 'xd',
+        modelId: 'qwen-audio-3.1-realtime-flash',
+        voice: 'voice',
+      },
+      connection: () => ({
+        protocol: 'qwen-audio-realtime',
+        gatewayNative: true,
+        url: `ws://127.0.0.1:${address.port}`,
+        headers: {},
+      }),
+      assertCurrent: () => undefined,
+      reference: 'Buddy',
+      emit: () => undefined,
+      beginTurn: () => undefined,
+      turn: () => true,
+      handoff: async () => true,
+      interrupted: () => undefined,
+    });
+    await expect(session.start()).rejects.toThrow();
+    expect(realtimeFailureText(session.getLastDisconnect())).toBe('native_idle_timeout');
   });
 
   it('hands native 1011 to reconnect, treats response_idle_timeout close reason as native_idle_timeout, and treats server_error as non-recoverable', async () => {

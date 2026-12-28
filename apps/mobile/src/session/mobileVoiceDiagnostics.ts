@@ -114,11 +114,16 @@ export function classifyVoiceCallAudioFailure(error: unknown): VoiceCallAudioFai
   return VOICE_CALL_AUDIO_FAILURES.find((value) => value === general) ?? 'other';
 }
 
-const VOICE_CALL_REMOTE_FAILURES = new Set([
-  'quota',
+const SPEECH_CALL_HOST_FAILURES = [
   'send',
   'speech',
   'speech_format_unsupported',
+  'recognition_failed',
+];
+
+const VOICE_CALL_REMOTE_FAILURES = new Set([
+  ...SPEECH_CALL_HOST_FAILURES,
+  'quota',
   'realtime_guide_outdated',
   'realtime_guide_reconnect',
   'realtime_unavailable',
@@ -130,6 +135,7 @@ const VOICE_CALL_REMOTE_FAILURES = new Set([
   'dial_timeout',
   'dial_rate_limit',
   'pong_timeout',
+  'native_idle_timeout',
   'ping_failed',
   'socket_error',
   'socket_close',
@@ -191,7 +197,13 @@ function remoteFailureToken(value: string): string | undefined {
 }
 
 export function classifyVoiceCallHostFailure(text: string): string {
-  return text.trim() ? remoteFailureToken(text) ?? 'other' : 'unspecified';
+  return text ? remoteFailureToken(text) ?? 'other' : 'unspecified';
+}
+
+export function classifySpeechCallHostFailure(text: string, draft: string): string {
+  if (!text) return 'unspecified';
+  if (text === draft) return 'recognition_failed';
+  return SPEECH_CALL_HOST_FAILURES.includes(text) ? text : 'other';
 }
 
 export function classifyVoiceCallRejection(error: unknown): string {
