@@ -81,7 +81,7 @@ export function PluginDetailHero({
   const rating = usePluginRatingStatistics(sharedMarketItem ?? null);
   const downloadCount = sharedMarketItem?.downloadStatistics?.requestCount ?? (sharedMarketItem ? undefined : usage?.downloadCount);
   const weeklyUsage = sharedMarketItem?.usageStatistics?.usageCountLast7Days;
-  const usageCount = weeklyUsage ?? sharedMarketItem?.usageStatistics?.usageCount ?? (sharedMarketItem ? undefined : usage?.usageCount);
+  const usageCount = marketItem ? weeklyUsage : usage?.usageCount;
   const releaseDate = sharedMarketItem?.publishedAt ? new Date(sharedMarketItem.publishedAt) : null;
   const visibleAuthor = origin === 'public' && publisherKind !== 'official' ? null : author;
   const identityLabel = versionLabel === 'listed'
@@ -162,9 +162,16 @@ export function PluginDetailHero({
       })}
     </dl>
   ) : null;
+  const pendingVersion = marketItem?.installState === 'update-available' && versionLabel !== 'listed'
+    ? marketItem.pendingUpdateVersion : undefined;
   const detailFacts = (
     <>
       {factRows}
+      {pendingVersion ? (
+        <p className="mt-2 text-12 leading-[1.5] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+          {t(`${copy}.pendingUpdate`, { value: pendingVersion.startsWith('v') ? pendingVersion : `v${pendingVersion}` })}
+        </p>
+      ) : null}
     </>
   );
   return (

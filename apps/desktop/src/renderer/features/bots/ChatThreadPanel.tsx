@@ -1009,6 +1009,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [renameAction, postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
+        pluginShares
         mentionReadGroupId={!editingMessageId && paneFocused && visible && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         mentionReadThreadRootId={isRoot ? undefined : rootId}
         firstRow={isRoot}
@@ -1041,7 +1042,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         readReceiptRead={readReceipt?.read}
         reactionReads={reactionReads}
         reactionRevision={messageReactionRevision(group, message.id)}
-        onQuote={!sharing && !readOnly && !root?.deleted && !message.pending && isBotGroupMessageQuotable(message, rootId) ? onQuoteMessage : undefined}
+        onQuote={!sharing && !readOnly && !root?.deleted && !root?.locked && !message.pending && isBotGroupMessageQuotable(message, rootId) ? onQuoteMessage : undefined}
         quoteDisplay={quoteDisplays.get(message.id)?.display}
         onLocateQuote={!isRoot ? onLocateQuoteMessage : undefined}
         onChanged={onChanged}

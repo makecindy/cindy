@@ -20,7 +20,7 @@ import {
   type QuotaHoverCardSwitchNotice,
 } from './sessionQuotaRouting';
 import { UsageCostDetails } from './UsageCostDetails';
-import { findLatestTurnUsageSummary, toQuotaHoverCardTurnUsage } from './latestTurnUsage';
+import { findLatestTurnUsageSummary, formatTurnUsagePercent, toQuotaHoverCardTurnUsage } from './latestTurnUsage';
 import type { QuotaHoverCardTurnUsage } from './QuotaHoverCard';
 
 export interface SessionQuotaRoutingContext {
@@ -81,6 +81,7 @@ export function useSessionQuotaInsights(input: {
   routingInfo: QuotaHoverCardRoutingInfo | null;
   switchNotice: QuotaHoverCardSwitchNotice | null;
   consumptionSummary: QuotaHoverCardConsumptionSummary | null;
+  sessionCacheHitRateText: string | null;
   sessionTokenTotal: number | null;
   latestTurnUsage: QuotaHoverCardTurnUsage | null;
 } {
@@ -212,6 +213,7 @@ export function useSessionQuotaInsights(input: {
     routingInfo,
     switchNotice,
     consumptionSummary: usage?.consumptionSummary ?? null,
+    sessionCacheHitRateText: formatTurnUsagePercent(usage?.cacheHitRate ?? null),
     sessionTokenTotal: usage?.totalTokens ?? sessionTokens ?? null,
     latestTurnUsage,
   };

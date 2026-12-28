@@ -1,7 +1,7 @@
 import { getHostPluginPreferenceContext } from '../cindy-brain/index.js';
 import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { getHostPluginCindyStore, inspectGhostCindyPrefs } from '../cindy-brain/cindyPrefsStore.js';
-import { getHostPluginErrandStore, inspectGhostErrandPrefs } from '../cindy-brain/pluginTaskPrefsStore.js';
+import { getHostPluginErrandStore, inspectGhostErrandPrefs, type PluginTaskConfig } from '../cindy-brain/pluginTaskPrefsStore.js';
 import { readKnownWorkspaces } from './readKnownWorkspaces.js';
 import { readSettingsModelCatalog } from './catalog.js';
 import { captureSettingsModelGuard } from './additionalModels.js';
@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { inspectHostSidebarSettings, commitHostSidebarHidden } from '../sidebarSettingsStore.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
-import { additionalSettingsSchema, PLUGIN_CINDY_FIELDS, settingsValuesEqual, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
+import { additionalSettingsSchema, isEditablePluginErrandPermission, PLUGIN_CINDY_FIELDS, settingsValuesEqual, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import type { HostSettingState } from '../../shared/hostSettings.js';
 import type { OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 import { HostSettingsError } from './operations.js';
@@ -19,7 +19,12 @@ type Values = Record<string, SettingsEditableValue>;
 type Domain = 'pluginCindy' | 'pluginSidebar' | 'pluginErrand';
 type Choice = { value: SettingsEditableValue; label: string; efforts?: string[]; supportsFast?: boolean };
 const workspaceId = (value: string) => createHash('sha256').update(value).digest('base64url');
-const errandRouteKeys = ['agentKind', 'model', 'providerId', 'effort', 'fastMode', 'modelGroup'] as const;
+const errandRouteKeys = ['agentKind', 'model', 'providerId', 'effort', 'fastMode', 'modelGroup', 'agentDeviceId'] as const;
+const errandModelKeys = ['harness', 'providerId', 'modelId'] as const;
+function projectErrandRoute(ghostId: string, entry: PluginTaskConfig) {
+  return { ghostId, harness: entry.agentKind === 'cc' ? 'claude-code' : entry.agentKind ?? null, providerId: entry.providerId ?? null,
+    modelId: entry.model ?? null, effort: entry.effort ?? null, fastMode: entry.fastMode ?? null };
+}
 function choices(domain: Domain): Record<string, Choice[]> {
   const plugins = getHostPluginPreferenceContext();
   if (domain === 'pluginErrand') {
@@ -46,9 +51,8 @@ function inspect(domain: Domain): HostSettingState<Values> {
       if (state.status !== 'ready') return state;
       const entries = Object.entries(state.value.errand);
       return ready(domain, state.revision, {
-        routes: entries.filter(([, entry]) => errandRouteKeys.some(key => Object.hasOwn(entry, key))).map(([ghostId, entry]) => ({ ghostId,
-          harness: entry.agentKind === 'cc' ? 'claude-code' : entry.agentKind ?? null, providerId: entry.providerId ?? null, modelId: entry.model ?? null, effort: entry.effort ?? null, fastMode: entry.fastMode ?? null })),
-        permissions: entries.filter(([, entry]) => entry.permissionMode).map(([ghostId, entry]) => ({ ghostId, permissionMode: entry.permissionMode! })),
+        routes: entries.filter(([, entry]) => errandRouteKeys.some(key => Object.hasOwn(entry, key))).map(([ghostId, entry]) => projectErrandRoute(ghostId, entry)),
+        permissions: entries.filter(([, entry]) => isEditablePluginErrandPermission(entry.permissionMode)).map(([ghostId, entry]) => ({ ghostId, permissionMode: entry.permissionMode! })),
         workspaces: entries.filter(([, entry]) => entry.workingDir).map(([ghostId, entry]) => ({ ghostId, workspaceId: workspaceId(entry.workingDir!) })),
       });
     }
@@ -109,6 +113,7 @@ export const nativePluginSettings = {
           const errand = structuredClone(rawOverrides.errand ?? current.value.errand);
           const previousPaths = new Map(Object.values(errand).filter(entry => entry.workingDir).map(entry => [workspaceId(entry.workingDir!), entry.workingDir!]));
           const paths = new Map([...previousPaths, ...readKnownWorkspaces().knownWorkspaces.map(dir => [workspaceId(dir), dir] as const)]);
+          const savedRoutes = structuredClone(errand);
           for (const field of [...change.clear, ...Object.keys(change.set)]) {
             for (const entry of Object.values(errand)) for (const key of field === 'routes' ? errandRouteKeys : field === 'permissions' ? ['permissionMode'] as const : ['workingDir'] as const) delete entry[key];
             for (const row of next[field] as Values[]) {
@@ -119,6 +124,12 @@ export const nativePluginSettings = {
                 if (row.modelId) entry.model = String(row.modelId);
                 if (row.effort) entry.effort = row.effort as typeof entry.effort;
                 if (row.fastMode !== null) entry.fastMode = row.fastMode === true;
+                const saved = savedRoutes[String(row.ghostId)];
+                const savedRoute = saved && projectErrandRoute(String(row.ghostId), saved);
+                if (saved && savedRoute && errandModelKeys.every(key => savedRoute[key] === row[key])) {
+                  if (saved.modelGroup !== undefined) entry.modelGroup = saved.modelGroup;
+                  if (saved.agentDeviceId !== undefined) entry.agentDeviceId = saved.agentDeviceId;
+                } else entry.agentDeviceId = null;
               } else if (field === 'permissions') entry.permissionMode = row.permissionMode as typeof entry.permissionMode;
               else {
                 const dir = paths.get(String(row.workspaceId));
@@ -127,6 +138,9 @@ export const nativePluginSettings = {
               }
             }
           }
+          for (const [id, { permissionMode }] of Object.entries(current.value.errand))
+            if (permissionMode && !isEditablePluginErrandPermission(permissionMode) && !errand[id]?.permissionMode)
+              (errand[id] ??= {}).permissionMode = permissionMode;
           for (const [id, entry] of Object.entries(errand)) if (!Object.keys(entry).length) delete errand[id];
           return { set: { errand } };
         }, { ...options, assertCurrent: validate });

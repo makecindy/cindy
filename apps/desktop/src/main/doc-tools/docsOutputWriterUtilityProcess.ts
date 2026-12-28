@@ -267,10 +267,19 @@ export async function runDocsOutputWrite(request: DocsOutputWriteRequest): Promi
   }
 }
 
-if (parentPort) {
+const ipcPort: ParentPortLike | undefined = parentPort ?? (
+  process.env.CINDY_DOCS_WRITER_NODE_IPC === '1' && typeof process.send === 'function'
+    ? {
+        postMessage: (message) => { process.send?.(message); },
+        on: (_event, listener) => { process.on('message', (data) => listener({ data })); },
+      }
+    : undefined
+);
+
+if (ipcPort) {
   let handled = false;
-  parentPort.postMessage({ type: 'ready' });
-  parentPort.on('message', (event) => {
+  ipcPort.postMessage({ type: 'ready' });
+  ipcPort.on('message', (event) => {
     const message = event.data as { type?: unknown; request?: DocsOutputWriteRequest };
     if (handled || message?.type !== 'write' || !message.request) return;
     handled = true;
@@ -283,6 +292,6 @@ if (parentPort) {
           message: (error instanceof Error ? error.message : String(error)).slice(0, 8_000),
         }),
       )
-      .then((result) => parentPort.postMessage(result));
+      .then((result) => ipcPort.postMessage(result));
   });
 }

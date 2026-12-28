@@ -78,7 +78,7 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
 vi.mock('@/hooks/useDevicesProviders', () => ({
   useDevicesProviders: () => h.remoteCatalogs,
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({}) }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => h.groups, useLocalProviderGroupsState: () => ({ groups: h.groups }) }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }) }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({ ProviderMark: () => null, ModelSelector: () => null }));
 vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
@@ -1531,7 +1531,7 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
   const readReply = Promise.withResolvers<ModelGroupsConfig>();
   const saveReply = Promise.withResolvers<void>();
   const set = vi.fn(async (value: unknown) => {
-    const saved = handlers.set(value);
+    const saved = await handlers.set(value);
     await saveReply.promise;
     return saved;
   });
@@ -1560,27 +1560,36 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
     const pendingRead = refreshModelGroups();
     await readStarted.promise;
     writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...manual, strategy: 'weighted' }, pinned] });
+    const retryAfterConflict = async (save: () => void) => {
+      await act(async () => { save(); });
+      expect(set).toHaveBeenCalledOnce();
+      await act(async () => { await expect(set.mock.results[0]!.value).rejects.toThrow('[REVISION_CONFLICT]'); });
+      await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(2));
+      expect(onDisk()).toEqual({ ...before, strategy: 'weighted' });
+      await act(async () => { save(); });
+      await waitFor(() => expect(set).toHaveBeenCalledTimes(2));
+    };
     if (edit === 'rename') {
       fireEvent.click(detail.querySelector('[data-model-group-title-edit]')!);
       const input = detail.querySelector('[data-model-group-title-input]')!;
       fireEvent.change(input, { target: { value: 'Renamed pool' } });
-      await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
-      expect(onDisk().name).toBe('Renamed pool');
+      await retryAfterConflict(() => { fireEvent.keyDown(input, { key: 'Enter' }); });
+      await waitFor(() => expect(onDisk().name).toBe('Renamed pool'));
     } else if (edit === 'sourceSwitch') {
-      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.useSource' })); });
-      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a', off: true }]);
+      await retryAfterConflict(() => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.useSource' })); });
+      await waitFor(() => expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a', off: true }]));
       expect(onDisk().sources).toEqual([whole]);
     } else {
-      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' })); });
-      expect(onDisk().autoSwitch).toBe(false);
+      await retryAfterConflict(() => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' })); });
+      await waitFor(() => expect(onDisk().autoSwitch).toBe(false));
     }
-    expect(set).toHaveBeenCalledTimes(1);
+    expect(set).toHaveBeenCalledTimes(2);
     expect(onDisk().strategy).toBe('weighted');
     view.rerender(<ModelGroupsSection focusRoute={{ routeId: pinned.id, at: 1 }} />);
     const activeRoute = () => screen.getByTestId('model-groups-source-route').getAttribute('data-source-route');
     expect(activeRoute()).toBe(pinned.id);
     if (edit === 'rename') {
-      await act(async () => { saveReply.resolve(); await set.mock.results[0]!.value; });
+      await act(async () => { saveReply.resolve(); await set.mock.results[1]!.value; });
       readReply.resolve(stale);
     } else {
       await act(async () => { readReply.resolve(stale); await readReply.promise; });
@@ -1597,6 +1606,8 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
       const toggle = within(screen.getByTestId('model-groups-source-route')).getByRole('switch', { name: 'modelGroups.settings.useSource' });
       expect(toggle.getAttribute('aria-checked')).toBe('false');
       await act(async () => { fireEvent.click(toggle); });
+      await waitFor(() => expect(set).toHaveBeenCalledTimes(3));
+      await act(async () => { await set.mock.results[2]!.value; });
       expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a' }]);
       expect(onDisk()).toEqual({ ...before, strategy: 'weighted' });
     }

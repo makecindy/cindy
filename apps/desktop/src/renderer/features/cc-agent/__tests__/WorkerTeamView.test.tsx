@@ -2142,7 +2142,7 @@ describe('team favorites', () => {
     expect(signature({ selectedRole: companion.name })).toBe(saved);
   });
 
-  it('keeps a routed companion following the route default effort instead of locking in its saved effort snapshot', () => {
+  it.each(['src:luna', 'team-route'])('keeps a companion on the current default effort of %s', (modelGroup) => {
     for (const harness of ['codex', 'acp'] as const) {
       const companion: SelectableCompanion = {
         key: 'local:routed-bot', id: 'routed-bot', kind: 'local', name: 'Routed buddy',
@@ -2155,7 +2155,7 @@ describe('team favorites', () => {
             effort: 'high', fastMode: false,
             modelChain: [{
               harness, model: 'gpt-5.4', providerId: harness === 'acp' ? 'acp-plugin:demo:h' : 'openai',
-              effort: 'high', fastMode: false, agentDeviceId: null, modelGroup: 'src:luna',
+              effort: 'high', fastMode: false, agentDeviceId: null, modelGroup,
             }],
             skillMode: 'inherit', skillsExcluded: [], toolsetMode: 'inherit', toolsets: [],
             mcpMode: 'inherit', mcpServers: [], memory: true, permissions: 'auto',
@@ -2163,7 +2163,7 @@ describe('team favorites', () => {
         },
       };
       const values = workerTeamMemberDraft({ kind: 'companion', companion }, () => ({ ...createWorkerDraft(false), selectedRole: null }));
-      expect(values).toMatchObject({ modelGroup: 'src:luna', routeTaskEffort: null });
+      expect(values).toMatchObject({ modelGroup, routeTaskEffort: null });
       const request = buildWorkerRequest(values, {
         role: companion.name,
         botId: companion.id,
@@ -2178,17 +2178,23 @@ describe('team favorites', () => {
               modelId: values.pluginEngine.modelId,
               permissionMode: 'auto',
               effort: values.pluginEngine.effort ?? null,
+              fastMode: values.pluginEngine.fastMode ?? false,
             }
           : null,
-        attachedSourceRoute: 'src:luna',
+        modelGroupsAllowed: true,
         usingCompanionDefaults: false,
         submitProviderId: values.providerSource,
         submitEffort: values.effort,
         currentModelSupportsFast: false,
       });
-      expect(request).toMatchObject({ modelGroup: 'src:luna', routeTaskEffort: null });
+      expect(request).toMatchObject({ modelGroup, routeTaskEffort: null });
+      if (harness === 'acp' && modelGroup === 'team-route') {
+        expect(request).toMatchObject({ agent: 'acp', providerId: 'acp-plugin:demo:h', model: 'gpt-5.4' });
+        expect(values.pluginEngine).toMatchObject({ providerId: 'acp-plugin:demo:h', modelId: 'gpt-5.4' });
+        expect(request).not.toHaveProperty('effort');
+      }
       const snapshot = snapshotWorkerTeamMember(values, companion);
-      expect(snapshot).toMatchObject({ modelGroup: 'src:luna' });
+      expect(snapshot).toMatchObject({ modelGroup });
       expect(snapshot).not.toHaveProperty('effort');
       expect(restoreWorkerTeamFavoriteMember(snapshot).routeTaskEffort).toBeNull();
     }

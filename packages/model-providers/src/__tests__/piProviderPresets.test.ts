@@ -97,7 +97,7 @@ it('selects a direct Messages endpoint for a Messages model and carries its cont
 
 it('preserves the serialized bundled preset projection', () => {
   expect(createHash('sha256').update(JSON.stringify(BUNDLED_CATALOG.presets)).digest('hex'))
-    .toBe('c25db2b51e39513eb03dd0765d68a2c696cf74c3da9f05371a9093f97a5c4ac4');
+    .toBe('3fcceca58ac8fa2868d5d72ecf2cbb11f41eba497fadd1a16e34d06c60416bd8');
 });
 
 const baseUrl = 'https://example.org/v1';

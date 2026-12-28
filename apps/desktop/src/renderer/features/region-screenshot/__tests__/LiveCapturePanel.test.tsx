@@ -2,12 +2,28 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LiveCapturePanel } from '../LiveCapturePanel';
+import { RecordingPreview, type RecordingPreviewBridge } from '../RecordingPreview';
+import { RegionScreenshotOverlay } from '../RegionScreenshotOverlay';
 import { nativeAudioStream } from '../../remote-desktop/nativeAudioStream';
 import { CaptureRecorder } from '../captureRecorder';
 import type { RegionScreenshotOverlayBridge } from '../bridge';
 import type { RegionCaptureBegin } from '../../../../shared/regionCapture';
+import type { RegionScreenshotBegin } from '../../../../shared/regionScreenshot';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({ default: { language: 'en' } }));
+vi.mock('@/hooks/useTheme', () => ({ getInitialThemeVariant: () => ({ theme: 'default' }) }));
+vi.mock('@/themes/theme-service', () => ({ themeService: { applyTheme: vi.fn() } }));
+vi.mock('../ScreenshotToolbar', () => ({
+  TOOL_SHORTCUTS: {},
+  ScreenshotAiMenu: () => null,
+  ScreenshotModeBar: ({ onMode }: { onMode: (mode: 'image' | 'scroll' | 'video') => void }) => (
+    <button type="button" onClick={() => onMode('video')}>mode-video</button>
+  ),
+  ScreenshotStyleBar: () => null,
+  ScreenshotToolbar: () => null,
+}));
+vi.mock('../ScreenshotEditorViewport', () => ({ ScreenshotEditorViewport: () => null }));
 vi.mock('../../remote-desktop/nativeAudioStream', () => ({ nativeAudioStream: vi.fn() }));
 vi.mock('../captureRecorder', () => ({ CaptureRecorder: vi.fn() }));
 
@@ -42,6 +58,7 @@ async function setup() {
     stopAudio: vi.fn(async () => {}), readAudio: vi.fn(async () => new Uint8Array(0)),
     holdCapture: vi.fn(async () => {}), liveFrame: vi.fn(async () => ({ image, cursor: null })),
     previewRecording: vi.fn(async () => true),
+    cancel: vi.fn(),
   };
   const begin: RegionCaptureBegin = { mode: 'video', first: image, selection: { x: 0, y: 0, width: 2, height: 2 }, recordingLayout: { viewport: { width: 800, height: 600 }, controls: { x: 0, y: 10, width: 340, height: 80 } } };
   const view = render(<LiveCapturePanel begin={begin} token="recording" bridge={bridge as unknown as RegionScreenshotOverlayBridge} audioOptions={{ system: true, microphone: false }} />);
@@ -114,4 +131,199 @@ it('also releases audio when a frame error pauses recording', async () => {
   expect(h.bridge.stopAudio).toHaveBeenCalledOnce();
   expect(h.bridge.holdCapture).toHaveBeenCalledOnce();
   expect(button('finish')).toBeTruthy();
+});
+
+it('cancels on Escape during countdown before recording starts', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('ImageData', class {
+    data: Uint8ClampedArray;
+    constructor(readonly width: number, readonly height: number) { this.data = new Uint8ClampedArray(width * height * 4); }
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const image = { width: 2, height: 2, data: new Uint8Array(16) };
+  const bridge = {
+    startAudio: vi.fn<RegionScreenshotOverlayBridge['startAudio']>(async () => null),
+    stopAudio: vi.fn(async () => {}),
+    readAudio: vi.fn(async () => new Uint8Array(0)),
+    holdCapture: vi.fn(async () => {}),
+    liveFrame: vi.fn(async () => ({ image, cursor: null })),
+    previewRecording: vi.fn(async () => true),
+    cancel: vi.fn(),
+  };
+  const begin: RegionCaptureBegin = {
+    mode: 'gif',
+    first: image,
+    selection: { x: 0, y: 0, width: 2, height: 2 },
+    recordingLayout: { viewport: { width: 800, height: 600 }, controls: { x: 0, y: 10, width: 340, height: 80 } },
+  };
+  render(
+    <LiveCapturePanel
+      begin={begin}
+      token="recording"
+      bridge={bridge as unknown as RegionScreenshotOverlayBridge}
+      audioOptions={{ system: false, microphone: false }}
+    />,
+  );
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith('recording');
+  expect(bridge.previewRecording).not.toHaveBeenCalled();
+});
+
+it('finishes into preview instead of cancelling when Escape is pressed while recording or paused', async () => {
+  const capturing = await setup();
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(capturing.bridge.cancel).not.toHaveBeenCalled();
+  expect(capturing.recorder.finish).toHaveBeenCalledOnce();
+  expect(capturing.bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('recording', new Uint8Array([1]), 'mp4');
+  capturing.unmount();
+
+  const paused = await setup();
+  await click('pause');
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(paused.bridge.cancel).not.toHaveBeenCalled();
+  expect(paused.recorder.finish).toHaveBeenCalledOnce();
+  expect(paused.bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('recording', new Uint8Array([1]), 'mp4');
+  paused.unmount();
+
+  const finishing = await setup();
+  const encoded = deferred<Uint8Array<ArrayBuffer>>();
+  finishing.recorder.finish.mockReturnValueOnce(encoded.promise);
+  finishing.bridge.previewRecording.mockResolvedValueOnce(false);
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(finishing.bridge.cancel).not.toHaveBeenCalled();
+  await act(async () => { encoded.resolve(new Uint8Array([2])); });
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(finishing.bridge.cancel).not.toHaveBeenCalled();
+  expect(finishing.bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('recording', new Uint8Array([2]), 'mp4');
+});
+
+it('cancels on Escape in overlay selection and countdown, and finishes into preview when recording', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('ImageData', class {
+    data: Uint8ClampedArray;
+    constructor(readonly width: number, readonly height: number) { this.data = new Uint8ClampedArray(width * height * 4); }
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    new Proxy({}, { get: () => vi.fn() }) as unknown as CanvasRenderingContext2D,
+  );
+  const recorder = { add: vi.fn(async () => {}), pause: vi.fn(), resume: vi.fn(), dispose: vi.fn(), finish: vi.fn(async () => new Uint8Array([9])) };
+  vi.mocked(CaptureRecorder).mockImplementation(function () { return recorder as unknown as CaptureRecorder; });
+  const image = { width: 2, height: 2, data: new Uint8Array(16) };
+  const liveBegin: RegionCaptureBegin = {
+    mode: 'video',
+    first: image,
+    selection: { x: 0, y: 0, width: 100, height: 100 },
+    recordingLayout: { viewport: { width: 800, height: 600 }, controls: { x: 0, y: 120, width: 340, height: 80 } },
+  };
+  let onBegin!: (payload: RegionScreenshotBegin) => void;
+  const bridge = {
+    onBegin: (callback: typeof onBegin) => { onBegin = callback; return () => {}; },
+    onEnd: () => () => {},
+    onClear: () => () => {},
+    shellReady: vi.fn(),
+    abandon: vi.fn(),
+    painted: vi.fn(),
+    focused: vi.fn(),
+    selectionStarted: vi.fn(),
+    startLive: vi.fn(async () => liveBegin),
+    startAudio: vi.fn<RegionScreenshotOverlayBridge['startAudio']>(async () => null),
+    stopAudio: vi.fn(async () => {}),
+    readAudio: vi.fn(async () => new Uint8Array(0)),
+    holdCapture: vi.fn(async () => {}),
+    liveFrame: vi.fn(async () => ({ image, cursor: null })),
+    previewRecording: vi.fn(async () => true),
+    cancel: vi.fn(),
+  };
+  render(<RegionScreenshotOverlay bridge={bridge as unknown as RegionScreenshotOverlayBridge} />);
+  await act(async () => {
+    onBegin({
+      token: 'session-1',
+      locale: 'en',
+      viewport: { width: 800, height: 600 },
+      safeArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 1,
+      frame: image,
+      windows: [],
+      cursor: { x: 10, y: 10 },
+      lastRegion: { x: 0, y: 0, width: 100, height: 100 },
+    });
+  });
+
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith('session-1');
+  bridge.cancel.mockClear();
+
+  await act(async () => { fireEvent.keyDown(window, { key: 'r' }); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'mode-video' })); });
+  await act(async () => { fireEvent.click(button('start')); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith('session-1');
+  bridge.cancel.mockClear();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(2600); });
+  expect(recorder.add).toHaveBeenCalled();
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape' }); });
+  expect(bridge.cancel).not.toHaveBeenCalled();
+  expect(recorder.finish).toHaveBeenCalledOnce();
+  expect(bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('session-1', new Uint8Array([9]), 'mp4');
+});
+
+it('ignores auto-repeated Escape in live capture', async () => {
+  const h = await setup();
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+  expect(h.bridge.cancel).not.toHaveBeenCalled();
+  expect(h.recorder.finish).not.toHaveBeenCalled();
+});
+
+it('keeps recording preview open when held Escape repeats across finish handoff', async () => {
+  const h = await setup();
+  const encoded = deferred<Uint8Array<ArrayBuffer>>();
+  h.recorder.finish.mockReturnValueOnce(encoded.promise);
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: false }); });
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+  expect(h.bridge.cancel).not.toHaveBeenCalled();
+  expect(h.recorder.finish).toHaveBeenCalledOnce();
+
+  const clipBytes = new Uint8Array([7]);
+  await act(async () => { encoded.resolve(clipBytes); });
+  expect(h.bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('recording', clipBytes, 'mp4');
+  h.unmount();
+
+  const createObjectURL = URL.createObjectURL;
+  const revokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn(() => 'blob:recording-preview');
+  URL.revokeObjectURL = vi.fn();
+  let previewView: ReturnType<typeof render> | null = null;
+  try {
+    const previewBridge: RecordingPreviewBridge = {
+      ready: vi.fn(),
+      failed: vi.fn(),
+      onBegin: () => () => {},
+      onEnd: () => () => {},
+      painted: vi.fn(),
+      close: vi.fn(),
+      minimize: vi.fn(),
+      save: vi.fn(async () => true),
+      copy: vi.fn(async () => true),
+    };
+    previewView = render(
+      <RecordingPreview
+        document={{ token: 'preview-1', locale: 'en', bytes: clipBytes, format: 'mp4' }}
+        bridge={previewBridge}
+      />,
+    );
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+    expect(previewBridge.close).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: false }); });
+    expect(previewBridge.close).toHaveBeenCalledExactlyOnceWith('preview-1');
+  } finally {
+    previewView?.unmount();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+  }
 });

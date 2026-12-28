@@ -388,6 +388,31 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(write.mock.calls.map(([line]) => JSON.parse(line).type)).not.toContain('prompt');
   });
 
+  it.each(['lead', 'worker'])('rejects a stale manual compact during an Orca %s threshold compact and allows retry', async orcaRole => {
+    const { events, transport } = await start(false, {}, { vendorOptions: { orcaRole } });
+    const write = vi.spyOn(transport, 'writeLine');
+    const compactCommands = () => write.mock.calls.filter(([line]) => JSON.parse(line).type === 'compact');
+    await transport.writeLine(JSON.stringify({ type: 'fixture_finish', omit: 'agent_settled' }));
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'agent_end' }, { type: 'compaction_start', reason: 'threshold' },
+    ] }));
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      type: 'status', data: expect.objectContaining({ status: 'Compacting...' }),
+    })));
+    await expect(session!.compactSession()).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(compactCommands()).toHaveLength(0);
+
+    const done = nextSessionEvent(session!, 'done');
+    await transport.writeLine(JSON.stringify({ type: 'fixture_frames', frames: [
+      { type: 'compaction_end', reason: 'threshold', result: null, errorMessage: 'gateway 500' },
+      { type: 'agent_settled' },
+    ] }));
+    await done;
+    expect(session!.isTurnRunning()).toBe(false);
+    await session!.compactSession();
+    expect(compactCommands()).toHaveLength(1);
+  });
+
   it('cancels once on close during threshold compaction after reply delivery', async () => {
     const { events, transport } = await start();
     const write = vi.spyOn(transport, 'writeLine');

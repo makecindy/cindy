@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearDraft } from '@/lib/composerDraftStore';
+import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { useAttachments } from '@/hooks/useAttachments';
 import type { BotGroupMemberView } from '../../../../shared/botGroupChat';
 import { BotGroupComposer } from '../BotGroupComposer';
@@ -295,6 +295,44 @@ it('shows placeholder, blocks send and blocks restoring a failed message while a
   await waitFor(() => expect(enqueuedInputs).toHaveLength(1));
   expect((enqueuedInputs[0] as { files: Array<{ url?: string }> }).files).toHaveLength(1);
 });
+
+it.each([['slow.png', 'doc.pdf'], ['doc.pdf', 'slow.png']])(
+  'sends only the PDF before cancelled cache returns for %s + %s', async (first, second) => {
+    let resolveCache!: (value: { url: string }) => void;
+    const cache = new Promise<{ url: string }>(resolve => { resolveCache = resolve; });
+    Object.assign(window.electronAPI, { cacheImageFromPath: () => cache, getFilePath: (file: File) => '/work/' + file.name });
+    const sendReply = vi.fn().mockResolvedValue({ ok: true, messageId: 'reply-1' });
+    let state!: ReturnType<typeof useAttachments>;
+    function ThreadComposer() {
+      state = useAttachments(THREAD_DRAFT_KEY);
+      return (
+        <Tooltip.Provider>
+          <BotGroupComposer mode="thread" groupId={GROUP_ID} draftKey={THREAD_DRAFT_KEY} members={MEMBERS}
+            running={false} attachments={state} attachmentScope={THREAD_DRAFT_KEY} sendReply={sendReply} />
+        </Tooltip.Provider>
+      );
+    }
+    render(<ThreadComposer />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Read this' } });
+    act(() => { void state.addFiles([first, second].map(name => new File(['data'], name))); });
+    const send = screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }) as HTMLButtonElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Remove slow.png' }));
+    expect(send.disabled).toBe(true);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(sendReply).not.toHaveBeenCalled();
+    await act(async () => {});
+    expect(send.disabled).toBe(false);
+    await act(async () => { fireEvent.click(send); });
+    expect(sendReply).toHaveBeenCalledOnce();
+    expect(sendReply.mock.calls[0][0].attachments).toMatchObject([{ name: 'doc.pdf' }]);
+    await act(async () => { resolveCache({ url: 'xdt-image://group/late.png' }); });
+    expect(h.cleanupCachedImages).toHaveBeenCalledWith(['xdt-image://group/late.png']);
+    expect(sendReply).toHaveBeenCalledOnce();
+    expect(state.attachments).toEqual([]);
+    expect(getDraft(THREAD_DRAFT_KEY)?.attachments ?? []).toEqual([]);
+  },
+);
 
 it('keeps a file that is still preparing when an earlier thread reply finishes sending', async () => {
   let resolveReply!: (value: { ok: true; messageId: string }) => void;

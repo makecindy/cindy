@@ -1312,6 +1312,26 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     });
   });
 
+  it.each([
+    { code: 'ECONNRESET', expectedAttempts: 3 },
+    { code: 'UPSTREAM_FAILED', expectedAttempts: 2 },
+  ])('bounds GET retries and reports $code once after a 401 replay', async ({ code, expectedAttempts }) => {
+    const warn = vi.fn();
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, log: { warn } } as unknown as BotGroupChatServiceDeps);
+    await warm();
+    let attempts = 0;
+    fixture.handle.mockImplementation((route, method) => {
+      if (method !== 'GET' || !route.endsWith('/executions')) return response(route);
+      if (++attempts === 1) return { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } };
+      if (code === 'UPSTREAM_FAILED') return { status: 500, body: { error: { code } } };
+      return Promise.reject(Object.assign(new Error('socket hang up'), { code }));
+    });
+    await timed(() => service.getGroup(rooms[0]));
+    const failures = warn.mock.calls.filter(([name, fields]) => name === 'Chat request failed' && fields.code === code);
+    expect({ attempts, warnings: failures.length }).toEqual({ attempts: expectedAttempts, warnings: 1 });
+  });
+
   it('retries idempotent GET once on transient ECONNRESET but never auto-retries POST', async () => {
     await warm();
     let getFailures = 1;

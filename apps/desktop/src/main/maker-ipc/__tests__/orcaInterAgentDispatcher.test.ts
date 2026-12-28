@@ -31,6 +31,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
@@ -228,6 +229,41 @@ describe('sender-chosen steering into an active turn', () => {
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
   const assignment = { ...report, source: 'lead' as const, senderLabel: 'Lead' };
+
+  it.each([report, assignment])('rejects manual Pi compact waiting behind a $source dispatch before agent_start', async input => {
+    const sid = input.targetSessionId;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const prepare = vi.fn(async () => { await gate; return false; });
+    let close!: () => void;
+    const closed = new Promise<void>(resolve => { close = resolve; });
+    const compactSession = vi.fn(async () => ({}));
+    const handle = {
+      id: 'native-thread', agentKind: 'pi', model: 'm',
+      send: vi.fn(async () => {}), isTurnRunning: () => false, compactSession,
+      async *events() { await closed; },
+      async close() { close(); }, async abort() {}, setInteractionResolver() {},
+    } as unknown as AgentSessionHandle;
+    const session = new Session({
+      id: sid, agentKind: 'pi', workDir: '/fixture', handle,
+      capabilities: { manualCompact: { supported: true } } as never,
+      logger: { ...mocks.logger, trace() {}, fatal() {}, child: () => mocks.logger } as unknown as Logger,
+      turnStallMs: 0,
+    });
+    onTestFinished(async () => { release(); await session.close(); });
+    const h = createHarness({
+      getLiveSession: () => session, withSendToSessionLock, hasSendToSessionLock,
+      prepareUnhealthySession: prepare,
+    });
+    const dispatch = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    expect(session.isTurnRunning()).toBe(false);
+    const compact = withSendToSessionLock(sid, () => session.compactSession());
+    release();
+    await expect(dispatch).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+    await expect(compact).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(compactSession).not.toHaveBeenCalled();
+  });
 
   it.each(['idle', 'replacement', 'closed', 'pending'] as const)('prepares the idle Worker route before dispatch (%s)', async mode => {
     const replacement = createLiveSession(async (_message, opts) => {
