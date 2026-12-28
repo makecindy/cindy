@@ -223,13 +223,18 @@ export function BotGroupComposer({
   onlineRef.current = online;
   const conversationKindRef = useRef(conversationKind);
   conversationKindRef.current = conversationKind;
+  const draftScopeKey = draftScope
+    ? `${draftScope.deviceId}\0${draftScope.groupId}\0${draftScope.topicId ?? ''}`
+    : null;
   const [initialDraft] = useState<BotGroupDraft | undefined>(() => readBotGroupDraftSync(draftScope));
   const [draftHydrated, setDraftHydrated] = useState(
     () => !draftScope || Boolean(initialDraft) || isBotGroupDraftHydrated(draftScope),
   );
   const draftHydratedRef = useRef(draftHydrated);
   draftHydratedRef.current = draftHydrated;
+  const hydratedScopeKeyRef = useRef<string | null>(draftHydrated ? draftScopeKey : null);
   const dirtyFieldsRef = useRef<Set<ComposerDraftField>>(new Set());
+  const queuedTransformFieldsRef = useRef<Set<ComposerDraftField>>(new Set());
   const [text, setText] = useState(() => initialDraft?.text ?? '');
   const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>(() => initialDraft?.selectionQuotes ?? []);
   const [title, setTitle] = useState(() => (showTopicTitleControls ? (initialDraft?.title ?? '') : ''));
@@ -382,6 +387,7 @@ export function BotGroupComposer({
   const applyRestoredComposerDraft = (
     restored: BotGroupDraft,
     skipFields?: ReadonlySet<ComposerDraftField>,
+    preserveAttempt = true,
   ) => {
     if (!skipFields?.has('text')) {
       updateText(restored.text);
@@ -405,31 +411,58 @@ export function BotGroupComposer({
     if (allowAlsoSendRef.current && !skipFields?.has('alsoSendToMain')) {
       updateAlsoSendToMain(Boolean(restored.alsoSendToMain), false);
     }
-    if (!skipFields?.has('text') && !skipFields?.has('title') && !skipFields?.has('selectionQuotes')) {
+    if (preserveAttempt && !skipFields?.has('text') && !skipFields?.has('title') && !skipFields?.has('selectionQuotes')) {
       attemptRef.current = restored.sendAttempt
         ? { ...restored.sendAttempt, attachmentIds: [...restored.sendAttempt.attachmentIds] }
         : null;
     }
   };
   useEffect(() => {
-    if (!draftScope || initialDraft || isBotGroupDraftHydrated(draftScope)) {
+    if (!draftScope) {
+      hydratedScopeKeyRef.current = null;
+      queuedTransformFieldsRef.current.clear();
       draftHydratedRef.current = true;
       setDraftHydrated(true);
       return;
     }
+    if (hydratedScopeKeyRef.current === draftScopeKey) {
+      draftHydratedRef.current = true;
+      setDraftHydrated(true);
+      return;
+    }
+    const finishHydration = (latest: BotGroupDraft | undefined) => {
+      if (latest) {
+        const skipFields = new Set(dirtyFieldsRef.current);
+        for (const field of queuedTransformFieldsRef.current) {
+          skipFields.delete(field);
+        }
+        const touchedIdentityFields = dirtyFieldsRef.current.has('text')
+          || dirtyFieldsRef.current.has('title')
+          || dirtyFieldsRef.current.has('selectionQuotes')
+          || queuedTransformFieldsRef.current.has('text')
+          || queuedTransformFieldsRef.current.has('selectionQuotes');
+        applyRestoredComposerDraft(latest, skipFields, !touchedIdentityFields);
+      }
+      dirtyFieldsRef.current.clear();
+      queuedTransformFieldsRef.current.clear();
+      hydratedScopeKeyRef.current = draftScopeKey;
+      draftHydratedRef.current = true;
+      setDraftHydrated(true);
+    };
+    if (isBotGroupDraftHydrated(draftScope)) {
+      finishHydration(readBotGroupDraftSync(draftScope));
+      return;
+    }
+    draftHydratedRef.current = false;
+    setDraftHydrated(false);
     const owner = draftOwnerRef.current;
     let cancelled = false;
     void readBotGroupDraft(draftScope).then((restored) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      const latest = readBotGroupDraftSync(draftScope) ?? restored;
-      if (latest) {
-        applyRestoredComposerDraft(latest, dirtyFieldsRef.current);
-      }
-      draftHydratedRef.current = true;
-      setDraftHydrated(true);
+      finishHydration(readBotGroupDraftSync(draftScope) ?? restored);
     });
     return () => { cancelled = true; };
-  }, [draftScope, initialDraft]);
+  }, [draftScope, draftScopeKey]);
   useEffect(() => {
     if (!draftScope) return;
     const owner = draftOwnerRef.current;
@@ -662,6 +695,7 @@ export function BotGroupComposer({
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
         dirtyFieldsRef.current.delete('selectionQuotes');
+        queuedTransformFieldsRef.current.add('selectionQuotes');
         queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => ({
           ...draft,
           selectionQuotes: [...(draft.selectionQuotes ?? []), quote],
@@ -676,6 +710,7 @@ export function BotGroupComposer({
         if (online && conversationKind !== 'direct') {
           const author = authorId ? mentionCandidates.find(member => member.botId === authorId) : undefined;
           dirtyFieldsRef.current.delete('text');
+          queuedTransformFieldsRef.current.add('text');
           queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => {
             const next = botGroupReplyMention(draft.text, draft.trackedMentions ?? [], author);
             if (!next) return draft;
@@ -703,6 +738,7 @@ export function BotGroupComposer({
         const allLabelSnapshot = allLabel;
         const allBotLabelsSnapshot = allBotLabels;
         dirtyFieldsRef.current.delete('text');
+        queuedTransformFieldsRef.current.add('text');
         queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => {
           const current = draft.text;
           const base = current && !/\s$/.test(current) ? `${current} ` : current;
@@ -815,6 +851,7 @@ export function BotGroupComposer({
       })
       : null;
     dirtyFieldsRef.current.clear();
+    queuedTransformFieldsRef.current.clear();
     composerDirtyRef.current = false;
     let submissionSettled = false;
     const settlePendingSubmission = () => {

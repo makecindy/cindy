@@ -378,7 +378,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (!draftScope) return;
     const owner = getMobileAuthOwner();
     replyDraftOwnerRef.current = owner;
-    if (readBotGroupDraftSync(draftScope)) return;
+    const cached = readBotGroupDraftSync(draftScope);
+    if (cached) {
+      if (!replyDraftDirtyRef.current && !replyToRef.current && cached.replyTo) {
+        replyToRef.current = cached.replyTo;
+        setReplyTo(cached.replyTo);
+      }
+      return;
+    }
     let cancelled = false;
     void readBotGroupDraft(draftScope).then((restored) => {
       if (cancelled || replyDraftDirtyRef.current || !isMobileAuthOwnerCurrent(owner)) return;

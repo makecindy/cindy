@@ -108,6 +108,7 @@ import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
 import {
   clearPersistedBotGroupDrafts,
   flushBotGroupDraftWrites,
+  isBotGroupDraftHydrated,
   resetBotGroupDraftStoreForTest,
   saveBotGroupComposerDraft,
 } from '@/session/botGroupDraftStore';
@@ -12325,5 +12326,108 @@ describe('group composer draft persistence', () => {
     await act(async () => { await Promise.resolve(); });
     expect(h.row.value).toBe('磁盘原有正文 @咪咪 ');
     expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 未水合选段']);
+  });
+
+  it('restores a cached draft when store hydration finishes between composer render and its hydration effect', async () => {
+    h.chat.server = true;
+    const { useLayoutEffect } = await import('react');
+    const topicGroup = group({
+      id: 'g-hydrate-race',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: '', groupId: 'g-hydrate-race', topicId: '' };
+
+    const HydrateBeforePassiveEffect = () => {
+      useLayoutEffect(() => {
+        expect(isBotGroupDraftHydrated(scope)).toBe(false);
+        saveBotGroupComposerDraft(
+          scope,
+          {
+            text: '已保存正文',
+            title: '已保存标题',
+            selectionQuotes: [{ authorName: '咪咪', text: '选段引用' }],
+          },
+          { immediate: true },
+        );
+        expect(isBotGroupDraftHydrated(scope)).toBe(true);
+      }, []);
+      return null;
+    };
+
+    h.chat = {
+      pending: [],
+      ...h.chat,
+      state: { kind: 'ready', group: topicGroup },
+    };
+    const screen = el(BotGroupChatScreen, {
+      drawerCoveringChat: false,
+      deviceId: '',
+      deviceName: '',
+      groupId: 'g-hydrate-race',
+      sessionEntry: h.sessionEntry,
+    });
+    await act(async () => {
+      root.render(el(testThemeContext.Provider, { value: h.themeMode }, screen, el(HydrateBeforePassiveEffect)));
+    });
+    await flushBotGroupDraftWrites();
+
+    expect(h.row?.value).toBe('已保存正文');
+    expect(h.inputs['botGroup.composer.titleInput']?.value).toBe('已保存标题');
+    expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 选段引用']);
+  });
+
+  it('applies queued pre-hydration avatar mention transforms to the composer even when text is typed before hydration finishes', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const hosted = group({
+      id: 'g-queued-text-edit',
+      serverBacked: true,
+      openPlan: null,
+      messages: [message('m1', 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '你好' })],
+    });
+    const scope = { deviceId: 'mac-1', groupId: 'g-queued-text-edit', topicId: '' };
+
+    saveBotGroupComposerDraft(scope, { text: '磁盘原文' }, { immediate: true });
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-queued-text-edit')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => {
+      releaseRead?.();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-queued-text-edit');
+
+    await act(async () => { holdAvatar('mimi'); });
+    await act(async () => { h.row.onChangeText('手动输入'); });
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('手动输入 @咪咪 ');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-queued-text-edit');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('手动输入 @咪咪 ');
   });
 });
