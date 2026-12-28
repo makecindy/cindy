@@ -21,6 +21,7 @@ export interface GroupChatServices extends Pick<SharedWiringServices,
 >, Pick<SessionsServices, 'interactionBroker'> {
   readonly companionAutomations: Pick<HostCompanionPackagePorts, 'automationLoader' | 'automationScheduler'>;
   readonly importedImBot: HostCompanionPackagePorts['importedImBot'];
+  readonly resumeCompanionImports: HostCompanionPackagePorts['resumeImports'];
   readonly companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null;
   readonly companionCloudReads: ReturnType<typeof createHostCompanionCloudReadPort>;
   readonly companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & Pick<CompanionProfileIpcPorts, 'ensureExecutionAuthority'>;
@@ -50,6 +51,7 @@ export function wireGroupChat(ports: GroupChatServices) {
       review: () => ports.agentGraph?.autoReview.reviewAutoPermissionAction ?? null,
       requestHost: () => ports.interactionBroker?.requestHost ?? null,
       importedImBot: check => ports.importedImBot(check),
+      resumeImports: () => ports.resumeCompanionImports(),
       insertMessage: ports.insertSessionMessage,
     },
     companionProfile: {

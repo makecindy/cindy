@@ -83,7 +83,7 @@ async function fixture(context: TestContext) {
   setSessionOpeningModelAdmission(async body => body);
 
   const state = { held: false, credentials: true, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined,
-    onScheduler: undefined as (() => void) | undefined, maker: null as Maker | null, chat: undefined as (() => ImportedImBotPorts) | undefined,
+    onScheduler: undefined as (() => void) | undefined, recover: async () => {}, maker: null as Maker | null, chat: undefined as (() => ImportedImBotPorts) | undefined,
     ask: async (_request: InteractionRequest): Promise<InteractionDecision> => assert.fail('nothing to confirm') };
   const gate = createHostWriteAdmission(() => state.held ? 'Fixture hold' : null, () => false);
   const memory = createHostMemoryManager({ userDataDir: profileDir, ownerId });
@@ -132,6 +132,7 @@ async function fixture(context: TestContext) {
         return state.ask(request);
       },
       importedImBot: () => state.chat ? state.chat() : assert.fail('no chat connection was selected'),
+      resumeImports: () => state.recover(),
     },
   });
   const entries = [...HOST_IPC_FAMILIES['companion-packages'], ...HOST_IPC_FAMILIES['companion-profile']];
@@ -303,6 +304,42 @@ test('an invitation interrupted by a restart finishes once the restarted service
   const result = await host.settled(installation.requestId);
   assert.equal(result.status, 'complete');
   await assertInvited(host, result);
+});
+
+test('watching the progress of an invitation that stalled is enough to finish it', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  let writes = 0;
+  host.state.onEncrypt = () => { if (++writes === 4) host.hold(true); };
+  await host.invite().catch(() => undefined);
+  await until(async () => writes >= 4, 'the interruption');
+  host.state.onEncrypt = undefined;
+  await until(async () => !fs.readdirSync(host.profileDir, { recursive: true }).some(name => String(name).endsWith('.tmp')), 'the interrupted write to be cleaned up');
+  const { installation } = await host.entry();
+  assert.ok(installation);
+  const { requestId } = installation;
+  let attempts = 0;
+  host.state.recover = createHostCompanionRecovery({
+    profileDir: host.profileDir, servicePath: Promise.resolve(), im: { onTeammatesReady() {} },
+    profile() { attempts++; return host.profile as unknown as CompanionProfileIpcPorts; }, isReady: () => !host.state.held,
+  });
+  const held = tree(host.profileDir);
+  assert.equal((await host.status(requestId))?.status, 'running');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(attempts, 0);
+  assert.deepEqual(tree(host.profileDir), held);
+
+  host.state.credentials = false;
+  host.hold(false);
+  await host.state.recover();
+  assert.equal(attempts, 1);
+  assert.equal((await host.status(requestId))?.status, 'running');
+  host.state.credentials = true;
+  const result = await host.settled(requestId);
+  assert.equal(result.status, 'complete');
+  await assertInvited(host, result);
+  const settled = attempts;
+  await host.status(requestId);
+  assert.equal(attempts, settled);
 });
 
 test('official companions invited at the same moment are all installed', { timeout: 60_000 }, async t => {

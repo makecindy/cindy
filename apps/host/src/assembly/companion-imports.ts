@@ -17,12 +17,10 @@ export function createHostCompanionRecovery(ports: {
   servicePath: Promise<void>;
   im: Pick<HostImRegionalProductionLifecycle, 'onTeammatesReady'>;
   isReady(): boolean;
-}): () => void {
-  const resume = () => {
-    void ports.servicePath.then(() => ports.isReady() ? resumeHostCompanions(ports.profileDir, ports.profile()) : undefined)
-      .catch(error => ports.profile().log.warn('companion invitation recovery postponed',
-        { error: error instanceof Error ? error.name : typeof error }));
-  };
+}): () => Promise<void> {
+  const resume = () => ports.servicePath.then(() => ports.isReady() ? resumeHostCompanions(ports.profileDir, ports.profile()) : undefined)
+    .catch(error => ports.profile().log.warn('companion invitation recovery postponed',
+      { error: error instanceof Error ? error.name : typeof error }));
   ports.im.onTeammatesReady(resume);
   return resume;
 }

@@ -30,6 +30,7 @@ export interface HostCompanionPackagePorts extends HostCompanionImportSources {
   credentials(authorize: () => void): { encrypt(value: string): string } | null;
   readCredentials(authorize: () => void): { decrypt(value: string): string } | null;
   isHandedOver(): boolean;
+  resumeImports(): Promise<void>;
 }
 
 export function installHostCompanionPackages(profileDir: string, profile: CompanionProfileIpcPorts, ports: HostCompanionPackagePorts): void {

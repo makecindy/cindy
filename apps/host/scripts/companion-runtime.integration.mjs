@@ -399,7 +399,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     memory: () => null,
     automationLoader: () => scheduler.companionAutomationLoader,
     automationScheduler: () => scheduler.companionAutomationScheduler,
-    credentials: () => null, readCredentials: () => null, isHandedOver: () => true,
+    credentials: () => null, readCredentials: () => null, isHandedOver: () => true, async resumeImports() {},
   });
   const enqueueMobile = (id, item, options) => createUserInputEnqueue({ getOwner: getCurrentDbClientSnapshot,
     enqueue: createHostCompanionUserInput({ readSession, runtime: () => assembly?.runtime() ?? null, enqueue: input.enqueue }) })(id, item, options);

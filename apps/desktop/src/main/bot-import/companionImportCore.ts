@@ -153,6 +153,8 @@ export async function readCompanionImportResult(requestId: string): Promise<Comp
   return receipt?.result;
 }
 
+export const isCompanionImportActive = (requestId: string): boolean => jobs.has(`${activeOwnerScopeKey()}:${requestId}`);
+
 function prune<T>(entries: Map<string, Owned<T>>) {
   for (const [key, entry] of entries) if (Date.now() - entry.createdAt > TTL || entry.owner !== activeOwnerScopeKey()) entries.delete(key);
 }

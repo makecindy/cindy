@@ -1,7 +1,7 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { CompanionImportSelection } from '@cindy/maker-shared/companion-import';
 import {
-  getGrokBotImportGuide, importGrokBotExportFile, importGrokBotExportText, inviteNativeBotPackage, listCompanionImportSources,
+  getGrokBotImportGuide, importGrokBotExportFile, importGrokBotExportText, inviteNativeBotPackage, isCompanionImportActive, listCompanionImportSources,
   listNativeBotPackages, previewCompanionImport, readCompanionImportResult, recoverCompanionImports, startCompanionImport,
 } from '../../../desktop/src/main/bot-import/companionImportCore.js';
 import { throwCompanionImportIpcError } from '../../../desktop/src/main/bot-import/importIpcErrorCore.js';
@@ -22,8 +22,13 @@ export function companionPackagesIpcBindings(profileDir: string, profile: Compan
     }
   };
   const controller = (ctx: HostIpcHandlerContext) => `window:${ctx.callerDocument ?? ''}`;
-  const status: HostIpcBinding = async ([requestId], ctx) =>
-    await reply(ctx, () => readCompanionImportResult(requestId as string)) ?? null;
+  let resuming: Promise<void> | undefined;
+  const status: HostIpcBinding = async ([requestId], ctx) => {
+    const result = await reply(ctx, () => readCompanionImportResult(requestId as string));
+    if (result?.status === 'running' && !isCompanionImportActive(result.requestId))
+      resuming ??= ports.resumeImports().finally(() => { resuming = undefined; });
+    return result ?? null;
+  };
   return {
     'companion-import:grok-bot-guide': (_args, ctx) => reply(ctx, getGrokBotImportGuide),
     'companion-import:import-grok-bot-text': ([text], ctx) => reply(ctx, () => importGrokBotExportText(text as string, controller(ctx))),

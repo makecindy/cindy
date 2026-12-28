@@ -55,6 +55,22 @@ test('an installed Host ships the program that reads OpenClaw automations', { ti
     [hostRuntimeLayout().openclawCronWorker]);
 });
 
+test('a chat bot is left to be connected later when chat connections close before it is looked up', async () => {
+  const { im } = createHostCompanionImportPorts({
+    importedImBot: () => ({
+      find() { throw new Error('IM_RETIRED'); },
+      assertAddable: () => assert.fail('nothing to check without chat connections'),
+      add: () => assert.fail('nothing to connect without chat connections'),
+    }),
+  } as unknown as HostCompanionImportSources, {
+    environment: {} as CompanionImportPorts['environment'],
+    captureOwner: () => ({ client: {} as never, assertCurrent() {} }),
+    readBot: () => assert.fail('looking up a chat bot needs no companion'),
+  });
+  await assert.rejects(async () => im.connect('fixture-companion', { format: 'telegram',
+    value: { token: '123456:fixture-telegram-token-000000000', ownerUserId: '424242' } }), { code: 'IMPORT_IM_UNAVAILABLE' });
+});
+
 test('only the desktop may send a large pasted export or portrait', () => {
   const [text, start] = ['companion-import:import-grok-bot-text', 'companion-import:start'].map(channel => hostIpcPath(channel));
   assert.ok(desktopUploadLimit(text!, () => true)! > 2 * 16 * 1024 * 1024);

@@ -2,7 +2,7 @@ import { createLogger } from '../logger.js';
 import { parseBotImConnectionAddInput } from '../im/shared/botImConnectionAddCore.js';
 import type { BotImConnectionAddOptions } from '../im/shared/botImConnectionRuntimeCore.js';
 import type { BotImConnectionAddInput } from '../../shared/botImConnection.js';
-import { object } from './types.js';
+import { CompanionImportError, object } from './types.js';
 
 const log = createLogger('bot-import:im-bot');
 
@@ -73,6 +73,9 @@ export async function connectImportedImBot(ports: ImportedImBotPorts, botId: str
   try {
     const existing = target.existing();
     if (existing) return existing === 'self' ? undefined : 'IMPORT_IM_BOT_IN_USE';
-  } catch (error) { return issueOf(target.channel, error); }
+  } catch (error) {
+    if (error instanceof CompanionImportError && error.code === 'IMPORT_IM_UNAVAILABLE') throw error;
+    return issueOf(target.channel, error);
+  }
   return target.connect();
 }
