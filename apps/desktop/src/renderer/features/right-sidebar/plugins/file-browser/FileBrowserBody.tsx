@@ -630,6 +630,7 @@ function FileBrowserBodyWithWorkdir({
                 jumpLine={pendingJump?.line}
                 onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
+                allowPopupPreview={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
                 onPdfRenderStateChange={externalFile ? externalFileContent.setPreviewFailed : fileContent.setPreviewFailed}
               />

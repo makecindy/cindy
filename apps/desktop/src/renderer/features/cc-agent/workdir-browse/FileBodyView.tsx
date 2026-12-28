@@ -37,6 +37,7 @@ import {
 import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
+import { TextLightbox } from '@/components/chat/lazyPreviewLightboxes';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
@@ -126,6 +127,7 @@ export interface FileBodyViewProps {
   relPath: string | null;
   content: FileContent;
   allowEdit?: boolean;
+  allowPopupPreview?: boolean;
   onSaved?: (data: {
     content: string;
     size: number;
@@ -155,6 +157,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     onSaved,
     onPdfRenderStateChange,
     allowEdit = true,
+    allowPopupPreview = false,
     visible = true,
     autosaveReady = true,
     jumpQuery,
@@ -765,6 +768,10 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }
 
   if (content.kind === 'error') {
+    const popupPath = allowPopupPreview && visible && !remoteHostId && !deviceId &&
+      /^(?:Error: )?path escapes workdir via symlink: /.test(content.message)
+      ? toOsAbsolutePath(workdir, relPath)
+      : null;
     const code = /\[([A-Z0-9_]+)\]/.exec(content.message)?.[1];
     const friendly =
       code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'DEVICE_LINK_DEVICE_OFFLINE'
@@ -775,10 +782,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     return (
       <div
         className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-y-auto p-4 text-center text-13 text-[var(--cmd-palette-item-meta)]"
-        title={content.message}
+        title={popupPath ? undefined : content.message}
       >
         <div className="my-auto w-full shrink-0 select-text [overflow-wrap:anywhere]">
-          {friendly ?? t('ccAgent.workdirBrowse.fileBody.readFailed', { message: content.message })}
+          {popupPath
+            ? <OutsideWorkdirPreview key={popupPath} filePath={popupPath} />
+            : friendly ?? t('ccAgent.workdirBrowse.fileBody.readFailed', { message: content.message })}
         </div>
       </div>
     );
@@ -1321,6 +1330,38 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     </div>
   );
 });
+
+const LazyFileLightbox = lazy(() =>
+  import('@/components/chat/FileLightbox').then((module) => ({ default: module.FileLightbox })),
+);
+
+function OutsideWorkdirPreview({ filePath }: { filePath: string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const Preview = typeof window.electronAPI?.readTextFilePreview === 'function' ? TextLightbox : LazyFileLightbox;
+  return (
+    <>
+      <p>{t('chat.markdownRenderer.openInSidebarFileBrowserOutsideWorkdir')}</p>
+      <Button
+        ref={triggerRef}
+        type="button"
+        variant="secondary"
+        size="sm"
+        compact
+        className="mt-3 h-auto min-h-7 max-w-full whitespace-normal py-1"
+        onClick={() => setOpen(true)}
+      >
+        {t('chat.markdownRenderer.openInPopupPreview')}
+      </Button>
+      {open && (
+        <Suspense fallback={null}>
+          <Preview filePath={filePath} forceModal triggerRef={triggerRef} onClose={() => setOpen(false)} />
+        </Suspense>
+      )}
+    </>
+  );
+}
 
 function EditingChip({
   dirty,
