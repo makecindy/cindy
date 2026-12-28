@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
 import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
 import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
+import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -1521,6 +1522,109 @@ describe('maker SEND transaction', () => {
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { step: 'user stops while the old session closes', ends: 'stopped' },
+    { step: 'user stops while a rejected live input is retried', ends: 'stopped' },
+    { step: 'user stops after switching to Plan mode', ends: 'stopped' },
+    { step: 'user stops before the replacement writes', ends: 'stopped' },
+    { step: 'automation pauses while the old session closes', ends: 'paused' },
+    { step: 'automation pauses before the replacement writes', ends: 'paused' },
+    { step: 'preparation times out', ends: 'timed-out' },
+    { step: 'user stops after the message may have arrived', ends: 'unconfirmed' },
+    { step: 'user stops as the replacement send fails', ends: 'quota' },
+    { step: 'replacement fails to start', ends: 'quota' },
+  ] as const)('settles an automation switching shared accounts when $step', async ({ step, ends }) => {
+    const quota = new RemoteAgentRemoteError({
+      code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+    }, 'start');
+    const timedOut = new SnapshotOperationDeadlineError();
+    const unconfirmed = new TurnDispatchUnconfirmedError('fixture confirmation lost');
+    const input = new AbortController();
+    const run = new AbortController();
+    let stopped = false;
+    const interrupt = () => {
+      if (ends === 'paused') run.abort();
+      else {
+        stopped = true;
+        input.abort();
+      }
+    };
+    const live = step === 'user stops while a rejected live input is retried';
+    const closing = live || step.endsWith('while the old session closes');
+    const startFails = step === 'replacement fails to start';
+    const onSharedReconnectFailed = vi.fn();
+    const { deps, session } = createDeps({
+      onSharedReconnectFailed,
+      readScheduledPermissions: async () => {
+        if (step !== 'user stops after switching to Plan mode') return { permissionMode: 'ask', planModeEnabled: false };
+        interrupt();
+        return { permissionMode: 'ask', planModeEnabled: true };
+      },
+      beforeProviderStart: async () => { if (ends === 'timed-out') throw timedOut; },
+    }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+    const replacement = createSession({
+      instanceId: 'replacement', agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'new-native',
+    });
+    const reachProvider = vi.mocked(replacement.send).getMockImplementation()!;
+    vi.mocked(replacement.send).mockImplementation(async (message, options) => {
+      await reachProvider(message, options);
+      interrupt();
+      if (ends === 'unconfirmed') throw unconfirmed;
+      if (ends === 'quota') throw new Error('fixture replacement send failed');
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    let evidence: SharedReconnectSendEvidence | undefined;
+    const recovery: CapturedSharedReconnectRecovery = {
+      signal: new AbortController().signal, isCurrent: () => true, dispose: vi.fn(), takeOffer: vi.fn(),
+      captureOffer: (send, captured) => { evidence ??= captured; return send(); },
+      close: async () => {
+        vi.mocked(deps.getSession).mockReturnValue(undefined);
+        if (closing) interrupt();
+        return true;
+      },
+    };
+    deps.captureSharedReconnectRecovery = () => recovery;
+    vi.mocked(session.send).mockImplementation(async (_message, options) => {
+      await options?.onAccepted?.();
+      if (live) evidence!.liveQuotaRejection = { callId: 'old-call', error: quota };
+      else evidence!.reopenQuotaRejection = { error: quota, offer: { publish: vi.fn(), assertBeforeOpen: vi.fn() } };
+      throw quota;
+    });
+    vi.mocked(deps.bootstrapSession).mockImplementation(async () => {
+      if (startFails) throw new Error('fixture replacement start failed');
+      vi.mocked(deps.getSession).mockReturnValue(replacement);
+      return { session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+
+    const sent = createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'scheduled input', {
+      id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+    }, {
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' },
+      persistUserMessage: { clientId: 'scheduled-input', content: 'scheduled input' },
+      signal: input.signal,
+      reconnectRecovery: {
+        signal: input.signal, schedulerRunSignal: run.signal, wasStopped: () => stopped,
+        isCurrent: () => !input.signal.aborted && !run.signal.aborted,
+        ...(live ? {
+          liveQuota: { session, nativeId: 'old-native', recovery },
+          retryLiveQuota: <T>(_rejection: unknown, _signal: AbortSignal, retry: () => Promise<T>) => retry(),
+        } : { reopenQuota: true }),
+      },
+    });
+
+    if (ends === 'stopped' || ends === 'paused') {
+      await expect(sent).resolves.toMatchObject({ accepted: false, outcome: { reason: 'cancelled-before-dispatch' } });
+      expect(onSharedReconnectFailed.mock.calls).toEqual(ends === 'paused' ? [] : [[session.id, 'run', quota, true]]);
+    } else {
+      const failure = { 'timed-out': timedOut, unconfirmed, quota }[ends];
+      await expect(sent).rejects.toBe(failure);
+      expect(onSharedReconnectFailed).toHaveBeenCalledExactlyOnceWith(session.id, 'run', failure, undefined);
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(replacement.send).toHaveBeenCalledTimes(closing || startFails ? 0 : 1);
+  });
 
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
@@ -9926,7 +10030,7 @@ describe('session-agent-switch handoff injection', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
     const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
       providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
-    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model, getEffort: () => null, getFastMode: () => false,
       setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
     const pending = createPendingAgentSwitchRegistry();
     const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',

@@ -4,6 +4,8 @@ import { feedbackError } from './interfaceFeedback';
 import util from '@ohos.util';
 import { botGroupQuoteFromMessage, buildBotGroupQuoteCard, chatGroupMemberName, isMobilePlatform, DEVICE_LINK_MEDIA_FETCH_CHANNEL, parseAttachmentOssRef } from './protocol.generated';
 import { prefersInline } from './messageAttachments';
+import { GroupManagement } from './groupManagement';
+import { groupChoices } from './groupSettings';
 import { chatId } from './groupChats';
 import { serverMessage } from './companionTimeline';
 
@@ -153,7 +155,7 @@ export class RoomActions {
     }
     this.writable(room);
     try {
-      if (room.host) await this.roster.sendHostGroup(room, pending.body);
+      if (room.host) await this.roster.invokeHostGroup(room, 'send', pending.body);
       else await this.roster.api('/conversations/' + room.id + '/messages', pending.body);
     } catch (error) {
       if (this.app.companions !== this.roster) throw error;
@@ -184,32 +186,26 @@ export class RoomActions {
   }
   groupChoices(room, memberId) {
     this.current(room);
-    const p = this.roster.groupProfile(room);
-    if (room.host || !room.group || !p?.writable || room.thread) return [];
-    if (!memberId) {
-      return [
-        ...(p.managerId ? ['rename', 'topic', 'description', ...(p.supportsGroupAssistant ? ['assistant'] : [])] : []),
-        ...(p.self ? ['avatar'] : []),
-        ...(p.managerId || p.allowInvites ? ['invite'] : []),
-      ];
-    }
-    const member = p.members.find(m => m.id === memberId);
-    if (!p.managerId || !member || member.id === p.self || member.id === p.managerId || member.assistant || member.role === 'owner') return [];
-    return [member.role === 'admin' ? 'demote' : 'promote', 'remove',
-      ...(p.managerRole === 'owner' && member.kind === 'human' ? ['transfer'] : [])];
+    if (!room.group || room.thread) return [];
+    return groupChoices(this.roster.groupProfile(room), memberId);
   }
   inviteCandidates(room) {
-    return this.groupChoices(room).includes('invite') ? this.roster.actors.filter(m =>
-      !m.disabled && m.kind === 'bot' && !this.roster.groupProfile(room).members.some(member => member.id === m.id))
-      .map(m => ({ id:m.id, title:m.name })) : [];
+    return new GroupManagement(this.roster, room).invitees();
   }
   async invitation(room) {
     const actor = () => {
       if (!this.groupChoices(room).includes('invite')) throw feedbackError('room_readonly');
       const profile = this.roster.groupProfile(room);
-      return profile.managerId || profile.self;
+      return profile.invitationActor || profile.managerId || profile.self;
     };
     const issuer = actor();
+    const address = this.roster.groupProfile(room).publicAddress;
+    if (address) {
+      const link = shareBaseUrl.replace(/\/$/, '') + '/g/' + address;
+      room.inviteDetails = { link, publicAddress: true };
+      room.lastInviteToken = undefined;
+      return link;
+    }
     const check = () => { if (!issuer || actor() !== issuer) throw feedbackError('room_switched'); };
     if (!room.inviteRequest || room.inviteRequest.actor !== issuer)
       room.inviteRequest = { actor:issuer, id:util.generateRandomUUID(true) };
@@ -229,85 +225,49 @@ export class RoomActions {
     check();
     room.inviteRequest = undefined;
     room.lastInviteToken = invite.token;
+    room.inviteDetails = { link, issuer, reusable: invite.reusable === true, expiresAt: invite.expiresAt };
     return link;
   }
   async revokeInvitation(room) {
     this.current(room);
     if (!this.groupChoices(room).includes('invite') || !room.lastInviteToken) throw feedbackError('action_unavailable');
     const profile = this.roster.groupProfile(room);
-    const issuer = profile.managerId || profile.self;
-    await this.roster.api(
+    const issuer = profile.invitationActor || profile.managerId || profile.self;
+    if (room.inviteDetails && room.inviteDetails.issuer !== issuer) throw feedbackError('action_unavailable');
+    const token = room.lastInviteToken;
+    const receipt = await this.roster.api(
       '/conversations/' + room.id + '/invite-links/revoke',
       { token: room.lastInviteToken, operationId: util.generateRandomUUID(true) },
       'POST',
       issuer,
     );
     this.current(room);
+    if (receipt?.revoked !== true || room.lastInviteToken !== token) throw feedbackError('room_unavailable');
     room.lastInviteToken = undefined;
+    room.inviteDetails = undefined;
   }
-  async pickGroupAvatar(room) {
-    this.current(room);
-    if (!this.groupChoices(room).includes('avatar') || !this.app.native?.pickFile || !this.app.native?.uploadPublicAvatar) {
+  async pickGroupAvatar(room, picture = false) {
+    const action = picture ? 'picture' : 'avatar';
+    const allowed = () => this.roster.open === room && this.app.companions === this.roster && this.groupChoices(room).includes(action);
+    if (!allowed() || !this.app.native?.pickFile || !this.app.native?.uploadPublicAvatar) {
       throw feedbackError('action_unavailable');
     }
     const uris = await this.app.native.pickFile(this.app.context, true, 1, false);
     if (!Array.isArray(uris) || !uris.length) return false;
+    if (!allowed()) throw feedbackError('room_switched');
     const publicUrl = await this.app.native.uploadPublicAvatar(
       this.app.context,
       uris[0],
       () => this.app.token(),
-      () => this.app.rooms?.active === room || this.app.state?.cloudCompanion?.key === room.key,
+      allowed,
     );
     this.current(room);
     if (typeof publicUrl !== 'string' || !/^https:\/\//i.test(publicUrl)) throw feedbackError('action_unavailable');
-    await this.manage(room, 'avatar', '', publicUrl);
+    await this.manage(room, action, '', publicUrl);
     return true;
   }
   async manage(room, action, memberId, value) {
-    const top = ['rename', 'topic', 'description', 'assistant', 'avatar', 'invite'].includes(action);
-    if (!this.groupChoices(room, top ? undefined : memberId).includes(action) || room.managing) throw feedbackError('action_unavailable');
-    const p = this.roster.groupProfile(room);
-    let path = '/conversations/' + room.id, method = 'POST', body;
-    let actorHeader = p.managerId;
-    if (action === 'rename') {
-      if (!value?.trim() || !Number.isSafeInteger(p.revision) || p.revision < 1) throw feedbackError('action_unavailable');
-      body = { expectedRevision:p.revision, name:value.trim() }; method = 'PATCH';
-    } else if (action === 'topic') {
-      if (!Number.isSafeInteger(p.revision) || p.revision < 1) throw feedbackError('action_unavailable');
-      body = { expectedRevision:p.revision, topic:String(value || '').trim() }; method = 'PATCH';
-    } else if (action === 'description') {
-      if (!Number.isSafeInteger(p.revision) || p.revision < 1) throw feedbackError('action_unavailable');
-      body = { expectedRevision:p.revision, description:String(value || '').trim() }; method = 'PATCH';
-    } else if (action === 'assistant') {
-      if (!Number.isSafeInteger(p.revision) || p.revision < 1) throw feedbackError('action_unavailable');
-      body = { expectedRevision:p.revision, assistant: value === 'true' }; method = 'PATCH';
-    } else if (action === 'avatar') {
-      path += '/nickname';
-      actorHeader = undefined;
-      body = { actorId: memberId || p.self, avatar: value ? String(value) : null };
-    } else {
-      if (!chatId(memberId) || (action === 'invite' && !this.inviteCandidates(room).some(m => m.id === memberId))) throw feedbackError('action_unavailable');
-      path += action === 'transfer' ? '/transfer' : '/members';
-      body = { actorId:memberId };
-      if (action !== 'transfer') body.action = ['demote','promote'].includes(action) ? 'role' : action;
-      if (body.action === 'role') body.role = action === 'promote' ? 'admin' : 'member';
-    }
-    const key = JSON.stringify([actorHeader || p.self,action,memberId,value]);
-    if (room.manageRetry?.key !== key) room.manageRetry = { key, payload:{ operationId:util.generateRandomUUID(true), ...body } };
-    room.managing = true;
-    try {
-      await this.roster.api(path, room.manageRetry.payload, method, actorHeader);
-      this.current(room);
-      room.manageRetry = undefined;
-      const row = this.roster.groups.rows.get(room.id);
-      if (row) row.revision = undefined;
-      if (this.roster.flight) await this.roster.flight;
-      this.current(room);
-      await this.roster.refresh();
-    } catch (err) {
-      if ([400,403,404,409,422].includes(err.httpStatus)) { room.manageRetry = undefined; await this.roster.refresh(); }
-      throw err;
-    } finally { room.managing = false; }
+    return new GroupManagement(this.roster, room).save(action, memberId, value);
   }
   async targets(room) {
     this.current(room);

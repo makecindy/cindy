@@ -134,7 +134,7 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         current().guard();
         return invocations.prepareInvocation(pluginId, id, parentId, operation, sessionId);
       },
-      acceptInvocation: (pluginId: string, id: string) => invocations.acceptInvocation(pluginId, id),
+      acceptInvocation: (pluginId: string, id: string, operationId?: string) => invocations.acceptInvocation(pluginId, id, operationId),
     } : {}),
     store: () => ports.store(current().guard),
     approvalRevision: pluginId => ports.approvalRevision(pluginId),

@@ -158,6 +158,8 @@ export async function resolveRemoteDeviceWorkerSelection(
   }
 }
 
+type WorkerSelectionRequest = OrcaRemoteWorkerOpenRequest & { carriedFastMode?: boolean | 'ultrafast' };
+
 export function createOrcaRemoteWorkerSessionOpener(deps: {
   openSession: typeof openSession;
   insertSession(row: OpenedSessionRow): Promise<void>;
@@ -168,7 +170,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   readLocalDraftDefault: SessionExecutionResolverDeps['readDefault'];
   readVisibleLocalModels(agent: AgentKind): Promise<readonly VisibleLocalWorkerModel[]>;
   discoverVisibleLocalModels: ((agent: AgentKind, assertCurrent: () => void) => Promise<readonly VisibleLocalWorkerModel[]>) | null;
-  resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
+  resolveAgentSelection?(request: WorkerSelectionRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
   unlinkBotCollabSession?(sessionId: string): Promise<void>;
@@ -183,7 +185,10 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   deferGitInit?: boolean;
   workingDirValidated?: boolean;
 }): OrcaRemoteWorkerHostDeps['openSession'] {
-  return async (request, lead, owned) => {
+  return async (opened, lead, owned) => {
+    const { fastModeCarried, ...requested } = opened;
+    let request: WorkerSelectionRequest = fastModeCarried && opened.agentKind === 'acp'
+      ? { ...requested, fastMode: undefined, carriedFastMode: requested.fastMode } : requested;
     const assertOwner = owned?.check ?? deps.captureOwner?.() ?? (() => {});
     assertOwner();
     if (request.workingDir && !deps.workingDirValidated) {
@@ -224,7 +229,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
           ...(spec.model ? { model: spec.model } : {}),
           ...(spec.providerId !== undefined && spec.providerId !== null ? { providerId: spec.providerId } : {}),
           ...(spec.effort ? { effort: spec.effort } : {}),
-          ...(spec.fast !== undefined ? { fastMode: spec.fast } : {}),
+          ...(spec.fast !== undefined ? { [spec.agent === 'acp' ? 'carriedFastMode' : 'fastMode']: spec.fast } : {}),
           ...(spec.agentDeviceId !== undefined ? { agentDeviceId: spec.agentDeviceId } : {}),
           ...(spec.modelGroup ? { modelGroup: spec.modelGroup, agentKind: spec.agent === 'acp' ? 'claude-code' : spec.agent } : {}),
         };
@@ -256,7 +261,9 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         providerId: route.providerId,
         model: route.model,
         effort: route.effort,
-        fastMode: route.agentKind === 'acp' ? false : (request.fastMode ?? route.fastMode ?? false),
+        ...(route.agentKind === 'acp'
+          ? { fastMode: undefined, carriedFastMode: request.fastMode ?? request.carriedFastMode ?? route.fastMode }
+          : { fastMode: request.fastMode ?? route.fastMode ?? false }),
         agentDeviceId: route.agentDeviceId,
       };
     }
@@ -403,7 +410,7 @@ export interface OrcaRemoteWorkerHostDeps {
   readExistingCompanion?(sessionId: string): Promise<OrcaRemoteWorkerCompanionSummary | null>;
   readModels?(request: OrcaRemoteWorkerModelsRequest): Promise<OrcaRemoteWorkerModelsResult>;
   openSession(
-    request: OrcaRemoteWorkerOpenRequest,
+    request: WorkerSelectionRequest,
     lead: OrcaRemoteLead,
     owned?: { check(): void; insert(row: OpenedSessionRow): void },
   ): Promise<{
@@ -444,7 +451,14 @@ function failProviderArchive(error: unknown, provider: string, deviceName?: stri
       fail('UNSUPPORTED_CAPABILITY', `请更新${label}上的 Cindy 后重试归档。`);
     case 'REMOTE_AGENT_INVALID':
       fail('UNSUPPORTED_CAPABILITY', `${label}无法识别或未授权处理此次归档，Worker 已保留。若该电脑上的 Cindy 不是最新版本，请更新后重试归档；否则请确认已登录后重试归档。`);
+    case 'REMOTE_AGENT_ACCESS_DENIED':
+      fail('UNSUPPORTED_CAPABILITY', `未获准访问${label}或对方已关闭远程控制，无法确认 Worker 已停止，Worker 已保留。请先检查${label}的远程访问设置后重试归档。`);
+    case 'REMOTE_AGENT_ACCOUNT_CHANGED':
+      fail('UNSUPPORTED_CAPABILITY', `Worker 所在电脑的账号已变更，无法向${label}确认停机，Worker 已保留。请确认两台电脑登录同一账号后重试归档。`);
     case 'REMOTE_AGENT_UNAVAILABLE':
+      if (error instanceof Error && 'code' in error && error.code === 'DEVICE_LINK_CONTROL_DISABLED') {
+        fail('UNSUPPORTED_CAPABILITY', `Worker 所在电脑已关闭对${label}的控制，Worker 已保留。请在 Worker 所在电脑的「设置 → 远程连接」中重新开启控制后重试归档。`);
+      }
       fail('UNSUPPORTED_CAPABILITY', `${label}暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。`);
     case 'REMOTE_AGENT_WORKER_UNCLOSED':
       fail('UNSUPPORTED_CAPABILITY', `${label}上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在${label}上重启 Cindy 后重试归档。`);

@@ -4,11 +4,14 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
   - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "apps/desktop/src/main/maker-host/pi-native-catalog.ts"
+  - "apps/desktop/src/main/maker-host/model-plane/localCatalogOverrides.ts"
   - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -40,7 +43,7 @@ sources:
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-25
-verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
+verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -54,9 +57,30 @@ Return to a new task, pick a model from this connection and send “Reply with O
 
 To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
 
+## Limit thinking on a self-hosted vLLM model
+
+If the model exhausts its output allowance before returning an answer, first check that the service accepts `thinking_token_budget`. Services without support may reject the request. For custom Chat Completions models, Pi sends your budget even if the model lists no reasoning levels or you select **Unspecified**. Pi skips the budget for models explicitly marked as unable to reason.
+
+Quit Cindy and open `model-catalog-overrides.json` in the current account's data directory. Under `patches`, find the `provider ID:model ID` entry and add `"thinkingTokenBudget": 8192` to `perAgent.pi`, keeping other settings intact. URL-encode the connection's internal provider ID and keep the model ID unchanged. A new file can look like this.
+
+```json
+{
+  "version": 1,
+  "patches": {
+    "local-reasoner:qwen/test": {
+      "perAgent": { "pi": { "thinkingTokenBudget": 8192 } }
+    }
+  }
+}
+```
+
+Save and restart Cindy. All reasoning levels use the same positive integer limit. Pi reduces the budget to leave 1024 tokens for the answer and omits it when the output limit is 1024 or less. Remove `thinkingTokenBudget` and restart to restore defaults. Generic custom connections omit the budget by default, and the vLLM preset calculates it from the reasoning level.
+
 ## Check your organization’s model group quotas on desktop
 
 Sign in with your organization account and open the model selector in a new task. Click the balance or limit notice next to a model to see how much you’ve used, the limit, the remaining balance and the reset time when available.
+
+You can check limits for Cindy AI and organization-provided models (BYOK), including models available only through a plugin. You won’t see a group quota if the model requires approval, an unlimited group grants access, or you use a personal API key.
 
 When both limits apply, the list shows the smaller remaining balance and its period. Click the badge to see both. If both limits are exhausted, the badge shows the one that resets later. You can use the model again when both periods have a balance.
 

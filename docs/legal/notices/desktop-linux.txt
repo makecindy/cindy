@@ -406,7 +406,7 @@ MIT License
     SOFTWARE
 
 ------------------------------------------------------------------------------
-Cindy agent-net WebAssembly core sha256:995d677f0088d153585b2a23616fe012fb2d5cef5206bc5564bb298d8d179a8f
+Cindy agent-net WebAssembly core sha256:e8997e2d977de0c23e925b65d08644528933a295ef768be2060d5ef50443c8fb
 License: Apache-2.0
 Source: https://github.com/makecindy/cindy/tree/main/packages/agent-net-core
 ------------------------------------------------------------------------------
@@ -1082,7 +1082,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-pi coding agent (runtime-downloaded binary) 1.11.0
+pi coding agent (runtime-downloaded binary) 1.12.0
 License: MIT
 Source: https://github.com/earendil-works/pi
 ------------------------------------------------------------------------------

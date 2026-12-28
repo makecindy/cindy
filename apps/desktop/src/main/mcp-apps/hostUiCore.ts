@@ -17,7 +17,36 @@ export interface PluginUiActionTarget {
   onClosed(closed: () => void): () => void;
 }
 
-export function createPluginUiActions() {
+export interface PluginUiHold {
+  held(): boolean;
+  generation(): number;
+}
+
+const HOLD_CHECK_MS = 1_000;
+const AFTER_HOLD_MS = 5_000;
+
+function startDeadline(ms: number, expire: () => void, hold?: PluginUiHold): () => void {
+  let left = ms;
+  let seen = hold?.generation();
+  let timer: NodeJS.Timeout;
+  const arm = () => {
+    const step = hold ? Math.min(left, HOLD_CHECK_MS) : left;
+    timer = setTimeout(() => {
+      const generation = hold?.generation();
+      if (hold?.held() || generation !== seen) {
+        seen = generation;
+        left = Math.max(left, AFTER_HOLD_MS);
+      } else left -= step;
+      if (left > 0) arm();
+      else expire();
+    }, step);
+    timer.unref();
+  };
+  arm();
+  return () => clearTimeout(timer);
+}
+
+export function createPluginUiActions(hold?: PluginUiHold) {
   const replies = new Map<string, Reply>();
   return {
     finish(caller: string, id: string, result: unknown, error?: string): void {
@@ -34,7 +63,7 @@ export function createPluginUiActions() {
           if (!active) return;
           active = false;
           replies.delete(requestId);
-          clearTimeout(timer);
+          stopDeadline();
           signal.removeEventListener('abort', abort);
           offClosed();
           if (observe) {
@@ -45,13 +74,12 @@ export function createPluginUiActions() {
           if (!active) return;
           if (error) { cleanup(); reject(new Error(error)); return; }
           try { observe?.(value); } catch (failure) { cleanup(); reject(failure); return; }
-          clearTimeout(timer);
+          stopDeadline();
           if (!observe) cleanup();
           resolve(value);
         };
         const abort = () => finish(undefined, 'MCP_APP_ACTION_CANCELLED');
-        const timer = setTimeout(() => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), timeoutMs);
-        timer.unref();
+        const stopDeadline = startDeadline(timeoutMs, () => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), hold);
         replies.set(requestId, { caller: target.caller, finish });
         signal.addEventListener('abort', abort, { once: true });
         const offClosed = target.onClosed(abort);
@@ -102,7 +130,7 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
   revision: (config: PluginHostUiEntry['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
   inlineAction?: { id: string; contributionId: string; openId: string }, messageActionId?: string,
-  remote?: PluginUiRemoteTarget): McpAppResourceBinding {
+  remote?: PluginUiRemoteTarget, onPluginInteraction?: (id: string) => void): McpAppResourceBinding {
   const entry = ports.readHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
   const remoteDeviceId = remote?.deviceId;
@@ -138,6 +166,13 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
   };
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
+  const applied = (value: unknown) => {
+    try {
+      assertCurrent();
+      onPluginInteraction?.(instance);
+    } catch { }
+    return result(value);
+  };
   let draft: Record<string, unknown> | null = null;
   const tools: Tool[] = messageDisplay || remoteDeviceId ? [] : [tool('open', 'Open another approved view of this plugin.', { viewId: { type: 'string' }, input: { type: 'object' } }, ['viewId'])];
   if (composerAction) tools.push(tool('composerAction', 'Start once or finish this composer presentation.', {
@@ -245,11 +280,12 @@ export function createPluginUiBinder(ports: PluginUiPagePorts) {
                 (document as Record<string, unknown>).type !== 'doc' || !Array.isArray((document as Record<string, unknown>).content) ||
                 JSON.stringify(document).length > 128000) ||
               args.mode !== 'append' && typeof args.revision !== 'string') throw new Error('MCP_APP_INVALID_REQUEST');
-          return result(await ports.action(caller, { kind: 'draft', sessionId, mode: args.mode,
+          return applied(await ports.action(caller, { kind: 'draft', sessionId, mode: args.mode,
             ...(document === undefined ? { text: args.text } : { document }), revision: args.revision,
             ...(composerAction ? { composerAction } : {}) }, signal, assertOperation));
         case 'cindy.ui.appearance':
-          return result(await ports.appearance({ instance, entry, args, signal, assertCurrent }));
+          return (args.patch !== undefined || args.reset !== undefined ? applied : result)(
+            await ports.appearance({ instance, entry, args, signal, assertCurrent }));
         case 'cindy.ui.visibility':
           return result(await ports.visibility({ caller, instance, entry, args, signal, assertOperation }));
         default: throw new Error('MCP_APP_TOOL_NOT_VISIBLE');
@@ -265,6 +301,7 @@ export function createPluginUiResourceResolver<S extends PageSession>(ports: {
   assertSession(sessionId: string): Promise<{ owner: object; session: S }>;
   revision(config: PluginHostUiEntry['config']): string;
   bind: ReturnType<typeof createPluginUiBinder>;
+  onPluginInteraction?(id: string): void;
   remote?: {
     readHostUi: PluginUiPagePorts['readHostUi'];
     assertTarget(deviceId: string): void;
@@ -285,7 +322,7 @@ export function createPluginUiResourceResolver<S extends PageSession>(ports: {
       await assertScope();
       if (remote.readHostUi(source.instanceId) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
       return ports.bind(caller, sessionId, source.instanceId, source.viewId, ports.revision, assertScope,
-        undefined, undefined, undefined, { deviceId, assertCurrent: () => remote.assertTarget(deviceId) });
+        undefined, undefined, undefined, { deviceId, assertCurrent: () => remote.assertTarget(deviceId) }, ports.onPluginInteraction);
     }
     const scope = sessionId === null ? undefined : await ports.assertSession(sessionId);
     if (scope?.session.remoteHostId)
@@ -297,6 +334,6 @@ export function createPluginUiResourceResolver<S extends PageSession>(ports: {
           latest.session.remoteHostId)
         throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     }, scope ? { title: scope.session.title, workingDir: scope.session.workingDir, model: scope.session.model } : undefined,
-    source.composerAction && openId ? { ...source.composerAction, openId } : undefined, source.messageActionId);
+    source.composerAction && openId ? { ...source.composerAction, openId } : undefined, source.messageActionId, undefined, ports.onPluginInteraction);
   };
 }

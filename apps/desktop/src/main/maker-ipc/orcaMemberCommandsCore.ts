@@ -83,6 +83,7 @@ function workerRouting(body: Record<string, unknown>) {
     modelGroup,
     effort: typeof body.effort === 'string' ? body.effort as OrcaWorkerEffort : undefined,
     fast: typeof body.fast === 'boolean' ? body.fast : body.fast === 'ultrafast' ? 'ultrafast' as const : undefined,
+    ...(body.carriedFast === true || body.carriedFast === 'ultrafast' ? { carriedFast: body.carriedFast as true | 'ultrafast' } : {}),
     providerId: trimmed(body.providerId),
     ...(executionDeviceId ? { executionDeviceId, ...(workingDir ? { workingDir } : {}) } : {}),
     ...pickWorkerAgentDeviceId(body.agentDeviceId),
