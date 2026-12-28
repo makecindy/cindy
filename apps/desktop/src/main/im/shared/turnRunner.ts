@@ -2603,7 +2603,7 @@ export function createTurnRunner(
       if (sendResult.accepted) {
         flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
-        if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+        if ((item.channelToolScope?.chatKind ?? 'group') === 'direct' && resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
           try { getAgentIslandService()?.noteAcceptedUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
         }
       }

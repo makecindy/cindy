@@ -69,15 +69,15 @@ describe('completed unread handoff wiring', () => {
   it('clears on the owner\'s messages and card answers on the official Feishu route', () => {
     const runner = readFileSync(new URL('../../hook-control/session-runner.ts', import.meta.url), 'utf8');
     expect(runner).toContain("const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu');");
-    const dispatched = runner.indexOf("if (outcome.dispatched && ownerHookSource === 'feishu' && !req.worktreeContinuation) {");
+    const dispatched = runner.indexOf("if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {");
     expect(dispatched).toBeGreaterThan(runner.indexOf('readImRuntimePorts().pendingHandoff.consume(session.id);'));
     expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(session.id)')).toBeGreaterThan(dispatched);
   });
 
-  it('clears on an accepted IM message only when it comes from the owner', () => {
+  it('clears on an accepted IM message only when the owner sends it in a private chat', () => {
     const runner = readFileSync(new URL('../../im/shared/turnRunner.ts', import.meta.url), 'utf8');
     const accepted = runner.indexOf('      if (sendResult.accepted) {');
-    const owner = runner.indexOf('if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {', accepted);
+    const owner = runner.indexOf("if ((item.channelToolScope?.chatKind ?? 'group') === 'direct' && resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {", accepted);
     expect(accepted).toBeGreaterThan(0);
     expect(owner - accepted).toBeLessThan(200);
     expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(rowId)')).toBeGreaterThan(owner);

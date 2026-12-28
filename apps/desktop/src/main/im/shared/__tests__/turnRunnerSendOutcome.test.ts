@@ -116,6 +116,8 @@ const mocks = vi.hoisted(() => ({
 const taskMove = vi.hoisted(() => ({ notice: vi.fn((_sessionId: string): string | null => null) }));
 vi.mock('../orchestrator', () => ({ createImOrchestrator: (adapter: ImChannelAdapter) => adapter }));
 vi.mock('../taskMoveNotice.js', () => ({ taskMoveImNotice: taskMove.notice }));
+const restoredReminder = vi.hoisted(() => ({ noteAcceptedUserInput: vi.fn() }));
+vi.mock('../../../agent-island/current.js', () => ({ getAgentIslandService: () => restoredReminder }));
 vi.mock('../../../logger', () => ({
   createLogger: () => mocks.logger,
 }));
@@ -1345,6 +1347,25 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     h.emit({ type: 'done', data: {} });
     await flushMicrotasks();
     expect(readChannelToolScope({ sessionId: h.session.id, sessionInstanceId: h.session.instanceId })).toBeNull();
+  });
+
+  it.each([
+    ['group', false],
+    ['direct', true],
+  ] as const)('clears the restored question reminder for an accepted owner message only in a private chat (%s)', async (chatKind, clears) => {
+    restoredReminder.noteAcceptedUserInput.mockClear();
+    const h = setupSession(async () => ({ accepted: true }));
+    const scope: ChannelToolScope = {
+      channel: 'discord', botId: 'bot', laneUserId: 'lane', chatId: 'chat',
+      chatKind, requesterIsOwner: true, companion: true,
+    };
+
+    await runDefaultTurn(vi.fn(), { channelToolScope: scope });
+
+    if (clears) expect(restoredReminder.noteAcceptedUserInput).toHaveBeenCalledWith(h.session.id);
+    else expect(restoredReminder.noteAcceptedUserInput).not.toHaveBeenCalled();
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
   });
 
   it('uses the adapter service identity for both early persistence and accepted enrichment', async () => {

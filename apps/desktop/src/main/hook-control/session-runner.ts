@@ -2425,7 +2425,7 @@ export function createMakerHookSessionRunner(
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
-          if (outcome.dispatched && ownerHookSource === 'feishu' && !req.worktreeContinuation) {
+          if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {
             try { getAgentIslandService()?.noteAcceptedUserInput(session.id); } catch (err) { log.warn(`restored question reminder update failed: ${String(err)}`); }
           }
           if (!outcome.dispatched) {
