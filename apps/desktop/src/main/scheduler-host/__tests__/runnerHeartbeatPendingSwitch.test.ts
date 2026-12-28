@@ -242,6 +242,7 @@ describe('MakerScheduleRunner heartbeat pending credential switch timing', () =>
         },
         performCrossSwitch: async () => ({ switched: false }),
         evaluateTurnRouting: async () => ({ action: 'keep', reason: 'current-optimal' }),
+        hasPendingCredentialSwitch: () => false,
         commitRoutePick: () => {},
       }, sessionId, { scheduled: true, signal });
       return vi.fn();
@@ -336,5 +337,121 @@ describe('MakerScheduleRunner heartbeat pending credential switch timing', () =>
     await expect(
       abortedHarness.runner.fire(baseSchedule(), createFireContext({ runId: 'run-aborted', signal: abortedController.signal })),
     ).rejects.toThrow(/aborted/i);
+  });
+
+  it('reuses the lease acquired during plugin-engine recovery instead of re-acquiring a non-reentrant session lock', async () => {
+    mocks.row = {
+      status: 'active',
+      agentKind: 'acp',
+      providerId: 'acp-plugin:demo',
+      model: 'acp-model',
+      effort: 'high',
+      fastMode: false,
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: false,
+      userSendAt: null,
+    };
+    const h = createSessionHarness(async (_msg, options) => {
+      await options?.onAccepted?.();
+      h.emit({ type: 'done', sessionId: h.session.id, data: {} } as AgentEvent);
+      return { accepted: true };
+    });
+    Object.assign(h.session, {
+      stablePermissionModeState: { mode: 'bypassPermissions', settled: true },
+      stablePlanModeState: { enabled: false, settled: true },
+    });
+    let lockHeld = false;
+    const release = vi.fn(() => {
+      lockHeld = false;
+    });
+    let attempts = 0;
+    const acquirePendingAgentSwitch = vi.fn(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred');
+      }
+      if (lockHeld) {
+        throw new Error('non-reentrant session lock re-acquired while held');
+      }
+      lockHeld = true;
+      return release;
+    });
+    const admitPluginEngine = vi.fn(async () => {
+      throw createIpcError('MODEL_SELECTION_UNAVAILABLE', 'Plugin engine unavailable');
+    });
+    const recoverBoundModelGroup = vi.fn(async () => {
+      mocks.providers.set(h.session.id, 'opencode-go');
+      mocks.row = {
+        ...mocks.row,
+        agentKind: 'pi',
+        providerId: 'opencode-go',
+        model: 'deepseek-v4.1-flash',
+      };
+      return true;
+    });
+    const enqueuePrompt = vi.fn(async (request: {
+      origin?: unknown;
+      onPreparing?: () => Promise<void> | void;
+      onAccepted?: (queuedPermissions?: { permissionMode: string; planMode: boolean }) => Promise<void> | void;
+    }) => {
+      setTimeout(async () => {
+        await request.onPreparing?.();
+        await request.onAccepted?.({ permissionMode: 'bypassPermissions', planMode: false });
+        h.emit({
+          type: 'done',
+          sessionId: h.session.id,
+          data: {},
+          turnOrigin: request.origin,
+        } as AgentEvent);
+      }, 0);
+      return { clientId: 'client-acp-recover' };
+    });
+    const schedulerQueue = {
+      isSessionBusy: vi.fn(() => false),
+      hasQueuedPrompt: vi.fn(() => false),
+      enqueuePrompt,
+      removeQueuedPrompt: vi.fn(),
+      isPromptTracked: vi.fn(() => true),
+    } as never;
+    const { runner, maker, notifier } = createRunnerHarness(h.session, {
+      acquirePendingAgentSwitch,
+      admitPluginEngine,
+      applyPiModelSelectionUnderLock: vi.fn(async () => ({ status: 'applied' as const })),
+      recoverBoundModelGroup,
+      schedulerQueue,
+    });
+    vi.mocked(maker.getSessionMeta).mockImplementation(async () => ({
+      id: h.session.id,
+      agentKind: String(mocks.row?.agentKind ?? 'acp'),
+      workDir: '/work',
+      model: String(mocks.row?.model ?? 'acp-model'),
+      effort: 'high',
+      permissionMode: 'bypassPermissions',
+      fastMode: false,
+    } as never));
+
+    const manualSchedule = baseSchedule({ recurring: false, manual: true, modelGroup: 'group-recover' });
+    await expect(
+      runner.fire(manualSchedule, createFireContext({ runId: 'run-acp-recover-busy' })),
+    ).resolves.toMatchObject({ sessionId: h.session.id });
+
+    expect(recoverBoundModelGroup).toHaveBeenCalledExactlyOnceWith(
+      h.session.id,
+      'group-recover',
+      expect.any(AbortSignal),
+    );
+    expect(acquirePendingAgentSwitch).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(lockHeld).toBe(false);
+    expect(enqueuePrompt).toHaveBeenCalledTimes(1);
+    expect(notifier.notify).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'success' }),
+    );
+    expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      id: h.session.id,
+      model: 'deepseek-v4.1-flash',
+      providerId: 'opencode-go',
+    }));
   });
 });

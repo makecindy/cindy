@@ -2352,6 +2352,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
                 }
                 meta = lockedMeta;
                 row = lockedRow;
+                rememberOwnRoute(holder.boundRoute, row, false);
+                pendingSwitchBusy = false;
               }
               return null;
             }
@@ -2435,12 +2437,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
             providerId: heartbeatProviderId,
           }, { enqueuePrompt });
         }
-        if (pendingSwitchBusy && !selection) {
+        if (pendingSwitchBusy && !selection && !holder.releaseAgentSwitchLock) {
           try {
             const lease = await (schedule.model?.trim()
               ? this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal, undefined, true)
               : this.deps.acquirePendingAgentSwitch?.(sessionId, ctx.signal));
             holder.releaseAgentSwitchLock = typeof lease === 'function' ? lease : lease?.release;
+            pendingSwitchBusy = false;
             const [refreshedMeta, refreshedRow] = await Promise.all([
               this.deps.maker.getSessionMeta(sessionId).catch(() => null),
               this.runtime.getSessionRowSnapshot(sessionId),

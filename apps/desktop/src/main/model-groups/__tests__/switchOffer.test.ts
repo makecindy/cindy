@@ -1380,7 +1380,7 @@ describe('model group session bindings', () => {
       },
     );
     await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => currentRow,
       readDeferredChoice: store.read,
       commitUnchangedDeferredChoice: async (id, commit) => {
@@ -1810,7 +1810,7 @@ describe('model group session bindings', () => {
           }, id, current, turn),
         );
         const result = await runModelGroupBeforeSend({
-          commitRoutePick: () => {},
+          hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
           applySameEngineRoute,
           performCrossSwitch: (params) => performSessionAgentSwitch(switchDeps, {
             ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
@@ -1877,7 +1877,7 @@ describe('model group session bindings', () => {
     const writeSwitchNote = vi.fn(async () => {});
 
     const result = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({ ...row }),
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -1941,7 +1941,7 @@ describe('model group session bindings', () => {
     const applySameEngineRoute = vi.fn(async () => ({}));
     const performCrossSwitch = vi.fn(async () => ({ switched: true }));
     const result = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({ ...ROW, source: readOnlyLocal ? 'bot' : 'desktop', readOnlyLocal }),
       readDeferredChoice: store.read,
       resolveDeferredSelection: resolver.resolve,
@@ -1973,7 +1973,7 @@ describe('model group session bindings', () => {
       quotaWindows: async () => new Map(), scope: () => 'owner', now: () => NOW,
     });
     const send = runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
       resolveDeferredSelection: request => resolver.resolve(request),
       applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
@@ -2012,7 +2012,7 @@ describe('model group session bindings', () => {
     });
     const applySameEngineRoute = vi.fn(async () => ({}));
     const send = () => runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ROW, readDeferredChoice: store.read, clearDeferredChoice: store.clear,
       resolveDeferredSelection: resolver.resolve, applySameEngineRoute,
       performCrossSwitch: vi.fn(), evaluateTurnRouting: vi.fn(),
@@ -2043,7 +2043,7 @@ describe('model group session bindings', () => {
     bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({ ...CANDIDATES[0]!, accountId: 'first' }), 10);
     const bootstrapAccount = vi.fn();
     const result = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ROW,
       evaluateTurnRouting: async () => ({
         action: 'switch', selection, groupName: 'OpenAI', cause: 'preflight-unavailable',
@@ -2103,7 +2103,7 @@ describe('model group session bindings', () => {
     const pinLocalSource = vi.fn();
     const run = (sessionId: string, row: RunModelGroupBeforeSendSessionRow) =>
       runModelGroupBeforeSend({
-        commitRoutePick: () => {},
+        hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
         runAsOwner: runOutsideDeviceLinkInvokeContext,
         readSession: async () => row,
         evaluateTurnRouting: (sid, current, turn) => evaluateModelGroupBeforeSend({
@@ -2150,7 +2150,7 @@ describe('model group session bindings', () => {
     const readBotProfileModelGroup = vi.fn(async () => ({ type: 'route' as const, id: 'r1' }));
     const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'current-optimal' as const }));
     const run = () => runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({ source: 'bot', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
       readBotProfileModelGroup,
       evaluateTurnRouting,
@@ -2202,7 +2202,7 @@ describe('model group session bindings', () => {
     const performCrossSwitch = vi.fn(async () => ({ switched: false }));
 
     const applied = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({ ...ROW, agentDeviceId: null }),
       evaluateTurnRouting: async () => ({
         action: 'switch', cause: 'cache-expired', crossEngine: false, crossLocation: false,
@@ -2255,7 +2255,7 @@ describe('model group session bindings', () => {
       releaseForeignProviderGroup,
       applySameEngineRoute,
       performCrossSwitch,
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
     }, sessionId);
 
     expect(applied.switched).toBe(switched);
@@ -2300,7 +2300,7 @@ describe('model group session bindings', () => {
       evaluateTurnRouting: vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const })),
       applySameEngineRoute: vi.fn(async () => ({})),
       performCrossSwitch: vi.fn(async () => ({ switched: false })),
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
     }, sessionId);
 
     expect(applied).toEqual({ switched: false });
@@ -2326,7 +2326,7 @@ describe('model group session bindings', () => {
     }));
     const applySameEngineRoute = vi.fn(async () => ({}));
     const switched = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -2343,7 +2343,7 @@ describe('model group session bindings', () => {
 
     evaluateTurnRouting.mockClear();
     const skipped = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => null,
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -2360,7 +2360,7 @@ describe('model group session bindings', () => {
     const choiceRaw = JSON.stringify({ kind: 'route', selection: { type: 'route', id: 'r1' }, options: {} });
 
     const inherited = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'codex',
@@ -2416,7 +2416,7 @@ describe('model group session bindings', () => {
       trace: [],
     }));
     const explicit = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'codex',
@@ -2828,7 +2828,7 @@ describe('evaluateModelGroupBeforeSend', () => {
     const retireScheduledBaseline = vi.fn(async () => true);
 
     const scheduledResult = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => tempRow,
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -2839,7 +2839,7 @@ describe('evaluateModelGroupBeforeSend', () => {
     expect(retireScheduledBaseline).not.toHaveBeenCalled();
 
     const recovered = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => tempRow,
       evaluateTurnRouting,
       applySameEngineRoute,
@@ -2892,7 +2892,7 @@ describe('evaluateModelGroupBeforeSend', () => {
     });
     const retireScheduledBaseline = vi.fn(async () => true);
     const result = await runModelGroupBeforeSend({
-      commitRoutePick: () => {},
+      hasPendingCredentialSwitch: () => false, commitRoutePick: () => {},
       readSession: async () => ({
         source: 'desktop',
         agentKind: 'codex',

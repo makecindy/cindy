@@ -4233,6 +4233,7 @@ describe('maker SEND transaction', () => {
       applyPendingAgentSwitch: async (id, options) => {
         await applyPendingAgentSwitchIfIdle(switchDeps, id, options);
         await runModelGroupBeforeSend({
+          hasPendingCredentialSwitch: () => false,
           commitRoutePick: vi.fn(), readSession: async () => ({ ...profile, source: 'desktop', scheduledModelBaseline: null }),
           readDeferredChoice: store.read, evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
           resolveDeferredSelection: async () => ({ outcome: 'unavailable', groupName: 'coding', trace: [] }),
@@ -4321,6 +4322,7 @@ describe('maker SEND transaction', () => {
     const { deps } = createDeps({
       applyPendingAgentSwitch: async id => {
         await runModelGroupBeforeSend({
+          hasPendingCredentialSwitch: () => false,
           commitRoutePick: () => {},
           readSession: async () => ({ ...profile, source: 'bot', scheduledModelBaseline: null }),
           readDeferredChoice: store.read,

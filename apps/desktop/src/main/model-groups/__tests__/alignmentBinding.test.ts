@@ -70,6 +70,7 @@ function beforeSend(quotaAvailable: boolean, failedSwitch = false, remoteHostId?
     }, id, current, turn),
     applySameEngineRoute,
     performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    hasPendingCredentialSwitch: () => false,
     commitRoutePick: vi.fn(),
     writeSwitchNote,
     describeCause: (cause, detail) => describeModelGroupTurnSwitchCause(
@@ -281,7 +282,7 @@ describe('persisted alignment', () => {
         evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
           readBinding: readModelGroupBindingForDispatch, config: () => mixedConfig, now: () => now, candidateFacts,
         }, id, current, turn),
-        applySameEngineRoute, performCrossSwitch, commitRoutePick: vi.fn(), writeSwitchNote: vi.fn(async () => {}),
+        applySameEngineRoute, performCrossSwitch, hasPendingCredentialSwitch: () => false, commitRoutePick: vi.fn(), writeSwitchNote: vi.fn(async () => {}),
       }, move.sessionId);
       expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment', crossLocation: true } });
     }
@@ -333,7 +334,7 @@ describe('persisted alignment', () => {
       evaluateTurnRouting: (id, current, turn) => evaluateModelGroupBeforeSend({
         readBinding: readModelGroupBindingForDispatch, config: () => closedConfig, now: () => routingTime, candidateFacts,
       }, id, current, turn),
-      performCrossSwitch, applySameEngineRoute, commitRoutePick: vi.fn(),
+      performCrossSwitch, applySameEngineRoute, hasPendingCredentialSwitch: () => false, commitRoutePick: vi.fn(),
     };
     const currentTurn = await runModelGroupBeforeSend(sendPorts, 'running-old');
     expect(currentTurn).toMatchObject({ switched: false });

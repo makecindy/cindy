@@ -54,6 +54,7 @@ function open() {
   fx.db = () => client;
   const store = createSessionModelChoiceStore(() => client);
   const ports: RunModelGroupBeforeSendPorts = {
+    hasPendingCredentialSwitch: () => false,
     commitRoutePick: () => {},
     readSession: async () =>
       db

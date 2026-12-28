@@ -405,6 +405,7 @@ describe('sender-chosen steering into an active turn', () => {
       closeSessionForRebuild: async () => {},
       sendToAgent: async (id, _message, _createOpts, opts) => {
         await runModelGroupBeforeSend({
+          hasPendingCredentialSwitch: () => false,
           commitRoutePick: () => {},
           readSession: async () => ({ source: 'desktop', agentKind: 'pi', providerId: 'a', model }),
           readDeferredChoice: store.read, clearDeferredChoice: store.clear, resolveDeferredSelection: resolve,

@@ -264,6 +264,7 @@ async function setupHarness(t: test.TestContext, options: {
           return { effectiveModelId: model, effectiveProviderId: providerId };
         },
         performCrossSwitch: async () => assert.fail('unexpected engine switch'),
+        hasPendingCredentialSwitch: () => false,
         commitRoutePick: () => {},
       }, sessionId, { scheduled: true });
       switches.push(result.switched);

@@ -67,6 +67,7 @@ function makeDeferredPorts(overrides: Partial<RunModelGroupBeforeSendPorts> = {}
       effectiveProviderId: 'opencode-go',
     })),
     performCrossSwitch: vi.fn(async () => ({ switched: true })),
+    hasPendingCredentialSwitch: vi.fn(() => false),
     commitRoutePick: vi.fn(),
     ...overrides,
   };

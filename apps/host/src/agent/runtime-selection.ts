@@ -1384,6 +1384,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       {
         readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
         evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
+        hasPendingCredentialSwitch: (sid) => pendingCredentialSwitchService.has(sid),
         retireScheduledBaseline,
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
@@ -1465,8 +1466,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     isTurnRunning: isSessionInTurn,
     hasOpenTurn: sessionId => deps.inputQueue.isTurnRunning(sessionId),
     accounts: scheduledAccounts,
-    hasUserPick: sessionId => isUserPendingAgentSwitchIntent(pendingSwitches.get(sessionId)),
-    hasPendingRoute: sessionId => !!pendingSwitches.get(sessionId) || !!getPendingSessionRuntimeMutation(sessionId),
+    hasUserPick: sessionId => isUserPendingAgentSwitchIntent(pendingSwitches.get(sessionId))
+      || pendingCredentialSwitchService.has(sessionId),
+    hasPendingRoute: sessionId => !!pendingSwitches.get(sessionId)
+      || !!getPendingSessionRuntimeMutation(sessionId)
+      || pendingCredentialSwitchService.has(sessionId),
     resolveSelection: createScheduledModelSelectionResolver({
       readRemoteProviders: readUsableAgentDeviceProviders,
       readSshCodexProviders: async () => throwRemoteTargetUnavailable('ssh', REMOTE_EXECUTION_UNSUPPORTED),

@@ -85,7 +85,7 @@ export interface RunModelGroupBeforeSendPorts {
     turn: ModelGroupTurnContext,
   ): Promise<ModelGroupTurnDecision>;
   readDeferredChoice?(sessionId: string): Promise<StoredSessionModelChoice | null>;
-  hasPendingCredentialSwitch?(sessionId: string): boolean;
+  hasPendingCredentialSwitch(sessionId: string): boolean;
   clearDeferredChoice?(sessionId: string, expected: string): Promise<boolean>;
   restoreScheduledBaseline?(sessionId: string): Promise<void>;
   retireScheduledBaseline?(
@@ -254,7 +254,7 @@ export async function runModelGroupBeforeSend(
     const baselineConflict = () => new ScheduledModelSelectionBusyError('Scheduled model selection changed during source recovery');
     if (expectedBaseline !== undefined && expectedBaseline !== row?.scheduledModelBaseline) throw baselineConflict();
     if (options.signal?.aborted) return { switched: false };
-    if (options.scheduled && ports.hasPendingCredentialSwitch?.(sessionId)) {
+    if (options.scheduled && ports.hasPendingCredentialSwitch(sessionId)) {
       throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for pending credential switch');
     }
     const binding = ports.resolveDeferredSelection || restoringDisabledBaseline || (options.forceCurrentUnavailable && row?.scheduledModelBaseline)
