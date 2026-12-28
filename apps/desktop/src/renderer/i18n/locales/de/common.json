@@ -11826,7 +11826,17 @@
         "anonymousAuthor": "Anonymer Benutzer",
         "noReviews": "Noch keine Bewertungen",
         "publicName": "Wird als {{name}} veröffentlicht",
-        "signIn": "Melde dich an, um dieses Plugin zu bewerten."
+        "signIn": "Melde dich an, um dieses Plugin zu bewerten.",
+        "mood1": "Nichts für mich",
+        "mood2": "Ausbaufähig",
+        "mood3": "Ganz okay",
+        "mood4": "Richtig gut",
+        "mood5": "Großartig",
+        "prompt1": "Was hat nicht funktioniert oder dich ausgebremst?",
+        "prompt2": "Was lief holprig oder sollte verbessert werden?",
+        "prompt3": "Insgesamt solide — was könnte noch besser sein?",
+        "prompt4": "Was hat dir gefallen und was fehlt dir noch?",
+        "prompt5": "Wie nutzt du es am liebsten?"
       },
       "usage": {
         "downloadExplanation": "Kumulierte Anfragen nach Download-URLs. Jede erfolgreich ausgegebene Paket-URL zählt einmal, einschließlich Updates, Neuinstallationen und erneuter Versuche, die eine neue URL anfordern. Dies ist keine Zählung abgeschlossener Installationen.",

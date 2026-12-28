@@ -11935,7 +11935,17 @@
         "anonymousAuthor": "Utilizador anónimo",
         "noReviews": "Ainda não há avaliações",
         "publicName": "Será publicado como {{name}}",
-        "signIn": "Inicie sessão para avaliar este plugin."
+        "signIn": "Inicie sessão para avaliar este plugin.",
+        "mood1": "Não gostei",
+        "mood2": "A melhorar",
+        "mood3": "Razoável",
+        "mood4": "Muito bom",
+        "mood5": "Excelente",
+        "prompt1": "O que correu mal ou dificultou a utilização?",
+        "prompt2": "O que pareceu menos fluido ou podia funcionar melhor?",
+        "prompt3": "No geral está bem — o que o tornaria ainda melhor?",
+        "prompt4": "O que mais se destacou e o que gostarias de ver a seguir?",
+        "prompt5": "Qual é a tua forma favorita de o utilizar?"
       },
       "usage": {
         "downloadExplanation": "Pedidos acumulados de URL de transferência. Cada URL de pacote emitido com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitem um novo URL. Não é uma contagem de instalações concluídas.",

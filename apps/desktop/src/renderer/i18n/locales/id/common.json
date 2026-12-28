@@ -11809,7 +11809,17 @@
         "anonymousAuthor": "Pengguna anonim",
         "noReviews": "Belum ada ulasan",
         "publicName": "Akan ditampilkan secara publik atas nama {{name}}",
-        "signIn": "Masuk untuk mengulas Plugin ini."
+        "signIn": "Masuk untuk mengulas Plugin ini.",
+        "mood1": "Kurang cocok",
+        "mood2": "Perlu perbaikan",
+        "mood3": "Cukup oke",
+        "mood4": "Sangat bagus",
+        "mood5": "Luar biasa",
+        "prompt1": "Apa yang bermasalah atau menghambatmu?",
+        "prompt2": "Bagian mana yang kurang nyaman atau perlu diperbaiki?",
+        "prompt3": "Secara umum cukup baik — apa yang bisa dibuat lebih baik?",
+        "prompt4": "Apa yang paling kamu suka, dan apa lagi yang kamu harapkan?",
+        "prompt5": "Apa cara favoritmu menggunakan plugin ini?"
       },
       "usage": {
         "downloadExplanation": "Jumlah permintaan URL unduhan kumulatif: dihitung sekali setiap URL paket berhasil diterbitkan, termasuk pembaruan, pemasangan ulang, dan percobaan ulang yang meminta URL baru. Ini bukan jumlah pemasangan yang berhasil.",
