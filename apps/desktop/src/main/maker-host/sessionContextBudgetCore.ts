@@ -3,9 +3,12 @@ import type { AgentKind, Catalog } from '@cindy/model-providers';
 
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
-import { findContextWindowModels, resolveConfiguredContextWindowValue, resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
+import {
+  resolveConfiguredContextWindowValue,
+  resolveConfiguredMaxEffectiveWindow,
+  resolveRouteContextWindowBounds,
+} from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
-import { resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
 import { readModelCompactionPct, readModelContextLimit } from './model-context-limit-store.js';
 import type { ModelContextProviderResolver } from './routeModelEfforts.js';
 
@@ -164,7 +167,9 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       input.catalog, input.agent, input.providerId, input.modelId,
     );
     const bounds = resolveRouteContextWindowBounds(input.catalog, input.agent, source, input.modelId);
-    const modelLimit = source ? readModelContextLimit(input.agent, source, input.modelId) : null;
+    const rawModelLimit = source ? readModelContextLimit(input.agent, source, input.modelId) : null;
+    const modelLimit = typeof rawModelLimit === 'number' && Number.isFinite(rawModelLimit) && rawModelLimit > 0
+      ? Math.round(rawModelLimit) : null;
     const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
       ? Math.round(input.budget) : null;
     return {
@@ -174,12 +179,15 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       defaultEffectiveWindow: resolveConfiguredContextWindow(
         input.catalog, input.agent, source, input.modelId, null,
       ),
-      maxEffectiveWindow: resolveVerifiedContextWindow(
-        input.catalog, input.agent, source, input.modelId, Number.MAX_SAFE_INTEGER,
-      ),
+      maxEffectiveWindow: resolveConfiguredMaxEffectiveWindow({
+        catalog: input.catalog,
+        agent: input.agent,
+        sourceProviderId: source,
+        modelId: input.modelId,
+        modelLimit,
+      }),
       effectiveWindowsReported: true,
-      modelLimit: typeof modelLimit === 'number' && Number.isFinite(modelLimit) && modelLimit > 0
-        ? modelLimit : null,
+      modelLimit,
       budget,
       budgetCustomized: input.budgetCustomized === true,
     };

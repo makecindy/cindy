@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Catalog } from '@cindy/model-providers';
+import { buildUserProvider, type Catalog, type CustomProviderConfig } from '@cindy/model-providers';
+import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
+import { projectSessionContextWindow } from '../../maker-ipc/sessionContextWindowControl.js';
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-session-budget-core-'));
 
@@ -136,5 +138,133 @@ describe('sessionContextBudgetCore shared provider overrides', () => {
         TEST_CATALOG, 'claude-code', 'anthropic', 'claude-opus-4-7', 2_000_000, undefined, { ignoreHostModelLimit: true },
       ),
     ).toBe(1_000_000);
+  });
+
+  it('keeps a custom user provider modelLimit effective across rediscovery and projects consistent session bounds', () => {
+    const budget = createSessionContextBudget({
+      resolveContextProviderId: (_catalog, _agent, providerId) => providerId ?? null,
+      readSessionContextWindowBudget: () => null,
+      logger: { warn: vi.fn() },
+    });
+    const modelId = 'Qwen3.8-FN-NVFP4-DQ6_K';
+    const buildBasaltCatalog = (declaredWindow: number): Pick<Catalog, 'providers'> => {
+      const config: CustomProviderConfig = {
+        id: 'basalt',
+        name: 'Basalt',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            wireProtocol: 'openai-chat',
+            models: [{ id: modelId, name: modelId, contextWindow: declaredWindow }],
+          },
+        },
+      };
+      return { providers: [buildUserProvider(config)] };
+    };
+
+    writeModelContextLimit('pi', 'basalt', modelId, 524_288);
+    const initialCatalog = buildBasaltCatalog(262_144);
+    expect(initialCatalog.providers[0]!.models.pi![0]!.contextWindowVerified).toBe(true);
+    expect(budget.resolveConfiguredContextWindow(initialCatalog, 'pi', 'basalt', modelId)).toBe(524_288);
+    expect(budget.resolveConfiguredContextWindow(initialCatalog, 'pi', 'basalt', modelId, null, 'required')).toBe(524_288);
+    expect(budget.resolveConfiguredContextWindow(initialCatalog, 'pi', 'basalt', modelId, 300_000)).toBe(300_000);
+    expect(budget.resolveConfiguredContextWindow(initialCatalog, 'pi', 'basalt', modelId, 700_000)).toBe(524_288);
+    expect(
+      budget.resolveConfiguredContextWindow(
+        initialCatalog, 'pi', 'basalt', modelId, 524_288, undefined, { ignoreHostModelLimit: true },
+      ),
+    ).toBe(262_144);
+
+    const bounds = budget.resolveSessionContextWindowBounds({
+      catalog: initialCatalog,
+      agent: 'pi',
+      providerId: 'basalt',
+      modelId,
+      budget: 300_000,
+      budgetCustomized: true,
+    });
+    expect(bounds).toMatchObject({
+      providerId: 'basalt',
+      defaultWindow: 262_144,
+      maxWindow: 262_144,
+      defaultEffectiveWindow: 524_288,
+      maxEffectiveWindow: 524_288,
+      modelLimit: 524_288,
+      budget: 300_000,
+      budgetCustomized: true,
+    });
+    const projected = projectSessionContextWindow({
+      agent: 'pi',
+      providerId: 'basalt',
+      modelId,
+      bounds,
+      compactionPercent: null,
+    });
+    expect(projected).toMatchObject({
+      available: true,
+      defaultWindow: 524_288,
+      maxWindow: 524_288,
+      currentWindow: 300_000,
+      customized: true,
+    });
+
+    const rediscoveredCatalog = buildBasaltCatalog(262_144);
+    expect(budget.resolveConfiguredContextWindow(rediscoveredCatalog, 'pi', 'basalt', modelId)).toBe(524_288);
+    expect(budget.resolveConfiguredContextWindow(rediscoveredCatalog, 'pi', 'basalt', modelId, 300_000)).toBe(300_000);
+    expect(
+      budget.resolveSessionContextWindowBounds({
+        catalog: rediscoveredCatalog,
+        agent: 'pi',
+        providerId: 'basalt',
+        modelId,
+      }),
+    ).toMatchObject({
+      defaultEffectiveWindow: 524_288,
+      maxEffectiveWindow: 524_288,
+      modelLimit: 524_288,
+    });
+  });
+
+  it('keeps builtin, organization, managed llama-cpp, and subscription account providers capped at declared limits', () => {
+    const budget = createSessionContextBudget({
+      resolveContextProviderId: (_catalog, _agent, providerId) => providerId ?? null,
+      readSessionContextWindowBudget: () => null,
+      logger: { warn: vi.fn() },
+    });
+    const modelId = 'Qwen3.8-FN-NVFP4-DQ6_K';
+    const row = {
+      id: modelId,
+      name: modelId,
+      contextWindow: 262_144,
+      contextWindowVerified: true,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const providers = [
+      { id: 'xd', name: 'XD', source: 'builtin', auth: { method: 'apiKey' }, agents: ['pi'], routing: { pi: {} }, models: { pi: [row] } },
+      { id: 'org-1', name: 'Org', source: 'organization', auth: { method: 'apiKey' }, agents: ['pi'], routing: { pi: {} }, models: { pi: [row] } },
+      { id: MANAGED_LLAMACPP_PROVIDER_ID, name: 'llama.cpp', source: 'user', auth: { method: 'none' }, agents: ['pi'], routing: { pi: {} }, models: { pi: [row] } },
+      { id: 'codex-extra', name: 'ChatGPT #2', source: 'user', auth: { method: 'oauth', native: 'codex' }, agents: ['pi'], routing: { pi: {} }, models: { pi: [row] } },
+    ] as unknown as Catalog['providers'];
+    const catalog: Pick<Catalog, 'providers'> = { providers };
+
+    for (const entry of providers) {
+      writeModelContextLimit('pi', entry.id, modelId, 524_288);
+      expect(budget.resolveConfiguredContextWindow(catalog, 'pi', entry.id, modelId)).toBe(262_144);
+      expect(budget.resolveConfiguredContextWindow(catalog, 'pi', entry.id, modelId, 300_000)).toBe(262_144);
+      expect(
+        budget.resolveSessionContextWindowBounds({
+          catalog,
+          agent: 'pi',
+          providerId: entry.id,
+          modelId,
+        }),
+      ).toMatchObject({
+        defaultEffectiveWindow: 262_144,
+        maxEffectiveWindow: 262_144,
+        modelLimit: 524_288,
+      });
+    }
   });
 });
