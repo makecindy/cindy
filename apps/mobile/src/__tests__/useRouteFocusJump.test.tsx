@@ -3,13 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileQuestionJumpOutcome } from '../session/useMobileQuestionJump';
-import { ROUTE_FOCUS_HISTORY_WAIT_MS, useRouteFocusJump, type RouteFocusStep } from '../session/useRouteFocusJump';
+import { ROUTE_FOCUS_HISTORY_WAIT_MS, ROUTE_FOCUS_LEGACY_DEADLINE_MS, useRouteFocusJump, type RouteFocusStep } from '../session/useRouteFocusJump';
 
 type Props = Parameters<typeof useRouteFocusJump>[0];
 
 let root: Root;
 let host: HTMLDivElement;
-let latest: { step: RouteFocusStep; cancel: () => void };
+let latest: { step: RouteFocusStep; cancel: () => void; finishLegacy: (outcome: string) => void };
 
 function Probe(props: Props) {
   latest = useRouteFocusJump(props);
@@ -29,7 +29,7 @@ afterEach(() => {
 
 function harness(outcomes: MobileQuestionJumpOutcome[] = ['focused']) {
   const jump = vi.fn(async () => outcomes.shift() ?? 'focused');
-  const calls = { jump, cancelJump: vi.fn(), onUnavailable: vi.fn() };
+  const calls = { jump, cancelJump: vi.fn(), onUnavailable: vi.fn(), onLegacyTimeout: vi.fn() };
   let props: Props = {
     focusKey: 's1:early:1', clientId: 'early', inTimeline: false, historyReady: false, historyFailed: false, active: true,
     ...calls,
@@ -83,6 +83,28 @@ describe('opening a linked message before the history is ready', () => {
     expect(latest.step).toBe('legacy');
     await render({ historyReady: true });
     expect(calls.jump).not.toHaveBeenCalled();
+  });
+
+  it('tells the user it could not locate the message when the old lookup gets no answer in time, and ignores a late answer', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    expect(latest.step).toBe('legacy');
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS - 1); });
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(calls.onLegacyTimeout).toHaveBeenCalledOnce();
+    expect(latest.step).toBe('expired');
+    act(() => latest.finishLegacy('focused'));
+    expect(latest.step).toBe('expired');
+  });
+
+  it('stops the old-lookup deadline once that lookup ends with a result', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    act(() => latest.finishLegacy('notFound'));
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    expect(latest.step).toBe('done');
   });
 
   it('gives up quietly once the user sends or scrolls, and never jumps later', async () => {

@@ -112,6 +112,7 @@ import { SharedTaskEndedState } from '@/session/SharedTaskEndedState';
 import { useSessionResourceCards } from '@/session/useSessionResourceCards';
 import { SessionResourceCards } from '@/session/SessionResourceCards';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   cancelSideChatOutboxRecords,
@@ -1072,7 +1073,7 @@ import { showActionMenu, usesSystemActionMenu } from '@/platform/chrome';
 import { ChatFileChipMenuSheet } from '@/session/ChatFileChipMenuSheet';
 import { MessageDeleteMenu } from '@/session/MessageDeleteMenu';
 import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
-import { SessionTransientNotice, type SessionTransientNoticeValue } from '@/session/SessionTransientNotice';
+import { SESSION_TRANSIENT_NOTICE_READ_MS, SessionTransientNotice, type SessionTransientNoticeValue } from '@/session/SessionTransientNotice';
 import { formatLocalizedSeconds } from '@/session/sessionDurationFormat';
 import {
   chatFileChipMenuRows,
@@ -5906,7 +5907,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     },
     syncHistory: () => requestSync({ reason: 'manual', replaceMessages: true }),
     onFocus: clientId => { setSearchOpen(false); jumpToMessage(clientId); },
-    onNotFound: () => setError(t('session.screen.locateMessageNotFound')),
+    onNotFound: () => showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS),
     onError: error => setError(formatRemoteError(error)),
   });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
@@ -5990,10 +5991,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     active: creationScreenFocused,
     jump: jumpToQuestion,
     cancelJump: questionReading.cancelJump,
-    onUnavailable: () => setError(t('session.screen.locateMessageNotFound')),
+    onUnavailable: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),
+    onLegacyTimeout: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),
   });
   const routeFocusStep = routeFocusJump.step;
   const cancelRouteFocusJump = routeFocusJump.cancel;
+  const finishLegacyRouteFocus = routeFocusJump.finishLegacy;
 
   useEffect(() => {
     if (detachedReading) return;
@@ -6005,7 +6008,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
 
     const existingItemKey = findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId);
-    if (routeFocusStep === 'cancelled' || (!existingItemKey && routeFocusStep !== 'legacy')) return;
+    if (routeFocusStep === 'cancelled' || routeFocusStep === 'expired' || (!existingItemKey && routeFocusStep !== 'legacy')) return;
     if (existingItemKey) {
       if (appliedRouteFocusKeyRef.current !== routeFocusKey) {
         appliedRouteFocusKeyRef.current = routeFocusKey;
@@ -6042,7 +6045,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (historyView.view.getSnapshot().ready) {
           const target = list.find((row) => row.clientId === routeFocusClientId);
           const found = target ? await historyView.view.locate(target.clientId, target.createdAt) : null;
-          if (!found && !cancelled) setError(t('session.screen.locateMessageNotFound'));
+          if (cancelled) return;
+          if (!found) showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS);
+          finishLegacyRouteFocus(found ? 'focused' : 'notFound');
           return;
         }
         remoteSessionStore.mergeMessages(
@@ -6051,11 +6056,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           { authority: messageAuthority },
         );
         if (!Array.isArray(list) || list.length === 0) {
-          setError(t('session.screen.locateMessageNotFound'));
+          showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS);
+          finishLegacyRouteFocus('notFound');
           return;
         }
         appliedRouteFocusKeyRef.current = routeFocusKey;
         setRouteFocusedClientId(routeFocusClientId);
+        finishLegacyRouteFocus('focused');
       })
       .catch(async (err) => {
         if (cancelled) return;
@@ -6068,14 +6075,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           await requestSync({ reason: 'manual', replaceMessages: true });
           return;
         }
+        if (classifySyncErrorCode(err) === 'SYNC_NOT_FOUND') {
+          showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS);
+          finishLegacyRouteFocus('notFound');
+          return;
+        }
         setError(formatRemoteError(err));
+        finishLegacyRouteFocus('failed');
       });
 
     return () => {
       cancelled = true;
       releasePendingRouteFocusLookup();
     };
-  }, [detachedReading, deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, routeFocusStep, sessionId]);
+  }, [detachedReading, deviceId, finishLegacyRouteFocus, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, routeFocusStep, sessionId]);
 
   useEffect(() => {
     if (!routeFocusedItemKey || !routeFocusKey) return;
@@ -9592,9 +9605,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const [transientNotice, setTransientNotice] = useState<SessionTransientNoticeValue | null>(null);
   const transientNoticeSeqRef = useRef(0);
-  const showTransientNotice = useCallback((message: string) => {
+  const showTransientNotice = useCallback((message: string, durationMs?: number) => {
     transientNoticeSeqRef.current += 1;
-    setTransientNotice({ id: transientNoticeSeqRef.current, message });
+    setTransientNotice({ id: transientNoticeSeqRef.current, message, ...(durationMs ? { durationMs } : {}) });
   }, []);
   const replyReadAloud = useMobileReplyReadAloud({
     deviceId, sessionId, botId: companionChat ? companionDisplay?.ref.id : undefined,

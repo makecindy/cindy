@@ -450,6 +450,7 @@
     "localStorageFull": "Le stockage local de Cindy sur ce téléphone est plein : le message n'a pas pu être enregistré. Veuillez réessayer.",
     "commandWaitsForSession": "La tâche est encore en cours de création : cette commande nécessite que la tâche soit prête. Veuillez réessayer dans un instant.",
     "locateMessageNotFound": "Impossible de trouver le message à atteindre.",
+    "locateMessageTimedOut": "Impossible de localiser le message pour le moment. Réessayez.",
     "shareNoLocalImage": "Impossible d'obtenir le fichier image local",
     "shareFailedTitle": "Échec du partage",
     "shareImageFailed": "Impossible de créer ou d'ouvrir l'image de partage. Veuillez réessayer.",

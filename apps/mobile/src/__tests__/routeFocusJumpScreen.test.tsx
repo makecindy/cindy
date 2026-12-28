@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMessage } from '../session/types';
 import { useMobileQuestionJump, useMobileQuestionReading } from '../session/useMobileQuestionJump';
 import { useRouteFocusJump, type RouteFocusStep } from '../session/useRouteFocusJump';
+import { readFileSync } from 'node:fs';
 
 const row = (id: string, seconds: number): RemoteMessage => ({
   id: `row-${id}`, clientId: id, sessionId: 'session', role: 'user', content: 'A question',
@@ -36,6 +37,7 @@ function world(around: (sessionId: string, clientId: string) => Promise<RemoteMe
     onNotFound: vi.fn(),
     onError: vi.fn(),
     onUnavailable: vi.fn(),
+    onLegacyTimeout: vi.fn(),
     step: 'idle' as RouteFocusStep,
     cancel: () => {},
   };
@@ -61,7 +63,8 @@ function Screen({ w, focused, waitMs }: { w: World; focused: boolean; waitMs?: n
   const routeFocus = useRouteFocusJump({
     focusKey: routeFocusKey, clientId: 'early', inTimeline: false,
     historyReady: snapshot.ready, historyFailed: snapshot.error != null, active: focused,
-    jump, cancelJump: reading.cancelJump, onUnavailable: w.onUnavailable, retryMs: 20, waitMs,
+    jump, cancelJump: reading.cancelJump, onUnavailable: w.onUnavailable, onLegacyTimeout: w.onLegacyTimeout,
+    retryMs: 20, waitMs, legacyMs: 300,
   });
   w.step = routeFocus.step;
   w.cancel = routeFocus.cancel;
@@ -118,20 +121,32 @@ describe('opening an early-message link right after the app starts', () => {
     expect(w.step).toBe('done');
   });
 
-  it('hands over to the old lookup, which always ends with a jump or a notice, when the page never becomes current', async () => {
+  it('ends with a could-not-locate notice when the page never becomes current and the old lookup gets nowhere', async () => {
     const w = world(async () => [early, successor]);
     await show(w, true, 300);
     await act(async () => { await w.tail.refresh(); });
-    await vi.waitFor(() => expect(w.step).toBe('legacy'), { timeout: 3_000 });
+    await vi.waitFor(() => expect(w.onLegacyTimeout).toHaveBeenCalledOnce(), { timeout: 3_000 });
+    expect(w.step).toBe('expired');
     expect(w.onFocus).not.toHaveBeenCalled();
+    expect(w.onNotFound).not.toHaveBeenCalled();
   });
 
-  it('hands over to the old lookup when the computer never answers', async () => {
+  it('ends with a could-not-locate notice when the computer never answers', async () => {
     const w = world(() => new Promise<RemoteMessage[]>(() => {}));
     w.screenFocusEffectRan.current = true;
     await show(w, true, 300);
     await act(async () => { await w.tail.refresh(); });
-    await vi.waitFor(() => expect(w.step).toBe('legacy'), { timeout: 3_000 });
+    await vi.waitFor(() => expect(w.onLegacyTimeout).toHaveBeenCalledOnce(), { timeout: 3_000 });
+    expect(w.step).toBe('expired');
+    expect(w.onFocus).not.toHaveBeenCalled();
+  });
+
+  it('shows not-found as a notice that stays readable instead of a sync failure, for links and my questions alike', () => {
+    const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+    expect(screen).toContain("onNotFound: () => showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS),");
+    expect(screen).toContain("onLegacyTimeout: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),");
+    expect(screen).not.toContain("setError(t('session.screen.locateMessageNotFound'))");
+    expect(readFileSync('src/session/SessionTransientNotice.tsx', 'utf8')).toContain('export const SESSION_TRANSIENT_NOTICE_READ_MS = 3000;');
   });
 
   it('only gives up when the user acts, not when the list scrolls itself or the layout changes', async () => {

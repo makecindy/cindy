@@ -452,6 +452,7 @@
     "localStorageFull": "O armazenamento local do Cindy neste celular está cheio, então não foi possível salvar a mensagem. Tente novamente.",
     "commandWaitsForSession": "A tarefa ainda está sendo criada — este comando precisa que a tarefa esteja pronta. Tente novamente em instantes.",
     "locateMessageNotFound": "Não foi possível encontrar a mensagem para navegar até ela.",
+    "locateMessageTimedOut": "Não foi possível localizar a mensagem agora. Tente novamente.",
     "shareNoLocalImage": "Não foi possível obter o arquivo de imagem local",
     "shareFailedTitle": "Falha ao compartilhar",
     "shareImageFailed": "Não foi possível criar ou abrir a imagem de compartilhamento. Tente novamente.",

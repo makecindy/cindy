@@ -449,6 +449,7 @@
     "localStorageFull": "このスマートフォン上の Cindy のローカルストレージがいっぱいのため、メッセージを保存できませんでした。もう一度お試しください。",
     "commandWaitsForSession": "タスクの作成中です。このコマンドはタスクの準備が必要なため、少し待ってから送信してください。",
     "locateMessageNotFound": "移動先のメッセージが見つかりませんでした。",
+    "locateMessageTimedOut": "今はメッセージの位置を特定できません。もう一度お試しください。",
     "shareNoLocalImage": "ローカルの画像ファイルを取得できませんでした",
     "shareFailedTitle": "共有に失敗しました",
     "shareImageFailed": "共有画像を生成または開けませんでした。もう一度お試しください。",
