@@ -9,6 +9,44 @@ function render(...chunks: string[]): string {
 }
 
 describe('AnsiTerminalBuffer control strings', () => {
+  it('continues a split color sequence after reconnecting to the same terminal', () => {
+    const buffer = new AnsiTerminalBuffer();
+    buffer.append('\x1b[31');
+    buffer.resetInputMode();
+    buffer.append('mred');
+    expect(buffer.snapshot().lines[0]?.spans).toMatchObject([{ text: 'red', tone: 'red' }]);
+  });
+
+  it.each([
+    ['prefix', '\x1b', ']0;title\x07'],
+    ['title', '\x1b]0;ti', 'tle\x07'],
+  ])('keeps an OSC title hidden across a reconnect during its %s', (_, before, after) => {
+    const buffer = new AnsiTerminalBuffer();
+    buffer.append('a' + before);
+    buffer.resetInputMode();
+    buffer.append(after + 'b');
+    expect(buffer.plainText()).toBe('ab');
+  });
+
+  it('forgets the previous paste mode but completes a pending mode change after reconnect', () => {
+    const buffer = new AnsiTerminalBuffer();
+    buffer.append('\x1b[?2004h\x1b[?2004');
+    expect(buffer.bracketedPaste).toBe(true);
+    buffer.resetInputMode();
+    expect(buffer.bracketedPaste).toBe(false);
+    buffer.append('h');
+    expect(buffer.bracketedPaste).toBe(true);
+    expect(buffer.plainText()).toBe('');
+  });
+
+  it.each(['clear', 'resetAll'] as const)('discards a pending color sequence on %s', (reset) => {
+    const buffer = new AnsiTerminalBuffer();
+    buffer.append('\x1b[31');
+    buffer[reset]();
+    buffer.append('mred');
+    expect(buffer.snapshot().lines[0]?.spans).toMatchObject([{ text: 'mred', tone: 'default' }]);
+  });
+
   it('distinguishes a screen clear from a terminal reset when tracking paste mode', () => {
     const buffer = new AnsiTerminalBuffer();
     for (const reset of ['\x1bc', '\x1b[!p', '\x1b[?2004;1l']) {

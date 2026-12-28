@@ -310,7 +310,6 @@ export class AnsiTerminalBuffer {
 
   resetInputMode(): void {
     this.pasteEnabled = false;
-    this.pendingEscape = '';
   }
 
   resetAll(): void {
