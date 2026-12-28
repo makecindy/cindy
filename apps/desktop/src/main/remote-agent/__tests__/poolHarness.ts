@@ -37,6 +37,7 @@ import { writeMessageRow, type MessageWriteBody, type MessageWriteOptions } from
 import { messages, sessions } from '../../localDb/schema';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
+import { isParkedHistoryStartFailure } from '../../provider-group/failurePolicy';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { enterImBootstrapSession } from '../../maker-ipc/imStartupDiagnostics';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
@@ -150,7 +151,8 @@ function compileRegisterPart(startAt: string, endAt: string, wrap: (source: stri
 }
 const compiledBootstrap = compileRegisterPart('  async function bootstrapSession(', '  installLocalAgentVisibleSessionHost(', source =>
   `${source}
-return (opts, assertCurrent, reconnect) => bootstrapSession(opts, assertCurrent, false, reconnect);`);
+return (opts, assertCurrent, reconnect, nativeHistoryResume = false) =>
+  bootstrapSession(opts, assertCurrent, nativeHistoryResume, reconnect);`);
 const compiledCapture = compileRegisterPart('  const captureSharedReconnectRecovery:', '  async function sendUserMessageWithAwaitedGitBaseline(', source =>
   `${source}
 return captureSharedReconnectRecovery;`);
@@ -345,7 +347,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
-    enterImBootstrapSession,
+    enterImBootstrapSession, isParkedHistoryStartFailure,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
     getDeviceLinkInvokeContext, CREATE_SESSION_AND_ENQUEUE_CHANNEL, admitMobileBoundByokSelection,

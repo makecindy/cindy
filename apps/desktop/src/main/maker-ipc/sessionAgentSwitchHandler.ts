@@ -419,7 +419,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     model: string;
     thinking: boolean;
   }): void;
-  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: boolean; assertCurrent?: () => void }): Promise<void>;
+  bootstrapSwitchedSession(sessionId: string, opts?: { thinkingEnabled?: boolean; nativeHistoryResume?: NativeHistoryResume; assertCurrent?: () => void }): Promise<void>;
   withCloseSuppressed<T>(sessionId: string, fn: () => Promise<T>): Promise<T>;
   pendingSwitches?: PendingAgentSwitchRegistry;
   onPendingSwitchChanged?(
@@ -1071,17 +1071,19 @@ async function switchCompanionRecall(
   } : {};
 }
 
+export type NativeHistoryResume = boolean | 'parked';
+
 function bootstrapSwitchedSessionWithThinking(
   deps: MakerSessionAgentSwitchHandlerDeps,
   sessionId: string,
   thinkingEnabled: boolean | undefined,
-  nativeHistoryResume = false,
+  nativeHistoryResume: NativeHistoryResume = false,
   assertCurrent?: () => void,
 ): Promise<void> {
   if (nativeHistoryResume) {
     return deps.bootstrapSwitchedSession(sessionId, {
       thinkingEnabled,
-      nativeHistoryResume: true,
+      nativeHistoryResume,
       ...(assertCurrent ? { assertCurrent } : {}),
     });
   }
@@ -2216,8 +2218,10 @@ export async function performSessionAgentSwitch(
     let retryPending = false;
     if ((toDbKind !== 'acp' || parked) && !nativeBootstrapReady && (relocatedNativeId || parked || !params.skipBootstrap)) {
       assertSwitchCurrent();
+      const remoteClaude = toDbKind === 'cc' && !!targetAgentDeviceId;
+      const parkedHistory = parked && toDbKind !== 'acp' && !remoteClaude ? 'parked' : false;
       try {
-        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, !!relocatedNativeId, switchWriteAdmission?.assertCurrent);
+        await bootstrapSwitchedSessionWithThinking(deps, sessionId, thinkingEnabled, relocatedNativeId ? true : parkedHistory, switchWriteAdmission?.assertCurrent);
         if (rebuildingRoute) assertTransferCurrent();
         if (relocatedNativeId && deps.getLiveSession(sessionId)?.sdkSessionId !== relocatedNativeId) {
           throw new Error('Native history resume did not restore the transferred session');

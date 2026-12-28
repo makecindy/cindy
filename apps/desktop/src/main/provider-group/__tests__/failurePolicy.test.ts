@@ -9,6 +9,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import {
   decideProviderGroupFailure,
   describeProviderGroupFailure,
+  isParkedHistoryStartFailure,
   mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
@@ -355,6 +356,27 @@ describe('describeProviderGroupFailure', () => {
       code: 'REMOTE_AGENT_BUSY', reason: 'remote_agent_closed', errorStatus: 503,
     });
     expect(JSON.stringify(described)).not.toContain('secret');
+  });
+});
+
+describe('isParkedHistoryStartFailure', () => {
+  it.each([
+    'Failed to resume Codex thread: Error: no rollout found for thread id 019c0000-0000-7000-8000-000000000001',
+    'Native Pi history is unavailable; refusing an empty replacement',
+    'Native history resume did not restore the transferred session',
+    '[REMOTE_AGENT_HISTORY_UNAVAILABLE] The original conversation could not be resumed.',
+  ])('rebuilds the conversation instead of blaming the account: %s', message => {
+    expect(isParkedHistoryStartFailure(new Error(message))).toBe(true);
+  });
+
+  it.each([
+    "You've hit your usage limit",
+    'authentication_failed',
+    '[REMOTE_AGENT_DEVICE_UNREACHABLE] offline',
+    '[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage_limit_reached',
+    PROVIDER_GROUP_SUPERSEDED_ERROR,
+  ])('leaves account and connection failures to the usual recovery: %s', message => {
+    expect(isParkedHistoryStartFailure(new Error(message))).toBe(false);
   });
 });
 

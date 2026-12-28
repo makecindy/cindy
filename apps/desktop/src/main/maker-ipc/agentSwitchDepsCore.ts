@@ -9,7 +9,7 @@ import { setThinkingEnabledInMemory } from '../maker-host/newMakerDefaultsCache.
 import { MAKER_PUSH } from './channels.js';
 import { lookupVerifiedContextWindow } from './contextOverflowRollover.js';
 import { describeErrorChain } from '../utils/errorChain.js';
-import type { MakerSessionAgentSwitchHandlerDeps } from './sessionAgentSwitchHandler.js';
+import type { MakerSessionAgentSwitchHandlerDeps, NativeHistoryResume } from './sessionAgentSwitchHandler.js';
 
 type SwitchDeps = MakerSessionAgentSwitchHandlerDeps;
 type ResolveConfiguredContextWindow = typeof import('../maker-host/model-context-settings.js').resolveConfiguredContextWindow;
@@ -116,7 +116,7 @@ export interface SwitchedSessionBootstrapPorts {
     remoteHostId: CreateOpts['remoteHostId'],
   ): Promise<boolean>;
   ensureRemoteReadyForSessionStart(params: { createOpts?: unknown }): Promise<unknown>;
-  bootstrapSession(opts: CreateOpts, assertAccess?: () => void, nativeHistoryResume?: boolean): Promise<unknown>;
+  bootstrapSession(opts: CreateOpts, assertAccess?: () => void, nativeHistoryResume?: NativeHistoryResume): Promise<unknown>;
   broadcastSessionCreated(sessionId: string): void;
   log: { warn(message: string, meta?: Record<string, unknown>): void };
 }

@@ -869,6 +869,19 @@ describe('same-harness native relocation', () => {
     expect(deps.applyResumeFallbackAtomically).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['codex', 'cc', null, 'parked'], ['codex', 'cc', 'mini', 'parked'],
+    ['pi', 'cc', null, 'parked'], ['pi', 'cc', 'mini', 'parked'],
+    ['claude-code', 'codex', null, 'parked'], ['claude-code', 'codex', 'mini', undefined],
+  ] as const)('returns to parked %s history from %s on %s with resume mode %s', async (kind, dbKind, agentDeviceId, mode) => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: dbKind, agentDeviceId })),
+      findParkedEngineSession: vi.fn(async () => ({ sdkSessionId: 'parked-native', watermarkCreatedAt: 1, watermarkRowid: 1 })),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, targetAgentKind: kind, applyNow: true });
+    expect(vi.mocked(deps.bootstrapSwitchedSession).mock.calls.map(([, opts]) => opts?.nativeHistoryResume)).toEqual([mode]);
+  });
+
   it.each([false, true])('falls back with visible handoff metadata when restore fails or silently starts fresh (%s)', async (silent) => {
     const { deps } = makeDeps({
       getSessionRow: vi.fn(async () => makeRow({ workingDir: '/project' })),

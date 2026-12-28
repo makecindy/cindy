@@ -6,6 +6,7 @@ import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { isParkedHistoryStartFailure } from '../../../desktop/src/main/provider-group/failurePolicy.ts';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.ts';
 import { modelGroupCandidateAccountId } from '../../../desktop/src/shared/modelGroups.ts';
 import { peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
@@ -1305,7 +1306,9 @@ export function createTurnExecutor(deps) {
       })();
       if (turn) {
         turn.preparing = preparing;
-        if (turn.group) preparing.catch(error => turn.reportStartFailure?.(error));
+        if (turn.group) preparing.catch(error => {
+          if (nativeHistoryResume !== 'parked' || !isParkedHistoryStartFailure(error)) turn.reportStartFailure?.(error);
+        });
       }
       return preparing;
     },

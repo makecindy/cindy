@@ -331,6 +331,11 @@ export function providerGroupSwitchCause(
   return decision.action === 'switch' ? decision.cause : null;
 }
 
+export function isParkedHistoryStartFailure(error: unknown): boolean {
+  const decision = decideProviderGroupFailure(providerGroupFailureSignals(error), 'start');
+  return decision.action === 'switch' ? decision.cause === 'failed' : decision.why === 'local';
+}
+
 export function mixedPoolRecoveryDisposition(
   signals: InterruptedTurnErrorSignals,
   delivered: boolean | undefined,

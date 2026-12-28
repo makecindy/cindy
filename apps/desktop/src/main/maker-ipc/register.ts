@@ -322,7 +322,7 @@ import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSession
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
 import { createProviderGroupHeldRecovery, createProviderGroupHeldTurnErrors } from '../provider-group/heldTurnErrors.js';
 import { createProviderGroupHeldWorkerTerminals } from '../provider-group/heldWorkerTerminals.js';
-import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
+import { isParkedHistoryStartFailure, mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../provider-group/failurePolicy.js';
 import { listProviderGroups, readProviderGroup } from '../provider-group/store.js';
 import { providerGroupReshare } from '../provider-group/reshareRuntime.js';
 import {
@@ -1627,6 +1627,7 @@ import {
   withdrawFailedAgentSwitch,
   settleSystemRouteSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps,
+  type NativeHistoryResume,
 } from './sessionAgentSwitchHandler.js';
 import {
   pendingHarnessRuntimeMutation,
@@ -11667,7 +11668,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     });
   }
 
-  async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
+  async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistory: NativeHistoryResume = false,
     reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false,
     onSessionAllocated?: (sessionId: string) => void): Promise<{
     session: Awaited<ReturnType<typeof maker.createSession>>;
@@ -11676,6 +11677,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     didInjectProjectContext: boolean;
   }> {
     enterImBootstrapSession();
+    const parkedHistory = nativeHistory === 'parked';
+    let nativeHistoryResume = nativeHistory === true;
     let session: Awaited<ReturnType<typeof maker.createSession>> | undefined;
     let insertedSession: Session | undefined;
     const creationObserver = {
@@ -11877,7 +11880,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         const vendorOptions = { ...o.vendorOptions };
         delete vendorOptions._cindyRequireNativeResume;
-        if (nativeHistoryResume || nativeRelocation?.nativeId) vendorOptions._cindyRequireNativeResume = true;
+        if (nativeHistoryResume || nativeRelocation?.nativeId || (parkedHistory && o.resumeSessionId)) {
+          vendorOptions._cindyRequireNativeResume = true;
+        }
         o.vendorOptions = vendorOptions;
         const start = () => {
           assertResumeRecoveryCurrent();
@@ -11963,7 +11968,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           o.resumeSessionId = undefined;
           continue;
         }
-        if (nativeHistoryResume) throw error;
+        if (nativeHistoryResume || (parkedHistory && o.resumeSessionId && isParkedHistoryStartFailure(error))) throw error;
         const failedRoute = { agentDeviceId: o.agentDeviceId ?? null, providerId: o.providerId ?? null };
         const next = !reconnect && providerGroupStart && providerGroupService
           ? await (providerGroupStart.agentKind === 'acp'

@@ -18,6 +18,7 @@ import {
   isUserPendingAgentSwitchIntent,
   settleSystemRouteSwitchIntent,
   type MakerSessionAgentSwitchHandlerDeps,
+  type NativeHistoryResume,
 } from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import {
   createSwitchedSessionBootstrap,
@@ -319,7 +320,7 @@ export interface HostRuntimeStartPorts {
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   readSessionWritableDirsFromDb(sessionId: string): Promise<string[]>;
   ensureRemoteReadyForSessionStart(params: { createOpts?: unknown }): Promise<unknown>;
-  bootstrapSession(opts: object, assertAccess?: () => void, nativeHistoryResume?: boolean, routeStartupSignal?: AbortSignal): Promise<{ session: Session }>;
+  bootstrapSession(opts: object, assertAccess?: () => void, nativeHistoryResume?: NativeHistoryResume, routeStartupSignal?: AbortSignal): Promise<{ session: Session }>;
   broadcastSessionCreated(sessionId: string): void;
 }
 

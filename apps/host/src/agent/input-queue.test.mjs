@@ -16139,6 +16139,29 @@ test('provider group: a member that fails to start hands the turn to the next me
   assert.deepEqual(order, ['execute:first', 'not-started:down:rate_limit', 'before:up']);
 });
 
+test('provider group: missing parked history does not hide why the member itself could not start', async t => {
+  t = lifoCleanup(t);
+  const order = [], resumed = [], row = groupRow('group-parked');
+  const h = createHarness({ providerGroupSend: groupSend(groupRouteExecutor([{ providerId: 'down', agentDeviceId: null, memberKey: 'local' }],
+    order, row)), readSession: async () => ({ ...row }), assertProviderExecutionSupported: GROUP_REFUSAL,
+    applyPendingAgentSwitch: async id => {
+      await h.queue.startPorts().bootstrapSession({ id, agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp',
+        resumeSessionId: 'parked-native' }, undefined, 'parked').catch(() => {});
+    } });
+  t.after(() => h.queue.dispose());
+  h.maker.createSession = async opts => {
+    if (opts.resumeSessionId) {
+      resumed.push(opts.vendorOptions?._cindyRequireNativeResume);
+      throw new Error('Native history resume did not restore the transferred session');
+    }
+    throw Object.assign(new Error('rate limited'), { sdkError: 'rate_limit' });
+  };
+  await h.queue.enqueue('group-parked', { clientId: 'one', text: 'carry on' });
+  await waitFor(() => Boolean(h.queue.projection('group-parked').error));
+  assert.ok(resumed.length > 0 && resumed.every(Boolean));
+  assert.deepEqual(order, ['execute:first', 'not-started:down:rate_limit']);
+});
+
 test('provider group: a failure after the vendor turn is reserved is not retried on another member', async t => {
   t = lifoCleanup(t);
   const order = [], row = groupRow('group-reserved');
