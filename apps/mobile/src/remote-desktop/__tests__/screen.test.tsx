@@ -671,7 +671,6 @@ beforeEach(async () => {
   await act(async () => root.render(<RemoteDesktopScreen />));
 });
 afterEach(() => {
-  AsyncStorage.getItem = storage.getItem;
   if (mounted) act(() => root.unmount());
   resetAppForegroundStateForTests();
   host.remove();
@@ -4644,6 +4643,51 @@ describe("remote desktop controls", () => {
       ).toHaveLength(1);
     },
   );
+
+  it("holds a remembered fit measured during view-only mode until control returns", async () => {
+    await AsyncStorage.setItem(
+      "cindy.mobile.remote-desktop.resolution.v1.computer.display",
+      JSON.stringify({
+        kind: "fit",
+        width: 658,
+        height: 1280,
+        viewport: { width: 390, height: 760 },
+      }),
+    );
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          viewerDisplay: true,
+          viewerDisplayRestore: true,
+          videoSettings: true,
+        };
+      if (request.op === "viewerDisplay")
+        return {
+          lease: "lease",
+          controlling: true,
+          videoKept: true,
+          display: { ...display, id: "virtual", width: request.width, height: request.height },
+        };
+      return original(...args);
+    });
+    const fits = () => requests().filter(({ op }) => op === "viewerDisplay");
+    const measurements = () => sent().filter(({ type }) => type === "measureViewport");
+    await connect();
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(measurements()).toHaveLength(1);
+    act(() => button("operations").click());
+    await act(async () => button("viewOnly").click());
+    expect(button("viewOnly").getAttribute("aria-selected")).toBe("true");
+    await viewerMessage({ type: "viewportSize", width: 390, height: 760 });
+    expect(fits()).toEqual([]);
+    await act(async () => button("viewOnly").click());
+    expect(measurements()).toHaveLength(2);
+    await viewerMessage({ type: "viewportSize", width: 390, height: 760 });
+    expect(fits()).toHaveLength(1);
+  });
 
   it("does not retry a remembered fit that failed after the first frame", async () => {
     await AsyncStorage.setItem(
@@ -9996,7 +10040,6 @@ describe("remote desktop controls", () => {
     }
   });
 });
-
 
 describe("live screen controls", () => {
   const screen = {

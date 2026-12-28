@@ -97,9 +97,18 @@ export function useRemoteDesktopSafety(
     setClipboardNotice(null);
   }, [deviceId]);
   useEffect(() => {
-    if (viewOnly)
-      syncBaseline.current.value = { local: "", remote: "" };
-  }, [viewOnly]);
+    if (!viewOnly) return;
+    syncBaseline.current.value = { local: "", remote: "" };
+    const enabledLease = hostEnabledLease.current;
+    if (!enabledLease) return;
+    // The host drops an interrupted transfer when synchronization is enabled again.
+    hostEnabledLease.current = null;
+    void request({
+      op: "clipboardSync",
+      lease: enabledLease,
+      enabled: false,
+    }).catch(() => {});
+  }, [viewOnly, request]);
   useEffect(() => {
     if (!lease?.controlling || !connected || !syncSupported)
       hostEnabledLease.current = null;

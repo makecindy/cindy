@@ -246,6 +246,26 @@ it("does not start or resume automatic clipboard sync in view-only mode", async 
   expect(h.tick).toHaveBeenCalledTimes(1);
 });
 
+it("turns host clipboard sync off for view-only mode and on again afterwards", async () => {
+  const syncRequests = () =>
+    h.request.mock.calls
+      .map(([message]) => message)
+      .filter(({ op }) => op === "clipboardSync")
+      .map(({ lease, enabled }) => ({ lease, enabled }));
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(syncRequests()).toEqual([
+    { lease: "lease", enabled: true },
+    { lease: "lease", enabled: false },
+  ]);
+  await act(async () => root.render(createElement(Probe, { viewOnly: false })));
+  expect(syncRequests()).toEqual([
+    { lease: "lease", enabled: true },
+    { lease: "lease", enabled: false },
+    { lease: "lease", enabled: true },
+  ]);
+});
+
 it("keeps selected host protection active in view-only mode", async () => {
   caps.privacyScreen = true;
   caps.hostMute = true;
