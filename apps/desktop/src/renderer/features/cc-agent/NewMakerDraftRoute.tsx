@@ -246,6 +246,7 @@ import {
 import { useAgentDeviceModelMemoryVersion } from '@/state/agentDeviceModelMemory';
 import {
   deliverRecoverableHandoff,
+  RECOVERY_TTL_MS,
   rememberRecoverableHandoff,
   setPending,
   setPendingGoal,
@@ -8191,7 +8192,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     attachments: excludeCommentScreenshots(rehomedFiles, rehomedComments),
                     browserComments: rehomedComments,
                   };
-                  let recorded = false;
+                  const recordedAt = Date.now();
+                  const recorded = rememberRecoverableHandoff(
+                    newSession.id, 'message', message, currentBuiltInSkillIntent(), expiredDraft, recordedAt,
+                  );
                   const restoreExpiredDesktopCommand = async () => {
                     if (!isCurrentDataOwner()) return;
                     if (hadTeamStart) orcaTeamEnableRuns.captureLeadInputRejection(newSession.id)?.();
@@ -8204,10 +8208,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     if (!isCurrentDataOwner() || currentSession?.status !== 'active') return;
                     flushDraft(newSession.id);
                     if (getComposerDraftPresence(newSession.id)) return;
-                    if (!takeRecoverableHandoffPayload(newSession.id, 'message') && recorded) return;
+                    const payload = takeRecoverableHandoffPayload(newSession.id, 'message');
+                    if (!payload && recorded && Date.now() - recordedAt <= RECOVERY_TTL_MS) return;
                     restoreFirstMessageDraft();
                   };
-                  recorded = rememberRecoverableHandoff(newSession.id, 'message', message, currentBuiltInSkillIntent(), expiredDraft);
                   setPending(newSession.id, {
                     text: message,
                     builtInSkillIntent: currentBuiltInSkillIntent(),

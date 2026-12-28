@@ -901,6 +901,8 @@ async function submit(options: {
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });
     },
     commitRemoteSessionHandoff: () => {},
+    Date,
+    RECOVERY_TTL_MS: pendingFirstMessage.RECOVERY_TTL_MS,
     rememberRecoverableHandoff: options.useRealPendingStore
       ? vi.fn((...args: Parameters<typeof pendingFirstMessage.rememberRecoverableHandoff>) =>
           pendingFirstMessage.rememberRecoverableHandoff(...args),
@@ -2512,12 +2514,15 @@ describe('homepage submission to Main admission and first-message handoff', () =
       expect(dispatchCommand).toHaveBeenCalledTimes(1);
     });
 
-    it('preserves the desktop command, rehomed attachments, and rich references in the draft when away past 60s', async () => {
+    it.each(['60s', 'expired', 'already pruned', 'taken by session', 'write failed'] as const)('recovers a desktop command draft once: %s', async (scenario) => {
       vi.useFakeTimers();
       const storage = new Map<string, string>();
       const localStorageMock = {
         getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => { storage.set(key, value); },
+        setItem: (key: string, value: string) => {
+          if (scenario === 'write failed' && key.startsWith('xdt:pendingHandoffRecovery:')) throw new Error('quota');
+          storage.set(key, value);
+        },
         removeItem: (key: string) => { storage.delete(key); },
       };
       const commands: UnifiedCommand[] = [{ kind: 'desktop', name: 'issue', description: 'fixture' }];
@@ -2554,9 +2559,25 @@ describe('homepage submission to Main admission and first-message handoff', () =
       vi.stubGlobal('localStorage', localStorageMock);
       const sessionId = result.setPending.mock.calls[0][0] as string;
 
+      expect(result.environment.rememberRecoverableHandoff).toHaveReturnedWith(scenario !== 'write failed');
+      if (scenario === 'expired' || scenario === 'already pruned') {
+        vi.setSystemTime(Date.now() + 8 * 24 * 60 * 60 * 1000);
+        if (scenario === 'already pruned') {
+          pendingFirstMessage.takeRecoverableHandoff('another-session', 'message');
+          expect([...storage.keys()].some(key => key.startsWith('xdt:pendingHandoffRecovery:'))).toBe(false);
+        }
+      }
+      if (scenario === 'taken by session') {
+        expect(pendingFirstMessage.takeRecoverableHandoffPayload(sessionId, 'message')?.draft?.attachments).toEqual([rehomedFile]);
+      }
       await vi.advanceTimersByTimeAsync(60_000);
       expect(pendingFirstMessage.consumePending(sessionId)).toBeNull();
       expect(result.environment.takeRecoverableHandoffPayload).toHaveBeenCalledWith(sessionId, 'message');
+      if (scenario === 'taken by session') {
+        expect(result.environment.restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledOnce();
       expect(result.environment.restoreRemoteOptimisticDraft).toHaveBeenCalledWith(
         sessionId,
         expect.objectContaining({

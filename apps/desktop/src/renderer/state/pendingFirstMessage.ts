@@ -109,7 +109,7 @@ export function consumePendingGoal(sessionId: string): PendingGoalPayload | null
 }
 
 const RECOVERY_STORAGE_KEY = 'xdt:pendingHandoffRecovery:v1';
-const RECOVERY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const RECOVERY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type RecoverableHandoffKind = 'message' | 'goal';
 
@@ -244,11 +244,12 @@ export function rememberRecoverableHandoff(
   text: string,
   builtInSkillIntent?: BuiltInSkillDraftIntent,
   draft?: RecoverableHandoffDraft,
+  createdAt?: number,
 ): boolean {
   if (!sessionId || text === '') return false;
   const table = readRecoveryTable();
   const base: RecoverableHandoff = {
-    kind, text, createdAt: Date.now(),
+    kind, text, createdAt: createdAt ?? Date.now(),
     ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
   };
   table[sessionId] = draft ? { ...base, draft } : base;
