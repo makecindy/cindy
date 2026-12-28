@@ -308,6 +308,25 @@ describe('WatcherManager 事件映射与过滤', () => {
     expect(onEvent).toHaveBeenNthCalledWith(3, { workdir, type: 'unlink', relPath: 'c.txt' });
   });
 
+  it('删除事件仅转换系统目录分隔符，保留 POSIX 文件名中的反斜杠', async () => {
+    const { manager, calls } = setup();
+    const workdir = path.join(path.sep, 'repo');
+    const onEvent = vi.fn();
+    const name = 'notes\\draft.md';
+    await manager.start(makeWindow(), workdir, {}, onEvent);
+    calls[0].onEvents([
+      { type: 'delete', path: path.join(workdir, name) },
+      { type: 'delete', path: path.join(workdir, 'notes', 'draft.md') },
+    ]);
+
+    const expected = path.sep === '/' ? name : 'notes/draft.md';
+    expect(h.matcherIgnores).toHaveBeenNthCalledWith(1, expected, false);
+    expect(onEvent.mock.calls).toEqual([
+      [{ workdir, type: 'unlink', relPath: expected }],
+      [{ workdir, type: 'unlink', relPath: 'notes/draft.md' }],
+    ]);
+  });
+
   it('.xdt-tmp 中间产物 / workdir 外路径 / matcher 命中 → 全部拦截', async () => {
     const { manager, calls } = setup();
     const onEvent = vi.fn();
