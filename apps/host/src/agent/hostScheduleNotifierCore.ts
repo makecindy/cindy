@@ -69,7 +69,7 @@ export function createHostScheduleNotifier(deps: {
 }): HostScheduleNotifier {
   const ownerScope = activeOwnerScopeKey(), claimed = new Set<string>();
   const deferred = new Map<string, { schedule: Schedule; run: ScheduleRun }>();
-  let flushing: Promise<void> | null = null, flushAgain = false;
+  let flushing: Promise<void> | null = null, flushAgain = false, retryAgain = false;
   const rememberDeferred = (schedule: Schedule, run: ScheduleRun) => {
     if (activeOwnerScopeKey() !== ownerScope) return;
     deferred.delete(run.id);
@@ -183,6 +183,11 @@ export function createHostScheduleNotifier(deps: {
     }).notify(schedule, run);
     if (notifyGuard.isStopped()) {
       rememberDeferred(schedule, run);
+      if (!isWriteStopped(deps.assertWritable)) {
+        if (fromFlush) retryAgain = true;
+        else await notifier.flushPending();
+        return;
+      }
       notifyGuard.check();
       throw new Error('Profile hold changed');
     }
@@ -191,7 +196,15 @@ export function createHostScheduleNotifier(deps: {
       const guard = guardCheck();
       try { toDeliver = await enqueuePendingRunNotifications(collected, guard.check); }
       catch (error) {
-        if (guard.isStopped()) { rememberDeferred(schedule, run); throw error; }
+        if (guard.isStopped()) {
+          rememberDeferred(schedule, run);
+          if (!isWriteStopped(deps.assertWritable)) {
+            if (fromFlush) retryAgain = true;
+            else await notifier.flushPending();
+            return;
+          }
+          throw error;
+        }
         persisted = false;
         deps.logger.warn?.('scheduled run notification could not be recorded', error);
       }
@@ -204,7 +217,7 @@ export function createHostScheduleNotifier(deps: {
       if (status === 'retry') retry = true;
     }
     if (retry && persisted && !isWriteStopped(deps.assertWritable)) {
-      if (fromFlush) flushAgain = true;
+      if (fromFlush) retryAgain = true;
       else await notifier.flushPending();
     }
   }
@@ -217,6 +230,7 @@ export function createHostScheduleNotifier(deps: {
         let transientRetries = 0;
         do {
           flushAgain = false;
+          retryAgain = false;
           if (activeOwnerScopeKey() !== ownerScope) { deferred.clear(); return; }
           for (const [id, entry] of [...deferred]) {
             if (activeOwnerScopeKey() !== ownerScope || isWriteStopped(deps.assertWritable)) return;
@@ -227,12 +241,9 @@ export function createHostScheduleNotifier(deps: {
             if (activeOwnerScopeKey() !== ownerScope || isWriteStopped(deps.assertWritable)) return;
             const status = await deliverPending(item, true);
             if (status === 'held') return;
-            if (status === 'retry') {
-              if (transientRetries++ < 1) flushAgain = true;
-              break;
-            }
+            if (status === 'retry') { retryAgain = true; break; }
           }
-        } while (flushAgain && !isWriteStopped(deps.assertWritable));
+        } while ((flushAgain || (retryAgain && transientRetries++ < 1)) && !isWriteStopped(deps.assertWritable));
       })().finally(() => { flushing = null; });
       return flushing;
     },

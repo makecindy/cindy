@@ -473,6 +473,7 @@ test('review regressions: persisted pending never sends on claim error, transien
   let bumpDuringReady = false;
   let bumpAfterClaim = false;
   let bumpDuringCollect = false;
+  let holdDuringCollect = false;
   const ports: HostScheduleNotificationPorts = {
     feishu: check => {
       check();
@@ -504,7 +505,11 @@ test('review regressions: persisted pending never sends on claim error, transien
     assertWritable() { if (!f.state.writable) throw new Error('profile held'); },
     holdGeneration: () => holdGen,
     hasUnrecoveredMatchingFailure: async () => {
-      if (bumpDuringCollect) { bumpDuringCollect = false; holdGen += 1; }
+      if (bumpDuringCollect) {
+        bumpDuringCollect = false;
+        holdGen += 1;
+        if (holdDuringCollect) f.state.writable = false;
+      }
       return false;
     },
     logger: { warn: message => { f.warnings.push(message); } },
@@ -559,15 +564,24 @@ test('review regressions: persisted pending never sends on claim error, transien
   assert.equal(sentCount, 2);
 
   bumpDuringCollect = true;
+  holdDuringCollect = true;
   await assert.rejects(
     notifier.notify(schedule({ feishu: true }, { silentWhenIdle: true }), run('hold-during-collect', { status: 'failed', errorMsg: 'err' })),
     /Profile hold changed/,
   );
   assert.equal(sentCount, 2);
+  f.state.writable = true;
+  holdDuringCollect = false;
   await notifier.flushPending();
   assert.equal(sentCount, 3);
   await notifier.flushPending();
   assert.equal(sentCount, 3);
+
+  bumpDuringCollect = true;
+  await notifier.notify(schedule({ feishu: true }, { silentWhenIdle: true }), run('transient-collect-hold', { status: 'failed', errorMsg: 'err' }));
+  assert.equal(sentCount, 4);
+  await notifier.flushPending();
+  assert.equal(sentCount, 4);
 
   const entries = Array.from({ length: 1024 }, (_, i) => ({
     key: runNotificationKey(`bulk-entry-${i}`),
