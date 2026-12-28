@@ -320,6 +320,27 @@ describe('owner isolation', () => {
     }
   });
 
+  it.each([
+    ['drops the source plugin when the target has text', textDoc, undefined, undefined],
+    ['moves the source plugin when the target is empty', null, undefined, 'plugin-1'],
+    ['keeps the plugin of a target with text', textDoc, 'plugin-2', 'plugin-2'],
+  ])('%s', (_case, targetText, targetPlugin, expected) => {
+    const key = '__new_maker_draft__';
+    const remoteKey = '__new_maker_draft__:remote:mac-a';
+    try {
+      saveDraft(key, draft({ text: textDoc, pendingGhostId: 'plugin-1' }), { silent: true });
+      saveDraft(remoteKey, draft({ text: targetText, pendingGhostId: targetPlugin }), { silent: true });
+
+      expect(moveDraftToSession(key, remoteKey, textDoc)).toBe(true);
+
+      expect(getDraft(remoteKey)?.pendingGhostId).toBe(expected);
+      expect(getDraft(key)?.pendingGhostId).toBeUndefined();
+    } finally {
+      clearDraft(key);
+      clearDraft(remoteKey);
+    }
+  });
+
   it('keeps the New Maker permission override on the local draft after its text moves to another device', () => {
     const key = '__new_maker_draft__';
     const remoteKey = '__new_maker_draft__:remote:mac-a';

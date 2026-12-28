@@ -9,12 +9,13 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
-import { useEffect, useLayoutEffect, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { __resetRemoteComposerGhostsCacheForTests } from '@/cindy-brain/useRemoteComposerGhosts';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { invalidateSlashCommandCache } from '@/lib/slashCommands';
@@ -793,6 +794,75 @@ it('moves an attachment-only draft when the device changes as the first editor e
   } finally {
     vi.useRealTimers();
     clearDraft(target);
+  }
+});
+
+function LocalToDeviceComposer({ switches }: { switches: boolean }) {
+  const [deviceId, setDeviceId] = useState<string | null>(switches ? null : 'device-b');
+  const draftKey = deviceId ? remoteNewMakerDraftKey(deviceId) : NEW_MAKER_DRAFT_KEY;
+  const attachmentState = useAttachments(undefined, draftKey);
+  useLayoutEffect(() => setDeviceId('device-b'), []);
+  return <ChatInput draftKey={draftKey} deviceLinkDeviceId={deviceId} attachmentState={attachmentState}
+    moveDraftOnStorageKeyChange hideRuntimeControls showFolderPicker={false} disableAutofocus onSend={async () => true} />;
+}
+
+it.each([
+  ['the target has text', '$other existing B', undefined, '$other existing B typed'],
+  ['the target is empty', null, undefined, '$notes  typed'],
+  ['the target has text and its own plugin', 'existing B', 'other', '$other existing B typed'],
+  ['the target only has its own plugin', null, 'other', '$other  typed'],
+])('settles a pending plugin when the device changes as the first editor expires and %s', async (_case, text, targetPlugin, expected) => {
+  supplyRangeGeometry();
+  const target = remoteNewMakerDraftKey('device-b');
+  const notesId = installNotesPlugin();
+  const catalog = Promise.withResolvers<unknown>();
+  const invoke = vi.fn((_device: string, channel: string) => channel === 'ghosts:composer-list' ? catalog.promise : Promise.resolve(undefined));
+  window.electronAPI = Object.create(window.electronAPI, {
+    deviceLink: { value: Object.create(api.deviceLink, { invoke: { value: invoke } }) },
+  });
+  const entry = (id: string) => ({ manifest: { id, name: id, command: id }, enabled: true });
+  const shot = draftFile('shot', { name: 'shot.png', path: 'clipboard://shot.png', ext: '.png',
+    category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/shot.png' });
+  saveDraft(NEW_MAKER_DRAFT_KEY, { text: null, attachments: [shot], pendingGhostId: notesId });
+  if (text || targetPlugin) {
+    saveDraft(target, { text: text ? plainTextToTiptapDoc(text) : null, attachments: [],
+      ...(targetPlugin ? { pendingGhostId: installedGhostStoragePart(entry(targetPlugin)) } : {}) });
+  }
+  const expired: Editor[] = [];
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
+  vi.useFakeTimers();
+  try {
+    render(<LocalToDeviceComposer switches />, { wrapper: expireFirstEditor(expired) });
+    expect(expired).toHaveLength(1);
+    await settle();
+    expect(h.editor!.getText()).toBe(text ?? '');
+    if (text) {
+      await act(async () => { h.editor!.commands.insertContentAt(h.editor!.state.doc.content.size - 1, ' typed'); });
+      await settle();
+    }
+    catalog.resolve([entry('notes'), entry('other')]);
+    await settle();
+    if (!text) {
+      await act(async () => { h.editor!.commands.insertContentAt(h.editor!.state.doc.content.size - 1, ' typed'); });
+      await settle();
+    }
+    expect(h.editor!.getText()).toBe(expected);
+    const saved = getDraft(target)!;
+    expect(saved.pendingGhostId).toBeUndefined();
+    expect(saved.attachments.map(file => file.id)).toEqual(['shot']);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.pendingGhostId).toBeUndefined();
+    cleanup();
+
+    render(<LocalToDeviceComposer switches={false} />);
+    await settle();
+    expect(h.editor!.getText()).toBe(expected);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    clearDraft(target);
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+    __resetInstalledGhostsStoreForTest();
+    __resetRemoteComposerGhostsCacheForTests();
   }
 });
 

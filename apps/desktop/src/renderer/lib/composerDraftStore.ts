@@ -1253,7 +1253,7 @@ export function moveDraftToSession(
   const targetBlocks = normalizedDraftBlocks(target?.text);
   const blocks = [...targetBlocks, ...movedBlocks];
   const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
-  const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
+  const pendingGhostId = target?.pendingGhostId ?? (targetBlocks.length === 0 ? source?.pendingGhostId : undefined);
   saveDraftAtKey(
     toSessionId,
     toKey,
