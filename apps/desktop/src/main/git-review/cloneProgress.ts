@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder';
+
 import type {
   ProjectCloneProgress,
   ProjectCloneProgressPhase,
@@ -77,6 +79,7 @@ export function observeCloneProgress(
   onDiagnosticLine?: (line: string) => void,
 ) {
   const phases = new Map<string, { count: number; bytes: number }>();
+  const decoder = new StringDecoder('utf8');
   let partial = '';
   const processLine = (line: string) => {
     const parsed = parseCloneProgressLine(line);
@@ -93,16 +96,24 @@ export function observeCloneProgress(
     });
     onProgress(parsed.progress);
   };
+  const consumeText = (text: string) => {
+    const lines = (partial + text).split(/[\r\n]/);
+    const tail = lines.pop()!;
+    const start = Math.max(0, tail.length - 1024);
+    const safeStart =
+      start > 0 && tail.charCodeAt(start) >= 0xdc00 && tail.charCodeAt(start) <= 0xdfff ? start + 1 : start;
+    partial = tail.slice(safeStart);
+    for (const line of lines) processLine(line);
+  };
   return (chunk: Buffer | null) => {
     if (chunk === null) {
+      consumeText(decoder.end());
       if (partial) {
         processLine(partial);
         partial = '';
       }
       return;
     }
-    const lines = (partial + chunk.toString('utf8')).split(/[\r\n]/);
-    partial = lines.pop()!.slice(-1024);
-    for (const line of lines) processLine(line);
+    consumeText(decoder.write(chunk));
   };
 }

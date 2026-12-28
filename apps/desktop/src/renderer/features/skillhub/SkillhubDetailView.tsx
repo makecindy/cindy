@@ -9,9 +9,9 @@ import { OfficialSkillBadge } from './components/OfficialSkillBadge';
 
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, AlertTriangle, ArrowUp, Bot, CheckCircle, ChevronDown, ChevronRight, Clock3, Folder, FolderOpen, Globe, type LucideIcon, Package, Pencil, Save, Search, SquareTerminal, Upload, X } from 'lucide-react';
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { UNSAFE_DataRouterContext, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
@@ -25,7 +25,12 @@ import { createLogger } from '@/lib/logger';
 import { buildFence, detectRenderable } from '@/lib/textPreview';
 import { toast } from '@/lib/toast';
 import { useAuth } from '@/contexts/AuthContext';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '@/features/cc-agent/lib/directLocalSessionDefaults';
@@ -78,6 +83,7 @@ import { SkillhubDiffPanel } from './SkillhubDiffPanel';
 import { SkillPublishComparisonNotice } from './SkillPublishUpdateHint';
 
 const log = createLogger('SkillhubDetailView');
+const latestWriteByPath = new Map<string, symbol>();
 
 const MD_EXTENSION_RE = /\.md$/i;
 
@@ -286,6 +292,14 @@ function SkillUsagePanel({
         <SkillUsageTooltipCount
           label={t('skillhub.detail.usageDiagnosisCodex')}
           value={t('skillhub.detail.usageCount', { count: breakdown.codex })}
+        />
+        <SkillUsageTooltipCount
+          label={t('skillhub.detail.usageAgentPi')}
+          value={t('skillhub.detail.usageCount', { count: breakdown.pi ?? 0 })}
+        />
+        <SkillUsageTooltipCount
+          label={t('skillhub.detail.usageAgentPluginEngine')}
+          value={t('skillhub.detail.usageCount', { count: breakdown.acp ?? 0 })}
         />
       </div>
     </SkillUsageTooltipFrame>
@@ -926,9 +940,50 @@ function FileTreeRow({ entry, parentDir, depth, currentPath, onSelectFile }: Fil
   );
 }
 
+function isEditOwnerActive(owner: ReturnType<typeof getDataOwnerGeneration>): boolean {
+  return isDataOwnerGenerationCurrent(owner)
+    || (owner.dataOwnerId !== null && isDataOwnerIdCurrent(owner));
+}
+
+function UnsavedEditDataRouterBlocker({
+  active,
+  ownerRef,
+  requestLeave,
+}: {
+  active: boolean;
+  ownerRef: { current: ReturnType<typeof getDataOwnerGeneration> };
+  requestLeave: () => Promise<boolean>;
+}) {
+  const requestLeaveRef = useRef(requestLeave);
+  requestLeaveRef.current = requestLeave;
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    if (!isEditOwnerActive(ownerRef.current)) return false;
+    return (
+      active &&
+      (currentLocation.pathname !== nextLocation.pathname ||
+        currentLocation.search !== nextLocation.search)
+    );
+  });
+
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    let current = true;
+    const settle = (allowed: boolean) => {
+      if (!current) return;
+      current = false;
+      if (allowed && isEditOwnerActive(ownerRef.current)) blocker.proceed();
+      else blocker.reset();
+    };
+    void requestLeaveRef.current().then(settle, () => settle(false));
+    return () => { current = false; };
+  }, [blocker, ownerRef]);
+
+  return null;
+}
+
 export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstalled }: {
   entryOverride?: SkillhubSkill;
-  renderNavigation?: (beforeLeave: () => Promise<boolean>, disabled: boolean) => ReactNode;
+  renderNavigation?: (beforeLeave: (() => Promise<boolean>) | undefined, disabled: boolean) => ReactNode;
   onUninstalled?: () => void;
 } = {}) {
   const { t } = useTranslation();
@@ -970,17 +1025,14 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
 
   const goBack = async () => {
     if (editMode) {
-      if (dirty) {
-        const ok = await confirm({
-          title: t('skillhub.detail.discardDialog.title'),
-          description: t('skillhub.detail.discardDialog.description'),
-          confirmText: t('skillhub.detail.discardDialog.confirm'),
-          cancelText: t('skillhub.detail.discardDialog.cancel'),
-        });
+      if (dirty || saving) {
+        const ok = await requestLeaveEditMode();
         if (!ok) return;
       }
+      saveTokenRef.current += 1;
       setEditMode(false);
       setDirty(false);
+      setSaving(false);
       setSaveError(null);
       return;
     }
@@ -1314,7 +1366,7 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         if (result.phase === 'succeeded') {
           toast.success(t('skillhub.detail.updatedToast', { name: entry.name, version: latestVersion }));
           setInfoFetchTrigger((n) => n + 1);
-        } else if (result.phase !== 'cancelled') toast.error(t('skillhub.marketCard.updateFailed'));
+        } else if (result.phase === 'failed') toast.error(t('skillhub.marketCard.updateFailed'));
         return;
       }
       const res = await window.electronAPI.skillhub.install({
@@ -1339,10 +1391,28 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [entry, confirm, t, target]);
 
-  const [viewingPath, setViewingPath] = useState<string | null>(entry?.mdPath ?? null);
+  const entryId = entry?.id ?? null;
+  const entryMdPath = entry?.mdPath ?? null;
+  const [viewingPath, setViewingPath] = useState<string | null>(entryMdPath);
+  const viewingPathRef = useRef<string | null>(viewingPath);
+  viewingPathRef.current = viewingPath;
+  const entryIdentityRef = useRef({ id: entryId, mdPath: entryMdPath });
+  entryIdentityRef.current = { id: entryId, mdPath: entryMdPath };
+  const mountedRef = useRef(true);
   useEffect(() => {
-    setViewingPath(entry?.mdPath ?? null);
-  }, [entry]);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const saveTokenRef = useRef(0);
+  useEffect(() => {
+    saveTokenRef.current += 1;
+    setViewingPath(entryMdPath);
+    setEditMode(false);
+    setDirty(false);
+    setSaving(false);
+    setSaveError(null);
+    initialRawRef.current = '';
+  }, [entryId, entryMdPath]);
 
   const [liveFiles, setLiveFiles] = useState<SkillhubFileEntry[] | null>(null);
   const liveFilesRequest = useMemo(() => {
@@ -1481,22 +1551,44 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
     }
   }, [createSession, diagnosisStarting, entry, navigate, t, target === null]);
 
+  const router = useContext(UNSAFE_DataRouterContext);
+  const editOwnerRef = useRef(getDataOwnerGeneration());
+  const leaveConfirmRef = useRef<{ promise: Promise<boolean>; controller: AbortController } | null>(null);
+  useEffect(() => {
+    const unsubscribe = subscribeDataOwnerGeneration(() => {
+      if (!isEditOwnerActive(editOwnerRef.current)) leaveConfirmRef.current?.controller.abort();
+    });
+    return () => {
+      unsubscribe();
+      leaveConfirmRef.current?.controller.abort();
+    };
+  }, []);
+
   const requestLeaveEditMode = useCallback(async (): Promise<boolean> => {
-    if (!editMode || !dirty) return true;
-    const ok = await confirm({
+    if (!editMode || (!dirty && !saving)) return true;
+    if (leaveConfirmRef.current) return leaveConfirmRef.current.promise;
+    const controller = new AbortController();
+    const promise = confirm({
       title: t('skillhub.detail.discardDialog.title'),
       description: t('skillhub.detail.discardDialog.description'),
       confirmText: t('skillhub.detail.discardDialog.confirm'),
       cancelText: t('skillhub.detail.discardDialog.cancel'),
-    });
-    return ok;
-  }, [editMode, dirty, confirm, t]);
+    }, controller.signal);
+    leaveConfirmRef.current = { promise, controller };
+    try {
+      return await promise;
+    } finally {
+      if (leaveConfirmRef.current?.controller === controller) leaveConfirmRef.current = null;
+    }
+  }, [editMode, dirty, saving, confirm, t]);
 
   const handleSelectFile = useCallback(async (filePath: string) => {
     const ok = await requestLeaveEditMode();
     if (!ok) return;
+    saveTokenRef.current += 1;
     setEditMode(false);
     setDirty(false);
+    setSaving(false);
     setSaveError(null);
     setViewingPath(filePath);
   }, [requestLeaveEditMode]);
@@ -1504,64 +1596,97 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
   const enterEditMode = useCallback(async () => {
     if (target || !viewingPath) return;
     setSaveError(null);
+    const token = saveTokenRef.current;
     try {
       const res = await window.electronAPI.skillhub.readRaw({ filePath: viewingPath });
+      if (saveTokenRef.current !== token) return;
       if (!res.success) {
         toast.error(res.error ?? t('skillhub.detail.readFileFailed'));
         return;
       }
+      saveTokenRef.current += 1;
       initialRawRef.current = res.content ?? '';
+      editOwnerRef.current = getDataOwnerGeneration();
       setEditMode(true);
       setDirty(false);
     } catch (err) {
+      if (saveTokenRef.current !== token) return;
       toast.error(err instanceof Error ? err.message : String(err));
     }
   }, [viewingPath, t, target === null]);
 
   const saveEdit = useCallback(async () => {
     if (target || !viewingPath || !entry || !plaintextEditorRef.current) return;
-    const isMd = MD_EXTENSION_RE.test(viewingPath);
+    const savePath = viewingPath;
+    const saveEntryId = entry.id;
+    const saveEntryKind = entry.kind;
+    const saveEntryMdPath = entry.mdPath;
+    const saveAbsolutePath = entry.absolutePath;
+    const saveOwner = getDataOwnerGeneration();
+    const isMd = MD_EXTENSION_RE.test(savePath);
     const next = plaintextEditorRef.current.getValue();
+    const token = ++saveTokenRef.current;
+    const write = Symbol(savePath);
+    const isShowingFile = () =>
+      mountedRef.current
+      && viewingPathRef.current === savePath
+      && entryIdentityRef.current.id === saveEntryId
+      && entryIdentityRef.current.mdPath === saveEntryMdPath;
+    const isCurrentTarget = () => isShowingFile() && saveTokenRef.current === token;
+    const reportFailure = (message: string) => {
+      if (isCurrentTarget()) setSaveError(message);
+      else if (isDataOwnerIdCurrent(saveOwner)) {
+        toast.error(message, { title: `${t('skillhub.detail.saveFailedDefault')} · ${entry.name}` });
+      }
+    };
+
     setSaving(true);
     setSaveError(null);
     try {
       const res = await window.electronAPI.skillhub.writeFile({
-        filePath: viewingPath,
+        filePath: savePath,
         content: next,
       });
       if (!res.success) {
-        setSaveError(res.error ?? t('skillhub.detail.saveFailedDefault'));
+        reportFailure(res.error ?? t('skillhub.detail.saveFailedDefault'));
         return;
       }
-      deleteCachedContent(viewingPath);
-      invalidateHash(entry.absolutePath);
+      latestWriteByPath.set(savePath, write);
+      deleteCachedContent(savePath);
+      invalidateHash(saveAbsolutePath);
 
       const [, readRes] = await Promise.all([
         refreshSkillhub(),
         isMd
-          ? window.electronAPI.skillhub.readSkill({ mdPath: viewingPath })
-          : window.electronAPI.skillhub.readSiblingFile({ filePath: viewingPath }),
+          ? window.electronAPI.skillhub.readSkill({ mdPath: savePath })
+          : window.electronAPI.skillhub.readSiblingFile({ filePath: savePath }),
       ]);
-      if (readRes.success) {
-        const body = readRes.content ?? '';
-        setContentCache(viewingPath, body);
-        setContent(body);
-        setContentError(null);
-      } else {
-        const msg = readRes.error ?? t('skillhub.detail.readFailedAfterSave');
-        setContentErrorCache(viewingPath, msg);
-        setContent('');
-        setContentError(msg);
+      if (latestWriteByPath.get(savePath) === write) {
+        if (readRes.success) {
+          const body = readRes.content ?? '';
+          setContentCache(savePath, body);
+          if (isShowingFile()) {
+            setContent(body);
+            setContentError(null);
+          }
+        } else {
+          const msg = readRes.error ?? t('skillhub.detail.readFailedAfterSave');
+          setContentErrorCache(savePath, msg);
+          if (isShowingFile()) {
+            setContent('');
+            setContentError(msg);
+          }
+        }
       }
       if (isMd) {
-        const kind = viewingPath === entry.mdPath
-          ? entry.kind
+        const kind = savePath === saveEntryMdPath
+          ? saveEntryKind
           : 'sibling';
-        const res = await window.electronAPI.skillhub.validateFrontmatter({ content: next, kind });
-        if (res.success && res.issues.length > 0) {
+        const validateRes = await window.electronAPI.skillhub.validateFrontmatter({ content: next, kind });
+        if (validateRes.success && validateRes.issues.length > 0) {
           toast.warning(t('skillhub.detail.savedWithIssuesToast', {
-            count: res.issues.length,
-            first: res.issues[0].message,
+            count: validateRes.issues.length,
+            first: validateRes.issues[0].message,
           }));
         } else {
           toast.success(t('skillhub.detail.savedToast'));
@@ -1569,23 +1694,35 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
       } else {
         toast.success(t('skillhub.detail.savedToast'));
       }
-      if (entry.kind === 'skill' && viewingPath === entry.mdPath) {
+      if (saveEntryKind === 'skill' && savePath === saveEntryMdPath && isShowingFile()) {
         setUsageRefreshNonce((n) => n + 1);
       }
-      setEditMode(false);
-      setDirty(false);
+      if (!isCurrentTarget()) return;
+
+      initialRawRef.current = next;
+      const latestValue = plaintextEditorRef.current?.getValue();
+      if (latestValue !== undefined && latestValue !== next) {
+        setDirty(true);
+      } else {
+        setEditMode(false);
+        setDirty(false);
+      }
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      reportFailure(err instanceof Error ? err.message : String(err));
     } finally {
-      setSaving(false);
+      if (mountedRef.current && saveTokenRef.current === token) {
+        setSaving(false);
+      }
     }
   }, [viewingPath, entry, t, target === null]);
 
   const cancelEdit = useCallback(async () => {
     const ok = await requestLeaveEditMode();
     if (!ok) return;
+    saveTokenRef.current += 1;
     setEditMode(false);
     setDirty(false);
+    setSaving(false);
     setSaveError(null);
   }, [requestLeaveEditMode]);
 
@@ -1990,7 +2127,14 @@ export function SkillhubDetailView({ entryOverride, renderNavigation, onUninstal
         )}
         </>}
       />
-      {renderNavigation?.(requestLeaveEditMode, saving || marketActionRunning)}
+      {router && (
+        <UnsavedEditDataRouterBlocker
+          active={editMode && (dirty || saving)}
+          ownerRef={editOwnerRef}
+          requestLeave={requestLeaveEditMode}
+        />
+      )}
+      {renderNavigation?.(router ? undefined : requestLeaveEditMode, saving || marketActionRunning)}
 
       {editMode && saveError && (
         <div className="shrink-0 pl-3 pr-8 pt-4">

@@ -843,4 +843,36 @@ describe('desktop task digest worktree provisioning visibility', () => {
     });
     expect(readRemoteRuntime).not.toHaveBeenCalled();
   });
+
+  it('does not treat synthetic manual unread rows in maker:list-active v2 as successful completions', async () => {
+    const { host, read } = setup('idle', null);
+    vi.mocked(host.invokeRemote).mockImplementation(async (_device, channel) => ({
+      ok: true,
+      result: channel === 'local-db:sessions:get' ? row :
+        channel === 'maker:list-active' ? {
+          format: 'active-sessions-v2',
+          sessions: [{
+            sessionId: 'task',
+            isTurnRunning: false,
+            activityPhase: 'completed',
+            activityAttention: true,
+            activityCompletionToken: 'manual:1',
+          }],
+        } :
+        channel === DL_HISTORY_MESSAGES_CHANNEL ? {
+          items: [{
+            sessionId: 'task',
+            role: 'error',
+            content: JSON.stringify({ message: 'rate limited' }),
+            createdAt: 150,
+          }],
+          terminal: { status: 'error', createdAt: 150 },
+        } : [],
+    }));
+    const result = await read({ sessionId: 'mac-mini::task', callerSessionId: 'caller' });
+    expect(result).toMatchObject({
+      ok: true,
+      digest: { phase: 'errored', error: 'rate limited' },
+    });
+  });
 });

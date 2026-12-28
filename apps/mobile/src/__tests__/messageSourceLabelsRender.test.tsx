@@ -5,6 +5,8 @@ import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, u
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
+import { PaneViewportProvider } from '@/platform/AdaptiveWindowContext';
+import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { MessageListKeepKeyboardContext } from '@/session/messageListReveal';
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -76,7 +78,8 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText,
+    collapsable, importantForAccessibility }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -84,6 +87,7 @@ vi.mock("react-native", async () => {
       {
         ref: nativeRef,
         "data-testid": testID,
+        "data-keeps-native-view": collapsable === false || (importantForAccessibility ?? 'auto') !== 'auto' ? '' : undefined,
         "data-native-text": nativeText,
         "data-font-size": layoutStyle.fontSize,
         "data-line-height": layoutStyle.lineHeight,
@@ -192,6 +196,7 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@legendapp/list/react-native", () => ({
+  useSyncLayout: () => () => {},
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.visibility = useContext(MessageListVisibilityContext);
     viewportHarness.renders += 1;
@@ -206,6 +211,7 @@ vi.mock("@legendapp/list/react-native", () => ({
         return contentLength === undefined ? undefined : {
           data, contentLength, scrollLength: bottom,
           positionAtIndex: (index: number) => index * 300,
+          positionByKey: (key: string) => data.findIndex((item: any) => item.key === key) * 300,
           sizeAtIndex: () => 100,
         };
       },
@@ -278,6 +284,7 @@ vi.mock("react-native-uitextview", async () => {
   const { Text } = await import('react-native');
   return { UITextView: (props: any) => createElement('div', {
     'data-native-text-view': true,
+    'data-width': Object.assign({}, ...[props.style].flat(Infinity).filter(Boolean)).width,
     'data-selection-menu-label': props.menuActionLabel,
     'data-side-chat-menu-label': props.sideChatMenuActionLabel,
     ...(props.onMenuAction ? { onDoubleClick: (event: any) => {
@@ -1048,6 +1055,27 @@ it('opens an agent-created private topic before its first reply', () => {
     expect(summary).not.toBeNull();
     act(() => summary!.click());
     expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: expect.objectContaining({ clientId: rootClientId }) }));
+  } finally {
+    h.unmount();
+  }
+});
+
+it('leaves the list in the same native containers when it is revealed, so a finger already on it keeps dragging', () => {
+  const h = mount([msg('drag', 'Reply under the finger', null)], { scrollResetKey: 'drag-through-reveal' });
+  const containers = () => {
+    const found: Element[] = [];
+    for (let parent = h.host.querySelector('section')!.parentElement; parent && parent !== h.host; parent = parent.parentElement) {
+      if (parent.hasAttribute('data-keeps-native-view')) found.push(parent);
+    }
+    return found;
+  };
+  try {
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).not.toBeNull();
+    const covered = containers();
+    expect(covered).not.toHaveLength(0);
+    act(() => viewportHarness.finishReveal({ finished: true }));
+    expect(h.host.querySelector('[data-testid="message.entryCover"]')).toBeNull();
+    expect(containers()).toEqual(covered);
   } finally {
     h.unmount();
   }
@@ -1885,6 +1913,8 @@ it.each([
   ['short styled quote directly before a code block', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n```js\nconst a = 1;\n```', '词0', '词10'],
   ['short styled quote directly after a code block', '```js\nconst a = 1;\n```\n\n> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' '), '词0', '词10'],
   ['multi-line styled quote', '> ' + Array.from({ length: 6 }, (_, i) => '**词' + i + '**').join(' ') + '\n> ' + Array.from({ length: 5 }, (_, i) => '**词' + (i + 6) + '**').join(' ') + '\n\n尾文', '词0', '词10'],
+  ['short styled quote before a fallback image chip', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n图 ![图](shot.png) 说明', '词0', '词10'],
+  ['short styled quote before a long paragraph', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n' + '长'.repeat(260), '词0', '词10'],
 ])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
   const originalPlatform = Platform.OS;
   Platform.OS = 'android';
@@ -1895,6 +1925,51 @@ it.each([
   } finally {
     h.unmount();
     Platform.OS = originalPlatform;
+  }
+});
+
+it('rewraps a mounted iPad reply in the commit that moves the pane', () => {
+  const items = buildMobileMessageRenderItems([{ ...msg('pane-reply', '正文'.repeat(80), { turnCompleted: true }), role: 'assistant' }], { isSessionStreaming: false });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (edge: number) => act(() => root.render(<PaneViewportProvider value={{ width: 900 - edge, height: 800 }}>
+    <SettledPaneEdgeProvider value={edge}><MessageRenderer items={items} /></SettledPaneEdgeProvider>
+  </PaneViewportProvider>));
+  const text = () => host.querySelector<HTMLElement>('[data-testid="message.markdownBody"] [data-native-text-view]')!;
+  try {
+    show(400);
+    act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 468, height: 200 } } }));
+    const mounted = text();
+    expect(mounted.dataset.width).toBe('468');
+    show(300);
+    expect(text()).toBe(mounted);
+    expect(mounted.dataset.width).toBe('568');
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.markdownBodyLayout = undefined;
+  }
+});
+
+it('leaves fixed-width rich answer text alone when the iPad pane moves', () => {
+  const op = (value: object) => JSON.stringify(value);
+  const text = ['```cindy-ui',
+    op({ version: 1, seq: 1, op: 'create', id: 'body', kind: 'markdown', props: { text: '定宽文字' } }), '```'].join('\n');
+  const items = buildMobileMessageRenderItems([{ ...msg('pane-rich', text, { turnCompleted: true }), role: 'assistant' }], { isSessionStreaming: false });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const show = (edge: number) => act(() => root.render(<PaneViewportProvider value={{ width: 900 - edge, height: 800 }}>
+    <SettledPaneEdgeProvider value={edge}><MessageRenderer items={items} /></SettledPaneEdgeProvider>
+  </PaneViewportProvider>));
+  const width = () => host.querySelector<HTMLElement>('[data-testid="message.markdownBody"] [data-native-text-view]')!.dataset.width;
+  try {
+    show(400);
+    act(() => viewportHarness.markdownBodyLayout!({ nativeEvent: { layout: { width: 200, height: 60 } } }));
+    expect(width()).toBe('200');
+    show(300);
+    expect(width()).toBe('200');
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.markdownBodyLayout = undefined;
   }
 });
 
@@ -2318,6 +2393,28 @@ it('opens managed audio on tap and reflects the viewer states on the message car
     expect(resolve).toHaveBeenLastCalledWith(
       { kind: 'audio', url, previewable: false }, { signal: expect.any(AbortSignal), front: true, forceRefresh: true },
     );
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it('keeps the newest command images under the folded work until it is expanded', () => {
+  const urls = ['a', 'b', 'c', 'd', 'e'].map(char => `cindy-media://blobs/${char.repeat(64)}.png`);
+  const items = buildMobileMessageRenderItems([
+    { ...msg('chart-ask', 'Draw the charts', null), role: 'user' },
+    { ...msg('chart-step', { toolName: 'Bash', toolUseId: 'chart-step', input: { command: 'python draw.py' } }, null), role: 'tool_use', toolUseId: 'chart-step' },
+    { ...msg('chart-result', JSON.stringify({ text: 'saved', cindy_process_media: urls.map(url => ({ kind: 'image', url, source: 'command' })) }), null),
+      role: 'tool_result', toolUseId: 'chart-step' },
+    { ...msg('chart-reply', 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ]);
+  const mounted = mount([], { items });
+  try {
+    const inFold = () => mounted.host.querySelectorAll('[data-testid="message.workFoldImages"] [data-testid="message.mediaPreviewButton"]').length;
+    const all = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]').length;
+    expect([inFold(), all()]).toEqual([4, 4]);
+    act(() => mounted.host.querySelector('[data-testid="message.workGroupToggle"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect([inFold(), all()]).toEqual([0, 5]);
   } finally {
     mounted.unmount();
   }
@@ -2834,6 +2931,81 @@ it('preserves a collapsed scheduled automation request body in mobile conversati
     expect(svgText).toContain(replyText);
     expect(svgText).not.toContain('sched-daily');
     expect(svgText).not.toContain('晨间日报');
+  } finally {
+    mounted.unmount();
+    shareSelectionStore.exit();
+  }
+});
+
+it('keeps a folded plugin directive out of mobile conversation share image export', () => {
+  const text = '$art cat';
+  const history = expandGhostCommand(text, [
+    { manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true },
+  ]);
+  const rawMessages: RemoteMessage[] = [msg('artifact-share-1', history, null)];
+  const items = buildMobileMessageRenderItems(rawMessages, { isSessionStreaming: false });
+  const shareColors: ConversationShareWebViewColors = {
+    background: palettes.light.surface,
+    border: palettes.light.border,
+    codeSurface: palettes.light.chatCodeSurface,
+    dark: false,
+    inlineCode: palettes.light.chatInlineCodeText,
+    surfaceChip: palettes.light.surfaceChip,
+    surfaceElevated: palettes.light.surfaceElevated,
+    syntax: {
+      comment: palettes.light.syntaxComment,
+      function: palettes.light.syntaxFunction,
+      keyword: palettes.light.syntaxKeyword,
+      number: palettes.light.syntaxNumber,
+      property: palettes.light.syntaxProperty,
+      string: palettes.light.syntaxString,
+    },
+    textPrimary: palettes.light.textPrimary,
+    textSecondary: palettes.light.textSecondary,
+    textTertiary: palettes.light.textTertiary,
+  };
+  shareSelectionStore.enter('s');
+  const mounted = mount(rawMessages, { shareSelectionActive: true });
+  try {
+    expect(mounted.host.textContent).toContain(text);
+    expect(mounted.host.textContent).not.toContain('ghost_call');
+
+    const checkbox = mounted.host.querySelector<HTMLElement>('[data-testid="session.shareImage.checkbox.artifact-share-1"]');
+    expect(checkbox).not.toBeNull();
+    act(() => checkbox!.click());
+
+    const shareMessages = collectConversationShareMessages(items, () => false);
+    expect(shareMessages).toHaveLength(1);
+    const allShareableIds = shareMessages.map((message) => message.clientId);
+    const selectedMessages = shareSelectionStore
+      .getSelectedIdsInOrder(allShareableIds)
+      .map((clientId) => shareMessages.find((message) => message.clientId === clientId))
+      .filter((message): message is NonNullable<typeof message> => message !== undefined);
+
+    expect(selectedMessages).toHaveLength(1);
+    expect(selectedMessages[0]?.body).toBe(text);
+    expect(JSON.stringify(selectedMessages)).not.toContain('ghost_call');
+
+    const html = buildConversationShareHtml({
+      allShareableIds,
+      colors: shareColors,
+      contentWidth: 390,
+      selectedMessages,
+    });
+    expect(html).toContain(text);
+    expect(html).not.toContain('ghost_call');
+
+    const svgLayout = buildConversationShareSvgLayout({
+      allShareableIds,
+      colors: shareColors,
+      messages: selectedMessages,
+      width: 390,
+    });
+    const svgText = svgLayout.bubbles
+      .flatMap((bubble) => bubble.textBlocks.flatMap((block) => block.lines))
+      .join('');
+    expect(svgText).toContain(text);
+    expect(svgText).not.toContain('ghost_call');
   } finally {
     mounted.unmount();
     shareSelectionStore.exit();

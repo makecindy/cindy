@@ -20,6 +20,9 @@ function movie(size = 5 * 1024 * 1024, seconds = 15, v1 = false) {
   return data;
 }
 
+const diagnostics = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => diagnostics }));
+
 let dir: string, file: FileHandle, path: string;
 const start = { mediaStart: 'video', playbackPreview: 'mobile' };
 async function source(scope = 'a') {
@@ -29,6 +32,8 @@ async function source(scope = 'a') {
 }
 
 beforeEach(async () => {
+  diagnostics.info.mockClear();
+  diagnostics.warn.mockClear();
   dir = await mkdtemp(join(tmpdir(), 'preview-test-'));
   path = join(dir, 'source.mp4');
   await writeFile(path, movie());
@@ -131,11 +136,13 @@ it('falls back from mobile to compact when mobile fails or oversizes and caches 
   expect(result?.quality).toBe('compact');
   expect(result?.bytes.equals(compactBytes)).toBe(true);
   expect(encoder.mock.calls.map(call => call[2])).toEqual(['mobile', 'compact']);
+  expect(diagnostics.warn).toHaveBeenCalledExactlyOnceWith('video preview', expect.objectContaining({ outcome: 'too_large', quality: 'mobile' }));
+  expect(diagnostics.info).toHaveBeenCalledExactlyOnceWith('video preview', expect.objectContaining({ outcome: 'ready', quality: 'compact', durationSeconds: 15 }));
   expect(await preview({ playbackRange: {}, playbackPreview: 'compact' }, src)).toBe(result);
   expect(await preview({ playbackRange: {}, playbackPreview: 'mobile' }, src)).toBeUndefined();
 });
 
-it('uses ffmpeg VideoToolbox with duration-clamped bitrate and falls back to hardware avconvert M4V presets', async () => {
+it('uses ffmpeg VideoToolbox with duration-clamped bitrate and falls back to avconvert', async () => {
   const out = join(dir, 'out.mp4');
   const ffmpegExec = vi.fn(async (_file: string, _args: readonly string[]) => {});
   const ffmpegEncoder = createMacVideoPreviewEncoder({
@@ -162,7 +169,7 @@ it('uses ffmpeg VideoToolbox with duration-clamped bitrate and falls back to har
   });
   await fallbackEncoder(path, out, 'mobile', { duration: 97, size: 92 * 1024 * 1024, timeoutMs: 18_000 });
   expect(avExec).toHaveBeenCalledTimes(2);
-  expect(avExec.mock.calls[1]![1]).toContain('PresetAppleM4VWiFi');
+  expect(avExec.mock.calls[1]![1]).toContain('PresetMediumQuality');
   expect((await readFile(out)).length).toBe(120_000);
 
   const compactExec = vi.fn(async (_file: string, execArgs: readonly string[]) => {
@@ -177,4 +184,35 @@ it('uses ffmpeg VideoToolbox with duration-clamped bitrate and falls back to har
   expect(compactExec).toHaveBeenCalledOnce();
   expect(compactExec.mock.calls[0]![1]).toContain('PresetAppleM4VCellular');
   expect((await readFile(out)).length).toBe(80_000);
+});
+
+it.each([[{ killed: true }, 'timeout'], [{ killed: false }, 'encoder_failed']] as const)(
+  'records why no smaller video could be made without naming the file (%o)', async (failure, outcome) => {
+    const preview = createVideoPreviewCache(vi.fn(async () => { throw Object.assign(new Error(path), failure); }));
+    expect(await preview({ mediaStart: 'video', playbackPreview: 'compact' }, await source())).toBeUndefined();
+    expect(diagnostics.warn).toHaveBeenCalledExactlyOnceWith('video preview', expect.objectContaining({ outcome, quality: 'compact' }));
+    expect(JSON.stringify(diagnostics.warn.mock.calls)).not.toContain(dir);
+  },
+);
+
+it.each(['clear', 'slow', 'large'])('prefers the clearer built-in rendition and drops to the fast one only when needed (%s)', async mode => {
+  const presets: string[] = [];
+  const encoder = createMacVideoPreviewEncoder({
+    findFfmpeg: async () => null,
+    runExec: async (_file, args) => {
+      const preset = args[args.indexOf('--preset') + 1]!;
+      presets.push(preset);
+      if (mode === 'slow' && preset === 'PresetMediumQuality') throw Object.assign(new Error('killed'), { killed: true });
+      await writeFile(args[args.indexOf('--output') + 1]!, movie(mode === 'large' && preset === 'PresetMediumQuality' ? 9_000_000 : 120_000));
+    },
+  });
+  const out = join(dir, 'out.mp4');
+  const encode = (duration: number) => encoder(path, out, 'mobile', { duration, size: 10_000_000, timeoutMs: 18_000 });
+  await encode(97);
+  expect((await readFile(out)).length).toBe(120_000);
+  await encode(120);
+  await encode(40);
+  const clear = 'PresetMediumQuality', fast = 'PresetAppleM4VWiFi';
+  expect(presets).toEqual(mode === 'clear' ? [clear, clear, clear]
+    : mode === 'large' ? [clear, fast, clear, fast, clear, fast] : [clear, fast, fast, clear, fast]);
 });

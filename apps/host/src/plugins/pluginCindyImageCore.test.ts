@@ -28,6 +28,28 @@ test('a gateway image lands in the plugin gallery and is billed to the task that
   assert.equal(f.a.sessionCost('task-1'), 0.25);
 });
 
+test('cancelling a pending image catalog wait ends the image request without reaching the gateway', async t => {
+  const started = Promise.withResolvers<void>();
+  const prepared = Promise.withResolvers<void>();
+  const f = await imageFixture(t, {
+    prepare: () => { started.resolve(); return prepared.promise; },
+  });
+  const controller = new AbortController();
+  const pending = f.send({ kind: 'gen_image', prompt: 'p', callId: 'c1' }, controller.signal);
+  try {
+    await started.promise;
+    controller.abort();
+    const result = await Promise.race([pending, new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
+    assert.ok(result, 'the image request stayed waiting for the catalog after cancellation');
+    assert.equal(result.ok, false);
+    assert.match(String(result.message), /插件页面已不可用/);
+    notCharged(f);
+  } finally {
+    prepared.resolve();
+    await pending;
+  }
+});
+
 test('an image paid for by an automation announces that automation once', async t => {
   const f = await imageFixture(t);
   const changes = collectScheduleChanges(cleanup => t.after(cleanup));
@@ -310,4 +332,16 @@ test('video kinds and job queries stay unsupported on the Host', async t => {
   }
   assert.equal(f.requests.handles({ kind: 'gen_image' }), true);
   assert.equal(f.requests.handles({ kind: 'edit_image' }), true);
+});
+
+test('an image request counts as running from the paid gateway call until its result is back', async t => {
+  const f = await imageFixture(t);
+  assert.equal(f.requests.anyInflightWork(), false);
+  const gateway = f.holdGateway();
+  const pending = f.send({ kind: 'gen_image', prompt: 'p', callId: 'call-1' });
+  await f.reachedGateway(pending);
+  assert.equal(f.requests.anyInflightWork(), true);
+  gateway.open();
+  assert.equal((await pending).ok, true);
+  assert.equal(f.requests.anyInflightWork(), false);
 });

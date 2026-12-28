@@ -18,7 +18,7 @@ it.each(['permission', 'plan'])('does not cancel recovery when %s change is refu
   try {
     const change = mode === 'permission'
       ? commitSessionPermissionModeWith({
-          ...ports, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {},
+          ...ports, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {}, onBotPermissionChanged() {},
         }, id, 'default')
       : createSetSessionPlanMode({ ...ports, persistSessionFields: async () => {} })(id, true);
     await expect(change).rejects.toBe(refused);

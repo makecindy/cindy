@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -125,4 +125,23 @@ it('does not let branch merge options turn a fast-forward into a squash', async 
   expect((await localMerge(deps, 'session', 'main', p.lease)).kind).toBe('merged');
   expect(await git(main, 'rev-parse', 'HEAD')).toBe(tip);
   expect(await git(main, 'status', '--porcelain')).toBe('');
+});
+
+it('returns once git exits while a post-merge background process keeps running', async () => {
+  const release = join(main, '.git', 'post-merge-release');
+  const finished = join(main, '.git', 'post-merge-finished');
+  await writeFile(join(main, '.git', 'hooks', 'post-merge'), `#!/bin/sh
+(i=0; while [ ! -f .git/post-merge-release ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
+echo background; touch .git/post-merge-finished) &
+`, { mode: 0o755 });
+  const p = await preview();
+  try {
+    const result = await localMerge(deps, 'session', 'main', p.lease);
+    expect(result).toMatchObject({ kind: 'merged', pushed: false, removedWorktree: false });
+    await expect(access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    await writeFile(release, '');
+  }
+  await vi.waitFor(() => access(finished), { timeout: 5_000 });
+  expect(await git(main, 'rev-parse', 'HEAD')).toBe(tip);
 });

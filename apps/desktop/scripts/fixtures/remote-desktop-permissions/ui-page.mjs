@@ -6,8 +6,18 @@ export default {
   viewport: { width: 600, height: 560 },
   real: 'RemoteDesktopHost, RemoteDesktopSetting and the permission list, including the app identity, details and focus rechecks.',
   notCovered:
-    'The macOS permission service, System Settings and the native drag guide are simulated or outside the renderer.',
+    'Windows service operations, the macOS permission service, System Settings and the native drag guide are simulated or outside the renderer.',
   cases: {
+    'windows-consent': {
+      about: 'Review which user keeps access, authorize once, and see the persistent status.',
+      data: { windows: 'missing' },
+      viewport: { width: 500, height: 360 },
+    },
+    'windows-revoke': {
+      about: 'Remove the service even after remote desktop has been switched off.',
+      data: { windows: 'ready', enabled: false },
+      viewport: { width: 360, height: 360 },
+    },
     dialog: {
       about: 'First-time setup or an upgrade with both permissions missing.',
       data: { flow: true, modal: true, osRelease: '27.3.0' },
@@ -59,6 +69,25 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.data.windows) {
+      const root = page.getByTestId('remote-desktop-permissions');
+      const revoke = ui.case === 'windows-revoke';
+      const label = await ui.t(revoke ? 'remoteDesktop.windowsDisable' : 'remoteDesktop.windowsEnable');
+      const action = root.getByRole('button', { name: label, exact: true });
+      const status = await ui.t(revoke ? 'remoteDesktop.windowsRegistered' : 'remoteDesktop.windowsPersistentHint');
+      await root.getByText(status, { exact: true }).waitFor();
+      await action.waitFor();
+      if (ui.role === 'before') return;
+      await action.click();
+      if (revoke) {
+        await root.getByText(await ui.t('remoteDesktop.windowsTitle'), { exact: true }).waitFor({ state: 'hidden' });
+        assert.equal(await root.getByRole('switch').getAttribute('aria-checked'), 'false');
+      } else {
+        await root.getByText(await ui.t('remoteDesktop.windowsPersistentReady'), { exact: true }).waitFor();
+        await root.getByRole('button', { name: await ui.t('remoteDesktop.windowsDisable') }).waitFor();
+      }
+      return;
+    }
     if (ui.data.flow) return checkPermissionFlow(page, ui);
     const root = page.getByTestId('remote-desktop-permissions');
     await root.getByText(await ui.t('remoteDesktop.screenRecording'), { exact: true }).waitFor();

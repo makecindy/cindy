@@ -44,6 +44,7 @@ import { createHostBuiltinRemoteHosting } from '../agent/remote-agent-builtin-ho
 import { createShareLifecycleCore } from '../agent/wave4/providerShareLifecycleCore.js';
 import type { DelegationScope } from '../agent/wave4/providerShareDelegationCore.js';
 import { HOST_DISPATCH_PORTS_WHILE_HELD } from '../device-link.ts';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostShareDelegation } from './provider-share-delegation.js';
 import { createHostProviderShareExecution } from './provider-share-execution.js';
 import { createHostShareLease } from './provider-share-lease.js';
@@ -388,7 +389,8 @@ async function createRealRelay(t: TestContext) {
   return { wsUrl, spawnClient };
 }
 
-async function createOwnerHarness(t: TestContext) {
+async function createOwnerHarness(context: TestContext) {
+  const t = lifoCleanup(context);
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'share-owner-inbound-')));
   configureUserDataDir(dir);
   commitVolatileAppSession('cloud', 'owner-inbound-test', true);
@@ -481,6 +483,7 @@ async function createOwnerHarness(t: TestContext) {
     pendingUsageWrites.add(task);
     return task;
   };
+  t.after(drainUsage);
 
   const models = createRemoteModelAccessStore({
     filePath: () => path.join(dir, 'remote-model-access.json'),
@@ -656,6 +659,7 @@ async function createOwnerHarness(t: TestContext) {
     leases: () => leaseCore.leases(),
     invalidate: (peer, sessionId, nonce, guard) => leaseCore.invalidate(peer, sessionId, nonce, guard),
     proof: (input, gen, linked) => delegationCore.proof(input, gen, linked),
+    locallyProven: peer => leaseCore.locallyProven(peer),
   };
 
   let sessionObj: OwnerInboundShareSession = {
@@ -675,7 +679,7 @@ async function createOwnerHarness(t: TestContext) {
     delegation: delegationPort,
   };
 
-  const builtinHosting = createHostBuiltinRemoteHosting({
+  const builtinHosting = createHostBuiltinRemoteHosting({ readInheritedReserve: () => 0, readBoundSubscriptionBelowReserve: async () => undefined, readBoundPluginEngineBelowReserve: async () => undefined, 
     getMaker: () => fakeMaker.maker as never,
     readProviders: async () => [makeProviderView(PROVIDER_NORMAL, ['model-normal'])],
     isRemoteProviderInvocationAllowed: id => id === PROVIDER_NORMAL,
@@ -736,6 +740,7 @@ async function createOwnerHarness(t: TestContext) {
     } : undefined,
   };
   const remoteAgentHost = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok',
     ...wrappedHostDeps,
     captureOwner: () => state.ownerGen,
     isOwnerCurrent: captured => state.current && captured === state.ownerGen,
@@ -861,6 +866,7 @@ async function createOwnerHarness(t: TestContext) {
   }
 
   return {
+    t,
     dir,
     state,
     rows,
@@ -908,7 +914,12 @@ test('owner inbound assembly stays dormant with zero production importers and le
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(
     readers.sort(),
-    ['agent/wave4/providerShareOwnerInboundCore.ts', 'assembly/provider-share-owner-inbound.ts'].map(f => path.normalize(f)),
+    [
+      'agent/wave4/providerShareExecutorGuestCore.ts',
+      'agent/wave4/providerShareOwnerInboundCore.ts',
+      'agent/wave4/providerShareOwnerInboundJointCore.ts',
+      'assembly/provider-share-owner-inbound.ts',
+    ].map(f => path.normalize(f)),
   );
   for (const file of readers) {
     assert.doesNotMatch(
@@ -1296,9 +1307,21 @@ test('real two-ends R4 four delegation ports work with real lease + delegation c
   assert.equal(leases[0]!.peer, PEER_D);
   assert.equal(leases[0]!.sessionId, 'delegated-sess-1');
   assert.equal(leases[0]!.lease.generation, DELEGATION_GEN);
+  assert.equal(leases[0]!.lease.model, 'model-allowed');
+  assert.ok(leases[0]!.lease.wallUntil > Date.now());
+  assert.ok(leases[0]!.lease.monoUntil > 0);
+  assert.equal('proofId' in leases[0]!.lease, false);
+  assert.equal('token' in leases[0]!.lease, false);
 
   await h.setHeld(true);
-  ports.invalidateProviderShareDelegation(PEER_D, 'delegated-sess-1', leases[0]!.lease.nonce);
+  assert.equal(ports.delegatedProviderShareGuestAccess(PEER_D), null);
+  assert.equal(ports.locallyProvenProviderShareDelegation(PEER_D), false);
+  const heldLeases = ports.delegatedProviderShareLeases();
+  assert.equal(heldLeases.length, 1);
+  assert.equal(heldLeases[0]!.peer, PEER_D);
+  assert.equal(heldLeases[0]!.lease.nonce, leases[0]!.lease.nonce);
+  ports.invalidateProviderShareDelegation(PEER_D, 'delegated-sess-1', heldLeases[0]!.lease.nonce);
+  assert.deepEqual(ports.delegatedProviderShareLeases(), []);
   await h.setHeld(false);
   assert.equal(ports.delegatedProviderShareGuestAccess(PEER_D), null);
   assert.equal(ports.locallyProvenProviderShareDelegation(PEER_D), false);
@@ -1471,6 +1494,7 @@ test('real two-ends runHost closes handle once and preserves error code when gue
   const builtinEnteredPromise = new Promise<void>(resolve => { builtinEntered = resolve; });
   let releaseBuiltin!: () => void;
   const builtinGate = new Promise<void>(resolve => { releaseBuiltin = resolve; });
+  h.t.after(() => releaseBuiltin());
   h.fakeMaker.setBeforeStart(async (kind) => {
     if (kind === 'claude-code') {
       builtinEntered();
@@ -1509,6 +1533,7 @@ test('real two-ends runHost closes handle once and preserves error code when gue
   const pluginEnteredPromise = new Promise<void>(resolve => { pluginEntered = resolve; });
   let releasePlugin!: () => void;
   const pluginGate = new Promise<void>(resolve => { releasePlugin = resolve; });
+  h.t.after(() => releasePlugin());
   h.fakeMaker.setBeforeStart(async (kind) => {
     if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
       pluginEntered();

@@ -1,5 +1,3 @@
-import { timedStallWork } from './stallWork';
-
 export type DeviceThermalState = 'nominal' | 'fair' | 'serious' | 'critical' | 'unknown';
 
 export interface JsHeapSnapshot {
@@ -118,7 +116,7 @@ export function recordPushHandled(channel: string, durationMs: number): void {
 }
 
 export function timedHomeBuild<A, T>(build: (options: A) => T): (options: A) => T {
-  return timedStallWork('homeBuildMs', (options: A) => {
+  return (options: A) => {
     if (!enabled) return build(options);
     const started = performance.now();
     try {
@@ -127,7 +125,7 @@ export function timedHomeBuild<A, T>(build: (options: A) => T): (options: A) => 
       loopWork.homeBuilds++;
       loopWork.homeBuildMs += performance.now() - started;
     }
-  });
+  };
 }
 
 export function recordHomeRowRender(): void {

@@ -147,6 +147,85 @@ describe('useFileTree refresh scheduling', () => {
     expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
   });
 
+  it.each(['before', 'during'] as const)(
+    'reports an unread root as failed when access is revoked %s the first load, then recovers',
+    async (when) => {
+      const deviceId = 'unread-peer';
+      const file = (name: string): DirEntry => ({ name, relPath: name, type: 'file', size: 1, mtimeMs: 1 });
+      const late = deferred<DirEntry[]>();
+      mocks.startWatchFor.mockResolvedValue(undefined);
+      mocks.listDir.mockReset().mockReturnValue(late.promise);
+      if (when === 'before') revokedDevicesStore.markRevoked(deviceId);
+      const view = renderHook(() => useFileTree({ workdir: `/revoked-${when}`, deviceId }));
+      onTestFinished(() => {
+        view.unmount();
+        revokedDevicesStore.clearAll();
+      });
+      await act(async () => {});
+      if (when === 'during') act(() => revokedDevicesStore.markRevoked(deviceId));
+      const requested = when === 'before' ? 0 : 1;
+      expect(view.result.current).toMatchObject({ initialLoading: false, loadError: 'load-failed' });
+
+      await act(async () => {
+        late.resolve([file('stale.txt')]);
+        await view.result.current.refresh();
+      });
+      expect(mocks.listDir).toHaveBeenCalledTimes(requested);
+      expect(view.result.current.entries.has('')).toBe(false);
+      expect(view.result.current).toMatchObject({ initialLoading: false, loadError: 'load-failed' });
+
+      mocks.listDir.mockResolvedValue([file('current.txt')]);
+      await act(async () => revokedDevicesStore.clearRevoked(deviceId));
+      expect(mocks.listDir).toHaveBeenCalledTimes(requested + 1);
+      expect(view.result.current.entries.get('')).toEqual([file('current.txt')]);
+      expect(view.result.current.loadError).toBeNull();
+      expect(hasFileTreeWatcher(`/revoked-${when}`, null, deviceId)).toBe(true);
+    },
+  );
+
+  it('drops an earlier revocation failure once a retry has read a subfolder', async () => {
+    const deviceId = 'flapping-peer';
+    const guide: DirEntry = { name: 'guide.txt', relPath: 'docs/guide.txt', type: 'file', size: 1, mtimeMs: 1 };
+    mocks.startWatchFor.mockResolvedValue(undefined);
+    mocks.loadExpandedSet.mockReturnValue(new Set(['docs']));
+    mocks.listDir.mockReset().mockImplementation(({ relPath }: { relPath: string }) =>
+      relPath === 'docs' ? Promise.resolve([guide]) : new Promise(() => {}));
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir: '/revoked-twice', deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+    });
+    await act(async () => {});
+    expect(view.result.current.loadError).toBe('load-failed');
+    await act(async () => revokedDevicesStore.clearRevoked(deviceId));
+    expect(view.result.current.loadError).toBeNull();
+    expect(view.result.current.loadingPaths.has('')).toBe(true);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    expect(view.result.current.entries.get('docs')).toEqual([guide]);
+    expect(view.result.current.loadError).toBeNull();
+  });
+
+  it('keeps directories that were read before access was revoked', async () => {
+    const deviceId = 'read-peer';
+    const root: DirEntry[] = [{ name: 'a.txt', relPath: 'a.txt', type: 'file', size: 1, mtimeMs: 1 }];
+    mocks.startWatchFor.mockResolvedValue(undefined);
+    mocks.listDir.mockReset().mockResolvedValue(root);
+    const view = renderHook(() => useFileTree({ workdir: '/revoked-after-read', deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+    });
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+    await act(async () => {
+      revokedDevicesStore.markRevoked(deviceId);
+      await view.result.current.refresh();
+    });
+    expect(view.result.current.entries.get('')).toEqual(root);
+    expect(view.result.current.loadError).toBeNull();
+    expect(mocks.listDir).toHaveBeenCalledTimes(1);
+  });
+
   it('collapses the shared tree while retaining only directories used by open panes', async () => {
     const workdir = '/shared-directory-panes';
     const root = ['docs', 'src', 'other'].map(name => ({
@@ -478,6 +557,97 @@ describe('useFileTree refresh scheduling', () => {
       expect(view.result.current.initialLoading).toBe(false);
       view.unmount();
     }
+  });
+
+  it('ignores a pre-delete trailing scan and coalesces the acknowledgement with duplicate unlinks', async () => {
+    vi.useFakeTimers();
+    const workdir = '/delete-during-refresh';
+    const file = { name: 'old.txt', relPath: 'old.txt', type: 'file', size: 1, mtimeMs: 1 } as const;
+    const first = deferred<DirEntry[]>();
+    const trailing = deferred<DirEntry[]>();
+    const fresh = deferred<DirEntry[]>();
+    mocks.listDir.mockResolvedValueOnce([file]).mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(trailing.promise).mockReturnValueOnce(fresh.promise);
+    const view = renderHook(() => useFileTree({ workdir }));
+    onTestFinished(() => {
+      view.unmount();
+      vi.useRealTimers();
+    });
+    const tick = async () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await tick();
+    const emit = mocks.eventCallbacks[0];
+    emit({ workdir, relPath: file.relPath });
+    await tick();
+    emit({ workdir, relPath: file.relPath });
+    await tick();
+    await act(async () => { first.resolve([file]); });
+    expect(mocks.listDir).toHaveBeenCalledTimes(3);
+    act(() => view.result.current.onFileDeleted(file.relPath));
+    expect(view.result.current.entries.get('')).toEqual([]);
+    for (let i = 0; i < 10; i++) emit({ workdir, relPath: file.relPath, type: 'unlink' });
+    await tick();
+    expect(mocks.listDir).toHaveBeenCalledTimes(3);
+    await act(async () => { trailing.resolve([file]); });
+    expect(view.result.current.entries.get('')).toEqual([]);
+    expect(mocks.listDir).toHaveBeenCalledTimes(4);
+    const replacement = { ...file, mtimeMs: 2 };
+    await act(async () => { fresh.resolve([replacement]); });
+    expect(view.result.current.entries.get('')).toEqual([replacement]);
+    expect(view.result.current.loadingPaths.size).toBe(0);
+  });
+
+  it.each([undefined, 'old-target.txt'])('reads the new content of a recreated file without an unlink event (link target %s)', async (symlinkTarget) => {
+    const workdir = '/delete-and-recreate-' + (symlinkTarget ?? 'plain');
+    const file = { name: 'note.txt', relPath: 'note.txt', type: 'file', size: 3, mtimeMs: 1 };
+    const other = { ...file, name: 'other.txt', relPath: 'other.txt' };
+    mocks.listDir.mockResolvedValueOnce([{ ...file, symlinkTarget }, other])
+      .mockResolvedValueOnce([other]).mockResolvedValue([file, other]);
+    let version = 'old';
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const view = renderHook((path: string) => ({
+      tree: useFileTree({ workdir }),
+      content: useFileContent(workdir, path).content,
+    }), { initialProps: file.relPath });
+    onTestFinished(() => view.unmount());
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ content: 'old' }));
+    expect(hasFileTreeWatcher(workdir, null, null)).toBe(true);
+    view.rerender(other.relPath);
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: other.relPath }));
+    act(() => view.result.current.tree.onFileDeleted(file.relPath));
+    await waitFor(() => expect(mocks.listDir).toHaveBeenCalledTimes(2));
+    version = 'new';
+    await act(async () => { await view.result.current.tree.refresh(); });
+    view.rerender(file.relPath);
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: file.relPath, content: 'new' }));
+    expect(mocks.readFile).toHaveBeenCalledTimes(3);
+  });
+
+  it('discards late deletion acknowledgements after switching hosts or losing access', async () => {
+    vi.useFakeTimers();
+    const deviceId = 'delete-peer';
+    const file = { name: 'keep.txt', relPath: 'keep.txt', type: 'file', size: 1, mtimeMs: 1 };
+    mocks.listDir.mockResolvedValue([file]);
+    const view = renderHook((remoteHostId: string) => useFileTree({ workdir: '/project', remoteHostId, deviceId }),
+      { initialProps: 'first' });
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    const tick = async () => act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    await tick();
+    const previous = view.result.current.onFileDeleted;
+    view.rerender('second');
+    await tick();
+    act(() => previous(file.relPath));
+    await tick();
+    expect(view.result.current.entries.get('')).toEqual([file]);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    act(() => view.result.current.onFileDeleted(file.relPath));
+    await tick();
+    expect(view.result.current.entries.get('')).toEqual([file]);
+    expect(mocks.listDir).toHaveBeenCalledTimes(2);
   });
 
   it('limits a directory refresh to one trailing scan during a watcher storm', async () => {
