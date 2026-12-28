@@ -19,7 +19,11 @@ import {
   resolveImSessionDefaults,
   type ResolvedImSessionDefaults,
 } from '../defaultSessionSettings';
-import { buildImDefaultRouteRecord } from './channelDefaultRoute';
+import {
+  buildImDefaultRouteRecord,
+  parseImDefaultRouteRecord,
+  serializeImDefaultRouteRecord,
+} from './channelDefaultRoute';
 import { captureChannelAccount, openChannelSession } from './openChannelSession';
 import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import type { ImOrchestratorConfig, ImSessionNamespace } from './types';
@@ -195,6 +199,7 @@ export function createImSessionRepo(
         providerId: row.providerId ?? null,
         agentDeviceId: row.agentDeviceId ?? null,
         workspaceKind: readWorkspaceKind(row.workingDir, row.workspaceKind ?? null, botContextId),
+        ...(parseImDefaultRouteRecord(row.imDefaultRoute)?.laneWorkingDir ? { laneWorkingDir: true } : {}),
       };
     },
 
@@ -355,7 +360,7 @@ export function createImSessionRepo(
               agentKind: toDbAgentKind(row.agentKind),
               providerId: row.providerId,
               agentDeviceId: row.agentDeviceId ?? null,
-              imDefaultRoute: defaultRouteRecordFor(row),
+              imDefaultRoute: defaultRouteRecordFor(row, row.workspaceKind ?? ns.workspaceKind),
               source: ns.source,
               ...ns.extraInsertColumns(botContextId, userId, scopeKey),
               createdAt: now,
@@ -439,11 +444,19 @@ export function createImSessionRepo(
       return withSessionRouteLock(routeId, async () => {
         const previous = await this.peekSession(botContextId, userId, scopeKey);
         const defaults = prepared ?? (await this.prepareNewSession(botContextId, userId, scopeKey));
+        const useDefaultsWorkspace =
+          defaults.laneWorkingDir === true ||
+          !pathImpliesProject ||
+          previous?.laneWorkingDir === true;
         const fresh: ImSessionRow = {
           ...defaults,
           id: randomUUID(),
-          workingDir: previous?.workingDir ?? defaults.workingDir,
-          workspaceKind: previous?.workspaceKind ?? defaults.workspaceKind,
+          workingDir: useDefaultsWorkspace
+            ? defaults.workingDir
+            : (previous?.workingDir ?? defaults.workingDir),
+          workspaceKind: useDefaultsWorkspace
+            ? (defaults.workspaceKind ?? ns.workspaceKind)
+            : (previous?.workspaceKind ?? defaults.workspaceKind ?? ns.workspaceKind),
           sdkSessionId: null,
         };
         const rotateAdmitted = async (): Promise<{
@@ -560,15 +573,23 @@ function rowFromDefaults(
   };
 }
 
-function defaultRouteRecordFor(row: ImSessionRow): string | null {
+function defaultRouteRecordFor(
+  row: ImSessionRow,
+  workspaceKind: 'project' | 'dialogue' | null | undefined = row.workspaceKind,
+): string | null {
   if (!row.defaultRouteFingerprint) return null;
-  return buildImDefaultRouteRecord(row.defaultRouteFingerprint, {
-    agentKind: row.agentKind,
-    model: row.model,
-    providerId: row.providerId,
-    ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
-    effort: row.effort,
-  });
+  return buildImDefaultRouteRecord(
+    row.defaultRouteFingerprint,
+    {
+      agentKind: row.agentKind,
+      model: row.model,
+      providerId: row.providerId,
+      ...(row.agentDeviceId ? { agentDeviceId: row.agentDeviceId } : {}),
+      effort: row.effort,
+    },
+    undefined,
+    row.laneWorkingDir && workspaceKind === 'project' ? { laneWorkingDir: true } : undefined,
+  );
 }
 
 export async function touchUserSent(sessionId: string): Promise<void> {
@@ -651,11 +672,24 @@ export async function switchSessionWorkingDir(
   workspaceKind: 'project' | 'dialogue',
 ): Promise<void> {
   const db = getDbClient().drizzle;
+  const existing = (await db
+    .select({ imDefaultRoute: sessions.imDefaultRoute })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1))[0];
+  const parsedRoute = parseImDefaultRouteRecord(existing?.imDefaultRoute);
+  let nextRouteUpdate: { imDefaultRoute: string } | undefined;
+  if (parsedRoute?.laneWorkingDir) {
+    const rest = { ...parsedRoute };
+    delete rest.laneWorkingDir;
+    nextRouteUpdate = { imDefaultRoute: serializeImDefaultRouteRecord(rest) };
+  }
   await db
     .update(sessions)
     .set({
       workingDir,
       workspaceKind,
+      ...nextRouteUpdate,
       sdkSessionId: null,
       clearedAt: Date.now(),
       updatedAt: Date.now(),

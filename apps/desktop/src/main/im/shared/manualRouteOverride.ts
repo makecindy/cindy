@@ -39,7 +39,8 @@ export async function markImSessionManualRouteOverride(sessionId: string): Promi
   const source = row.source;
   const personal = source && IM_DEFAULT_SETTINGS_CHANNELS.includes(source as ImDefaultSettingsChannel)
     && (source === 'feishu' ? !!row.feishuBotAppId : !!row.imBotContextId);
-  if (!personal && !parseImDefaultRouteRecord(row.imDefaultRoute)) return;
+  const existing = parseImDefaultRouteRecord(row.imDefaultRoute);
+  if (!personal && !existing) return;
   const route: ImDefaultRoute = {
     agentKind: dbToMakerEngineKind(row.agentKind),
     model: row.model,
@@ -52,7 +53,12 @@ export async function markImSessionManualRouteOverride(sessionId: string): Promi
   }
   await dbClient
     .drizzle.update(sessions)
-    .set({ imDefaultRoute: buildImManualRouteOverrideRecord(route) })
+    .set({
+      imDefaultRoute: buildImManualRouteOverrideRecord(
+        route,
+        existing?.laneWorkingDir ? { laneWorkingDir: true } : undefined,
+      ),
+    })
     .where(eq(sessions.id, sessionId));
   log.info(
     `manual route override recorded session=...${sessionId.slice(-8)} ` +

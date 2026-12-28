@@ -294,6 +294,10 @@ export function createDefaultRouteFollower(deps: {
       .where(eq(sessions.id, sessionId));
   }
 
+  function preservedWorkspaceOption(record: ImDefaultRouteRecord): { laneWorkingDir: true } | undefined {
+    return record.laneWorkingDir ? { laneWorkingDir: true } : undefined;
+  }
+
   async function switchRoute(sessionId: string, e: Evaluation): Promise<boolean> {
     if (!(await deps.isRouteUsable(e.target))) {
       log.warn(
@@ -302,12 +306,16 @@ export function createDefaultRouteFollower(deps: {
       );
       return false;
     }
+    const workspaceOpt = preservedWorkspaceOption(e.record);
     const pendingFor = (route: ImDefaultRoute, rev?: number) => ({
       route,
       fp: e.targetFingerprint,
       ...(rev !== undefined ? { rev } : {}),
     });
-    await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target)));
+    await writeRecord(
+      sessionId,
+      buildImDefaultRouteRecord(e.record.fp, e.record.route, pendingFor(e.target), workspaceOpt),
+    );
     const leavesPluginSpeed = e.current.agentKind === 'acp' && !isSamePluginEngine(e.current.providerId, e.target.providerId);
     let outcome: 'applied' | 'staged';
     try {
@@ -340,6 +348,7 @@ export function createDefaultRouteFollower(deps: {
                 },
                 intent.rev,
               ),
+              workspaceOpt,
             ),
           );
         }
@@ -350,7 +359,10 @@ export function createDefaultRouteFollower(deps: {
         );
         readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
         try {
-          await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
+          await writeRecord(
+            sessionId,
+            buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, workspaceOpt),
+          );
         } catch (restoreErr) {
           log.warn(
             `default route claim restore failed (non-fatal) session=...${sessionId.slice(-8)}: ` +
@@ -370,7 +382,10 @@ export function createDefaultRouteFollower(deps: {
     try {
       outcome = await readImRuntimePorts().sessionControl.applySessionRouteUnderSendLock(sessionId, null, e.current.agentKind);
     } catch (err) {
-      await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
+      await writeRecord(
+        sessionId,
+        buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, preservedWorkspaceOption(e.record)),
+      );
       throw err;
     }
     if (outcome === 'applied') {
@@ -401,7 +416,10 @@ export function createDefaultRouteFollower(deps: {
           `target=${e.target.agentKind}/${e.target.model} actual=${applied.agentKind}/${applied.model}`,
       );
     }
-    await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, applied));
+    await writeRecord(
+      sessionId,
+      buildImDefaultRouteRecord(e.targetFingerprint, applied, undefined, preservedWorkspaceOption(e.record)),
+    );
     await settleModelGroup(sessionId, e);
     log.info(
       `default route followed session=...${sessionId.slice(-8)} ` +
@@ -441,10 +459,14 @@ export function createDefaultRouteFollower(deps: {
       const e = await evaluate(sessionId);
       if (e === 'defer-unknown') return await followClaimStillPending(sessionId);
       if (!e) return false;
+      const workspaceOpt = preservedWorkspaceOption(e.record);
       switch (e.decision.kind) {
         case 'adopt':
           if (e.decision.cancelPendingIntent) readImRuntimePorts().sessionControl.cancelPendingAgentSwitchForSession(sessionId);
-          await writeRecord(sessionId, buildImDefaultRouteRecord(e.targetFingerprint, e.current));
+          await writeRecord(
+            sessionId,
+            buildImDefaultRouteRecord(e.targetFingerprint, e.current, undefined, workspaceOpt),
+          );
           await settleModelGroup(sessionId, e);
           return false;
         case 'switch':
@@ -453,7 +475,10 @@ export function createDefaultRouteFollower(deps: {
           return await applyStaged(sessionId, e);
         case 'manual':
           if (e.decision.clearStalePending) {
-            await writeRecord(sessionId, buildImDefaultRouteRecord(e.record.fp, e.record.route));
+            await writeRecord(
+              sessionId,
+              buildImDefaultRouteRecord(e.record.fp, e.record.route, undefined, workspaceOpt),
+            );
           }
           return false;
       }

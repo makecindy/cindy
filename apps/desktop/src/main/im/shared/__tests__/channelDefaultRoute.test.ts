@@ -96,6 +96,23 @@ describe('im default route record', () => {
       route: OLD,
       manual: true,
     });
+    expect(
+      parseImDefaultRouteRecord(buildImDefaultRouteRecord('fp', OLD, undefined, { laneWorkingDir: true })),
+    ).toEqual({
+      v: 1,
+      fp: 'fp',
+      route: OLD,
+      laneWorkingDir: true,
+    });
+    expect(
+      parseImDefaultRouteRecord(buildImManualRouteOverrideRecord(OLD, { laneWorkingDir: true })),
+    ).toEqual({
+      v: 1,
+      fp: '',
+      route: OLD,
+      manual: true,
+      laneWorkingDir: true,
+    });
     expect(parseImDefaultRouteRecord(null)).toBeNull();
     expect(parseImDefaultRouteRecord('not json')).toBeNull();
     expect(parseImDefaultRouteRecord(JSON.stringify({ v: 2, fp: 'fp', route: OLD }))).toBeNull();

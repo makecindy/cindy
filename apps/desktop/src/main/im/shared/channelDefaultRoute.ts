@@ -19,6 +19,7 @@ export interface ImDefaultRouteRecord {
   pendingFp?: string;
   pendingRev?: number;
   manual?: true;
+  laneWorkingDir?: true;
 }
 
 const AGENT_KINDS: readonly AgentKind[] = ['claude-code', 'codex', 'pi'];
@@ -85,6 +86,7 @@ export function parseImDefaultRouteRecord(json: string | null | undefined): ImDe
   const route = parseRoute(r.route);
   if (!route) return null;
   const manual = r.manual === true;
+  const laneWorkingDir = r.laneWorkingDir === true;
   const pendingRoute = r.pendingRoute === undefined ? undefined : parseRoute(r.pendingRoute);
   if (pendingRoute === null) return null;
   const pendingFp = typeof r.pendingFp === 'string' ? r.pendingFp : undefined;
@@ -94,6 +96,7 @@ export function parseImDefaultRouteRecord(json: string | null | undefined): ImDe
     fp: r.fp,
     route,
     ...(manual ? { manual: true } : {}),
+    ...(laneWorkingDir ? { laneWorkingDir: true } : {}),
     ...(pendingRoute ? { pendingRoute } : {}),
     ...(pendingRoute && pendingFp ? { pendingFp } : {}),
     ...(pendingRoute && pendingRev !== undefined ? { pendingRev } : {}),
@@ -108,11 +111,13 @@ export function buildImDefaultRouteRecord(
   fp: string,
   route: ImDefaultRoute,
   pending?: { route: ImDefaultRoute; fp: string; rev?: number },
+  options?: { laneWorkingDir?: boolean },
 ): string {
   return serializeImDefaultRouteRecord({
     v: 1,
     fp,
     route,
+    ...(options?.laneWorkingDir ? { laneWorkingDir: true } : {}),
     ...(pending
       ? {
           pendingRoute: pending.route,
@@ -123,8 +128,17 @@ export function buildImDefaultRouteRecord(
   });
 }
 
-export function buildImManualRouteOverrideRecord(route: ImDefaultRoute): string {
-  return serializeImDefaultRouteRecord({ v: 1, fp: '', route, manual: true });
+export function buildImManualRouteOverrideRecord(
+  route: ImDefaultRoute,
+  options?: { laneWorkingDir?: boolean },
+): string {
+  return serializeImDefaultRouteRecord({
+    v: 1,
+    fp: '',
+    route,
+    manual: true,
+    ...(options?.laneWorkingDir ? { laneWorkingDir: true } : {}),
+  });
 }
 
 export function sameImDefaultRoute(

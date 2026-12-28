@@ -196,11 +196,16 @@ export async function followImDefaultsForTasks(
   for (const { row, task } of entries) {
     if (!wanted.has(task.sessionId) || task.followsDefault) continue;
     assertWrite();
+    const existing = parseImDefaultRouteRecord(row.imDefaultRoute);
     const result = await drizzleForWrite(dbClient, assertWrite)
       .update(sessions)
       .set({
         imDefaultRoute: buildImDefaultRouteRecord(
-          task.personal ? IM_REFOLLOW_FINGERPRINT : HOOK_REFOLLOW_FINGERPRINT, currentRouteOf(row)),
+          task.personal ? IM_REFOLLOW_FINGERPRINT : HOOK_REFOLLOW_FINGERPRINT,
+          currentRouteOf(row),
+          undefined,
+          existing?.laneWorkingDir ? { laneWorkingDir: true } : undefined,
+        ),
         pendingModelChoice: null,
       })
       .where(and(
