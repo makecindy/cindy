@@ -1534,7 +1534,10 @@ it.each([undefined, 'new-canonical'])('ignores unresponsive changes for an open 
   h.rosterSessionId = 'new-canonical';
   h.requestedSessionId = requestedSessionId;
   render(<RemoteBotSessionView />);
-  await screen.findByText('remote-conversation');
+  await waitFor(() => {
+    expect(h.invoke).toHaveBeenCalledWith('home', 'local-db:bots:get', ['writer']);
+    expect(screen.getByText('remote-conversation')).toBeTruthy();
+  });
   expect(h.view).toHaveBeenLastCalledWith(expect.objectContaining({ readOnly: false }));
   const initialInvokeCount = h.invoke.mock.calls.length;
   h.invoke.mockRejectedValue(new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device home is unresponsive'));
