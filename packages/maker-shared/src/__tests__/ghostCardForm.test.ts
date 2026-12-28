@@ -13,6 +13,7 @@ import {
   releaseGhostCardFormDelivery,
   pendingGhostCardFormDelivery,
   ghostCardRecipients,
+  ghostCardSummaryRecipients,
   fitGhostCardRecipients,
   mailCardStatus,
   parseMailCard,
@@ -149,6 +150,31 @@ describe("declarative card forms", () => {
     expect(mailTextParagraphs(html, { preserveMultilineWhitespace: true }).map(paragraph => paragraph.text))
       .toEqual(['first\nlast', 'Next\nline']);
   });
+  it('folds whitespace-only source newlines between words without changing inline source runs', () => {
+    const html = '<p><span>hello</span>\n<span>world</span></p>';
+    expect(mailTextParagraphs(html).map(paragraph => paragraph.text)).toEqual(['hello world']);
+    expect(mailInlineRuns(html)).toEqual([
+      { start: 9, end: 14, text: 'hello' },
+      { start: 28, end: 33, text: 'world' },
+    ]);
+    expect(applyMailInlineEdits(html, { 0: 'hi' })).toEqual({
+      html: '<p><span>hi</span>\n<span>world</span></p>',
+      text: 'hi world',
+    });
+  });
+  it('keeps paragraph edges, existing spaces, indentation, nested inline text and code whitespace intact', () => {
+    expect(mailTextParagraphs('<p>\n<span> hello </span>\n  <em><b>world</b></em>\n</p>').map(p => p.text))
+      .toEqual([' hello world']);
+    expect(mailTextParagraphs('<p><span>one </span>\n  <span> two</span></p>').map(p => p.text))
+      .toEqual(['one  two']);
+    expect(mailTextParagraphs('<pre><code>one\n  two</code></pre>').map(p => p.text))
+      .toEqual(['one\n  two']);
+    expect(mailTextParagraphs('<p>one</p><p>two</p>').map(p => p.text)).toEqual(['one', 'two']);
+    expect(mailTextParagraphs('<p>one<br>two</p>').map(p => p.text)).toEqual(['one\ntwo']);
+    expect(mailTextParagraphs('<p>\n  </p>').map(p => p.text)).toEqual(['']);
+    expect(mailTextParagraphs('<p><span>one</span><span>two</span></p>').map(p => p.text))
+      .toEqual(['onetwo']);
+  });
   it('treats typed markup as text and allows adding words to an image-only draft', () => {
     const html = '<html><head><title>Not body text</title></head><body><img src="cid:card"></body></html>';
     expect(mailTextParagraphs(html).map(p => p.text)).toEqual(['']);
@@ -203,6 +229,66 @@ describe("declarative card forms", () => {
     expect(
       parseGhostCardForm([{ ...field, kind: "future" }])?.[0].kind,
     ).toBeUndefined();
+  });
+  it("keeps ordinary names and shows the delivery address when a name reads like another one", () => {
+    const label = (value: string) => ghostCardRecipients(value).map((entry) => entry.label);
+    expect(label("Anna <anna@example.test>, 设计团队 <team@example.test>, 👩‍💻 Mia <mia@example.test>, solo@example.test, <bare@example.test>"))
+      .toEqual(["Anna", "设计团队", "👩‍💻 Mia", "solo@example.test", "<bare@example.test>"]);
+    expect(label('"Anna@Example.test" <anna@example.test>')).toEqual(["Anna@Example.test"]);
+    for (const name of [
+      '"team@company.example"',
+      "team@company.example",
+      "Team team@company.example",
+      "team＠company.example",
+      "team﹫company.example",
+      "te\u200bam@company.example",
+      "te\u0000am@company.example",
+      "te\u200dam＠company.example",
+      "\u202eelpmaxe.ynapmoc@maet",
+      '"team\\@company.example"',
+      '"Team \\"<team@company.example>\\""',
+      "(team@company.example)",
+      "'team@company.example'",
+    ]) {
+      expect(label(`${name} <other@example.test>`)).toEqual(["other@example.test"]);
+    }
+    expect(label("(team@company.example) other@example.test")).toEqual(["other@example.test"]);
+    expect(label("Team <other@example.test> (team@company.example)")).toEqual(["other@example.test"]);
+    expect(label('"bank@example.test" <ban\u212a@example.test>')).toEqual(["ban\u212a@example.test"]);
+  });
+  it("keeps folded lists, quoted separators and nested comments in their own entries", () => {
+    const header = '  "Anna, A." <a@example.test>,\r\n\t(Ben (team, sales)) b@example.test; Cam <c@example.test>  ';
+    expect(ghostCardRecipients(header).map(entry => entry.label)).toEqual(["Anna, A.", "b@example.test", "Cam"]);
+  });
+  it("shows the original text in full when no single delivery address can be read", () => {
+    for (const value of [
+      "team@company.example <<other@example.test>>",
+      "Team <team@company.example> <other@example.test>",
+      "Team <team@company.example> other@example.test",
+      "team@company.example other@example.test",
+      '"team@company.example"@example.test',
+      '"team@company.example, other@example.test',
+      "team@company.example <other@example.test",
+      "Team <other>",
+    ]) {
+      expect(ghostCardRecipients(value)).toEqual([{ address: value, label: value, unresolved: true }]);
+    }
+    expect(ghostCardRecipients("Anna <an\u200bna@example.test>")[0]).toMatchObject({
+      label: "Anna <an\ufffdna@example.test>",
+      unresolved: true,
+    });
+    expect(ghostCardRecipients("\u202eAnna <anna@example.test>")[0].address).toBe("\ufffdAnna <anna@example.test>");
+  });
+  it("summarizes every recipient field that has content and hides only empty optional ones", () => {
+    const field = (name: string, value: string, collapsed?: boolean) => ({ name, label: name, value, ...(collapsed ? { collapsed } : {}) });
+    const names = (...fields: ReturnType<typeof field>[]) => ghostCardSummaryRecipients(fields).map(({ field: f }) => f.name);
+    const to = field("to", "to@example.test"), cc = field("cc", "");
+    expect(names(to, cc, field("bcc", "", true))).toEqual(["to", "cc"]);
+    expect(names(to, cc, field("bcc", " "))).toEqual(["to", "cc"]);
+    expect(names(to, cc, field("bcc", "private@example.test"))).toEqual(["to", "cc", "bcc"]);
+    expect(names(to, cc, field("bcc", "private@example.test", true))).toEqual(["to", "cc", "bcc"]);
+    const groups = [30, 30, 30].map((label) => ({ label, chips: [120, 120], more: [12, 20, 20] }));
+    expect(fitGhostCardRecipients(170, groups)).toEqual([0, 0, 0]);
   });
   it("holds chat behind edits in flight and fails closed until a new delivery succeeds", async () => {
     let resolve!: (ok: boolean) => void;

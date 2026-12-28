@@ -339,6 +339,7 @@ import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { peerSourcePlugin } from '@cindy/maker-shared/message-source';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { readTaskActionInput } from '../taskActionInput.js';
 import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
 
 const releases: Array<() => void> = [];
@@ -1602,6 +1603,25 @@ describe('restorable local task action delivery authorization', () => {
     })).toThrow('OWNER_SCOPE_CHANGED');
   });
 
+  it('keeps the persisted digest of queued task messages stable and binds the group reply flag', () => {
+    const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+    const queued: AgentInputQueuedMessage = {
+      clientId: 'queued-before-upgrade',
+      text: 'Approved body',
+      persistedContent: 'Approved body',
+      chatMessage: { clientId: 'queued-before-upgrade', role: 'user', content: 'Approved body' },
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+      taskActionRequiresAuthorization: true,
+    } as AgentInputQueuedMessage;
+    const flagged: AgentInputQueuedMessage = {
+      ...queued,
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body', groupReplyUnavailable: true },
+    };
+    const digest = localTaskActionAuthDigest('target', queued, baseline);
+    expect(digest).toBe('230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7');
+    expect(localTaskActionAuthDigest('target', flagged, baseline)).not.toBe(digest);
+  });
+
   it('rejects digest mismatch when baseline sender or item metadata is altered and excludes botTaskCoordination', async () => {
     const h = desktopFixture('automatic');
     h.caller.role = 'canonical';
@@ -1825,6 +1845,16 @@ describe('restorable local task action delivery authorization', () => {
     expect(readPersistedLocalTaskActionAuth('target', reboundItem)).toBeUndefined();
   });
 
+  it('directs a guest avatar request to the group assistant or the caller’s own buddy', async () => {
+    const h = desktopFixture('automatic');
+    Object.assign(h.caller, { role: 'group', routeKey: 'group:g1:access:tools:1:policy:auto' });
+    h.activeInput.permission = { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true };
+    const result = await withToolCallAuthority(h.authorize, call('set_group_avatar'), async () => 'changed');
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain('自己的伙伴');
+    expect(h.confirm).not.toHaveBeenCalled();
+  });
+
   it('denies runtime-permission bypass and receiptRoute for Cloud Group guest and Plugin IM guest lanes while allowing owner lanes', async () => {
     const pluginHash = 'f'.repeat(64);
     for (const guestLane of [
@@ -1986,19 +2016,22 @@ describe('restorable local task action delivery authorization', () => {
         emitProjection: () => {},
       });
 
-    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean }> = [
+    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean; deniedSurface?: string }> = [
       {
         name: 'cloud-group-guest-companion',
+        deniedSurface: 'cloud-group',
         item: { ...input(), clientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-retry',
+        deniedSurface: 'cloud-group',
         item: { ...input(), clientId: 'retry-1', retrySourceClientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-assistant',
+        deniedSurface: 'cloud-group',
         item: {
           ...input(),
           clientId: 'group-cindy:g1:1',
@@ -2015,6 +2048,7 @@ describe('restorable local task action delivery authorization', () => {
       },
       {
         name: 'plugin-im-guest-relay',
+        deniedSurface: 'im-bot',
         item: {
           ...input(),
           sourcePlugin: {
@@ -2077,8 +2111,20 @@ describe('restorable local task action delivery authorization', () => {
 
     for (const testCase of cases) {
       const coord = makeCoord();
-      await coord.steer(`sess-${testCase.name}`, testCase.item);
-      expect(coord.isActiveInputAccountScoped(`sess-${testCase.name}`), testCase.name).toBe(testCase.expected);
+      const sessionId = `sess-${testCase.name}`;
+      await coord.steer(sessionId, testCase.item);
+      expect(coord.isActiveInputAccountScoped(sessionId), testCase.name).toBe(testCase.expected);
+      if (testCase.deniedSurface) {
+        const h = desktopFixture('automatic');
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+        Object.assign(h.activeInput, readTaskActionInput(sessionId, () => undefined, coord));
+        const decision = await h.authorize({ ...call('send_to_session'), sessionId });
+        expect(decision, testCase.name).toMatchObject({
+          ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED',
+          message: expect.stringContaining(`External surface "${testCase.deniedSurface}"`),
+        });
+      }
     }
   });
 });

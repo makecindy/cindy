@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyDelegation, type Delegation,
+  createDelegation, createPrivateNetwork, generateIdentity, issueCertificate, verifyDelegation, verifyRequestProof, type Delegation,
 } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
+import { resetAgentNetClockOffsets } from '@cindy/agent-net-protocol';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import type { LinkedExecutorScope } from '../agent/wave4/providerShareLinkedExecutorCore.js';
 import { createHostProviderShareLinkedExecutor } from './provider-share-linked-executor.js';
@@ -288,6 +289,132 @@ test('clock adjustment cannot issue a second request after losing write permissi
   await assert.rejects(grant(), /HOLD/);
   assert.equal(writes.length, 1);
   assert.equal(settled[0][1], 'cleanup');
+});
+
+function serveSkewedLinkedExecutorRelay(owner: AgentNetClient, initial: Delegation, serverNow: number) {
+  let saved = initial;
+  const reads: string[] = [];
+  const headers = { date: new Date(serverNow).toUTCString() };
+  const send: typeof fetch = async (url, options) => {
+    const target = new URL(String(url)), method = options?.method ?? 'GET', bodyText = typeof options?.body === 'string' ? options.body : '';
+    const auth = new Headers(options?.headers).get('authorization') ?? '';
+    const proof = auth.startsWith('AgentNet ')
+      ? (JSON.parse(Buffer.from(auth.slice('AgentNet '.length), 'base64url').toString('utf8')) as { proof: unknown }).proof
+      : null;
+    if (!proof || !verifyRequestProof(owner.identity.signingKey, proof, method, target.pathname, bodyText, serverNow)) {
+      return Response.json({ error: { code: 'PROOF_INVALID' } }, { status: 401, headers });
+    }
+    if (target.pathname === '/api/agent-net/grants' && method === 'GET') {
+      reads.push(target.pathname);
+      return Response.json({ grants: [saved] }, { headers });
+    }
+    if (target.pathname === '/api/agent-net/grants' && method === 'POST') {
+      const { delegation, previousSignature } = JSON.parse(bodyText) as { delegation: Delegation; previousSignature?: string };
+      if (!verifyDelegation(owner.rootPublicKey, delegation, serverNow)) {
+        return Response.json({ error: { code: 'GRANT_INVALID' } }, { status: 403, headers });
+      }
+      if (previousSignature !== undefined && previousSignature !== saved.signature) {
+        return Response.json({ error: { code: 'GRANT_CHANGED' } }, { status: 409, headers });
+      }
+      saved = delegation;
+      return Response.json({ delegation: saved }, { headers });
+    }
+    return Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404, headers });
+  };
+  return { send, reads, current: () => saved };
+}
+
+test('a cached grant re-signs after the local clock jumps forward by 135s', async t => {
+  const serverNow = new Date('2026-12-23T05:00:00.000Z').getTime(), skewMs = 135_000;
+  t.mock.timers.enable({ apis: ['Date'], now: serverNow });
+  resetAgentNetClockOffsets();
+  const { a, owner, state, create } = setup();
+  state.grant = create(600_000);
+  const relay = serveSkewedLinkedExecutorRelay(owner, state.grant, serverNow);
+  const skewed = new AgentNetClient(base, owner.identity, owner.certificate, owner.rootPublicKey, undefined, { fetch: relay.send });
+  a.scope.client = () => skewed;
+  try {
+    const first = await a.grant(input);
+    assert.ok(first);
+    assert.deepEqual(relay.reads, ['/api/agent-net/grants']);
+    t.mock.timers.setTime(serverNow + skewMs);
+    const second = await a.grant(input);
+    assert.ok(second);
+    assert.notEqual(second.generation, first.generation);
+    assert.deepEqual(relay.reads, ['/api/agent-net/grants']);
+    assert.ok(relay.current().issuedAt <= serverNow + 30_000);
+    assert.equal(relay.current().executors?.[0]?.generation, second.generation);
+  } finally { resetAgentNetClockOffsets(); }
+});
+
+test('a cached grant accepts a fresh certificate after the local clock recovers', async t => {
+  const serverNow = new Date('2026-12-23T05:00:00.000Z').getTime(), skewMs = 135_000;
+  t.mock.timers.enable({ apis: ['Date'], now: serverNow });
+  resetAgentNetClockOffsets();
+  const { a, owner, state, create, issue, worker } = setup();
+  state.grant = create(600_000);
+  let relay = serveSkewedLinkedExecutorRelay(owner, state.grant, serverNow);
+  const skewed = new AgentNetClient(base, owner.identity, owner.certificate, owner.rootPublicKey, undefined, { fetch: (url, options) => relay.send(url, options) });
+  a.scope.client = () => skewed;
+  try {
+    const first = await a.grant(input);
+    assert.ok(first);
+    assert.deepEqual(relay.reads, ['/api/agent-net/grants']);
+    t.mock.timers.setTime(serverNow + skewMs);
+    skewed.syncClockOffsetFromDate(new Date(serverNow).toUTCString());
+    t.mock.timers.setTime(serverNow + 110_000);
+    const fresh = issue(worker);
+    a.scope.certificate = id => id === worker.deviceId ? fresh : null;
+    t.mock.timers.setTime(serverNow + 120_000);
+    relay = serveSkewedLinkedExecutorRelay(owner, relay.current(), Date.now());
+    const second = await a.grant(input);
+    assert.ok(second);
+    assert.notEqual(second.generation, first.generation);
+    assert.deepEqual(relay.reads, []);
+    assert.equal(relay.current().issuedAt, Date.now());
+    assert.equal(relay.current().executors?.[0]?.generation, second.generation);
+  } finally { resetAgentNetClockOffsets(); }
+});
+
+test('a cached grant re-signs when the local clock is 60s fast', async t => {
+  const serverNow = new Date('2026-12-23T07:00:00.000Z').getTime(), skewMs = 60_000;
+  t.mock.timers.enable({ apis: ['Date'], now: serverNow });
+  resetAgentNetClockOffsets();
+  const { a, owner, state, create } = setup();
+  state.grant = create(600_000);
+  const relay = serveSkewedLinkedExecutorRelay(owner, state.grant, serverNow);
+  const skewed = new AgentNetClient(base, owner.identity, owner.certificate, owner.rootPublicKey, undefined, { fetch: relay.send });
+  a.scope.client = () => skewed;
+  try {
+    const first = await a.grant(input);
+    assert.ok(first);
+    t.mock.timers.setTime(serverNow + skewMs);
+    const second = await a.grant(input);
+    assert.ok(second);
+    assert.notEqual(second.generation, first.generation);
+    assert.deepEqual(relay.reads, ['/api/agent-net/grants']);
+    assert.ok(relay.current().issuedAt <= serverNow + 30_000);
+    assert.equal(relay.current().executors?.[0]?.generation, second.generation);
+  } finally { resetAgentNetClockOffsets(); }
+});
+
+test('a cached revoke re-signs after the local clock jumps forward by 135s', async t => {
+  const serverNow = new Date('2026-12-23T06:00:00.000Z').getTime(), skewMs = 135_000;
+  t.mock.timers.enable({ apis: ['Date'], now: serverNow });
+  resetAgentNetClockOffsets();
+  const { a, owner, state, create } = setup();
+  state.grant = create(600_000);
+  const relay = serveSkewedLinkedExecutorRelay(owner, state.grant, serverNow);
+  const skewed = new AgentNetClient(base, owner.identity, owner.certificate, owner.rootPublicKey, undefined, { fetch: relay.send });
+  a.scope.client = () => skewed;
+  try {
+    const lease = await a.grant(input);
+    assert.ok(lease);
+    t.mock.timers.setTime(serverNow + skewMs);
+    assert.equal(await a.revoke({ ...input, ...lease }), true);
+    assert.deepEqual(relay.reads, ['/api/agent-net/grants']);
+    assert.deepEqual(relay.current().executors, []);
+  } finally { resetAgentNetClockOffsets(); }
 });
 
 test('post-commit hold alone preserves the original receipt', async () => {

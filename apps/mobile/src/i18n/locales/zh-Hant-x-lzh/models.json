@@ -107,6 +107,7 @@
     "harness": "Harness",
     "restoreRecommended": "復所薦",
     "saveFailed": "存之未成，請再試。",
+    "computerUnresponsive": "「{{device}}」無應，所設未易。請確其已連網，再試之。",
     "configure": "設",
     "syncFailed": "所藏未能同步。請重啟再試；遠方之機上之 Cindy 或須更新。",
     "timeUnit": {

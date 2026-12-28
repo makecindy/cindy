@@ -1,3 +1,4 @@
+import tokenCases from '../../modules/cindy-crash-diagnostics/android/src/test/resources/native-token-cases.json';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCrashSceneSampler } from './androidCrashScene';
 import { crashEvidence, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
@@ -209,6 +210,24 @@ it('records background transitions and later background work even when timers ne
   sampler.reset();
 });
 
+it('records a stopped link right after backgrounding because background timers may never fire', () => {
+  vi.useFakeTimers();
+  const write = vi.fn();
+  const sampler = createCrashSceneSampler(write);
+  sampler.observe('active', '/');
+  sampler.work(true);
+  expect(write).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(Date.now() + 2_000);
+  sampler.observe('background', '/');
+  vi.setSystemTime(Date.now() + 2_500);
+  sampler.work();
+  expect(write).toHaveBeenCalledTimes(2);
+  sampler.work(true);
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith('active>background', 'home', expect.any(Number));
+  sampler.reset();
+});
+
 it('requires a matching signal and validated relative frames without accepting paths or raw dumps', () => {
   const header = 'native-fault: tid=71 signal=11 code=-6';
   const valid = '#0 pc 100 libhermes.so (BuildId: aabbccdd)';
@@ -245,4 +264,44 @@ it('preserves app, graphics and WebView modules without allowing arbitrary libra
     stack: undefined, kind: 'native_trace_invalid',
   });
   expect(crashEvidence('native_crash', 'native-trace: private').kind).toBe('unavailable');
+});
+
+it('accepts granular native trace sub-reasons, allowlisted SIGSEGV fallback tokens, and reason-gated processClass', () => {
+  const tokens = 'native-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so, /private/user.so';
+  const expectedStack = 'native-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so';
+  for (const state of ['truncated', 'no_frames', 'invalid_wire', 'invalid_tid']) {
+    expect(crashEvidence('signaled', `native-trace: ${state}\n${tokens}`, undefined, 11)).toEqual({
+      kind: `native_trace_${state}`,
+      stack: expectedStack,
+    });
+  }
+  for (const blocked of ['missing', 'failed', 'mismatch', 'invalid_pid', 'invalid_gzip', 'invalid_text', 'invalid_signal', 'invalid']) {
+    expect(crashEvidence('signaled', `native-trace: ${blocked}\n${tokens}`, undefined, 11)).toEqual({
+      kind: `native_trace_${blocked}`,
+      stack: undefined,
+    });
+  }
+  expect(crashEvidence('signaled', tokens, undefined, 11)).toEqual({
+    kind: 'unavailable',
+    stack: undefined,
+  });
+  expect(crashEvidence('signaled', `native-trace: invalid_wire\n${tokens}`, undefined, 9)).toEqual({
+    kind: 'unavailable',
+    stack: undefined,
+  });
+  expect(safeProcessEvidence({ reason: 'low_memory', processClass: 'webview' })).toEqual({ processClass: 'webview' });
+  expect(safeProcessEvidence({ reason: 'signaled', processClass: 'main' })).toEqual({ processClass: 'main' });
+  expect(safeProcessEvidence({ reason: 'native_crash', processClass: 'other' })).toEqual({ processClass: 'other' });
+  expect(safeProcessEvidence({ reason: 'anr', processClass: 'main' })).toEqual({});
+  expect(safeProcessEvidence({ reason: 'low_memory', processClass: 'sandboxed' })).toEqual({});
+});
+
+it('applies the same binary token corpus as the Kotlin reader', () => {
+  for (const token of tokenCases.allow) {
+    const line = 'native-tombstone: ' + token;
+    expect(crashEvidence('signaled', 'native-trace: invalid_wire\n' + line, undefined, 11).stack).toBe(line);
+  }
+  for (const token of tokenCases.deny) {
+    expect(crashEvidence('signaled', 'native-trace: invalid_wire\nnative-tombstone: ' + token, undefined, 11).stack).toBeUndefined();
+  }
 });

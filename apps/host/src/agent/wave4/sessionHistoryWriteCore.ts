@@ -8,9 +8,10 @@ import { ownerGeneration } from '../../../../desktop/src/main/ownerContext.js';
 import { requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { storedSessionOptions } from '../input-queue.mjs';
+import { retryStoppedRewind } from '../../../../desktop/src/main/maker-orchestration/sessionRewindCommitCore.js';
 import { bindRewindCommitSource, type RewindSources } from '../m10/rewindCommitSource.js';
 import {
-  createHistoryNavigationRuntime, type HistoryNavigationPublisher, type HistoryReadExecutor, type HistoryReadRuntimePorts,
+  createHandoffWindowResolver, createHistoryNavigationRuntime, type HistoryNavigationPublisher, type HistoryReadExecutor, type HistoryReadRuntimePorts,
 } from './historyReadRuntime.js';
 
 export const SESSION_HISTORY_WRITE_CHANNELS = ['maker:navigate-session-tree', 'maker:rewind:commit'] as const;
@@ -29,6 +30,9 @@ export type SessionHistoryWriteEngine = Pick<RewindSources, 'getMaker' | 'assert
 
 export interface SessionHistoryWriteExecutor extends HistoryReadExecutor {
   readSession: HistoryReadRuntimePorts['readSession'];
+  closeRuntime(id: string, expected: Session, opts?: { retryFailedClose?: boolean }): ReturnType<HistoryReadExecutor['closeRuntime']>;
+  noteRewound(id: string): void;
+  withInputStopped<T>(id: string, assertCurrent: () => void, action: () => Promise<T>): Promise<T>;
 }
 
 export interface SessionHistoryWritePorts {
@@ -63,6 +67,10 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     if (document !== call.document || call.signal.aborted) return false;
     try { call.assertCurrent(); return true; } catch { return false; }
   };
+  const transportOf = (call: SessionHistoryWriteCall) => (document: string) => {
+    if (document !== call.document || call.request.signal.aborted) return false;
+    try { call.request.assertCallerAuthorized?.(); return true; } catch { return false; }
+  };
   const navigation: HistoryNavigationPublisher = {
     admitsCommitFor: snapshot => snapshot === getCurrentDbClientSnapshot() && !!ports.engine(),
     clearTaskCaches(id) {
@@ -81,10 +89,22 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
       admission: () => ports.admission(), readOwner: () => ports.readOwner(),
       isDocumentCurrent, holdGeneration: () => ports.holdGeneration(),
       getMaker: () => ports.engine() === engine ? engine.getMaker() : null,
-      assertWritable: session => engine.assertWritable(session),
+      assertWritable: (session, id) => engine.assertWritable(session, id),
       drain: session => engine.drain(session),
       restoreWorkspace: typeof engine.restoreWorkspace === 'function' ? engine.restoreWorkspace.bind(engine) : engine.restoreWorkspace,
-      publish: (session, ids, check) => engine.publish(session, ids, check),
+      publish(session, ids, check) {
+        ports.executor()?.noteRewound(session.id);
+        return engine.publish(session, ids, check);
+      },
+      conversation: {
+        getSessionMeta: id => (ports.getMaker() ?? unsupported()).getSessionMeta(id),
+        resolveHandoffWindow: createHandoffWindowResolver(() => ports.contextRecovery()),
+        closeRuntime: session => (ports.executor() ?? unsupported()).closeRuntime(session.id, session, { retryFailedClose: true }),
+        rewound(id, uuid) {
+          const history = (ports.executor() ?? unsupported()).autoResumeHistory(id);
+          history.setLastAssistantTranscriptUuid(id, uuid);
+        },
+      },
     });
   }
 
@@ -164,9 +184,8 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     }
     let committed = false;
     try {
-      if (!restored) return unsupported();
-      if (maker.getSession(id) !== restored) changed();
-      const result = await commit(args, { ...ctx, registerReplyCheck: () => {} });
+      if ((maker.getSession(id) ?? null) !== restored) changed();
+      const result = await commit(args, { ...ctx, registerReplyCheck: () => {} }, restored === null);
       committed = true;
       return result;
     } finally {
@@ -185,7 +204,15 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     call.assertCurrent();
     const isDocumentCurrent = documentOf(call);
     const ctx = { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent };
-    if (channel === 'maker:rewind:commit') return rewind(args, ctx, isDocumentCurrent);
+    if (channel === 'maker:rewind:commit') {
+      const run = () => rewind(args, ctx, isDocumentCurrent);
+      if ((args[2] as { stopIfRunning?: unknown } | undefined)?.stopIfRunning !== true) return run();
+      const { write: assertStop } = captureOrigin(ctx, isDocumentCurrent);
+      const id = requireString(args[0], 'sessionId');
+      if (ports.engine()?.getMaker()?.getSession(id)?.supportsGuardedRewind === false) return unsupported();
+      return (ports.executor() ?? unsupported()).withInputStopped(id, assertStop,
+        () => retryStoppedRewind(run));
+    }
     navigate ??= createHistoryNavigationRuntime({
       profile: ports.profile, admission: () => ports.admission(), readOwner: () => ports.readOwner(),
       holdGeneration: () => ports.holdGeneration(), navigation,
@@ -194,6 +221,6 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
       async readSession(id) { return (ports.executor() ?? unsupported()).readSession(id); },
       contextRecovery: () => ports.contextRecovery(),
     });
-    return navigate[channel](args, ctx, isDocumentCurrent);
+    return navigate[channel](args, ctx, isDocumentCurrent, transportOf(call));
   };
 }

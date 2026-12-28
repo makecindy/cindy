@@ -123,4 +123,72 @@ describe('personal mention nearest-edge location', () => {
     expect(article.scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'auto' });
     vi.unstubAllGlobals();
   });
+
+  describe('while the layout settles', () => {
+    function settle(isFollowing?: () => boolean) {
+      vi.useFakeTimers();
+      let resized = () => {};
+      const disconnect = vi.fn();
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(callback: () => void) { resized = callback; }
+        observe() {}
+        disconnect() { disconnect(); }
+      });
+      const view = timeline(1200, 80);
+      expect(locateGroupMessage(view.scroller, view.row, { align: 'center', isFollowing })).toBe(true);
+      expect(view.scroller.scrollTop).toBe(1040);
+      vi.advanceTimersByTime(300);
+      const grow = (by: number) => {
+        view.row.querySelectorAll<HTMLElement>('[data-group-locate-part]').forEach(part => {
+          const before = part.getBoundingClientRect.bind(part);
+          part.getBoundingClientRect = () => { const box = before(); return new DOMRect(box.x, box.y + by, box.width, box.height); };
+        });
+        resized();
+      };
+      return { ...view, grow, disconnect };
+    }
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('keeps the target centered after the first frames and lets go with the highlight', () => {
+      const { scroller, grow, disconnect } = settle();
+      grow(300);
+      expect(scroller.scrollTop).toBe(1340);
+      vi.advanceTimersByTime(2001);
+      expect(disconnect).toHaveBeenCalled();
+    });
+
+    it('settles again after the virtual list writes its own offset in the same frame', () => {
+      const { scroller, grow } = settle();
+      grow(300);
+      scroller.scrollTop = 1100;
+      vi.advanceTimersByTime(20);
+      expect(scroller.scrollTop).toBe(1340);
+    });
+
+    it.each([
+      ['wheel', () => new Event('wheel')],
+      ['pointer or scrollbar', () => new Event('pointerdown')],
+      ['scroll key', () => new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true })],
+    ])('stops on %s input', (_name, event) => {
+      const { scroller, grow } = settle();
+      scroller.dispatchEvent(event());
+      grow(300);
+      expect(scroller.scrollTop).toBe(1040);
+    });
+
+    it('ignores arrow keys typed into the composer', () => {
+      const { scroller, grow } = settle();
+      const draft = document.createElement('textarea');
+      document.body.append(draft);
+      draft.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+      grow(300);
+      expect(scroller.scrollTop).toBe(1340);
+    });
+
+    it('yields to bottom following', () => {
+      const { scroller, grow } = settle(() => true);
+      grow(300);
+      expect(scroller.scrollTop).toBe(1040);
+    });
+  });
 });

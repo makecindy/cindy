@@ -495,7 +495,14 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent abort stops background wake tasks', () => {
-  it.each(['graceful-result', 'zero-usage-result', 'steered-abort'] as const)('does not report zero context before API usage in a resumed session (%s)', async (mode) => {
+  it.each([
+    'graceful-result',
+    'zero-usage-result',
+    'zero-prompt-delta',
+    'all-zero-delta',
+    'output-only-result',
+    'steered-abort',
+  ] as const)('does not report zero context before API usage in a resumed session (%s)', async (mode) => {
     const resumeSessionId = 'fb-1008-resumed';
     const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream(undefined, {
       resumeSessionId,
@@ -510,13 +517,30 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
         await waitFor(() => events.some(isProductTerminal), 'steered stop terminal');
         expect(events.find(isProductTerminal)?.data).toMatchObject({ reason: 'user_stop_steered_query', replyInterrupted: true });
       } else {
+        if (mode === 'zero-prompt-delta' || mode === 'all-zero-delta') {
+          stream.emit({
+            type: 'stream_event',
+            event: {
+              type: 'message_delta',
+              usage: {
+                input_tokens: 0,
+                output_tokens: mode === 'zero-prompt-delta' ? 1 : 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          });
+          await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'zero-prompt delta');
+        }
         await handle.requestGracefulStop?.();
         expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
         stream.emit({
           ...turnResult('stopped'),
           usage: mode === 'zero-usage-result'
             ? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-            : undefined,
+            : mode === 'output-only-result'
+              ? { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+              : undefined,
           session_id: resumeSessionId,
         });
       }
@@ -535,7 +559,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
   });
 
   it.each([
-    [0, 0, undefined, 0],
     [320_000, 0, undefined, 320_000],
     [320_000, 0, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 320_000],
     [300_000, 20_000, { input_tokens: 0, output_tokens: 0 }, 320_000],
@@ -560,6 +583,75 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => events.some(isProductTerminal), 'stop terminal');
       const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
       expect(status?.data).toMatchObject({ contextTokens: expectedContextTokens, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it.each([
+    ['zero-prompt delta', { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result', { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('keeps the measured context when a resumed turn stops with %s after message_start usage', async (_label, deltaUsage, stopUsage) => {
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId: 'fb-1008-resumed',
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'resume conversation' });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'measured-request', usage: { input_tokens: 320_000 } } },
+      });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_delta', usage: deltaUsage },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'measured usage');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: stopUsage, session_id: 'fb-1008-resumed' });
+      await waitFor(() => events.some(isProductTerminal), 'stop terminal');
+      const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(status?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it('keeps the measured context when a later turn stops after a zero-prompt complete delta', async () => {
+    const resumeSessionId = 'fb-1008-resumed';
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId,
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'first turn' });
+      stream.emit({
+        ...turnResult('ok'),
+        usage: { input_tokens: 320_000, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        session_id: resumeSessionId,
+      });
+      await waitFor(() => events.some(isProductTerminal), 'first terminal');
+      const firstDone = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(firstDone?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
+
+      await handle.send({ type: 'user', content: 'second turn' });
+      stream.emit({
+        type: 'stream_event',
+        event: {
+          type: 'message_delta',
+          usage: { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'second delta');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: undefined, session_id: resumeSessionId });
+      await waitFor(() => events.filter(isProductTerminal).length === 2, 'second terminal');
+      const doneStatuses = events.filter(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(doneStatuses.at(-1)?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
     } finally {
       stream.end();
       await handle.close();
@@ -700,6 +792,52 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await session.close();
       await collecting;
     }
+  });
+
+  it('reports a background wait only between foreground segments with a wake task still running', async () => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({
+      id: 'background-wait', agentKind: 'claude-code', workDir: path.join('workspace', 'repo'),
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0,
+    });
+    const seen: AgentEvent[] = [];
+    const waitingAtBoundary: boolean[] = [];
+    session.onEvent((event) => {
+      seen.push(event);
+      if (event.type === 'done') waitingAtBoundary.push(session.isAwaitingBackgroundTasks());
+    });
+    const boundaries = () => seen.filter((event) => event.type === 'done').length;
+    try {
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      await session.send('spawn background agent');
+      stream.emit(taskStarted('worker', 'local_agent'));
+      await waitFor(() => taskEvents(seen).length === 1, 'background start');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(turnResult('waiting'));
+      await waitFor(() => boundaries() === 1, 'first boundary');
+      expect(session.isTurnRunning()).toBe(true);
+
+      await session.steer('how is it going');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(assistantText('still working'));
+      await waitFor(() => JSON.stringify(seen).includes('still working'), 'answer');
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(turnResult('answered'));
+      await waitFor(() => boundaries() === 2, 'second boundary');
+
+      stream.emit(taskNotification('worker', 'completed'));
+      await waitFor(() => taskEvents(seen).length === 2, 'background completion');
+      expect(session.isTurnRunning()).toBe(true);
+      expect(session.isAwaitingBackgroundTasks()).toBe(false);
+      stream.emit(assistantText('all done'));
+      stream.emit(turnResult('complete'));
+      await waitFor(() => seen.filter(isProductTerminal).length === 1, 'product terminal');
+      expect(waitingAtBoundary).toEqual([true, true, false]);
+    } finally {
+      stream.end();
+      await session.close();
+    }
+    expect(session.isAwaitingBackgroundTasks()).toBe(false);
   });
 
   it('does not deliver a waiting-turn steer when Stop wins during attachment conversion', async () => {
@@ -886,6 +1024,48 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       expect(handle.isTurnRunning?.()).toBe(false);
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
+
+      stream.end();
+      await handle.close().catch(() => undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps work that resumes from a background command after the wake contract timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, stream, events, fakeQueries } = await startSessionWithStream();
+
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-agent', 'local_agent'));
+      stream.emit(taskStarted('task-build', 'local_bash'));
+      await vi.advanceTimersByTimeAsync(0);
+      stream.emit(taskNotification('task-agent', 'completed'));
+      stream.emit(turnResult('waiting for the build'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(WAKE_CONTRACT_GRACE_MS + 1_000);
+      if (handle.isTurnRunning?.()) throw new Error('the wake contract should have settled the turn');
+      const settled = events.length;
+
+      stream.emit(taskNotification('task-build', 'completed'));
+      stream.emit(assistantText('the build finished, here is the report'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      stream.emit(turnResult('report delivered'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const late = events.slice(settled);
+      expect(late).toContainEqual(expect.objectContaining({
+        type: 'status',
+        data: expect.objectContaining({ isRunning: true, providerInitiatedTurn: true }),
+      }));
+      expect(JSON.stringify(late.filter((event) => event.type === 'text'))).toContain('here is the report');
+      expect(late.filter(isProductTerminal)).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(false);
+
+      await handle.send({ type: 'user', content: 'next message' });
+      expect(fakeQueries).toHaveLength(1);
 
       stream.end();
       await handle.close().catch(() => undefined);
@@ -3156,6 +3336,50 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
 
     stream.end();
     await handle.close().catch(() => undefined);
+  });
+
+  it.each(['enter', 'fallback', 'restore'])('cleans up a compact bridge during Plan cancellation at %s', async (stage) => {
+    const { handle, stream, events, fakeQueries } = await startSessionWithStream(
+      undefined,
+      { autoCompactThresholdPct: 50, capturePrompts: true },
+    );
+
+    await handle.send({ type: 'user', content: 'spawn background work' });
+    stream.emit(taskStarted('task-agent', 'local_agent'));
+    await waitFor(() => taskEvents(events).length >= 1, 'wake task observed');
+    stream.emit({ ...turnResult('waiting'), usage: { input_tokens: 400_000, output_tokens: 1 } });
+    await waitFor(() => events.some((event) => event.type === 'done'), 'parent done observed');
+    await handle.abort();
+    await waitFor(() => events.filter(isProductTerminal).length === 1, 'synthetic terminal observed');
+    await waitFor(() => handle.isTurnRunning?.() === false, 'synthetic terminal acknowledged');
+
+    await handle.setModel?.('claude-sonnet-5');
+    const controller = new AbortController();
+    const build = sdkMock.query.getMockImplementation()!;
+    sdkMock.query.mockImplementationOnce((options: unknown) => {
+      const query = build(options);
+      const mode = fakeQueries.at(-1)!.setPermissionMode;
+      mode.mockImplementationOnce(async () => {
+        controller.abort();
+        if (stage !== 'enter') throw new Error('entry rejected');
+      });
+      if (stage === 'restore') mode.mockRejectedValueOnce(new Error('restore rejected'));
+      return query;
+    });
+    await expect(handle.send({ type: 'user', content: 'Plan' }, {
+      planMode: true, signal: controller.signal,
+    })).rejects.toThrow('cancelled before acceptance');
+    expect(fakeQueries[1]?.close).toHaveBeenCalledOnce();
+    await waitFor(() => events.filter(isProductTerminal).length === 2, 'cancelled Plan terminal');
+    expect(handle.isTurnRunning?.()).toBe(false);
+    await handle.send({ type: 'user', content: 'Retry' });
+    expect(fakeQueries).toHaveLength(3);
+    const prompt = (sdkMock.query.mock.calls[2]?.[0] as { prompt: AsyncIterable<unknown> }).prompt;
+    const inputs = prompt[Symbol.asyncIterator]();
+    expect((await inputs.next()).value?.message?.content).toBe('/compact');
+    expect((await inputs.next()).value?.message?.content).toBe('Retry');
+    stream.end();
+    await handle.close();
   });
 
   it('Stop during a cancellation compact bridge retries with a fresh query and no rewind target', async () => {

@@ -20,6 +20,8 @@ export interface ConfirmOptions {
   confirmText?: string;
   cancelText?: string;
   confirmVariant?: 'default' | 'destructive';
+  cancelVariant?: ConfirmDialogProps['cancelVariant'];
+  cancelAlign?: ConfirmDialogProps['cancelAlign'];
   confirmIcon?: ReactNode;
   describeContent?: boolean;
   showCancel?: boolean;
@@ -349,6 +351,8 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
         confirmText={currentItem.options.confirmText}
         cancelText={currentItem.options.cancelText}
         confirmVariant={currentItem.options.confirmVariant}
+        cancelVariant={currentItem.options.cancelVariant}
+        cancelAlign={currentItem.options.cancelAlign}
         confirmIcon={currentItem.options.confirmIcon}
         describeContent={currentItem.options.describeContent}
         showCancel={currentItem.options.showCancel}

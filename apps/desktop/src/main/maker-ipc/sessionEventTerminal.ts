@@ -43,10 +43,15 @@ import {
 import {
   isInterruptedTurnDone,
   isTerminalTurnErrorEvent,
+  resolveProductTerminalOutcome,
   resolveWorkerTerminalOutcome,
   type SessionListActivityTracker,
 } from './sessionTurnActivityTracker.js';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import {
@@ -130,7 +135,7 @@ export interface FinishSessionTerminalEventDeps {
   > | null;
   readonly overflowSuppressedBroadcasts: Map<
     string,
-    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown }
+    { sessionId: string; event: AgentEvent; persistId?: string; resolvedContent?: unknown; toolResultIsError?: boolean }
   >;
   readonly broadcastToAllWindows: (channel: string, payload: unknown) => void;
   readonly handleAgentIslandEventAfterBroadcast: (
@@ -262,23 +267,27 @@ export function finishSessionTerminalEvent(
       message?: unknown;
       sdkError?: unknown;
       reason?: unknown;
+      replyDelivered?: unknown;
       error?: { message?: unknown };
     } | null;
-    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event);
+    const productTerminalOutcome = resolveProductTerminalOutcome(event);
+    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event, productTerminalOutcome);
     const workerTerminalStatus = workerTerminalOutcome.status;
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
     const groupTurnInterrupted = !isTerminalTurnErrorEvent(event) && isInterruptedTurnDone(event);
+    const groupOutcome = groupTurnInterrupted || workerTerminalDoneData?.replyDelivered === true ? 'done' : workerTerminalStatus;
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder && !stoppedTurnSettled ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
-      outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
+      outcome: groupOutcome,
       ...(groupTurnInterrupted
         ? { resultText: '', interrupted: true }
         : { resultText: workerTerminalFinalText, resultMessageClientId: turnAssistantPersistId }),
-      ...(isTerminalTurnErrorEvent(event) ? {
+      ...(groupOutcome === 'error' ? {
         failureCode: botGroupRuntimeFailureCode(event.data),
         failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+        readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
       } : {}),
     } : null;
     const autoResumeSuppressesPersist = isSessionErrorSuppressed(
@@ -397,6 +406,7 @@ export function finishSessionTerminalEvent(
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+            readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(event.data),
           });
         }
       }
@@ -576,7 +586,7 @@ export function finishSessionTerminalEvent(
       !deferredOrcaWorkerTerminal &&
       !recoveryOwnsUnsuccessfulBoundary &&
       !isTerminalTurnErrorEvent(event) &&
-      workerTerminalStatus !== 'error' &&
+      productTerminalOutcome.status !== 'error' &&
       isSuccessfulAssistantReplyDoneData(event.data) &&
       !deps.autoResumeBookkeeping.hasSuppressedError(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) &&
@@ -599,7 +609,7 @@ export function finishSessionTerminalEvent(
       const unsuccessfulBoundary =
         isTerminalTurnErrorEvent(event) ||
         !isSuccessfulAssistantReplyDoneData(event.data) ||
-        workerTerminalStatus === 'error';
+        productTerminalOutcome.status === 'error';
       if (typeof event.sessionTurnGeneration === 'number' && !recoveryOwnsUnsuccessfulBoundary && !autoResumeSuppressesPersist) {
         const nativeStatus = (event.data as { status?: unknown } | null)?.status;
         const outcome = !isTerminalTurnErrorEvent(event)

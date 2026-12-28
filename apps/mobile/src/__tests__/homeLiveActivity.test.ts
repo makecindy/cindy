@@ -97,7 +97,6 @@ describe('mobile Home live activity', () => {
       controller.sync();
       value = 'completed';
       controller.sync();
-      vi.advanceTimersByTime(1_000);
       expect(visible).toEqual(['running', 'completed']);
       value = 'another account';
       controller.sync();
@@ -105,6 +104,104 @@ describe('mobile Home live activity', () => {
       vi.advanceTimersByTime(1_000);
       expect(visible).toEqual(['running', 'completed']);
     } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['completed', 'error'] as const)('throttles repeated count updates while an unread %s activity stays selected', (status) => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    let count = 1;
+    let runningCount = 0;
+    const controller = createAgentActivitySync(
+      () => ({
+        json: JSON.stringify({ status, count, runningCount }),
+        status,
+        identity: { scopeKey: 'scope', row: { id: 'done-1', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      }),
+      { setState, markStale: vi.fn() },
+    );
+    try {
+      controller.sync();
+      expect(setState).toHaveBeenCalledTimes(1);
+      for (let i = 1; i <= 5; i++) {
+        vi.advanceTimersByTime(50);
+        count = 1 + i;
+        runningCount = i;
+        controller.sync();
+      }
+      expect(setState).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(750);
+      expect(setState).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(setState.mock.calls[1]![0])).toEqual({ status, count: 6, runningCount: 5 });
+    } finally { controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it.each(['completed', 'error'] as const)('throttles disconnect and reconnect flicker for an unread %s activity', (status) => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    const markStale = vi.fn();
+    const snapshot = {
+      json: JSON.stringify({ status, count: 1 }),
+      status,
+      identity: { scopeKey: 'scope', row: { id: 'done-1', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+    };
+    let current: typeof snapshot | undefined = snapshot;
+    const controller = createAgentActivitySync(() => current, { setState, markStale });
+    try {
+      controller.sync();
+      expect(setState).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 6; i++) {
+        vi.advanceTimersByTime(50);
+        current = i % 2 === 0 ? undefined : snapshot;
+        controller.sync();
+      }
+      expect(setState).toHaveBeenCalledTimes(1);
+      expect(markStale).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1_000);
+      expect(setState).toHaveBeenCalledTimes(2);
+    } finally { controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it('publishes completed-to-error escalation immediately but throttles error-to-completed and cross-task completed flicker', () => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    let current = {
+      json: 'done-a',
+      status: 'completed' as 'attention' | 'running' | 'completed' | 'error',
+      identity: { scopeKey: 'scope', row: { id: 'a', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+    };
+    const controller = createAgentActivitySync(() => current, { setState, markStale: vi.fn() });
+    try {
+      controller.sync();
+      vi.advanceTimersByTime(50);
+      current = {
+        json: 'done-b',
+        status: 'completed',
+        identity: { scopeKey: 'scope', row: { id: 'b', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      };
+      controller.sync();
+      expect(setState.mock.calls).toEqual([['done-a']]);
+
+      vi.advanceTimersByTime(50);
+      current = {
+        json: 'err-c',
+        status: 'error',
+        identity: { scopeKey: 'scope', row: { id: 'c', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      };
+      controller.sync();
+      expect(setState.mock.calls).toEqual([['done-a'], ['err-c']]);
+
+      vi.advanceTimersByTime(50);
+      current = {
+        json: 'done-a',
+        status: 'completed',
+        identity: { scopeKey: 'scope', row: { id: 'a', deviceLinkDeviceId: 'desktop' }, workerQuestion: false },
+      };
+      controller.sync();
+      expect(setState.mock.calls).toEqual([['done-a'], ['err-c']]);
+
+      vi.advanceTimersByTime(1_000);
+      expect(setState.mock.calls).toEqual([['done-a'], ['err-c'], ['done-a']]);
+    } finally { controller.dispose(); vi.useRealTimers(); }
   });
 
   it('refreshes same-row evidence without sending it or adopting another row with the same payload', () => {
@@ -565,6 +662,41 @@ it('bounds expiry reads while offline and ignores a result from an earlier disco
   } finally { controller.dispose(); vi.useRealTimers(); }
 });
 
+it('flush completes an async expiry check while inactive but yields if a recovery lands first', async () => {
+  vi.useFakeTimers();
+  let active = true;
+  let value: string | null | undefined = 'running';
+  let resolveFirst!: (expired: boolean) => void;
+  const expiry = vi.fn<() => Promise<boolean>>()
+    .mockImplementationOnce(() => new Promise(done => { resolveFirst = done; }))
+    .mockResolvedValueOnce(true);
+  const setState = vi.fn();
+  const controller = createAgentActivitySync(
+    () => (typeof value === 'string' ? activityWrite(value) : value),
+    { setState, markStale: vi.fn() },
+    () => active,
+    expiry,
+  );
+  try {
+    controller.sync();
+    active = false;
+    value = undefined;
+    controller.flush();
+    active = true;
+    value = 'recovered';
+    controller.sync(true);
+    resolveFirst(true);
+    await Promise.resolve();
+    expect(setState.mock.calls).toEqual([['running'], ['recovered']]);
+
+    active = false;
+    value = undefined;
+    controller.flush();
+    await Promise.resolve();
+    expect(setState.mock.calls).toEqual([['running'], ['recovered'], [null]]);
+  } finally { controller.dispose(); vi.useRealTimers(); }
+});
+
 it('does not badge a result that is held in Working until its next automatic run', () => {
   const nowMs = Date.parse('2026-12-23T03:00:00Z');
   const task = session('held', { deviceLinkDeviceId: 'mac-a', lastActivityAt: new Date(nowMs).toISOString() });
@@ -580,4 +712,33 @@ it('does not badge a result that is held in Working until its next automatic run
   expect(count(nowMs)).toBe(0);
   expect(count(nowMs, 'error')).toBe(1);
   expect(count(nowMs + 360_000)).toBe(1);
+});
+
+it('counts a Lead with only a running Worker after its unread result, without changing ordinary running tasks or badges', () => {
+  const nowMs = Date.parse('2026-06-10T12:00:00.000Z');
+  const lead = session('lead', { title: 'Lead', orcaRole: 'lead', deviceLinkDeviceId: 'mac' });
+  const busy = session('busy', { title: 'Busy', deviceLinkDeviceId: 'mac' });
+  const activities = new Map<string, RemoteSessionLiveActivity>([
+    ['lead', { sessionId: 'lead', phase: 'completed', compactDetail: '', attention: true }],
+    ['busy', { sessionId: 'busy', phase: 'completed', compactDetail: '', attention: true }],
+  ]);
+  const read = (row: RemoteSession) => activities.get(row.id) ?? null;
+  const labels = { attention: 'Waiting', running: 'Working', completed: 'Done', error: 'Error' };
+  const url = (row: RemoteSession) => `cindy://sessions/${row.id}`;
+  const options = {
+    nowMs,
+    isRunning: (row: RemoteSession) => row.id === busy.id,
+    hasRunningWorker: (row: RemoteSession) => row.id === lead.id,
+  };
+  const status = (rows: RemoteSession[], scope?: ReturnType<typeof resolveMobileLiveActivityFilterScope>) =>
+    projectAgentActivity(rows, read, labels, url, 'Outdated', { ...options, scope })?.state.status ?? null;
+  expect(status([lead])).toBe('completed');
+  expect(status([busy])).toBe('running');
+  expect(projectTaskBadgeCounts([lead, busy], read, { nowMs, isRunning: options.isRunning }))
+    .toEqual({ waitingCount: 0, unreadCount: 1, runningCount: 1, badgeCount: 1 });
+  activities.set(lead.id, { sessionId: lead.id, phase: 'completed', compactDetail: '', attention: false });
+  expect(status([lead])).toBe('running');
+  expect(status([lead], resolveMobileLiveActivityFilterScope({ ...defaultHomeViewPreferences(), taskListMode: 'inbox' }))).toBe('running');
+  activities.set(lead.id, { sessionId: lead.id, phase: 'needs-interaction', compactDetail: '', attention: true });
+  expect(status([lead])).toBe('attention');
 });

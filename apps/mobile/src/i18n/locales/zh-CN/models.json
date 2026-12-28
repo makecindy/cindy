@@ -107,6 +107,7 @@
     "harness": "Harness",
     "restoreRecommended": "恢复推荐",
     "saveFailed": "未能保存，请重试。",
+    "computerUnresponsive": "「{{device}}」没有回应，设置未更改。请确认它已联网后重试。",
     "configure": "设置",
     "syncFailed": "收藏未能同步。请重新打开重试；远程电脑上的 Cindy 可能需要更新。",
     "timeUnit": {

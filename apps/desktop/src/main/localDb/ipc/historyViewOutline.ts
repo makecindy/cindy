@@ -8,17 +8,22 @@ import { messages } from '../schema';
 
 export function historyOutlineContent(): SQL<string> {
   const body = messages.content;
+  const contains = (marker: string) => sql`instr(CAST(${body} AS BLOB), CAST(${marker} AS BLOB)) > 0`;
   const callNames = sql.join(GHOST_CALL_TOOL_NAMES.map(name => sql`${name}`), sql`, `);
   const pluginTarget = (path: string) => sql`CASE WHEN json_type(${body}, ${`${path}.namespace`}) IS NULL
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
       'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
   return sql<string>`CASE
-    WHEN ${messages.role} = 'tool_result' AND NOT json_valid(${body})
-      AND NOT (length(${body}) <= 16384
-        AND (instr(${body}, 'xdt-file://') > 0 OR instr(${body}, 'cindy-media://') > 0))
-      THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 THEN '<tool_use_error>' ELSE '' END)
-    WHEN NOT json_valid(${body}) THEN ${body}
+    WHEN ${messages.role} NOT IN ('thinking', 'tool_use', 'tool_result', 'assistant') THEN ${body}
+    WHEN NOT json_valid(${body}) THEN CASE
+      WHEN ${messages.role} <> 'tool_result' THEN ${body}
+      WHEN length(${body}) <= 16384 AND (${contains('xdt-file://')} OR ${contains('cindy-media://')}) THEN ${body}
+      ELSE json_quote(CASE WHEN CASE
+        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'true' THEN 1
+        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') = 'false' THEN 0
+        ELSE ${contains('<tool_use_error>')} END
+        THEN '<tool_use_error>' ELSE '' END) END
     WHEN ${messages.role} = 'thinking' THEN json_object('isRedacted', json(CASE
       WHEN (json_type(${body}, '$') = 'text' AND length(json_extract(${body}, '$')) > 0)
         OR length(json_extract(${body}, '$.text')) > 0 OR json_extract(${body}, '$.isRedacted') = 1
@@ -57,16 +62,20 @@ export function historyOutlineContent(): SQL<string> {
             FROM json_each(${body}, '$.input.changes')), '[]')))
         END)
     WHEN ${messages.role} = 'tool_result'
-      AND instr(${body}, 'xdt_') = 0 AND instr(${body}, 'xdt-file:') = 0 AND instr(${body}, 'cindy-media:') = 0
-      -- A send_to_session receipt stays readable: the teammate chat lists the task it started.
-      AND NOT (length(${body}) <= 16384 AND instr(${body}, '"target_session_id"') > 0 AND instr(${body}, '"wake_kind"') > 0)
-      AND NOT (length(${body}) <= 16384 AND instr(${body}, 'cindy_process_media') > 0)
-      THEN json_quote(CASE WHEN instr(${body}, '<tool_use_error>') > 0 OR CASE
-        WHEN json_valid(json_extract(${body}, '$')) THEN
-          json_extract(json_extract(${body}, '$'), '$.ok') IS 0
-          OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
-          OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
-        ELSE 0 END THEN '<tool_use_error>' ELSE '' END)
+      AND NOT (${contains('xdt_')} OR ${contains('xdt-file:')} OR ${contains('cindy-media:')})
+      AND NOT (length(${body}) <= 16384 AND (
+        (${contains('"target_session_id"')} AND ${contains('"wake_kind"')}) OR ${contains('cindy_process_media')}))
+      THEN json_quote(CASE WHEN CASE
+        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.toolResultIsError') IN ('true', 'false')
+          THEN json_extract(${messages.agentMeta}, '$.toolResultIsError')
+        WHEN ${contains('<tool_use_error>')} OR CASE
+          WHEN json_valid(json_extract(${body}, '$')) THEN
+            json_extract(json_extract(${body}, '$'), '$.ok') IS 0
+            OR json_extract(json_extract(${body}, '$'), '$.success') IS 0
+            OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
+          ELSE 0 END THEN 1
+        ELSE 0 END
+        THEN '<tool_use_error>' ELSE '' END)
     WHEN ${messages.role} = 'assistant'
       AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
     ELSE ${body} END`;

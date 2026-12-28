@@ -99,6 +99,7 @@ export const {
   flushOrphanToolResults,
   resetTurnPersistState,
   onStandaloneTextEvent,
+  onEngineUserMessage,
   onAssistantTextEvent,
   promotePluginProgress,
   flushAssistantBlock,

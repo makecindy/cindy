@@ -135,6 +135,7 @@ export interface ImageFixtureOptions {
   syncing?: boolean;
   video?: readonly string[];
   mediaRequest?: boolean;
+  prepare?: () => Promise<unknown>;
 }
 
 export interface FixtureVideoTask {
@@ -351,6 +352,7 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     sniff: () => null,
     images: {
       ...createHostPluginCindyImagePorts({ modelAccess: () => access, holdGeneration: () => hold.generation, assertWritable: writable }),
+      ...(options.prepare ? { prepare: options.prepare } : {}),
       sessionIdFor: (id, callId) => pluginTaskSourceSessionId(id, callId, {
         pendingSession: (ghostId, pending) => {
           const call = inFlight.get(pending);
@@ -361,16 +363,19 @@ export async function imageFixture(context: TestContext, options: ImageFixtureOp
     },
     ...(videos ? { videos: {
       ...videos,
+      ...(options.prepare ? { prepare: options.prepare } : {}),
       wait: async () => {},
       holdCall: (_id: string, callId: string, budgetMs: number) => { holds.push({ callId, budgetMs }); },
       releaseCall: (_id: string, callId: string) => { holds.push({ callId, released: true }); },
     } } : {}),
-    ...(videos?.mediaRequests ? { mediaRequests: videos.mediaRequests } : {}),
+    ...(videos?.mediaRequests ? { mediaRequests: options.prepare
+      ? { ...videos.mediaRequests, prepare: options.prepare }
+      : videos.mediaRequests } : {}),
   });
   const controller = new AbortController();
-  const sendAs = (id: string, payload: Record<string, unknown>) => requests.handle(id, { type: 'cindy-request', ...payload },
-    () => live, controller.signal) as Promise<Record<string, unknown>>;
-  const send = (payload: Record<string, unknown>) => sendAs(plugin, payload);
+  const sendAs = (id: string, payload: Record<string, unknown>, prepareSignal?: AbortSignal) => requests.handle(id, { type: 'cindy-request', ...payload },
+    () => live, controller.signal, prepareSignal) as Promise<Record<string, unknown>>;
+  const send = (payload: Record<string, unknown>, prepareSignal?: AbortSignal) => sendAs(plugin, payload, prepareSignal);
 
   const now = Date.now();
   a.db.prepare("INSERT INTO sessions(id,title,working_dir,project_dir,status,source,workspace_kind,agent_kind,created_at,updated_at) VALUES(?,?,?,?,'active','desktop','project','cc',?,?)")

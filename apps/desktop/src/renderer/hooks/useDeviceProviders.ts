@@ -37,7 +37,7 @@ import {
   resetRoutedCatalogAvailability,
   retainRoutedCatalogConsumer,
 } from '@/lib/routedCatalogAvailability';
-import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
@@ -405,6 +405,9 @@ async function fetchDeviceProviders(deviceId: string, revalidate = false): Promi
           cache.delete(deviceId);
           displayCache.delete(deviceId);
           if (isProviderAccessDeniedError(e)) expiry.forget(deviceId);
+        } else if (isCatalogAuthorizationPending(message)) {
+          cache.delete(deviceId);
+          expiry.retain(deviceId);
         } else if (cached && getCachedDeviceProviders(deviceId) === cached) {
           return keepCachedAfterFailedCheck(deviceId, cached);
         }

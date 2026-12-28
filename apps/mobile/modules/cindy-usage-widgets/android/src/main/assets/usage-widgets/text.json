@@ -52,7 +52,11 @@
     "usageDescription": "Die heutige Nutzung und der Verlauf der letzten Tage.",
     "usageName": "Tägliche Nutzung",
     "valueBasis": "Abonnementwert",
-    "valueBasisLong": "Abonnementwert (geschätzt)"
+    "valueBasisLong": "Abonnementwert (geschätzt)",
+    "configAllSubscriptions": "Alle Abos",
+    "pageFirst": "Zurück zur ersten Seite",
+    "pageNext": "Nächste Seite",
+    "pageProgress": "Seite {{page}} von {{count}}"
   },
   "en": {
     "configAdd": "Add account",
@@ -107,7 +111,11 @@
     "usageDescription": "Today's usage and the trend of recent days.",
     "usageName": "Daily usage",
     "valueBasis": "Subscription value",
-    "valueBasisLong": "Subscription value estimate"
+    "valueBasisLong": "Subscription value estimate",
+    "configAllSubscriptions": "All subscriptions",
+    "pageFirst": "Back to first page",
+    "pageNext": "Next page",
+    "pageProgress": "Page {{page}} of {{count}}"
   },
   "es": {
     "configAdd": "Añadir cuenta",
@@ -162,7 +170,11 @@
     "usageDescription": "El uso de hoy y la tendencia de los últimos días.",
     "usageName": "Uso diario",
     "valueBasis": "Valor de suscripción",
-    "valueBasisLong": "Valor de suscripción estimado"
+    "valueBasisLong": "Valor de suscripción estimado",
+    "configAllSubscriptions": "Todas las suscripciones",
+    "pageFirst": "Volver a la primera página",
+    "pageNext": "Página siguiente",
+    "pageProgress": "Página {{page}} de {{count}}"
   },
   "fr": {
     "configAdd": "Ajouter un compte",
@@ -217,7 +229,11 @@
     "usageDescription": "L'usage d'aujourd'hui et la tendance des derniers jours.",
     "usageName": "Usage quotidien",
     "valueBasis": "Valeur de l'abonnement",
-    "valueBasisLong": "Valeur de l'abonnement (estimation)"
+    "valueBasisLong": "Valeur de l'abonnement (estimation)",
+    "configAllSubscriptions": "Tous les abonnements",
+    "pageFirst": "Revenir à la première page",
+    "pageNext": "Page suivante",
+    "pageProgress": "Page {{page}} sur {{count}}"
   },
   "ja": {
     "configAdd": "アカウントを追加",
@@ -272,7 +288,11 @@
     "usageDescription": "今日の使用量と、最近の日ごとの推移。",
     "usageName": "毎日の使用量",
     "valueBasis": "サブスク換算",
-    "valueBasisLong": "サブスク換算（見積もり）"
+    "valueBasisLong": "サブスク換算（見積もり）",
+    "configAllSubscriptions": "すべてのサブスク",
+    "pageFirst": "最初のページに戻る",
+    "pageNext": "次のページ",
+    "pageProgress": "{{count}} ページ中 {{page}} ページ目"
   },
   "ko": {
     "configAdd": "계정 추가",
@@ -327,7 +347,11 @@
     "usageDescription": "오늘 사용량과 최근 며칠의 추이.",
     "usageName": "일일 사용량",
     "valueBasis": "구독 환산",
-    "valueBasisLong": "구독 환산 추정"
+    "valueBasisLong": "구독 환산 추정",
+    "configAllSubscriptions": "모든 구독",
+    "pageFirst": "첫 페이지로 돌아가기",
+    "pageNext": "다음 페이지",
+    "pageProgress": "{{count}}페이지 중 {{page}}페이지"
   },
   "pt-BR": {
     "configAdd": "Adicionar conta",
@@ -382,7 +406,11 @@
     "usageDescription": "O uso de hoje e a tendência dos últimos dias.",
     "usageName": "Uso diário",
     "valueBasis": "Valor da assinatura",
-    "valueBasisLong": "Valor da assinatura (estimativa)"
+    "valueBasisLong": "Valor da assinatura (estimativa)",
+    "configAllSubscriptions": "Todas as assinaturas",
+    "pageFirst": "Voltar à primeira página",
+    "pageNext": "Próxima página",
+    "pageProgress": "Página {{page}} de {{count}}"
   },
   "pt-PT": {
     "configAdd": "Adicionar conta",
@@ -437,7 +465,11 @@
     "usageDescription": "A utilização de hoje e a tendência dos últimos dias.",
     "usageName": "Utilização diária",
     "valueBasis": "Valor da subscrição",
-    "valueBasisLong": "Valor da subscrição (estimativa)"
+    "valueBasisLong": "Valor da subscrição (estimativa)",
+    "configAllSubscriptions": "Todas as subscrições",
+    "pageFirst": "Voltar à primeira página",
+    "pageNext": "Página seguinte",
+    "pageProgress": "Página {{page}} de {{count}}"
   },
   "zh-Hans": {
     "configAdd": "添加账号",
@@ -472,7 +504,11 @@
     "usageDescription": "今天用了多少，和最近每天的走势。",
     "usageName": "每日用量",
     "valueBasis": "订阅等值",
-    "valueBasisLong": "订阅等值估算"
+    "valueBasisLong": "订阅等值估算",
+    "configAllSubscriptions": "全部订阅",
+    "pageFirst": "回到第一页",
+    "pageNext": "下一页",
+    "pageProgress": "第 {{page}} 页，共 {{count}} 页"
   },
   "zh-Hant": {
     "configAdd": "加入帳號",
@@ -507,7 +543,11 @@
     "usageDescription": "今天用了多少，和最近每天的走勢。",
     "usageName": "每日用量",
     "valueBasis": "訂閱等值",
-    "valueBasisLong": "訂閱等值估算"
+    "valueBasisLong": "訂閱等值估算",
+    "configAllSubscriptions": "全部訂閱",
+    "pageFirst": "回到第一頁",
+    "pageNext": "下一頁",
+    "pageProgress": "第 {{page}} 頁，共 {{count}} 頁"
   },
   "id": {
     "configAdd": "Tambah akun",
@@ -562,6 +602,10 @@
     "valueBasis": "Nilai langganan",
     "valueBasisLong": "Perkiraan nilai langganan",
     "estimateUnavailable": "Tidak ada perkiraan",
-    "partialEstimate": "Sebagian pemakaian tanpa perkiraan"
+    "partialEstimate": "Sebagian pemakaian tanpa perkiraan",
+    "configAllSubscriptions": "Semua langganan",
+    "pageFirst": "Kembali ke halaman pertama",
+    "pageNext": "Halaman berikutnya",
+    "pageProgress": "Halaman {{page}} dari {{count}}"
   }
 }

@@ -45,6 +45,8 @@ export interface MobileUsageWidgetSource {
   level: 'normal' | 'warn' | 'error';
   fill: number;
   cycleFill?: number | null;
+  shortFill?: number | null;
+  weekFill?: number | null;
   reserve: boolean;
   emphasized: boolean;
   when: string;

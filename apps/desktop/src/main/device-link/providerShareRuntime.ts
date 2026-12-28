@@ -22,7 +22,10 @@ import {
   resetStandbyUsageBackoff,
 } from './providerShareAvailabilityBackoff.js';
 import { onProviderGroupChanged } from '../provider-group/store.js';
-import { onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
+import { blockedProviderShareSources, confirmProviderShareSourcesWithdrawn, isProviderShareInvocationAllowed,
+  isProviderShareSourceBlocked, onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
+import { createProviderShareDeletionCleanup } from './providerShareDeletionCleanupCore.js';
+import { withAvailabilityPolicyLock } from './providerShareAvailabilityPolicy.js';
 import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
 import { CONTROLLED_MODEL_CATALOG_CHANGED } from '../../shared/controlledModelCatalog.js';
 import {
@@ -75,9 +78,10 @@ import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-store.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, readPluginEngineModelCatalog } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
+import { readInheritedAutoReservePercent } from './providerShareReserveRuntime.js';
 import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
 import {
   createProviderShareLink, executeProviderShareOwnerWriteCommand, parseProviderShareOwnerWriteCommand,
@@ -89,10 +93,10 @@ import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './p
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { focusMainWindow } from '../deepLink.js';
 
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
-import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../usage/referenceModelPricing.js';
@@ -138,7 +142,8 @@ import {
   withdrawProviderShareRequest,
   getConfirmedReceivedShareIds,
 } from './providerShareGuest.js';
-import { agentNetSharingRoute } from './agentNetSharing.js';
+import { agentNetSharingRoute, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed,
+  reachableProviderShareSources } from './agentNetSharing.js';
 import { handleProviderShareAgentNetLink, linkReceivedProviderShares, reconcileLinkedProviderShares,
   revokeLinkedProviderShareGuests } from './agentNetLinkedShares.js';
 import {
@@ -454,6 +459,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     invalidateSharedProviderCatalogCache();
     queuePolicyChangePublish(providerId);
     syncSharedPluginCatalogs();
+    void withdrawDeletedProviderShares();
   });
   const stopPluginRegistry = getPluginHarnessRegistry().onChange(() => syncSharedPluginCatalogs());
   const stopPluginModels = onPluginHarnessModelsChanged(() => syncSharedPluginCatalogs());
@@ -462,8 +468,13 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     if (key === 'remoteControlEnabled' || key === 'disabledControlDeviceIds' || key === 'revokedControllers') {
       queuePolicyChangePublish();
     }
+    if (key === 'agentNetOnlyEncrypted' || key === 'agentNetEnabled') void withdrawDeletedProviderShares();
   });
-  const timer = setInterval(() => queueAvailabilitySync({ publish: true, guests: true, usage: true }), 60_000);
+  const timer = setInterval(() => {
+    markMainLoopOperation('timer:provider-share-availability');
+    queueAvailabilitySync({ publish: true, guests: true, usage: true });
+    void withdrawDeletedProviderShares(true);
+  }, 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
   availabilityShareSnapshots = new Map();
@@ -495,7 +506,10 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   shareInvoke = options.invoke ?? null;
   directForgetEpoch += 1;
   if (directForgetTimer) clearInterval(directForgetTimer);
-  directForgetTimer = setInterval(() => { void retryDirectForgets(); }, 60_000);
+  directForgetTimer = setInterval(() => {
+    markMainLoopOperation('timer:provider-share-forget');
+    void retryDirectForgets();
+  }, 60_000);
   (directForgetTimer as { unref?: () => void }).unref?.();
   const readInvoke = options.invoke;
   running = true;
@@ -648,6 +662,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       );
     },
   }, { userDataDir: app.getPath('userData') });
+  void withdrawDeletedProviderShares();
 }
 
 export function stopProviderShareRuntime(): void {
@@ -798,7 +813,7 @@ export { trimProviderUsageHistory };
 const createLinkPorts: ProviderShareCreateLinkPorts = {
   requireRunning: () => requireRunning(),
   remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
-  remoteInvocationAllowed: providerId => isRemoteProviderInvocationAllowed(providerId),
+  remoteInvocationAllowed: providerId => isProviderShareInvocationAllowed(providerId, () => newProviderShareSource()),
   pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
   pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
@@ -809,11 +824,20 @@ const createLinkPorts: ProviderShareCreateLinkPorts = {
   linkFor: invitation => providerShareLinkFor(invitation),
 };
 
-function createLink(
+async function createLink(
   providerId: string,
   assertCurrent: () => void = () => undefined,
   requireLinkId = false,
 ): Promise<ProviderShareLinkCreated> {
+  assertCurrent();
+  if (isProviderShareSourceBlocked(providerId, () => newProviderShareSource())) {
+    requireRunning();
+    await withdrawDeletedProviderShares();
+    assertCurrent();
+    if (isProviderShareSourceBlocked(providerId, () => newProviderShareSource())) {
+      throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Earlier sharing of this provider is still being withdrawn');
+    }
+  }
   return createProviderShareLink(providerId, createLinkPorts, assertCurrent, requireLinkId);
 }
 
@@ -835,6 +859,38 @@ const ownerWritePorts: ProviderShareOwnerWritePorts = {
   setMemberNote: (memberId, note, assertCurrent) => providerShareMemberNotes.set(memberId, note, assertCurrent),
   ownedChanged: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
 };
+
+const deletionCleanup = createProviderShareDeletionCleanup({
+  captureCurrent() {
+    const assertLegacy = legacyControl.capture(), assertOwner = captureProviderManagementScope();
+    return () => { assertLegacy(); requireRunning(); assertOwner(); };
+  },
+  afterPolicyChanges: work => withAvailabilityPolicyLock(work),
+  blocked: () => blockedReachableShareSources(),
+  deviceId: () => getDeviceId(),
+  async listOwned() {
+    const shares = await providerShareApi.listOwned();
+    return { shares, sourceOf: shareId => ownedProviderShareSource(shareId),
+      confirmed: source => providerShareSourceConfirmed(source, key => shares.authorityConfirmed?.(key) === true) };
+  },
+  revokeLink: (linkId, assertCurrent) =>
+    executeProviderShareOwnerWriteCommand({ action: 'revoke-link', linkId }, ownerWritePorts, assertCurrent),
+  rejectRequest: (requestId, assertCurrent) =>
+    executeProviderShareOwnerWriteCommand({ action: 'reject', requestId }, ownerWritePorts, assertCurrent),
+  removeMember: (memberId, assertCurrent) =>
+    executeProviderShareOwnerWriteCommand({ action: 'set-member', memberId, status: 'remove' }, ownerWritePorts, assertCurrent),
+  confirm: (providerId, sources) => confirmProviderShareSourcesWithdrawn(providerId, sources),
+  warn: (message, details) => log.warn(message, details),
+});
+
+function blockedReachableShareSources(): ReturnType<typeof blockedProviderShareSources> {
+  try { return blockedProviderShareSources(() => reachableProviderShareSources()); } catch { return []; }
+}
+
+function withdrawDeletedProviderShares(periodic = false): Promise<void> {
+  if (!running || !legacyControl.isActive() || blockedReachableShareSources().length === 0) return Promise.resolve();
+  return legacyControl.track(periodic ? deletionCleanup.retry() : deletionCleanup.run());
+}
 
 function requireCompleteProviderShareSnapshot() {
   const shares = getProviderShareHostCompleteSnapshot();
@@ -934,12 +990,15 @@ const modelAccessPorts: ProviderShareModelAccessPorts = {
     captureMemberWrite: captureProviderShareMemberWrite,
     budgetStatus: (providerId, memberId) => readMemberBudgetStatus(providerId, memberId, true),
   },
-  pluginEngine: providerId => listPluginEngineViews().find(entry => entry.providerId === providerId),
+  pluginEngine: providerId => readPluginEngineModelCatalog(providerId),
   shareLabel: providerId => getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel,
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),
-  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
-    remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
+  readInheritedReserve: (providerId) => readInheritedAutoReservePercent(providerId),
+  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent) =>
+    shareReservePercent !== undefined
+      ? remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent)
+      : remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
   async afterSaved({ providerId, pluginEngine }, assertOwner) {
     await revalidateRemoteModelAccess();
     assertOwner();
@@ -1145,6 +1204,14 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
     modelAllowed: (controller, providerId, model) => {
       const access = providerShareGuestAccess(controller);
       return access?.providerId === providerId && remoteModelAccess.allows(providerId, model, access.memberId);
+    },
+    hasExplicitModelSelection: (controller, providerId) => {
+      const access = providerShareGuestAccess(controller);
+      if (access?.providerId !== providerId) return false;
+      try {
+        const rule = remoteModelAccess.read(providerId, access.memberId);
+        return rule.models !== null || rule.providerModels !== null;
+      } catch { return false; }
     },
     refreshPluginEngine: (providerId) => {
       if (!isPluginEngineOfferedToGuests(providerId)) return;

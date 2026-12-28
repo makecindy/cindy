@@ -731,6 +731,7 @@ export function registerHostDelegatedSync(input: {
   readonly client: HostClient;
   readonly map?: (response: unknown) => unknown;
   readonly fallback?: unknown;
+  readonly replyFor?: (event: { returnValue: unknown }, value: unknown) => unknown;
   readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }) => void): void };
 }): HostDelegatedSyncHandle {
   let installed = false;
@@ -742,7 +743,8 @@ export function registerHostDelegatedSync(input: {
     if (installed) return;
     installed = true;
     input.ipcMain.on(input.channel, (event) => {
-      event.returnValue = hasValue ? current : input.fallback;
+      const value = hasValue ? current : input.fallback;
+      event.returnValue = input.replyFor ? input.replyFor(event, value) : value;
     });
   };
 
@@ -928,7 +930,12 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });
       } else if (payload?.type === 'interaction_dismissed') {
-        input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
+        input.onInteractionDismissed?.({
+          sessionId: payload.sessionId,
+          requestId: payload.requestId,
+          reason: payload.reason,
+          ...(typeof payload.withdrawalReason === 'string' ? { withdrawalReason: payload.withdrawalReason } : {}),
+        });
       } else if (payload?.type === 'auth_changed') {
         if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
           || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);

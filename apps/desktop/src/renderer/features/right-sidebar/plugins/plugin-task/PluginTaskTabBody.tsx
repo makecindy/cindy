@@ -19,15 +19,18 @@ function RemotePluginTaskWebview({
   html,
   sessionId,
   deviceId,
+  active,
 }: {
   ghost: InstalledGhost;
   html: string;
   sessionId: string;
   deviceId: string;
+  active: boolean;
 }) {
   const name = useDeviceLinkDeviceList()?.find((device) => device.deviceId === deviceId)?.name;
   return (
     <GhostWebviewBody
+      active={active}
       ghost={ghost}
       html={html}
       query={
@@ -88,6 +91,7 @@ export function PluginTaskTabBody({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {remoteDevice ? (
         <RemotePluginTaskWebview
+          active={active && shellVisible}
           ghost={ghost}
           html={ghost.manifest.taskView.html}
           sessionId={effectiveSessionId}
@@ -95,6 +99,7 @@ export function PluginTaskTabBody({
         />
       ) : (
         <GhostWebviewBody
+          active={active && shellVisible}
           ghost={ghost}
           html={ghost.manifest.taskView.html}
           query={`session=${encodeURIComponent(effectiveSessionId)}`}

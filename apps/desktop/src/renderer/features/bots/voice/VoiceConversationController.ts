@@ -478,6 +478,7 @@ export class VoiceConversationController {
       callRecord: undefined,
       error: null,
       reconnecting: null,
+      serverModel: undefined,
       muted: false,
       microphonePending: false,
       microphoneError: false,
@@ -505,6 +506,10 @@ export class VoiceConversationController {
         }
         if (event.type === 'realtime-reconnect-audio-lost') {
           toast.info(i18n.t('bots.voiceMode.realtime.repeatAfterReconnect'));
+          return;
+        }
+        if (event.type === 'realtime-model') {
+          this.patch({ serverModel: event.serverModel });
           return;
         }
         if (event.type === 'realtime-idle-ended') {
@@ -563,6 +568,7 @@ export class VoiceConversationController {
           this.resetLevel();
           this.patch({
             phase: 'listening',
+            serverModel: undefined,
             reconnecting: showReconnecting
               ? { attempt: event.attempt, maxAttempts: event.maxAttempts }
               : null,
@@ -754,6 +760,7 @@ export class VoiceConversationController {
         return;
       }
       this.callId = result.callId;
+      if (result.serverModel) this.patch({ serverModel: result.serverModel });
       if (typeof result.inputGeneration === 'number') {
         this.inputGeneration = result.inputGeneration;
       }
@@ -1770,6 +1777,7 @@ export class VoiceConversationController {
       phase: 'error',
       error,
       reconnecting: null,
+      serverModel: undefined,
       unsent,
       transcript: '',
       level: 0,
@@ -1850,6 +1858,7 @@ export class VoiceConversationController {
     this.patch({
       phase: 'idle',
       reconnecting: null,
+      serverModel: undefined,
       transcript: '',
       level: 0,
       muted: false,
