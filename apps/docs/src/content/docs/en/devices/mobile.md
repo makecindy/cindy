@@ -101,7 +101,7 @@ Tap a task notification to open the task. Review any approval request in Cindy b
 
 ## Play a game from your computer on your phone
 
-Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
+Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads. On a slow connection the download keeps going, with the downloaded size and speed shown below the title. If the connection drops, the download continues once it is back.
 
 Games with a demo start playing automatically. Tap the game or **Play** to take over, then tap **For You** at the top to watch the demo again. For games without a demo, tap **Play** on the cover.
 

@@ -681,6 +681,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         const nextPhase: FloatingModalPhase = wanted ? 'presenting' : 'idle';
         floatingModalPhaseRef.current = nextPhase;
         setFloatingModalPhase(nextPhase);
+        if (nextPhase === 'idle') setFloatingModalHosted(false);
         mobileDebugLog('warn', 'lifecycle', 'task drawer modal', {
           event: 'dismiss-timeout',
           open: openRef.current,
