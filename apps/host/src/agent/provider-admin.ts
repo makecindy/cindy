@@ -170,6 +170,7 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     storeCustomProviderKey: (providerId, agent, value) => written(() => secrets().writeKey(providerId, agent, value)),
     removeCustomProviderKey: (providerId, agent) => removed(() => secrets().removeKey(providerId, agent)),
     readCustomProviderHeadersForMutation: (providerId, agent) => secrets().readHeaders(providerId, agent),
+    logUnrecoverableHeaderRead: true,
     storeCustomProviderHeaders: (providerId, agent, headers) => written(() => secrets().writeHeaders(providerId, agent, headers)),
     removeCustomProviderHeaders: (providerId, agent) => removed(() => secrets().removeHeaders(providerId, agent)),
     stageClearProviderDisableOverrides: staged(stageProviderDisableOverridesClear),
