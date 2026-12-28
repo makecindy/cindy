@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+
+import { cleanup, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-user' } }) }));
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('react-i18next')>()),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+import {
+  LIST_ITEM_DEGRADE_THRESHOLD,
+  MAX_BLOCKQUOTE_NESTING_DEPTH,
+  PLAIN_TEXT_FALLBACK_CHUNK_LINES,
+  shouldDegradeMarkdownToPlainText,
+  splitPlainTextChunks,
+} from '../markdownGuard';
+import { MarkdownRenderer, readMessageBlocks } from '../MarkdownRenderer';
+
+afterEach(cleanup);
+
+function makeList(count: number, prefix = '- '): string {
+  const lines = new Array<string>(count);
+  for (let i = 0; i < count; i += 1) {
+    lines[i] = `${prefix}item ${i + 1}`;
+  }
+  return lines.join('\n');
+}
+
+describe('markdownGuard', () => {
+  it('triggers plain-text degradation only when list items outside code fences exceed the threshold', () => {
+    expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD))).toBe(false);
+    expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1))).toBe(true);
+    expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1, '1. '))).toBe(true);
+    expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1, '• '))).toBe(true);
+    expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1, '> - '))).toBe(true);
+  });
+
+  it('ignores list-like lines inside fenced code blocks', () => {
+    const insideFence = '```txt\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD + 500) + '\n```';
+    expect(shouldDegradeMarkdownToPlainText(insideFence)).toBe(false);
+
+    const insideTildeFence = '~~~~\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD + 500) + '\n~~~~';
+    expect(shouldDegradeMarkdownToPlainText(insideTildeFence)).toBe(false);
+  });
+
+  it('degrades pathological deeply nested blockquotes outside code fences', () => {
+    const safeQuotes = '> '.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH) + 'ok';
+    const extremeQuotes = '>'.repeat(MAX_BLOCKQUOTE_NESTING_DEPTH + 1) + 'boom';
+    const quotedInFence = '```txt\n' + extremeQuotes + '\n```';
+
+    expect(shouldDegradeMarkdownToPlainText(safeQuotes)).toBe(false);
+    expect(shouldDegradeMarkdownToPlainText(extremeQuotes)).toBe(true);
+    expect(shouldDegradeMarkdownToPlainText(quotedInFence)).toBe(false);
+  });
+
+  it('splits content into 200-line chunks with exact 1-based start lines', () => {
+    const text = Array.from({ length: 405 }, (_, i) => `line ${i + 1}`).join('\n');
+    const chunks = splitPlainTextChunks(text);
+    expect(chunks).toHaveLength(3);
+    expect(chunks.map((c) => c.startLine)).toEqual([
+      1,
+      1 + PLAIN_TEXT_FALLBACK_CHUNK_LINES,
+      1 + PLAIN_TEXT_FALLBACK_CHUNK_LINES * 2,
+    ]);
+    expect(chunks.map((c) => c.text).join('\n')).toBe(text);
+  });
+
+  it('renders oversized list replies in MarkdownRenderer as safe chunked plain text without building list DOM', () => {
+    const maliciousFirstLine = '- <script>window.__xss=1</script><img src=x onerror="window.__xss=2">';
+    const oversized = [maliciousFirstLine, makeList(LIST_ITEM_DEGRADE_THRESHOLD)].join('\n');
+
+    const start = performance.now();
+    const { container } = render(
+      <MarkdownRenderer
+        workingDir=""
+        content={oversized}
+        emitSourceLines
+        renderRichAnswers
+      />,
+    );
+    const elapsedMs = performance.now() - start;
+
+    const root = container.querySelector('[data-markdown-plain-fallback="true"]');
+    expect(root).not.toBeNull();
+    expect(container.querySelectorAll('li')).toHaveLength(0);
+    expect(container.querySelectorAll('script')).toHaveLength(0);
+    expect(container.querySelectorAll('img')).toHaveLength(0);
+
+    const chunkNodes = root!.querySelectorAll(':scope > div');
+    expect(chunkNodes).toHaveLength(Math.ceil((LIST_ITEM_DEGRADE_THRESHOLD + 1) / PLAIN_TEXT_FALLBACK_CHUNK_LINES));
+    expect(chunkNodes[0].getAttribute('data-source-line')).toBe('1');
+    expect(chunkNodes[1].getAttribute('data-source-line')).toBe(String(1 + PLAIN_TEXT_FALLBACK_CHUNK_LINES));
+    expect(chunkNodes[0].textContent).toContain('<script>window.__xss=1</script>');
+    expect(elapsedMs).toBeLessThan(1500);
+    expect(readMessageBlocks(oversized, true)).toEqual([]);
+  });
+
+  it('also degrades oversized list replies while streaming without hanging', () => {
+    const oversized = makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10);
+    const { container } = render(
+      <MarkdownRenderer workingDir="" content={oversized} isStreaming />,
+    );
+    expect(container.querySelector('[data-markdown-plain-fallback="true"]')).not.toBeNull();
+    expect(container.querySelectorAll('li')).toHaveLength(0);
+  });
+});
