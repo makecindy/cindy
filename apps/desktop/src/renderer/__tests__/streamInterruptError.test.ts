@@ -103,6 +103,19 @@ describe('providerErrorExplanation', () => {
     }
   });
 
+  it('does not extract JSON examples from bare top-level prose', () => {
+    for (const explanation of [
+      'Use {"type":"string"} and retry.',
+      'Use {"message":"string"} and retry.',
+      'Expected {"message":"string"}',
+      'Use [{"message":"string"}] and retry.',
+      'Invalid request: Use {"message":"string"} and retry.',
+    ]) {
+      expect(providerErrorExplanation(explanation)).toBeNull();
+      expect(hasProviderErrorDetails(explanation)).toBe(false);
+    }
+  });
+
   it('does not extract a single diagnostic from a top-level array', () => {
     expect(providerErrorExplanation('  [{"message":"internal diagnostic"}]')).toBeNull();
   });
@@ -123,13 +136,22 @@ describe('providerErrorExplanation', () => {
     }
   });
 
-  it.each(['', 'VendorException - ', 'API Error: ', '400 '])(
-    'unwraps nested errors with trailing metadata after prefix "%s"',
-    (prefix) => {
-      const message = prefix + '{"error":{"message":"Try again later."}}, request ID: abc';
-      expect(providerErrorExplanation(JSON.stringify({ message }))).toBe('Try again later.');
-    },
-  );
+  it.each([
+    '',
+    '  ',
+    'VendorException - ',
+    'API Error: ',
+    '400 ',
+    '400: ',
+    'API Error: Request rejected (429) · ',
+    'GoogleGenerativeAI Error: [400] ',
+    'OpenAI API error (400) ',
+  ])('unwraps top-level and nested errors with trailing metadata after prefix "%s"', (prefix) => {
+    const message = prefix + '{"error":{"message":"Try again later."}}, request ID: abc';
+    expect(providerErrorExplanation(message)).toBe('Try again later.');
+    expect(hasProviderErrorDetails(message)).toBe(true);
+    expect(providerErrorExplanation(JSON.stringify({ message }))).toBe('Try again later.');
+  });
 
   it('still unwraps a transport message containing a nested error', () => {
     expect(providerErrorExplanation(xaiRejectedEnvelope('Try again later.'))).toBe(
