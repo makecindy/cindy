@@ -215,6 +215,23 @@ describe('attachments whose path belongs to another computer', () => {
       expect(recorded()).toEqual([]);
     });
 
+    it('does not bring back the state of a task cleared while the message waits', async () => {
+      const sessionId = `path-task-${sequence++}`;
+      makerChatStore.enterView(sessionId);
+      const present: boolean[] = [];
+      enqueueHere = async (id, item) => {
+        present.push(makerChatStore.__hasSessionForTest(id));
+        sent.push(item);
+      };
+      await makerChatStore.sendMessage(
+        sessionId, 'please read', 'model', 'medium', 'default', '/work', [onB], undefined,
+        { beforeEnqueue: async () => { makerChatStore.purgeSession(sessionId); return true; } },
+      );
+      expect(sent).toHaveLength(1);
+      expect(recorded()).toHaveLength(1);
+      expect(present).toEqual([false]);
+    });
+
     it.each(['sendMessage', 'steerMessage'] as const)('checks the files left after annotating an image (%s)', async (entry) => {
       const sessionId = `path-task-${sequence++}`;
       remoteProjectsStore.setDeviceSessions('computer-b', 'computer-b', [{ id: sessionId } as Session]);

@@ -12631,8 +12631,9 @@ function recordPathsFromOtherDevice(
   const target = toDevice ? 'device' : queued.createOpts.remoteHostId ? 'ssh' : 'local';
   const count = countPathsFromOtherDevice(queued.files, queued.chatMessage.retryFiles, target);
   if (count === 0) return;
-  const waiting = getOrCreateState(sessionId).pendingQueue.some((item) => item.clientId === queued.clientId);
-  const entry = mode === 'steer' ? 'steer' : waiting ? 'queue' : 'send';
+  const entry = mode === 'steer'
+    ? 'steer'
+    : sessions.get(sessionId)?.pendingQueue.some((item) => item.clientId === queued.clientId) ? 'queue' : 'send';
   log.warn('attachment path from another device', { entry, count });
 }
 
