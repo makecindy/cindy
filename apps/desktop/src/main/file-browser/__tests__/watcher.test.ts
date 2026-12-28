@@ -24,10 +24,17 @@ vi.mock('@cindy/file-browser-core', async (importOriginal) => {
 import { WatcherManager, type WatcherSubscribeFn } from '../watcher';
 import type { WatchedFsEvent } from '../../watcher-host/protocol';
 
-function makeWindow(id = 1): BrowserWindow {
+function makeWindow(id = 1, opts?: { destroyed?: boolean; withWebContents?: boolean }): BrowserWindow {
+  const destroyed = opts?.destroyed ?? false;
+  const webContents = opts?.withWebContents
+    ? Object.assign(new EventEmitter(), {
+        isDestroyed: () => destroyed,
+      })
+    : undefined;
   return Object.assign(new EventEmitter(), {
     id,
-    isDestroyed: () => false,
+    isDestroyed: () => destroyed,
+    ...(webContents ? { webContents } : {}),
   }) as unknown as BrowserWindow;
 }
 
@@ -279,6 +286,75 @@ describe('WatcherManager stop 宽限期', () => {
     await manager.stop(1, 'D:/repo');
     await vi.advanceTimersByTimeAsync(2_000);
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('已销毁窗口调用 start 直接跳过, 不触发底层订阅也不残留监听', async () => {
+    const { manager, subscribeFn } = setup();
+    const win = makeWindow(1, { destroyed: true, withWebContents: true });
+
+    await manager.start(win, 'D:/repo', {}, vi.fn());
+
+    expect(subscribeFn).not.toHaveBeenCalled();
+    expect(win.listenerCount('closed')).toBe(0);
+    expect((win.webContents as unknown as EventEmitter).listenerCount('render-process-gone')).toBe(0);
+  });
+
+  it('长生命周期窗口渲染进程崩溃或主框架跨文档导航提交时立即释放本地监听, 未提交/同文档/子框架导航不误停', async () => {
+    const { manager, subscribeFn, unsubscribe, calls } = setup();
+    const win = makeWindow(1, { withWebContents: true });
+    const wc = win.webContents as unknown as EventEmitter;
+    const onEvent = vi.fn();
+    const workdir = path.join(path.sep, 'repo');
+
+    await manager.start(win, workdir, {}, onEvent);
+    wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    wc.emit('did-navigate-in-page', {}, 'https://app.local/#section', true);
+    wc.emit('did-frame-navigate', {}, 'https://sub.local/', 200, 'OK', false);
+    expect(unsubscribe).not.toHaveBeenCalled();
+
+    calls[0].onEvents([{ type: 'create', path: path.join(workdir, 'keep.txt') }]);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+
+    wc.emit('did-navigate', {}, 'https://app.local/');
+    await vi.waitFor(() => {
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+    expect(win.listenerCount('closed')).toBe(0);
+    expect(wc.listenerCount('did-navigate')).toBe(0);
+    expect(wc.listenerCount('render-process-gone')).toBe(0);
+
+    calls[0].onEvents([{ type: 'create', path: path.join(workdir, 'stale.txt') }]);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+
+    const onEventAfterReload = vi.fn();
+    await manager.start(win, workdir, {}, onEventAfterReload);
+    expect(subscribeFn).toHaveBeenCalledTimes(2);
+    wc.emit('render-process-gone');
+    await vi.waitFor(() => {
+      expect(unsubscribe).toHaveBeenCalledTimes(2);
+    });
+    calls[1].onEvents([{ type: 'create', path: path.join(workdir, 'after-crash.txt') }]);
+    expect(onEventAfterReload).not.toHaveBeenCalled();
+    expect(win.listenerCount('closed')).toBe(0);
+    expect(wc.listenerCount('render-process-gone')).toBe(0);
+  });
+
+  it('订阅启动期间渲染进程崩溃, 立即释放迟到句柄且不泄漏窗口与 webContents 监听', async () => {
+    const win = makeWindow(1, { withWebContents: true });
+    const wc = win.webContents as unknown as EventEmitter;
+    const unsubscribe = vi.fn(async () => undefined);
+    const manager = new WatcherManager(async () => {
+      wc.emit('render-process-gone');
+      return { unsubscribe };
+    });
+
+    await manager.start(win, 'D:/repo', {}, vi.fn());
+
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(win.listenerCount('closed')).toBe(0);
+    expect(wc.listenerCount('render-process-gone')).toBe(0);
+    expect(wc.listenerCount('did-navigate')).toBe(0);
+    expect(wc.listenerCount('destroyed')).toBe(0);
   });
 });
 
