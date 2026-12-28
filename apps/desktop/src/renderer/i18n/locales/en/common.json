@@ -15795,6 +15795,7 @@
         "failed": "Not sent",
         "edit": "Edit",
         "editBlocked": "Send or clear what’s in the input first, then edit this message.",
+        "awaitingConfirmation": "Delivery hasn’t been confirmed yet. Don’t resend.",
         "waitingForFailed": "An earlier message couldn’t be sent. This message is waiting."
       },
       "quote": {

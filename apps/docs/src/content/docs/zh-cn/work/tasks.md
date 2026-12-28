@@ -10,6 +10,9 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
@@ -283,6 +286,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 群聊消息一直灰显怎么办
+
+桌面端群聊中，如果灰色消息下方提示「尚未确认送达」，请保留这条消息，先别重复发送。你可以在手机上查看同一个群或话题，核对消息是否已经出现。暂时看不到消息也不能确定发送失败。如果看到「前面的消息未能发出」，先查看前一条失败消息的提示。
 
 ## 从一条消息开始话题
 

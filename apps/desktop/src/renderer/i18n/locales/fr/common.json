@@ -15961,6 +15961,7 @@
         "failed": "Non envoyé",
         "edit": "Modifier",
         "editBlocked": "Envoyez ou effacez d'abord le contenu de la zone de saisie, puis modifiez ce message.",
+        "awaitingConfirmation": "Envoi non confirmé pour le moment. Ne renvoyez pas le message.",
         "waitingForFailed": "Un message précédent n'a pas pu être envoyé. Ce message est en attente."
       },
       "quote": {

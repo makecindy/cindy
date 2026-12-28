@@ -15961,6 +15961,7 @@
         "failed": "Não enviado",
         "edit": "Editar",
         "editBlocked": "Envie ou limpe primeiro o conteúdo do campo de entrada e depois edite esta mensagem.",
+        "awaitingConfirmation": "A entrega ainda não foi confirmada. Não volte a enviar a mensagem.",
         "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está em espera."
       },
       "quote": {
