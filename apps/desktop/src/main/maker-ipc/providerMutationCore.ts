@@ -63,7 +63,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
   }
   const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
+  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts' && key !== 'mergeExistingHeaderAgents'))
     return null;
   const source = (input as Record<string, unknown>).source;
   if (source !== undefined && source !== 'manual-settings') return null;
@@ -75,11 +75,16 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     refreshAgents.length === 0 || refreshAgents.length > VALID_AGENTS.length ||
     refreshAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
     new Set(refreshAgents).size !== refreshAgents.length)) return null;
+  const mergeHeaderAgents = (input as Record<string, unknown>).mergeExistingHeaderAgents;
+  if (mergeHeaderAgents !== undefined && (creating || !Array.isArray(mergeHeaderAgents) ||
+    mergeHeaderAgents.length === 0 || mergeHeaderAgents.length > VALID_AGENTS.length ||
+    mergeHeaderAgents.some(agent => !VALID_AGENTS.includes(agent)) ||
+    new Set(mergeHeaderAgents).size !== mergeHeaderAgents.length)) return null;
   if (append !== undefined && append !== true) return null;
   if (realtime !== undefined && realtime !== true) return null;
   if (realtime && entries.length !== 1) return null;
   if (policy !== undefined && policy !== 'interrupt') return null;
-  if (append && (source || policy || refreshAgents)) return null;
+  if (append && (source || policy || refreshAgents || mergeHeaderAgents)) return null;
   const withdrawn = (input as Record<string, unknown>).removeWithdrawnModels;
   if (withdrawn !== undefined && (!Array.isArray(withdrawn) || withdrawn.length === 0 || withdrawn.length > 8192
     || withdrawn.some(target => !target || typeof target !== 'object' || Array.isArray(target)
@@ -88,7 +93,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
       || typeof (target as { modelId?: unknown }).modelId !== 'string'
       || !(target as { modelId: string }).modelId))) return null;
   if (withdrawn && (withdrawn as { modelId: string }[]).reduce((sum, target) => sum + target.modelId.length, 0) > 4_000_000) return null;
-  if (withdrawn && (append || refreshAgents)) return null;
+  if (withdrawn && (append || refreshAgents || mergeHeaderAgents)) return null;
   const receipts = (input as Record<string, unknown>).listingReceipts;
   if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
     || Object.entries(receipts).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
@@ -102,6 +107,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
       .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
     ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
+    ...(mergeHeaderAgents ? { mergeExistingHeaderAgents: [...(mergeHeaderAgents as AgentKind[])] } : {}),
   };
 }
 
@@ -563,6 +569,53 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     }
     return restored;
   };
+  const mergeHeadersCaseInsensitive = (
+    base: Readonly<Record<string, string>>,
+    overrides: Readonly<Record<string, string>>,
+  ): Record<string, string> => {
+    const byLower = new Map<string, [string, string]>();
+    for (const [key, value] of Object.entries(base)) {
+      byLower.set(key.toLowerCase(), [key, value]);
+    }
+    for (const [key, value] of Object.entries(overrides)) {
+      byLower.set(key.toLowerCase(), [key, value]);
+    }
+    return Object.fromEntries(byLower.values());
+  };
+  const resolveUpdateHeaders = (
+    config: CustomProviderConfig,
+    headers: CustomProviderHeaderSecrets,
+    previous: CustomProviderConfig,
+    mergeAgents?: readonly AgentKind[],
+  ): CustomProviderHeaderSecrets => {
+    if (!mergeAgents?.length) return headers;
+    const usesApiKey = !config.auth || config.auth.method === 'apiKey';
+    const previouslyUsedApiKey = !previous.auth || previous.auth.method === 'apiKey';
+    if (!usesApiKey || !previouslyUsedApiKey) return headers;
+    const mergeSet = new Set<AgentKind>(mergeAgents);
+    const resolved: CustomProviderHeaderSecrets = { ...headers };
+    for (const agent of CUSTOM_PROVIDER_RUNTIME_AGENTS) {
+      const incoming = headers[agent];
+      if (!incoming || !mergeSet.has(agent) || !config.runtimes[agent] || !previous.runtimes[agent]) continue;
+      if (endpointChangedForAgent(config, previous, agent)) continue;
+      let existing: Record<string, string> | null | UnrecoverableProviderCredential;
+      try {
+        existing = deps.readCustomProviderHeadersForMutation(config.id, agent);
+      } catch {
+        throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
+      }
+      if (typeof existing === 'symbol') {
+        throwIpcError(
+          'INTERNAL',
+          `existing ${agent} provider headers cannot be decrypted; enter new headers to replace them first`,
+        );
+      }
+      if (existing && Object.keys(existing).length > 0) {
+        resolved[agent] = mergeHeadersCaseInsensitive(existing, incoming);
+      }
+    }
+    return resolved;
+  };
   const planProviderHeaderMutations = (
     config: CustomProviderConfig,
     headers: CustomProviderHeaderSecrets,
@@ -1022,9 +1075,15 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           config.id,
           planProviderKeyMutations(config, keys, 'update', previous),
         );
+        const resolvedHeaders = resolveUpdateHeaders(
+          config,
+          separated.headers,
+          previous,
+          options.mergeExistingHeaderAgents,
+        );
         const headerMutations = effectiveProviderHeaderMutations(
           config.id,
-          planProviderHeaderMutations(config, separated.headers, 'update', previous),
+          planProviderHeaderMutations(config, resolvedHeaders, 'update', previous),
         );
         const listings = new Map<string, ProviderListing>();
         for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
@@ -1033,7 +1092,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         }
         const complete = listings.size > 0 && Object.keys(config.runtimes).every(agent => listings.get(agent)?.complete);
         const freshSourceModels = new Map<AgentKind, Set<string>>();
-        separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
+        separated.config = sanitizeModelSources(separated.config, previous, keys, resolvedHeaders,
           new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||

@@ -3186,6 +3186,200 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(headers.get('pi')).toBeUndefined();
   });
 
+  it('merges headers case-insensitively only for requested agents whose endpoint did not change', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const headers = new Map<AgentKind, Record<string, string>>();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) =>
+        headers.has(agent) ? { ...headers.get(agent)! } : null),
+      storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+        headers.set(agent, { ...value });
+        return true;
+      }),
+      removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+        headers.delete(agent);
+        return { success: true };
+      }),
+    }));
+    const config: CustomProviderConfig = {
+      id: 'merge-headers',
+      name: 'Merge Headers',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'secret', 'X-Org': 'org-1' },
+        },
+        codex: {
+          baseUrl: 'https://codex.example/v1',
+          wireProtocol: 'openai-responses',
+          models: [{ id: 'c', name: 'C' }],
+          headers: { 'X-Codex-Auth': 'codex-secret', 'X-Org': 'codex-org' },
+        },
+      },
+    };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'trace-1' } },
+        codex: { ...config.runtimes.codex!, headers: undefined },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] })).resolves.toEqual({ ok: true });
+    expect(headers.get('pi')).toEqual({
+      'X-Gateway-Auth': 'secret',
+      'X-Org': 'org-1',
+      'X-Trace': 'trace-1',
+    });
+    expect(headers.get('codex')).toEqual({
+      'X-Codex-Auth': 'codex-secret',
+      'X-Org': 'codex-org',
+    });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'x-org': 'org-2' } },
+        codex: { ...config.runtimes.codex!, baseUrl: 'https://codex-moved.example/v1', headers: { 'X-Codex-New': 'v2' } },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi', 'codex'] })).resolves.toEqual({ ok: true });
+    const piHeaders = headers.get('pi')!;
+    expect(piHeaders['X-Gateway-Auth']).toBe('secret');
+    expect(piHeaders['X-Trace']).toBe('trace-1');
+    const orgEntries = Object.entries(piHeaders).filter(([name]) => name.toLowerCase() === 'x-org');
+    expect(orgEntries).toEqual([['x-org', 'org-2']]);
+    expect(Object.keys(piHeaders)).toHaveLength(3);
+    expect(headers.get('codex')).toEqual({ 'X-Codex-New': 'v2' });
+
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: { ...config.runtimes.pi!, headers: { 'X-Replaced-Only': 'yes' } },
+        codex: { ...config.runtimes.codex!, baseUrl: 'https://codex-moved.example/v1', headers: undefined },
+      },
+    })).resolves.toEqual({ ok: true });
+    expect(headers.get('pi')).toEqual({ 'X-Replaced-Only': 'yes' });
+  });
+
+  it('rejects undecryptable stored headers when mergeExistingHeaderAgents is requested and rejects invalid merge options', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const headers = new Map<AgentKind, Record<string, string> | UnrecoverableProviderCredential>();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn((_providerId, agent: AgentKind) => headers.get(agent) ?? null),
+      storeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind, value: Record<string, string>) => {
+        headers.set(agent, { ...value });
+        return true;
+      }),
+      removeCustomProviderHeaders: vi.fn((_providerId, agent: AgentKind) => {
+        headers.delete(agent);
+        return { success: true };
+      }),
+    }));
+    const config: CustomProviderConfig = {
+      id: 'merge-validation',
+      name: 'Merge Validation',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'secret' },
+        },
+      },
+    };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, {}, { mergeExistingHeaderAgents: ['pi'] }),
+    ).rejects.toThrow(/invalid custom provider create options/);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+
+    for (const invalidOptions of [
+      { mergeExistingHeaderAgents: [] },
+      { mergeExistingHeaderAgents: ['unknown-agent'] },
+      { mergeExistingHeaderAgents: ['pi', 'pi'] },
+      { appendSpeechModelsOnly: true, mergeExistingHeaderAgents: ['pi'] },
+    ]) {
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, invalidOptions),
+      ).rejects.toThrow(/invalid custom provider update options/);
+    }
+
+    headers.set('pi', UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': '1' } } },
+      }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+    ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
+    expect(headers.get('pi')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
+  });
+
+  it('accepts a model discovery receipt fetched with merged headers when saving with mergeExistingHeaderAgents', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'merge-discovery-source',
+      name: 'Gateway',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'a/gpt-5.5', name: 'GPT', opaqueModelId: true }],
+        },
+      },
+    };
+    await createCustomProvider(config);
+    const { fetchProviderModels } = await import('../../maker-host/provider-model-fetch');
+    let savedHeaders: Record<string, string> | null = { 'X-Gateway-Auth': 'secret', 'X-Org': 'Old' };
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      beginRouteMutation: beginProviderRouteMutation,
+      readCustomProviderHeadersForMutation: () => savedHeaders ? { ...savedHeaders } : null,
+      storeCustomProviderHeaders: (_id, _agent, value) => { savedHeaders = { ...value }; return true; },
+      removeCustomProviderHeaders: () => { savedHeaders = null; return { success: true }; },
+      readSavedProviderRoute: () => ({ baseUrl: config.runtimes.pi!.baseUrl, modelsUrl: null }),
+      fetchModels: spec => fetchProviderModels(spec, async (_url, init) => {
+        const reqHeaders = new Headers(init?.headers);
+        if (reqHeaders.get('x-gateway-auth') !== 'secret') return new Response('{}', { status: 401 });
+        const source = `${reqHeaders.get('x-org')}:${reqHeaders.get('x-trace') ?? 'none'}`;
+        return new Response(JSON.stringify({ data: [{ id: 'a/gpt-5.5', display_name: 'GPT',
+          owned_by: source, magpie_label: `GPT · ${source}` }] }));
+      }),
+    }));
+    const fetched = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'pi',
+      baseUrl: config.runtimes.pi!.baseUrl,
+      wireProtocol: 'openai-chat',
+      savedProviderId: config.id,
+      authMethod: 'apiKey',
+      headers: { 'X-Trace': 'trace-9' },
+    }) as { ok: boolean; models: DiscoveredModel[] };
+    expect(fetched.ok).toBe(true);
+    expect(fetched.models[0].discoveredSource?.providerId).toBe('Old:trace-9');
+
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...config,
+      runtimes: {
+        pi: {
+          ...config.runtimes.pi!,
+          models: mergeDiscoveredRuntimeModels(config.runtimes.pi!.models, fetched.models),
+          headers: { 'X-Trace': 'trace-9' },
+        },
+      },
+    }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] });
+    expect(savedHeaders).toEqual({
+      'X-Gateway-Auth': 'secret',
+      'X-Org': 'Old',
+      'X-Trace': 'trace-9',
+    });
+    expect((await getCustomProvider(config.id))!.runtimes.pi!.models[0].discoveredSource?.providerId).toBe('Old:trace-9');
+  });
+
   it('clears a stored API key when an update moves the runtime to a different endpoint', async () => {
     mountDb();
     const harness = new IpcHarness();
