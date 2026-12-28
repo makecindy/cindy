@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的電腦或 {{name}} 安排的其他電腦上執行，使用的是對方的登入和配額。對話內容和 Agent 讀取的檔案內容會經過 {{name}} 的電腦，並儲存在實際執行任務的那台電腦上。新建任務時在模型列表裡選擇它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，和用自己的供應商一樣。只對這台電腦生效。",
+        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，並允許一般專案使用本機專案記憶（不含個人與其他專案記憶）。只對這台電腦生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能儲存信任設定"
       },
@@ -19613,7 +19613,7 @@
       "sessionApprovalHint": "本任務後續憑證操作不再額外確認；切換權限模式、計畫模式或結束 Cindy 後需再次確認。",
       "trustHint": "信任 {{name}} 後不再每次跳出確認",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）後不再每次跳出確認",
-      "trustScope": "只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
+      "trustScope": "同時允許一般專案使用本機專案記憶（不含個人記憶）。只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
       "trustAction": "信任並允許"
     },
     "mediaDownload": {

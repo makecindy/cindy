@@ -914,7 +914,7 @@
       "detailNote": "L'Agent s'exécute sur l'ordinateur de {{name}} ou sur un autre ordinateur choisi par {{name}}, avec sa connexion et son quota. Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche. Pour l'utiliser, choisissez-le dans la liste des modèles lorsque vous démarrez une tâche.",
       "credentialConsent": {
         "label": "Faire confiance à {{name}}",
-        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, comme pour vos propres fournisseurs. S'applique uniquement à cet ordinateur.",
+        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, et les projets ordinaires peuvent utiliser la mémoire locale du projet (sans mémoire personnelle ni d'autres projets). S'applique uniquement à cet ordinateur.",
         "ariaLabel": "Faire confiance à {{name}} ({{provider}})",
         "writeFailed": "Impossible d'enregistrer le paramètre de confiance"
       },
@@ -19947,7 +19947,7 @@
       "sessionApprovalHint": "Ignore les confirmations d’identifiants suivantes dans cette tâche. Changer de mode d’autorisation ou de mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
       "trustHint": "Faire confiance à {{name}} pour ne plus demander à chaque fois",
       "trustHintWithProvider": "Faire confiance à {{name}} ({{provider}}) pour ne plus demander à chaque fois",
-      "trustScope": "S’applique uniquement à ce partage sur cet ordinateur. Modifiable à tout moment dans Paramètres → Fournisseurs.",
+      "trustScope": "Autorise aussi la mémoire locale du projet pour les projets ordinaires (sans mémoire personnelle). S’applique uniquement à ce partage sur cet ordinateur ; modifiable à tout moment dans Paramètres → Fournisseurs.",
       "trustAction": "Faire confiance et autoriser"
     },
     "mediaDownload": {

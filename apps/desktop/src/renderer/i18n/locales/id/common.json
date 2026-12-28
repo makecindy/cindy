@@ -904,7 +904,7 @@
       "detailNote": "Agent berjalan di komputer {{name}} atau komputer lain yang {{name}} atur, memakai login dan kuota orang itu. Isi obrolan dan berkas yang dibaca Agent melewati komputer {{name}}, lalu disimpan di komputer yang benar-benar menjalankan tugas itu. Untuk memakainya, pilih model itu di daftar model ketika membuat tugas baru.",
       "credentialConsent": {
         "label": "Percayai {{name}}",
-        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, sama seperti penyedia milikmu sendiri. Hanya berlaku di komputer ini.",
+        "description": "Saat aktif, tugas yang memakai berbagi ini tidak lagi menampilkan konfirmasi sebelum membaca kunci atau informasi sensitif lain, dan proyek biasa dapat memakai memori proyek lokal (tanpa memori pribadi atau lintas proyek). Hanya berlaku di komputer ini.",
         "ariaLabel": "Percayai {{name}} ({{provider}})",
         "writeFailed": "Gagal menyimpan pengaturan kepercayaan"
       },
@@ -19683,7 +19683,7 @@
       "sessionApprovalHint": "Melewati konfirmasi kredensial berikutnya di tugas ini. Mengganti mode izin, mode Rencana, atau keluar dari Cindy akan meminta konfirmasi lagi.",
       "trustHint": "Percayai {{name}} agar tidak ditanya setiap kali",
       "trustHintWithProvider": "Percayai {{name}} ({{provider}}) agar tidak ditanya setiap kali",
-      "trustScope": "Hanya berlaku untuk berbagi ini di komputer ini. Bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
+      "trustScope": "Juga mengizinkan memori proyek lokal untuk proyek biasa (memori pribadi tetap terisolasi). Hanya berlaku untuk berbagi ini di komputer ini; bisa dimatikan kapan saja di Pengaturan → Penyedia model.",
       "trustAction": "Percayai & izinkan"
     },
     "mediaDownload": {
