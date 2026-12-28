@@ -1352,6 +1352,13 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
               && run.execution?.instanceId !== execution.instanceId;
             if (!queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) {
               if (!resumed || !ownsTaskReceipt(await deps.store.get(taskId), row.pluginId)) continue;
+              try {
+                deps.assertAuthorized(row.pluginId);
+              } catch (error) {
+                if (!(error instanceof PluginTaskError && error.code === 'PERMISSION_DENIED')) throw error;
+                deps.assertCurrent();
+                continue;
+              }
             }
             if (run.followUpOf) { followUps.push(row); continue; }
             if (terminal(run) || run.status === 'stopping') {

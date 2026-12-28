@@ -1015,6 +1015,28 @@ describe('plugin tasks interrupted by app exit', () => {
     await expect(h.read()).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
   });
 
+  it('lets the user continue without rebinding a disabled plugin or accepting its own input', async () => {
+    const h = await restart();
+    const original = await h.stored();
+    h.f.deps.assertAuthorized = () => { throw new PluginTaskError('PERMISSION_DENIED', 'Plugin disabled'); };
+    await h.accept();
+    await h.service.settle(h.taskId, h.next, 'completed', 'user-reply');
+    expect(await h.stored()).toEqual(original);
+    await expect(h.read()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    await expect(h.service.accept(h.taskId, { clientId: h.inputMessageId }, h.next, h.inputMessageId))
+      .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('rejects an account change during continuation authorization', async () => {
+    const h = await restart();
+    h.f.deps.assertAuthorized = () => {
+      h.f.switchOwner();
+      throw new PluginTaskError('PERMISSION_DENIED', 'Owner changed');
+    };
+    await expect(h.accept()).rejects.toThrow('Owner changed');
+    expect((await h.stored()).execution).toEqual(h.f.execution);
+  });
+
   it('recognizes a manual desktop interruption continuation', async () => {
     const h = await restart();
     const manual = stampTrustedDesktopQueuedOrigin({ ...h.continuation, autoReviewUserText: undefined }, false);
