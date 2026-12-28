@@ -20922,7 +20922,7 @@
         "busy": "A turn is currently running in this worktree; wait until it finishes and retry.",
         "noRemote": "No remote tracking branch was found for this worktree.",
         "notFastForward": "The current branch cannot be fast-forwarded to the remote base.",
-        "noWorktree": "This session no longer has an active managed worktree.",
+        "noWorktree": "This session no longer has a managed worktree.",
         "statusCheckFailed": "Couldn’t verify the workspace status, so it was left untouched."
       },
       "retryAction": "Retry",
