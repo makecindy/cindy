@@ -797,6 +797,83 @@ describe('executeCodexFileRewindPlan', () => {
     expect(await gitStdout(['status', '--porcelain=v1'])).toBe('');
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('rejects legacy rewind when reverting a file recreates a directory traversed by include.path', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-rewind-traversed-include-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write("ENC:" + fs.readFileSync(0, "utf8"));\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0, "utf8").replace(/^ENC:/, ""));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await writeFile(
+        'filters.cfg',
+        [
+          '[filter "enc"]',
+          `\tclean = "${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`,
+          `\tsmudge = "${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`,
+          '',
+        ].join('\n'),
+      );
+      await writeFile('gate/marker', 'keep gate\n');
+      const includePath = `${repoPath.replace(/\\/g, '/')}/gate/../filters.cfg`;
+      await gitExec(['config', '--local', '--add', 'include.path', includePath], repoPath);
+      await writeFile('.gitattributes', '*.dat filter=enc\n');
+      await writeFile('secret.dat', 'original payload\n');
+      await gitExec(['add', '-A'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'seed filtered asset and gate'], repoPath);
+      expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe('ENC:original payload\n');
+      expect(await readFile('secret.dat')).toBe('original payload\n');
+
+      await writeFile('secret.dat', 'edited payload\n');
+      const older = await snapshot();
+      await fs.rm(path.join(repoPath, 'gate'), { recursive: true, force: true });
+      const newer = await snapshot();
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = vi.fn();
+      const observeGit = vi.fn(async (...args: Parameters<typeof isolatedGitExec>) => {
+        if (args[0][0] === 'update-ref' || args[0][0] === 'revert') throw new Error('unexpected Git mutation');
+        return isolatedGitExec(...args);
+      });
+
+      await expect(executeCodexFileRewindPlanWithThreadRollback(
+        await planFor([newer, older]),
+        'sess-1',
+        { commitThreadRollback },
+        { createRollbackId: () => 'rb-traversed-include', gitExec: observeGit },
+      )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('gate/marker') });
+
+      expect(observeGit.mock.calls.map(([args]) => args[0])).not.toContain('update-ref');
+      expect(observeGit.mock.calls.map(([args]) => args[0])).not.toContain('revert');
+      expect(commitThreadRollback).not.toHaveBeenCalled();
+      expect(await refExists('refs/xdt/pre-rollback/rb-traversed-include')).toBe(false);
+      expect(await head()).toBe(newer);
+      expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+      expect(await readFile('secret.dat')).toBe('edited payload\n');
+      await expect(readFile('gate/marker')).rejects.toMatchObject({ code: 'ENOENT' });
+
+      await writeFile('config/safe.gitconfig', '[test]\n\tvalue = stable\n');
+      await writeFile('config/unrelated.txt', 'before\n');
+      await gitExec(['add', '-A'], repoPath);
+      await gitExec(['commit', '--no-gpg-sign', '-m', 'seed safe include sibling'], repoPath);
+      await gitExec(['config', '--local', '--replace-all', 'include.path', path.join(repoPath, 'config', 'safe.gitconfig').replace(/\\/g, '/')], repoPath);
+      await writeFile('config/unrelated.txt', 'after\n');
+      const siblingSavepoint = await snapshot();
+      const result = await executeCodexFileRewindPlan(await plan(siblingSavepoint));
+      expect(result?.rollbackCommit).toBeTruthy();
+      expect(await readFile('config/unrelated.txt')).toBe('before\n');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it.each(['config', 'config.worktree', 'HOME', 'XDG_CONFIG_HOME', 'default XDG', 'GIT_CONFIG_GLOBAL'] as const)(
     'rejects legacy rewind when %s links to a tracked file with changed filter drivers',
     async (configKind) => {

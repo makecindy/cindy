@@ -57,6 +57,21 @@ function splitGitInputPath(filePath: string): { root: string; parts: string[] } 
   return { root, parts: filePath.slice(root.length).split(separators).filter(Boolean) };
 }
 
+function isDirectoryExitedByParentRef(parts: readonly string[], index: number): boolean {
+  let depth = 0;
+  for (let i = index + 1; i < parts.length; i += 1) {
+    const segment = parts[i];
+    if (segment === '.') continue;
+    if (segment === '..') {
+      depth -= 1;
+      if (depth < 0) return true;
+    } else {
+      depth += 1;
+    }
+  }
+  return false;
+}
+
 async function findAffectedGitInputPath(
   inputPath: string,
   repoRoot: string,
@@ -65,18 +80,18 @@ async function findAffectedGitInputPath(
 ): Promise<string | undefined> {
   const affected = paths.map((filePath) => ({ filePath, absolute: path.resolve(repoRoot, filePath) }));
   const { root, parts } = splitGitInputPath(inputPath);
-  const relocationRoot = mayRelocatePaths ? repoRoot : undefined;
-  const changed = await walkGitInputPath(root || repoRoot, parts, affected, relocationRoot);
+  const changed = await walkGitInputPath(root || repoRoot, parts, affected, repoRoot, mayRelocatePaths);
   if (changed || process.platform !== 'win32' || !parts.includes('..')) return changed;
   const normalized = splitGitInputPath(path.resolve(repoRoot, inputPath));
-  return walkGitInputPath(normalized.root, normalized.parts, affected, relocationRoot);
+  return walkGitInputPath(normalized.root, normalized.parts, affected, repoRoot, mayRelocatePaths);
 }
 
 async function walkGitInputPath(
   current: string,
   parts: string[],
   affected: readonly { filePath: string; absolute: string }[],
-  relocationRoot: string | undefined,
+  repoRoot: string,
+  mayRelocatePaths: boolean,
 ): Promise<string | undefined> {
   let links = 0;
   for (let i = 0; i < parts.length; i += 1) {
@@ -93,9 +108,17 @@ async function walkGitInputPath(
     const changed = affected.find(({ absolute }) => isSameOrDescendant(absolute, next));
     if (changed) return changed.filePath;
     if (
-      relocationRoot && isSameOrDescendant(relocationRoot, next)
-      && !isSameOrDescendant(next, relocationRoot)
-      && !isSameOrDescendant(path.join(relocationRoot, '.git'), next)
+      isSameOrDescendant(repoRoot, next)
+      && !isSameOrDescendant(next, repoRoot)
+      && isDirectoryExitedByParentRef(parts, i)
+    ) {
+      const traversed = affected.find(({ absolute }) => isSameOrDescendant(next, absolute));
+      if (traversed) return traversed.filePath;
+    }
+    if (
+      mayRelocatePaths && isSameOrDescendant(repoRoot, next)
+      && !isSameOrDescendant(next, repoRoot)
+      && !isSameOrDescendant(path.join(repoRoot, '.git'), next)
     ) {
       throw new Error('Codex 文件 rewind 无法确认目录重命名后的 Git 主配置文件路径，已在写入前中止');
     }
