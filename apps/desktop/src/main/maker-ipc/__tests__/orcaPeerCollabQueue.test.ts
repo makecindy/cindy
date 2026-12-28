@@ -118,7 +118,13 @@ function createSnapshotDb() {
     CREATE TABLE agent_input_queue_snapshots (
       session_id TEXT PRIMARY KEY,
       payload TEXT NOT NULL,
-      updated_at INTEGER NOT NULL
+      updated_at INTEGER NOT NULL,
+      source TEXT,
+      message_id TEXT,
+      authority TEXT,
+      phase TEXT,
+      target_session_id TEXT,
+      target_client_id TEXT
     );
   `);
   const db = drizzle(sqlite, { schema });
