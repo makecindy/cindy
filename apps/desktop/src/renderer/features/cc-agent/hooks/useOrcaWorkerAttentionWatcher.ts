@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 
+import { sessionsStore } from '@/lib/sessionsStore';
+import { isSidebarWindow } from '@/lib/sidebarWindow';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import type { OrcaWorkerStatus } from '../../../../shared/orca-worker-status';
@@ -11,9 +13,15 @@ import {
 import {
   clearWorkerAttentionMany,
   markWorkerAttention,
+  isWorkerViewed,
+  reconcileWorkerResults,
+  pruneMissingLeads,
 } from '../lib/workerAttentionStore';
 
+import { isLocalOrcaWorkerTask } from '../lib/orcaWorkerTaskAttention';
+
 export interface WorkerAttentionRecord {
+  viewed?: boolean;
   workerId: string;
   leadSessionId: string;
   status: OrcaWorkerStatus;
@@ -42,7 +50,7 @@ export function computeWorkerAttentionUpdates(
 
     const prevStatus = prevStatusByWorkerId.get(worker.workerId);
     const enteredDone = prevStatus !== 'done' && worker.status === 'done';
-    const isViewed = worker.focused && worker.leadSessionId === activeSessionId;
+    const isViewed = worker.viewed ?? (worker.focused && worker.leadSessionId === activeSessionId);
     if (enteredDone && !isViewed) {
       toMark.push(worker.workerId);
     }
@@ -82,6 +90,7 @@ export function useOrcaWorkerAttentionByLeadIds(
           leadSessionId,
           status: worker.status,
           focused: worker.focused,
+          viewed: isWorkerViewed(worker.workerId),
         })),
       );
     const updates = computeWorkerAttentionUpdates(
@@ -91,6 +100,13 @@ export function useOrcaWorkerAttentionByLeadIds(
     );
     for (const workerId of updates.toMark) markWorkerAttention(workerId);
     clearWorkerAttentionMany(updates.toPrune);
+    for (const leadId of isSidebarWindow() ? [] : leadSessionIds) {
+      const snapshot = getWorkerProjectionSnapshot(leadId);
+      if (snapshot.workerStatus === 'applied' && !snapshot.leadDeviceId) {
+        reconcileWorkerResults(leadId, snapshot.workers.filter(worker =>
+          !worker.executionDeviceUnresolved && isLocalOrcaWorkerTask(worker, leadId)));
+      }
+    }
     prevStatusByWorkerIdRef.current = updates.nextStatusByWorkerId;
   }, [activeSessionId, leadSessionKey, projectionVersion]);
 }
@@ -100,8 +116,15 @@ export function useOrcaWorkerAttentionWatcher(
   activeSessionId: string | undefined,
 ): void {
   const leadSessionIds = useMemo(
-    () => sessions.filter(isOrcaLeadSession).map((session) => session.id),
+    () => sessions.filter(session => isOrcaLeadSession(session) && !session.deviceLinkDeviceId).map((session) => session.id),
     [sessions],
   );
   useOrcaWorkerAttentionByLeadIds(leadSessionIds, activeSessionId);
+  useEffect(() => {
+    if (isSidebarWindow()) return;
+    const filter = sessionsStore.getByFilter('all') === sessions ? 'all' : 'active';
+    if (sessionsStore.getByFilter(filter) === sessions && !sessionsStore.isAtLimit(filter)) {
+      pruneMissingLeads(new Set(leadSessionIds));
+    }
+  }, [sessions, leadSessionIds]);
 }

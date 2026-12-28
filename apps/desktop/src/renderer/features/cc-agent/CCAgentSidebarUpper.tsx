@@ -125,11 +125,13 @@ import {
   useSessionAttentionSnapshot,
 } from '@/lib/sessionAttentionStore';
 import {
+  latestDirectWorker,
   pendingOrcaWorkerQuestion,
   mergeOrcaLeadNotifications,
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
+import { completeDirectResults } from './lib/workerAttentionStore';
 import { useSidebarProjectFocus } from './hooks/useSidebarProjectFocus';
 import {
   requestConversationSearch,
@@ -1349,11 +1351,14 @@ function ExpandedView({
         : new Map([...remoteScheduleIndex, ...scheduleSessionIndex]),
     [scheduleSessionIndex, remoteScheduleIndex],
   );
-  const sidebarNotifications = useMemo(() => {
-    const withOrcaLeads = mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention);
-    if (unreadScheduleSessionIds.size === 0 && !unreadPluginPageIds.length) return withOrcaLeads;
-    return new Set([...withOrcaLeads, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
-  }, [notifications, orcaLeadWorkerAttention, unreadScheduleSessionIds, unreadPluginPageIds]);
+  const ownNotifications = useMemo(() => {
+    if (unreadScheduleSessionIds.size === 0 && !unreadPluginPageIds.length) return notifications;
+    return new Set([...notifications, ...unreadScheduleSessionIds, ...unreadPluginPageIds]);
+  }, [notifications, unreadScheduleSessionIds, unreadPluginPageIds]);
+  const sidebarNotifications = useMemo(
+    () => mergeOrcaLeadNotifications(ownNotifications, orcaLeadWorkerAttention),
+    [ownNotifications, orcaLeadWorkerAttention],
+  );
   const remoteActivityRevision = useRemoteSessionActivityRevision('phase');
 
   const markAutomationSessionRunsRead = useStableCallback(
@@ -2006,7 +2011,7 @@ function ExpandedView({
         recentlyViewedAtMs: new Map(viewedPriorityHold.recentlyViewedAtMs),
       },
       viewedSessionId ?? activeSessionId,
-      natural,
+      { ...natural, attentionSessionIds: ownNotifications },
       Date.now(),
     );
     return {
@@ -2028,6 +2033,7 @@ function ExpandedView({
     remoteUnreadScheduleRows,
     remoteWaitingRows,
     sidebarNotifications,
+    ownNotifications,
     urgentSet,
     viewedSessionId,
     visibleDialogues,
@@ -2203,6 +2209,7 @@ function ExpandedView({
       ...base,
       runningSessionIds: displayRunningSessionIds,
       attentionSessionIds: attention,
+      directWorkerUnread: new Set([...orcaLeadWorkerAttention].filter(([, kind]) => kind === 'done').map(([id]) => id)),
       waitingSessionIds: waiting,
       heldPriorityRanks: held,
     };
@@ -2607,7 +2614,7 @@ function ExpandedView({
         sidebarPriorityContext(
           {
             runningSessionIds: runningSessionIdsRef.current,
-            attentionSessionIds: sidebarNotificationsRef.current,
+            attentionSessionIds: ownNotifications,
             waitingSessionIds: waiting,
             remoteWaitingRows: remoteWaitingRowsRef.current,
           },
@@ -2635,6 +2642,12 @@ function ExpandedView({
         }
         if (makerChatStore.getRunningSnapshot().get(id)?.hasPendingAskUser) {
           makerChatStore.setAskUserViewerState(id, 'expanded');
+        } else if (!targetDeviceId) {
+          const direct = latestDirectWorker(id);
+          if (direct) {
+            navigate(orcaWorkerSessionRoute(id, direct, ''));
+            return;
+          }
         }
       }
       if (id === activeSessionIdRef.current && targetDeviceId === viewedSessionDeviceIdRef.current) {
@@ -3238,6 +3251,7 @@ function ExpandedView({
             toast.error(t('ccAgent.sidebar.inbox.completeFailed'));
             return;
           }
+          if (!session?.deviceLinkDeviceId) completeDirectResults(sessionId);
           advanceInbox();
           return 'marked-read' as const;
         }
@@ -3263,7 +3277,10 @@ function ExpandedView({
             return confirmed;
           },
         });
-        if (archived) advanceInbox();
+        if (archived) {
+          if (!session?.deviceLinkDeviceId) completeDirectResults(sessionId);
+          advanceInbox();
+        }
         return archived ? 'handled' as const : undefined;
       }
       if (action === 'delete') {

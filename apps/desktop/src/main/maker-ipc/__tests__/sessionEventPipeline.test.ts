@@ -2186,6 +2186,23 @@ describe('production Session event pipeline', () => {
     await h.dispose();
   });
 
+  it('attributes only the active direct input after a dispatched turn', async () => {
+    const h = harness();
+    const coordinator = h.deps.agentInputCoordinatorHolder;
+    const terminal = h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn;
+    coordinator.getActiveInputClientId.mockReturnValue('lead-dispatch');
+    h.emit(event('done', {}));
+    await microtasks();
+    expect(terminal).toHaveBeenCalledWith(expect.objectContaining({ capture: { owner: 'old-turn' } }));
+    coordinator.getActiveInputClientId.mockReturnValue('worker-direct:next');
+    h.emit(event('done', {}));
+    await microtasks();
+    expect(terminal).toHaveBeenLastCalledWith(expect.objectContaining({
+      capture: expect.objectContaining({ directWorkerInput: true }),
+    }));
+    await h.dispose();
+  });
+
   it('reports the Worker terminal to the Lead as usual when no switch is held', async () => {
     const h = harness();
     const stashWorker = vi.fn();

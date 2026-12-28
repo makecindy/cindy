@@ -24,6 +24,14 @@ function worker(
 }
 
 describe('computeWorkerAttentionUpdates', () => {
+  it('uses actual visibility for a collapsed focused worker and a visible split worker', () => {
+    const result = computeWorkerAttentionUpdates(new Map(), [
+      { ...worker(WORKER_ID, 'done', true), viewed: false },
+      { ...worker(OTHER_WORKER_ID, 'done'), viewed: true },
+    ], LEAD_ID);
+    expect(result.toMark).toEqual([WORKER_ID]);
+  });
+
   it('marks attention on running to done transition', () => {
     const result = computeWorkerAttentionUpdates(
       new Map([[WORKER_ID, 'running']]),

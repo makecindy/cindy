@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
-import { isTaskListSession } from '@/lib/orcaSessionIdentity';
+import { isTaskListSession, orcaWorkerSessionRoute } from '@/lib/orcaSessionIdentity';
 import { isOrdinaryViewedSessionSource } from '@/hooks/useSessionRunningStatus';
 import {
   BOT_GROUP_LANE_SESSION,
@@ -90,7 +90,7 @@ const attentionCode = ts.transpileModule(
 
 type IslandActivity = { phase: string; attention: boolean; completionToken?: string; lastActivityAtMs?: number | null };
 
-function attentionSidebar() {
+function attentionSidebar(directWorker?: string) {
   const clearAttention = vi.fn();
   const islandActivity = new Map<string, IslandActivity>();
   const bindings = {
@@ -112,12 +112,15 @@ function attentionSidebar() {
     setSelectionAnchorSessionId: vi.fn(), urgentSetRef: { current: new Set<string>() },
     attentionKindsRef: { current: new Map() },
     sessionsByIdRef: { current: new Map([
-      ['shown', { id: 'shown', source: 'desktop' }],
+      ['shown', { id: 'shown', source: 'desktop', orcaRole: directWorker ? 'lead' : undefined }],
       ['clicked', { id: 'clicked', source: 'desktop' }],
       ['plugin-page', { id: 'plugin-page', source: 'plugin-page' }],
     ]) },
     getRemoteSessionActivity: () => undefined,
-    runningSessionIdsRef: { current: new Set() }, sidebarNotificationsRef: { current: new Set() },
+    runningSessionIdsRef: { current: new Set() }, sidebarNotificationsRef: { current: new Set(directWorker ? ['shown'] : []) },
+    ownNotifications: new Set<string>(), orcaWorkerSessionRoute,
+    makerChatStore: { getRunningSnapshot: () => new Map() },
+    pendingOrcaWorkerQuestion: () => undefined, latestDirectWorker: () => directWorker,
     remoteWaitingRowsRef: { current: new Set<string>() },
     holdSidebarViewedPriority: vi.fn(), sidebarPriorityContext: (context: unknown) => context,
     releaseManualUnreadHold: vi.fn(),
@@ -138,7 +141,7 @@ function attentionSidebar() {
     const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
-  return { Component: SidebarAttention, clearAttention, islandActivity };
+  return { Component: SidebarAttention, clearAttention, islandActivity, bindings };
 }
 
 type NotificationSession = {
@@ -401,6 +404,15 @@ describe('sidebar system attention consumers', () => {
     view.rerender(createElement(Component, { viewedSessionId: 'plugin-page', viewedSessionSource: 'plugin-page' }));
     expect(clearAttention).not.toHaveBeenCalled();
     hasFocus.mockRestore();
+  });
+
+  it('routes the active lead to the direct worker without holding its unread priority', async () => {
+    const { Component, bindings } = attentionSidebar('latest');
+    render(createElement(Component, { viewedSessionId: 'shown', clickedSessionId: 'shown' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open task' })));
+    expect(bindings.navigate).toHaveBeenCalledWith('/cc-agent/shown?worker=latest');
+    expect(bindings.holdSidebarViewedPriority).toHaveBeenCalledWith('shown',
+      expect.objectContaining({ attentionSessionIds: new Set() }));
   });
 
   it('clears the clicked task, including re-opening the already active task', async () => {

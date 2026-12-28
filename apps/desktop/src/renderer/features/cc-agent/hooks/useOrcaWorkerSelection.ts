@@ -505,6 +505,7 @@ export function useOrcaWorkerSelection({
     refresh,
     refreshCreationState,
     selectedWorkerRecord,
+    acknowledgeDoneWorker,
     selectedWorkerId,
     focusSync,
     workerSessionId,

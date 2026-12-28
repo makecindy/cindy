@@ -69,6 +69,7 @@ import {
   findOrcaLeadSessionIdForWorker,
   formatOrcaWorkerNotificationTitle,
   getOrcaLeadWorkerAttention,
+  latestDirectWorker,
   getRemoteOrcaQuestionLeadRows,
   pendingOrcaWorkerQuestion,
   getSessionAttentionKindsWithOrcaLeads,
@@ -78,6 +79,37 @@ import {
   mergeOrcaLeadNotifications,
   shouldNotifyOrcaWorkerEvent,
 } from '../orcaLeadWorkerAttention';
+
+import { completeDirectResults, reconcileWorkerResults, viewWorker } from '../workerAttentionStore';
+
+it('counts direct results once and focuses the newest remaining worker after questions', () => {
+  const team = snapshot('a', 'b', 'ordinary');
+  team.workers.forEach(worker => { worker.status = 'done'; });
+  team.workers[0].directCompletedAt = 1;
+  team.workers[1].directCompletedAt = 2;
+  setProjections([['lead', team]]);
+  const count = () => countAppAttention({
+    sessions: [{ id: 'lead', status: 'active' } as Session],
+    attentionKinds: getSessionAttentionKinds(), runningSessionIds: new Set(),
+    localActivities: new Map(), localSchedules: new Map(),
+    orcaLeadWorkerAttention: getOrcaLeadWorkerAttention(),
+  });
+  reconcileWorkerResults('lead', team.workers);
+  expect(latestDirectWorker('lead')).toBe('b');
+  expect(count()).toBe(1);
+  addSessionAttention('a', 'error');
+  expect(getOrcaLeadWorkerAttention().get('lead')).toBe('error');
+  clearSessionAttentionMany(['a'], { intent: 'explicit' });
+  expect(getOrcaLeadWorkerAttention().get('lead')).toBe('done');
+  viewWorker('id-b')();
+  expect(latestDirectWorker('lead')).toBe('a');
+  expect(count()).toBe(1);
+  completeDirectResults('lead');
+  reconcileWorkerResults('lead', team.workers);
+  expect(count()).toBe(0);
+  expect(latestDirectWorker('lead')).toBeUndefined();
+  reconcileWorkerResults('lead', []);
+});
 
 function snapshot(...workerSessionIds: string[]): WorkersSnapshot {
   return {

@@ -31,6 +31,7 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  directCompletedAt?: number;
   createdAt?: string;
   teamId?: string;
   leadSessionId?: string;
@@ -472,6 +473,7 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.directCompletedAt === 'number' ? { directCompletedAt: raw.directCompletedAt } : {}),
     ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
@@ -548,6 +550,7 @@ function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
     a.label === b.label &&
     a.status === b.status &&
     a.focused === b.focused &&
+    a.directCompletedAt === b.directCompletedAt &&
     a.idleSince === b.idleSince &&
     a.agentDeviceId === b.agentDeviceId &&
     a.executionDeviceUnresolved === b.executionDeviceUnresolved &&

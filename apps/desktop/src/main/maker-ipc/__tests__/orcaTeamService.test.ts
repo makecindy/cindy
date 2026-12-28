@@ -7,6 +7,7 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { AcceptedCallbackDispatchCancelled, runAcceptedCallback } from '../acceptedCallbackRunner';
+import * as completionEvidence from '../../localDb/workerCompletionEvidence';
 import { dispatchFactsForTurn, resetDispatchClaimState } from '../orcaDispatchClaims';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import { PluginTaskError } from '../pluginTaskError.js';
@@ -541,6 +542,23 @@ describe('OrcaTeamService updateWorker', () => {
 
 });
 
+
+it.each([true, false])('waits for a direct report receipt before publishing completion, accepted=%s', async accepted => {
+  const evidence = vi.spyOn(completionEvidence, 'noteWorkerCompletion');
+  try {
+    const { service, setWorker } = createDeps();
+    const sessionId = 'worker-session-1';
+    setWorker(createWorker({ status: 'running' }));
+    const settle = service.captureLocalWorkerReport(sessionId);
+    const capture = { ...service.captureWorkerTerminalTurn(sessionId), directWorkerInput: true };
+    const terminal = service.handleWorkerTerminalTurn({ sessionId, capture, status: 'done', finalText: 'ok' });
+    await settle(accepted);
+    await terminal;
+    expect(evidence).toHaveBeenCalledWith(sessionId, !accepted);
+  } finally {
+    evidence.mockRestore();
+  }
+});
 
 function createDeps(overrides: Partial<OrcaTeamServiceDeps> = {}) {
   const calls: string[] = [];
