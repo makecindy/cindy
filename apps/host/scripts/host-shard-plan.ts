@@ -19,6 +19,15 @@ export function serialOn(platform: HostPlatform, startupMutex: ReadonlySet<strin
   return (file: string) => platform === 'windows' && (startupMutex.has(file) || windowsLiveTermination.includes(file));
 }
 
+export function readFileTimes(lines: string[]) {
+  const times = new Map<string, number>();
+  for (const line of lines) {
+    const match = /^([^\t]+)\t(\d+)$/.exec(line);
+    if (match) times.set(match[1], Math.max(times.get(match[1]) ?? 0, Number(match[2])));
+  }
+  return times;
+}
+
 export function stepMsOn(platform: HostPlatform, shard: number) {
   return hostShardSteps.reduce((sum, step) => sum + (step.shard === shard ? step.ms[platform] ?? 0 : 0), 0);
 }

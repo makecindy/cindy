@@ -194,6 +194,7 @@ export const CROSS_APP_BUSINESS_TO_RUNNER_PATTERNS = Object.freeze([
 	"apps/host/scripts/host-windows-startup-mutex-tests.txt",
 	"apps/host/scripts/regression-durations.ts",
 	"apps/host/scripts/test-regressions.ts",
+	"apps/host/src/loaders/test-file-timing.mjs",
 	"apps/host/src/main.ts",
 	"apps/host/src/server.mjs",
 	"packages/lizi-mcps/src/browser/result-cache.ts",

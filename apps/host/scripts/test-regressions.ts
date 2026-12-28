@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, globSync, readFileSync } from 'node:fs';
+import { appendFileSync, globSync, readFileSync } from 'node:fs';
 import { basename, join, sep } from 'node:path';
-import { hostPlatformOf, planHostShards, shardFileMarker, shardFileTimeMarker, weightOf, windowsLiveTermination } from './host-shard-plan.ts';
+import { hostPlatformOf, planHostShards, readFileTimes, shardFileMarker, shardFileTimeMarker, weightOf, windowsLiveTermination } from './host-shard-plan.ts';
 
 const [flag, selector, ...runnerFlags] = process.argv.slice(2);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
@@ -89,6 +89,13 @@ for (const batch of batches) {
   if (code !== 0) process.exitCode = code ?? 1;
 }
 clearTimeout(warning);
-if (times && existsSync(times)) {
-  for (const line of readFileSync(times, 'utf8').split('\n').filter(Boolean)) console.log(shardFileTimeMarker + line);
+if (times) {
+  try {
+    const measured = readFileTimes(readFileSync(times, 'utf8').split('\n'));
+    console.log(`::group::Host ${label} file times`);
+    for (const file of selected) if (measured.has(file)) console.log(`${shardFileTimeMarker}${file}\t${measured.get(file)}`);
+    console.log('::endgroup::');
+  } catch {
+    console.warn('::warning::Could not read the Host test file times.');
+  }
 }
