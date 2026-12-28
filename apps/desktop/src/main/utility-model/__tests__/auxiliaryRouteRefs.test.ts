@@ -21,6 +21,7 @@ vi.mock('../../model-groups/startBridge.js', () => ({ getModelGroupStartBridge: 
 import { encodeCatalogModelPin } from '../../../shared/catalogModelPin.js';
 import { buildAuxiliaryRouteOptions, createAuxiliaryRouteRefs } from '../auxiliaryRouteRefsCore.js';
 import { createAuxiliaryModelChainResolver } from '../resolveAuxiliaryModelChainCore.js';
+import { createAuxiliaryModelRouteHealth } from '../auxiliaryModelRouteHealthCore.js';
 import { createOneShotCandidates } from '../oneShotCandidatesCore.js';
 import { createAuxiliaryTitleOneShotCore } from '../../maker-host/auxiliaryTitleOneShotCore.js';
 import { getEffectiveAuxiliaryModelChain, getEffectiveAuxiliaryModelChainSnapshot } from '../resolveAuxiliaryModelChain.js';
@@ -234,11 +235,23 @@ describe('auxiliary models that point at a smart route', () => {
       h.config = { routes: [route] };
       h.models = [`route:${route.id}`];
 
+      let read: ((models: readonly string[]) => void) | undefined;
       const chainResolver = createAuxiliaryModelChainResolver({
-        readAuxiliaryModelSettings: () => ({ models: h.models }),
+        readAuxiliaryModelSettings: () => {
+          read?.(h.models);
+          return { models: h.models };
+        },
         expandRouteRef: routeRefs.expandAuxiliaryRouteRef,
         expandRouteRefStable: routeRefs.expandAuxiliaryRouteRefStable,
       });
+      const health = createAuxiliaryModelRouteHealth({
+        ownerScopeKey: () => 'owner',
+        ownerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        isSessionBoundaryPending: () => false,
+        getEffectiveChain: chainResolver.getEffectiveAuxiliaryModelChain,
+        onSettingsRead: listener => { read = listener; },
+      });
+      health.observeAuxiliarySettingsReads();
 
       const urls: string[] = [];
       const undiciFetch = vi.fn(async (url: unknown) => {
@@ -254,6 +267,7 @@ describe('auxiliary models that point at a smart route', () => {
       });
 
       const oneShot = createOneShotCandidates({
+        captureAuxiliaryHealthObserver: health.captureAuxiliaryHealthObserver,
         getCatalog: () => catalog,
         readClaudeApiKey: () => null,
         getChatgptBridgeAuth: async () => { throw new Error('unused'); },
@@ -286,6 +300,7 @@ describe('auxiliary models that point at a smart route', () => {
       return {
         route,
         urls,
+        health,
         chainResolver,
         oneShot,
         titleCore,
@@ -370,7 +385,7 @@ describe('auxiliary models that point at a smart route', () => {
     });
 
     it('does not cancel an in-flight title request when route refresh swaps member order', async () => {
-      const { urls, chainResolver, titleCore } = buildInflightRouteHarness(async (resolveRoute) => {
+      const { urls, chainResolver, titleCore, health } = buildInflightRouteHarness(async (resolveRoute) => {
         resolveRoute({
           outcome: 'routed',
           groupName: 'Inflight Route',
@@ -384,6 +399,13 @@ describe('auxiliary models that point at a smart route', () => {
         await flush();
       });
 
+      const auxiliaryRef = pin('prov-b', 'model-b');
+      health.recordAuxiliaryModelResult({
+        ok: false, reason: 'all_candidates_failed',
+        attempts: [{ providerId: 'prov-b', model: 'model-b', auxiliaryRef, transport: 'codex-responses',
+          status: 'failed', reason: 'http_error', httpStatus: 403 }],
+      });
+      expect(health.getAuxiliaryModelHealthSnapshot()).toMatchObject([{ status: 'isolated' }]);
       await expect(titleCore.generateTitleWithAuxiliaryModel({
         sessionId: 'sess-148',
         agentKind: 'pi',
@@ -397,7 +419,29 @@ describe('auxiliary models that point at a smart route', () => {
         pin('prov-b', 'model-b'),
         pin('prov-a', 'model-a'),
       ]);
+      expect(health.getAuxiliaryModelHealthSnapshot().find(row => row.auxiliaryRef === auxiliaryRef)?.status).toBe('recovered');
     });
+
+    it.each(['add', 'remove', 'member order', 'slot order', 'source'])(
+      'ignores late health results after a change to %s', (change) => {
+        const { health, route, chainResolver } = buildInflightRouteHarness(() => {});
+        const a = pin('prov-a', 'model-a');
+        if (change === 'slot order') h.models.push(a);
+        const late = health.captureAuxiliaryHealthObserver();
+        if (change === 'source') h.models = [];
+        if (change === 'slot order') h.models.reverse();
+        if (change === 'member order') route.candidates.reverse();
+        if (change === 'remove') route.candidates.pop();
+        if (change === 'add') route.candidates.push({ agentKind: 'codex', providerId: 'prov-c', model: 'model-c' });
+        chainResolver.getEffectiveAuxiliaryModelChainSnapshot();
+        late({
+          ok: false, reason: 'all_candidates_failed',
+          attempts: [{ providerId: 'prov-a', model: 'model-a', auxiliaryRef: a, transport: 'codex-responses',
+            status: 'failed', reason: 'http_error', httpStatus: 403 }],
+        });
+        expect(health.getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      },
+    );
 
     it('still cancels an in-flight request when route members, manual order, or source change', async () => {
       const memberEdit = buildInflightRouteHarness(() => {

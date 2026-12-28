@@ -20,6 +20,12 @@ export type EffectiveAuxiliaryModelChain = {
   refs: string[];
 };
 
+const routeSnapshots = new WeakMap<EffectiveAuxiliaryModelChain, string>();
+
+export function auxiliaryChainIdentity(chain: EffectiveAuxiliaryModelChain): string {
+  return routeSnapshots.get(chain) ?? JSON.stringify([chain.source, chain.refs]);
+}
+
 export interface AuxiliaryModelChainResolverPorts {
   readAuxiliaryModelSettings(): AuxiliaryModelSettings;
   expandRouteRef?(routeId: string): string[];
@@ -120,7 +126,11 @@ function resolveEffectiveAuxiliaryModelChain(
 }
 
 function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxiliaryModelSettings().models): EffectiveAuxiliaryModelChain {
-  return resolveEffectiveAuxiliaryModelChain(custom, expandRouteRef);
+  const chain = resolveEffectiveAuxiliaryModelChain(custom, expandRouteRef);
+  if (chain.source === 'custom' && expandRouteRefStable && custom.some(ref => auxiliaryRouteRefId(ref))) {
+    routeSnapshots.set(chain, customSnapshot(custom, expandRouteRefStable));
+  }
+  return chain;
 }
 
 function getEffectiveAuxiliaryModelChainSnapshot(): string {
@@ -130,11 +140,15 @@ function getEffectiveAuxiliaryModelChainSnapshot(): string {
   if (chain.source !== 'custom') {
     return JSON.stringify({ source: chain.source, refs: chain.refs });
   }
+  return customSnapshot(custom, expand);
+}
+
+function customSnapshot(custom: readonly string[], expand: AuxiliaryModelChainResolverPorts['expandRouteRef']): string {
   const slots = custom.map((ref) => {
     const routeId = auxiliaryRouteRefId(ref);
     return routeId ? { ref, members: expand?.(routeId) ?? [] } : { ref };
   });
-  return JSON.stringify({ source: chain.source, slots });
+  return JSON.stringify({ source: 'custom', slots });
 }
 
 function getEffectiveAuxiliaryModelRefs(): string[] {
