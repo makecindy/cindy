@@ -5639,6 +5639,52 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(mocks.backfillSessionMeta.mock.calls.every(([, , patch]) => patch.model === undefined && patch.effort === undefined)).toBe(true);
   });
 
+  it('treats an empty scheduled effort as inherited for an override-free heartbeat', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    Object.assign(h.session, { agentKind: 'codex', model: 'fallback-model' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'saved-model',
+      providerId: 'xd',
+      agentDeviceId: null,
+      remoteHostId: null,
+      userSendAt: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const readSessionRuntimeProfile = vi.fn(async () => ({
+      effective: {
+        agentKind: 'codex' as const,
+        agentDeviceId: null,
+        model: 'saved-model',
+        providerId: 'xd',
+        effort: 'low',
+        fastMode: false as const,
+      },
+    }));
+    const { runner, maker } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'saved-model',
+      metaEffort: 'high',
+      availableModels: [{ id: 'saved-model', efforts: ['low', 'high'] }],
+      readSessionRuntimeProfile,
+    });
+    vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+    try {
+      const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex', effort: '' }), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+      h.emit({ type: 'done', data: {}, source: 'codex', turnOrigin: enqueueLast(queue).origin });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'saved-model', providerId: 'xd', effort: 'low',
+      }));
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
+  });
+
   it('refreshes inherited runtime routing after a pending selection rebuilds the session before acceptance', async () => {
     const harness = createSessionHarness(async () => ({ accepted: true }));
     let effectiveModel = 'fallback-model';

@@ -1640,12 +1640,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
       inheritedRuntimeOverride: runtimeOverride !== null,
       runtime,
       model: runtimeRouting?.model ?? runtimeOverride?.model ?? runtime?.model ?? meta?.model,
-      effort: schedule.effort === undefined
+      effort: !schedule.effort
         ? (runtimeRouting
             ? (runtimeRouting.effort ?? undefined)
             : runtimeOverride?.effort ?? (runtime ? runtime.effort : meta?.effort))
         : meta?.effort,
-      heartbeatRuntimeEffort: schedule.effort === undefined
+      heartbeatRuntimeEffort: !schedule.effort
         && runtimeRouting?.effort != null
         && runtimeRouting.effort !== meta?.effort,
       agentKind: runtimeOverride?.agentKind ?? meta?.agentKind,
@@ -2537,7 +2537,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           return await this.fireHeartbeatViaQueue(schedule, ctx, sessionId, holder, {
             agentKind: heartbeatAgentKind ?? meta?.agentKind,
             model: runtimeRouting?.model ?? heartbeatModel ?? meta?.model,
-            effort: schedule.effort === undefined
+            effort: !schedule.effort
               ? (runtimeRouting ? (runtimeRouting.effort ?? undefined) : heartbeatEffort ?? meta?.effort)
               : meta?.effort,
             fastMode: !schedule.fastMode
@@ -4555,7 +4555,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             model: runtimeRouting?.model ?? refreshedModel,
             agentKind: runtimeRouting?.agentKind ?? refreshedAgentKind,
             ...(rowSnapshot ? { agentDeviceId: runtimeRouting?.agentDeviceId ?? refreshedAgentDeviceId ?? null } : {}),
-            effort: schedule.effort === undefined && runtimeRouting
+            effort: !schedule.effort && runtimeRouting
               ? (runtimeRouting.effort ?? undefined)
               : refreshedEffort,
             fastMode: !schedule.fastMode && runtimeRouting
@@ -4674,7 +4674,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   model: runtimeRouting.model,
                   agentKind: runtimeRouting.agentKind,
                   agentDeviceId: runtimeRouting.agentDeviceId ?? null,
-                  effort: schedule.effort === undefined
+                  effort: !schedule.effort
                     ? (runtimeRouting.effort ?? undefined)
                     : routingBaseline.effort,
                   fastMode: !schedule.fastMode
