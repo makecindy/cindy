@@ -1181,7 +1181,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     return term;
   }
-  function ensureTeam(starting?: { term: RegionalTerm; input: RegionalTeamInputs; failure?: Error }) {
+  function ensureTeam(starting?: { term: RegionalTerm; input: RegionalTeamInputs; failure?: Error; settled?: boolean }) {
     writer();
     const term = captureTerm(starting?.term);
     if (teammate) return teammate;
@@ -1216,7 +1216,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         };
         try {
           const transport = bridge.create(row, guard);
-          if (starting && !started) {
+          if (starting && !starting.settled) {
             const init = transport.im.init;
             transport.im.init = async () => {
               transport.im.init = init;
@@ -1230,7 +1230,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     return teammate;
   }
   async function startTeam(term: RegionalTerm, input: RegionalTeamInputs) {
-    const startup = { term, input, failure: undefined as Error | undefined };
+    const startup = { term, input, failure: undefined as Error | undefined, settled: false };
     const instance = ensureTeam(startup);
     started ??= (async () => {
       const skipped = await ports.sweepDeletedConnections?.(() => { writer(); term.assertCurrent(); }) ?? new Set<string>();
@@ -1238,6 +1238,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       await instance.startBotImConnections(skipped);
     })().catch(error => { started = undefined; throw error; });
     await started;
+    startup.settled = true;
     term.assertCurrent();
     if (startup.failure) throw startup.failure;
     for (const row of listBotImConnections()) {
