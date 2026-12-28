@@ -77,6 +77,9 @@ const steerMock = vi.fn();
 const compactMock = vi.fn();
 const clearErrorMock = vi.fn();
 const clearSessionMock = vi.fn();
+const persistTurnErrorDeferredMock = vi.fn<(...args: unknown[]) => Promise<string | undefined>>(
+  async () => undefined,
+);
 const listActiveMock = vi.fn();
 
 function emptyProjection(sessionId = SESSION_ID, overrides: Record<string, unknown> = {}) {
@@ -107,6 +110,7 @@ function installElectronBridge(): void {
   compactMock.mockReset().mockResolvedValue(emptyProjection());
   clearErrorMock.mockReset().mockResolvedValue(emptyProjection());
   clearSessionMock.mockReset().mockResolvedValue(emptyProjection());
+  persistTurnErrorDeferredMock.mockReset().mockResolvedValue(undefined);
   listActiveMock.mockReset().mockResolvedValue([]);
   dismissErrorMock.mockReset().mockResolvedValue({});
 
@@ -121,6 +125,7 @@ function installElectronBridge(): void {
           compact: (...args: unknown[]) => compactMock(...args),
           clearError: (...args: unknown[]) => clearErrorMock(...args),
           clearSession: (...args: unknown[]) => clearSessionMock(...args),
+          persistTurnErrorDeferred: (...args: unknown[]) => persistTurnErrorDeferredMock(...args),
         },
         onInputProjection: (cb: (data: unknown) => void) => {
           onInputProjection = cb;
@@ -576,5 +581,96 @@ describe('desktop message error state boundaries', () => {
     expect(await makerChatStore.clearError(SESSION_ID)).toBe(false);
     expect(makerChatStore.getSnapshot(SESSION_ID).disposedErrorPersistId).toBeNull();
     expect(makerChatStore.getSnapshot(SESSION_ID).messages[0]?.errorDismissed).toBe(false);
+  });
+
+  it('preserves stale deferred error tombstones across clearSession so delayed persistence does not hijack or clear a new error', async () => {
+    let resolveDeferredPersist: ((id: string | undefined) => void) | undefined;
+    persistTurnErrorDeferredMock.mockImplementationOnce(
+      () =>
+        new Promise<string | undefined>((resolve) => {
+          resolveDeferredPersist = resolve;
+        }),
+    );
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: {
+          isTerminal: true,
+          reason: 'gateway-proxy-token-invalid',
+          message: 'LiteLLM_VerificationTokenTable invalid proxy token',
+        },
+      },
+    });
+    expect(persistTurnErrorDeferredMock).toHaveBeenCalledOnce();
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { isTerminal: true, message: 'Interim pre-clear error' },
+      },
+    });
+    resolveDeferredPersist?.('err-stale-before-clear');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    await makerChatStore.clearSession(SESSION_ID);
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { isTerminal: true, message: 'Post-clear live error' },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'Post-clear live error',
+      errorPersistId: null,
+    });
+
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'err-stale-before-clear' });
+
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'Post-clear live error',
+      errorPersistId: null,
+    });
+  });
+
+  it('tombstones pre-clear bound errorPersistId across clearSession so delayed persistence does not bind or clear a post-clear error on leave', async () => {
+    seedRichTerminalError('err-bound-before-clear');
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('err-bound-before-clear');
+
+    await makerChatStore.clearSession(SESSION_ID);
+
+    const leave = makerChatStore.enterView(SESSION_ID);
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { isTerminal: true, message: 'Fresh error after clear' },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'Fresh error after clear',
+      errorPersistId: null,
+    });
+
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'err-bound-before-clear' });
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'Fresh error after clear',
+      errorPersistId: null,
+    });
+
+    leave();
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+      error: 'Fresh error after clear',
+      errorPersistId: null,
+    });
   });
 });

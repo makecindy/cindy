@@ -4320,6 +4320,13 @@ function hostErrorReceiptRequired(sessionId: string): boolean {
   return typeof window !== 'undefined' && window.electronAPI?.hostClientMode === true && !isRemoteSessionSticky(sessionId);
 }
 
+function markStaleDeferredErrorPersistId(sessionId: string, persistId: string | null | undefined): void {
+  if (!persistId) return;
+  const stale = _staleDeferredErrorPersistIds.get(sessionId) ?? new Set();
+  stale.add(persistId);
+  _staleDeferredErrorPersistIds.set(sessionId, stale);
+}
+
 function persistTurnErrorDeferredTracked(
   sessionId: string,
   errData: Record<string, unknown> | null,
@@ -4341,9 +4348,7 @@ function persistTurnErrorDeferredTracked(
       const id = scopeCurrent && matchesRequestedError && typeof persistId === 'string' && persistId ? persistId : undefined;
       if (id && (!hostReceipt || sessions.get(sessionId)?.errorInstanceId === instance)) {
         if ((_liveErrorEpoch.get(sessionId) ?? 0) !== epoch) {
-          const stale = _staleDeferredErrorPersistIds.get(sessionId) ?? new Set();
-          stale.add(id);
-          _staleDeferredErrorPersistIds.set(sessionId, stale);
+          markStaleDeferredErrorPersistId(sessionId, id);
         }
         bindLiveErrorPersistId(sessionId, id, epoch);
       }
@@ -4380,12 +4385,14 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
     else if (state.historyLoaded) setState(sessionId, s => ({ ...s, historyLoaded: false }));
     return;
   }
+  const staleIds = _staleDeferredErrorPersistIds.get(sessionId);
+  const isStale = Boolean(persistId && staleIds?.has(persistId));
   if (
     persistId &&
     !state.errorPersistId &&
     state.error &&
     !_deferredTurnErrorPersist.has(sessionId) &&
-    !_staleDeferredErrorPersistIds.get(sessionId)?.has(persistId) &&
+    !isStale &&
     !disposedIntentCoversLiveError(sessionId, state)
   ) {
     bindLiveErrorPersistId(sessionId, persistId);
@@ -4395,8 +4402,12 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
     if (!_activeViewSessions.has(sessionId) && latest.historyLoaded) {
       setState(sessionId, (s) => (s.historyLoaded ? { ...s, historyLoaded: false } : s));
     }
-    if (!_staleDeferredErrorPersistIds.get(sessionId)?.has(persistId)) {
+    if (!isStale) {
       claimDisposedLiveErrorRow(sessionId, persistId);
+    }
+    if (isStale && staleIds) {
+      staleIds.delete(persistId);
+      if (staleIds.size === 0) _staleDeferredErrorPersistIds.delete(sessionId);
     }
     return;
   }
@@ -17723,6 +17734,9 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     forceRemovePersisted: Boolean(remoteDeviceId),
   });
   invalidateRemoteMessageCache(sessionId, remoteDeviceId);
+  const preClearState = sessions.get(sessionId);
+  const preClearErrorPersistId = preClearState?.errorPersistId;
+  const preClearDisposedErrorPersistId = preClearState?.disposedErrorPersistId;
   let guardTimeoutId: ReturnType<typeof setTimeout> | undefined;
   let guardResult:
     | { kind: 'projection'; projection: AgentInputProjection }
@@ -17780,10 +17794,15 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     if (remoteDeviceId) scheduleRemoteClearRetry(sessionId);
   }
 
+  const priorSessionState = sessions.get(sessionId);
+  markStaleDeferredErrorPersistId(sessionId, preClearErrorPersistId);
+  markStaleDeferredErrorPersistId(sessionId, preClearDisposedErrorPersistId);
+  markStaleDeferredErrorPersistId(sessionId, priorSessionState?.errorPersistId);
+  markStaleDeferredErrorPersistId(sessionId, priorSessionState?.disposedErrorPersistId);
   _lastViewedAt.delete(sessionId);
   _pendingErrorClearOnLeave.delete(sessionId);
   _deferredTurnErrorPersist.delete(sessionId);
-  _staleDeferredErrorPersistIds.delete(sessionId);
+  _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   discardPendingTextDelta(sessionId);
   const closePromise = clearOperation.api
     .closeSession(sessionId, { preserveWorkspace: true })
