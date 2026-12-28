@@ -236,18 +236,19 @@ test('daemon-delegated Host routes remote viewer session checks through daemon o
 test('offline direct target tracker retains last eligible peer across relay loss and clears on direct loss, control disable, or account switch', () => {
   const tracker = createRemotePluginDirectTargetTracker();
 
-  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);
+  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, false);
+  assert.equal(tracker.read('peer-direct', false), undefined);
   tracker.noteRelayOffline(id => id === 'peer-direct');
   tracker.noteOffline('peer-direct', true);
   assert.deepEqual(tracker.read('peer-direct', true), { platform: 'darwin', app: 'cindy', remoteControlEnabled: true });
+  assert.equal(tracker.read('peer-direct', false), undefined);
 
-  tracker.notePresence({ deviceId: 'peer-direct', online: false, platform: 'darwin', app: 'cindy', remoteControlEnabled: false }, true);
+  tracker.noteOffline('peer-direct', false);
   assert.equal(tracker.read('peer-direct', true), undefined);
 
-  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);
-  tracker.noteRelayOffline(id => id === 'peer-direct');
-  assert.ok(tracker.read('peer-direct', true));
+  tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, false);
   assert.equal(tracker.read('peer-direct', false), undefined);
+  tracker.notePresence({ deviceId: 'peer-direct', online: false, platform: 'darwin', app: 'cindy', remoteControlEnabled: false }, true);
   assert.equal(tracker.read('peer-direct', true), undefined);
 
   tracker.notePresence({ deviceId: 'peer-direct', online: true, platform: 'darwin', app: 'cindy', remoteControlEnabled: true }, true);

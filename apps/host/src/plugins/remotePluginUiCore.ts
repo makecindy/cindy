@@ -25,7 +25,7 @@ export function createRemotePluginDirectTargetTracker() {
     },
     noteOffline(id: string, direct: boolean) { if (!direct) retained.delete(id); },
     noteRelayOffline(hasDirect: (id: string) => boolean) { for (const id of retained.keys()) if (!hasDirect(id)) retained.delete(id); },
-    read(id: string, direct: boolean) { if (!direct) { retained.delete(id); return undefined; } return retained.get(id); },
+    read(id: string, direct: boolean) { return direct ? retained.get(id) : undefined; },
     forget(id: string) { retained.delete(id); },
     clear() { retained.clear(); },
   };
