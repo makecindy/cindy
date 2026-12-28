@@ -362,7 +362,8 @@ function assertDispatchPortsClassified(ports: object): void {
   if (wrong.length) throw new Error(`Host dispatch ports without a matching hold class: ${wrong.join(', ')}`);
 }
 import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/maker-ipc/setModelWireArgs.js';
-import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
+import { createHostShareRevocation } from './device-link/hostShareRevocationCore.js';
+import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
@@ -2084,7 +2085,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         throw new Error('[PRECONDITION_FAILED] remote model-window confirmation is unsupported');
       }
       if ('agentDeviceId' in options) {
-        throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: (options as { agentDeviceId?: unknown }).agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
+        assertCreateRemoteTargetSupported({ agentDeviceId: options.agentDeviceId, agentKind: targetAgentKind });
       }
     }
     if (typeof model !== 'string' || !model.trim() ||
@@ -3846,6 +3847,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       committed.assertCurrent(capture);
     },
   } : null;
+  const hostShareRevocation = createHostShareRevocation({
+    readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+    readCloseEpoch,
+  });
   const pluginSyncOnline = () => !closed && current() && deps.canRegister() && !delegatedToDaemon
     && !deps.profileHold?.() && client.getStatus() === 'online';
   const pluginSyncPeer = (peer: string) => pluginSyncOnline() && !isScopedPeer(peer) && peer !== client.getSelfDeviceId()
@@ -4000,6 +4007,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     get settingsRevocation() {
       return ownership && hostOwnsSettings() ? null : settingsRevocation;
     },
+    get shareRevocation() {
+      return this.settingsRevocation ?? hostShareRevocation;
+    },
+    peerRegionShare: (shareId: string): boolean | null =>
+      ('peerRegionShare' in catalog ? catalog.peerRegionShare?.(shareId) : undefined) ?? null,
     readRelaySettings() {
       if (!current()) return null;
       const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();
