@@ -99,6 +99,7 @@ import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newM
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
+import { assembleHostCompanionImCleanup } from './assembly/companion-im-cleanup.js';
 import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { restoreServicePath } from './service-path.js';
@@ -1172,6 +1173,7 @@ registerPersistedInboxBinding(createPersistedInboxBinding(() => {
   return scope && scope.root === ownerScopedUserDataPath() ? scope : null;
 }, dialogueWorkspaceRoots, createLogger('host-inbox')));
 let companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null = null;
+let ownerCredentials: Awaited<ReturnType<typeof createCredentialStore>> | null = null;
 let groupEntry: ReturnType<typeof createHostGroupEntry> | null = null;
 let groupTaskHandoff: ReturnType<typeof createHostSessionHandoff> | null = null;
 let refreshCompanionRuntime: ((authChanged?: boolean) => void) | undefined;
@@ -1686,6 +1688,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const originalDatabase = getCurrentDbClientSnapshot();
   const credentials = await createCredentialStore({ userDataDir: dataDir,
     keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined });
+  ownerCredentials = credentials;
   const harnessBinaryPaths = await harnessBinaries.resolve();
   warnIfNoAgentBinaries(harnessBinaryPaths);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
@@ -4286,12 +4289,20 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   },
   deletion: { suspend: deletionFlight.suspend, busy: () => accountSwitcher.isBusy(), handoff: () => withNativeSkillHandoff(() => {}) },
 });
+const hostCompanionImCleanup = assembleHostCompanionImCleanup({
+  credentials: () => ownerCredentials, officialSettingsFile: () => telegram?.officialInboxScope()?.settingsFile,
+  officialAdmission: () => sessionControlAdmission?.current() ?? null, officialSettings: () => captureOfficialIm()?.officialSettings() ?? null,
+  liveTeammate: () => wave4.teammateCleanup(), isCloudConfirmedDeleted: id => companionAssembly?.runtime()?.isConfirmedDeleted(id) ?? Promise.resolve(false),
+  publishPluginPush: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }), log: companionLog,
+});
+
 const wave4 = createWave4RuntimeOwners({
   signedOut: wave4Wiring.signedOut,
   ...taskWriteAdmission, profileDir, instanceId,
   admission: () => profileOccupancy.admission,
   heldReason: hostWriteRefusal,
   captureDocument: (req, lease) => hostConfirmations?.captureDocument(req, readSessionOwnerStamp, lease) ?? null,
+  sweepDeletedConnections: hostCompanionImCleanup.sweepDeletedConnections,
   orca: () => orca, maker: () => agentGraph?.maker ?? null,
   git: { isTurnRunning: inputQueue.isTurnRunning,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
@@ -5519,6 +5530,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     activeCodexBinaryPath = null;
     claudeProxy = null;
     providerConfig = null;
+    ownerCredentials = null;
     agentAuth = null;
     modelAccess = null;
     byokProjection?.close();
@@ -6616,6 +6628,7 @@ function startDeviceLink(): void {
         for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
           sessionId: id, status, patch: { status, source } });
       },
+      cleanupIm: hostCompanionImCleanup.cleanupForBot,
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence, expectedClearBoundaryMs) =>
         insertSessionMessage(id, body, { expectedClearBoundaryMs, assertCommit: fence.assertCurrent }),
@@ -6655,6 +6668,7 @@ function startDeviceLink(): void {
     },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
     onProfileChanged: publishCompanionProfileChanged,
+    hasResidualIm: hostCompanionImCleanup.hasResidualIm,
     changed() {
       eventHub.publish({ type: 'companion_roster_changed' });
       eventHub.publish({ type: 'plugin_push', channel: 'maker:companion-cloud:changed',

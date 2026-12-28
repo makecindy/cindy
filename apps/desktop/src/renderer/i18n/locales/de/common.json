@@ -15806,6 +15806,7 @@
         "failed": "Nicht gesendet",
         "edit": "Bearbeiten",
         "editBlocked": "Sende oder leere zuerst die Eingabe, bevor du diese Nachricht bearbeitest.",
+        "awaitingConfirmation": "Zustellung noch nicht bestätigt. Bitte nicht erneut senden.",
         "waitingForFailed": "Eine frühere Nachricht konnte nicht gesendet werden. Diese Nachricht wartet."
       },
       "quote": {
@@ -19985,7 +19986,8 @@
       "unavailable": "Nicht verfügbar",
       "engineMissing": "Das Plugin, das diese Engine bereitstellt, ist deaktiviert oder deinstalliert.",
       "worktreeUnsupported": "Plugin-Engines können noch keine Aufgaben in einem Worktree starten. Schalte Worktree aus, um zu senden.",
-      "modelChangeFailed": "Modell konnte nicht gewechselt werden"
+      "modelChangeFailed": "Modell konnte nicht gewechselt werden",
+      "speedChangeFailed": "Geschwindigkeit konnte nicht geändert werden"
     },
     "workspaceCapsule": {
       "popoverTitle": "Aufgaben-Arbeitsbereich",
@@ -20609,6 +20611,7 @@
       "byokModelRelayRevoked": "Die Berechtigung zur Nutzung der BYOK-Modelle des Unternehmens ist nicht mehr gültig. Prüfe, ob du weiterhin Zugriff hast, und versuche es dann erneut.",
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
+      "acpSpeedUnavailable": "Die Plugin-Engine kann dieses Modell nicht mit der gewählten Geschwindigkeit ausführen. Wähle eine andere Geschwindigkeit und versuche es erneut.",
       "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells konnte nicht bestätigt werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "remoteModelCatalogStale": "Der entfernte Modellkatalog ist veraltet. Wähle das bisherige Modell oder warte, bis der Katalog aktualisiert wurde. Versuche dann erneut zu senden.",
       "remoteModelCatalogUnchecked": "Der entfernte Modellkatalog konnte nicht geprüft werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
@@ -25243,6 +25246,7 @@
       "descriptionOutsideWorkdir": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen oder schreiben.",
       "descriptionOutsideRead": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen.",
       "descriptionOutsideWrite": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort schreiben.",
+      "sshLocalFiles": "Dies ist eine SSH-Aufgabe. Diese Pfade liegen auf dem Computer, auf dem Cindy läuft, nicht auf dem entfernten Computer.",
       "dirMeta": "{{count}} Dateien · {{size}}",
       "directory": "Verzeichnis",
       "allowDirs": "Auch ihre Ordner zulassen (bei Mediendateien in denselben Ordnern wird in dieser Aufgabe nicht erneut nachgefragt)",

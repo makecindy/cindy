@@ -29,7 +29,7 @@ export interface OrcaWorkerBuiltInModelSelection {
 export interface OrcaWorkerPluginEngineSelection {
   agent: 'acp';
   agentDeviceId: string | null;
-  model: { id: string; providerId: string; effort: string | null; fast: false };
+  model: { id: string; providerId: string; effort: string | null; fast: boolean | 'ultrafast' };
   modelGroup?: string;
 }
 
@@ -118,7 +118,7 @@ export function sanitizeOrcaWorkerCreationPrefs(value: unknown): OrcaWorkerCreat
       return [[host, {
         agent: 'acp' as const,
         agentDeviceId: item.agentDeviceId,
-        model: { id: model.id, providerId: model.providerId, effort: model.effort, fast: false as const },
+        model: { id: model.id, providerId: model.providerId, effort: model.effort, fast: model.fast === 'ultrafast' ? 'ultrafast' as const : model.fast === true },
         ...(modelGroup ? { modelGroup } : {}),
       }]];
     }

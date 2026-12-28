@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../../shared/pluginEngines.js';
 import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
@@ -24545,7 +24546,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         synthesizeOrcaVendorOptionsFromDb: async () => {}, readSessionExtraDirsFromDb: async () => [],
         readSessionWritableDirsFromDb: async () => [], builtinAgentKindOrNull: (kind: string) => kind,
         sanitizeVendorOptionsForQueuedItem: () => undefined, isKeyedScriptDelivery: () => false,
-        UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
+        inheritedSessionSpeed, UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
         isModelGroupRecoverySource: () => true, modelGroupInputs: groupInputs,
         recoveryModelGroupBinding: async (id: string) =>
           id === sid ? { selection: { type: 'route', id: 'group' } } : null,

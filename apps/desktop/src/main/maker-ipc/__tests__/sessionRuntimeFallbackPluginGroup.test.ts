@@ -50,7 +50,8 @@ function createMemoryDb() {
     model TEXT NOT NULL DEFAULT '',
     provider_id TEXT,
     agent_device_id TEXT,
-    effort TEXT NOT NULL DEFAULT ''
+    effort TEXT NOT NULL DEFAULT '',
+    fast_mode INTEGER
   )`);
   return { sqlite, db: drizzle(sqlite) };
 }
