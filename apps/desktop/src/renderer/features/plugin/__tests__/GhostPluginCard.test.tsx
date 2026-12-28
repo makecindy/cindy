@@ -290,6 +290,19 @@ describe('GhostPluginCard', () => {
     expect(screen.queryByText(/upToDate/)).toBeNull();
   });
 
+  it.each([
+    [{}, 'settings.ghosts.page.oauthReconnectSuggested'],
+    [{ sourcePluginName: 'Jira' }, 'settings.ghosts.page.oauthReconnectSuggestedInSource'],
+  ])('suggests reconnecting for %o while the plugin stays usable', (oauthReauthorizationSuggested, text) => {
+    const onPrimary = vi.fn();
+    const { rerender } = render(<GhostPluginCard item={{ ...commandPlugin, oauthReauthorizationSuggested }} onPrimary={onPrimary} onManage={vi.fn()} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.page.chatAria' }));
+    expect(onPrimary).toHaveBeenCalledOnce();
+    rerender(<GhostPluginCard item={commandPlugin} onPrimary={onPrimary} onManage={vi.fn()} />);
+    expect(screen.queryByText(text)).toBeNull();
+  });
+
   it('keeps the expired OAuth status and unread dot on the same row with a reconnect entry', () => {
     const onManage = vi.fn();
     const onPrimary = vi.fn();

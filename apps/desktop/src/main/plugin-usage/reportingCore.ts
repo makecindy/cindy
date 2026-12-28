@@ -3,6 +3,7 @@ import type { PluginUsageIdentity, PluginUsageReportTarget } from '../../shared/
 import type { PluginMarketApi } from '../plugin-market/api.js';
 import type { PluginUsageBuckets } from './buckets.js';
 import type { PluginInstallationPermission, PluginUsageOperations } from './operations.js';
+import type { PluginUsageSendScheduler, UsageGuard } from './sendScheduler.js';
 
 export const PLUGIN_USAGE_REPORTING_CORE_NOTES = {
   shared: '桌面和 Host 共用的上报判定：属主、realm、组织、服务器根地址与目标解析都在这里，两端只提供各自读取账号、同意状态和服务器地址的方式，不各写一份。',
@@ -11,15 +12,21 @@ export const PLUGIN_USAGE_REPORTING_CORE_NOTES = {
 
 export interface PluginUsageReporting {
   scope(): string | null;
+  scheduler?: PluginUsageSendScheduler;
+  fixedBucketWindow?: boolean;
+  sendBatch?: ConstructorParameters<typeof PluginUsageBuckets>[0]['sendBatch'];
   target(identity: PluginUsageIdentity): PluginUsageReportTarget | null;
   resolveEncoding?: ConstructorParameters<typeof PluginUsageBuckets>[0]['resolveEncoding'];
   send: ConstructorParameters<typeof PluginUsageBuckets>[0]['send'];
-  operations?: Omit<ConstructorParameters<typeof PluginUsageOperations>[0], 'now' | 'dayMarks'>;
+  operations?: Omit<ConstructorParameters<typeof PluginUsageOperations>[0], 'now' | 'dayMarks' | 'scheduler'>;
 }
 
 export interface PluginUsageReportingSource {
   ownerId: string;
-  api: Pick<PluginMarketApi, 'usageCapabilities' | 'reportUsageBuckets' | 'reportUsageOperations'>;
+  api: Pick<PluginMarketApi, 'usageCapabilities' | 'reportUsageBuckets' | 'reportUsageOperations'> &
+    Partial<Pick<PluginMarketApi, 'reportUsageBatch' | 'invalidateUsageCapabilities'>>;
+  scheduler?: PluginUsageSendScheduler;
+  batchAllowed?(): boolean;
   serverRoot(): string;
   isOwner(): boolean;
   analyticsAllowed(): boolean;
@@ -54,7 +61,7 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
           Boolean(target.organizationId) &&
           target.organizationId === source.organizationId())),
     );
-  const context = (target: PluginUsageReportTarget, signal: AbortSignal, assertCurrent: () => void) => {
+  const context = (target: PluginUsageReportTarget, signal: AbortSignal, assertCurrent: UsageGuard) => {
     const realm = source.realm();
     const guard = () => {
       assertCurrent();
@@ -63,17 +70,35 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
     };
     guard();
     const token = source.accessToken();
-    if (!token) throw new Error('Plugin usage reporting authentication unavailable');
-    return { token, signal, serverRoot: target.serverRoot, ownerScope: JSON.stringify([realm, ownerId]), assertCurrent: guard };
+    if (!token) throw Object.assign(new Error('Plugin usage reporting authentication unavailable'), { statusCode: 401 });
+    return { token, signal, serverRoot: target.serverRoot, ownerScope: JSON.stringify([realm, ownerId, source.organizationId()]),
+      timeoutMs: assertCurrent.remainingMs ? Math.max(1, Math.min(5000, Math.floor(assertCurrent.remainingMs()) + 1)) : undefined,
+      assertCurrent: guard };
   };
-  const bucketContext = (target: PluginUsageReportTarget, signal: AbortSignal, assertCurrent: () => void) =>
-    context(target, signal, () => {
+  const bucketContext = (target: PluginUsageReportTarget, signal: AbortSignal, assertCurrent: UsageGuard) =>
+    context(target, signal, Object.assign(() => {
       assertCurrent();
-      if (!allowed()) throw new Error('Plugin usage reporting source changed');
-    });
+      if (!allowed()) throw Object.assign(new Error('Plugin usage reporting source changed'), { statusCode: 403 });
+    }, { remainingMs: assertCurrent.remainingMs }));
+  const reportBatch = api.reportUsageBatch?.bind(api);
+  const sendBatch: PluginUsageReporting['sendBatch'] = reportBatch && source.batchAllowed && (async (target, batch, signal, assertCurrent) => {
+    const extended = Object.assign(() => {
+      assertCurrent();
+      if (!allowed() || !source.batchAllowed?.())
+        throw Object.assign(new Error('Plugin statistics permission changed'), { statusCode: 403 });
+    }, { remainingMs: assertCurrent.remainingMs });
+    const request = context(target, signal, extended);
+    try {
+      return await reportBatch(batch, request);
+    } catch (error) {
+      if ((error as { statusCode?: number } | null)?.statusCode === 404) api.invalidateUsageCapabilities?.(request);
+      throw error;
+    }
+  });
   const scopeKey = () => {
     const serverRoot = root();
-    return serverRoot ? JSON.stringify([source.realm(), serverRoot]) : null;
+    if (!serverRoot) return null;
+    return JSON.stringify(source.batchAllowed ? [source.realm(), serverRoot, source.organizationId()] : [source.realm(), serverRoot]);
   };
   const resolveTarget = (identity: PluginUsageIdentity): PluginUsageReportTarget | null => {
     if (
@@ -95,6 +120,9 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
   };
   const permission = source.installationPermission;
   return {
+    scheduler: source.scheduler,
+    fixedBucketWindow: !source.batchAllowed,
+    sendBatch,
     scope: () => allowed() ? scopeKey() : null,
     target: identity => allowed() ? resolveTarget(identity) : null,
     async resolveEncoding(target, signal, assertCurrent) {
@@ -102,6 +130,7 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
       return {
         format: capabilities?.callBucketFormat ?? capabilities?.bucketFormat ?? PLUGIN_USAGE_BUCKET_FORMAT,
         failedCount: capabilities?.failedCountSchemaVersion === 1,
+        ...(capabilities?.batchUsageVersion === 1 && sendBatch && source.batchAllowed?.() ? { batch: true } : {}),
       };
     },
     ...(permission ? {
@@ -118,15 +147,18 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
         async supports(target, signal, assertCurrent) {
           const capabilities = await api.usageCapabilities(context(target, signal, assertCurrent));
           if (capabilities?.operationsSchemaVersion !== 1) return false;
-          return capabilities.installAttributionSchemaVersion === 1 ? 'attributed' : 'legacy';
+          const attribution = capabilities.installAttributionSchemaVersion === 1;
+          if (capabilities.batchUsageVersion === 1 && sendBatch && source.batchAllowed?.()) return { batch: true, attribution };
+          return attribution ? 'attributed' : 'legacy';
         },
+        sendBatch,
         async send(target, events, signal, assertCurrent) {
           const request = context(target, signal, assertCurrent);
           try {
             return await api.reportUsageOperations(events, request);
           } catch (error) {
             const status = (error as { statusCode?: unknown } | null)?.statusCode;
-            if (status === 400 || status === 404) await api.usageCapabilities(request, true).catch(() => undefined);
+            if (status === 400 || status === 404) api.invalidateUsageCapabilities?.(request);
             throw error;
           }
         },
@@ -140,7 +172,7 @@ export function createPluginUsageReportingCore(source: PluginUsageReportingSourc
         return await api.reportUsageBuckets(target.pluginId, rows, request, format);
       } catch (error) {
         if (format !== PLUGIN_USAGE_BUCKET_FORMAT && (error as { statusCode?: unknown } | null)?.statusCode === 400)
-          await api.usageCapabilities(request, true).catch(() => undefined);
+          api.invalidateUsageCapabilities?.(request);
         throw error;
       }
     },

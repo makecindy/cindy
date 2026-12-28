@@ -12,11 +12,14 @@ import {
   type PluginRemovalNotice,
   type PluginDownloadResponse,
   parsePluginUsageAck,
+  parsePluginUsageBatchAck,
+  type PluginUsageBatch,
   parsePluginUsageBucketAck,
   parsePluginUsageCapabilities,
   parsePluginUsageOperationsAck,
   parsePluginAuthorUsage,
   PLUGIN_USAGE_BUCKET_FORMAT,
+  PLUGIN_USAGE_BUCKET_FORMAT_V2,
   PLUGIN_USAGE_BUCKET_FORMAT_V3,
   PLUGIN_USAGE_KINDS,
   PLUGIN_INSTALL_SOURCES,
@@ -27,6 +30,7 @@ import {
   type PluginUsageBucketV3,
   type PluginUsageCapabilities,
   type PluginUsageEventInput,
+  type PluginUsageOperationFact,
   type PluginUsageOperationInput,
   type PluginUsageAck,
   parsePluginCatalogPage,
@@ -101,6 +105,7 @@ export class PluginMarketEndpointUnsupportedError extends Error {
 }
 
 const LEGACY_SERVER_MEMO_MS = 10 * 60_000;
+const BATCH_USAGE_MEMO_MS = 30 * 60_000;
 const LEGACY_CURSOR_PREFIX = 'legacy:';
 
 function httpStatus(error: unknown): number | null {
@@ -115,6 +120,7 @@ export type Fetcher = <T>(
 
 interface UsageRequestContext {
   token: string;
+  timeoutMs?: number;
   serverRoot: string;
   signal?: AbortSignal;
   assertCurrent(): void;
@@ -128,6 +134,34 @@ type PluginCatalogRead = Omit<PluginCatalogPage, 'plugins'> & PluginMarketSortFi
   plugins: Array<VisiblePluginSummary & Pick<PluginMarketItem, 'sortValue'>>;
   legacyQueryPlugins?: VisiblePluginSummary[];
 };
+
+function usageBucketPayload(bucket: PluginUsageBucket, format: PluginUsageBucketFormat) {
+  const { eventId, releaseId, bucketStart, count } = bucket;
+  const base = { eventId, releaseId, bucketStart, count };
+  if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
+  const v3 = format === PLUGIN_USAGE_BUCKET_FORMAT_V3;
+  const { kind, source, failedCount, purpose, projection } = bucket as PluginUsageBucketV3;
+  if ((kind === 'interaction' ? !v3 : !PLUGIN_USAGE_KINDS.includes(kind)) ||
+      (projection !== undefined && (!v3 || (projection !== 'market' && !(projection === 'legacy' && kind === 'control-point')))) ||
+      (v3 && purpose !== 'functional' && purpose !== 'unclassified') || !PLUGIN_USAGE_SOURCES.includes(source))
+    throw new Error('Invalid plugin usage bucket dimensions');
+  if (failedCount !== undefined && (
+    (!v3 && kind !== 'tool' && kind !== 'execution') ||
+    !Number.isSafeInteger(failedCount) || failedCount < 0 || failedCount > count
+  )) throw new Error('Invalid plugin usage failure count');
+  return { ...base, kind, source, ...(v3 ? { purpose } : {}), ...(projection ? { projection } : {}),
+    ...(failedCount !== undefined ? { failedCount } : {}) };
+}
+
+function operationPayload({ kind, installSource, installAttribution }: PluginUsageOperationFact): PluginUsageOperationFact {
+  if (kind !== 'install') return { kind };
+  if (installAttribution) {
+    const { channel, behavior, initiator, agentSource } = installAttribution;
+    return { kind, installAttribution: { channel, behavior, initiator, ...(agentSource ? { agentSource } : {}) } };
+  }
+  if (!installSource || !PLUGIN_INSTALL_SOURCES.includes(installSource)) throw new Error('Invalid plugin install source');
+  return { kind, installSource };
+}
 
 export class PluginMarketApi {
   private readonly legacyServerUntil = new Map<string, number>();
@@ -592,7 +626,7 @@ export class PluginMarketApi {
       ...this.requestOptions(),
       token: context.token,
       signal: context.signal,
-      timeoutMs: 5_000,
+      timeoutMs: context.timeoutMs ?? 5_000,
       skipAutoRefresh: true,
       skipSessionInvalidation: true,
       redirect: 'error',
@@ -618,9 +652,11 @@ export class PluginMarketApi {
           if (httpStatus(error) === 404) return undefined;
           if (this.usageProbe === entry) this.usageProbe = undefined;
           throw error;
+        }).then(capabilities => {
+          entry.expiresAt = this.now() + (capabilities?.batchUsageVersion === 1 ? BATCH_USAGE_MEMO_MS : LEGACY_SERVER_MEMO_MS);
+          return capabilities;
         }).finally(() => {
           entry.settled = true;
-          entry.expiresAt = this.now() + LEGACY_SERVER_MEMO_MS;
         }),
       };
       void entry.pending.catch(() => {});
@@ -683,23 +719,7 @@ export class PluginMarketApi {
     context: UsageRequestContext,
     format: PluginUsageBucketFormat = PLUGIN_USAGE_BUCKET_FORMAT,
   ) {
-    const payload = buckets.map(bucket => {
-      const { eventId, releaseId, bucketStart, count } = bucket;
-      const base = { eventId, releaseId, bucketStart, count };
-      if (format === PLUGIN_USAGE_BUCKET_FORMAT) return base;
-      const v3 = format === PLUGIN_USAGE_BUCKET_FORMAT_V3;
-      const { kind, source, failedCount, purpose, projection } = bucket as PluginUsageBucketV3;
-      if ((kind === 'interaction' ? !v3 : !PLUGIN_USAGE_KINDS.includes(kind)) ||
-          (projection !== undefined && (!v3 || (projection !== 'market' && !(projection === 'legacy' && kind === 'control-point')))) ||
-          (v3 && purpose !== 'functional' && purpose !== 'unclassified') || !PLUGIN_USAGE_SOURCES.includes(source))
-        throw new Error('Invalid plugin usage bucket dimensions');
-      if (failedCount !== undefined && (
-        (!v3 && kind !== 'tool' && kind !== 'execution') ||
-        !Number.isSafeInteger(failedCount) || failedCount < 0 || failedCount > count
-      )) throw new Error('Invalid plugin usage failure count');
-      return { ...base, kind, source, ...(v3 ? { purpose } : {}), ...(projection ? { projection } : {}),
-        ...(failedCount !== undefined ? { failedCount } : {}) };
-    });
+    const payload = buckets.map(bucket => usageBucketPayload(bucket, format));
     const response = await this.fetcher<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}/usage-buckets`,
       {
@@ -715,18 +735,33 @@ export class PluginMarketApi {
     return parsePluginUsageBucketAck(response, buckets, format);
   }
 
-  async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
-    const payload = events.map(({ eventId, pluginId, releaseId, day, kind, installSource, installAttribution }) => {
-      const identity = { eventId, pluginId, releaseId, day };
-      if (kind !== 'install') return { ...identity, kind };
-      if (installAttribution) {
-        const { channel, behavior, initiator, agentSource } = installAttribution;
-        return { ...identity, kind, installAttribution: { channel, behavior, initiator, ...(agentSource ? { agentSource } : {}) } };
-      }
-      if (!installSource || !PLUGIN_INSTALL_SOURCES.includes(installSource))
-        throw new Error('Invalid plugin install source');
-      return { ...identity, kind, installSource };
+  invalidateUsageCapabilities(context: UsageCapabilityContext): void {
+    if (this.usageProbe?.key === JSON.stringify([context.ownerScope, context.serverRoot])) {
+      this.usageProbe = undefined;
+    }
+  }
+
+  async reportUsageBatch(batch: PluginUsageBatch, context: UsageRequestContext) {
+    const { format, family } = batch;
+    const items = family === 'usage'
+      ? batch.items.map(row => ({ pluginId: row.pluginId, firstAt: row.firstAt, ...usageBucketPayload(row, PLUGIN_USAGE_BUCKET_FORMAT_V2) }))
+      : batch.items.map(row => ({ eventId: row.eventId, pluginId: row.pluginId, releaseId: row.releaseId,
+        occurredAt: row.occurredAt, ...operationPayload(row) }));
+    const response = await this.fetcher<unknown>('/api/plugins/usage/batch', {
+      ...this.usageRequestOptions(context),
+      method: 'POST',
+      bodyFactory: () => {
+        context.assertCurrent();
+        return { format, family, items };
+      },
     });
+    context.assertCurrent();
+    return parsePluginUsageBatchAck(response, batch);
+  }
+
+  async reportUsageOperations(events: PluginUsageOperationInput[], context: UsageRequestContext) {
+    const payload = events.map(row => ({ eventId: row.eventId, pluginId: row.pluginId, releaseId: row.releaseId,
+      day: row.day, ...operationPayload(row) }));
     const response = await this.fetcher<unknown>('/api/plugins/usage/operations', {
       ...this.usageRequestOptions(context),
       method: 'POST',

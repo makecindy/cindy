@@ -6,7 +6,7 @@ import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
 import { createDesktopPluginMarketApi } from '../api.desktop';
 import opsFixture from '../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-operations-contract-v1.json';
 import * as pluginProtocol from '@cindy/plugin-protocol';
-import type { PluginUsageOperationInput } from '@cindy/plugin-protocol';
+import type { PluginUsageBatch, PluginUsageOperationInput } from '@cindy/plugin-protocol';
 
 const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
 
@@ -85,10 +85,11 @@ it('sends one sealed V3 batch for all 1113 calls without content or owner identi
     resolveEncoding: async () => ({ format: (await api.usageCapabilities(context))!.callBucketFormat! }),
     send: (market, rows, _signal, _check, format) => api.reportUsageBuckets(market.pluginId, rows, context, format),
   });
+  const occurredAt = Date.now();
   const add = (kind: pluginProtocol.PluginCallKind, source: pluginProtocol.PluginUsageSource,
     failed?: 0 | 1, purpose?: pluginProtocol.PluginCallPurpose) => {
     queue.add(queue.admit(), 'subject', target, '4d70260e-2b35-4689-b5aa-9ec15d23b0b5',
-      Date.parse('2026-12-25T08:30:00.000Z'), kind, source, failed, undefined, purpose);
+      occurredAt, kind, source, failed, undefined, purpose);
   };
   for (let i = 0; i < 1000; i++) add('tool', 'user', 0);
   for (let i = 0; i < 100; i++) add('execution', 'automatic', i === 0 ? 1 : 0);
@@ -139,6 +140,19 @@ it('sends only the six approved v2 bucket fields even when a caller holds task c
     ({ taskId: privateFields.taskId, url: privateFields.url, filename: 'local.txt', args: {}, ...row })),
   { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }, request.format);
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each(['usage', 'operation'] as const)('whitelists the %s batch payload before touching the network', async family => {
+  const { request, ack } = opsFixture.batch[family];
+  const items = request.items.map(row => ({ ...row, sessionId: 'private', query: 'private' }));
+  const fetcher = vi.fn().mockImplementation(async (path, context) => {
+    expect(path).toBe('/api/plugins/usage/batch');
+    expect(context.bodyFactory()).toEqual(request);
+    return ack;
+  });
+  const api = new PluginMarketApi(fetcher);
+  await expect(api.reportUsageBatch({ ...request, items } as PluginUsageBatch,
+    { token: 'fixture', serverRoot: 'https://market.example', assertCurrent: () => {} })).resolves.toEqual(ack);
 });
 
 it('uses the golden v2 shape with a measured zero and an omitted failure count', async () => {
@@ -200,6 +214,28 @@ it('probes once per owner and leaves old servers on legacy usage', async () => {
   expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
     '/api/plugins/usage/capabilities', '/api/plugins/usage/capabilities',
   ]);
+});
+
+it('reuses confirmed batch support across send intervals but refreshes missing support and invalidated entries', async () => {
+  const context = { token: 'fixture', serverRoot: 'https://market.example', ownerScope: 'account', assertCurrent: vi.fn() };
+  const supported = { ...opsFixture.capabilities, installAttributionSchemaVersion: 1 };
+  const fetcher = vi.fn().mockResolvedValueOnce(supported).mockRejectedValueOnce({ statusCode: 404 })
+    .mockResolvedValue(supported);
+  let now = 0;
+  const api = new PluginMarketApi(fetcher, undefined, undefined, () => now);
+  for (const minute of [0, 10, 20, 29]) {
+    now = minute * 60_000;
+    await expect(api.usageCapabilities(context)).resolves.toEqual(supported);
+  }
+  expect(fetcher).toHaveBeenCalledOnce();
+  now = 30 * 60_000;
+  await expect(api.usageCapabilities(context)).resolves.toBeUndefined();
+  now += 10 * 60_000;
+  await expect(api.usageCapabilities(context)).resolves.toEqual(supported);
+  api.invalidateUsageCapabilities(context);
+  await api.usageCapabilities(context);
+  await api.usageCapabilities({ ...context, serverRoot: 'https://second.example' });
+  expect(fetcher).toHaveBeenCalledTimes(5);
 });
 
 it('skips a withdrawn author capability and distinguishes a cached 404 from a temporary error', async () => {

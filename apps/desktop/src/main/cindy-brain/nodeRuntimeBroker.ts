@@ -34,6 +34,7 @@ import {
   isGhostNodeMcpReservedMethod,
   parseGhostNodeChildToHostMessage,
 } from '../../shared/ghost.js';
+import { formatOauthReconnectSuggestion } from './ghostOauthReconnectHints.js';
 import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
@@ -160,7 +161,7 @@ export interface GhostNodeRuntimeBrokerDeps {
   networkRequest?: (ghostId: string, payload: Record<string, unknown>) => Promise<unknown>;
   secretSaved?: (ghostId: string, secretKey: string) => boolean;
   resolveOauthSecret?: (ghostId: string, secretKey: string, accountId?: string) => Promise<
-    { ok: true; accessToken: string } | { ok: false; error: string }
+    { ok: true; accessToken: string } | { ok: false; error: string; reauthorizationSuggested?: true; reused?: true }
   >;
   spawnProcess: (entryPath: string, cwd: string, ghostId: string, inheritEnv?: boolean) => NodeWorkerProcess;
   spawnChildProcess: (
@@ -881,7 +882,8 @@ export class GhostNodeRuntimeBroker {
               clearHostSecrets(hostSecrets);
               if (resolved.error === 'HOST_INJECTION_REQUIRED') return errorResult('HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts');
               if (resolved.error === 'NETWORK') return errorResult('INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试');
-              if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试');
+              if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', resolved.reauthorizationSuggested
+                ? formatOauthReconnectSuggestion(resolved.reused === true) : 'OAuth 令牌暂时刷新失败，请稍后重试');
               return errorResult('PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权');
             }
             value = resolved.accessToken;
