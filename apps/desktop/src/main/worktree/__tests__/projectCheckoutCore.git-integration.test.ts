@@ -37,6 +37,7 @@ import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutRead
 import { GitExecError } from '../gitExec';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
 import { getForRead, set as registerWorktree } from '../worktreeStore';
+import { getManagedWorktreeReadinessForSession } from '../restore';
 import { readRecycleRecord } from '../recycleJournal';
 
 vi.mock('../liveSessionRefs', async (load) => ({
@@ -1740,10 +1741,18 @@ it.each(['leaf', 'chain', 'cleanup', 'link'])('recovers interrupted subproject r
   await registerWorktree(id, { ...meta, activatingBranch: true }, guard, { syncDb: false, expectedGeneration: meta.generation });
   await fs.rmdir(workingDir);
   if (scenario !== 'leaf') await fs.rmdir(group);
+  const preflight = () => withOwnedWorkerReceiver(async (_, sqlite) => {
+    await drizzle(sqlite, { schema }).insert(schema.sessions).values({
+      id, title: 'nested', agentKind: 'codex', workingDir, worktreePath: meta.path,
+      status: 'active', source: 'desktop', createdAt: Date.now(), updatedAt: Date.now(),
+    });
+    return getManagedWorktreeReadinessForSession(id, workingDir);
+  });
   if (scenario === 'link') {
     const outside = path.join(meta.baseRepo, 'outside');
     await fs.mkdir(outside);
     await fs.symlink(outside, group, 'junction');
+    expect(await preflight()).toBe('retry');
     await expect(restoreReservation(meta, guard)).rejects.toThrow('project directory changed');
     expect(await fs.readdir(outside)).toEqual([]);
     expect(getForRead(id)?.activatingBranch).toBe(true);
@@ -1755,6 +1764,8 @@ it.each(['leaf', 'chain', 'cleanup', 'link'])('recovers interrupted subproject r
     expect(getForRead(id)).toBeNull();
     return;
   }
+  expect(await preflight()).toBe('ready');
+  await checkReservation(meta);
   const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
   await prepareProjectCheckout(id, opts, guard);
   expect(getForRead(id)?.activatingBranch).toBeUndefined();
