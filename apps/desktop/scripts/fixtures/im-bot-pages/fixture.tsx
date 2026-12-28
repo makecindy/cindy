@@ -110,7 +110,7 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
-    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false })];
+    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { members: !!ctx.data.generatedReplies, receiveTopicVideos: false, generatedReplies: { enabled: false, binding: 'a'.repeat(64) } })];
     const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
     let existingTasks = ctx.data.existingTasks ?? [];
     let sources: Array<Record<string, unknown>> = [];
@@ -145,7 +145,7 @@ void mountPage({
         },
         imChatSettingsList: async (channel: string) => chatList(channel),
         imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
-          updateChat(channel, chatId, typeof patch.receiveTopicVideos === 'boolean' ? patch
+          updateChat(channel, chatId, patch.generatedReplies || typeof patch.receiveTopicVideos === 'boolean' ? patch
             : typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false }
             : typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
         imChatSettingsResumeMembers: async (channel: string, chatId: string) =>

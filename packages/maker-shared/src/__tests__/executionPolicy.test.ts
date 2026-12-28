@@ -17,6 +17,7 @@ import {
   evaluateMessageSourcePolicy,
   evaluateTaskActionPolicy,
   evaluateTurnExecutionPolicy,
+  isFeishuGeneratedReply,
   isSealedExecutionSubject,
   resolveHostExecutionSubject,
   type ExecutionCapability,
@@ -227,6 +228,20 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     'dingtalk',
     'imessage',
   ];
+
+  it('requires a live host witness for exactly one Feishu output reference', () => {
+    const reference = 'cindy-output:' + 'a'.repeat(32);
+    const valid = (value: string) => value === reference;
+    const params = { path: reference };
+    expect(isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', params, valid)).toBe(true);
+    expect(isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', params, () => false)).toBe(false);
+    expect(isFeishuGeneratedReply('cindy_feishu_bot', 'call_api', params, valid)).toBe(false);
+    expect(isFeishuGeneratedReply('untrusted', 'send_file', params, valid)).toBe(false);
+    for (const forged of [Object.create(params), { path: '/report.docx' }, { ...params, display_name: 'other' },
+      { ...params, chat_id: 'oc_elsewhere' }, { ...params, generated: true }]) {
+      expect(isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', forged, valid)).toBe(false);
+    }
+  });
 
   it('maps self-built IM bot owners to Self Zone and guests to channel-compatible External Zone policies', () => {
     for (const channel of IM_CHANNELS) {

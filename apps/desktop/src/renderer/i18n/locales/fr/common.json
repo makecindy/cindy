@@ -9531,6 +9531,10 @@
         "searchPlaceholderChannels": "Rechercher par nom de canal",
         "emptyLocal": "Aucun groupe enregistré pour l’instant. Mentionnez le bot une fois dans un groupe pour qu’il apparaisse ici.",
         "emptyChannels": "Aucun canal ouvert pour l’instant. Activez d’abord dans Canaux du serveur ceux où travaille le bot.",
+        "generatedReplies": {
+          "label": "Renvoyer automatiquement les documents créés pour cette demande",
+          "hint": "Autoriser Cindy à répondre au message initial du membre du groupe avec les documents créés et vérifiés pour cette demande. Les autres fichiers conservent leurs autorisations habituelles."
+        },
         "topicVideos": {
           "label": "Recevoir les vidéos citées dans les fils",
           "hint": "Dans un fil de ce groupe, répondez à une vidéo et mentionnez le bot avec @ pour joindre cette vidéo en priorité (30 Mo maximum). Une vidéo seule ne lance aucune tâche."

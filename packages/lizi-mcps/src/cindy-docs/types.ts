@@ -65,6 +65,7 @@ export type InspectPdfFn = (input: {
 }) => Promise<DocsPdfInspection>;
 
 export interface DocsMcpDeps {
+  captureOutput?(context: LiziMcpSessionContext): ((file: string, data: Uint8Array) => string | undefined) | undefined;
   writeDocsOutput?: WriteDocsOutputFn;
   renderHtmlToPdf?: RenderHtmlToPdfFn;
   inspectPdf?: InspectPdfFn;
@@ -72,6 +73,7 @@ export interface DocsMcpDeps {
 }
 
 export interface DocsMcpSessionCtx extends LiziMcpSessionContext {
+  captureOutput?: DocsMcpDeps['captureOutput'];
   agentKind: 'claude-code' | 'codex' | 'pi';
   workingDir: string;
 }

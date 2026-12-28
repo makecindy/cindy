@@ -98,6 +98,7 @@ export interface FeishuBotLaneTransport {
 }
 
 export interface FeishuBotLaneScope {
+  sendGeneratedReply?(reference: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
   im: FeishuBotLaneTransport;
   laneUserId: string;
   chatId: string;

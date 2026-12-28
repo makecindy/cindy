@@ -9420,6 +9420,10 @@
         "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
         "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
         "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "generatedReplies": {
+          "label": "Kirim otomatis dokumen yang dibuat untuk permintaan ini",
+          "hint": "Izinkan Cindy membalas pesan asli anggota grup dengan dokumen yang dibuat dan diverifikasi untuk permintaan tersebut. Izin file lain tidak berubah."
+        },
         "topicVideos": {
           "label": "Terima video yang dikutip di utas",
           "hint": "Balas video di utas grup ini dan sebut bot dengan @ agar video diutamakan sebagai lampiran (maksimal 30 MB). Mengirim video saja tidak memulai tugas."

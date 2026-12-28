@@ -9373,6 +9373,10 @@
         "searchPlaceholderChannels": "以頻道名索之",
         "emptyLocal": "尚未記機器人所在之群。於群中 @ 機器人一言，此處乃列其群。",
         "emptyChannels": "尚無所開之頻道。先於「伺服器頻道」中開機器人所事之頻道。",
+        "generatedReplies": {
+          "label": "自動回傳此輪新作文書",
+          "hint": "群友有問，許 Cindy 以此番新作且核實之文書徑復原訊。餘件仍依原限。"
+        },
         "topicVideos": {
           "label": "收話題中所引影片",
           "hint": "於本群話題中回覆影片並 @ 機器人，則優先附此影片（至多 30 MB）。僅發影片不啟任務。"

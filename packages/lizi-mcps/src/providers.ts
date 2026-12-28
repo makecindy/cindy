@@ -331,7 +331,8 @@ export function createLiziMcpProviders(
       agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
       workingDir: ctx.workingDir,
       ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
-      sessionId: ctx.sessionId, vendorOptions: ctx.vendorOptions, hostCaller: ctx.hostCaller,
+      sessionId: ctx.sessionId, sessionInstanceId: ctx.sessionInstanceId, remoteHostId: ctx.remoteHostId,
+      vendorOptions: ctx.vendorOptions, hostCaller: ctx.hostCaller,
     });
     let sharedHostTools: HostToolRuntime | undefined;
     providers.push({

@@ -106,7 +106,9 @@ const sharedDocsBundles = new WeakMap<DocsMcpDeps, SharedDocsBundle>();
 function getSharedDocsBundle(deps: DocsMcpDeps): SharedDocsBundle {
   const existing = sharedDocsBundles.get(deps);
   if (existing) return existing;
-  const registry = createCindyDocsRegistry(deps, DOCS_ALS_SESSION_CTX);
+  const registry = createCindyDocsRegistry(deps, deps.captureOutput
+    ? Object.create(DOCS_ALS_SESSION_CTX, { captureOutput: { value: deps.captureOutput } })
+    : DOCS_ALS_SESSION_CTX);
   const entries: SharedDocsToolEntry[] = [];
   for (const summary of registry.list()) {
     const def = registry.get(summary.name);

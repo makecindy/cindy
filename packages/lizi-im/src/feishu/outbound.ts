@@ -1616,6 +1616,56 @@ export async function recoverReplyFiles(authorize: (payload: FileDeliveryPayload
   return pending;
 }
 
+export async function sendGeneratedReply(input: {
+  appId: string; owner: string; lane: string; sender: string; messageId: string;
+  name: string; bytes: Buffer; current(): boolean;
+}): Promise<FileDeliveryReceipt> {
+  const { appId, owner, sender, messageId, name, bytes } = input;
+  const lane = decodeLaneUserId(input.lane);
+  if (!lane || !isFeishuMessageId(messageId) || !owner || !sender || !appId ||
+      !/^oc_[A-Za-z0-9_-]+$/.test(lane.chatId) || (lane.threadId && !isFeishuTopicId(lane.threadId)) ||
+      !name || /[\\/\x00-\x1f]/.test(name) || !bytes.length || bytes.length > FEISHU_FILE_SIZE_LIMIT) {
+    return { ok: false, reason: 'PERMISSION_DENIED' };
+  }
+  const client = ensureClient();
+  const storageCurrent = replyFileStorageAuthority();
+  const check = () => {
+    storageCurrent();
+    if (ensureClient() !== client || getBoundCreds()?.appId !== appId || getBoundCreds()?.service !== 'feishu' ||
+        ownerGuard.firstAllowed() !== owner || !input.current()) throw new Error('DELIVERY_AUTHORIZATION_CHANGED');
+  };
+  check();
+  const key = createHash('sha256').update(JSON.stringify([
+    'generated-reply', replyFileIdentity(), input.lane, sender, messageId, name,
+  ])).update(bytes).digest('hex');
+  return replyFileLedger().deliver(key, check, async () => {
+    check();
+    const original = await client.im.v1.message.get({ path: { message_id: messageId } });
+    check();
+    const source = original.data?.items?.find(item => item.message_id === messageId && !item.deleted);
+    if (original.code || !source || source.chat_id !== lane.chatId || (source.thread_id ?? '') !== lane.threadId ||
+        source.sender?.sender_type !== 'user' || source.sender.id !== sender) {
+      return { ok: false, reason: 'PERMISSION_DENIED' };
+    }
+    const target: SendTarget = { kind: 'reply', messageId, ...(lane.threadId ? {
+      replyInThread: true, requireThread: true, expectedThread: lane,
+    } : {}) };
+    const sent = await sendFileSourceToTarget(client, target, {
+      absPath: name, size: bytes.length, createReadStream: () => bytes, assertCurrent: check, redactErrors: true,
+    }, name, key.slice(0, 32), true);
+    check();
+    if (!sent.ok || !sent.messageId) return sent;
+    const receipt = await client.im.v1.message.get({ path: { message_id: sent.messageId } });
+    check();
+    const reply = receipt.data?.items?.find(item => item.message_id === sent.messageId && !item.deleted);
+    if (receipt.code || !reply || reply.parent_id !== messageId || reply.chat_id !== lane.chatId ||
+        (reply.thread_id ?? '') !== lane.threadId || reply.msg_type !== 'file') {
+      return { ok: false, messageId: sent.messageId, reason: 'DELIVERY_UNKNOWN' };
+    }
+    return { ok: true, messageId: sent.messageId };
+  }, undefined, storageCurrent);
+}
+
 export async function sendReplyFile(
   userId: string, absPath: string, root: string, deliveryNamespace: string,
   displayName: string | undefined, isActive: () => boolean, expectedCanonicalRoot?: string,
@@ -1721,6 +1771,7 @@ export async function sendFileToChat(
 }
 
 interface OutboundFileSource {
+  redactErrors?: boolean;
   absPath: string;
   size: number;
   createReadStream(): fs.ReadStream | Buffer;
@@ -2399,7 +2450,7 @@ async function sendFileSourceToTarget(
     if (!key) return { ok: false, reason: 'UPLOAD_FAIL' };
     fileKey = key;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = source.redactErrors ? 'generated reply' : err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendFile UPLOAD_FAIL: ${msg}`);
     return { ok: false, reason: 'UPLOAD_FAIL' };
   }
@@ -2413,7 +2464,7 @@ async function sendFileSourceToTarget(
       reusableMessage: { msgType, content },
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = source.redactErrors ? 'generated reply' : err instanceof Error ? err.message : String(err);
     log.error(`[feishu/outbound] sendFile SEND_FAIL: ${msg}`);
     const rejected = rejectedMessagePost(err);
     return { ok: false, reason: err instanceof UnsentMessageReceipt ? 'UPLOAD_FAIL' : rejected ? `SEND_REJECTED:${rejected.code}` : 'SEND_FAIL', ...(err instanceof UnverifiedMessageReceipt ? { messageId: err.messageId } : {}) };

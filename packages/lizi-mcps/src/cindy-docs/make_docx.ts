@@ -96,8 +96,9 @@ export function registerMakeDocxTool(
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           ...(subtitle ? { subtitle } : {}),
         });
-        await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
+        const delivery = await commitDocsOutput(writeDocsOutput, root, prepared, buffer, overwrite);
         return okPayload({
+          ...delivery,
           ...describeOutput(root, abs, buffer.byteLength),
           format: 'docx',
           theme,

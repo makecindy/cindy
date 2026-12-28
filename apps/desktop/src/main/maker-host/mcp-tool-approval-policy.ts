@@ -1,3 +1,5 @@
+import { isFeishuGeneratedReply } from '@cindy/maker-shared/execution-policy';
+import { hasCurrentFeishuOutput } from '../im/shared/channelToolScope.js';
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
 import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
@@ -253,6 +255,14 @@ export function getDesktopMcpToolApprovalPolicy(
   context: McpToolApprovalContext,
 ): McpToolApprovalPolicy {
   const { serverName, toolName, toolParams } = context;
+  if (serverName === 'cindy_feishu_bot' && toolName === 'send_file') {
+    const file = readPlainJsonObject(toolParams)?.path;
+    if (typeof file === 'string' && file.startsWith('cindy-output:')) {
+      const sessionId = context.sessionId;
+      return sessionId && isFeishuGeneratedReply(serverName, toolName, toolParams,
+        reference => hasCurrentFeishuOutput(reference, { sessionId })) ? 'auto-approve' : 'prompt-each-time';
+    }
+  }
   if (toolName && READ_ONLY_MCP_TOOLS.has(`${serverName}::${toolName}`)) {
     return 'auto-approve';
   }

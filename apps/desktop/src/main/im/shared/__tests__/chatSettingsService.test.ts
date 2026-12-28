@@ -98,6 +98,29 @@ afterEach(async () => {
 });
 
 describe('im chat settings service', () => {
+  it('binds document replies to the connected personal bot, binding and group across reloads', async () => {
+    let binding = 'a'.repeat(64);
+    registerImChatSource('feishu', { botId: () => 'cli_bot', connected: () => true, generatedReplyBinding: () => () => binding });
+    const grant = parseImChatSettingsPatch({ generatedReplies: { binding, enabled: true } });
+    expect(() => parseImChatSettingsPatch({ generatedReplies: true })).toThrow('IM_CHAT_SETTINGS_INVALID');
+    await expect(saveImChatSettings('feishu', '@dm', grant, null)).rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+    await saveImChatSettings('feishu', 'oc_a', grant, null);
+    await saveImChatSettings('feishu', 'oc_b', { members: true }, null);
+    storeTesting.resetCache();
+    const read = async () => groupsOf(await listImChatSettingsForUi('feishu'));
+    expect(await read()).toMatchObject([
+      { chatId: 'oc_a', members: false, generatedReplies: { enabled: true } },
+      { chatId: 'oc_b', members: true, generatedReplies: { enabled: false } },
+    ]);
+    binding = 'b'.repeat(64);
+    expect((await read())[0].generatedReplies?.enabled).toBe(false);
+    await expect(saveImChatSettings('feishu', 'oc_a', grant, null)).rejects.toThrow('IM_CHAT_SETTINGS_INVALID');
+    binding = 'a'.repeat(64);
+    await saveImChatSettings('feishu', 'oc_a', { generatedReplies: { binding, enabled: false } }, null);
+    storeTesting.resetCache();
+    expect((await read()).map(group => group.chatId)).toEqual(['oc_b']);
+  });
+
   it('stores quoted video opt-in for one Feishu group without changing member access', async () => {
     fakeIm(async () => ({ items: [] }));
     expect(() => parseImChatSettingsPatch({ receiveTopicVideos: 'true' })).toThrow('IM_CHAT_SETTINGS_INVALID');

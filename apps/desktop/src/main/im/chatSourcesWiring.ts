@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { personalFeishuCardGeneration } from './shared/personalChannelStore.js';
 import { isDiscordLaneEnabled } from '@cindy/im';
 
 import { discordChannelAccessStore } from './discord/channelAccessStore';
@@ -12,6 +15,18 @@ export function registerPersonalImChatSources(): void {
     botId: () => feishuIm.getBotAppId() || null,
     connected: () => feishuIm.getStatus().kind === 'connected',
     remote: (refresh) => feishuBotGroups(feishuIm, feishuIm.getBotAppId() ?? '', refresh),
+    generatedReplyBinding(create = false) {
+      const account = getActiveDataOwnerPushStamp().dataOwnerId;
+      const status = feishuIm.getStatus();
+      const app = feishuIm.getBotAppId();
+      const owner = feishuIm.getOwnerOpenId();
+      if (!account || isAppSessionBoundaryPending() || status.kind !== 'connected' || status.appId !== app ||
+          !app || !owner || feishuIm.getService() !== 'feishu') return null;
+      const generation = feishuIm.cardBindingGeneration(create);
+      if (create && !generation) return null;
+      const binding = JSON.stringify([account, app, owner, generation, personalFeishuCardGeneration()]);
+      return (chatId) => createHash('sha256').update(binding).update(chatId).digest('hex');
+    },
     cachedAvatar: cachedFeishuGroupAvatar,
   });
   registerImChatSource('telegram', {

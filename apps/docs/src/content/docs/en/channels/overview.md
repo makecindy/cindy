@@ -4,6 +4,8 @@ description: "Connect a channel in IM bot settings and test a first message."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/ImChatSettingsSection.tsx"
+  - "apps/desktop/src/main/im/feishu/generatedRepliesCore.ts"
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
@@ -17,8 +19,8 @@ sources:
   - "apps/desktop/src/main/hook-control/outbound.ts"
   - "apps/desktop/src/main/mcp-integrations/imOutboundAdapters.ts"
   - "packages/lizi-im/src/telegram/index.ts"
-verified: 2026-12-17
-verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
+verified: 2026-12-27
+verifiedRevision: 50dadf491cf586bc806baf6057340ff370b5af15
 ---
 
 Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
@@ -32,6 +34,12 @@ Open the desktop IM bot settings and select your platform. Available connection 
 | Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
 
 Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## Return documents directly to a Feishu group
+
+Open your connected personal Feishu bot in the desktop IM bot settings. Expand the group and select **Automatically return documents created for this request**. This option is off by default. Clear it here to revoke access. It does not change who can ask the bot questions.
+
+Cindy can reply to a group member’s original message with verified Word, Excel, PowerPoint or PDF files created by the built-in document tools for that request. Local files and script outputs keep their existing permissions. If delivery is uncertain, check the replies to the original message before sending again.
 
 ## Keep direct messages in separate threads
 

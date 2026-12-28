@@ -241,13 +241,22 @@ export function registerFeishuLaneTools(
     'send_file',
     '把本机一个文件(图片按图片消息、其它按文件消息)发到当前飞书 / Lark 对话。目标由本轮作用域钉死; 非绑定用户触发的轮次只能发当前任务工作目录内的文件。',
     {
-      path: z.string().min(1).describe('本机文件绝对路径。'),
+      path: z.string().min(1).describe('本机文件绝对路径。若生成工具返回 feishuReplyPath，优先原样传该值，回复本轮原消息。'),
       display_name: z.string().trim().min(1).max(255).optional().describe('展示文件名; 缺省用原文件名。'),
     },
     async ({ path: absPath, display_name }) => {
       const scope = getLaneScope();
       const reply = !scope ? getReplyFileScope?.() : null;
       if (!scope && !reply) return noScope();
+      if (absPath.startsWith('cindy-output:')) {
+        if (display_name || !scope?.sendGeneratedReply) return denied('成品凭据无效或已过期。');
+        try {
+          const sent = await scope.sendGeneratedReply(absPath);
+          if (sent.ok && sent.messageId) return result({ ok: true, messageId: sent.messageId, replyTo: scope.triggerMessageId });
+          if (sent.reason === 'PERMISSION_DENIED') return denied('成品授权已失效。需要发送时按原流程确认。');
+        } catch {}
+        return result({ ok: false, errorCode: 'DELIVERY_UNKNOWN', error: '请核对原消息，勿重发或改用文件路径重试。' }, true);
+      }
       if (!path.isAbsolute(absPath)) {
         return result({ ok: false, errorCode: 'PATH_NOT_ABSOLUTE', error: 'path 必须是绝对路径' }, true);
       }

@@ -124,6 +124,7 @@ beforeEach(() => {
     route: (patch.route as ImChatSettingsView['route']) ?? null,
     permissionMode: (patch.permissionMode as ImChatSettingsView['permissionMode']) ?? null,
     receiveTopicVideos: patch.receiveTopicVideos === true,
+    generatedReplies: patch.generatedReplies as ImChatSettingsView['generatedReplies'],
     members: patch.members === true,
   }));
   state.resume.mockImplementation(async (_channel: string, chatId: string) => ({ ...FOLLOWING, chatId, members: true }));
@@ -350,6 +351,19 @@ it('旧 Host 未返回视频选项时隐藏开关，群成员设置仍可用', a
   expect(screen.queryByRole('checkbox', { name: /topicVideos.label/ })).toBeNull();
   fireEvent.click(screen.getByRole('checkbox', { name: /members.label/ }));
   await waitFor(() => expect(state.set).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', { members: true }, '项目群'));
+});
+
+it('只对当前个人飞书群展示和撤销文档回传授权', async () => {
+  const binding = 'a'.repeat(64);
+  state.list.mockResolvedValue(listOf([{ ...FOLLOWING, generatedReplies: { binding, enabled: false } }]));
+  await openGroup();
+  const toggle = () => screen.getByRole('checkbox', { name: /generatedReplies.label/ }) as HTMLInputElement;
+  expect(toggle().checked).toBe(false);
+  for (const enabled of [true, false]) {
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle().checked).toBe(enabled));
+    expect(state.set).toHaveBeenLastCalledWith('feishu', 'oc_group1', { generatedReplies: { binding, enabled } }, '项目群');
+  }
 });
 
 it('话题引用视频默认关闭，只保存当前飞书群的选择', async () => {

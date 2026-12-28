@@ -56,6 +56,7 @@ export interface ImChatSettingsView {
   membersPaused: boolean;
   memberLimit?: ImChatMemberLimit;
   receiveTopicVideos?: boolean;
+  generatedReplies?: { binding: string; enabled: boolean };
 }
 
 export type ImChatListSource = 'remote' | 'local';
@@ -81,6 +82,7 @@ export interface ImChatSettingsPatch {
   members?: boolean;
   memberLimit?: ImChatMemberLimit;
   receiveTopicVideos?: boolean;
+  generatedReplies?: { binding: string; enabled: boolean };
 }
 
 const TOKEN_RE = /^[0-9a-f]{24}$/;
@@ -187,6 +189,13 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
   if ('members' in raw) {
     if (typeof raw.members !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.members = raw.members;
+  }
+  if ('generatedReplies' in raw) {
+    const value = raw.generatedReplies;
+    if (!value || typeof value !== 'object' || !('binding' in value) || !('enabled' in value)
+      || typeof value.binding !== 'string' || !/^[a-f0-9]{64}$/.test(value.binding)
+      || typeof value.enabled !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.generatedReplies = { binding: value.binding, enabled: value.enabled };
   }
   if ('receiveTopicVideos' in raw) {
     if (typeof raw.receiveTopicVideos !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');

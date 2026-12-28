@@ -9435,6 +9435,10 @@
         "searchPlaceholderChannels": "Search by channel name",
         "emptyLocal": "No groups recorded yet. @mention the bot once in a group and it will show up here.",
         "emptyChannels": "No channels are open yet. Turn on the channels the bot works in under Server channels first.",
+        "generatedReplies": {
+          "label": "Automatically return documents created for this request",
+          "hint": "Allow Cindy to reply to the group member’s original message with documents it created and verified for that request. Other files keep their usual permissions."
+        },
         "topicVideos": {
           "label": "Receive videos quoted in threads",
           "hint": "Reply to a video and @mention the bot in a thread in this group to prioritize that video as an attachment (up to 30 MB). A video alone won’t start a session."

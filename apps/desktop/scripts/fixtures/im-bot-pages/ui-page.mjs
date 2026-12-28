@@ -57,6 +57,11 @@ export default {
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
     'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
+    'feishu-generated-replies': {
+      about: 'Opt in to replies with documents created for a Feishu group request',
+      data: { open: 'feishu', feishuPersonal: true, generatedReplies: true },
+      viewport: { width: 800, height: 1620 },
+    },
     'feishu-topic-video': {
       about: 'Opt in to quoted videos for one Feishu group',
       data: { open: 'feishu', feishuPersonal: true, topicVideo: true },
@@ -223,6 +228,14 @@ export default {
           assert.equal(await video.isChecked(), false);
           await video.check();
           assert.equal(await video.isChecked(), true);
+          return;
+        }
+        if (ui.data.generatedReplies) {
+          await page.locator('[data-im-chat="oc_demo"] > button').click();
+          const replies = page.getByRole('checkbox', { name: new RegExp(await ui.t('settings.imBot.chats.generatedReplies.label')) });
+          assert.equal(await replies.isChecked(), false);
+          await replies.check();
+          assert.equal(await replies.isChecked(), true);
           return;
         }
         await ui.capture('connection');

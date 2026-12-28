@@ -90,6 +90,7 @@ const getBotAppId = vi.fn<() => string | null>(() => 'cli_abc');
 const resolveTopicVideo = vi.fn<FeishuIM['resolveTopicVideo']>();
 const fakeIm = {
   resolveTopicVideo,
+  cardBindingGeneration: () => 'test-binding',
   getBotAppId,
   getService,
   fetchChatHistoryPage,
@@ -887,6 +888,17 @@ describe('feishu group lane adapter hooks', () => {
         groupEvent({ senderId: 'g/oc_note2', chatId: 'oc_note2', speaker: { id: 'ou_m', name: '', isOwner: false } }),
       ),
     ).toEqual({ chatKind: 'group', chatId: 'oc_note2', senderId: 'ou_m', toolsHint });
+  });
+
+  it('only witnesses an explicit member request in the original personal group', () => {
+    const speaker = { id: 'ou_member', name: '', isOwner: false };
+    const read = (extra: Partial<IMMessageEvent>) =>
+      adapter.channelToolScopeFor?.(groupEvent({ invoked: true, speaker, ...extra }));
+    expect(read({})).toMatchObject({ generatedReplyOwner: 'ou_owner' });
+    for (const extra of [{ invoked: false }, { speaker: undefined }, { contextId: 'cli_other' },
+      { senderId: 'ou_member' }, { chatId: 'oc_other' }, { speaker: { ...speaker, id: 'ou_owner' } }]) {
+      expect(read(extra)).not.toHaveProperty('generatedReplyOwner');
+    }
   });
 
   it('channelToolScopeFor: 作用域钉在触发消息所在的 chat / 话题, 用户身份只认 Main 校验过的 speaker / owner', () => {

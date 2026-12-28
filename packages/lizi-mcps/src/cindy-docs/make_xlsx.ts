@@ -398,7 +398,7 @@ export function registerMakeXlsxTool(
         }
 
         const arrayBuffer = await workbook.xlsx.writeBuffer();
-        await commitDocsOutput(
+        const delivery = await commitDocsOutput(
           writeDocsOutput,
           root,
           prepared,
@@ -406,6 +406,7 @@ export function registerMakeXlsxTool(
           overwrite,
         );
         return okPayload({
+          ...delivery,
           ...describeOutput(root, abs, arrayBuffer.byteLength),
           format: 'xlsx',
           theme,

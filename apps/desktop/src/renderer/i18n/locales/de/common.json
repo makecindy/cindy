@@ -9436,6 +9436,10 @@
         "searchPlaceholderChannels": "Nach Kanalname suchen",
         "emptyLocal": "Noch keine Gruppe erfasst. Erwähne den Bot einmal in einer Gruppe, dann erscheint sie hier.",
         "emptyChannels": "Noch keine Kanäle freigegeben. Schalte zuerst unter Serverkanäle die Kanäle ein, in denen der Bot arbeitet.",
+        "generatedReplies": {
+          "label": "Neu erstellte Dokumente automatisch zurücksenden",
+          "hint": "Cindy darf auf die ursprüngliche Nachricht des Gruppenmitglieds mit Dokumenten antworten, die für diese Anfrage erstellt und geprüft wurden. Für andere Dateien gelten die bisherigen Berechtigungen."
+        },
         "topicVideos": {
           "label": "In Threads zitierte Videos empfangen",
           "hint": "Antworte in einem Thread dieser Gruppe auf ein Video und erwähne den Bot mit @, um das Video bevorzugt anzuhängen (bis 30 MB). Ein Video allein startet keine Aufgabe."

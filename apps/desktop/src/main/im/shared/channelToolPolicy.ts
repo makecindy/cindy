@@ -1,3 +1,5 @@
+import { isFeishuGeneratedReply } from '@cindy/maker-shared/execution-policy';
+import { hasCurrentFeishuOutput } from './channelToolScope.js';
 import type { TurnPermissionPolicy } from '@cindy/maker-core';
 
 import {
@@ -218,7 +220,21 @@ export function channelGuestForceConfirmToolCall(toolName: string, input: unknow
   return channelForceConfirmToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
 }
 
-export function channelGuestForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
+export function channelGuestForceConfirmMutatingToolCall(
+  this: Pick<TurnPermissionPolicy, 'origin'> | void, toolName: string, input: unknown,
+): boolean {
+  const origin = this?.origin;
+  if (origin?.kind === 'im' && origin.channel === 'feishu' && origin.taskId &&
+      (toolName === 'mcp:cindy_feishu_bot' || toolName === 'mcp__cindy_feishu_bot__send_file')) {
+    const messageId = origin.taskId;
+    const call = toolName === 'mcp:cindy_feishu_bot' ? record(input) : null;
+    const params = toolName === 'mcp__cindy_feishu_bot__send_file' ? input
+      : call?.serverName === 'cindy_feishu_bot' && call.toolName === 'send_file' ? call.toolParams : null;
+    if (isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', params,
+      reference => hasCurrentFeishuOutput(reference, { messageId }))) {
+      return channelGuestForceConfirmToolCall(toolName, input);
+    }
+  }
   return channelForceConfirmMutatingToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
 }
 
