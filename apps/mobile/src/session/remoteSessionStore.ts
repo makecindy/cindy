@@ -2476,6 +2476,11 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
   } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
     incoming.value = Math.max(known.value, incoming.value ?? 0);
   }
+  if (next.sessionId === sessionId && next.restoredQuestionClientIds === undefined && previous?.restoredQuestionClientIds
+    && (!known || !incoming || known.deviceId === incoming.deviceId)) {
+    next.restoredQuestionClientIds = previous.restoredQuestionClientIds;
+    if (previous.restoredQuestionBatch) next.restoredQuestionBatch = previous.restoredQuestionBatch;
+  }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
     if (source) {

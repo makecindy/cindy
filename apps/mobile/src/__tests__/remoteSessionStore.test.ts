@@ -9288,3 +9288,56 @@ describe('a task the computer still holds restored question cards for', () => {
     expect(remoteSessionStore.getSessionLiveActivity('restored')).toBeNull();
   });
 });
+
+describe('restored question cards in the input projection', () => {
+  beforeEach(() => remoteSessionStore.clear());
+  const base = { sessionId: 'restored', pendingQueue: [], clearBoundaryMs: null };
+  const push = (extra: Record<string, unknown>) =>
+    remoteSessionStore.setInputProjection('restored', { ...base, ...extra }, { deviceId: 'dev-1', connectionEpoch: 1 });
+  const reply = (extra: Record<string, unknown> = {}) => remoteSessionStore.setInputProjection('restored', { ...base, ...extra });
+  const cards = () => remoteSessionStore.getInputProjection('restored').restoredQuestionClientIds;
+  const show = () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('restored')]);
+
+  it('keeps the remaining cards when an answer is sent while the queue is paused and no later push arrives', () => {
+    show();
+    push({ queuePaused: true, restoredQuestionClientIds: ['q1', 'q2', 'q3'], restoredQuestionBatch: 'b1' });
+    push({ queuePaused: true, restoredQuestionClientIds: ['q2', 'q3'], restoredQuestionBatch: 'b1' });
+    reply({ queuePaused: true });
+    expect(cards()).toEqual(['q2', 'q3']);
+    expect(remoteSessionStore.getInputProjection('restored').restoredQuestionBatch).toBe('b1');
+    reply({ queuePaused: true, steeringQueueClientIds: [] });
+    expect(cards()).toEqual(['q2', 'q3']);
+  });
+
+  it('keeps the cards when a reply without them lands right after a push that carried them', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1', 'q2'], restoredQuestionBatch: 'b1' });
+    reply();
+    expect(cards()).toEqual(['q1', 'q2']);
+  });
+
+  it('does not bring back a card that a push removed before a late reply arrived', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1', 'q2'], restoredQuestionBatch: 'b1' });
+    push({ restoredQuestionClientIds: ['q2'], restoredQuestionBatch: 'b1' });
+    reply();
+    expect(cards()).toEqual(['q2']);
+  });
+
+  it('clears the cards when a push says none are left', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1'], restoredQuestionBatch: 'b1' });
+    push({ restoredQuestionClientIds: [] });
+    reply();
+    expect(cards()).toEqual([]);
+  });
+
+  it('does not carry cards across going offline', () => {
+    show();
+    push({ restoredQuestionClientIds: ['q1'], restoredQuestionBatch: 'b1' });
+    remoteSessionStore.markDeviceOffline('dev-1');
+    reply();
+    expect(cards()).toBeUndefined();
+  });
+});
+
