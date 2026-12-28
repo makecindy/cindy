@@ -1,3 +1,4 @@
+import { PI_SUBAGENT_HOOK_TIMEOUT_MS } from "./subagent-response.js";
 import { SNAPSHOT_TASK_ACTIONS } from '../shared/snapshot-checkout-text.js';
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
@@ -6504,7 +6505,7 @@ export default async function cindyBridge(piApi: any) {
     const serialized = JSON.stringify(wire);
     const frameBudget = ${MAX_JSONL_BUFFER_CHARS - 4096};
     if (serialized.length > frameBudget / 2 && JSON.stringify(serialized).length > frameBudget) throw new Error('Tool hook exceeds the transport frame budget');
-    const raw = await ctx.ui.input('cindy:tool-lifecycle', serialized, { timeout: 2_000 });
+    const raw = await ctx.ui.input('cindy:tool-lifecycle', serialized, { timeout: process.env.CINDY_PI_SUBAGENT_RUN_DIR ? ${PI_SUBAGENT_HOOK_TIMEOUT_MS} : 2_000 });
     const result = typeof raw === 'string' ? JSON.parse(raw) : null;
     if (!result || result.error) throw new Error('Tool hook failed');
     return result;

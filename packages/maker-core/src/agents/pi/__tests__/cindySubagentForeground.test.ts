@@ -19,7 +19,7 @@ const roots: string[] = [];
 const children = new Set<ChildProcess>();
 const require = createRequire(import.meta.url);
 
-async function fixture() {
+async function fixture(mixed = false) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-pi-subagent-foreground-'));
   roots.push(root);
   const configHome = path.join(root, 'pi-home');
@@ -62,6 +62,7 @@ async function fixture() {
   await writeFile(fakePi, `
 'use strict';
 let buffer = '';
+const replies = new Set();
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
   buffer += chunk;
@@ -79,8 +80,15 @@ process.stdin.on('data', (chunk) => {
         title: 'cindy:permission',
         placeholder: JSON.stringify({ toolName: 'write', input: { path: 'a.txt', content: 'x'.repeat(40_000) } }),
       }) + '\\n');
+      if (${mixed}) setTimeout(() => {
+        for (const title of ['cindy:tool-lifecycle', 'cindy:request-preferences']) {
+          process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'input', id: title, title, placeholder: '{}' }) + '\\n');
+        }
+      }, 250);
     }
+    if (command.type === 'extension_ui_response' && command.id.startsWith('cindy:') && command.value === '{}') replies.add(command.id);
     if (command.type === 'extension_ui_response' && command.id === 'approval-foreground') {
+      if (${mixed} && replies.size !== 2) process.exit(14);
       if (command.value !== 'allow') process.exit(13);
       process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: 'write' }) + '\\n');
       process.stdout.write(JSON.stringify({
@@ -150,10 +158,10 @@ afterEach(async () => {
 });
 
 describe('Cindy PI Subagent foreground durable path', () => {
-  it.skipIf(process.platform === 'win32')(
-    'waits for the runner and forwards Ask approval through the parent UI',
-    async () => {
-    const f = await fixture();
+  it.skipIf(process.platform === 'win32').each([false, true])(
+    'forwards foreground internal requests during an open permission prompt (mixed=%s)',
+    async mixed => {
+    const f = await fixture(mixed);
     const shellSettings = { shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PREFIX=ok\n' };
     await writeFile(path.join(f.configHome, 'settings.json'), JSON.stringify({ ...shellSettings,
       extensions: ['must-not-load'], apiKey: 'not-a-real-secret', compaction: { enabled: false } }));
@@ -198,7 +206,26 @@ describe('Cindy PI Subagent foreground durable path', () => {
       const extension = require(f.extensionFile).default as (pi: { registerTool: (tool: unknown) => void; appendEntry: () => void }) => Promise<void>;
       await extension({ registerTool: (tool) => Object.assign(registered, tool), appendEntry: vi.fn() });
       expect(registered.execute).toBeTypeOf('function');
-      const input = hostInput(f);
+      const host = hostInput(f);
+      const seen = new Set<string>();
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const input = vi.fn(async (title: string, body: string) => {
+        if (mixed && title === 'cindy:permission') {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([gate, new Promise(resolve => { timer = setTimeout(resolve, 2500); })]);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        if (title === 'cindy:tool-lifecycle' || title === 'cindy:request-preferences') {
+          seen.add(title);
+          if (seen.size === 2) setTimeout(release, 300);
+          return '{}';
+        }
+        return host(title, body);
+      });
       const progressFrames: Array<{ details?: { model?: unknown } }> = [];
       const result = await registered.execute!(
         'tool-foreground',
@@ -207,6 +234,7 @@ describe('Cindy PI Subagent foreground durable path', () => {
         (frame) => { progressFrames.push(frame as { details?: { model?: unknown } }); },
         { ui: { input }, sessionManager: { getBranch: () => [] } },
       );
+      if (mixed) expect(seen.size).toBe(2);
       expect(input).toHaveBeenCalledWith('cindy:permission', JSON.stringify({ toolName: 'write', input: { path: 'a.txt', content: 'x'.repeat(40_000) } }));
       expect(result.content[0].text).toContain(
         `foreground approved result:${expectedRouteToken}`,

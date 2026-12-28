@@ -1,3 +1,5 @@
+export const PI_SUBAGENT_HOOK_TIMEOUT_MS = 8_000;
+
 export function isPiInternalInput(title: unknown): title is 'cindy:tool-lifecycle' | 'cindy:model-request-control' | 'cindy:request-preferences' {
   return title === 'cindy:tool-lifecycle' || title === 'cindy:model-request-control' || title === 'cindy:request-preferences';
 }

@@ -4565,20 +4565,22 @@ export class PiAgent extends BaseAgent {
         },
       });
     };
+    const internalExpired = (subagent: boolean) => accountBoundaryTeardown
+      || (subagent ? closed && !detachedApprovalSupervisorActive : closed || piProcessExited || proc.isClosed);
     const internalContext = (subagent: boolean): PiInternalContext => ({
-      isPermissionContextClosed: () => closed || piProcessExited || proc.isClosed || accountBoundaryTeardown,
+      isPermissionContextClosed: () => internalExpired(subagent),
       isAccountBoundaryTornDown: () => accountBoundaryTeardown,
       readNativeFast: (provider, model) => !requestPrefsClosed && nativeFastEnabled &&
         fastModels.some(candidate => candidate.provider === provider && candidate.id === model),
       controlToolLifecycle: async input => {
-        if (remote || hosted || reviewMode || closed || accountBoundaryTeardown || !opts.sessionId) throw new Error('Tool hook control unavailable');
+        if (remote || hosted || reviewMode || internalExpired(subagent) || !opts.sessionId) throw new Error('Tool hook control unavailable');
         const result = await this.deps.toolLifecycleControl?.run(opts.sessionId, { ...input, engine: 'pi' });
-        if (closed || accountBoundaryTeardown) throw new Error('Tool hook control expired');
+        if (internalExpired(subagent)) throw new Error('Tool hook control expired');
         return result ?? {};
       },
       controlModelRequest: async input => {
         const control = activeModelRequestControl;
-        if (!control || closed || accountBoundaryTeardown) throw new Error('Model request control is unavailable');
+        if (!control || internalExpired(subagent)) throw new Error('Model request control is unavailable');
         const requestIdentity = !subagent && input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
         const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
         const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
@@ -4590,7 +4592,7 @@ export class PiAgent extends BaseAgent {
           ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
           ...(input.failure ? { failure: input.failure } : {}),
         });
-        if (control !== activeModelRequestControl || closed || accountBoundaryTeardown) throw new Error('Model request control expired');
+        if (control !== activeModelRequestControl || internalExpired(subagent)) throw new Error('Model request control expired');
         if (!subagent && result.skip) {
           if (ctx.pendingModelRequest === requestIdentity) ctx.pendingModelRequest = undefined;
           markPiHostAbortRequested(ctx);
@@ -4974,6 +4976,18 @@ export class PiAgent extends BaseAgent {
       const forget = (): void => { piSubagentApprovalDispatches.delete(dispatch); };
       dispatch.then(forget, forget);
     };
+    const dispatchPiSubagentRequests = (status: PiSubagentRunStatus): void => {
+      for (const task of status.tasks) {
+        if (task.pendingApproval) dispatchPiSubagentApproval(status, task);
+        if (!Array.isArray(task.pendingInternalRequests)) continue;
+        for (const request of task.pendingInternalRequests) {
+          if (request?.method === 'input' && typeof request.id === 'string' && isPiInternalInput(request.title)
+            && (!request.expiresAt || request.expiresAt > Date.now())) {
+            dispatchPiSubagentApproval(status, { ...task, pendingApproval: request });
+          }
+        }
+      }
+    };
     const refreshPiSubagentRuns = async (): Promise<void> => {
       if (closed || piSubagentRefreshInFlight) return;
       const generation = piSubagentRefreshGeneration;
@@ -4998,7 +5012,7 @@ export class PiAgent extends BaseAgent {
           });
           emitDetachedPiSubagentUsage(status);
           emitPiSubagentStatus(status);
-          for (const task of status.tasks) dispatchPiSubagentApproval(status, task);
+          dispatchPiSubagentRequests(status);
         }
         const missing = [...piSubagentStatuses].filter(([, status]) => !seenRunIds.has(status.runId));
         if (missing.length > 0) {
@@ -5397,7 +5411,7 @@ export class PiAgent extends BaseAgent {
           settleInitialInspection();
           if (localSubagentSupported && !leaseDisposed) {
             for (const status of inspected.activeStatuses) {
-              for (const task of status.tasks) dispatchPiSubagentApproval(status, task);
+              dispatchPiSubagentRequests(status);
             }
           }
           if (

@@ -1,4 +1,4 @@
-import { piSubagentInputResponse } from './subagent-response.js';
+import { isPiInternalInput, piSubagentInputResponse } from './subagent-response.js';
 import { commonObservedThinking, PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { PI_GLOBAL_CONTEXT_FILE_NAMES } from './global-context.js';
 
@@ -728,6 +728,7 @@ async function managementResult(params, ctx, signal, delivery) {
   return writeDurableControl(status, action, message, childId, signal);
 }
 
+const isInternalInput = ${isPiInternalInput.toString()};
 const inputResponse = ${piSubagentInputResponse.toString()};
 
 function writeApprovalControl(runDir, childId, approvalId, response) {
@@ -744,94 +745,110 @@ function writeApprovalControl(runDir, childId, approvalId, response) {
 async function waitForDurableRun(launched, signal, ctx, onStatus) {
   const handledApprovals = new Set();
   const approvalDecisions = new Map();
+  const inFlight = new Set();
+  function offer(task, approval) {
+    if (typeof approval.id !== 'string' || (approval.expiresAt && approval.expiresAt <= Date.now())) return;
+    const key = String(task.childId) + ':' + approval.id;
+    if (handledApprovals.has(key) || inFlight.has(key)) return;
+    inFlight.add(key);
+    void respond(task, approval, key).finally(() => inFlight.delete(key));
+  }
+  async function respond(task, approval, key) {
+    let response = approvalDecisions.get(key);
+    if (response === undefined) {
+      response = approval.method === 'input' ? 'system-deny' : false;
+      try {
+        if (approval.method === 'input' && ctx && ctx.ui && typeof ctx.ui.input === 'function') {
+          const value = await ctx.ui.input(
+            approval.title || 'cindy:permission',
+            approval.placeholder || '{}',
+          );
+          response = inputResponse(approval.title, typeof value === 'string' ? value : '');
+        } else if (approval.method === 'confirm' && ctx && ctx.ui && typeof ctx.ui.confirm === 'function') {
+          response = await ctx.ui.confirm(
+            approval.title || 'cindy:permission',
+            approval.message || '{}',
+          );
+        }
+      } catch (err) {
+        response = approval.method === 'input' ? 'system-deny' : false;
+      }
+      approvalDecisions.set(key, response);
+    }
+    if (stopWritten || (approval.expiresAt && approval.expiresAt <= Date.now())) return;
+    try {
+      writeApprovalControl(launched.runDir, String(task.childId), approval.id, response);
+      handledApprovals.add(key);
+      approvalDecisions.delete(key);
+    } catch (err) {
+    }
+  }
   let stopWritten = false;
   let stopDeadline = 0;
   let nextHostPoll = 0;
-  for (;;) {
-    let status;
-    try { status = JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8')); } catch (err) { status = null; }
-    if (signal && signal.aborted && !stopWritten) {
-      stopWritten = true;
-      // Abort must be bounded exactly like the run deadline is. Without its own
-      // grace window this branch consumed the single stopWritten latch, the
-      // deadline branch below could then never arm one, and a runner that never
-      // consumes the control file left this loop polling forever — the parent
-      // turn could not finish cancelling.
-      stopDeadline = Date.now() + STOP_GRACE_MS;
-      writeControlRequest(launched.runDir, { action: 'stop' });
-    }
-    if (status) {
-      onStatus(status);
-      for (const task of Array.isArray(status.tasks) ? status.tasks : []) {
-        const approval = task && task.pendingApproval;
-        if (!approval || typeof approval.id !== 'string') continue;
-        const key = String(task.childId) + ':' + approval.id;
-        if (handledApprovals.has(key)) continue;
-        let response = approvalDecisions.get(key);
-        if (response === undefined) {
-          response = approval.method === 'input' ? 'system-deny' : false;
-          try {
-            if (approval.method === 'input' && ctx && ctx.ui && typeof ctx.ui.input === 'function') {
-              const value = await ctx.ui.input(
-                approval.title || 'cindy:permission',
-                approval.placeholder || '{}',
-              );
-              response = inputResponse(approval.title, typeof value === 'string' ? value : '');
-            } else if (approval.method === 'confirm' && ctx && ctx.ui && typeof ctx.ui.confirm === 'function') {
-              response = await ctx.ui.confirm(
-                approval.title || 'cindy:permission',
-                approval.message || '{}',
-              );
+  return wait().finally(() => { stopWritten = true; });
+  async function wait() {
+    for (;;) {
+      let status;
+      try { status = JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8')); } catch (err) { status = null; }
+      if (signal && signal.aborted && !stopWritten) {
+        stopWritten = true;
+        // Abort must be bounded exactly like the run deadline is. Without its own
+        // grace window this branch consumed the single stopWritten latch, the
+        // deadline branch below could then never arm one, and a runner that never
+        // consumes the control file left this loop polling forever — the parent
+        // turn could not finish cancelling.
+        stopDeadline = Date.now() + STOP_GRACE_MS;
+        writeControlRequest(launched.runDir, { action: 'stop' });
+      }
+      if (status) {
+        onStatus(status);
+        for (const task of Array.isArray(status.tasks) ? status.tasks : []) {
+          if (!task) continue;
+          if (task.pendingApproval) offer(task, task.pendingApproval);
+          if (Array.isArray(task.pendingInternalRequests)) {
+            for (const request of task.pendingInternalRequests) {
+              if (request && request.method === 'input' && isInternalInput(request.title)) offer(task, request);
             }
-          } catch (err) {
-            response = approval.method === 'input' ? 'system-deny' : false;
           }
-          approvalDecisions.set(key, response);
         }
+        if (status.state === 'completed' || status.state === 'failed' || status.state === 'stopped') return status;
+      }
+      if (Date.now() >= nextHostPoll) {
+        nextHostPoll = Date.now() + 1000;
         try {
-          writeApprovalControl(launched.runDir, String(task.childId), approval.id, response);
-          handledApprovals.add(key);
-          approvalDecisions.delete(key);
+          await requestRunnerControl(ctx, 'status', launched.runId);
         } catch (err) {
-          /* Retry mailbox delivery without asking the user a second time. */
-        }
-      }
-      if (status.state === 'completed' || status.state === 'failed' || status.state === 'stopped') return status;
-    }
-    if (Date.now() >= nextHostPoll) {
-      nextHostPoll = Date.now() + 1000;
-      try {
-        await requestRunnerControl(ctx, 'status', launched.runId);
-      } catch (err) {
-        if (err && err.runnerExited) {
-          let latest = null;
-          try { latest = JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8')); } catch (readErr) { latest = null; }
-          if (latest && (latest.state === 'completed' || latest.state === 'failed' || latest.state === 'stopped')) {
-            onStatus(latest);
-            return latest;
+          if (err && err.runnerExited) {
+            let latest = null;
+            try { latest = JSON.parse(readFileSync(join(launched.runDir, 'status.json'), 'utf8')); } catch (readErr) { latest = null; }
+            if (latest && (latest.state === 'completed' || latest.state === 'failed' || latest.state === 'stopped')) {
+              onStatus(latest);
+              return latest;
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            return launched.failureStatus(message);
           }
-          const message = err instanceof Error ? err.message : String(err);
-          return launched.failureStatus(message);
         }
       }
+      if (Date.now() >= launched.deadlineAt && !stopWritten) {
+        stopWritten = true;
+        stopDeadline = Date.now() + STOP_GRACE_MS;
+        writeControlRequest(launched.runDir, { action: 'stop' });
+      } else if (stopDeadline > 0 && Date.now() >= stopDeadline) {
+        const message = signal && signal.aborted
+          ? 'Durable runner did not acknowledge the cancellation before its stop deadline.'
+          : 'Durable runner did not publish a terminal status before its deadline.';
+        // Reporting "stopped" while the runner keeps working is the real damage:
+        // the caller tells the user the task is over and the durable record hides
+        // the stop control, but the detached children go on editing the workspace
+        // and spending tokens for up to the run's own 24h bound. Terminate for
+        // real first, then synthesise the terminal status.
+        await launched.terminate(message);
+        return launched.failureStatus(message);
+      }
+      await new Promise(function (resolve) { setTimeout(resolve, 100); });
     }
-    if (Date.now() >= launched.deadlineAt && !stopWritten) {
-      stopWritten = true;
-      stopDeadline = Date.now() + STOP_GRACE_MS;
-      writeControlRequest(launched.runDir, { action: 'stop' });
-    } else if (stopDeadline > 0 && Date.now() >= stopDeadline) {
-      const message = signal && signal.aborted
-        ? 'Durable runner did not acknowledge the cancellation before its stop deadline.'
-        : 'Durable runner did not publish a terminal status before its deadline.';
-      // Reporting "stopped" while the runner keeps working is the real damage:
-      // the caller tells the user the task is over and the durable record hides
-      // the stop control, but the detached children go on editing the workspace
-      // and spending tokens for up to the run's own 24h bound. Terminate for
-      // real first, then synthesise the terminal status.
-      await launched.terminate(message);
-      return launched.failureStatus(message);
-    }
-    await new Promise(function (resolve) { setTimeout(resolve, 100); });
   }
 }
 

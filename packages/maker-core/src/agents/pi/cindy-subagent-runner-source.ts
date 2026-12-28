@@ -1,4 +1,4 @@
-import { isPiInternalInput, piSubagentInputResponse } from './subagent-response.js';
+import { PI_SUBAGENT_HOOK_TIMEOUT_MS, isPiInternalInput, piSubagentInputResponse } from './subagent-response.js';
 import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
 import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
@@ -343,12 +343,6 @@ function main() {
       resultReady: false,
       outputTruncated: false,
       error: undefined,
-      // Approval requests this child is still waiting on, oldest first. The
-      // status projection publishes only the head (the Host protocol stays one
-      // request at a time), but every entry here must be answered: a newer
-      // request must never displace an earlier unanswered one. That overwrite
-      // is exactly how a child used to wait forever on its first parallel tool
-      // call while the Host only ever saw the second.
       pendingApprovals: [],
       pendingControls: [],
       stopRequested: false,
@@ -415,6 +409,25 @@ function main() {
     }
   })();
 
+  function publishedRequests(task) {
+    let remaining = approvalBudgetBytes;
+    const pendingInternalRequests = [];
+    let pendingApproval;
+    for (const request of task.pendingApprovals) {
+      if (!isInternalInput(request.title)) {
+        if (!pendingApproval) pendingApproval = request;
+        continue;
+      }
+      const bytes = Buffer.byteLength(JSON.stringify(request)) + 1;
+      if (bytes > remaining) continue;
+      pendingInternalRequests.push(request);
+      remaining -= bytes;
+    }
+    if (!pendingInternalRequests.length) return { pendingApproval };
+    if (pendingApproval && Buffer.byteLength(JSON.stringify(pendingApproval)) > remaining) pendingApproval = undefined;
+    return { pendingApproval, pendingInternalRequests };
+  }
+
   function statusPayload() {
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
     let toolUses = 0;
@@ -475,10 +488,7 @@ function main() {
           resultReady: task.resultReady,
           outputTruncated: task.outputTruncated || undefined,
           error: task.error,
-          // Only the oldest unanswered request is published so the status
-          // schema and every consumer stay unchanged; the runner holds the rest
-          // of the queue and promotes the next entry as answers arrive.
-          pendingApproval: task.pendingApprovals.length > 0 ? task.pendingApprovals[0] : undefined,
+          ...publishedRequests(task),
           startedAt: task.startedAt,
           endedAt: task.endedAt,
         };
@@ -766,6 +776,16 @@ function main() {
   }
 
   function pollControl() {
+    const now = Date.now();
+    for (const task of tasks) {
+      for (let i = task.pendingApprovals.length - 1; i >= 0; i--) {
+        const request = task.pendingApprovals[i];
+        if (!request.expiresAt || request.expiresAt > now) continue;
+        task.pendingApprovals.splice(i, 1);
+        send(task, { type: 'extension_ui_response', id: request.id, value: JSON.stringify({ error: 'Internal request expired' }) });
+        scheduleStatus();
+      }
+    }
     try {
       const legacyControl = readJson(controlPath);
       const legacyRequestId = legacyControl && typeof legacyControl.requestId === 'string'
@@ -1096,6 +1116,14 @@ function main() {
             placeholder: typeof event.placeholder === 'string' ? event.placeholder.slice(0, 32000) : undefined,
           };
           if (payload !== undefined) pending[payloadKey] = payload;
+          if (isInternalInput(pending.title)) {
+            if (pending.title === 'cindy:tool-lifecycle') pending.expiresAt = Date.now() + ${PI_SUBAGENT_HOOK_TIMEOUT_MS};
+            if (pending.title === 'cindy:request-preferences') pending.expiresAt = Date.now() + 5000;
+            if (Buffer.byteLength(JSON.stringify(pending)) + 1 > approvalBudgetBytes) {
+              send(task, { type: 'extension_ui_response', id: pending.id, value: JSON.stringify({ error: 'Internal request too large' }) });
+              return;
+            }
+          }
           // Parallel tool calls raise their approvals in the same turn, so a
           // single replacement slot silently orphaned every request but the
           // last. Queue them instead; the child is blocked on all of them.

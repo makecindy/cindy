@@ -143,6 +143,15 @@ export interface PiSubagentUsageSegmentStatus {
   requestedAt?: number;
 }
 
+interface PiSubagentRequest {
+  id: string;
+  method: string;
+  title?: string;
+  message?: string;
+  placeholder?: string;
+  expiresAt?: number;
+}
+
 export interface PiSubagentTaskStatus {
   childId: string;
   sessionId: string;
@@ -166,13 +175,8 @@ export interface PiSubagentTaskStatus {
   outputTruncated?: boolean;
   resultReady?: boolean;
   error?: string;
-  pendingApproval?: {
-    id: string;
-    method: string;
-    title?: string;
-    message?: string;
-    placeholder?: string;
-  };
+  pendingApproval?: PiSubagentRequest;
+  pendingInternalRequests?: PiSubagentRequest[];
   startedAt?: number;
   endedAt?: number;
 }
@@ -1754,9 +1758,10 @@ export async function controlPiSubagentRuns(
     },
   );
   const written = await Promise.all(runs.map(async (run) => {
-    const pending = action === 'approval' ? run.tasks.find(task =>
-      (!options.childId || task.childId === options.childId) && task.pendingApproval?.id === options.approvalId,
-    )?.pendingApproval : undefined;
+    const pending = action === 'approval' ? run.tasks
+      .filter(task => !options.childId || task.childId === options.childId)
+      .flatMap(task => [task.pendingApproval, ...(Array.isArray(task.pendingInternalRequests) ? task.pendingInternalRequests : [])])
+      .find(request => request?.id === options.approvalId) : undefined;
     if (action === 'approval' && !pending) return null;
     const response = pending && typeof options.value === 'string'
       ? { ...options, value: piSubagentInputResponse(pending.title, options.value) } : options;

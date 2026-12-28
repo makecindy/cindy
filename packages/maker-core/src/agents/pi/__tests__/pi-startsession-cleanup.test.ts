@@ -1877,6 +1877,64 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     await closeWithoutPolls(handle.close());
   });
 
+  it('answers five result hooks and preferences while background permission is pending', async () => {
+    useFakePollClock();
+    const status = pendingSubagentRun({ toolName: 'write', input: { path: 'a.txt' } });
+    const hooks = Array.from({ length: 5 }, (_, i) => lifecycleHook(JSON.stringify({
+      phase: 'result', toolName: 'read', toolCallId: String(i), input: {}, result: {},
+    }), 'result-' + i));
+    status.tasks[0]!.pendingInternalRequests = [...hooks,
+      { ...toolBeforeHook, id: 'prefs', title: 'cindy:request-preferences', placeholder: '{"model":"m","provider":"p"}' }];
+    let ready = false;
+    mockRunDiscovery().mockImplementation(async () => ready ? [status] : []);
+    const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
+    const run = vi.fn(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      return {};
+    });
+    const handle = await new PiAgent(buildDeps({ toolLifecycleControl: { enabled: () => true, run } })).startSession(opts());
+    let allow!: () => void;
+    const resolver = vi.fn(() => new Promise<{ kind: 'permission'; behavior: 'allow' }>(resolve => {
+      allow = () => resolve({ kind: 'permission', behavior: 'allow' });
+    }));
+    handle.setInteractionResolver(resolver);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(run).toHaveBeenCalledTimes(5);
+    expect(control.mock.calls.map(call => call[3]?.value).sort()).toEqual(['{"fast":false}', ...hooks.map(() => '{}')].sort());
+    expect(resolver).toHaveBeenCalledOnce();
+    allow();
+    await pollUntil(() => expect(control.mock.calls.at(-1)?.[3]).toMatchObject({ confirmed: true }));
+    await closeWithoutPolls(handle.close());
+  });
+
+  it('runs detached hooks after navigation and fences replies at account teardown', async () => {
+    useFakePollClock();
+    const status = pendingSubagentRun({});
+    const task = status.tasks[0]!;
+    delete task.pendingApproval;
+    mockRunDiscovery().mockResolvedValue([status]);
+    vi.spyOn(piSubagentRuns, 'countPiSubagentRunDirectories').mockResolvedValue(1);
+    vi.spyOn(piSubagentRuns, 'stopPiSubagentRunsForAccountBoundary').mockResolvedValue(true);
+    const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
+    const verdicts = [{}, { decision: 'deny' as const }, { input: { path: 'new.txt' } }];
+    let release!: () => void;
+    const run = vi.fn(async (_sid: string, event: { toolCallId: string }) =>
+      verdicts[Number(event.toolCallId)] ?? new Promise<Record<string, never>>(resolve => { release = () => resolve({}); }));
+    const handle = await new PiAgent(buildDeps({ toolLifecycleControl: { enabled: () => true, run } })).startSession(opts());
+    await closeWithoutPolls(handle.close({ reason: 'navigation' }));
+    task.pendingInternalRequests = Array.from({ length: 4 }, (_, i) => lifecycleHook(JSON.stringify({
+      phase: 'call', toolName: 'read', input: {}, toolCallId: String(i),
+    }), 'hook-' + i));
+    await pollUntil(() => expect(run).toHaveBeenCalledTimes(4));
+    await pollUntil(() => expect(control).toHaveBeenCalledTimes(3));
+    expect(control.mock.calls.map(call => call[3]?.value).sort()).toEqual(verdicts.map(v => JSON.stringify(v)).sort());
+    const closing = handle.close({ reason: 'account-boundary' });
+    release();
+    await closeWithoutPolls(closing);
+    expect(control).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps durable Subagent hooks out of Auto-review', async () => {
     useFakePollClock();
     const runId = '123e4567-e89b-42d3-a456-42661417409c';

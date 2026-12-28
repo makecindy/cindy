@@ -1543,6 +1543,35 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
+  it('expires unanswered child hooks and clears the pending batch', { timeout: 15000 }, async () => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle', timeoutMs: 12000,
+    });
+    const request = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests?.[0] ?? null);
+    expect(request.expiresAt).toBeGreaterThan(Date.now());
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: 'approval-1', value: '{"error":"Internal request expired"}',
+    });
+    expect((await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingInternalRequests).toBeUndefined();
+  });
+
+  it('publishes complete internal requests in batches within the shared budget', async () => {
+    const approvalPayload = { phase: 'result', toolName: 'read', input: {}, result: 'x'.repeat(280000) };
+    const fixture = await makeFixture({ approvalIds: ['one', 'two'], approvalTitle: 'cindy:tool-lifecycle', approvalMethod: 'input', approvalPayload });
+    for (const id of ['one', 'two']) {
+      const task = await waitFor(async () => {
+        const t = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+        return t?.pendingInternalRequests?.[0]?.id === id || t?.pendingApproval ? t : null;
+      });
+      expect(task.pendingApproval?.id).toBeUndefined();
+      expect(task.pendingInternalRequests).toHaveLength(1);
+      expect(task.pendingInternalRequests![0]!.placeholder === JSON.stringify(approvalPayload)).toBe(true);
+      expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: id, value: '{}' })).toBe(1);
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
   it('rejects oversized tool hooks without publishing a partial request', async () => {
     const fixture = await makeFixture({
       approval: true, approvalMethod: 'input', approvalTitle: 'cindy:tool-lifecycle',
@@ -1562,7 +1591,10 @@ describe('Cindy durable PI Subagent runner', () => {
   ] as const)('finishes a bounded mailbox reply for %s (#%#)', async (approvalTitle, value, valid) => {
     const approvalPayload = { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
     const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle, approvalPayload });
-    const pending = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingApproval ?? null);
+    const pending = await waitFor(async () => {
+      const task = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];
+      return task?.pendingApproval ?? task?.pendingInternalRequests?.[0] ?? null;
+    });
     expect(pending.placeholder === JSON.stringify(approvalPayload)).toBe(true);
     await expect(controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: pending.id, value })).resolves.toBe(1);
     await waitForClose(fixture.child, fixture.stderr);
