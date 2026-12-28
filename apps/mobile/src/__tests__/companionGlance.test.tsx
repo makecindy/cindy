@@ -17,6 +17,8 @@ vi.mock('react-native', () => ({
   Pressable: ({ children, testID, accessibilityLabel, accessibilityState, onPress, disabled }: any) => createElement('button',
     { 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, onClick: onPress, disabled }, children),
 }));
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => createElement('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => createElement('span', null, children) }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: () => null }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));

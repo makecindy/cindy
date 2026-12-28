@@ -120,6 +120,7 @@ describe('card click lifecycle', () => {
   it('keeps a slow click locked with its processing text, then reports it unconfirmed instead of reverting', async () => {
     const { tracker, dispatcher, sendToGhost, changes, lastClickId } = setup();
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
+    expect(tracker.hasPendingForGhost('github')).toBe(true);
     expect(lastClickId()).toMatch(/^click\d{6}$/);
     expect(tracker.view('call')).toMatchObject({ actionId: 'pr:publish', label: 'Publishing…', phase: 'pending' });
 
@@ -130,6 +131,7 @@ describe('card click lifecycle', () => {
 
     vi.advanceTimersByTime(37_000);
     expect(tracker.view('call')?.phase).toBe('unconfirmed');
+    expect(tracker.hasPendingForGhost('github')).toBe(false);
     expect(changes.map(c => c.pending?.phase ?? null)).toEqual(['pending', 'slow', 'unconfirmed']);
     expect(await dispatcher.dispatch('call', 'pr:publish')).toEqual({ ok: true });
   });

@@ -22,9 +22,7 @@ export function NewSessionLayout({
   const pane = useSessionPaneLayout();
   const { colors } = useTheme();
   const runNavigation = useCallback(
-    (action: () => void) => {
-      if (!creatingRef.current) action();
-    },
+    (action: () => boolean | void) => creatingRef.current ? false : action(),
     [creatingRef],
   );
   const viewport = useMemo(

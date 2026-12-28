@@ -12,6 +12,7 @@ vi.mock('html-to-image', () => ({
   toBlob: htmlToImageMocks.toBlob,
 }));
 
+import { PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import {
   EXPORT_MAX_EDGE_PX,
   EXPORT_MAX_OUTPUT_PIXELS,
@@ -23,8 +24,21 @@ import {
   domToPngBlob,
   parseSvgIntrinsicSize,
   resolveExportBackground,
+  svgToBlob,
   svgToPngBlob,
 } from '@/lib/rasterizeToImage';
+
+it('keeps an explicit SVG background ahead of the preview fallback', async () => {
+  const preview = document.createElement('div');
+  preview.style.backgroundColor = 'black';
+  const source = `<svg ${PREVIEW_BACKGROUND_ATTR}="" style="background: ivory" viewBox="-10 -5 50 20"><text>Q &amp; A</text></svg>`;
+  const blob = svgToBlob(source, preview);
+  const saved = new DOMParser().parseFromString(await blob.text(), 'image/svg+xml');
+  const svg = saved.querySelector('svg')!;
+  expect(svg.style.backgroundColor).toBe('ivory');
+  expect(svg.hasAttribute(PREVIEW_BACKGROUND_ATTR)).toBe(false);
+  expect(svg.querySelector('text')?.textContent).toBe('Q & A');
+});
 
 describe('svgToPngBlob XML contract', () => {
   afterEach(() => {
