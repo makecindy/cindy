@@ -3,6 +3,7 @@ import {
   attachmentExtension,
   isDangerousAttachmentName,
 } from '../../shared/attachmentSafety';
+import type { FileTransferObserver } from './fileTransferProgress';
 import { toast } from './toast';
 import { fetchChatFileWithToasts } from './remoteFileOpen';
 import { isRemoteFileOrigin, type SessionFileOrigin } from './sessionFileOrigin';
@@ -25,6 +26,7 @@ export interface ChatAttachmentSaveDeps {
     origin: Exclude<SessionFileOrigin, { kind: 'local' }>,
     workingDir: string,
     sourcePath: string,
+    observer?: FileTransferObserver,
   ): Promise<string | null>;
   saveAs(params: { sourcePath: string; suggestedName: string }): Promise<SaveResult>;
   success(message: string): void;
@@ -32,11 +34,22 @@ export interface ChatAttachmentSaveDeps {
   error(message: string): void;
 }
 
+export function isDowngradedBinCacheAttachment(file: ChatAttachmentFile): boolean {
+  return attachmentExtension(file.path) === '.bin' && attachmentExtension(file.name) !== '.bin';
+}
+
+export function isChatFileRevealCandidate(
+  origin: SessionFileOrigin,
+  file: ChatAttachmentFile,
+): boolean {
+  return !isRemoteFileOrigin(origin) && Boolean(file.path) && !isDowngradedBinCacheAttachment(file);
+}
+
 export function isSafetyDowngradedAttachment(file: ChatAttachmentFile): boolean {
   return (
     isDangerousAttachmentName(file.name) ||
     isDangerousAttachmentName(file.path) ||
-    (attachmentExtension(file.path) === '.bin' && attachmentExtension(file.name) !== '.bin')
+    isDowngradedBinCacheAttachment(file)
   );
 }
 
@@ -73,9 +86,12 @@ export async function saveChatAttachmentWithToasts(
   ctx: { origin: SessionFileOrigin; workingDir: string },
   file: ChatAttachmentFile,
   deps: ChatAttachmentSaveDeps = defaultDeps(),
+  observer?: FileTransferObserver,
 ): Promise<'saved' | 'canceled' | 'failed'> {
   let sourcePath = isRemoteFileOrigin(ctx.origin)
-    ? await deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path)
+    ? await (observer
+      ? deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path, observer)
+      : deps.fetchRemoteFile(ctx.origin, ctx.workingDir, file.path))
     : file.path;
   if (!sourcePath) return 'failed';
   let stagedForSave: string | null = null;

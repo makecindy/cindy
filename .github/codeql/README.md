@@ -12,7 +12,7 @@
    node scripts/get-release-ready-commit.mjs --default-setup --min-sha "$MIN_SHA"
    ```
 
-2. 退出码非零时停止，不回退到 main。成功时 stdout 是一行 JSON。查看 `sha`、查询时的 `mainSha`、落后数 `behind`、缺少的主线提交列表 `missing` 和 `runUrl`。提交标题仅供展示，不能拼进 shell。明确确认缺少的改动可以延后，并按渠道策略防止重发或回退。有指定版本时直接传 `--sha`，扫描没完成就等待，绝不另选。
+2. 退出码非零时停止，不回退到 main。成功时 stdout 是一行 JSON。查看 `sha`、查询时的 `mainSha`、落后数 `behind`、缺少的主线提交列表 `missing` 和 `runUrl`。提交标题仅供展示，不能拼进 shell。明确确认缺少的改动可以延后，并按渠道策略防止重发或回退。有指定版本时直接传 `--sha`，扫描没完成就等待，绝不另选。指定提交的扫描若在排队时被更新的推送替换，运行会显示为已取消，需在 Actions 中重新运行该次扫描。只要求包含某个修复时，用 `--min-sha` 选择包含它的更新候选。
 3. 锁定完整 SHA。打包、测试、漏洞判定、签名、打标签和发布均使用同一份源码。正式放行前用固定版本的脚本复核，在 Advanced Setup 下运行以下命令。
 
    ```sh
@@ -32,13 +32,13 @@
 
 ## 覆盖范围
 
-每次 main 推送独立运行，PR 仅取消同一个 PR 的过时任务。日常 JS/TS 排除列明的测试与预览文件，保留运行时代码、默认查询和 SARIF 上传，关闭 JS/TS 数据库上传。每周日北京时间 03:23 计划运行一次不带路径排除的扫描，结果单独分类。
+main 推送同一时间只运行一组扫描，不取消正在运行的，排队中的只保留最新一次，中间提交的改动由后一次扫描覆盖。PR 仅取消同一个 PR 的过时任务。日常 JS/TS 排除列明的测试与预览文件，保留运行时代码、默认查询和 SARIF 上传，关闭 JS/TS 数据库上传。每周日北京时间 03:23 计划运行一次不带路径排除的扫描，结果单独分类。
 
-上面的 Advanced 工作流对 Java 使用免构建模式。[该模式不分析 Kotlin](https://docs.github.com/en/code-security/reference/code-scanning/codeql/build-options-for-compiled-languages)，周扫也有此限制。
+Advanced 工作流和周扫对 Java/Kotlin 使用自动构建，与 Default Setup 共用下述构建入口。不要改回免构建模式，[该模式不分析 Kotlin](https://docs.github.com/en/code-security/reference/code-scanning/codeql/build-options-for-compiled-languages)。
 
-## 默认扫描的 Java 和 Kotlin 构建
+## Java 和 Kotlin 构建
 
-Default Setup 检测到 Kotlin 后会自动寻找构建入口。[codeql/build.xml](../../codeql/build.xml) 供 GitHub 的 Java/Kotlin 自动构建调用。只在全新的 Linux CI 检出上执行 `ant -f codeql/build.xml`，需要 Node.js、JDK 17、curl、unzip 和 Android SDK。脚本会安装锁定的移动端依赖并用 Expo 生成 Android 工程，已有 Android 工程时会停止。
+CodeQL 自动构建会寻找构建入口。[codeql/build.xml](../../codeql/build.xml) 供 Default Setup 和 Advanced 工作流的 Java/Kotlin 自动构建调用。只在全新的 Linux CI 检出上执行 `ant -f codeql/build.xml`，需要 Node.js、JDK 17、curl、unzip 和 Android SDK。脚本会安装锁定的移动端依赖并用 Expo 生成 Android 工程，已有 Android 工程时会停止。
 
 Kotlin 测试样例用脚本里锁定版本和 SHA-256 的官方 Kotlin 编译器编译，不用运行器自带的 `kotlinc`。运行器镜像升级后自带版本可能超出 CodeQL 支持的范围，自动构建会报 `kotlin-version-too-new` 并失败。升级编译器时同时修改版本和校验和，版本须低于 CodeQL 当前支持的上限（CodeQL 2.27.7 为 2.4.30），并与移动端 Gradle 使用的 Kotlin 版本保持一致。
 

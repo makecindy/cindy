@@ -49,6 +49,23 @@ function expectSurvivesRichVector(result: Extract<SvgToRichVectorResult, { ok: t
 }
 
 describe('svgToRichVector — samples models draw', () => {
+  it('converts equivalent CSS HSL angle units to the same color', () => {
+    const source = (color: string) => `<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="${color}"/></svg>`;
+    const colors = [
+      'hsl(180deg 100% 50%)',
+      'hsl(0.5turn 100% 50%)',
+      'hsl(200grad 100% 50%)',
+      'hsl(3.141592653589793rad 100% 50%)',
+      'hsl(-180deg 100% 50%)',
+      'hsl(180 100% 50%)',
+      'HSL(180DEG 100% 50%)',
+      'hsla(0.5turn 100% 50% / 50%)',
+    ];
+    const results = colors.map((color) => converted(source(color)).shapes[0]);
+    expect(results.slice(0, 7).map((shape) => shape.fill)).toEqual(Array(7).fill('#00ffff'));
+    expect(results[7]).toMatchObject({ fill: '#00ffff', fillOpacity: 0.5 });
+  });
+
   it('converts a flowchart with arrowheads on lines and paths', () => {
     const result = converted(samples.flowchartWithArrows);
     expectSurvivesRichVector(result);

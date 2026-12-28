@@ -986,7 +986,7 @@ describe('bot im connection runtime', () => {
     expect(h.sent).toEqual([]);
     await removeBotImConnectionsForBot('bot-mia');
     expect(h.drainWechat).toHaveBeenCalledTimes(2);
-    expect(readWechatChannelSettings()).toEqual({ version: 1, workingDir: before.workingDir, workingDirAvailable: true });
+    expect(readWechatChannelSettings()).toEqual({ version: 1, workingDir: before.workingDir, syncDesktopReplies: false, workingDirAvailable: true });
     expect(h.secrets).toEqual(secrets);
     expect(h.sent).toEqual([{ channel: 'wechatBot:channel-settings-changed', payload: readWechatChannelSettings() }]);
   });

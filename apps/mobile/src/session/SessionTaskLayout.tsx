@@ -534,7 +534,7 @@ export function SessionTaskLayout({ children }: {
           onSelectSession={selectSession}
           runNavigation={runSidebarNavigation}
           persistent={paneLayout.persistent}
-          open={paneLayout.persistent}
+          open={paneLayout.persistent && !paneLayout.sidebarCollapsed}
           width={paneLayout.sidebarWidth}
         />
       }>
@@ -548,6 +548,8 @@ export function SessionTaskLayout({ children }: {
             deviceName={companionTargetDeviceName}
             botId={companionHomeTarget.botId}
             onBack={goBack}
+            sessionEntry={readRouteParam(params.sessionEntry) ?? undefined}
+            taskListEntry={readRouteParam(params.taskListEntry) ?? undefined}
             onResolved={(canonicalSessionId) => setResolvedCanonical({
               scope: companionLookupScope,
               sessionId: canonicalSessionId,

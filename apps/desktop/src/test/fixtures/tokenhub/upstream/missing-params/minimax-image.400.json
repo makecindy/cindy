@@ -1,0 +1,7 @@
+{
+  "base_resp": {
+    "status_code": 2013,
+    "status_msg": "Input Prompt and ImageUrl is empty."
+  },
+  "request_id": "00000000-0000-4000-8000-000000000019"
+}

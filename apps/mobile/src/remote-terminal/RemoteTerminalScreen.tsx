@@ -200,6 +200,7 @@ export default function RemoteTerminalScreen() {
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [secureInput, setSecureInput] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  const pendingRestart = useRef<symbol | null>(null);
   const [autoFollow, setAutoFollow] = useState(true);
 
   const bufferRef = useRef<AnsiTerminalBuffer>(new AnsiTerminalBuffer({ cols: 80 }));
@@ -207,6 +208,9 @@ export default function RemoteTerminalScreen() {
     bufferRef.current.snapshot(),
   );
 
+  const inputEpochRef = useRef(0);
+  const deviceIdRef = useRef(deviceId);
+  deviceIdRef.current = deviceId;
   const sessionIdRef = useRef<string | null>(null);
   const generationRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
@@ -233,6 +237,12 @@ export default function RemoteTerminalScreen() {
     setSnapshot(bufferRef.current.snapshot());
   }, []);
 
+  const showExit = useCallback((exit: RemoteTerminalExitInfo | null) => {
+    inputEpochRef.current += 1;
+    setExitInfo(exit);
+    setPhase('exited');
+  }, []);
+
   const updateDraft = useCallback((next: string) => {
     draftRef.current = next;
     setDraft(next);
@@ -255,8 +265,14 @@ export default function RemoteTerminalScreen() {
     }
   }, []);
 
+  const retireRestart = useCallback(() => {
+    pendingRestart.current = null;
+    if (mountedRef.current) setRestarting(false);
+  }, []);
+
   const applyClosedEvent = useCallback(
     (reason: RemoteTerminalCloseReason) => {
+      retireRestart();
       sessionIdRef.current = null;
       generationRef.current = null;
       resetStreamSyncState();
@@ -271,7 +287,7 @@ export default function RemoteTerminalScreen() {
         setPhase('disconnected');
       }
     },
-    [resetStreamSyncState],
+    [resetStreamSyncState, retireRestart],
   );
 
   const catchUpOutput = useCallback(
@@ -424,12 +440,11 @@ export default function RemoteTerminalScreen() {
         if (pendingExitRef.current) {
           const finalExit = pendingExitRef.current;
           pendingExitRef.current = null;
-          setExitInfo(finalExit);
-          setPhase('exited');
+          showExit(finalExit);
         }
       }
     },
-    [applyClosedEvent, catchUpOutput, flushSnapshot],
+    [applyClosedEvent, catchUpOutput, flushSnapshot, showExit],
   );
 
   const applyPushPayload = useCallback(
@@ -482,8 +497,7 @@ export default function RemoteTerminalScreen() {
           knownHostCursorRef.current = Math.max(knownHostCursorRef.current, ev.cursor);
         }
         if (ev.cursor !== undefined && ev.cursor <= lastSeqRef.current) {
-          setExitInfo(ev.exit);
-          setPhase('exited');
+          showExit(ev.exit);
           return;
         }
         pendingExitRef.current = ev.exit;
@@ -496,11 +510,12 @@ export default function RemoteTerminalScreen() {
         }
       }
     },
-    [applyClosedEvent, bufferPushEvent, catchUpAndDrain, flushSnapshot],
+    [applyClosedEvent, bufferPushEvent, catchUpAndDrain, flushSnapshot, showExit],
   );
 
   const closeCurrentSession = useCallback(
     async (explicit = false) => {
+      retireRestart();
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
       generationRef.current = null;
@@ -523,11 +538,12 @@ export default function RemoteTerminalScreen() {
         setPhase('disconnected');
       }
     },
-    [deviceId, invoke, resetStreamSyncState],
+    [deviceId, invoke, resetStreamSyncState, retireRestart],
   );
 
   const connectOrReattach = useCallback(
     async (reattach: boolean) => {
+      retireRestart();
       if (!deviceId || isScopedPeer(deviceId)) {
         setErrorKind('revoked');
         setPhase('error');
@@ -610,8 +626,7 @@ export default function RemoteTerminalScreen() {
 
         if (opened.status === 'exited' && !needsCatchUp) {
           pendingExitRef.current = null;
-          setExitInfo(opened.exit);
-          setPhase('exited');
+          showExit(opened.exit);
         } else {
           pendingExitRef.current = opened.status === 'exited' ? opened.exit : null;
           setExitInfo(null);
@@ -628,7 +643,7 @@ export default function RemoteTerminalScreen() {
         setPhase('error');
       }
     },
-    [catchUpAndDrain, deviceId, flushSnapshot, initialCwd, invoke, resetStreamSyncState],
+    [catchUpAndDrain, deviceId, flushSnapshot, initialCwd, invoke, resetStreamSyncState, retireRestart, showExit],
   );
 
   useEffect(() => {
@@ -723,8 +738,7 @@ export default function RemoteTerminalScreen() {
           if (pendingExitRef.current && !replayingRef.current) {
             const finalExit = pendingExitRef.current;
             pendingExitRef.current = null;
-            setExitInfo(finalExit);
-            setPhase('exited');
+            showExit(finalExit);
           }
         })
         .catch(() => {
@@ -742,18 +756,26 @@ export default function RemoteTerminalScreen() {
       sub.remove();
       clearInterval(timer);
     };
-  }, [catchUpAndDrain, deviceId, invoke, phase]);
+  }, [catchUpAndDrain, deviceId, invoke, phase, showExit]);
 
   const sendData = useCallback(
     async (data: string) => {
       const sid = sessionIdRef.current;
+      const inputEpoch = inputEpochRef.current;
+      const generation = generationRef.current;
       if (!sid || !deviceId || phaseRef.current !== 'running' || !data) return;
       try {
         await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
           { op: 'write', sessionId: sid, data },
         ]);
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (
+          !mountedRef.current ||
+          inputEpochRef.current !== inputEpoch ||
+          deviceIdRef.current !== deviceId ||
+          sessionIdRef.current !== sid ||
+          generationRef.current !== generation
+        ) return;
         const kind = classifyRemoteTerminalError(err);
         if (kind === 'offline') {
           setPhase('disconnected');
@@ -874,14 +896,19 @@ export default function RemoteTerminalScreen() {
 
   const handleRestart = useCallback(async () => {
     const sid = sessionIdRef.current;
-    if (!sid || !deviceId || restarting) return;
+    const generation = generationRef.current;
+    if (!sid || !deviceId || pendingRestart.current !== null) return;
+    const ticket = Symbol();
+    pendingRestart.current = ticket;
+    const current = () => mountedRef.current && pendingRestart.current === ticket
+      && sessionIdRef.current === sid && generationRef.current === generation;
     setRestarting(true);
     try {
       const { cols, rows } = geometryRef.current;
       const raw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
         { op: 'restart', sessionId: sid, cols, rows },
       ]);
-      if (!mountedRef.current) return;
+      if (!current()) return;
       const opened = parseRemoteTerminalOpenReply(raw);
       if (opened) {
         resetStreamSyncState();
@@ -898,13 +925,13 @@ export default function RemoteTerminalScreen() {
         }
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!current()) return;
       setErrorKind(classifyRemoteTerminalError(err));
       setPhase('error');
     } finally {
-      if (mountedRef.current) setRestarting(false);
+      if (pendingRestart.current === ticket) retireRestart();
     }
-  }, [catchUpAndDrain, deviceId, flushSnapshot, invoke, resetStreamSyncState, restarting]);
+  }, [catchUpAndDrain, deviceId, flushSnapshot, invoke, resetStreamSyncState, retireRestart]);
 
   const statusDotColor = useMemo(() => {
     switch (phase) {

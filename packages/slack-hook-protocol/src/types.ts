@@ -179,6 +179,7 @@ export interface TaskSource {
   threadContext?: ThreadContextEntry[];
   triggerMessageId?: string | null;
   userText?: string;
+  ownerLocale?: string | null;
 }
 
 export interface TaskDispatchPayload {

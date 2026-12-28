@@ -41,7 +41,7 @@ vi.mock('../../../../main/textClipboard.js', () => ({ rememberIssuedClipboardTex
 vi.mock('../../../../main/localDb/ipc/taskTags.js', () => ({
   TASK_TAG_CHANNEL: 'local-db:task-tags:execute',
 }));
-vi.mock('../../../../main/device-link/mediaFetch', () => ({}));
+vi.mock('../../../../main/device-link/mediaFetch.desktop', () => ({}));
 vi.mock('../../../../main/task-migration/service', () => ({}));
 vi.mock('../../../../main/device-link/filePeer', () => ({}));
 vi.mock('../../../../main/remote-desktop', () => ({}));
@@ -281,7 +281,7 @@ it('round-trips permissions, private projection and live revocation through the 
   });
   await expect(
     command({ action: 'get-visibility', providerId: 'anthropic' }),
-  ).resolves.toMatchObject({ quota: false, usage: false });
+  ).resolves.toMatchObject({ quota: true, usage: false });
   await save(true, true);
   expect(request).toBe(0);
   expect(state.historyReads).toBe(0);

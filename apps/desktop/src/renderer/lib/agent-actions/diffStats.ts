@@ -1,4 +1,5 @@
 import { diffLines } from 'diff';
+import { classifyDiffLines } from '../../components/markdown/diffLineClassification';
 
 export interface DiffStat {
   add: number;
@@ -175,6 +176,18 @@ function previewLines(text: string): string[] {
 }
 
 function computeBoundedDetails(oldString: string, newString: string): DiffDetails {
+  if (oldString === newString) {
+    return {
+      rows: previewLines(oldString).map((text, index) => ({
+        type: 'ctx',
+        text,
+        lineNum: index + 1,
+      })),
+      stats: { add: 0, del: 0 },
+      truncated: true,
+    };
+  }
+
   const oldLines = previewLines(oldString);
   const newLines = previewLines(newString);
   const rows: DiffLine[] = [];
@@ -225,11 +238,9 @@ export function computeDiffStats(oldStr: string, newStr: string): DiffStat {
 export function computeUnifiedDiffStats(raw: string): DiffStat | null {
   let add = 0;
   let del = 0;
-  for (const rawLine of raw.split('\n')) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) continue;
-    if (line.startsWith('+')) add += 1;
-    else if (line.startsWith('-')) del += 1;
+  for (const { type } of classifyDiffLines(raw.split('\n'))) {
+    if (type === 'add') add += 1;
+    else if (type === 'del') del += 1;
   }
   return add > 0 || del > 0 ? { add, del } : null;
 }

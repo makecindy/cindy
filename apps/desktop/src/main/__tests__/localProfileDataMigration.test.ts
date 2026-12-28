@@ -492,6 +492,192 @@ describe('adoptLocalProfileDatabase', () => {
     await expect(fs.readFile(target, 'utf8')).resolves.toBe('someone-else');
   });
 
+  it('keeps a published database when a stale copying backup outlives the published marker', async () => {
+    const { root, deps } = await fixture();
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(target, 'published-bytes');
+    await fs.writeFile(pending, JSON.stringify({ version: 1, attemptId: 'done', phase: 'published' }));
+    await fs.writeFile(`${pending}.bak`, JSON.stringify({ version: 1, attemptId: 'done', phase: 'copying' }));
+
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('published-bytes');
+    await expect(fs.access(pending)).rejects.toThrow();
+    await expect(fs.access(`${pending}.bak`)).rejects.toThrow();
+  });
+
+  it('removes a stale copying backup during copyNoReplace so recovery keeps the published database', async () => {
+    const { root, deps } = await fixture();
+    const source = path.join(root, 'cindy-local-v1.db');
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(source, 'published-bytes');
+
+    const realRename = syncFs.renameSync;
+    const realRm = syncFs.rmSync;
+    let injectedPublishedEperm = false;
+    let bakSyncRmFailed = false;
+    vi.spyOn(syncFs, 'renameSync').mockImplementation(((from: string, to: string) => {
+      if (
+        !injectedPublishedEperm &&
+        String(to) === pending &&
+        String(from).endsWith('.tmp') &&
+        syncFs.readFileSync(String(from), 'utf8').includes('"phase":"published"')
+      ) {
+        injectedPublishedEperm = true;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return realRename(from as never, to as never);
+    }) as typeof syncFs.renameSync);
+    vi.spyOn(syncFs, 'rmSync').mockImplementation(((file: string, options?: syncFs.RmOptions) => {
+      if (String(file) === `${pending}.bak` && syncFs.existsSync(`${pending}.bak`)) {
+        bakSyncRmFailed = true;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return realRm(file as never, options as never);
+    }) as typeof syncFs.rmSync);
+
+    await createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.copyNoReplace(source, target);
+
+    expect(injectedPublishedEperm).toBe(true);
+    expect(bakSyncRmFailed).toBe(true);
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('published-bytes');
+    await expect(fs.access(pending)).rejects.toThrow();
+    await expect(fs.access(`${pending}.bak`)).rejects.toThrow();
+  });
+
+  it('keeps the published marker when copyNoReplace fails to remove a stale copying backup', async () => {
+    const { root, deps } = await fixture();
+    const source = path.join(root, 'cindy-local-v1.db');
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(source, 'published-bytes');
+
+    const realRename = syncFs.renameSync;
+    const realRm = syncFs.rmSync;
+    const realPromiseRm = originalFs.promises.rm;
+    let injectedPublishedEperm = false;
+    let bakSyncRmFailed = false;
+    let bakAsyncRmFailed = false;
+    let blockBakAsyncRm = true;
+    vi.spyOn(syncFs, 'renameSync').mockImplementation(((from: string, to: string) => {
+      if (
+        !injectedPublishedEperm &&
+        String(to) === pending &&
+        String(from).endsWith('.tmp') &&
+        syncFs.readFileSync(String(from), 'utf8').includes('"phase":"published"')
+      ) {
+        injectedPublishedEperm = true;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return realRename(from as never, to as never);
+    }) as typeof syncFs.renameSync);
+    vi.spyOn(syncFs, 'rmSync').mockImplementation(((file: string, options?: syncFs.RmOptions) => {
+      if (String(file) === `${pending}.bak` && syncFs.existsSync(`${pending}.bak`)) {
+        bakSyncRmFailed = true;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return realRm(file as never, options as never);
+    }) as typeof syncFs.rmSync);
+    vi.spyOn(originalFs.promises, 'rm').mockImplementation(async (...args) => {
+      if (blockBakAsyncRm && String(args[0]) === `${pending}.bak`) {
+        bakAsyncRmFailed = true;
+        throw Object.assign(new Error('backup marker is locked'), { code: 'EBUSY' });
+      }
+      return realPromiseRm.apply(originalFs.promises, args);
+    });
+
+    await createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.copyNoReplace(source, target);
+
+    expect(injectedPublishedEperm).toBe(true);
+    expect(bakSyncRmFailed).toBe(true);
+    expect(bakAsyncRmFailed).toBe(true);
+    await expect(fs.readFile(pending, 'utf8').then(JSON.parse)).resolves.toMatchObject({
+      version: 1,
+      phase: 'published',
+    });
+    await expect(fs.readFile(`${pending}.bak`, 'utf8').then(JSON.parse)).resolves.toMatchObject({
+      version: 1,
+      phase: 'copying',
+    });
+
+    blockBakAsyncRm = false;
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('published-bytes');
+    await expect(fs.access(pending)).rejects.toThrow();
+    await expect(fs.access(`${pending}.bak`)).rejects.toThrow();
+  });
+
+  it('removes or preserves raced markers safely when copyNoReplace leaves a claiming backup', async () => {
+    const { root, deps } = await fixture();
+    const source = path.join(root, 'cindy-local-v1.db');
+    const target = path.join(root, 'cindy-owner-a.db');
+    const pending = `${target}.local-profile-copy-pending`;
+    await fs.writeFile(source, 'local-bytes');
+    await fs.writeFile(target, 'cloud-bytes');
+
+    const realRename = syncFs.renameSync;
+    const realRm = syncFs.rmSync;
+    const realPromiseRm = originalFs.promises.rm;
+    let injectRacedEperm = true;
+    let blockBakAsyncRm = true;
+    let bakAsyncRmFailed = false;
+    vi.spyOn(syncFs, 'renameSync').mockImplementation(((from: string, to: string) => {
+      if (
+        injectRacedEperm &&
+        String(to) === pending &&
+        String(from).endsWith('.tmp') &&
+        syncFs.readFileSync(String(from), 'utf8').includes('"phase":"raced"')
+      ) {
+        injectRacedEperm = false;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return realRename(from as never, to as never);
+    }) as typeof syncFs.renameSync);
+    vi.spyOn(syncFs, 'rmSync').mockImplementation(((file: string, options?: syncFs.RmOptions) => {
+      if (String(file) === `${pending}.bak` && syncFs.existsSync(`${pending}.bak`)) {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return realRm(file as never, options as never);
+    }) as typeof syncFs.rmSync);
+    vi.spyOn(originalFs.promises, 'rm').mockImplementation(async (...args) => {
+      if (blockBakAsyncRm && String(args[0]) === `${pending}.bak`) {
+        bakAsyncRmFailed = true;
+        throw Object.assign(new Error('backup marker is locked'), { code: 'EBUSY' });
+      }
+      return realPromiseRm.apply(originalFs.promises, args);
+    });
+
+    const copyNoReplace = createProductionLocalProfileDataMigrationDeps(root, 'cindy').fs.copyNoReplace;
+    await expect(copyNoReplace(source, target)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(injectRacedEperm).toBe(false);
+    expect(bakAsyncRmFailed).toBe(true);
+    await expect(fs.readFile(pending, 'utf8').then(JSON.parse)).resolves.toMatchObject({
+      version: 1,
+      phase: 'raced',
+    });
+    await expect(fs.readFile(`${pending}.bak`, 'utf8').then(JSON.parse)).resolves.toMatchObject({
+      version: 1,
+      phase: 'claiming',
+    });
+
+    blockBakAsyncRm = false;
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('cloud-bytes');
+    await expect(fs.access(pending)).rejects.toThrow();
+    await expect(fs.access(`${pending}.bak`)).rejects.toThrow();
+
+    injectRacedEperm = true;
+    await expect(copyNoReplace(source, target)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(injectRacedEperm).toBe(false);
+    await expect(fs.access(pending)).rejects.toThrow();
+    await expect(fs.access(`${pending}.bak`)).rejects.toThrow();
+    await expect(recoverLocalProfileDatabasePublication('owner-a', deps)).resolves.toBe(true);
+    await expect(fs.readFile(target, 'utf8')).resolves.toBe('cloud-bytes');
+  });
+
   it('preserves a raced cloud target when pending-marker cleanup fails', async () => {
     const { root } = await fixture();
     const target = path.join(root, 'cindy-owner-a.db');

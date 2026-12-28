@@ -1,4 +1,4 @@
-import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, type MessageSourceGroupThread } from '@cindy/maker-shared/message-source';
 import { formatForwardedRequest, type CapturedAgentRequest } from './forwardedRequest.js';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type {
@@ -165,6 +165,7 @@ export type SessionControlRemoteSteerSender =
       senderSessionTitle?: string;
       senderMessageClientId?: string;
       replyUnavailable?: true;
+      groupReplyUnavailable?: true;
       autoReviewUserText: AgentRequestReceipt | string;
     }
   | {
@@ -195,6 +196,7 @@ export interface SessionControlServiceDeps {
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
     preserveModelGroupBinding?: boolean;
+    modelGroupPickedKey?: string;
     builtinSourceOnly?: true;
     patch: {
       harness?: EngineKind;
@@ -679,6 +681,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
       preserveModelGroupBinding?: boolean;
+      modelGroupPickedKey?: string;
       builtinSourceOnly?: true;
       patch: {
         harness?: EngineKind;
@@ -838,10 +841,13 @@ export function sessionQueueOriginForDispatcher(params: {
   dispatcherSessionTitle?: string | null;
   dispatcherMessageClientId?: string | null;
   dispatcherBot?: { id: string; name: string } | null;
+  dispatcherGroupThread?: MessageSourceGroupThread | null;
+  dispatcherGroupReplyUnavailable?: boolean;
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
   dispatchReceipt?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['dispatchReceipt'];
+  groupTaskReturnUnavailable?: true;
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
@@ -856,9 +862,12 @@ export function sessionQueueOriginForDispatcher(params: {
     ...(params.dispatcherBot
       ? { senderBotId: params.dispatcherBot.id, senderBotName: params.dispatcherBot.name }
       : {}),
+    ...(params.dispatcherGroupThread ? { groupThread: params.dispatcherGroupThread } : {}),
+    ...(params.dispatcherGroupReplyUnavailable ? { groupReplyUnavailable: true as const } : {}),
     ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
     ...(params.dispatchReceipt
       ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }
       : {}),
+    ...(params.groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
   };
 }

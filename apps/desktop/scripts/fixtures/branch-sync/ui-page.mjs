@@ -35,6 +35,8 @@ export default {
     'cleanup-urgent': {
       about: 'L2 severe clutter red dot on capsule, AI cleanup confirmation pane, and 7-day snooze',
     },
+    'cleanup-partial': { about: 'One progress label and a count badge for a partial worktree scan' },
+    'cleanup-unmeasured': { about: 'A registry with no measured worktrees shows zero progress' },
     'existing-worktree': {
       about: 'Existing worktree capsule and popover active banner with return-to-main action',
     },
@@ -96,6 +98,26 @@ export default {
       await action.waitFor();
       assert.equal(await action.isDisabled(), true);
       await ui.capture('direct-empty');
+      return;
+    }
+
+    if (ui.case === 'cleanup-partial') {
+      await trigger.click();
+      const entry = page.getByTestId('workspace-cleanup-entry');
+      await entry.waitFor();
+      const progress = await ui.t('ccAgent.worktreeStorage.measurementProgress', { measured: 3, total: 4 });
+      assert.equal((await entry.innerText()).split(progress).length, 2);
+      await entry.getByText(await ui.t('newChat.workspaceCleanup.statCount', { count: 4 }), { exact: true }).waitFor();
+      await ui.capture('cleanup-entry');
+      return;
+    }
+
+    if (ui.case === 'cleanup-unmeasured') {
+      await trigger.click();
+      const entry = page.getByTestId('workspace-cleanup-entry');
+      await entry.getByText(await ui.t('ccAgent.worktreeStorage.notChecked'), { exact: true }).waitFor();
+      await entry.getByText('0/4', { exact: true }).waitFor();
+      await ui.capture('cleanup-entry');
       return;
     }
 

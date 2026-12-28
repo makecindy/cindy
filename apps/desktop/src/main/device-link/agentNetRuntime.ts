@@ -8,7 +8,7 @@ import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOption
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
-import { CERT_LIFETIME_MS, agentNetStunServer, type DeviceView } from '@cindy/agent-net-protocol';
+import { CERT_LIFETIME_MS, agentNetStunServer, extractDateHeader, type DeviceView } from '@cindy/agent-net-protocol';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { agentNetMediaPeerUnavailable } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
@@ -533,8 +534,10 @@ export function agentNetRequiresEncryption(): boolean {
   const settings = readDeviceLinkSettings();
   return settings.agentNetEnabled === true && settings.agentNetOnlyEncrypted === true;
 }
-export function agentNetSelectionKey(): string {
-  const relay = activeSelfHostedRelay(), settings = readDeviceLinkSettings();
+export function agentNetSelectionKey(pendingMediaSlot?: string): string {
+  const active = activeSelfHostedRelay(), settings = readDeviceLinkSettings();
+  const pending = !active && pendingMediaSlot ? readRelayConfig().active : null;
+  const relay = active ?? (pending?.relayId === pendingMediaSlot ? pending : null);
   return JSON.stringify([relay?.relayId ?? null, relay?.baseUrl ?? officialAgentNetBase(), relay?.ownerPublicKey ?? null,
     settings.agentNetEnabled === true, settings.agentNetOnlyEncrypted === true]);
 }
@@ -616,20 +619,30 @@ export function currentAgentNetExecutorCertificate(deviceId: string): DeviceCert
 export function agentNetMediaTarget(peer: string) {
   if (!current?.knowsPeer(peer)) return null;
   const api = currentAgentNetClient(), certificate = current.certificateFor(peer);
-  if (!api || !certificate || !verifyCertificate(api.rootPublicKey, certificate)) throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+  if (!api) throw agentNetMediaPeerUnavailable('PEER_CLIENT_MISSING');
+  if (!certificate) throw agentNetMediaPeerUnavailable('PEER_CERT_MISSING');
+  if (!verifyCertificate(api.rootPublicKey, certificate)) {
+    throw agentNetMediaPeerUnavailable((certificate as DeviceCertificate).expiresAt <= Date.now() ? 'PEER_CERT_EXPIRED' : 'PEER_CERT_INVALID');
+  }
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
-export function agentNetClientForMediaSlot(slot: string, networkId: string): AgentNetClient | null {
+function hasMediaIdentity(slot: string, recheck: boolean): boolean {
+  return !!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
+}
+export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | null {
   if (isAppSessionBoundaryPending()) return null;
   let api: AgentNetClient | null = null;
-  if (officialAgentNetBase() && slot === officialAgentNetSlot()) api = currentOfficialAgentNetClient();
-  else {
+  if (officialAgentNetBase() && slot === officialAgentNetSlot()) {
+    if (activeSelfHostedRelay() || !authManager.getCurrentUserId() || !hasMediaIdentity(slot, recheck)) return null;
+    api = currentOfficialAgentNetClient();
+  } else {
     const config = readRelayConfig();
     const route = [config.active, ...config.deployments].find((entry) => entry?.relayId === slot);
+    if ((!route && config.host.relayId !== slot) || !hasMediaIdentity(slot, recheck)) return null;
     if (route) {
       api = agentNetClientForRelay(slot, route.baseUrl);
       if (api.rootPublicKey !== route.ownerPublicKey) throw new Error('AGENT_NET_IDENTITY_MISMATCH');
-    } else if (config.host.relayId === slot && readRelaySecrets(slot)?.agentNet) {
+    } else {
       api = agentNetClientForRelay(slot, `http://127.0.0.1:${config.host.port}`);
     }
   }
@@ -829,7 +842,8 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
     if (!probe) {
       probe = (async () => {
         try {
-          const response = await outboundFetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(3_000) });
+          const response = await outboundFetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(3_000) });
+          if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
           const info: unknown = await response.json();
           if (response.ok) {
             if (info && typeof info === 'object') {
@@ -930,7 +944,8 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   let relayUdpServer: string | undefined;
   let answered = false;
   try {
-    const response = await outboundFetch(api.base + '/api/agent-net/info', { signal: AbortSignal.timeout(5000) });
+    const response = await outboundFetch(api.base + '/api/agent-net/info', { redirect: 'error', signal: AbortSignal.timeout(5000) });
+    if (!response.redirected) api.syncClockOffsetFromDate(extractDateHeader(response.headers));
     const info: unknown = await response.json(); assertOwner();
     const server = response.ok ? agentNetStunServer(api.base, info) : null;
     answered = response.ok;

@@ -1,6 +1,8 @@
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
-import { withPiGoogleAiUltra } from './pi-google-ai-ultra-catalog.js';
+import { withPiGoogleAiUltra, type PiBundledGoogleAiUltraModel } from './pi-google-ai-ultra-catalog.js';
 import { piGoogleAiUltraAuthFile } from './pi-google-ai-ultra.desktop.js';
+import { getReadyBinaryPath } from '../agent-binaries/index.js';
+import { getCachedPiGoogleAiUltraModels, readPiGoogleAiUltraModels } from './piNativeProvidersCore.js';
 import { listEvaluationModels } from '../cindy-evaluate/models.js';
 import { createXaiProviderTokenReader } from './xaiProviderToken.js';
 import { createCatalogCache } from './catalogCache.js';
@@ -32,6 +34,7 @@ import {
   readCreatedSubscriptionProviders,
   readCreatedSubscriptionProvidersIfReadable,
   readMergedProviderAccount,
+  detachMissingProviders,
   restoreAutoMergedLegacyCodexAccounts,
   resolveSubscriptionPoolProvider,
 } from '../subscription-accounts/placement.js';
@@ -46,6 +49,7 @@ import {
   parseCatalog,
   isModelDisabled,
   isProviderDisabled,
+  runtimeCustomProviderId,
   storedCustomProviderId,
   xaiAccountKey,
   type Catalog,
@@ -117,6 +121,7 @@ import {
   setOAuthTokenReader,
   setProviderOAuthTokenReader,
   setProviderViewsReader,
+  type OAuthTokenReader,
   type ProviderOAuthTokenReadOptions,
 } from './provider-route.js';
 import { setDiagnosticsKeyReader, setDiagnosticsOAuthTokenReader } from './provider-diagnostics.js';
@@ -352,11 +357,11 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     },
   });
   addProviderSecretsClearedListener(handleProviderSecretsCleared);
-  const readOAuthToken = (providerId: string): Promise<string | null> => {
+  const readOAuthToken: OAuthTokenReader = (providerId, captureTiming) => {
     const provider = getActiveCatalog().providers.find((p) => p.id === providerId);
     const storageProviderId =
       provider?.source === 'user' ? storedCustomProviderId(providerId) : providerId;
-    return readGenericOAuthAccessToken(storageProviderId, provider?.auth.oauth);
+    return readGenericOAuthAccessToken(storageProviderId, provider?.auth.oauth, captureTiming);
   };
   setOAuthTokenReader(readOAuthToken);
   setDiagnosticsOAuthTokenReader(readOAuthToken);
@@ -378,6 +383,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     const sourceKey = catalogSourceKey(source);
     void cleanupLegacyCatalogCache();
     let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+    let publishedPresets: CatalogLoadResult['publishedPresets'];
     let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
     let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
       'image',
@@ -388,6 +394,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
     let loadedRemoteEtag: CatalogRemoteEtag | null = null;
     activeInflight = loadCatalog(source, io, (result) => {
       authorityCatalog = result.authorityCatalog;
+      publishedPresets = result.publishedPresets;
       capabilityEvidence = result.capabilityEvidence;
       unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
       loadedSource = result.source;
@@ -399,7 +406,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
           loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
             ? { sourceKey, ...loadedRemoteEtag }
             : null;
-        setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+        setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
         syncLocalCatalogOverridesIntoActiveCatalog();
         getActiveCatalog();
         logModelPlaneWarnings();
@@ -421,6 +428,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
         await loadXaiModelsFromDiskCache();
         void refreshXaiModelsFromHttp();
         void refreshOpenAiMediaModels();
+        warmPiGoogleAiUltraCatalog();
         activeLoaded = true;
         return catalog;
       })
@@ -455,6 +463,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   broadcastReferenceModelPricing();
 
   let authorityCatalog: CatalogLoadResult['authorityCatalog'] = null;
+  let publishedPresets: CatalogLoadResult['publishedPresets'];
   let capabilityEvidence: CatalogCapabilityEvidence = 'fallback';
   let unverifiedXdMediaKinds: CatalogLoadResult['unverifiedXdMediaKinds'] = [
     'image',
@@ -465,6 +474,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
   let loadedRemoteEtag: CatalogRemoteEtag | null = null;
   const flight = loadCatalog(source, io, (result) => {
     authorityCatalog = result.authorityCatalog;
+    publishedPresets = result.publishedPresets;
     capabilityEvidence = result.capabilityEvidence;
     unverifiedXdMediaKinds = result.unverifiedXdMediaKinds;
     loadedSource = result.source;
@@ -482,7 +492,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
         loadedSource === 'remote' && capabilityEvidence === 'current' && loadedRemoteEtag
           ? { sourceKey, ...loadedRemoteEtag }
           : null;
-      setActiveCatalog(catalog, { authorityCatalog, capabilityEvidence, unverifiedXdMediaKinds });
+      setActiveCatalog(catalog, { authorityCatalog, publishedPresets, capabilityEvidence, unverifiedXdMediaKinds });
       broadcastReferenceModelPricing();
       return getActiveCatalog();
     })
@@ -496,6 +506,7 @@ export function reloadActiveCatalogForEndpointChange(): Promise<Catalog> {
 }
 
 export async function refreshActiveCatalogFromSourceWithChange(): Promise<ActiveCatalogRefreshResult> {
+  warmPiGoogleAiUltraCatalog();
   await ensureActiveCatalogLoaded();
   const baseSourceConfig = buildSource();
   if (baseSourceConfig.disableFetch && !baseSourceConfig.localPath) {
@@ -520,7 +531,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         }
       : baseSourceConfig;
   const flight = loadCatalogWithSource(sourceConfig, io)
-    .then(({ catalog, authorityCatalog, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
+    .then(({ catalog, authorityCatalog, publishedPresets, source, capabilityEvidence, unverifiedXdMediaKinds, notModified, remoteEtag }) => {
       if (source === 'bundled') {
         throw new Error('catalog refresh exhausted configured sources; keeping current snapshot');
       }
@@ -551,6 +562,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
         if (relation === 'same') {
           const changed = commitActiveCatalogSnapshot(catalog, {
             authorityCatalog,
+            publishedPresets,
             capabilityEvidence,
             unverifiedXdMediaKinds,
           });
@@ -577,6 +589,7 @@ export async function refreshActiveCatalogFromSourceWithChange(): Promise<Active
       }
       const changed = commitActiveCatalogSnapshot(catalog, {
         authorityCatalog,
+        publishedPresets,
         capabilityEvidence,
         unverifiedXdMediaKinds,
       });
@@ -711,6 +724,9 @@ export async function refreshCustomProvidersIntoCatalog(
           isCurrent,
         },
       );
+      await detachMissingProviders(new Set(next.map(config => runtimeCustomProviderId(config.id))), () => {
+        if (!isCurrent()) throw new Error('Provider list changed');
+      });
     } catch {
       log.warn('restoring pooled subscription accounts did not complete');
     }
@@ -811,6 +827,71 @@ function notifyNativeProviderClaimed(): void {
   }
 }
 
+let lastWarmedPiUltraBinaryPath: string | null = null;
+let lastWarmedPiUltraModels: readonly PiBundledGoogleAiUltraModel[] | undefined;
+
+function piGoogleAiUltraCatalog(catalog: Catalog): Catalog {
+  return withPiGoogleAiUltra(catalog, getCachedPiGoogleAiUltraModels(getReadyBinaryPath('pi')));
+}
+
+function piGoogleAiUltraCatalogSignature(
+  catalog: Catalog,
+  models?: readonly PiBundledGoogleAiUltraModel[],
+): string {
+  const provider = withPiGoogleAiUltra(catalog, models).providers.find(
+    (item) => item.id === PI_GOOGLE_AI_ULTRA_PROVIDER,
+  );
+  return JSON.stringify(
+    (provider?.models.pi ?? []).map((model) => [
+      model.id,
+      model.name,
+      model.efforts ?? null,
+      model.defaultEffort ?? null,
+      model.contextWindow,
+      model.maxOutput ?? null,
+      model.reasoning ?? false,
+      model.status ?? null,
+      model.disabled ?? false,
+    ]),
+  );
+}
+
+export async function refreshPiGoogleAiUltraModels(): Promise<boolean> {
+  const binary = getReadyBinaryPath('pi');
+  if (!binary) return false;
+  const models = await readPiGoogleAiUltraModels(binary);
+  if (!models?.length || getReadyBinaryPath('pi') !== binary) return false;
+  const catalog = getActiveCatalog();
+  const before = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
+  const after = piGoogleAiUltraCatalogSignature(catalog, models);
+  lastWarmedPiUltraBinaryPath = binary;
+  lastWarmedPiUltraModels = models;
+  return after !== before;
+}
+
+function warmPiGoogleAiUltraCatalog(): void {
+  const binary = getReadyBinaryPath('pi');
+  if (!binary || !piGoogleAiUltraAuthFile() || lastWarmedPiUltraBinaryPath === binary) return;
+  lastWarmedPiUltraBinaryPath = binary;
+  void readPiGoogleAiUltraModels(binary)
+    .then((models) => {
+      if (lastWarmedPiUltraBinaryPath !== binary || getReadyBinaryPath('pi') !== binary) return;
+      if (!models?.length) {
+        lastWarmedPiUltraBinaryPath = null;
+        return;
+      }
+      const catalog = getActiveCatalog();
+      const baseline = piGoogleAiUltraCatalogSignature(catalog, lastWarmedPiUltraModels);
+      const after = piGoogleAiUltraCatalogSignature(catalog, models);
+      lastWarmedPiUltraModels = models;
+      if (after !== baseline) notifyNativeProviderClaimed();
+    })
+    .catch((err) => {
+      log.warn('warmPiGoogleAiUltraCatalog failed', { error: err });
+      if (lastWarmedPiUltraBinaryPath === binary) lastWarmedPiUltraBinaryPath = null;
+    });
+}
+
 let singleton: ProviderService | null = null;
 
 export function getDesktopSelectableCatalog(): Catalog {
@@ -818,7 +899,7 @@ export function getDesktopSelectableCatalog(): Catalog {
 }
 
 function getDesktopSelectableBaseCatalog(): Catalog {
-  return filterProviderCatalogForAccount(withPiGoogleAiUltra(getActiveCatalog()), {
+  return filterProviderCatalogForAccount(piGoogleAiUltraCatalog(getActiveCatalog()), {
     canUseCindyGateway: getAppCapabilities().canUseCindyGateway,
   });
 }
@@ -984,9 +1065,12 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       };
     },
     getCatalog: getDesktopSelectableBaseCatalog,
-    refreshPickerPools: (providers, options) => refreshProviderPools(providers.map(provider => provider.id), options),
+    refreshPickerPools: (providers, options) => {
+      if (!options.snapshotOnly) warmPiGoogleAiUltraCatalog();
+      return refreshProviderPools(providers.map(provider => provider.id), options);
+    },
     projectCatalog: (catalog, routingCatalog, include, includeLastConfirmed) => {
-      const projected = projectSubscriptionPoolCatalog(withPiGoogleAiUltra(catalog), routingCatalog, include, includeLastConfirmed);
+      const projected = projectSubscriptionPoolCatalog(piGoogleAiUltraCatalog(catalog), routingCatalog, include, includeLastConfirmed);
       return routingCatalog ? projected : filterLegacyGptContextProfiles(projected);
     },
     connection: {
@@ -1027,8 +1111,16 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
-      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId, options) => {
+      if (providerId !== PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        return hasGenericOAuthLogin(storedCustomProviderId(providerId));
+      }
+      const connected = !!piGoogleAiUltraAuthFile();
+      if (connected && options?.allowSideEffects && !options.snapshotOnly) {
+        warmPiGoogleAiUltraCatalog();
+      }
+      return connected;
+    },
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,
@@ -1100,7 +1192,7 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
             readModelDisableOverrides(),
           )
             .filter((model) =>
-              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video'] as const).some(
+              (['image.generate', 'image.edit', 'video.generate', 'video.image_to_video', 'video.draft_to_video'] as const).some(
                 (capability) =>
                   isMediaModelExecutable(
                     model.id,

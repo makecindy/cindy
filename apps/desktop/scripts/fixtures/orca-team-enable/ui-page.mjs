@@ -8,6 +8,7 @@ export default {
   real: 'Start Collaboration dialog, active collaboration toolbar, team canvas, member editor, team creation queue, and local chat summary',
   notCovered: 'Actual Host writes, live devices, native folders, worktrees, and cross-computer creation',
   cases: {
+    'ssh-favorite': { about: 'Move a saved team member with a remote Agent back to the SSH host' },
     'worker-role-names': { about: 'Worker display names with team mode on' },
     'append-composer-archive': { about: 'Archive remote and local members, refresh capacity, and close after the last member' },
     'append-composer-open': { about: 'Open the append canvas from a Lead composer beside the collaboration sidebar' },
@@ -43,6 +44,29 @@ export default {
     await page.locator('[data-ui-page-control], [data-testid="fixture-lead-composer"]').waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'ssh-favorite') {
+      await page.getByRole('radio', { name: await ui.t('orca.teamMode.team'), exact: true }).click();
+      await page.getByRole('button', { name: '交付前检查', exact: true }).click();
+      const members = page.getByRole('region', { name: await ui.t('orca.teamView.members') });
+      const developer = members.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
+      const settings = page.getByRole('complementary', { name: await ui.t('orca.teamView.memberSettings') });
+      const start = page.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true });
+      await developer.waitFor();
+      await ui.capture('member-card');
+      await developer.click();
+      const clear = settings.getByRole('button', { name: await ui.t('orca.teamView.favorites.clearExecutionDevice') });
+      await clear.waitFor();
+      const model = settings.getByRole('button', { name: /Fixture Model/ });
+      assert.equal(await model.count(), 0);
+      assert.equal(await start.isDisabled(), true);
+      await ui.capture('remote-agent');
+      await clear.click();
+      await model.waitFor();
+      assert.equal(await clear.count(), 0);
+      assert.equal(await start.isDisabled(), false);
+      await ui.capture('ssh-host');
+      return;
+    }
     if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, true);
     const viewTeamLabel = await ui.t(ui.role === 'before' ? 'orca.teamChatCard.viewProgress' : 'orca.teamChatCard.viewTeam');
     const checkEmptyAppendAction = async (dialog) => {

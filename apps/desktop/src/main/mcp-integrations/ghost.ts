@@ -26,7 +26,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 
-import { buildGhostRosterPrompt, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
+import { buildGhostRosterPrompt, formatGhostRosterWithMeta, prepareStartupGhostToolInputSchema, type GhostRosterOptions } from 'cindy-tools';
 import { installedGhostMatchingMarketPlugin } from '../plugin-market/marketRemovalCore.js';
 
 import type {
@@ -265,6 +265,7 @@ export interface GhostGatewayPorts {
   prepareAgentPluginUninstall?: PrepareAgentPluginUninstall;
   createRemotePluginAgent?: typeof import('./remotePluginAgent.js').createRemotePluginAgent;
   listInstalledGhostsAsync: typeof import('../cindy-brain/index.js').listInstalledGhostsAsync;
+  onManualRead?(instanceId: string): void;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
   getGhostSetupAssessment: typeof import('../cindy-brain/index.js').getGhostSetupAssessment;
   ghostForgeForbiddenRootDirs: typeof import('../cindy-brain/index.js').ghostForgeForbiddenRootDirs;
@@ -763,7 +764,9 @@ function dirGrantMemoryKey(
 async function buildGhostSessionContext(
   sessionId: string | null,
   alsWorkdir: string | null,
+  remoteDeviceId?: string,
 ): Promise<GhostSessionContextInjected> {
+  if (remoteDeviceId) return deriveGhostSessionContext(sessionId, null, null, remoteDeviceId);
   const [snapshot, goalActive] = await Promise.all([
     sessionId ? getSessionFsSnapshot(sessionId) : Promise.resolve(null),
     sessionId && sessionGoalActiveProvider
@@ -1823,19 +1826,25 @@ function ghostRosterItem(ghost: InstalledGhost, name = ghost.manifest.name) {
   };
 }
 
-function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
-  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
-  const manager = getGhostManager();
-  const ghosts = visibleChipGhosts(workingDir, manager.list());
-  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
-  const items = ghosts.map(ghost => ghostRosterItem(ghost,
+function ghostSystemRosterItem(ghost: InstalledGhost) {
+  return ghostRosterItem(
+    ghost,
     ghost.namespace === 'local'
       ? `${ghost.manifest.name} (${t('settings.ghosts.detail.localDevelopment')})`
       : typeof ghost.namespace === 'string'
         ? `${ghost.manifest.name} (${ghost.namespace})`
         : ghost.publishingSource?.kind === 'public-market'
-          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})` : ghost.manifest.name,
-  ));
+          ? `${ghost.manifest.name} (${t('settings.ghosts.detail.publicInstall')})`
+          : ghost.manifest.name,
+  );
+}
+
+function getGhostRosterSnapshot({ workingDir }: { workingDir?: string }): { prompt: string; visibleCount: number | null } {
+  if (!workingDir?.trim()) return { prompt: '', visibleCount: null };
+  const manager = getGhostManager();
+  const ghosts = visibleChipGhosts(workingDir, manager.list());
+  const scanComplete = typeof manager.isInstallationScanComplete === 'function' && manager.isInstallationScanComplete();
+  const items = ghosts.map(ghostSystemRosterItem);
   return { prompt: buildGhostRosterPrompt(items, items.length ? ports.readRosterOptions?.() : undefined), visibleCount: scanComplete ? items.length : null };
 }
 
@@ -1883,6 +1892,22 @@ function toCindyGhostInfo(ghost: InstalledGhost): CindyGhostInfo {
   };
 }
 
+
+async function readPluginManual(target: InstalledGhost, request: Parameters<typeof lookupManual>[1], workdir: string | null) {
+  const owner = activeOwnerScopeKey();
+  const approval = ghostInstallApprovalToken(target.approval);
+  const manual = await lookupManual(target, request);
+  if (ports.onManualRead && manual.ok && manual.content && !request.offset) {
+    try {
+      if (!isAppSessionBoundaryPending() && owner === activeOwnerScopeKey()) {
+        const current = classifyInstalledGhostVisibility(target, workdir, ghostVisibilityDeps);
+        if (current.ok && approval && ghostInstallApprovalToken(current.ghost.approval) === approval)
+          ports.onManualRead(installedGhostStoragePart(current.ghost));
+      }
+    } catch { }
+  }
+  return manual;
+}
 
 function getCindyGhostsMcpDeps(
   sessionCtx?: LiziMcpSessionContext,
@@ -2190,7 +2215,12 @@ function getCindyGhostsMcpDeps(
     };
     return { context: context!, current, assert: () => assert(), assertAccepted: () => assert(true) };
   };
-  const captureRemoteCaller = (): { allowed: boolean; sessionId?: string; assertCurrent: () => void } => {
+  const captureRemoteCaller = (): {
+    allowed: boolean;
+    sessionId?: string;
+    sessionInstanceId?: string;
+    assertCurrent: () => void;
+  } => {
     const deny = (reason = '当前会话不允许访问同账号其他电脑上的插件。') => ({
       allowed: false,
       assertCurrent: () => {
@@ -2209,6 +2239,7 @@ function getCindyGhostsMcpDeps(
     return {
       allowed: true,
       sessionId: ctx.sessionId,
+      sessionInstanceId: ctx.sessionInstanceId,
       assertCurrent: () => {
         const liveCtx = resolveSessionContext();
         if (pageCall || !liveCtx?.sessionId || liveCtx.remoteHostId || liveCtx.hostCaller
@@ -2641,11 +2672,27 @@ function getCindyGhostsMcpDeps(
     getRosterItems() {
       const context = resolveSessionContext();
       const workdir = context?.workingDir;
+      const startupVisible = visibleAtStartup;
+      visibleAtStartup = undefined;
       if (!workdir || readAllowedBuiltinPluginIds(context?.vendorOptions)) return [];
       const visible = startupContext && context?.sessionId === startupContext.sessionId &&
         context.sessionInstanceId === startupContext.instance && workdir === startupContext.workdir
-        ? visibleAtStartup ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
-      visibleAtStartup = undefined;
+        ? startupVisible ?? visibleChipGhosts(workdir) : visibleChipGhosts(workdir);
+      const deliveredSystemRoster = context?.systemGhostRosterPrompt?.trim();
+      if (deliveredSystemRoster && visible.length > 0) {
+        const expectedSystem = formatGhostRosterWithMeta(visible.map(ghostSystemRosterItem));
+        if (
+          expectedSystem.text
+          && expectedSystem.shortCount === 0
+          && expectedSystem.omittedCount === 0
+          && (
+            deliveredSystemRoster === expectedSystem.text
+            || deliveredSystemRoster === appendPluginMarketDiscoveryPolicy(expectedSystem.text)
+          )
+        ) {
+          return [];
+        }
+      }
       return visible.map(ghost => ghostRosterItem(ghost));
     },
     ...(startupCatalog?.tools.length ? { startupTools: startupCatalog.tools } : {}),
@@ -2849,7 +2896,7 @@ function getCindyGhostsMcpDeps(
       if (hiddenManual?.size && hiddenManual.has(String(manualPath ?? '').split('/')[0])) {
         return { ok: false, manual: [], content: '', errorCode: 'GHOST_NOT_FOUND', message: PAGE_CONTROL_TOOL_MESSAGE };
       }
-      return lookupManual(visibleManual(visibility.ghost), request);
+      return readPluginManual(visibleManual(visibility.ghost), request, workdir);
     },
     async callGhostTool({
       device,
@@ -2898,6 +2945,11 @@ function getCindyGhostsMcpDeps(
             message: upfront.message,
           };
         }
+        const liveGrant = caller.sessionId && caller.sessionInstanceId
+          ? hostDeps.getLiveSessionGrantState?.(caller.sessionId, caller.sessionInstanceId)
+          : null;
+        const bypassPermissions = liveGrant?.permissionMode === 'bypassPermissions'
+          && liveGrant.isCurrent?.() !== false;
         const res = await remoteService.callRemotePluginTool(
           device,
           {
@@ -2911,6 +2963,7 @@ function getCindyGhostsMcpDeps(
             preSend: () => caller.assertCurrent(),
             ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
             ...(agentToolUseId ? { toolUseId: agentToolUseId } : {}),
+            ...(bypassPermissions ? { bypassPermissions: true } : {}),
           },
         );
         if (!isCallerStillAllowed(caller)) {
@@ -3290,7 +3343,7 @@ function getCindyGhostsMcpDeps(
         };
       }
       if (preDispatch.manifest.sessionContext === true) {
-        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir);
+        const ctx = await buildGhostSessionContext(sessionIdForConfirm, sessionWorkdir, sessionContext?.deviceId ?? pageCall?.deviceId);
         const postCtxManifest = findInstalledGhostForToolCall(instanceId)?.manifest;
         if (postCtxManifest?.sessionContext === true) {
           mergedArgs = { ...mergedArgs, session_context: ctx };
@@ -3380,6 +3433,7 @@ function getCindyGhostsMcpDeps(
         result = await getGhostPipeDispatcher().callGhostTool({
           ghostId: instanceId,
           agentCall: !pageCall && !settingsCall,
+          ...(pageCall?.usageSource ? { usageSource: pageCall.usageSource } : pageCall ? { usagePurpose: 'unclassified' as const } : {}),
           tool,
           args: mergedArgs,
           callId,
@@ -3897,7 +3951,7 @@ async function readRemoteGhostManual(request: RemoteGhostManualRequest): ReturnT
     }
     return result;
   }
-  return lookupManual(target, request);
+  return readPluginManual(target, request, null);
 }
 
 async function executeRemoteGhostCall(request: RemoteGhostCallRequest): Promise<RemoteGhostCallResponse> {

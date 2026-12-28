@@ -99,3 +99,24 @@ it('does not let an old ping response overwrite a newer consumer removal', async
   await ping;
   expect(boundary.sdk!.ui.hasConsumers('progress')).toBe(false);
 });
+
+it('keeps remote consumers separate and drops queued work when a link is replaced', async () => {
+  const a = { ...interest, deviceId: 'a', subscriptionId: '1' };
+  demand([a]);
+  const ui = boundary.sdk!.ui;
+  expect(ui.hasConsumers('progress', interest)).toBe(false);
+  expect(ui.hasConsumers('progress', { ...interest, deviceId: 'b' })).toBe(false);
+  const saved = { sessionId: a.sessionId, deviceId: a.deviceId };
+  const pending = ui.updateContribution('progress', () => ({ title: 'Old' }), a);
+  demand([]);
+  demand([{ ...a, subscriptionId: '2' }]);
+  expect(await pending).toMatchObject({ observed: false });
+  expect(boundary.invoke).not.toHaveBeenCalled();
+  const late = vi.fn(() => ({ title: 'Late' }));
+  expect(await ui.updateContribution('progress', late, saved)).toMatchObject({ observed: false });
+  expect(await ui.updateContribution('progress', late, a)).toMatchObject({ observed: false });
+  expect(late).not.toHaveBeenCalled();
+  expect(boundary.invoke).not.toHaveBeenCalled();
+  expect(await ui.updateContribution('progress', () => ({ title: 'New' }), { ...a, subscriptionId: '2' })).toMatchObject({ observed: true });
+  expect(JSON.stringify(boundary.invoke.mock.calls)).toContain('"subscriptionId":"2"');
+});
