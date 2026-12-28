@@ -22,7 +22,6 @@ import { createIpcError } from '../../shared/ipc-errors.js';
 import { createHostCloudLoginWindowCoordinator, type HostCloudLoginDocument } from '../host-window-adapters/hostCloudLoginWindowCore.js';
 import type { ModelPageConnection } from '../../shared/officialModelPaging.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
-import { createHostDocumentRegistry } from '../../../../host/src/ipc/document-lifetime.js';
 import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxyDeps } from '../host-ipc-proxy.js';
 import { createRelayAttachLoop, createSelfHostedRelayHostRoute, type RelayHostHandoverReply } from '../device-link/selfHostedRelayHostRouteCore.js';
@@ -824,7 +823,7 @@ it('a stream reconnect ends the previous settings observation without sending it
   expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
 });
 
-function createDocumentRegistryProxyHarness(initialNow = 1_700_000_000_000) {
+function createConnectedLeaseProxyHarness(initialNow = 1_700_000_000_000) {
   vi.useFakeTimers({ now: initialNow });
   onTestFinished(() => { vi.useRealTimers(); });
   const owner = { dataOwnerId: 'account', ownerGeneration: 1 };
@@ -839,36 +838,33 @@ function createDocumentRegistryProxyHarness(initialNow = 1_700_000_000_000) {
     params: [],
     result: { type: 'boolean' },
   };
-  const registry = createHostDocumentRegistry();
   let streamSeq = 0;
+  let ticketSeq = 0;
   let reconnects = 0;
   let forceRenew403 = false;
-  let stream!: ModelPageConnection & {
-    abort: AbortController;
-    windowAbort: AbortController;
-    windowSignal: AbortSignal;
-    isTransportDisconnectOnly(): boolean;
-    takeWindowBinding(): { windowRole: 'main'; connectionGeneration: number };
-  };
-  const connect = (transportOnly = true) => {
+  const active = new Map<string, { streamId: string; ticket: string; expiresAt: number }>();
+  const explicitlyRetired = new Set<string>();
+  const expiredOnStream = new Map<string, string>();
+  let stream!: ModelPageConnection & { abort: AbortController };
+  const connect = () => {
     const previous = stream;
     if (previous) {
-      if (!transportOnly) previous.windowAbort.abort();
+      for (const [docId, entry] of active) {
+        if (entry.streamId === previous.id) {
+          active.delete(docId);
+          expiredOnStream.set(docId, previous.id);
+        }
+      }
       previous.abort.abort();
     }
     const abort = new AbortController();
-    const windowAbort = new AbortController();
     const generation = ++streamSeq;
     stream = {
       id: `stream-${generation}`,
       instance: 'host',
       owner: { ...owner },
       abort,
-      windowAbort,
       signal: abort.signal,
-      windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
-      isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
-      takeWindowBinding: () => ({ windowRole: 'main' as const, connectionGeneration: generation }),
     };
   };
   connect();
@@ -879,7 +875,7 @@ function createDocumentRegistryProxyHarness(initialNow = 1_700_000_000_000) {
     modelConnection: () => stream,
     reconnectModelStream: () => {
       reconnects += 1;
-      connect(true);
+      connect();
     },
     documentPolicy: createHostIpcDocumentPolicy([boundEntry]),
     readOwner: () => ({ ...owner, canEnterApp: true }),
@@ -895,20 +891,38 @@ function createDocumentRegistryProxyHarness(initialNow = 1_700_000_000_000) {
       }
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       const documentId = new Headers(init?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER)!;
-      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL) && body.operation === 'renew' && forceRenew403) {
-        return Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'Expired' } }, { status: 403 });
+      const deny = (message = 'Denied') =>
+        Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message } }, { status: 403 });
+      const live = active.get(documentId);
+      if (live && live.expiresAt <= Date.now()) {
+        active.delete(documentId);
+        expiredOnStream.set(documentId, live.streamId);
       }
-      const scope = { instance: 'host', stream, document: documentId, owner: body.owner as typeof owner };
-      try {
-        const result = pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)
-          ? registry.control(scope, body.operation, body.born, body.ticket, body.sent)
-          : (registry.bind({}, scope, body.documentTicket, () => true, false, []), true);
-        return Response.json({ ok: true, result });
-      } catch (error) {
-        const code = (error as { code?: string })?.code ?? 'PERMISSION_DENIED';
-        const message = (error as { message?: string })?.message ?? 'Denied';
-        return Response.json({ ok: false, error: { code, message } }, { status: 403 });
+      const current = active.get(documentId);
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) {
+        if (body.operation === 'retire' || body.operation === 'release') {
+          if (!current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny();
+          active.delete(documentId);
+          expiredOnStream.delete(documentId);
+          explicitlyRetired.add(documentId);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'renew') {
+          if (forceRenew403 || !current || current.streamId !== stream.id || current.ticket !== body.ticket) return deny('Expired');
+          current.expiresAt = Math.max(current.expiresAt, Number(body.sent) + DOCUMENT_LIFETIME_MS);
+          return Response.json({ ok: true, result: true });
+        }
+        if (body.operation === 'open') {
+          if (explicitlyRetired.has(documentId) || current || expiredOnStream.get(documentId) === stream.id) return deny();
+          expiredOnStream.delete(documentId);
+          const ticket = `ticket-${++ticketSeq}`;
+          active.set(documentId, { streamId: stream.id, ticket, expiresAt: Number(body.born) + DOCUMENT_LIFETIME_MS });
+          return Response.json({ ok: true, result: ticket });
+        }
+        return deny();
       }
+      if (!current || current.streamId !== stream.id || current.ticket !== body.documentTicket) return deny();
+      return Response.json({ ok: true, result: true });
     },
   });
   const newUuidV7 = () => {
@@ -928,7 +942,7 @@ function createDocumentRegistryProxyHarness(initialNow = 1_700_000_000_000) {
 }
 
 it('reconnects and recovers a connected window lease after clock jump past DOCUMENT_LIFETIME_MS, while explicit retire stays blocked', async () => {
-  const h = createDocumentRegistryProxyHarness();
+  const h = createConnectedLeaseProxyHarness();
   const doc = { id: h.newUuidV7(), signal: new AbortController().signal };
   await expect(h.proxy.invoke(h.boundEntry, [], doc)).resolves.toBe(true);
   const beforeStream = h.streamId();
@@ -942,12 +956,12 @@ it('reconnects and recovers a connected window lease after clock jump past DOCUM
 
   h.proxy.retireDocument!(doc.id);
   await Promise.resolve();
-  h.connect(true);
+  h.connect();
   await expect(h.proxy.invoke(h.boundEntry, [], doc)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 });
 
 it('proactively reconnects when renewal wakes up after sleep expiry or receives a 403 rejection', async () => {
-  const sleepHarness = createDocumentRegistryProxyHarness();
+  const sleepHarness = createConnectedLeaseProxyHarness();
   const sleepDoc = { id: sleepHarness.newUuidV7(), signal: new AbortController().signal };
   await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
   const firstStream = sleepHarness.streamId();
@@ -958,7 +972,7 @@ it('proactively reconnects when renewal wakes up after sleep expiry or receives 
   expect(sleepHarness.streamId()).not.toBe(firstStream);
   await expect(sleepHarness.proxy.invoke(sleepHarness.boundEntry, [], sleepDoc)).resolves.toBe(true);
 
-  const rejectHarness = createDocumentRegistryProxyHarness(1_700_100_000_000);
+  const rejectHarness = createConnectedLeaseProxyHarness(1_700_100_000_000);
   const rejectDoc = { id: rejectHarness.newUuidV7(), signal: new AbortController().signal };
   await expect(rejectHarness.proxy.invoke(rejectHarness.boundEntry, [], rejectDoc)).resolves.toBe(true);
   const initialStream = rejectHarness.streamId();

@@ -332,6 +332,9 @@ export function createHostDocumentRegistry(now = Date.now) {
     const life = active.get(id);
     active.delete(id);
     if (life?.stream && reason !== 'explicit' && !isCaptureTrafficWindowBinding(life.windowBinding)) {
+      if (reopenable.size >= 4096 && !reopenable.has(id)) {
+        reopenable.delete(reopenable.keys().next().value!);
+      }
       reopenable.set(id, {
         stream: life.stream,
         instance: life.instance,
@@ -473,7 +476,10 @@ export function createHostDocumentRegistry(now = Date.now) {
         if (active.get(id) === next && (stream?.signal.aborted || !next.pending?.())) {
           const reason = stream?.isTransportDisconnectOnly?.() === true ? 'stream-closed' : 'explicit';
           close(id, created, reason);
-          if (!windowBinding) retired.delete(id);
+          if (!windowBinding) {
+            retired.delete(id);
+            reopenable.delete(id);
+          }
         }
       }, { once: true, signal: next.abort.signal });
       arm(id, next, born + DOCUMENT_LIFETIME_MS);

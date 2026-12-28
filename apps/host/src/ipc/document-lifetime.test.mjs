@@ -413,3 +413,204 @@ test('native document tickets, confirmations and queued writes stay on their ori
   await assert.rejects(invoke('unknown'), /RESULT_UNKNOWN/);
   assert.equal(calls, before + 1);
 });
+
+test('unbound disconnected stream documents do not retain reopen records and reopenable stays bounded', () => {
+  let time = 1_700_000_000_000;
+  const registry = createHostDocumentRegistry(() => time);
+  const uuid7At = (ts, seq) => {
+    const hex = ts.toString(16).padStart(12, '0');
+    return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-${String(seq).padStart(12, '0')}`;
+  };
+  const makeStream = (id, boundRole) => {
+    const abort = new AbortController();
+    const windowAbort = new AbortController();
+    return {
+      id,
+      signal: abort.signal,
+      windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
+      isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
+      takeWindowBinding: boundRole ? () => ({ windowRole: boundRole, connectionGeneration: 1 }) : undefined,
+      disconnect() { abort.abort(); },
+    };
+  };
+
+  const leakedCandidate = uuid7At(time, 1);
+  const unboundStream1 = makeStream('unbound-1');
+  const ticket1 = registry.control(
+    { instance: 'host', stream: unboundStream1, document: leakedCandidate, owner },
+    'open',
+    time,
+    undefined,
+    undefined,
+  );
+  assert.equal(typeof ticket1, 'string');
+  unboundStream1.disconnect();
+
+  time += 1000;
+  for (let i = 0; i < 4097; i += 1) {
+    time += 1;
+    const doc = uuid7At(time, i + 2);
+    const s = makeStream(`retire-${i}`);
+    const t = registry.control({ instance: 'host', stream: s, document: doc, owner }, 'open', time, undefined, undefined);
+    registry.control({ instance: 'host', stream: s, document: doc, owner }, 'retire', undefined, t, undefined);
+  }
+  time += 10;
+
+  const unboundStream2 = makeStream('unbound-2');
+  assert.throws(
+    () => registry.control({ instance: 'host', stream: unboundStream2, document: leakedCandidate, owner }, 'open', time, undefined, undefined),
+    /PERMISSION_DENIED/,
+  );
+
+  const freshUnbound = uuid7At(time, 9000);
+  const freshStream1 = makeStream('fresh-1');
+  registry.control({ instance: 'host', stream: freshStream1, document: freshUnbound, owner }, 'open', time, undefined, undefined);
+  freshStream1.disconnect();
+  const freshStream2 = makeStream('fresh-2');
+  const freshReopened = registry.control({ instance: 'host', stream: freshStream2, document: freshUnbound, owner }, 'open', time, undefined, undefined);
+  assert.equal(typeof freshReopened, 'string');
+  freshStream2.disconnect();
+
+  const boundDocs = [];
+  for (let i = 0; i < 4097; i += 1) {
+    time += 1;
+    const doc = uuid7At(time, 10_000 + i);
+    const s = makeStream(`bound-${i}`, 'main');
+    registry.control({ instance: 'host', stream: s, document: doc, owner }, 'open', time, undefined, undefined);
+    s.disconnect();
+    boundDocs.push(doc);
+  }
+  time += 10;
+  const checkStream = makeStream('bound-check', 'main');
+  assert.throws(
+    () => registry.control({ instance: 'host', stream: checkStream, document: boundDocs[0], owner }, 'open', time, undefined, undefined),
+    /PERMISSION_DENIED/,
+  );
+  const newestTicket = registry.control(
+    { instance: 'host', stream: checkStream, document: boundDocs.at(-1), owner },
+    'open',
+    time,
+    undefined,
+    undefined,
+  );
+  assert.equal(typeof newestTicket, 'string');
+});
+
+test('connected window lease recovers via reconnect after sleep clock jump or 403 renew while explicit retire stays blocked', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_700_000_000_000 });
+  const boundEntry = {
+    channel: 'maker:input:update-text',
+    contractVersion: 1,
+    access: 'write',
+    documentScope: 'connection',
+    nativeOnly: true,
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    params: [],
+    result: { type: 'boolean' },
+  };
+  const createHarness = () => {
+    const registry = createHostDocumentRegistry();
+    let streamSeq = 0;
+    let reconnects = 0;
+    let onReconnect;
+    let forceRenew403 = false;
+    let stream;
+    const connect = () => {
+      stream?.abort.abort();
+      const abort = new AbortController();
+      const windowAbort = new AbortController();
+      const generation = ++streamSeq;
+      stream = {
+        id: `stream-${generation}`,
+        instance: 'host',
+        owner: { ...owner },
+        abort,
+        signal: abort.signal,
+        windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
+        isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
+        takeWindowBinding: () => ({ windowRole: 'main', connectionGeneration: generation }),
+      };
+    };
+    connect();
+    const proxy = createHostIpcProxy({
+      instanceId: 'host',
+      token: 'fixture',
+      baseUrl: 'http://127.0.0.1',
+      modelConnection: () => stream,
+      reconnectModelStream: () => {
+        reconnects += 1;
+        connect();
+        onReconnect?.();
+      },
+      documentPolicy: createHostIpcDocumentPolicy([boundEntry]),
+      readOwner: () => ({ ...owner, canEnterApp: true }),
+      applyAuthState() {},
+      async fetch(url, init) {
+        const pathname = decodeURIComponent(new URL(String(url)).pathname);
+        if (pathname.endsWith('ipc-manifest')) {
+          return Response.json({
+            protocol: 1,
+            instanceId: 'host',
+            entries: [{ channel: boundEntry.channel, fingerprint: hostIpcFingerprint(boundEntry) }],
+          });
+        }
+        const body = JSON.parse(String(init?.body));
+        const documentId = new Headers(init?.headers).get('x-cindy-ipc-document');
+        if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL) && body.operation === 'renew' && forceRenew403) {
+          return Response.json({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'Expired' } }, { status: 403 });
+        }
+        const scope = { instance: 'host', stream, document: documentId, owner: body.owner };
+        try {
+          const result = pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)
+            ? registry.control(scope, body.operation, body.born, body.ticket, body.sent)
+            : (registry.bind({}, scope, body.documentTicket, () => true, false, []), true);
+          return Response.json({ ok: true, result });
+        } catch (error) {
+          return Response.json({ ok: false, error: { code: error?.code ?? 'PERMISSION_DENIED', message: error?.message ?? 'Denied' } }, { status: 403 });
+        }
+      },
+    });
+    const newUuid7 = () => {
+      const hex = Date.now().toString(16).padStart(12, '0');
+      return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-${String(streamSeq).padStart(12, '0')}`;
+    };
+    return {
+      proxy,
+      connect,
+      newUuid7,
+      reconnectCount: () => reconnects,
+      streamId: () => stream.id,
+      waitReconnect: () => new Promise(resolve => { onReconnect = resolve; }),
+      setForceRenew403: next => { forceRenew403 = next; },
+    };
+  };
+
+  const h = createHarness();
+  const doc = { id: h.newUuid7(), signal: new AbortController().signal };
+  assert.equal(await h.proxy.invoke(boundEntry, [], doc), true);
+  const firstStream = h.streamId();
+  t.mock.timers.setTime(Date.now() + 10 * 60_000);
+  await assert.rejects(h.proxy.invoke(boundEntry, [], doc), err => err?.code === 'CONNECTION_CANCELLED');
+  assert.equal(h.reconnectCount(), 1);
+  assert.notEqual(h.streamId(), firstStream);
+  assert.equal(await h.proxy.invoke(boundEntry, [], doc), true);
+
+  h.proxy.retireDocument(doc.id);
+  await new Promise(resolve => queueMicrotask(resolve));
+  h.connect();
+  await assert.rejects(h.proxy.invoke(boundEntry, [], doc), err => err?.code === 'PERMISSION_DENIED');
+
+  const h2 = createHarness();
+  const doc2 = { id: h2.newUuid7(), signal: new AbortController().signal };
+  assert.equal(await h2.proxy.invoke(boundEntry, [], doc2), true);
+  const stream2 = h2.streamId();
+  h2.setForceRenew403(true);
+  const reconnected = h2.waitReconnect();
+  t.mock.timers.tick(DOCUMENT_LIFETIME_MS / 3);
+  await reconnected;
+  assert.equal(h2.reconnectCount(), 1);
+  assert.notEqual(h2.streamId(), stream2);
+  h2.setForceRenew403(false);
+  assert.equal(await h2.proxy.invoke(boundEntry, [], doc2), true);
+});
