@@ -39,10 +39,22 @@ describe('AnsiTerminalBuffer control strings', () => {
     expect(buffer.plainText()).toBe('');
   });
 
-  it.each(['clear', 'resetAll'] as const)('discards a pending color sequence on %s', (reset) => {
+  it('preserves pending colors and hidden titles when clearing the display', () => {
+    const buffer = new AnsiTerminalBuffer();
+    buffer.append('before\x1b[31');
+    buffer.clear();
+    buffer.append('mred');
+    expect(buffer.snapshot().lines[0]?.spans).toMatchObject([{ text: 'red', tone: 'red' }]);
+    buffer.append('\x1b]0;ti');
+    buffer.clear();
+    buffer.append('tle\x07after');
+    expect(buffer.plainText()).toBe('after');
+  });
+
+  it('discards a pending color sequence on resetAll', () => {
     const buffer = new AnsiTerminalBuffer();
     buffer.append('\x1b[31');
-    buffer[reset]();
+    buffer.resetAll();
     buffer.append('mred');
     expect(buffer.snapshot().lines[0]?.spans).toMatchObject([{ text: 'mred', tone: 'default' }]);
   });

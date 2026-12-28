@@ -527,6 +527,63 @@ describe('RemoteTerminalScreen', () => {
     expect(terminalWrites()).toEqual(['echo a\r']);
   });
 
+  const disablePaste = '\x1b[?2004l';
+  it.each(Array.from({ length: disablePaste.length - 1 }, (_, i) => i + 1))(
+    'confirms multiline paste after clearing at offset %i of the disable sequence',
+    async (cut) => {
+      await mountRunningSession('term_clear');
+      await pushOutput('term_clear', 1, '\x1b[?2004h' + disablePaste.slice(0, cut));
+      await pressKey('clear');
+      await pushOutput('term_clear', 2, disablePaste.slice(cut));
+      mocks.clipboardText = 'echo a\necho b';
+      await pressKey('paste');
+      expect(mocks.confirm).toHaveBeenCalledOnce();
+      expect(terminalWrites()).toEqual([TERMINAL_SHORTCUT_SEQUENCES.clear]);
+    },
+  );
+
+  it.each(['during', 'after'] as const)(
+    'keeps live output when an old read finishes %s same-generation replay',
+    async (timing) => {
+      const sessionId = 'term_reattach';
+      const status = { version: 1, enabled: true };
+      const opened = {
+        version: 1, sessionId, generation: 'gen-1', cursor: 2,
+        shellId: 'zsh', shellDisplayName: 'zsh', pid: 42, cwd: '/work/app',
+        cols: 80, rows: 24, status: 'running', exit: null, reattached: true,
+      };
+      const replay = {
+        version: 1, sessionId, generation: 'gen-1', cursor: 2,
+        chunks: [{ seq: 1, data: '[one]' }, { seq: 2, data: '[two]' }],
+        resetRequired: false, truncated: false, hasMore: false, droppedBytes: 0, exit: null,
+      };
+      let finishOld!: (value: unknown) => void;
+      let finishNew!: (value: unknown) => void;
+      if (timing === 'during') {
+        mocks.invoke.mockResolvedValueOnce(status).mockResolvedValueOnce({ ...opened, reattached: false })
+          .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+        await mountRunningSession(sessionId);
+      } else {
+        await mountRunningSession(sessionId);
+        mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+        await pushOutput(sessionId, 2, '[two]');
+      }
+      mocks.invoke.mockResolvedValueOnce(status).mockResolvedValueOnce(opened)
+        .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+      await act(async () => {
+        for (const disconnect of mocks.disconnectListeners) disconnect('pc-1');
+      });
+      await pushOutput(sessionId, 3, '[three]');
+      expect(container.textContent).not.toContain('[three]');
+      if (timing === 'during') await act(async () => finishOld(replay));
+      await act(async () => finishNew(replay));
+      expect(container.textContent).toContain('[one][two][three]');
+      if (timing === 'after') await act(async () => finishOld(replay));
+      await pushOutput(sessionId, 4, '[four]');
+      expect(container.textContent).toContain('[one][two][three][four]');
+    },
+  );
+
   it('asks again after reconnecting without fresh mode information', async () => {
     await mountRunningSession('term_again');
     await pushOutput('term_again', 1, '\x1b[?2004h');

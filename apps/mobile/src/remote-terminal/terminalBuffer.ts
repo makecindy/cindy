@@ -300,8 +300,6 @@ export class AnsiTerminalBuffer {
     this.cursorRow = 0;
     this.cursorCol = 0;
     this.totalChars = 0;
-    this.pendingEscape = '';
-    this.controlString = null;
   }
 
   get bracketedPaste(): boolean {
@@ -315,6 +313,8 @@ export class AnsiTerminalBuffer {
   resetAll(): void {
     this.resetInputMode();
     this.clear();
+    this.pendingEscape = '';
+    this.controlString = null;
     this.style = { ...DEFAULT_STYLE };
     this.truncated = false;
     this.droppedLines = 0;
