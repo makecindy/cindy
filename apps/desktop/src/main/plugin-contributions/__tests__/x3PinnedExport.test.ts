@@ -20,6 +20,8 @@ it.each([true, false])('never opens a substituted installation or child (signed=
       dir: root, enabled: true, approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
       manifest: { id: 'hello', schemaVersion: 2, kind: 'chip', name: 'Hello', version: '1.0.0', entry: 'sub/main.js' },
     };
+    const installedAt = new Date('2020-01-01T00:00:00Z');
+    for (const installed of [sub, root]) fs.utimesSync(installed, installedAt, installedAt);
     let switched = false, blocked = false, foreignReads = 0;
     const identity = fs.statSync(when === 'beforeChildPin' ? root : target, { bigint: true });
     const openDir = fs.promises.opendir;
