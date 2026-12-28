@@ -832,12 +832,14 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   ) : null;
 
   if (message.kind === 'message' && self && !thread && !topicCard) {
+    const showTextReadTail = hasReadMark && !hasAttachments && !hasTaskEntries && !showEdited;
+    const showAttachmentReadTail = hasReadMark && hasAttachments && !hasTaskEntries && !showEdited;
     const selfContentBody = (
       <>
         {quote}
         {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={hasReadMark && !hasAttachments && !showEdited} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
-        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
+        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" readTail={showAttachmentReadTail} onRetryAttachment={retryAttachment} />
         {taskEntries}
         {showEdited ? (
           <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
@@ -845,7 +847,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {t('bots.groupChat.server.edit.edited')}
             </span>
           </div>
-        ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
+        ) : hasReadMark && hasTaskEntries ? <ReadTailRow /> : null}
         {readMark}
       </>
     );

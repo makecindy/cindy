@@ -267,6 +267,24 @@ export default {
         members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }, { botId: 'c', actorId: 'c', name: 'Leo' },
           { botId: 'd', actorId: 'd', name: 'Mira' }] },
     },
+    'read-receipts-attachments': {
+      about: 'Bot group 消息已读 on image and file attachments: the check shares the last attachment row instead of reserving an extra blank line below',
+      viewport: { width: 900, height: 860 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
+    'read-receipts-attachments-files': {
+      about: 'Bot group 消息已读 on single/multi/pending file chips and image+file mixed attachments',
+      viewport: { width: 820, height: 960 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: 'files',
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
+    'read-receipts-attachments-images': {
+      about: 'Bot group 消息已读 on wide text+image, portrait, long image, stacked images, unavailable image placeholder, and edited image messages',
+      viewport: { width: 820, height: 1080 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: 'images',
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
     'read-receipts-thread': {
       about: 'Bot group 消息已读 in the Thread panel: my replies end in a check inside the bubble, level with the last line',
       viewport: { width: 1100, height: 760 },
@@ -1039,9 +1057,22 @@ export default {
           const range = document.createRange(); range.selectNodeContents(last);
           covers = [...range.getClientRects()].some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
         }
+        const mediaNodes = [...bubble.querySelectorAll('[data-testid=bot-group-message-attachments] img, [data-testid=bot-group-message-attachments] [role=status], [data-testid=bot-group-message-attachments] button')];
+        if (mediaNodes.some(node => {
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+        })) covers = true;
         return [{ id: row.getAttribute('data-bot-group-message-id'), button: mark.tagName === 'BUTTON', size: Math.round(m.width), inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, height: Math.round(b.height) }];
       }));
       assert.ok(geometry.length >= 9 && geometry.every(item => item.button && item.size >= 24 && item.inside && !item.covers), `checks sit in the bubble corner: ${JSON.stringify(geometry)}`);
+      const fileRow = await page.evaluate(() => {
+        const bubble = document.querySelector('[data-bot-group-message-id="rr-file"] [data-testid=bot-group-self-bubble]');
+        const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+        const style = getComputedStyle(bubble);
+        const bottomChrome = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+        return Math.round(bubble.getBoundingClientRect().bottom - attachments.getBoundingClientRect().bottom - bottomChrome);
+      });
+      assert.ok(fileRow <= 1, `file-only bubble stays single-row without an extra blank line: ${fileRow}`);
       const oneLine = await page.evaluate(() => {
         const bubble = document.querySelector('[data-bot-group-message-id="rr-short-read"] [data-testid=bot-group-self-bubble]');
         const text = bubble.querySelector('p');
@@ -1236,6 +1267,74 @@ export default {
         for (const button of await toolbar.locator('button:visible').all()) {
           await button.click({ trial: true, timeout: 3000 });
         }
+      }
+      return;
+    }
+    if (ui.case === 'read-receipts-attachments' || ui.case === 'read-receipts-attachments-files' || ui.case === 'read-receipts-attachments-images') {
+      const timeline = page.getByTestId('bot-group-timeline');
+      const ids = ui.case === 'read-receipts-attachments-files'
+        ? ['rra-file-only', 'rra-files-multi', 'rra-file-text', 'rra-file-pending', 'rra-img-then-file', 'rra-file-then-img']
+        : ui.case === 'read-receipts-attachments-images'
+          ? ['rra-image-text', 'rra-short-portrait', 'rra-long-image', 'rra-multi-image', 'rra-image-failed', 'rra-image-edited']
+          : ['rra-file-only', 'rra-file-text', 'rra-image-text', 'rra-image-only', 'rra-image-thread'];
+      const rows = [];
+      for (const id of ids) {
+        const slot = timeline.locator(`[data-render-item-key="${id}"]`);
+        await slot.scrollIntoViewIfNeeded();
+        const message = slot.locator(`[data-bot-group-message-id="${id}"]`);
+        await message.getByTestId('read-receipt').waitFor();
+        const imgs = message.locator('img');
+        const imgCount = await imgs.count();
+        for (let index = 0; index < imgCount; index += 1) await imgs.nth(index).waitFor({ state: 'visible' });
+        rows.push(await message.evaluate((row, targetId) => {
+          const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const body = bubble.querySelector('.bot-group-bubble-body') ?? bubble;
+          const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+          const edited = Boolean(bubble.querySelector('[data-testid=bot-group-edited-mark]'));
+          const mark = row.querySelector('[data-testid=read-receipt]');
+          const m = mark.getBoundingClientRect(), b = body.getBoundingClientRect();
+          const style = getComputedStyle(body);
+          const bottomChrome = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+          const contentBottomGap = Math.round(b.bottom - attachments.getBoundingClientRect().bottom - bottomChrome);
+          const mediaNodes = [...attachments.querySelectorAll('img, button, [role=status]')];
+          const covers = mediaNodes.some(node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+          });
+          const rowItems = [...attachments.querySelectorAll(':scope > div:last-child > :not([data-read-tail])')];
+          const lastItem = rowItems[rowItems.length - 1];
+          const lastRect = lastItem?.classList.contains('contents')
+            ? lastItem.querySelector('img, button, [role=status]')?.getBoundingClientRect()
+            : lastItem?.getBoundingClientRect();
+          const itemBottomGap = lastRect ? Math.round(attachments.getBoundingClientRect().bottom - lastRect.bottom) : 0;
+          return { id: targetId, edited, inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, contentBottomGap, itemBottomGap };
+        }, id));
+      }
+      assert.ok(rows.every(item => item.inside && !item.covers && (item.edited || (item.contentBottomGap <= 1 && item.itemBottomGap <= 2))),
+        `attachment read receipts sit inline without overlapping or adding a blank row: ${JSON.stringify(rows)}`);
+      await timeline.evaluate(el => { el.scrollTop = 0; });
+      await ui.capture('top');
+      await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await ui.capture('bottom');
+      if (ui.case === 'read-receipts-attachments') {
+        await page.setViewportSize({ width: 340, height: 860 });
+        await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        const narrowCheck = await page.evaluate(() => ['rra-image-text', 'rra-image-only', 'rra-image-thread'].map(id => {
+          const row = document.querySelector(`[data-bot-group-message-id="${id}"]`);
+          const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const body = bubble.querySelector('.bot-group-bubble-body') ?? bubble;
+          const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+          const mark = row.querySelector('[data-testid=read-receipt]');
+          const m = mark.getBoundingClientRect(), b = body.getBoundingClientRect();
+          const covers = [...attachments.querySelectorAll('img')].some(img => {
+            const r = img.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+          });
+          return { id, inside: m.right <= b.right && m.bottom <= b.bottom + 1, covers };
+        }));
+        assert.ok(narrowCheck.every(item => item.inside && !item.covers),
+          `narrow viewport wraps read tail below full-width image instead of overlapping: ${JSON.stringify(narrowCheck)}`);
+        await ui.capture('narrow-340');
       }
       return;
     }
