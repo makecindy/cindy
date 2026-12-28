@@ -21,6 +21,7 @@ export type SkillUsageExposureSource =
   | 'pi_skill_injection'
   | 'pi_skill_file_read'
   | 'acp_skill_invocation'
+  | 'acp_skill_tool'
   | 'acp_skill_file_read';
 
 export type SkillDocumentHashSource = 'transcript_skill_content' | 'transcript_file_read' | 'unavailable';
@@ -142,6 +143,7 @@ export function createSkillUsageTranscriptAnalyzer(
   const runningSkillReads = new Map<string, PendingSkillRead>();
   let activeExposures: SkillUsageExposure[] = [];
   let activeRepeatedToolSignatures = new Map<string, Map<string, number>>();
+  const turnSlashInvocations = new Map<string, SkillUsageExposure>();
   let lineNo = 0;
 
   const addExposure: AddExposure = (params) => {
@@ -156,6 +158,22 @@ export function createSkillUsageTranscriptAnalyzer(
       activeRepeatedToolSignatures = new Map();
     }
     const documentHash = resolveDocumentHash(params.source, parts, params.documentIncomplete === true);
+    const slashInvocation = turnSlashInvocations.get(skillName.toLowerCase());
+    if (slashInvocation) {
+      turnSlashInvocations.delete(skillName.toLowerCase());
+      Object.assign(slashInvocation, {
+        skillName,
+        skillPath: params.skillPath ?? parts.skillPath,
+        skillDocumentHash: documentHash.skillDocumentHash,
+        exposureContentHash: hashSkillContent(parts.exposureContentForHash),
+        documentHashSource: documentHash.documentHashSource,
+        source: params.source,
+        toolUseId: params.toolUseId,
+      });
+      activeExposures.push(slashInvocation);
+      activeRepeatedToolSignatures.set(slashInvocation.id, new Map());
+      return;
+    }
     const exposure: SkillUsageExposure = {
       id,
       agentKind: input.agentKind,
@@ -174,6 +192,7 @@ export function createSkillUsageTranscriptAnalyzer(
       observation: createEmptyObservation(),
     };
     exposures.push(exposure);
+    if (params.source === 'acp_skill_invocation') turnSlashInvocations.set(skillName.toLowerCase(), exposure);
     activeExposures.push(exposure);
     activeRepeatedToolSignatures.set(exposure.id, new Map());
   };
@@ -194,6 +213,7 @@ export function createSkillUsageTranscriptAnalyzer(
     && runningSkillReads.size === 0;
   const handleRecord = (obj: Record<string, unknown>): void => {
     if (isUserTurnBoundary(obj, input.agentKind)) {
+      turnSlashInvocations.clear();
       activeExposures = [];
       activeRepeatedToolSignatures = new Map();
     }
@@ -539,7 +559,7 @@ function addAcpInvocation(
 ): void {
   addExposure({
     lineNo,
-    source: 'acp_skill_invocation',
+    source: toolUseId ? 'acp_skill_tool' : 'acp_skill_invocation',
     text: `Skill invocation: ${skillName}`,
     toolUseId,
     fallbackSkillName: skillName,

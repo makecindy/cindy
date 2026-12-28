@@ -145,6 +145,7 @@ describe('skill usage across engines', () => {
     addSession('acp-task');
     for (let index = 0; index < 450; index += 1) addMessage('acp-task', 'user', `sample ${index}`);
     addMessage('acp-task', 'user', '/word-doc draft a sample');
+    addMessage('acp-task', 'user', 'draft another sample');
     addMessage('acp-task', 'tool_use', { toolName: 'Read', acpKind: 'read', input: { path: skillFile } }, { toolUseId: 'tool_ok' });
     addMessage('acp-task', 'tool_result', document, { toolUseId: 'tool_ok' });
     addMessage('acp-task', 'tool_use', { toolName: 'Read', acpKind: 'read', input: { path: skillFile } }, { toolUseId: 'tool_bad' });
@@ -157,6 +158,40 @@ describe('skill usage across engines', () => {
     const summary = await summarize();
     expect(summary.agentBreakdown).toEqual({ claude: 0, codex: 0, pi: 0, acp: 2 });
     expect(summary.currentDocumentVersionUseCount).toBe(1);
+  });
+
+  it('treats a Skill tool call as active use and a slash command as passive use', async () => {
+    addSession('acp-task');
+    addMessage('acp-task', 'user', '/word-doc draft a sample');
+    addMessage('acp-task', 'user', 'draft another sample');
+    addMessage('acp-task', 'tool_use', { toolName: 'Skill', input: { skill: 'word-doc' } }, { toolUseId: 'tool_skill' });
+
+    await refresh();
+
+    expect((await summarize()).sourceBreakdown).toEqual({ strongActive: 1, semiActive: 0, passive: 1 });
+  });
+
+  it('counts a slash command and the Skill tool call it triggers in the same turn once', async () => {
+    addSession('acp-task');
+    addMessage('acp-task', 'user', '/word-doc draft a sample');
+    addMessage('acp-task', 'tool_use', { toolName: 'Skill', input: { skill: 'word-doc' } }, { toolUseId: 'tool_skill' });
+
+    await refresh();
+
+    const summary = await summarize();
+    expect(summary.totalUseCount).toBe(1);
+    expect(summary.sourceBreakdown).toEqual({ strongActive: 1, semiActive: 0, passive: 0 });
+  });
+
+  it('counts a slash command and the document read it triggers in the same turn once, on the current version', async () => {
+    addSession('acp-task');
+    addMessage('acp-task', 'user', '/word-doc draft a sample');
+    addMessage('acp-task', 'tool_use', { toolName: 'Read', acpKind: 'read', input: { path: skillFile } }, { toolUseId: 'tool_ok' });
+    addMessage('acp-task', 'tool_result', document, { toolUseId: 'tool_ok' });
+
+    await refresh();
+
+    expect(await summarize()).toMatchObject({ totalUseCount: 1, currentDocumentVersionUseCount: 1 });
   });
 
   it('picks up new plugin engine messages on the next refresh', async () => {

@@ -4766,6 +4766,25 @@ describe('db worker tx handlers', () => {
         source: source('previous.jsonl', '5', 200),
         exposures: [exposure('previous', 'previous.jsonl', '5', 200)],
       });
+      await client.tx('skillUsage.applyMutation', {
+        kind: 'persist',
+        source: source('deleted.jsonl', '5', 200),
+        exposures: [exposure('deleted', 'deleted.jsonl', '5', 200)],
+      });
+      await client.tx('skillUsage.applyMutation', {
+        kind: 'carryForward',
+        fromVersion: '5',
+        toVersion: '6',
+        rawFilePaths: ['deleted.jsonl'],
+      });
+      await expect(client.query(
+        `SELECT s.raw_file_path AS path, s.analyzer_version AS source, e.analyzer_version AS exposure
+         FROM skill_usage_sources s JOIN skill_usage_exposures e USING (raw_file_path)
+         WHERE s.raw_file_path IN ('deleted.jsonl', 'previous.jsonl') ORDER BY path`,
+      )).resolves.toEqual([
+        { path: 'deleted.jsonl', source: '6', exposure: '6' },
+        { path: 'previous.jsonl', source: '5', exposure: '5' },
+      ]);
       await client.tx('skillUsage.applyMutation', { kind: 'promote', analyzerVersion: '6' });
       await expect(client.queryOne(
         "SELECT value FROM migration_meta WHERE key = 'skill_usage_analyzer_version'",

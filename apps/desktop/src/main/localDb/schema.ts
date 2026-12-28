@@ -1550,6 +1550,7 @@ export const skillUsageExposures = sqliteTable(
         'pi_skill_injection',
         'pi_skill_file_read',
         'acp_skill_invocation',
+        'acp_skill_tool',
         'acp_skill_file_read',
       ],
     }).notNull(),

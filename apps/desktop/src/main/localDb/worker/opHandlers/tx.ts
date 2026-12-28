@@ -2199,6 +2199,24 @@ function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
     return;
   }
 
+  if (kind === 'carryForward') {
+    const fromVersion = expectString(payload.fromVersion, 'fromVersion');
+    const toVersion = expectString(payload.toVersion, 'toVersion');
+    const rawFilePaths = JSON.stringify(expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, `rawFilePaths.${index}`)));
+    db.transaction(() => {
+      for (const table of ['skill_usage_exposures', 'skill_usage_sources']) {
+        db.prepare(`
+          UPDATE ${table}
+          SET analyzer_version = ?
+          WHERE analyzer_version = ?
+            AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+        `).run(toVersion, fromVersion, rawFilePaths);
+      }
+    })();
+    return;
+  }
+
   if (kind === 'promote') {
     const analyzerVersion = expectString(payload.analyzerVersion, 'analyzerVersion');
     db.transaction(() => {

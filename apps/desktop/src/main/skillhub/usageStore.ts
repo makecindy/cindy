@@ -124,6 +124,7 @@ export interface SkillUsageQueryScope {
   nowMs?: number;
 }
 
+const SKILL_TOOL_SOURCES_SQL = "'claude_skill_tool', 'acp_skill_tool'";
 const FILE_READ_SOURCES_SQL = [
   'claude_skill_file_read',
   'codex_skill_file_read',
@@ -418,13 +419,6 @@ export async function deleteSkillUsageRecordsBeforeWithClient(
   await client.tx('skillUsage.applyMutation', { kind: 'deleteBefore', analyzerVersion, recentSince });
 }
 
-const CARRY_FORWARD_STATEMENTS = ['skill_usage_exposures', 'skill_usage_sources'].map((table) => `
-  UPDATE ${table}
-  SET analyzer_version = ?
-  WHERE analyzer_version = ?
-    AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))
-`);
-
 export function carryForwardSkillUsageSources(
   db: Database.Database,
   fromVersion: string,
@@ -432,8 +426,13 @@ export function carryForwardSkillUsageSources(
   rawFilePaths: readonly string[],
 ): void {
   db.transaction(() => {
-    for (const sql of CARRY_FORWARD_STATEMENTS) {
-      db.prepare(sql).run(toVersion, fromVersion, JSON.stringify(rawFilePaths));
+    for (const table of ['skill_usage_exposures', 'skill_usage_sources']) {
+      db.prepare(`
+        UPDATE ${table}
+        SET analyzer_version = ?
+        WHERE analyzer_version = ?
+          AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+      `).run(toVersion, fromVersion, JSON.stringify(rawFilePaths));
     }
   })();
 }
@@ -444,9 +443,7 @@ export async function carryForwardSkillUsageSourcesWithClient(
   toVersion: string,
   rawFilePaths: readonly string[],
 ): Promise<void> {
-  for (const sql of CARRY_FORWARD_STATEMENTS) {
-    await client.exec(sql, [toVersion, fromVersion, JSON.stringify(rawFilePaths)]);
-  }
+  await client.tx('skillUsage.applyMutation', { kind: 'carryForward', fromVersion, toVersion, rawFilePaths });
 }
 
 export async function promoteSkillUsageAnalyzerVersionWithClient(
@@ -473,10 +470,10 @@ export function getSkillUsageSummaryFromDb(
       SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
       SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
       SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
-      SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
+      SUM(CASE WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 1 ELSE 0 END) AS strongActiveUseCount,
       SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
       SUM(CASE
-        WHEN source = 'claude_skill_tool' THEN 0
+        WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 0
         WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
         ELSE 1
       END) AS passiveUseCount,
@@ -500,10 +497,10 @@ export function getSkillUsageSummaryFromDb(
       SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
       SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
       SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
-      SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
+      SUM(CASE WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 1 ELSE 0 END) AS strongActiveUseCount,
       SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
       SUM(CASE
-        WHEN source = 'claude_skill_tool' THEN 0
+        WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 0
         WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
         ELSE 1
       END) AS passiveUseCount,
@@ -764,10 +761,10 @@ async function readSkillUsageSnapshotFromClient(
         SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
         SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
         SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
-        SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
+        SUM(CASE WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 1 ELSE 0 END) AS strongActiveUseCount,
         SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
         SUM(CASE
-          WHEN source = 'claude_skill_tool' THEN 0
+          WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 0
           WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
           ELSE 1
         END) AS passiveUseCount,
@@ -788,10 +785,10 @@ async function readSkillUsageSnapshotFromClient(
         SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
         SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
         SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
-        SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
+        SUM(CASE WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 1 ELSE 0 END) AS strongActiveUseCount,
         SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
         SUM(CASE
-          WHEN source = 'claude_skill_tool' THEN 0
+          WHEN source IN (${SKILL_TOOL_SOURCES_SQL}) THEN 0
           WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
           ELSE 1
         END) AS passiveUseCount,

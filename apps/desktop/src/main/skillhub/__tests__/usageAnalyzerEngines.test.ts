@@ -184,7 +184,7 @@ describe('plugin engine messages', () => {
       acpToolUse('tool_skill', { toolName: 'Skill', input: { skill: 'chart-kit' } }),
     ])).toMatchObject([
       { agentKind: 'acp', skillName: 'word-doc', source: 'acp_skill_invocation', skillDocumentHash: null },
-      { agentKind: 'acp', skillName: 'chart-kit', source: 'acp_skill_invocation', toolUseId: 'tool_skill' },
+      { agentKind: 'acp', skillName: 'chart-kit', source: 'acp_skill_tool', toolUseId: 'tool_skill' },
     ]);
   });
 
