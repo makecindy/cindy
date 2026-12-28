@@ -696,10 +696,10 @@ describe('sessionShareImport', () => {
         const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
         try {
           expect(await restore('b')).toBe(second);
-          const reimport = await storage.importSharedCodexThread(calls[2]);
-          expect(reimport.rolloutWritten).toBe(false);
-          expect(reimport.rolloutPath).toBe(b.rolloutPath);
-          expect(await fsp.readFile(reimport.rolloutPath!, 'utf8')).toContain('continued');
+          await expect(storage.importSharedCodexThread(calls[2])).rejects.toMatchObject({
+            code: 'CODEX_THREAD_EXISTS',
+          });
+          expect(await fsp.readFile(b.rolloutPath!, 'utf8')).toContain('continued');
           expect(db.prepare('SELECT rollout_path FROM threads WHERE id = ?').pluck().get(second)).toBe(b.rolloutPath);
         } finally { clock.mockRestore(); }
       } finally { db.close(); }
@@ -1239,7 +1239,7 @@ describe('sessionShareImport', () => {
     expect(closeSharedTaskForTask).not.toHaveBeenCalled();
   });
 
-  it('reuses pre-existing transcript on disk without overwriting (deleted-session re-import)', async () => {
+  it('allocates a fresh transcript without overwriting a pre-existing file (deleted-session re-import)', async () => {
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     await fsp.mkdir(path.join(projectsRoot, key), { recursive: true });
@@ -1257,9 +1257,15 @@ describe('sessionShareImport', () => {
     expect(result.fidelity).toBe('full');
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
     expect(dbMock.txCalls).toHaveLength(1);
+    const txArgs = dbMock.txCalls[0].args as { session: { sdkSessionId: string; shareOriginId?: string } };
+    expect(txArgs.session.sdkSessionId).not.toBe(sharedId(SID));
+    expect(txArgs.session.shareOriginId).toBe(`cc:${sharedId(SID)}`);
+    expect(
+      await fsp.readFile(path.join(projectsRoot, key, `${txArgs.session.sdkSessionId}.jsonl`), 'utf-8'),
+    ).toBe('{"line":1}\n');
   });
 
-  it('rollback after transcript reuse keeps the pre-existing file', async () => {
+  it('rollback after pre-existing transcript collision keeps the pre-existing file and removes the new file', async () => {
     const key = newWorkdir.replace(/[^a-zA-Z0-9]/g, '-');
     const jsonl = path.join(projectsRoot, key, `${sharedId(SID)}.jsonl`);
     await fsp.mkdir(path.join(projectsRoot, key), { recursive: true });
@@ -1278,6 +1284,7 @@ describe('sessionShareImport', () => {
       }),
     ).rejects.toMatchObject({ code: 'SHARE_IMPORT_FAILED' });
     expect(await fsp.readFile(jsonl, 'utf-8')).toBe('old\n');
+    expect(await fsp.readdir(path.join(projectsRoot, key))).toEqual([`${sharedId(SID)}.jsonl`]);
   });
 
   it('missing workingDir for project bundle is rejected before any write', async () => {

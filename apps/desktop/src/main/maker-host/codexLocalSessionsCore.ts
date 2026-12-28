@@ -2339,6 +2339,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     params.assertCurrent?.();
     const home = getDesktopCodexHome();
     const bind = params.pathFor ?? ((file: string) => file);
+    const foundDb = findLatestStateDb(home);
+    const dbPath = foundDb && bind(foundDb);
     let rolloutPath: string | null = null;
     let rolloutWritten = false;
     if (params.rolloutBuffer || params.writeRollout) {
@@ -2347,6 +2349,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         : `rollout-imported-${params.threadId}.jsonl`;
       if (/^[\w.-]+\.jsonl$/.test(candidate) && !candidate.includes('..')) {
         rolloutPath = path.join(home, 'sessions', candidate);
+        if (!params.migration && !params.writeRollout) {
+          if (
+            (dbPath && readRawThreadRow(dbPath, params.threadId) !== null)
+            || (await rolloutPaths(home, params.threadId)).length > 0
+          ) {
+            throw Object.assign(new Error(`Codex thread already exists: ${params.threadId}`), {
+              code: 'CODEX_THREAD_EXISTS',
+            });
+          }
+        }
         await fsp.mkdir(bind(path.dirname(rolloutPath)), { recursive: true });
         try {
           params.assertCurrent?.();
@@ -2355,11 +2367,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           else await fsp.writeFile(rolloutPath, params.rolloutBuffer!, { flag: 'wx' });
           rolloutWritten = true;
         } catch (err) {
-          if (params.migration || params.writeRollout || (err as NodeJS.ErrnoException).code !== 'EEXIST')
-            throw err;
-          log.info('import shared codex thread: rollout already on disk, reusing', {
-            threadId: params.threadId,
-          });
+          if (!params.migration && !params.writeRollout && (err as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw Object.assign(new Error(`Codex rollout already exists: ${params.threadId}`), {
+              code: 'CODEX_THREAD_EXISTS',
+            });
+          }
+          throw err;
         }
       } else {
         log.warn('import shared codex thread: unsafe rollout filename, skip rollout write', {
@@ -2371,8 +2384,6 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     params.assertCurrent?.();
     let stateWritten = false;
     let previousState: ImportSharedCodexThreadResult['previousState'] = null;
-    const foundDb = findLatestStateDb(home);
-    const dbPath = foundDb && bind(foundDb);
     if (dbPath && params.stateRows.threads.length > 0) {
       const preExisting = readRawThreadRow(dbPath, params.threadId) !== null;
       let db: Database.Database | null = null;
