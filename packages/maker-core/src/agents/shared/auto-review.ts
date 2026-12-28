@@ -1099,11 +1099,16 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
   return tokens;
 }
 
-function stripShellControlTokens(tokens: string[]): string[] {
+function stripLeadingShellControls(tokens: string[]): string[] {
   const out = [...tokens];
   while (out.length > 0 && /^(?:\{|\(|!|then|do|else|elif|if|while|until)$/.test(out[0])) out.shift();
   if (out[0]) out[0] = out[0].replace(/^[({]+/, '');
   while (out[0] === '') out.shift();
+  return out;
+}
+
+function stripShellControlTokens(tokens: string[]): string[] {
+  const out = stripLeadingShellControls(tokens);
   const last = out.length - 1;
   if (last >= 0 && !/[$<]\(/.test(out[last]) && !out[last].includes('{')) {
     out[last] = out[last].replace(/[)}]+$/, '');
@@ -3516,14 +3521,21 @@ function expansionsAreInputs(segment: string, commandTokens: readonly string[]):
   const count = argumentsBeforeInputs(executableName(commandTokens[0]!), commandTokens.slice(1));
   if (start < 1 || count === null) return false;
   const before = words.slice(0, start + count);
-  const firstWord = before.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
-  return before.slice(firstWord).every((word) => !/[$`*?[{<>]/.test(word.replace(LITERAL_TEXT, '')))
+  return before.every((word) => !/[$`*?[{<>]/.test(word.replace(LITERAL_TEXT, '')))
     && before.slice(start).every((word, index) => tokenize(word)[0] === commandTokens[index + 1]);
 }
 
+function withoutLeadingAssignments(segment: string): string {
+  if (!segment.includes('=')) return segment;
+  const words = stripLeadingShellControls(segment.match(SHELL_WORDS) ?? []);
+  const start = words.findIndex((word) => !/^[A-Za-z_]\w*=/.test(word));
+  return start > 0 ? words.slice(start).join(' ') : segment;
+}
+
 function argumentsMayGainOptions(segment: string, commandTokens: readonly string[]): boolean {
-  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), segment)
-    && !expansionsAreInputs(segment, commandTokens);
+  const command = withoutLeadingAssignments(segment);
+  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), command)
+    && !expansionsAreInputs(command, commandTokens);
 }
 
 type RescannedText = { text: string; exact: boolean };

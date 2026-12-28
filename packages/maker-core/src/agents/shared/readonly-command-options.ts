@@ -291,7 +291,6 @@ const COMMANDS_WITH_WRITE_OR_RUN_OPTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const QUOTED_TEXT = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|\$?"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
-const LEADING_ASSIGNMENTS = /^\s*(?:[A-Za-z_]\w*=\S*\s+)+/;
 const SPLITTING_EXPANSION = /`|\$(?!\{?(?:HOME|TMPDIR|USER|LOGNAME|UID|EUID|PPID)\b)[\w{(@*=^~]/;
 const BRACES_ADD_OPTION = /(?:^|\s)\{(?=\S*(?:,|\.\.))(?:\S*(?:[{,}]|\.\.))?-/;
 const SYMBOL_RANGE = /\{(?!\w\.\.\w\})\S\.\.\S\}/;
@@ -311,7 +310,7 @@ function markQuotedText(segment: string): string {
 
 export function expansionMayAddOptions(bin: string, segment: string): boolean {
   if (!COMMANDS_WITH_WRITE_OR_RUN_OPTIONS.has(bin)) return false;
-  const text = markQuotedText(segment).replace(LEADING_ASSIGNMENTS, '');
+  const text = markQuotedText(segment);
   return SPLITTING_EXPANSION.test(text) || BRACES_ADD_OPTION.test(text) || SYMBOL_RANGE.test(text);
 }
 

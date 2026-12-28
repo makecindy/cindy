@@ -151,6 +151,32 @@ describe('包装命令交给 shell 的整条文字', () => {
   });
 });
 
+describe('控制语法后的命令前置赋值', () => {
+  it.each([
+    '(LC_ALL=$LANG sort in.txt)', '! LC_ALL=$LANG sort in.txt', '{ LC_ALL=$LANG sort in.txt',
+    'then LC_ALL=$LANG sort in.txt', 'do LC_ALL=$LANG sort in.txt', '! (LC_ALL=$LANG sort -- $f)',
+    '( A="x y" LC_ALL=$LANG sort "$f" )',
+  ])('%s 只排除命令前面的赋值', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('auto-approve');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(true);
+  });
+
+  it('完整命令组与使用常量赋值时的判断一致', () => {
+    const command = '{ LC_ALL=$LANG sort in.txt; }';
+    const literal = '{ LC_ALL=C sort in.txt; }';
+    expect(classifyShellCommand(command, roots, opts)).toBe(classifyShellCommand(literal, roots, opts));
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(isReadOnlyShellInspectionCommand(literal, roots, opts));
+  });
+
+  it.each([
+    '(sort $f)', '! sort $f', '(LC_ALL=x sort $f)', '! LC_ALL=$LANG sort $f', '(sort A=$LANG in.txt)',
+    'time LC_ALL=$LANG sort in.txt', 'env LC_ALL=$LANG sort in.txt', '(PATH=$LANG sort in.txt)', '! LD_PRELOAD=$LANG sort in.txt',
+  ])('%s 仍审核参数展开和敏感赋值', (command) => {
+    expect(classifyShellCommand(command, roots, opts)).toBe('prompt');
+    expect(isReadOnlyShellInspectionCommand(command, roots, opts)).toBe(false);
+  });
+});
+
 describe('选项结束之后的参数', () => {
   it.each([
     'sort --', 'sort -r --', 'sort -k 2 --', 'sort -k2 --', 'sort --key=2 --', 'sort in.txt --', "sort -t ' ' --",
