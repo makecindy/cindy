@@ -1199,6 +1199,95 @@ describe('BrowserProxyAuthCoordinator', () => {
     }
   });
 
+  it.each([
+    { type: 'page', step: 0 },
+    { type: 'iframe', step: 1 },
+    { type: 'worker', step: 2 },
+    { type: 'other', step: 0 },
+  ])('retries only the unverified setup step for an attached $type', async ({ type, step }) => {
+    const cdp = await createFakeCdp();
+    const onFailure = vi.fn();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: () => false,
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+    }, { warn: vi.fn() }, onFailure, publicLookup, '/isolated/profile', guard);
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      const methods = type === 'other'
+        ? ['Runtime.runIfWaitingForDebugger']
+        : ['Fetch.enable', 'Target.setAutoAttach', 'Runtime.runIfWaitingForDebugger'];
+      guard.assertOwnership.mockClear();
+      for (let i = 0; i < step; i++) guard.assertOwnership.mockResolvedValueOnce(undefined);
+      const verified = Promise.withResolvers<void>();
+      guard.assertOwnership.mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockReturnValueOnce(verified.promise);
+      cdp.sendEvent({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: 'new-session', targetInfo: { type, targetId: 'new-target' } },
+      });
+      const sent = () => cdp.commands.slice(before).map(command => command.method);
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(step + 2));
+      expect(sent()).toEqual(methods.slice(0, step));
+      verified.resolve();
+      await vi.waitFor(() => expect(sent()).toEqual(methods));
+      expect(onFailure).not.toHaveBeenCalled();
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      await coordinator.dispose();
+    }
+  });
+
+  it.each(['detach', 'revoke'])('abandons pending target setup on %s during re-verification', async (reason) => {
+    const cdp = await createFakeCdp();
+    const onFailure = vi.fn();
+    const guard = {
+      assertOwnership: vi.fn(async () => {}),
+      isRevoked: vi.fn(() => false),
+      close: vi.fn(async () => false),
+    };
+    const coordinator = new BrowserProxyAuthCoordinator({
+      mode: 'proxied',
+      server: 'http://proxy.test:8080',
+    }, { warn: vi.fn() }, onFailure, publicLookup, '/isolated/profile', guard);
+    const verified = Promise.withResolvers<void>();
+    try {
+      await coordinator.start(cdp.cdpUrl);
+      const before = cdp.commands.length;
+      guard.assertOwnership.mockClear().mockRejectedValueOnce(new ManagedChromeVerificationError('Cindy'))
+        .mockReturnValueOnce(verified.promise);
+      cdp.sendEvent({
+        method: 'Target.attachedToTarget',
+        params: { sessionId: 'new-session', targetInfo: { type: 'page', targetId: 'new-target' } },
+      });
+      await vi.waitFor(() => expect(guard.assertOwnership).toHaveBeenCalledTimes(2));
+      if (reason === 'detach') {
+        cdp.sendEvent({ method: 'Target.detachedFromTarget', params: { sessionId: 'new-session' } });
+        cdp.sendEvent({
+          method: 'Fetch.authRequired',
+          sessionId: 'session-1',
+          params: { requestId: 'barrier', authChallenge: { source: 'Server' } },
+        });
+        await vi.waitFor(() => expect(cdp.commands.at(-1)?.method).toBe('Fetch.continueWithAuth'));
+      } else {
+        guard.isRevoked.mockReturnValue(true);
+      }
+      verified.resolve();
+      await coordinator['drainEventTasks']();
+      expect(cdp.commands.slice(before).filter(command => command.sessionId === 'new-session')).toEqual([]);
+      expect(onFailure).not.toHaveBeenCalled();
+      expect(guard.close).not.toHaveBeenCalled();
+    } finally {
+      verified.resolve();
+      await coordinator.dispose();
+    }
+  });
+
   it('rechecks an existing Windows proxy connection before an attached-target event can send commands', async () => {
     const cdp = await createFakeCdp();
     const onFailure = vi.fn();

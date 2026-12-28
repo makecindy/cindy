@@ -691,9 +691,10 @@ export class BrowserProxyAuthCoordinator {
   private readonly sessions = new Set<string>();
   private readonly targetSetups = new Map<string, Promise<void>>();
   private readonly workerClosures = new Map<string, Promise<void>>();
-  private readonly sessionTargets = new Map<string, string>();
+  private readonly sessionTargets = new Map<string, string | undefined>();
   private readonly eventTasks = new Set<Promise<void>>();
-  private fetchRetryDelay: Promise<void> | undefined;
+  private ready = false;
+  private verificationRetryDelay: Promise<void> | undefined;
   private closing = false;
   private failed = false;
   private cdpHttpUrl: string | undefined;
@@ -793,6 +794,7 @@ export class BrowserProxyAuthCoordinator {
     await this.drainEventTasks();
     if (this.ownershipFailure) throw this.ownershipFailure;
     if (this.failed || this.closing) throw new Error('proxy authentication setup failed');
+    this.ready = true;
   }
 
   async dispose(): Promise<void> {
@@ -950,7 +952,12 @@ export class BrowserProxyAuthCoordinator {
           if (isNetworkCapableTargetType(targetInfo?.type) && targetInfo?.targetId) {
             await this.setupTarget(targetInfo.targetId, sessionId);
           } else {
-            await this.command('Runtime.runIfWaitingForDebugger', {}, sessionId);
+            this.sessionTargets.set(sessionId, undefined);
+            try {
+              await this.command('Runtime.runIfWaitingForDebugger', {}, sessionId);
+            } finally {
+              this.sessionTargets.delete(sessionId);
+            }
           }
         } catch {
           if (this.closing) return;
@@ -1035,14 +1042,41 @@ export class BrowserProxyAuthCoordinator {
     } catch (error) {
       if (!(error instanceof ManagedChromeVerificationError) || !this.windowsHandoff
         || this.windowsHandoff.isRevoked()) return;
-      this.fetchRetryDelay ??= new Promise<void>((resolve) => {
-        setTimeout(() => {
-          this.fetchRetryDelay = undefined;
-          resolve();
-        }, 250);
-      });
-      void this.fetchRetryDelay.then(() => this.respondToFetch(sessionId, respond));
+      void this.waitForVerificationRetry().then(() => this.respondToFetch(sessionId, respond));
     }
+  }
+
+  private waitForVerificationRetry(): Promise<void> {
+    this.verificationRetryDelay ??= new Promise<void>((resolve) => {
+      setTimeout(() => {
+        this.verificationRetryDelay = undefined;
+        resolve();
+      }, 250);
+    });
+    return this.verificationRetryDelay;
+  }
+
+  private canSetupTarget(sessionId: string): boolean {
+    return !this.closing && !this.failed && this.sessionTargets.has(sessionId) && !this.windowsHandoff?.isRevoked();
+  }
+
+  private async verifyTargetSetup(sessionId: string): Promise<boolean> {
+    const deadline = Date.now() + COMMAND_TIMEOUT_MS;
+    while (this.canSetupTarget(sessionId)) {
+      try {
+        await this.assertProxyOwnership();
+        return true;
+      } catch (error) {
+        if (!(error instanceof ManagedChromeVerificationError)) throw error;
+        if (!this.canSetupTarget(sessionId)) return false;
+        if (!this.ready && Date.now() >= deadline) {
+          this.closeConnection();
+          throw error;
+        }
+        await this.waitForVerificationRetry();
+      }
+    }
+    return false;
   }
 
   private evictOldestAuthAttempts(): void {
@@ -1131,7 +1165,14 @@ export class BrowserProxyAuthCoordinator {
 
   private async command(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> {
     const socket = this.socket;
-    if (socket && this.windowsHandoff) await this.assertProxyOwnership();
+    if (socket && this.windowsHandoff) {
+      if (sessionId && (method === 'Fetch.enable' || method === 'Target.setAutoAttach'
+        || method === 'Runtime.runIfWaitingForDebugger')) {
+        if (!await this.verifyTargetSetup(sessionId) || !this.canSetupTarget(sessionId)) return;
+      } else {
+        await this.assertProxyOwnership();
+      }
+    }
     if (sessionId && method.startsWith('Fetch.') && method !== 'Fetch.enable'
       && (this.failed || !this.sessions.has(sessionId))) return;
     if (!socket || this.socket !== socket || socket.readyState !== WebSocket.OPEN
