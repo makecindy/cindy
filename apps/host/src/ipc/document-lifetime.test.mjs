@@ -614,3 +614,120 @@ test('connected window lease recovers via reconnect after sleep clock jump or 40
   h2.setForceRenew403(false);
   assert.equal(await h2.proxy.invoke(boundEntry, [], doc2), true);
 });
+
+test('consumed picker grants stay rejected across document disconnect, multi-reconnect and expiry reopen', async t => {
+  let time = Date.now();
+  const registry = createHostDocumentRegistry(() => time);
+  const uuid7At = (ts, seq) => {
+    const hex = ts.toString(16).padStart(12, '0');
+    return `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-${String(seq).padStart(12, '0')}`;
+  };
+  const makeStream = (id, boundRole) => {
+    const abort = new AbortController();
+    const windowAbort = new AbortController();
+    return {
+      id,
+      signal: abort.signal,
+      windowSignal: AbortSignal.any([abort.signal, windowAbort.signal]),
+      isTransportDisconnectOnly: () => !windowAbort.signal.aborted,
+      takeWindowBinding: boundRole ? () => ({ windowRole: boundRole, connectionGeneration: 1 }) : undefined,
+      disconnect() { abort.abort(); },
+    };
+  };
+
+  const doc = uuid7At(time, 1);
+  const { directory, selection: baseSelection } = await picked(t, doc);
+  const makeSelection = (documentId, expiresAt) => ({
+    ...baseSelection,
+    document: documentId,
+    id: randomUUID(),
+    expiresAt,
+  });
+  const bindGrant = (stream, documentId, ticket, args, packet, writableFlag, relocateFlag) => {
+    const ctx = { caller: 'local', callerDocument: documentId, signal: new AbortController().signal, owner };
+    registry.bind(ctx, { instance: 'host', stream, document: documentId, owner }, ticket, () => true, writableFlag, args, packet, undefined, relocateFlag);
+    return ctx;
+  };
+
+  const s1 = makeStream('s1', 'main');
+  const t1 = registry.control({ instance: 'host', stream: s1, document: doc, owner }, 'open', time, undefined, undefined);
+  const writeSelection1 = makeSelection(doc, time + PICKER_GRANT_TTL_MS);
+  const relocateSelection1 = makeSelection(doc, time + PICKER_GRANT_TTL_MS);
+  captureWritableGrant(
+    bindGrant(s1, doc, t1, ['task', [directory]], [writeSelection1], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ).assertCurrent();
+  capturePickedDirectory(
+    bindGrant(s1, doc, t1, [{ sessionId: 'task', workingDir: directory }], [relocateSelection1], false, true),
+    'task',
+    directory,
+  ).assertCurrent();
+
+  s1.disconnect();
+  time += 1000;
+  const s2 = makeStream('s2', 'main');
+  const t2 = registry.control({ instance: 'host', stream: s2, document: doc, owner }, 'open', time, undefined, undefined);
+  assert.notEqual(t2, t1);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s2, doc, t2, ['task', [directory]], [writeSelection1], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  assert.throws(() => capturePickedDirectory(
+    bindGrant(s2, doc, t2, [{ sessionId: 'task', workingDir: directory }], [relocateSelection1], false, true),
+    'task',
+    directory,
+  ), /PERMISSION_DENIED/);
+
+  const writeSelection2 = makeSelection(doc, time + PICKER_GRANT_TTL_MS);
+  captureWritableGrant(
+    bindGrant(s2, doc, t2, ['task', [directory]], [writeSelection2], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ).assertCurrent();
+
+  s2.disconnect();
+  time += 1000;
+  const s3 = makeStream('s3', 'main');
+  const t3 = registry.control({ instance: 'host', stream: s3, document: doc, owner }, 'open', time, undefined, undefined);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s3, doc, t3, ['task', [directory]], [writeSelection1], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s3, doc, t3, ['task', [directory]], [writeSelection2], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+
+  time += DOCUMENT_LIFETIME_MS + 1;
+  const s4 = makeStream('s4', 'main');
+  const t4 = registry.control({ instance: 'host', stream: s4, document: doc, owner }, 'open', time, undefined, undefined);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(s4, doc, t4, ['task', [directory]], [writeSelection2], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  s4.disconnect();
+
+  const unboundDoc = uuid7At(time, 2);
+  const u1 = makeStream('u1');
+  const ut1 = registry.control({ instance: 'host', stream: u1, document: unboundDoc, owner }, 'open', time, undefined, undefined);
+  const unboundSelection = makeSelection(unboundDoc, time + PICKER_GRANT_TTL_MS);
+  captureWritableGrant(
+    bindGrant(u1, unboundDoc, ut1, ['task', [directory]], [unboundSelection], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ).assertCurrent();
+  u1.disconnect();
+  const u2 = makeStream('u2');
+  const ut2 = registry.control({ instance: 'host', stream: u2, document: unboundDoc, owner }, 'open', time, undefined, undefined);
+  assert.throws(() => captureWritableGrant(
+    bindGrant(u2, unboundDoc, ut2, ['task', [directory]], [unboundSelection], true, false),
+    'task',
+    { retained: [], workingDir: undefined },
+  ), /PERMISSION_DENIED/);
+  u2.disconnect();
+});
