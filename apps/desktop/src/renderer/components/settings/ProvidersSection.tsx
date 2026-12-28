@@ -4273,7 +4273,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     effectiveSelected.connected &&
                     effectiveSelected.agents.length > 0 &&
                     effectiveSelected.remoteInvocationEnabled !== undefined &&
-                    supportsRemoteProviderInvocation(effectiveSelected.id)) ||
+                    (supportsRemoteProviderInvocation(effectiveSelected.id) || target.kind === 'remote')) ||
                     (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id)) ||
                     (!supportsRemoteProviderInvocation(effectiveSelected.id) &&
                       (effectiveSelected.remoteInvocationEnabled === true ||
