@@ -29,6 +29,7 @@ pub struct VideoBitrate {
     flight: VideoFlight,
     next_brake: Instant,
     target: Arc<AtomicU32>,
+    initial: u32,
     floor: u32,
     ceiling: u32,
     estimate: Option<(u32, Instant)>,
@@ -67,11 +68,13 @@ impl VideoBitrate {
             "hd" => (1_000_000, 20_000_000),
             _ => (800_000, 12_000_000),
         };
+        let initial = settings.target_bitrate_bps(false);
         Some(Self {
             ssrc,
             flight,
             next_brake: now,
-            target: Arc::new(AtomicU32::new(settings.target_bitrate_bps(false))),
+            target: Arc::new(AtomicU32::new(initial)),
+            initial,
             floor,
             ceiling,
             estimate: None,
@@ -213,11 +216,20 @@ impl VideoBitrate {
         let packets = sequence.wrapping_sub(window.first_sequence);
         let missing = (lost - window.lost).max(0) as u64;
         self.window = Some(fresh);
-        if elapsed > FEEDBACK_EXPIRY || packets < 32 {
+        if elapsed > FEEDBACK_EXPIRY {
+            return;
+        }
+        let current = self.target.load(Ordering::Relaxed);
+        let recent = self
+            .clean_peak
+            .filter(|(_, at)| now.duration_since(*at) < RECENT_CAPACITY)
+            .map_or(0, |(bps, _)| bps);
+        let constrained = current < recent.max(self.initial);
+        let min_packets = if constrained && missing == 0 { 8 } else { 32 };
+        if packets < min_packets {
             return;
         }
         let loss = missing * 256 / u64::from(packets);
-        let current = self.target.load(Ordering::Relaxed);
         let jitter_ms = report.jitter / 90;
         if loss >= 8 || jitter_ms >= 50 || queued_ms >= 100 {
             let keep = if loss >= 20 || queued_ms >= 200 {
@@ -229,11 +241,7 @@ impl VideoBitrate {
         } else if loss > 2 || jitter_ms >= 25 || queued_ms >= 45 {
             self.next_probe = now + PROBE_INTERVAL;
         } else if now >= self.next_probe {
-            let recent = self
-                .clean_peak
-                .filter(|(_, at)| now.duration_since(*at) < RECENT_CAPACITY)
-                .map_or(0, |(bps, _)| bps);
-            if current >= recent {
+            if packets >= 32 && current >= recent {
                 self.clean_peak = Some((current, now));
             }
             let recovering = current < recent && now >= self.constrained_until;
@@ -242,7 +250,12 @@ impl VideoBitrate {
             } else {
                 (self.receiver_limit(now), PROBE_INTERVAL, current / 3)
             };
-            let next = (current + step.max(300_000)).min(cap) / RATE_STEP * RATE_STEP;
+            let ceiling = if packets < 32 {
+                cap.min(recent.max(self.initial))
+            } else {
+                cap
+            };
+            let next = (current + step.max(300_000)).min(ceiling) / RATE_STEP * RATE_STEP;
             if next > current {
                 self.target.store(next, Ordering::Relaxed);
             }
@@ -655,5 +668,26 @@ mod tests {
             c.observe(&rr(30, lost, 0), at(age + 153), false);
             assert_eq!(c.target.load(Ordering::Relaxed), 5_000_000);
         }
+    }
+
+    #[test]
+    fn constrained_stream_recovers_on_clean_low_packet_windows_without_over_probing() {
+        let start = Instant::now();
+        let mut c = controller(start, "auto", 30, 2560);
+        let target = c.target();
+        assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
+        c.on_queue_growth(1_600_000, start);
+        assert_eq!(target.load(Ordering::Relaxed), 1_200_000);
+        c.observe(&rr(100, 0, 0), start + Duration::from_secs(1), false);
+        for i in 1..=8 {
+            c.observe(
+                &rr(100 + i * 12, 0, 0),
+                start + Duration::from_secs(u64::from(i) + 1),
+                false,
+            );
+        }
+        assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
+        c.observe(&rr(220, 0, 0), start + Duration::from_secs(10), false);
+        assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
     }
 }
