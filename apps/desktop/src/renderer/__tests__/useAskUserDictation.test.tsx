@@ -139,6 +139,22 @@ describe('useAskUserDictation', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('keeps the original custom service setup error', async () => {
+    const rawMessage = '请配置 WebSocket URL、模型、协议和 API key';
+    vi.mocked(resolveVoiceInputStartGuards).mockResolvedValueOnce({
+      ok: false, failed: 'readiness', permission: { ok: true, status: 'granted' },
+      readiness: { ok: false, auth: 'api-key', failureReason: 'custom-asr-config-missing', error: rawMessage },
+    } as unknown as Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>);
+    installVoiceInputApi({ start: vi.fn() });
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => 'toast');
+    const { result } = renderHook(() => useAskUserDictation({
+      getText: () => '', setText: vi.fn(), getSelection: () => ({ start: 0, end: 0 }), focus: () => {},
+    }));
+    await act(async () => { result.current.start(); });
+    await waitFor(() => expect(toastError).toHaveBeenCalledExactlyOnceWith(rawMessage));
+    toastError.mockRestore();
+  });
+
   it.each(['cancel', 'unmount'] as const)('captures before readiness and ignores a late service start after %s', async (action) => {
     let onEvent: ((event: VoiceInputRendererEvent) => void) | undefined;
     let check!: (value: Awaited<ReturnType<typeof resolveVoiceInputStartGuards>>) => void;

@@ -30,7 +30,7 @@ const m = vi.hoisted(() => {
     deferred, plan, plans, providers, Provider, owner: 'owner-a', boundary: false, muted: false,
     offlineEnabled: false, offlineAlwaysLocal: false, offlineReady: false, offlineSupported: true, cloud: true, serviceReady: true,
     localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
-    warmOffline: null as null | ReturnType<typeof vi.fn>,
+    warmOffline: vi.fn(async () => {}),
     refinerReadinessGate: null as null | { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
@@ -143,7 +143,7 @@ vi.mock('../local-asr/index.js', () => ({
   getLocalAsrService: () => ({
     supported: m.offlineSupported,
     isReady: () => m.offlineSupported && m.offlineReady,
-    ...(m.warmOffline ? { warm: m.warmOffline } : {}),
+    warm: m.warmOffline,
     cancelDownload: m.cancelOfflineDownload,
     releaseEngine: m.releaseOfflineEngine,
     ...(m.localEngine ? { getEngine: () => m.localEngine } : {}),
@@ -226,7 +226,7 @@ beforeEach(() => {
   m.offlineReady = false;
   m.offlineSupported = true;
   m.localEngine = null;
-  m.warmOffline = null;
+  m.warmOffline.mockClear();
   m.refinerReadinessGate = null;
   m.cancelOfflineDownload.mockClear();
   m.releaseOfflineEngine.mockClear();
@@ -1136,7 +1136,10 @@ describe('dictation that must stay on this computer', () => {
     cloud.connect.resolve();
     cloud.disposed.resolve();
     await expect(start(windowEvent())).resolves.toMatchObject({ ok: true });
-    expect(m.providers[0].candidates?.map(({ kind }) => kind)).toEqual(['litellm-volcengine-sauc-asr']);
+    expect(m.providers[0].candidates?.map(({ kind }) => kind)).toEqual([
+      'litellm-volcengine-sauc-asr',
+      'local-sherpa-onnx',
+    ]);
   });
 
   it.each([
