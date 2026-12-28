@@ -164,7 +164,7 @@ it('keeps the connection while slow redials still fit in the recovery window, th
     await vi.advanceTimersByTimeAsync(89_000);
     expect(h.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(h.close).toHaveBeenCalledWith(1006, '');
+    expect(h.close).toHaveBeenCalledWith(1006, 'peer recovery');
   } finally { h.dispose(); }
 });
 
