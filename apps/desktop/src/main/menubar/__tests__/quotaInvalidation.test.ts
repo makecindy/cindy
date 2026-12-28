@@ -1127,6 +1127,36 @@ it.each([{ lowAlert: false }, { lowAlert: true }])('a closed hover card reads fo
   panel.stop();
 });
 
+it('keeps source edits when a hover card is reopened after its warm lease expired', async () => {
+  mocks.settings = { lowAlert: false };
+  overview = new QuotaOverviewService();
+  const sources = ['a', 'b'].map(id => ({
+    kind: 'subscription' as const, id, providerId: id, family: 'codex' as const, logoSvg: '', brand: 'Codex', account: id, plan: 'Pro',
+    windows: [], credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: null,
+  }));
+  mocks.collect.mockImplementation(async () => ({ ...emptyMenubarInputs(Date.now(), 'Fixture'), sources }));
+  const panel = new QuotaPanelController({ publish() {}, open() {} }, { openNewTask() {}, overview, hoverCard: true });
+  try {
+    panel.start();
+    await vi.advanceTimersByTimeAsync(0);
+    panel.handle({ type: 'panel', open: true });
+    await vi.advanceTimersByTimeAsync(0);
+    panel.handle({ type: 'panel', open: false });
+    await vi.advanceTimersByTimeAsync(3 * 60_000 + 1);
+    expect(overview.latest()).toBeNull();
+    expect(panel.view?.manage.map(row => row.id)).toEqual(['a', 'b']);
+    panel.handle({ type: 'panel', open: true });
+    panel.handle({ type: 'source-visibility', id: 'a', visible: false });
+    expect(overview.settings.hidden).toEqual(['a']);
+    expect(panel.view?.manage.map(row => `${row.id}:${row.hidden ? 'off' : 'on'}`)).toEqual(['a:off', 'b:on']);
+    panel.handle({ type: 'source-move', id: 'a', offset: 1 });
+    expect(overview.settings.order).toEqual(['b', 'a']);
+    expect(panel.view?.manage.map(row => row.id)).toEqual(['b', 'a']);
+  } finally {
+    panel.stop();
+  }
+});
+
 it('refreshes a hover card at most once a minute however often the pointer reopens it', async () => {
   mocks.settings = { lowAlert: false };
   overview = new QuotaOverviewService();

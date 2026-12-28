@@ -84,6 +84,7 @@ export class QuotaPanelController {
   private openRefreshedAtMs = -Infinity;
   private releaseOverview: (() => void) | null = null;
   private viewOwnerId: string | null = null;
+  private cachedSources: { ownerId: string | null; sources: MenubarBuildInput['sources'] } | null = null;
 
   constructor(private readonly presenter: QuotaPanelPresenter, private readonly deps: QuotaPanelDeps) {
     this.overview = deps.overview ?? getQuotaOverviewService();
@@ -168,6 +169,7 @@ export class QuotaPanelController {
     this.overview.setInteractive(false);
     this.lastView = null;
     this.viewOwnerId = null;
+    this.cachedSources = null;
     if (this.lowNotification) dismissLocalDesktopNotification(this.lowNotification);
   }
 
@@ -233,8 +235,11 @@ export class QuotaPanelController {
 
   private editSource(edit: Extract<QuotaPanelCommand, { type: 'source-visibility' | 'source-move' }>): void {
     const view = this.lastView;
-    const sources = this.overview.latest()?.input.sources;
-    if (!view || view.gate || !sources) return;
+    const ownerId = getActiveAppSession().dataOwnerId;
+    if (!view || view.gate || this.viewOwnerId !== ownerId) return;
+    const sources = this.overview.latest()?.input.sources
+      ?? (this.cachedSources?.ownerId === ownerId ? this.cachedSources.sources : null);
+    if (!sources) return;
     const { settings } = this;
     const { ordered, isHidden } = orderSources(sources, settings);
     const ids = ordered.map(source => source.id);
@@ -276,6 +281,7 @@ export class QuotaPanelController {
   private publish(build: QuotaOverviewBuild): void {
     const gate = build.view.gate ?? undefined;
     this.viewOwnerId = build.ownerId;
+    this.cachedSources = build.view.gate ? null : { ownerId: build.ownerId, sources: build.input.sources };
     this.deviceDirectory = build.devices ?? null;
     this.show({ ...build.view, ...this.taskOverview(gate), ...this.controlState(gate) });
     if (gate) {
@@ -300,6 +306,7 @@ export class QuotaPanelController {
     });
     this.wasLow = null;
     this.viewOwnerId = getActiveAppSession().dataOwnerId;
+    this.cachedSources = null;
     this.deviceDirectory = null;
     this.show({ ...view, ...this.taskOverview('sign-in'), ...this.controlState('sign-in') });
   }

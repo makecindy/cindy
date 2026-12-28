@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MenubarSettingsPatch, MenubarView } from '../../../shared/menubarQuota.js';
 
 const mocks = vi.hoisted(() => ({
-  userData: '', failWrite: false, writeError: null as unknown, warn: vi.fn(),
+  userData: '', failWrite: false, writeError: null as unknown, warn: vi.fn(), ownerId: 'owner',
 }));
 vi.mock('electron', () => ({ app: { getPath: () => mocks.userData }, Notification: class {} }));
 vi.mock('../../menubar/settingsStore.js', async importOriginal => {
@@ -18,7 +18,7 @@ vi.mock('../../menubar/settingsStore.js', async importOriginal => {
 vi.mock('../service.js', () => ({ getQuotaOverviewService: () => { throw new Error('the test passes its own overview'); } }));
 vi.mock('../../agent-island/service.js', () => ({ getAgentIslandService: () => null }));
 vi.mock('../../appSessionState.js', () => ({
-  getActiveAppSession: () => ({ dataOwnerId: 'owner' }), isAppSessionBoundaryPending: () => false,
+  getActiveAppSession: () => ({ dataOwnerId: mocks.ownerId }), isAppSessionBoundaryPending: () => false,
   onAppSessionInvalidated: () => () => {},
 }));
 vi.mock('../../authManager.js', () => ({ onAuthStateChange: () => () => {} }));
@@ -58,10 +58,11 @@ function panel(sources = ['a', 'b', 'c'].map(source)) {
   };
   const build = { view: buildMenubarView(input), input, ownerId: 'owner' };
   let settings = input.settings;
+  let latest: typeof build | null = build;
   const overview = {
     get settings() { return settings; },
     updateSettings: (patch: MenubarSettingsPatch) => (settings = writeMenubarSettings(patch)),
-    latest: () => build,
+    latest: () => latest,
     subscribe: () => () => {},
     acquire: () => () => {},
   };
@@ -72,13 +73,15 @@ function panel(sources = ['a', 'b', 'c'].map(source)) {
   const rows = () => views.at(-1)!.manage.map(row => `${row.id}:${row.hidden ? 'off' : 'on'}`);
   const show = (id: string, visible: boolean) => controller.handle({ type: 'source-visibility', id, visible });
   const move = (id: string, offset: -1 | 1) => controller.handle({ type: 'source-move', id, offset });
-  return { controller, views, rows, show, move };
+  const setLatest = (next: typeof build | null) => { latest = next; };
+  return { controller, views, rows, show, move, setLatest };
 }
 
 beforeEach(() => {
   mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-sources-'));
   mocks.failWrite = false;
   mocks.writeError = null;
+  mocks.ownerId = 'owner';
   mocks.warn.mockClear();
   writeMenubarSettings({ hidden: [], shown: [], order: [] });
 });
@@ -171,5 +174,23 @@ describe('quota panel source settings before the next rebuild', () => {
     expect(parseHelperMessage({ type: 'source-visibility', id: '', visible: false })).toBeNull();
     for (const id of ['a', 'b']) t.controller.handle(parseHelperMessage({ type: 'source-visibility', id, visible: false }) as never);
     expect(readMenubarSettings().hidden).toEqual(['a', 'b']);
+  });
+
+  it('keeps edits made from the cached view after the overview build is cleared', () => {
+    const t = panel();
+    t.setLatest(null);
+    t.show('a', false);
+    t.move('a', 1);
+    expect(readMenubarSettings()).toMatchObject({ hidden: ['a'], order: ['b', 'a', 'c'] });
+    expect(t.rows()).toEqual(['b:on', 'a:off', 'c:on']);
+  });
+
+  it('does not apply cached source edits to a different account', () => {
+    const t = panel();
+    t.setLatest(null);
+    mocks.ownerId = 'other';
+    t.show('a', false);
+    t.move('a', 1);
+    expect(readMenubarSettings()).toMatchObject({ hidden: [], order: [] });
   });
 });
