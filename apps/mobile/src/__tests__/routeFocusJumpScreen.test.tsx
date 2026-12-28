@@ -175,7 +175,7 @@ describe('opening an early-message link right after the app starts', () => {
   });
 
   it('shows not-found as a notice that stays readable instead of a sync failure, for links and my questions alike', () => {
-    const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+    const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8').replace(/\r\n/g, '\n');
     expect(screen).toContain("onNotFound: () => showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS),");
     expect(screen).toContain("onLegacyTimeout: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),");
     expect(screen).not.toContain("setError(t('session.screen.locateMessageNotFound'))");
