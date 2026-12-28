@@ -122,6 +122,7 @@ function countStatusUsage(turn: TurnAccumulator, event: AgentEvent): void {
   if (d && d.isRunning === false && typeof d.tokenUsage === 'number') {
     if (isTurnContinuationBoundaryEvent(event)) {
       turn.continuationTokens += Math.max(0, d.tokenUsage);
+      turn.tokensThisTurn = turn.continuationTokens;
     } else {
       turn.tokensThisTurn = turn.continuationTokens + Math.max(0, d.tokenUsage);
     }

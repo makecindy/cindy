@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 
-import { TurnDispatchUnconfirmedError } from '@cindy/maker-core';
-import type { AgentEvent, SessionSendResult } from '@cindy/maker-core';
+import { Session, TurnDispatchUnconfirmedError } from '@cindy/maker-core';
+import type { AgentEvent, AgentSessionHandle, SessionSendResult, TurnContinuationState } from '@cindy/maker-core';
 
 import {
   GoalController,
@@ -6932,5 +6932,394 @@ describe('goal usage of a Host silent-stop segment', () => {
       events: [[idle('claude-code', 17)], [claudeDone(), 'segment'], 'continue', [idle('claude-code', 5, 2)], [claudeDone(2)]] },
   ])('counts $name once', async ({ tokens, events }) => {
     expect(await run(events)).toEqual({ tokens, status: 'active', writes: 1 });
+  });
+});
+
+describe('SDK continuation segment usage through real Session settlement', () => {
+  function createIsolatedSdkSession(sessionId = 's1') {
+    const queue: Array<AgentEvent | null> = [];
+    let waiter: ((event: AgentEvent | null) => void) | null = null;
+    let running = false;
+    const sends: string[] = [];
+    const continuationStates = new Map<number, TurnContinuationState>();
+    const continuationListeners = new Set<(id: number, state: TurnContinuationState) => void>();
+
+    const push = (event: AgentEvent | null) => {
+      if (waiter) {
+        const resolve = waiter;
+        waiter = null;
+        resolve(event);
+      } else {
+        queue.push(event);
+      }
+    };
+
+    const handle = {
+      id: 'sdk-synthetic',
+      send: async (message: string | { content: string }) => {
+        running = true;
+        sends.push(typeof message === 'string' ? message : message.content);
+      },
+      interrupt: async () => {
+        running = false;
+      },
+      close: async () => {
+        running = false;
+        push(null);
+      },
+      async *events() {
+        for (;;) {
+          const next = queue.length > 0
+            ? (queue.shift() ?? null)
+            : await new Promise<AgentEvent | null>((resolve) => {
+                waiter = resolve;
+              });
+          if (next === null) return;
+          yield next;
+        }
+      },
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      setInteractionResolver() {},
+      isTurnRunning: () => running,
+      beginTurnContinuationWait(continuationId?: number) {
+        return continuationId === undefined ? null : (continuationStates.get(continuationId) ?? null);
+      },
+      onTurnContinuationChange(listener: (id: number, state: TurnContinuationState) => void) {
+        continuationListeners.add(listener);
+        return () => {
+          continuationListeners.delete(listener);
+        };
+      },
+    } as unknown as AgentSessionHandle;
+
+    const noopLogger = {
+      trace() {},
+      debug() {},
+      info() {},
+      warn() {},
+      error() {},
+      fatal() {},
+      child() {
+        return noopLogger;
+      },
+    };
+    const session = new Session({
+      id: sessionId,
+      agentKind: 'claude-code',
+      workDir: '/work',
+      handle,
+      capabilities: {} as never,
+      logger: noopLogger,
+      turnStallMs: 0,
+    });
+
+    return {
+      session,
+      sends,
+      setContinuationState(id: number, state: TurnContinuationState) {
+        continuationStates.set(id, state);
+        for (const listener of continuationListeners) listener(id, state);
+      },
+      emit(event: AgentEvent) {
+        const terminalError =
+          event.type === 'error'
+          && (event.data as { isTerminal?: unknown } | null | undefined)?.isTerminal === true;
+        if ((event.type === 'done' && event.turnContinuationId === undefined) || terminalError) {
+          running = false;
+        }
+        push(event);
+      },
+    };
+  }
+
+  async function setupRealSessionGoal(
+    budgetTokens: number,
+    opts?: { holdSettlementReadUntil?: Promise<void> },
+  ) {
+    const sdk = createIsolatedSdkSession('s1');
+    const storage = new FakeStorage();
+    const completions: GoalCompletionSummary[] = [];
+    let holdNextAfterStart = false;
+    if (opts?.holdSettlementReadUntil) {
+      const originalGet = storage.get.bind(storage);
+      vi.spyOn(storage, 'get').mockImplementation(async (sessionId) => {
+        if (holdNextAfterStart) {
+          holdNextAfterStart = false;
+          await opts.holdSettlementReadUntil;
+        }
+        return originalGet(sessionId);
+      });
+    }
+    const controller = new GoalController({
+      storage,
+      getSession: (id) => (id === 's1' ? sdk.session : undefined),
+      ensureSession: async (id) => (id === 's1' ? sdk.session : undefined),
+      isSessionInTurn: () => sdk.session.isTurnRunning(),
+      stopActiveGoalTurn: async () => false,
+      emitStatus: () => {},
+      getDefaults: () => ({ ...DEFAULT_LIMITS, budgetTokens }),
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      persistUserMessage: async () => {},
+      persistGoalCompletion: async (_sessionId, summary) => {
+        completions.push(summary);
+      },
+    });
+    const writes = vi.spyOn(storage, 'update');
+    await controller.setGoal({
+      sessionId: 's1',
+      objective: 'finish multi-segment goal',
+      agentKind: 'claude-code',
+    });
+    await vi.waitFor(() => expect(sdk.sends).toHaveLength(1));
+    if (opts?.holdSettlementReadUntil) holdNextAfterStart = true;
+    return { sdk, storage, controller, writes, completions };
+  }
+
+  const boundaryEvents = (continuationId: number, tokenUsage: number): AgentEvent[] => [
+    {
+      type: 'status',
+      source: 'claude-code',
+      data: { status: 'Done', isRunning: false, tokenUsage },
+      turnContinuationId: continuationId,
+    },
+    {
+      type: 'done',
+      source: 'claude-code',
+      data: {},
+      turnContinuationId: continuationId,
+    },
+  ];
+
+  it('accounts prior continuation usage when final segment completes without usage and enforces budgetTokens', async () => {
+    const { sdk, storage, controller, writes } = await setupRealSessionGoal(50);
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      sdk.emit({ type: 'tool_use', source: 'claude-code', data: { name: 'Bash' } });
+      for (const event of boundaryEvents(1, 60)) sdk.emit(event);
+      await tick();
+      expect((await storage.get('s1'))?.turnsUsed).toBe(0);
+      expect(sdk.sends).toHaveLength(1);
+
+      sdk.setContinuationState(1, 'active');
+      sdk.emit({ type: 'done', source: 'claude-code', data: { reason: 'remote_daemon_closed' } });
+
+      await vi.waitFor(async () => expect(await storage.get('s1')).toMatchObject({
+        status: 'budgetLimited',
+        turnsUsed: 1,
+        tokensUsed: 60,
+      }));
+      await tick();
+      expect(sdk.sends).toHaveLength(1);
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(1);
+    } finally {
+      await controller.dispose();
+      await sdk.session.close();
+    }
+  });
+
+  it('accounts prior continuation usage when continuation crashes with terminal error and no trailing usage', async () => {
+    const { sdk, storage, controller, writes } = await setupRealSessionGoal(200);
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      for (const event of boundaryEvents(1, 60)) sdk.emit(event);
+      await tick();
+      expect((await storage.get('s1'))?.turnsUsed).toBe(0);
+
+      sdk.emit({
+        type: 'error',
+        source: 'claude-code',
+        data: { isTerminal: true, message: 'SDK stream crashed', reason: 'sdk_stream_crashed' },
+      });
+
+      await vi.waitFor(async () => expect(await storage.get('s1')).toMatchObject({
+        status: 'blocked',
+        turnsUsed: 1,
+        tokensUsed: 60,
+      }));
+      await tick();
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(1);
+    } finally {
+      await controller.dispose();
+      await sdk.session.close();
+    }
+  });
+
+  it('accounts prior continuation usage when final segment completes with complete verdict and no trailing usage', async () => {
+    const { sdk, storage, controller, completions } = await setupRealSessionGoal(200);
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      sdk.emit({ type: 'tool_use', source: 'claude-code', data: { name: 'Bash' } });
+      for (const event of boundaryEvents(1, 60)) sdk.emit(event);
+      await tick();
+
+      sdk.setContinuationState(1, 'active');
+      sdk.emit({
+        type: 'text',
+        source: 'claude-code',
+        data: { text: '```json\n{"goal_status":"complete","reason":"all done"}\n```', isFinal: true },
+      });
+      sdk.emit({ type: 'done', source: 'claude-code', data: { reason: 'remote_daemon_closed' } });
+
+      await vi.waitFor(() => expect(completions).toHaveLength(1));
+      expect(completions[0]).toMatchObject({
+        turnsUsed: 1,
+        tokensUsed: 60,
+        reason: 'all done',
+      });
+      expect(await storage.get('s1')).toBeNull();
+    } finally {
+      await controller.dispose();
+      await sdk.session.close();
+    }
+  });
+
+  it('adds trailing status usage after terminal error following a continuation boundary without double-counting duplicates', async () => {
+    const trailingDelivered = Promise.withResolvers<void>();
+    const { sdk, storage, controller, writes } = await setupRealSessionGoal(200, {
+      holdSettlementReadUntil: trailingDelivered.promise,
+    });
+    const offObserver = sdk.session.onEvent((event) => {
+      if (event.type === 'done' && event.turnContinuationId === undefined) {
+        trailingDelivered.resolve();
+      }
+    });
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      for (const event of boundaryEvents(1, 60)) sdk.emit(event);
+      await tick();
+
+      sdk.setContinuationState(1, 'active');
+      sdk.emit({
+        type: 'error',
+        source: 'claude-code',
+        data: { isTerminal: true, message: 'SDK stream crashed', reason: 'sdk_stream_crashed' },
+      });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 25 } });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 25 } });
+      sdk.emit({ type: 'done', source: 'claude-code', data: { reason: 'sdk_stream_crashed' } });
+
+      await vi.waitFor(async () => expect(await storage.get('s1')).toMatchObject({
+        status: 'blocked',
+        turnsUsed: 1,
+        tokensUsed: 85,
+      }));
+      await tick();
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(1);
+    } finally {
+      trailingDelivered.resolve();
+      offObserver();
+      await controller.dispose();
+      await sdk.session.close();
+    }
+  });
+
+  it('preserves prior continuation usage when terminal error is followed by zero-usage status duplicates', async () => {
+    const { sdk, storage, controller, writes } = await setupRealSessionGoal(200);
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      for (const event of boundaryEvents(1, 60)) sdk.emit(event);
+      await tick();
+
+      sdk.setContinuationState(1, 'active');
+      sdk.emit({
+        type: 'error',
+        source: 'claude-code',
+        data: { isTerminal: true, message: 'SDK stream crashed', reason: 'sdk_stream_crashed' },
+      });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 0 } });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 0 } });
+      sdk.emit({ type: 'done', source: 'claude-code', data: { reason: 'sdk_stream_crashed' } });
+
+      await vi.waitFor(async () => expect(await storage.get('s1')).toMatchObject({
+        status: 'blocked',
+        turnsUsed: 1,
+        tokensUsed: 60,
+      }));
+      await tick();
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(1);
+    } finally {
+      await controller.dispose();
+      await sdk.session.close();
+    }
+  });
+
+  it('sums two continuation segments when final segment completes without usage and ignores terminal duplicates', async () => {
+    const { sdk, storage, controller, writes } = await setupRealSessionGoal(200);
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      sdk.emit({ type: 'tool_use', source: 'claude-code', data: { name: 'Bash' } });
+      for (const event of boundaryEvents(1, 40)) sdk.emit(event);
+      await tick();
+
+      sdk.setContinuationState(1, 'active');
+      sdk.setContinuationState(2, 'awaiting');
+      for (const event of boundaryEvents(2, 30)) sdk.emit(event);
+      await tick();
+      expect((await storage.get('s1'))?.turnsUsed).toBe(0);
+
+      sdk.setContinuationState(2, 'active');
+      sdk.emit({
+        type: 'text',
+        source: 'claude-code',
+        data: { text: '```json\n{"goal_status":"continue","reason":"wip"}\n```', isFinal: true },
+      });
+      sdk.emit({ type: 'done', source: 'claude-code', data: { reason: 'remote_daemon_closed' } });
+      sdk.emit({ type: 'done', source: 'claude-code', data: { reason: 'remote_daemon_closed' } });
+      sdk.emit({
+        type: 'status',
+        source: 'claude-code',
+        data: { status: 'Done', isRunning: false, tokenUsage: 30 },
+        turnContinuationId: 2,
+      });
+
+      await vi.waitFor(() => expect(sdk.sends).toHaveLength(2));
+      expect(await storage.get('s1')).toMatchObject({
+        status: 'active',
+        turnsUsed: 1,
+        tokensUsed: 70,
+      });
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(1);
+    } finally {
+      await controller.dispose();
+      await sdk.session.close();
+    }
+  });
+
+  it('sums two continuation segments plus final segment usage once despite repeated terminal status and done', async () => {
+    const { sdk, storage, controller, writes } = await setupRealSessionGoal(200);
+    try {
+      sdk.setContinuationState(1, 'awaiting');
+      sdk.emit({ type: 'tool_use', source: 'claude-code', data: { name: 'Bash' } });
+      for (const event of boundaryEvents(1, 40)) sdk.emit(event);
+      await tick();
+
+      sdk.setContinuationState(1, 'active');
+      sdk.setContinuationState(2, 'awaiting');
+      for (const event of boundaryEvents(2, 30)) sdk.emit(event);
+      await tick();
+
+      sdk.setContinuationState(2, 'active');
+      sdk.emit({
+        type: 'text',
+        source: 'claude-code',
+        data: { text: '```json\n{"goal_status":"continue","reason":"wip"}\n```', isFinal: true },
+      });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 15 } });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 15 } });
+      sdk.emit({ type: 'done', source: 'claude-code', data: {} });
+      sdk.emit({ type: 'status', source: 'claude-code', data: { status: 'Done', isRunning: false, tokenUsage: 15 } });
+      sdk.emit({ type: 'done', source: 'claude-code', data: {} });
+
+      await vi.waitFor(() => expect(sdk.sends).toHaveLength(2));
+      expect(await storage.get('s1')).toMatchObject({
+        status: 'active',
+        turnsUsed: 1,
+        tokensUsed: 85,
+      });
+      expect(writes.mock.calls.filter(([, patch]) => patch.turnsUsed !== undefined)).toHaveLength(1);
+    } finally {
+      await controller.dispose();
+      await sdk.session.close();
+    }
   });
 });
