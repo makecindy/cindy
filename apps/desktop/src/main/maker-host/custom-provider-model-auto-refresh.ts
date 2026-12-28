@@ -96,6 +96,8 @@ export interface CustomProviderModelRefreshDeps {
   readCustomProviderKey(providerId: string, agent: AgentKind): string | null;
   readCustomProviderHeaders?(providerId: string, agent: AgentKind): Record<string, string> | null;
   probeGlmFlash?(headers: Record<string, string>, current: () => boolean): Promise<GlmFlashAccess>;
+  codexCustomProviderConfigSignature?(config: CustomProviderConfig): string;
+  listBusyLocalCodexSessionIds?(): string[];
   refreshCatalog(): Promise<unknown>;
   log?: Pick<Logger, 'warn'>;
 }
@@ -177,6 +179,14 @@ export function createCustomProviderModelAutoRefresh(
     if (succeeded === 0) return false;
     const next = syncCustomProviderModelDiscovery(config, discovered);
     if (!next) return true;
+    const previousSignature = deps.codexCustomProviderConfigSignature?.(config) ?? '';
+    const nextSignature = deps.codexCustomProviderConfigSignature?.(next) ?? '';
+    if (previousSignature !== nextSignature && (deps.listBusyLocalCodexSessionIds?.().length ?? 0) > 0) {
+      deps.log?.warn('custom provider model auto-refresh skipped save while local Codex sessions are busy', {
+        providerId: storageProviderId,
+      });
+      return true;
+    }
     assertCurrent();
     const applied = await deps.updateCustomProviderIfUnchanged(storageProviderId, config, next);
     if (!applied) return true;

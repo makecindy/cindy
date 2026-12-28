@@ -270,6 +270,26 @@ describe('createCustomProviderModelAutoRefresh', () => {
     }));
   });
 
+  it('skips saving when the Codex config signature changes while local Codex sessions are busy', async () => {
+    const { deps, refresh } = setup({
+      codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
+      listBusyLocalCodexSessionIds: () => ['busy-codex-session'],
+    });
+    await expect(refresh('magpie', () => undefined)).resolves.toBe(true);
+    expect(deps.updateCustomProviderIfUnchanged).not.toHaveBeenCalled();
+    expect(deps.refreshCatalog).not.toHaveBeenCalled();
+  });
+
+  it('saves when the Codex config signature changes and no local Codex session is busy', async () => {
+    const { deps, refresh } = setup({
+      codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
+      listBusyLocalCodexSessionIds: () => [],
+    });
+    await expect(refresh('magpie', () => undefined)).resolves.toBe(true);
+    expect(deps.updateCustomProviderIfUnchanged).toHaveBeenCalledOnce();
+    expect(deps.refreshCatalog).toHaveBeenCalledOnce();
+  });
+
   it('skips OAuth and managed local providers', async () => {
     const { deps, refresh } = setup({
       getCustomProvider: vi.fn(async () => ({ ...config([]), auth: { method: 'oauth' as const, oauth: {} } } as CustomProviderConfig)),

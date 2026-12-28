@@ -10017,6 +10017,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readCustomProviderKey,
       readCustomProviderHeaders,
       probeGlmFlash,
+      codexCustomProviderConfigSignature,
+      listBusyLocalCodexSessionIds: () =>
+        maker
+          .listActiveSessions()
+          .filter(
+            (session) =>
+              session.agentKind === 'codex' &&
+              !session.remoteHostId &&
+              isLocalSessionBusy(session, isSessionInTurn),
+          )
+          .map((session) => session.id),
       refreshCatalog: async () => {
         await refreshCustomProvidersIntoCatalog();
         broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});
