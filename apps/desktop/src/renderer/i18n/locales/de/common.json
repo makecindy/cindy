@@ -15464,6 +15464,7 @@
       "keepMine": "Meine Änderungen behalten",
       "saveFailed": "Nicht gespeichert",
       "unsavedTitle": "Ungespeicherte Änderungen",
+      "draftRestored": "Ungespeicherte Änderungen wiederhergestellt",
       "unsavedDescription": "Beim Verlassen gehen diese Änderungen an der Erinnerung verloren.",
       "discard": "Änderungen verwerfen",
       "continueEditing": "Weiter bearbeiten"
@@ -16844,6 +16845,7 @@
       "permissionDenied": "Die Berechtigung zum Lesen oder Speichern dieses Eintrags fehlt. Passe die Berechtigungen an und versuch es erneut.",
       "setupDeferred": "Setze Anmeldung und Verifizierung im Chat des Freundes fort.",
       "automationInvalid": "Die Automatisierungsdefinition konnte nicht konvertiert werden. Die Automatisierung wurde nicht erstellt.",
+      "backgroundServiceUnsupported": "Im Hintergrunddienst-Modus noch nicht verfügbar: Freunde aus anderen Apps importieren",
       "itemFailed": "Dieser Eintrag ist noch nicht fertig. Versuch es erneut oder sieh dir die Importdetails an.",
       "chatPartial": "Dein Freund wurde erstellt, aber einige Inhalte wurden nicht vollständig gespeichert. Die folgenden Einträge erfordern noch deine Aufmerksamkeit. Andere Inhalte und der Chat bleiben verfügbar.",
       "imBotOwnerMissing": "Keine Benutzer-ID des Eigentümers gefunden. Schließe die Verbindung dieses Bots auf der Seite „Messaging-Plattformen“ des Freundes ab.",

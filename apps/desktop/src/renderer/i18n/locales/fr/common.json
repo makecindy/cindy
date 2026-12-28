@@ -15624,6 +15624,7 @@
       "keepMine": "Conserver les miennes",
       "saveFailed": "Non enregistré",
       "unsavedTitle": "Modifications non enregistrées",
+      "draftRestored": "Modifications non enregistrées restaurées",
       "unsavedDescription": "Quitter supprimera ces modifications de la mémoire.",
       "discard": "Abandonner",
       "continueEditing": "Continuer l'édition"
@@ -17023,6 +17024,7 @@
       "permissionDenied": "Autorisation manquante pour lire ou enregistrer cet élément. Corrigez les autorisations, puis réessayez.",
       "setupDeferred": "Poursuivez la connexion et la vérification dans la conversation avec l’ami.",
       "automationInvalid": "Impossible de convertir la définition de l'automatisation ; elle n'a pas été créée.",
+      "backgroundServiceUnsupported": "Pas encore disponible en mode service d’arrière-plan : import d’amis depuis d’autres apps",
       "itemFailed": "Cet élément n'est pas terminé. Réessayez ou consultez les détails de l'import.",
       "chatPartial": "Votre ami est créé, mais une partie du contenu n'a pas été entièrement enregistrée. Les éléments ci-dessous nécessitent encore votre attention ; le reste du contenu et la conversation restent disponibles.",
       "imBotOwnerMissing": "Aucun ID d'utilisateur propriétaire n'a été trouvé. Terminez la connexion de ce bot sur la page Plateformes de messagerie de l’ami.",

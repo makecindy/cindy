@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { getTableColumns } from 'drizzle-orm';
@@ -27,6 +27,7 @@ import type { GitReviewRemoteOpResult } from '../../../desktop/src/main/git-revi
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { CAPPED_DIFF_FILE_COUNT_THRESHOLD } from '../../../desktop/src/shared/gitReviewCapped.js';
 import type { ReviewData, ReviewFileDiffData, ReviewScope, ReviewStatus } from '../../../desktop/src/shared/gitReviewWire.js';
@@ -51,6 +52,10 @@ fs.mkdirSync(suiteHome, { recursive: true });
 process.env.HOME = suiteHome;
 process.env.USERPROFILE = suiteHome;
 process.once('exit', () => fs.rmSync(suiteBase, { recursive: true, force: true }));
+
+const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-guest-review-logs-'));
+initLogger({ logDir, level: 'warn', isPackaged: true, version: 'host-guest-review-test' });
+after(() => fs.rmSync(logDir, { recursive: true, force: true }));
 
 function resetSuiteHome() {
   for (const entry of fs.readdirSync(suiteHome)) {
@@ -939,6 +944,65 @@ test('guest review blocks untracked symlinks to outside directories/files from l
     assert.equal(fileLinkDiff.diff.rawPatch.includes('secret.txt'), true);
     assert.equal(fileLinkDiff.diff.rawPatch.includes(OUTSIDE_FILE_SECRET), false);
   }
+});
+
+test('review diffs stay readable for owner and guest when the index copy cannot take the original times', async (t) => {
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'times-repo');
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'before\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+    writeFile(path.join(repo, 'app.ts'), 'after the edit\n');
+    return { workingDir: repo, projectDir: repo };
+  });
+  const { stat, utimes } = fsp;
+  let fail: { step: 'read' | 'set'; code: string } | null = null;
+  let failures = 0;
+  const reject = (syscall: string, target: fs.PathLike) => {
+    failures++;
+    throw Object.assign(new Error(`${fail!.code}: injected failure, ${syscall} '${target}'`), { code: fail!.code, syscall, path: String(target) });
+  };
+  t.mock.method(fsp, 'stat', async (target: fs.PathLike, options?: fs.StatOptions) =>
+    fail?.step === 'read' && options?.bigint && path.basename(String(target)) === 'index' ? reject('stat', target) : stat(target, options));
+  t.mock.method(fsp, 'utimes', async (target: fs.PathLike, atime: number, mtime: number) =>
+    fail?.step === 'set' && String(target).endsWith('.index') ? reject('utime', target) : utimes(target, atime, mtime));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  for (const step of ['set', 'read'] as const) {
+    for (const code of ['EPERM', 'ENOTSUP']) {
+      fail = { step, code };
+      for (const origin of [f.ownerOrigin, f.guestOrigin]) {
+        failures = 0;
+        const data = await f.invoke<ReviewData>('get', { sessionId: 'task' }, origin);
+        assert.ok(failures > 0);
+        failures = 0;
+        const single = await f.invoke<ReviewFileDiffData>('file-diff', { sessionId: 'task', source: 'unstaged', path: 'app.ts' }, origin);
+        assert.ok(failures > 0);
+        for (const diff of [data.diffs.unstaged.find(item => item.path === 'app.ts'), single.diff]) {
+          assert.ok(diff);
+          assert.equal(diff.kind, 'text');
+          assert.equal(diff.error, null);
+          assert.match(diff.rawPatch, /\n-before\n\+after the edit\n/);
+        }
+        const replies = JSON.stringify([data, single]);
+        assert.equal(replies.includes('cindy-review-index-'), false);
+        assert.equal(replies.includes('injected failure'), false);
+      }
+    }
+  }
+
+  flushMainLogSync({ enterSyncMode: true });
+  const logged = fs.readFileSync(getCurrentMainLogPath(), 'utf8');
+  for (const step of ['set', 'read']) {
+    for (const code of ['EPERM', 'ENOTSUP']) {
+      assert.equal(logged.split(`{ step: '${step}', code: '${code}' }`).length - 1, 1, `${step} ${code}`);
+    }
+  }
+  assert.equal(logged.includes('cindy-review-index-'), false);
+  assert.equal(logged.includes('injected failure'), false);
+  assert.equal(logged.includes(f.caseDir), false);
 });
 
 test('guest review keeps sibling directory changes visible in the same repository when task folder is a subdirectory', async (t) => {
