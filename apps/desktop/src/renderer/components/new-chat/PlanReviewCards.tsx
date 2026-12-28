@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
 
 import type { PendingPlanReview, PlanViewerState } from '@/lib/makerChatStore';
 import type { PlanAnnotation } from './planAnnotations';
@@ -7,6 +7,7 @@ import { PlanActionCard } from './PlanActionCard';
 
 interface PlanReviewCardsProps {
   pending: PendingPlanReview;
+  onAnnotationsChange: (requestId: string, annotations: PlanAnnotation[]) => void;
   viewerState: PlanViewerState;
   workingDir: string;
   lastExpandedState: 'expanded' | 'half' | 'edit';
@@ -26,6 +27,7 @@ const EMPTY_PLAN_ANNOTATIONS: PlanAnnotation[] = [];
 
 export function PlanReviewCards({
   pending,
+  onAnnotationsChange,
   viewerState,
   workingDir,
   lastExpandedState,
@@ -35,25 +37,13 @@ export function PlanReviewCards({
   keyboardShortcutsEnabled,
   onPlanContentChange,
 }: PlanReviewCardsProps) {
-  const [annotationsState, setAnnotationsState] = useState<{
-    requestId: string;
-    items: PlanAnnotation[];
-  }>({ requestId: pending.requestId, items: [] });
-
-  useEffect(() => {
-    setAnnotationsState((prev) =>
-      prev.requestId === pending.requestId ? prev : { requestId: pending.requestId, items: [] },
-    );
-  }, [pending.requestId]);
-
-  const annotations =
-    annotationsState.requestId === pending.requestId ? annotationsState.items : EMPTY_PLAN_ANNOTATIONS;
+  const annotations = pending.annotations ?? EMPTY_PLAN_ANNOTATIONS;
 
   const handleAnnotationsChange = useCallback(
     (next: PlanAnnotation[]) => {
-      setAnnotationsState({ requestId: pending.requestId, items: next });
+      onAnnotationsChange(pending.requestId, next);
     },
-    [pending.requestId],
+    [onAnnotationsChange, pending.requestId],
   );
 
   const handleViewerCancel = useCallback(() => {

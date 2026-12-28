@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
+import { subscribeRevealSessionTab } from './globalTabs';
 import type { TabCreationMenu } from './lib/useTabCreationMenu';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import { TAB_GROUP_IDS, tabGroupLabelKey, type TabGroupId } from './tabGroups';
@@ -134,7 +135,12 @@ export function labelKeyForTabKind(kind: TabKindId): string {
   );
 }
 
-function scrollTabIntoContainerView(container: HTMLElement, tab: HTMLElement, behavior: ScrollBehavior): void {
+function scrollTabIntoContainerView(
+  container: HTMLElement | null,
+  tab: HTMLElement | null,
+  behavior: ScrollBehavior = 'smooth',
+): void {
+  if (!container || !tab) return;
   const containerRect = container.getBoundingClientRect();
   const tabRect = tab.getBoundingClientRect();
   const padding = 16;
@@ -258,12 +264,14 @@ export function TabBar({
 }
 
 function ScrollableTabs({
+  sessionId,
   tabsScrollRef,
   pillVariant,
   fixed,
   className,
   children,
 }: {
+  sessionId: string | null;
   tabsScrollRef: React.RefObject<HTMLDivElement | null>;
   pillVariant: TabStripProps['pillVariant'];
   fixed?: boolean;
@@ -272,6 +280,7 @@ function ScrollableTabs({
 }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
+  const dimensions = useRef({ width: 0, contentWidth: 0 });
   const [edgeFade, setEdgeFade] = useState({ left: false, right: false });
   const updateEdgeFade = useCallback(() => {
     const el = tabsScrollRef.current;
@@ -286,15 +295,33 @@ function ScrollableTabs({
     if (!el) return;
     updateEdgeFade();
     el.addEventListener('scroll', updateEdgeFade, { passive: true });
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateEdgeFade) : null;
+    const reveal = (requestedId?: string) => {
+      if (!el.clientWidth || el.scrollWidth <= el.clientWidth) return;
+      const pill = el.querySelector('[data-keep-tab-visible]')?.closest<HTMLElement>('[data-tab-pill]');
+      if (!pill || (requestedId !== undefined && requestedId !== pill.dataset.tabPill)) return;
+      scrollTabIntoContainerView(el, pill, 'instant');
+    };
+    const onResize = () => {
+      const { width, contentWidth } = dimensions.current;
+      const next = el.clientWidth;
+      const nextContentWidth = el.scrollWidth;
+      if (next < width || !width || (next === width && nextContentWidth !== contentWidth)) reveal();
+      dimensions.current = { width: next, contentWidth: nextContentWidth };
+      updateEdgeFade();
+    };
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
     ro?.observe(el);
     if (el.parentElement) ro?.observe(el.parentElement);
     for (const child of el.children) ro?.observe(child);
+    const unsubscribe = subscribeRevealSessionTab((target, id) => {
+      if (target === sessionId) reveal(id);
+    });
     return () => {
+      unsubscribe();
       el.removeEventListener('scroll', updateEdgeFade);
       ro?.disconnect();
     };
-  }, [tabsScrollRef, updateEdgeFade, children]);
+  }, [sessionId, tabsScrollRef, updateEdgeFade, children]);
   useEffect(() => {
     function wheel(event: WheelEvent) {
       const el = event.currentTarget as HTMLElement;
@@ -432,6 +459,7 @@ export function TabStrip({
     >
       {fixedTabs.length > 0 && (
         <ScrollableTabs
+          sessionId={sessionId}
           tabsScrollRef={fixedRef}
           pillVariant={pillVariant}
           fixed
@@ -460,7 +488,7 @@ export function TabStrip({
           ))}
         </ScrollableTabs>
       )}
-      <ScrollableTabs tabsScrollRef={tabsScrollRef} pillVariant={pillVariant}>
+      <ScrollableTabs sessionId={sessionId} tabsScrollRef={tabsScrollRef} pillVariant={pillVariant}>
         {pinnedTabs.length > 0 && (
           <div
             data-testid="right-sidebar-pinned-tabs"
@@ -748,20 +776,8 @@ function TabPill({
   const hydratedState = hydrateTabState(plugin, tab.state);
   const pillRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    const pill = pillRef.current;
-    if (!active || !container || !pill) return;
-    scrollTabIntoContainerView(container, pill, 'smooth');
-    if (typeof ResizeObserver === 'undefined') return;
-    let width = container.clientWidth;
-    const observer = new ResizeObserver(() => {
-      const nextWidth = container.clientWidth;
-      if (nextWidth === width) return;
-      width = nextWidth;
-      if (width > 0) scrollTabIntoContainerView(container, pill, 'instant');
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
+    if (!active) return;
+    scrollTabIntoContainerView(scrollContainerRef.current, pillRef.current);
   }, [active, scrollContainerRef]);
   return (
     <div

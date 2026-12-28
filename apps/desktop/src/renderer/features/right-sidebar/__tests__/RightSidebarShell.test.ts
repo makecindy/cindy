@@ -38,6 +38,7 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 vi.mock('../plugins', () => ({}));
+vi.mock('../plugins/file-browser/FileBrowserBody', () => ({ FileBrowserBody: () => null }));
 
 const installedGhostsMock = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -2320,6 +2321,39 @@ describe('RightSidebarShell empty state', () => {
     await waitFor(() => expect(document.querySelector('[data-sortable-id="tab-web"]')).toBeTruthy());
     act(() => requestRevealSessionTab('s1', 'tab-web'));
     expect(getActiveGlobalTabId()).toBeNull();
+  });
+
+  it('独立侧栏和弹出标签窗口仅为本机项目 PDF 显示目录并标记当前签', async () => {
+    await import('../plugins/file-browser');
+    tabsIpc.list.mockResolvedValue({
+      tabs: [
+        { id: 'east', kind: 'file-browser', state: { selectedFilePath: '东段/A.pdf' } },
+        { id: 'west', kind: 'file-browser', state: { selectedFilePath: '西段/A.pdf' } },
+      ],
+      activeTabId: 'west',
+    });
+    const local = { sessionId: 's1', workdir: '/project', remoteHostId: null, isMac: false };
+    const popped = { ...local, unifiedTopbar: true, hostedTabIds: new Set(['east', 'west']) };
+    const checkLocal = () => {
+      expect(screen.getByText('东段')).toBeTruthy();
+      expect(screen.getByText('西段').closest('[data-keep-tab-visible]')).toBeTruthy();
+    };
+    try {
+      const view = render(createElement(RightSidebarShell, local));
+      await screen.findAllByText('A.pdf');
+      checkLocal();
+      view.rerender(createElement(RightSidebarShell, popped));
+      checkLocal();
+      for (const origin of [{ remoteHostId: 'remote' }, { deviceLinkDeviceId: 'paired' }, { workdir: '' }]) {
+        view.rerender(createElement(RightSidebarShell, { ...popped, ...origin }));
+        expect(screen.getAllByText('A.pdf')).toHaveLength(2);
+        expect(screen.queryByText('西段')).toBeNull();
+        expect(view.container.querySelector('[data-keep-tab-visible]')).toBeNull();
+      }
+    } finally {
+      cleanup();
+      unregisterTabKind('file-browser');
+    }
   });
 
   it('selects only hosted tabs when a popped-out window receives a reveal request', async () => {

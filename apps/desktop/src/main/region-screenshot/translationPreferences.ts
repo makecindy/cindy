@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from '../attachedClientDataCore.js';
 import {
   createOverrideSettingsFile,
   portableOverrideSettings,
@@ -17,7 +18,7 @@ export function onScreenshotTranslationPreferenceChanged(listener: (preference: 
   return () => { listeners.delete(listener); };
 }
 const store = createOverrideSettingsFile<{ targetLanguage: ScreenshotTranslationPreference }>({
-  filePath: () => path.join(app.getPath('userData'), 'screenshot-translation-settings.json'),
+  filePath: () => path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'screenshot-translation-settings.json'),
   defaults: { targetLanguage: 'ui' },
   normalize: (raw) => {
     const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).targetLanguage : undefined;

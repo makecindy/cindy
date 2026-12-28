@@ -111,6 +111,13 @@ describe('remote-daemon paths and install boundaries', () => {
     expect(win.content).toContain("O''Connor");
     expect(win.content).toContain('state\\supervisor.mjs" supervise');
     expect(win.content).toContain('--root "C:\\Users\\O\'\'Connor\\AppData\\Local\\CindyGlobal\\remote-daemon"');
+    expect(win.content).toContain(
+      "[pscustomobject]@{ state = 'single'; execute = $currentExecute; arguments = $currentArguments } | ConvertTo-Json -Compress",
+    );
+    expect(win.content).not.toContain("Write-Output 'TASK_CURRENT'");
+    for (const state of ['unexpected', 'missing']) {
+      expect(win.content).toContain(`Write-Output '{"state":"${state}"}'`);
+    }
   });
 
   it('rejects a macOS daemon release missing cindy-viewer-display and accepts a complete release', async () => {

@@ -66,6 +66,8 @@ vi.mock('../globalMemoryTidyRuntime.js', () => ({
 }));
 
 import { carryLegacyTodos, migrateTeammateToV2, migrateTeammatesToV2 } from '../botV2Migration.js';
+import { localBuddies } from '../localBuddies.js';
+import { buddiesWithUnconvertedRoutines } from '../v1RoutineHandoverCore.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { todoCheckRoutineId } from '../../bot-autonomy/todoCheckRoutine.js';
 
@@ -107,6 +109,29 @@ it('carries the teammate\'s own routines, drops retired built-ins and holds impo
   await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('already');
   expect(h.write).toHaveBeenCalledTimes(3);
   expect(h.moveMemory).toHaveBeenCalledWith({ botId: BOT, ownerRoot: h.root, workspace: path.join(home, 'workspace') });
+});
+
+it('converts routines an older version added after the upgrade and stops reporting them', async () => {
+  const file = path.join(h.root, 'routines', 'routines.json');
+  const save = (routines: Routine[]) => fs.writeFile(file, JSON.stringify({ routines, runs: [], next: {} }));
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  h.routines = [];
+  await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('migrated');
+  const added = [routine('added-later', { triggers: [] }), routine('follow', { builtin: 'follow-up' })];
+  h.routines = added;
+  await save(added);
+  vi.mocked(getDbClient).mockReturnValue({ drizzle: { select: () => ({ from: () => ({ where: async () => [{ id: BOT, name: 'Ada' }] }) }) } } as never);
+  const waiting = async () => buddiesWithUnconvertedRoutines(h.root, await localBuddies());
+  expect(await waiting()).toEqual([{ id: BOT, name: 'Ada' }]);
+  h.write.mockImplementationOnce(() => { throw new Error('disk full'); });
+  await expect(migrateTeammateToV2(BOT, h.root)).rejects.toThrow('disk full');
+  h.remove.mockImplementation((id: string) => save(added.filter(item => item.id !== id)));
+  await expect(migrateTeammateToV2(BOT, h.root)).resolves.toBe('already');
+  expect(h.write).toHaveBeenLastCalledWith('added-later', false);
+  await save([added[1]!]);
+  expect(await waiting()).toEqual([]);
+  const archived = JSON.parse(await fs.readFile(path.join(h.root, 'bots', BOT, 'v1-archive', 'routines.json'), 'utf8')) as Routine[];
+  expect(archived.map(row => row.id)).toEqual(['added-later', 'follow']);
 });
 
 it('turns project mode back on for an upgraded teammate whose switch was turned off', async () => {

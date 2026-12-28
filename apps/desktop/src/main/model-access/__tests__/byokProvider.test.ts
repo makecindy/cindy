@@ -305,3 +305,38 @@ it('shows a plugin-only BYOK model’s own directory rates without an engine quo
   expect(priceOf(free.id)).toEqual({ kind: 'free' });
   expect(priceOf(unknown.id)).toBeNull();
 });
+
+it('preserves the original list price and discount for an enterprise media model', () => {
+  const media = {
+    id: 'byok-a/draw',
+    name: 'Draw',
+    mode: 'image_generation' as const,
+    nativeApi: 'tokenhub-gn-image',
+    modalities: { input: ['text'], output: ['image'] },
+    currency: 'CNY' as const,
+    inputCostPerToken: 0.00001,
+    costDiscount: 0.2,
+  };
+  const provider = {
+    ...buildByokProvider({ provider: { id: 'byok-a', name: 'Enterprise', connectionRevision: 1, models: [] }, credential }),
+    byokMediaModels: [media],
+    connected: true,
+  };
+  const presentation = resolveModelPricePresentation({
+    providerId: 'byok-a',
+    modelId: media.id,
+    agent: 'claude-code',
+    providers: [provider],
+    gatewayPricing: null,
+    referencePricing: null,
+  });
+  expect(presentation?.kind).toBe('priced');
+  if (presentation?.kind !== 'priced') throw new Error('missing enterprise media price');
+  expect(presentation.current.inputPerMtok).toBeCloseTo(8);
+  expect(presentation.original?.inputPerMtok).toBeCloseTo(10);
+  expect(presentation.discount).toBeCloseTo(0.2);
+  expect(modelPriceDetailRows(presentation.current, presentation.original)).toEqual([
+    { kind: 'input', value: '¥8', originalValue: '¥10' },
+    { kind: 'output', value: '¥8', originalValue: '¥10' },
+  ]);
+});
