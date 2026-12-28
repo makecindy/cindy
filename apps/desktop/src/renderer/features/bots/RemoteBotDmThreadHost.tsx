@@ -9,6 +9,7 @@ import {
   useRightSidebarVisibleTabId,
   useRightSidebarHost,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { beginDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
 import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
@@ -118,8 +119,10 @@ export function RemoteBotDmThreadHost({
   }, [active]);
 
   const openNativeThread = useCallback((rootClientId: string) => {
+    const isCurrent = beginDmThreadOpen(rootSessionId);
     void (async () => {
       const root = await readRootMessage(rootSessionId, rootClientId).catch(() => undefined);
+      if (!isCurrent()) return;
       const existingProjection = projectionsRef.current.find((session) =>
         session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
       const knownSessionId = threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
