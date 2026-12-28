@@ -6,21 +6,25 @@ import { messages } from './schema';
 
 const messageRowid = sql<number>`"messages"."rowid"`;
 
+export function nonTerminalBoundaryMessageSql(alias: 'tail' | 'm'): string {
+  return `NOT (
+    ${alias}.role IN ('agent_switch', 'context_rebuild')
+    OR CASE
+      WHEN ${alias}.role = 'assistant' AND json_valid(${alias}.agent_meta) THEN
+        CASE WHEN (
+          json_type(${alias}.agent_meta, '$.modelChange') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.contextRebuild') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.sessionImport') IS 'object'
+          OR json_type(${alias}.agent_meta, '$.taskMove') IS 'object'
+        ) THEN ${alias}.content IN ('""', '') ELSE 0 END
+      ELSE 0
+    END IS 1
+  )`;
+}
+
 export function nonTerminalBoundaryMessage(alias?: 'tail') {
   if (alias === 'tail') {
-    return sql`NOT (
-      tail.role IN ('agent_switch', 'context_rebuild')
-      OR CASE
-        WHEN tail.role = 'assistant' AND json_valid(tail.agent_meta) THEN
-          CASE WHEN (
-            json_type(tail.agent_meta, '$.modelChange') IS 'object'
-            OR json_type(tail.agent_meta, '$.contextRebuild') IS 'object'
-            OR json_type(tail.agent_meta, '$.sessionImport') IS 'object'
-            OR json_type(tail.agent_meta, '$.taskMove') IS 'object'
-          ) THEN tail.content IN ('""', '') ELSE 0 END
-        ELSE 0
-      END IS 1
-    )`;
+    return sql.raw(nonTerminalBoundaryMessageSql('tail'));
   }
   return sql`NOT (
     ${messages.role} IN ('agent_switch', 'context_rebuild')
