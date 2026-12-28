@@ -198,15 +198,17 @@ function scriptClose(html: string, from: number): number {
   return -1;
 }
 
-function tagEnd(html: string, from: number): { end: number; selfClosing: boolean } {
-  const boundary = /\/?>|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]*)/g;
+function tagEnd(html: string, from: number): { end: number; selfClosing: boolean; fontAttribute: boolean } {
+  const boundary = /\/?>|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]*)|[\t\n\f\r /](color|face|size)(?=[\t\n\f\r =/>])/gi;
+  let fontAttribute = false;
   boundary.lastIndex = from;
   for (let part = boundary.exec(html); part; part = boundary.exec(html)) {
     if (part[0] === '>' || part[0] === '/>') {
-      return { end: boundary.lastIndex, selfClosing: part[0] === '/>' };
+      return { end: boundary.lastIndex, selfClosing: part[0] === '/>', fontAttribute };
     }
+    if (part[1]) fontAttribute = true;
   }
-  return { end: html.length, selfClosing: false };
+  return { end: html.length, selfClosing: false, fontAttribute };
 }
 
 function escapeAngles(value: string): string {
@@ -307,11 +309,12 @@ function dropHidden(html: string, xhtml: boolean): string {
     }
 
     const name = match[2].toLowerCase();
-    const { end, selfClosing } = tagEnd(html, marker.lastIndex);
+    const { end, selfClosing, fontAttribute } = tagEnd(html, marker.lastIndex);
     kept = marker.lastIndex = end;
     const closing = !!match[1];
     const tag = html.slice(match.index, end);
-    if (!xhtml && space !== 'html' && (closing ? name === 'p' || name === 'br' : HTML_BREAKOUT.has(name))) {
+    const breakout = closing ? name === 'p' || name === 'br' : HTML_BREAKOUT.has(name) || (name === 'font' && fontAttribute);
+    if (!xhtml && space !== 'html' && breakout) {
       while (top && top.children !== 'html') {
         output.length = top.start;
         top = popOpening(top, latest);
@@ -319,7 +322,14 @@ function dropHidden(html: string, xhtml: boolean): string {
       output.push(' ');
     }
     const root = name === 'svg' || name === 'math';
-    const empty = selfClosing && (xhtml || space !== 'html' || root);
+    const mathChild = (name === 'mglyph' || name === 'malignmark') && top !== undefined && MATH_TEXT_POINTS.has(top.name);
+    const foreignRoot: Namespace | undefined = mathChild ? 'math' : root && space === 'html' ? name : undefined;
+    const empty = selfClosing && (xhtml || space !== 'html' || foreignRoot !== undefined);
+    if (!closing && !xhtml && space === 'html' && name === 'plaintext') {
+      output.push(escapeAngles(html.slice(end).replace(/&/g, '&amp;')));
+      kept = html.length;
+      break;
+    }
     if (!closing && !xhtml && space === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
       closer.lastIndex = end;
@@ -348,9 +358,9 @@ function dropHidden(html: string, xhtml: boolean): string {
       if (HIDDEN_ELEMENTS.has(name)) continue;
     } else {
       const integration = !xhtml && isHtmlIntegrationPoint(space, name, tag);
-      if (HIDDEN_ELEMENTS.has(name) || integration) {
+      if (HIDDEN_ELEMENTS.has(name) || integration || foreignRoot) {
         if (!empty) {
-          const children: Namespace = integration ? 'html' : root && space === 'html' ? name : space;
+          const children: Namespace = integration ? 'html' : foreignRoot ?? space;
           top = { name, children, start: output.length, parent: top, previous: latest.get(name) };
           latest.set(name, top);
         }

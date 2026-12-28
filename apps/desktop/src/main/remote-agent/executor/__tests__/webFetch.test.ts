@@ -212,6 +212,33 @@ describe('htmlToText', () => {
     expect(htmlToText('<svg><script><!-- </script></svg>secret --></script></svg>Tail').text).toBe('Tail');
   });
 
+  it('keeps MathML children in foreign content at text integration points', () => {
+    for (const child of ['mglyph', 'malignmark']) {
+      const page = `<math><mi><${child}><script/></${child}></mi></math><p>Article</p>`;
+      expect(htmlToText(page).text).toBe('Article');
+      expect(htmlToText(`<math><mtext><${child}/><script>"<!--"</script></mtext></math>Tail`).text).toBe('Tail');
+    }
+  });
+
+  it('leaves foreign content only for font tags with presentation attributes', () => {
+    for (const attributes of ['color=red', 'FACE="serif"', 'size', "id='x' size=3"]) {
+      const page = `<svg><font ${attributes}><textarea><!--</textarea></font></svg><p>Article</p>`;
+      expect(htmlToText(page).text).toBe('<!--\nArticle');
+    }
+    for (const attributes of ['data-color=red', 'title="a size=3"', 'id=face']) {
+      expect(htmlToText(`<svg><font ${attributes}>hidden</font></svg>Tail`).text).toBe('Tail');
+    }
+  });
+
+  it('keeps HTML plaintext literal through the end of the page', () => {
+    const example = 'Example: <script>function foo() {} Article';
+    expect(htmlToText('<plaintext>' + example).text).toBe(example);
+    const literal = '<script>Article</script></plaintext><!-- note -->&amp;';
+    expect(htmlToText('<PLAINTEXT>' + literal).text).toBe(literal);
+    expect(htmlToText('<plaintext><script>hidden</script>Tail</plaintext>', undefined, true).text).toBe('Tail');
+    expect(htmlToText('<template><plaintext>hidden').text).toBe('');
+  });
+
   it('forgets descendant openings when their hidden parent closes', () => {
     const page = '<object><canvas>fallback</object><p>Article</p></canvas><p>Tail</p>';
     expect(htmlToText(page).text).toBe('Article\n\nTail');
@@ -261,6 +288,9 @@ describe('htmlToText', () => {
       fill('<svg><foreignObject><template></svg></template>'),
       fill('<object><canvas></object></canvas>'),
       fill('<svg></canvas>'),
+      fill('<math><mi><mglyph><script/></mglyph></mi></math>'),
+      fill('<svg><font color=red><textarea><!--</textarea>'),
+      '<plaintext>' + fill('<script>&amp;'),
       fill('<svg><foreignObject data-x=y/><![CDATA[<!--]]></foreignObject></svg>'),
       fill('<![CDATA['),
       ...['<?', '<!', '</ '].flatMap((part) => [fill(part), fill(part) + '>']),
