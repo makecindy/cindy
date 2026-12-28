@@ -23,6 +23,7 @@ import {
   resolveRemoteBotDmThreadSession,
   useRemoteBotDmThreadProfile,
 } from './remoteBotDmThreads';
+import { getDmTopicTitle, namedTopicTitle } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
 
 const BotDmThreadPanel = lazy(() => import('./BotDmThreadViews').then((module) => ({ default: module.BotDmThreadPanel })));
@@ -129,7 +130,7 @@ export function RemoteBotDmThreadHost({
         rootSessionId,
         rootClientId,
         threadSessionId: knownSessionId,
-        title: formatTopicTabTitle(root?.content),
+        title: namedTopicTitle(getDmTopicTitle(knownSessionId, deviceId) ?? existingProjection?.title) ?? formatTopicTabTitle(root?.content),
         deviceId,
         ...(deviceName ? { deviceName } : {}),
         botName: bot.name,

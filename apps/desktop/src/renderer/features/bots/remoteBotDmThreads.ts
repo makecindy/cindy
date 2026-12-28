@@ -8,6 +8,7 @@ export interface RemoteBotDmThreadProjection {
   id: string;
   role?: string;
   status?: string;
+  title?: string;
   threadRoot?: { rootSessionId: string; rootClientId: string };
 }
 
@@ -48,6 +49,7 @@ export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadPr
         id: session.id,
         ...(typeof session.role === 'string' ? { role: session.role } : {}),
         ...(typeof session.status === 'string' ? { status: session.status } : {}),
+        ...(typeof session.title === 'string' && session.title ? { title: session.title } : {}),
         ...(root && typeof root.rootSessionId === 'string' && typeof root.rootClientId === 'string'
           ? { threadRoot: { rootSessionId: root.rootSessionId, rootClientId: root.rootClientId } } : {}),
       });

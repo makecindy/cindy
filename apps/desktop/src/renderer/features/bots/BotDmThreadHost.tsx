@@ -23,6 +23,8 @@ import { isBotDmThreadUnread, isDmThreadUnavailable, useBotDmThreadList } from '
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
 import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
 import { useBotProfiles, type BotProfile } from './botStore';
+import { BotDmTopicRow } from './BotDmTopicRow';
+import { getDmTopicTitle, namedTopicTitle, startDmTopicTitleSync } from './dmTopicTitle';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { ThreadPanel } from './ThreadPanel';
 import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
@@ -104,14 +106,15 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
         (session) => session.role === 'thread' && session.status !== 'deleted' && session.threadRoot?.rootSessionId === origin
           && session.threadRoot.rootClientId === rootClientId && (!knownSessionId || session.id === knownSessionId),
       );
+      const threadSessionId = knownSessionId ?? existingProjection?.id ?? null;
       void settleUserSidebarOpen(openDmThreadTab({
         botId: bot.id,
         sidebarSessionId: rootSessionId,
         rootSessionId: origin,
         rootClientId,
         ...(focusMessageId ? { focusMessageId } : {}),
-        threadSessionId: knownSessionId ?? existingProjection?.id ?? null,
-        title: formatTopicTabTitle(root?.content || existingProjection?.title),
+        threadSessionId,
+        title: namedTopicTitle(getDmTopicTitle(threadSessionId) ?? existingProjection?.title) ?? formatTopicTabTitle(root?.content),
       }));
     },
     [bot.id, profile?.sessions, rootSessionId],
@@ -173,15 +176,16 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   useEffect(() => {
     let current = true;
     const owner = getDataOwnerGeneration();
-    setDetail(undefined);
+    setDetail((previous) => (needsDetail && previous?.id === bot.id ? previous : undefined));
     if (needsDetail) {
+      startDmTopicTitleSync();
       void window.electronAPI.localDb.bots.get(bot.id).then((value: unknown) => {
         const result = value as BotProfile | null;
         if (current && isDataOwnerGenerationCurrent(owner)) {
           setDetail(result?.id === bot.id && Array.isArray(result.sessions) ? result : null);
         }
       }).catch(() => {
-        if (current && isDataOwnerGenerationCurrent(owner)) setDetail(null);
+        if (current && isDataOwnerGenerationCurrent(owner)) setDetail((previous) => previous ?? null);
       });
     }
     return () => { current = false; };
@@ -265,9 +269,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
           <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={threadResize} onClose={() => setIndexOpen(false)}>
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               {indexRows.map(thread => (
-                <button key={thread.sessionId} type="button"
-                  className="block w-full rounded-lg px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
-                  onClick={() => {
+                <BotDmTopicRow key={thread.sessionId} sessionId={thread.sessionId} title={thread.title} updatedAt={thread.updatedAt}
+                  onOpen={() => {
                     setIndexOpen(false);
                     if (useNativeSidebar) {
                       openNativeThread(thread.rootClientId, thread.sessionId, thread.rootSessionId);
@@ -275,10 +278,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
                       attempt.current += 1;
                       showExisting(thread.rootSessionId, thread.rootClientId, thread.sessionId);
                     }
-                  }}>
-                  <span className="block truncate text-13 text-[var(--text-primary)]">{thread.title || t('bots.groupChat.server.topic')}</span>
-                  <span className="text-12 text-[var(--text-secondary)]">{new Date(thread.updatedAt).toLocaleDateString()}</span>
-                </button>
+                  }} />
               ))}
               {indexRows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
                 {detail === undefined ? t('bots.groupChat.server.thread.syncingHistory')

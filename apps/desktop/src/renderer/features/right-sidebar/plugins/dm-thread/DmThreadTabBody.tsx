@@ -28,6 +28,7 @@ import {
   formatTopicTabTitle,
   type DmThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
+import { namedTopicTitle, useDmTopicTitle } from '@/features/bots/dmTopicTitle';
 import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import {
   commitRemoteBotDmThreadSession,
@@ -45,6 +46,11 @@ function dmEnsureTitle(text: string | undefined): string {
 }
 
 export function DmThreadTabBody(props: TabKindBodyProps<DmThreadTabState>) {
+  const { state, ctx } = props;
+  const sessionTitle = namedTopicTitle(useDmTopicTitle(state.threadSessionId, state.deviceId));
+  useEffect(() => {
+    if (sessionTitle && sessionTitle !== state.title) ctx.patchState({ title: sessionTitle });
+  }, [ctx, sessionTitle, state.title]);
   return props.state.deviceId
     ? <RemoteDmThreadTabBody key={`${props.state.deviceId}:${props.state.rootSessionId}:${props.state.rootClientId}`} {...props} />
     : <LocalDmThreadTabBody {...props} />;
