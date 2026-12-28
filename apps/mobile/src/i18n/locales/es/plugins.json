@@ -153,6 +153,10 @@
     "computerSettings": "Para configurar este complemento, abre sus detalles en Cindy → Complementos en tu computadora.",
     "computerSettingsTitle": "Termina la configuración en el ordenador",
     "runtimeIssue": "El complemento se detuvo inesperadamente. Intenta abrirlo de nuevo o usarlo en una tarea.",
+    "accountReconnect": {
+      "here": "Abre este complemento en Cindy en {{device}} para volver a conectarla o inténtalo más tarde.",
+      "source": "Otro complemento proporciona esta cuenta. Vuelve a conectarla en ese complemento, en Cindy en {{device}}, o inténtalo más tarde."
+    },
     "runtimeFused": "El complemento se detuvo después de repetidos fallos. Apágalo y enciéndelo para volver a intentarlo.",
     "status": {
       "offline": "Computadora sin conexión. Vuelve a conectarla para usar este complemento.",
@@ -370,6 +374,7 @@
       "resultUnknown": "Resultado no confirmado",
       "writeFailed": "Error en la operación de configuración",
       "readFailed": "No se pudo cargar la configuración",
+      "accountReconnect": "Es posible que debas volver a conectar la cuenta",
       "managementFailed": "Operación fallida",
       "confirmation": "Revisar los permisos del complemento"
     },

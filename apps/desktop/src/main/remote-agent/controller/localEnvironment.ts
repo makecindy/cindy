@@ -45,6 +45,7 @@ export async function prepareRemoteMemorySnapshot(
   readManager: () => MakerMemoryManager | undefined,
   requireCurrent: () => void,
   log: Pick<Logger, 'warn'>,
+  options?: { projectOnly?: boolean },
 ): Promise<void> {
   if (opts.makerMemoryEnabled === true) {
     const scopeKey = opts.makerMemoryScopeKey ?? await resolveMemoryScopeKey(opts.workingDir, undefined);
@@ -57,6 +58,7 @@ export async function prepareRemoteMemorySnapshot(
         const memory = await loadMemoryContext({
           manager, scopeKey, snapshot: opts.makerMemoryIndexSnapshot,
           projectDirectory: opts.makerMemoryProjectDir,
+          ...(options?.projectOnly ? { projectOnly: true } : {}),
         });
         requireCurrent();
         opts.makerMemoryIndexSnapshot = memory.index;

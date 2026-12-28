@@ -34,6 +34,7 @@ import { getScope } from '../../../../../packages/lizi-im/src/feishu/moduleScope
 import { createImRegionalTeamOffer } from './imRegionalTeamOffer.js';
 import { createImRegionalRuntime, type RegionalOffer } from './imRegionalRuntime.js';
 import { serializeTeammateChange } from '../im-teammate-sources.js';
+import { connectImportedImBot, importedImBotTarget } from '../../../../desktop/src/main/bot-import/imBotConnectionsCore.js';
 
 const unused = (): never => assert.fail('unexpected external IM access');
 const commands = ['list', 'adopt', ...['feishu', 'wecom'].flatMap(kind =>
@@ -172,8 +173,10 @@ async function fixture(context: TestContext, options?: {
     captureDocument: confirmations.captureDocument, sendToDocument: confirmations.sendToDocument,
     ...(options?.canSend ? { canSendToDocument: options.canSend } : {}),
     instance: () => instanceId, realm: () => 'global', register: owners.registerOwnerPorts };
+  const ready: unknown[] = [];
   const offer: RegionalOffer = {
     teammatesDrained: row => row.phase === 'active' && row.target === instanceId,
+    onTeammatesReady: () => { ready.push(owners.importedImBot(() => {}).find('wecom', 'nobody')); },
     version: 1, peerInstance: 'desktop', assertReady: assertWritable,
     pair: { attach() { assert.equal(state.live, 0); return async () => { assert.equal(state.live, 0); }; },
       media: { cacheImage: unused, getCachedImage: unused, resolveMediaUrl: unused }, files: { stage: unused },
@@ -259,7 +262,7 @@ async function fixture(context: TestContext, options?: {
     assert.ok(slow.first.some((ms: number) => ms > 0));
     context.diagnostic('slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
   }
-  return { a, b, state, control, team, actions, center, secrets, lose: occupancy.release,
+  return { a, b, state, control, team, actions, center, owners, ready, secrets, lose: occupancy.release,
     statuses, polls, waiting, scanned, late, ambient, feishuDone, wecomDone };
 }
 
@@ -315,6 +318,60 @@ test('adoption rolls back the failed transport and publishes exactly one live te
   assert.equal(f.control.connects, 1);
   await f.center.close();
   assert.equal(f.control.disconnected, 1);
+});
+
+test('an imported bot is taken over by its companion in the background and never while writes are held', async t => {
+  const f = await fixture(t);
+  assert.deepEqual(f.ready, [null]);
+  const admitted = { current: true };
+  const ports = () => f.owners.importedImBot(() => { if (!admitted.current) throw new Error('import superseded'); });
+  const target = (botId: string) => {
+    const found = importedImBotTarget(ports(), botId, { format: 'wecom', value: { ownerUserId: 'importer', wecomBotId: 'imported', secret: 'imported-secret' } });
+    assert.ok(typeof found === 'object');
+    return found;
+  };
+  assert.equal(await target('missing').preflight(), 'IMPORT_IM_BOT_CONNECT_FAILED');
+  const bot = target('bot');
+  assert.equal(bot.existing(), undefined);
+  assert.equal(await bot.preflight(), undefined);
+  f.state.failTransport = true;
+  assert.equal(await bot.connect(), 'IMPORT_IM_BOT_CONNECT_FAILED');
+  assert.deepEqual(listBotImConnections(), []);
+  f.state.failTransport = false;
+
+  const release = Promise.withResolvers<void>();
+  const busy = serializeTeammateChange(() => release.promise);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const crowded = bot.connect();
+  t.mock.timers.tick(30_000);
+  assert.equal(await crowded, 'IMPORT_IM_BOT_CONNECT_FAILED');
+  t.mock.timers.reset();
+  release.resolve();
+  await busy;
+  await serializeTeammateChange(async () => {});
+  assert.deepEqual(listBotImConnections(), []);
+  assert.equal(f.control.connects, 0);
+
+  admitted.current = false;
+  assert.equal(await bot.connect(), 'IMPORT_IM_BOT_CONNECT_FAILED');
+  assert.throws(ports, /import superseded/);
+  assert.deepEqual(listBotImConnections(), []);
+  assert.equal(f.control.connects, 0);
+  admitted.current = true;
+
+  assert.equal(await bot.connect(), undefined);
+  const [connection] = listBotImConnections();
+  assert.equal(f.secrets.read(secretKeyPrefixFor(connection!.id) + 'wecom-bot-secret'), 'imported-secret');
+  assert.equal(bot.existing(), 'self');
+  assert.equal(target('other').existing(), 'other');
+  assert.equal(await bot.preflight(), 'IMPORT_IM_BOT_IN_USE');
+  assert.equal((await f.b.call('list')).connections[0].status.kind, 'connected');
+  assert.equal(await connectImportedImBot(ports(), 'bot', { format: 'wecom', value: {} }), undefined);
+  admitted.current = false;
+  assert.equal((await f.b.call('list')).connections[0].status.kind, 'connected');
+  await f.center.close();
+  assert.equal(f.control.disconnected, 1);
+  assert.throws(() => f.owners.importedImBot(() => {}));
 });
 
 test('same personal resources, strict dispatch and original term only', async t => {

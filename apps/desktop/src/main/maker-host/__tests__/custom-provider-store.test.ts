@@ -642,8 +642,57 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
     ).toBe(false);
   });
 
+  it('restores explicit Codex efforts and defaults after reopening SQLite without upgrading other models', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-codex-efforts-'));
+    const file = join(directory, 'fixture.db');
+    try {
+      mountDb(file);
+      const config: CustomProviderConfig = {
+        id: 'codex-efforts',
+        name: 'Codex efforts',
+        runtimes: {
+          codex: {
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            models: [
+              {
+                id: 'gpt-6.3-astra', name: 'Explicit', reasoning: true,
+                reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
+                reasoningDefaultEffort: 'persistent',
+              },
+              { id: 'legacy', name: 'Legacy' },
+            ],
+          },
+        },
+      };
+      expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+      await createCustomProvider(config);
+      clearCurrentDbClient(client!);
+      raw!.close();
+      raw = null;
+      client = null;
+      mountDb(file, false);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored.runtimes.codex?.models).toEqual(config.runtimes.codex?.models);
+      const [explicit, legacy] = buildUserProvider(restored, { modelRegistry: BUNDLED_CATALOG.modelRegistry }).models.codex!;
+      expect(explicit.efforts).toEqual(config.runtimes.codex!.models[0].reasoningEfforts);
+      expect(explicit.defaultEffort).toBe('persistent');
+      expect(legacy.efforts).not.toContain('ultra');
+      expect(legacy.efforts).not.toContain('persistent');
+      restored.runtimes.codex!.models[0].reasoningDefaultEffort = 'ultra';
+      expect(validateCustomProviderConfig(restored)).toEqual({ ok: true });
+      await updateCustomProvider(config.id, restored);
+      expect(buildUserProvider((await getCustomProvider(config.id))!).models.codex![0].defaultEffort).toBe('ultra');
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close();
+      raw = null;
+      client = null;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('accepts inherited reasoning capabilities while validating explicit effort lists', () => {
-    const config = (model: Record<string, unknown>, agent: 'pi' | 'codex' = 'pi') => ({
+    const config = (model: Record<string, unknown>, agent: 'pi' | 'codex' | 'claude-code' = 'pi') => ({
       id: 'reasoning-provider',
       name: 'Reasoning provider',
       runtimes: {
@@ -682,6 +731,14 @@ describe('validateCustomProviderConfig (per-runtime)', () => {
         }),
       ).ok,
     ).toBe(false);
+    for (const effort of ['ultra', 'persistent']) {
+      const model = { reasoning: true, reasoningEfforts: [effort], reasoningDefaultEffort: effort };
+      expect(validateCustomProviderConfig(config(model, 'codex')).ok).toBe(true);
+      expect(validateCustomProviderConfig(config(model, 'pi')).ok).toBe(false);
+      expect(validateCustomProviderConfig(config(model, 'claude-code')).ok).toBe(false);
+      expect(validateCustomProviderConfig(config({ ...model, reasoningEfforts: ['high'] }, 'codex')).ok).toBe(false);
+      expect(validateCustomProviderConfig(config({ ...model, reasoningEfforts: [effort, effort] }, 'codex')).ok).toBe(false);
+    }
     expect(validateCustomProviderConfig(config({ reasoningEfforts: ['high'] })).ok).toBe(false);
     expect(
       validateCustomProviderConfig(
