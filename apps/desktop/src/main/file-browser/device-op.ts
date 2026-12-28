@@ -369,7 +369,12 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return { ok: true as const, ...status };
     }
     default:
-      return runLocalFileOp(workdir, args, writeContent, { rgPath: getRipgrepBinaryPath, logger: log, ...guestLimits });
+      return runLocalFileOp(workdir, args, writeContent, {
+        rgPath: getRipgrepBinaryPath,
+        logger: log,
+        ...guestLimits,
+        preserveAccessAcl: true,
+      });
   }
 }
 
