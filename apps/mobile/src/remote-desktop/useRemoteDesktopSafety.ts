@@ -101,7 +101,6 @@ export function useRemoteDesktopSafety(
     syncBaseline.current.value = { local: "", remote: "" };
     const enabledLease = hostEnabledLease.current;
     if (!enabledLease) return;
-    // The host drops an interrupted transfer when synchronization is enabled again.
     hostEnabledLease.current = null;
     void request({
       op: "clipboardSync",
