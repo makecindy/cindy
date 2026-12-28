@@ -537,7 +537,7 @@
     "tabOwned": "自分が共有中",
     "startIntro": "共同作業者を招待して、このタスクのすべての内容を共有し、同じ Agent で協力できます。",
     "runsOnThisDevice": "このパソコンで実行中",
-    "inviteNotice": "招待リンクを持つユーザーはログイン後に参加でき、ホストと同じ Agent 権限を持ちます。 サブフォルダーを共有した場合も、ゲストは Git リポジトリ全体の現在の変更を確認できます。",
+    "inviteNotice": "招待リンクを持つユーザーはログイン後に参加できます。ゲストのメッセージには、完全アクセスを含め、ホストがこのタスクに設定した権限が適用されます。ゲストのメッセージでは Worker に作業を割り当てられません。ホストに依頼を送ってもらってください。 サブフォルダーを共有した場合も、ゲストは Git リポジトリ全体の現在の変更を確認できます。",
     "offlineAutoClose": "ホストのパソコンがオフラインのままだと、共有は自動的に終了します。",
     "inviteBoxHint": "リンクを送ると、相手はクリックして参加できます。Cindy の「共有タスクに参加」にリンクを貼り付けて参加することもできます。",
     "invitationMessage": "「{{title}}」への招待です\n{{link}}\nリンクを開いて参加してください。Cindy が開かない場合は、Cindy の「共有タスクに参加」からこのリンクを貼り付けてください。",
@@ -10541,6 +10541,8 @@
         "manageAction": "管理",
         "manageAria": "{{name}} を管理",
         "oauthAuthorizationExpired": "認証期限切れ・再接続が必要",
+        "oauthReconnectSuggested": "アカウントの再接続が必要な可能性があります",
+        "oauthReconnectSuggestedInSource": "アカウントの再接続が必要な可能性があります。「{{name}}」で操作してください",
         "installAria": "{{name}} をインストール"
       },
       "market": {
@@ -14773,6 +14775,12 @@
       "terminateConfirmDescription": "この Agent プロセスを強制終了します。このプロセスを使用しているすべてのタスクが中断されます。影響を受けたタスクでメッセージを送信すると、必要に応じて Agent を再起動できます。",
       "terminated": "{{name}} プロセスを終了しました",
       "terminateFailed": "プロセスを終了できませんでした。すでに終了している可能性があります。リストは次回のサンプリングで自動的に更新されます",
+      "running": "実行中",
+      "idle": "待機中",
+      "shared": "共有サービス",
+      "openSession": "タスクを開く",
+      "unavailable": "タスクを開けません",
+      "trend": "直近 5 分の最大値",
       "sessionDetail": "タスク：{{title}}"
     }
   },
@@ -16164,7 +16172,7 @@
           "member": "メンバー",
           "guest": "ゲスト",
           "companionOf": "{{name}} の仲間",
-          "toolsHint": "メンバーは仲間の既存ツールと個人情報を利用できます。結果は全員に公開され、既存の承認ルールが適用されます。取り消すと実行中の要求は停止しますが、実行済みの操作は元に戻せません。",
+          "toolsHint": "メンバーは仲間の既存ツールと個人情報を利用できます。結果は全員に公開され、既存の承認ルールが適用されます。取り消すと実行中の要求は停止しますが、実行済みの操作は元に戻せません。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
           "ownerOnly": "この権限を変更できるのは仲間のオーナーだけです。",
           "authorizeTitle": "このグループに {{name}} のツールと情報の利用を許可しますか？",
           "makeAdmin": "管理者にする",
@@ -16275,12 +16283,12 @@
           "accessChatTitle": "グループ内の会話のみ",
           "accessChatHint": "グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
           "accessToolsTitle": "ツールと情報も使える",
-          "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
           "ownedMemberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
-          "ownedMemberAccessToolsHint": "他のメンバーが尋ねたときは、{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "ownedMemberAccessToolsHint": "他のメンバーが尋ねたときは、{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
           "memberAccessNoneHint": "このグループで応答を求められるのは所有者のみです。",
           "memberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。所有者の記憶や個人情報は読まず、ツールも使いません。",
-          "memberAccessToolsHint": "他のメンバーが尋ねたときは、既存ツールと所有者の個人情報を使えます。結果は全員に表示されます。既存の承認ルールは引き続き適用されます。",
+          "memberAccessToolsHint": "他のメンバーが尋ねたときは、既存ツールと所有者の個人情報を使えます。結果は全員に表示されます。既存の承認ルールは引き続き適用されます。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
           "capabilitiesRow": "{{name}} のツールと権限",
           "accessMenu": "このグループでの権限",
           "botControls": {
@@ -16342,23 +16350,23 @@
               "chatTitle": "チャットのみ",
               "chatHint": "ツールやファイルを使わず、仲間の性格・ルール・グループ指示のみで回答します。",
               "readOnlyTitle": "紐付けプロジェクトの読み取り専用",
-              "readOnlyHint": "紐付けプロジェクトのコードやドキュメントを読み取り専用で検索できます。書き込みや個人ツールはブロックされます。",
+              "readOnlyHint": "紐付けプロジェクトのコードやドキュメントを読み取り専用で検索できます。書き込みや個人ツールはブロックされます。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
               "readOnlyNoProjectHint": "利用可能なプロジェクトが未設定です。上でプロジェクトを選ぶか仲間に紐付けてください。",
               "autoTitle": "自動承認まで",
-              "autoHint": "自動承認の範囲で {{name}} のツールを利用できます。高リスク操作は保護されます。",
+              "autoHint": "自動承認の範囲で {{name}} のツールを利用できます。高リスク操作は保護されます。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
               "sameAsOwnerTitle": "自分と同じ権限",
-              "sameAsOwnerHint": "許可されたメンバーの依頼を {{name}} 自身の権限レベルで実行します。",
+              "sameAsOwnerHint": "許可されたメンバーの依頼を {{name}} 自身の権限レベルで実行します。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。",
               "sameAsOwnerWarning": "注意：許可されたメンバーが {{name}} 経由でこのコンピューターのファイル読み書きやコマンド実行を行えるようになります。"
             },
             "permissionConfirm": {
               "confirm": "有効にする",
               "auto": {
                 "title": "メンバーに {{name}} のツール利用を許可しますか？",
-                "description": "メンバーは自動承認の範囲内で {{name}} のツールを利用でき、結果はグループ全員に表示されます。"
+                "description": "メンバーは自動承認の範囲内で {{name}} のツールを利用でき、結果はグループ全員に表示されます。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。"
               },
               "same-as-owner": {
                 "title": "メンバーに自分と同じ権限を付与しますか？",
-                "description": "許可されたメンバーの依頼が {{name}} 自身の権限レベルでこのコンピューター上で実行されます。"
+                "description": "許可されたメンバーの依頼が {{name}} 自身の権限レベルでこのコンピューター上で実行されます。ツールの使用を許可しても、他のメンバーからの依頼では他のタスクにメッセージを送れません。"
               }
             },
             "idleLimit": {
@@ -16745,7 +16753,6 @@
       "permissionDenied": "読み取りまたは保存の権限がありません。権限を修正して再試行してください。",
       "setupDeferred": "仲間とのチャットでログインと確認を続けられます。",
       "automationInvalid": "自動化の定義を変換できず、作成されていません。",
-      "backgroundServiceUnsupported": "バックグラウンドサービスモードでは、他のアプリからの仲間のインポートはまだ使えません",
       "itemFailed": "この項目は未完了です。再試行するか詳細を確認してください。",
       "chatPartial": "仲間は作成されましたが、一部の情報は完全に保存されていません。以下の項目は対応が必要です。他の情報とチャットは利用できます。",
       "imBotOwnerMissing": "オーナーのユーザー ID が見つかりませんでした。仲間の「メッセージプラットフォーム」ページでこのボットを接続してください。",
@@ -18082,6 +18089,7 @@
           "allowOnce": "一度だけ許可",
           "alwaysAllowForSession": "このタスクで常に許可",
           "deny": "拒否",
+          "permissionIncomplete": "この操作の内容はここにすべて表示されていません。Cindy で全文を確認して対応してください。",
           "permissionTimeout": "承認待ちがタイムアウトしたため、この権限リクエストを拒否しました"
         },
         "run": {
@@ -19509,7 +19517,6 @@
       "steerNotSent": "送信されていません。現在は割り込みできません。下書きは保持されています。",
       "credentialSwitchApplied": "モデルプロバイダーの切り替えが有効になりました。",
       "credentialSwitchFailed": "モデルプロバイダーの切り替えに失敗しました。モデルを選び直してください。",
-      "sharedAntigravityMemoryHint": "共有の Antigravity はこの端末のプロジェクトメモリに自動ではアクセスしません。利用するには、Cindy メモリに対応したローカルモデルに切り替えてください。",
       "credentialSwitchKeptSettings": "切り替えは完了しませんでした。タスクは引き続き元の設定を使用します。",
       "modelSwitchContextGuard": {
         "warnToast": "この会話はすでに {{used}} 使っています。切替後は新しいモデルの容量（{{total}}）の約 {{pct}}% になります",
@@ -22919,6 +22926,7 @@
           "automationMultiMissingPluginTitle_other": "{{count}} 件の自動化で必要なプラグインが不足しています",
           "automationMultiPrCheckAuthTitle_other": "{{count}} 件の自動化で GitHub 認証が失敗しています",
           "automationMultiPrecheckTitle_other": "{{count}} 件の自動化が実行前チェックで停止しています",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} 件の自動化で選択したモデルへのアクセスが拒否されました",
           "automationMultiModelUnavailableTitle_other": "{{count}} 件の自動化で選択モデルが利用できません",
           "automationMultiSessionRebuildTitle_other": "{{count}} 件の自動化でタスクの再構築が必要です",
           "automationMultiPluginEngineTitle_other": "{{count}} 件の自動化はプラグインエンジンでは実行できません",
@@ -22929,6 +22937,7 @@
             "missingPlugin_other": "プラグイン不足 {{count}} 件",
             "prCheckAuth_other": "GitHub 認証 {{count}} 件",
             "precheck_other": "実行前チェック {{count}} 件",
+            "modelAccessDenied_other": "モデルへのアクセス拒否 {{count}} 件",
             "modelUnavailable_other": "モデル利用不可 {{count}} 件",
             "sessionRebuild_other": "{{count}} 件のタスク再構築",
             "pluginEngine_other": "{{count}} 件のプラグインエンジン制限",
@@ -23593,6 +23602,17 @@
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
+    "runNotification": {
+      "failed": "{{channel}}への通知を送信できませんでした。{{reason}}",
+      "unknown": "{{channel}}への通知の送達は未確認です。{{channel}}を確認してください。",
+      "feishu": "Feishu",
+      "wecom": "WeCom グループ",
+      "NO_OWNER": "ボットの送信先がまだありません。先に Feishu でボットにメッセージを送ってください。",
+      "CONNECTION": "ボットが接続されていません。",
+      "OFF": "グループ通知がオフか、グループボットの URL が未設定です。",
+      "FAILED": "送信中にエラーが発生しました。",
+      "code": "リクエストが拒否されました（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "サイレント実行のため、送信しませんでした。",
       "boundConversation": "{{name}} に紐づいた Feishu チャット",
@@ -24021,7 +24041,6 @@
         "silentRunTooltip": "サイレント実行では、正常な結果はデフォルトで通知されず、Feishu、WeCom、グループにも自動送信されません。タスク説明で特定条件の通知を求めている場合、AI が通知をリクエストできます。失敗は引き続き通知設定に従って通知されますが、同じエラーは復旧するまで再通知されない場合があります。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
-        "hostChatNotifyPaused": "Cindy バックグラウンドサービスは、Feishu と WeCom へのメッセージ送信にまだ対応していません。自動化は予定どおり実行されます",
         "configWecomGroup": "WeCom グループ通知を設定",
         "configFeishu": "Feishu Bot を設定",
         "finishSendToGroup": "グループに送信",
@@ -24581,6 +24600,7 @@
       "urlUnavailable": "受信アドレスは現在利用できません。",
       "unsupportedFormat": "このバージョンではこの送信元の形式に対応していません。",
       "quotaNotifyTitle": "Webhook の受信回数が上限に達しました",
+      "skippedBacklog": "これらのイベントはアップグレードの完了前に届いたため、実行されませんでした。",
       "quotaExhausted": "本日の Webhook 受信回数 {{limit}} 回を使い切りました。{{time}} に再開します。それまで外部イベントではタスクは実行されません。スケジュール実行とモデルの利用枠には影響しません。",
       "signedOut": "Cindy アカウントにログインすると受信を再開します。設定は保持されています。",
       "serviceUnavailable": "この環境では Webhook の受信を利用できません。",
@@ -24956,6 +24976,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "{{appName}} チームに問題や提案をフィードバックします。{{appName}} が内容を整理し、確認後に GitHub issue として送信します。\n\n使い方：/issue [簡単な説明]",
       "instruction": "{{appName}} にフィードバックを送りたいです。明確な GitHub issue にまとめるのを手伝ってください:バグか要望かを見極め、足りないことだけを聞いてください。決まった質問票は使わないでください。通常の要望に欠陥のチェックリストを当てはめず、実行環境と無関係なら Harness、モデル、推論強度は尋ねないでください。ユーザーが示した発言や例は既定で要約・一般化し、個人、会話、業務を特定できる情報をそのまま転載しないでください。このチャットの画像は GitHub にアップロードされないので、「スクリーンショットを添付済み」と書かず、画像の内容を文章で説明してください。ユーザーの同意がある場合だけ個人情報を除いた診断の要約を含めてください。パスワード、トークン、メールアドレス、個人パス、無関係なファイル内容は含めないでください。機能要望では見える利用シーンと要望を書き、求められない限りリポジトリパス、実装案、受け入れ条件は書かないでください。情報が揃ったら cindy_helper の call_tool で submit_github_issue ツールを呼び出して提出してください(category=feedback。先に list_tools でパラメータを確認できます。提出前に確認カードが表示されます)。GitHub プラグインやアカウントの設定は不要です。既定では Cindy 公式 Bot が送信し、利用可能な GitHub アカウントがある場合のみ確認カードに追加の送信元として表示されます。作成後は issue 番号とリンクを伝え、Cindy がオープンソースであること、ソースから再現・修正・テスト・機能開発を一緒に進められることを案内してください。提出に失敗した場合は、理由をそのまま教えてください。{{details}}",
       "detailsPrefix": "\n最初の説明:{{details}}"
     },
@@ -25332,6 +25353,8 @@
       "usageDiagnosisAgentDescription": "新しいタスクを作成し、統計情報と会話インデックスを入力欄に入れます。自動送信はしません。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "プラグインエンジン",
       "usageDiagnosisCancel": "キャンセル",
       "usageCurrentCount": "現行版 30 日間",
       "usageTotalCount": "直近 30 日",
@@ -25977,7 +26000,6 @@
       "schedulePluginEngineUnsupported": "このデバイスは、プラグインエンジンでの自動化の実行にまだ対応していません",
       "scheduleScriptCapabilityUnsupported": "このデバイスは、タスクの開始や設定の読み取りを行う自動化スクリプトにまだ対応していません",
       "schedulePluginAccountUnsupported": "このデバイスは、このプラグインの自動化の実行にまだ対応していません",
-      "scheduleEventTriggerUnsupported": "このデバイスは、Webhook や PR の変更による自動化の開始にまだ対応していません",
       "scheduleLegacyRoutineUnsupported": "このデバイスは、旧バージョンの仲間のルーティンにまだ対応していません",
       "schedulePluginNotReady": "この自動化の事前チェックを行うプラグインの準備ができていなかったため、今回は実行されませんでした",
       "hostProfileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",

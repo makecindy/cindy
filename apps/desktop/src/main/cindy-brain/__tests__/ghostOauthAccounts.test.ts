@@ -396,11 +396,14 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
   it('permits only the trusted Cindy UI and keeps reference revocation available while disabled', async () => {
     const h = setup();
     const ghost = { manifest: h.consumerManifest, enabled: true, approval: { state: 'approved' } };
+    const roster = [{ manifest: h.consumerManifest }];
+    const broadcastGhostsChanged = vi.fn();
     const handlers = createAccountReuseIpc({
       listReusableAccounts, getGhostSavedCredentialManager: () => { throw new Error('Unexpected saved credential access'); },
       assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
       isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
       getGhostOauthAccountManager: () => h.mgr, getGhostSetupChangeBus: () => ({ emit() {} }),
+      getGhostManager: () => ({ list: () => roster }), broadcastGhostsChanged,
       withActiveOwnerGhostOauthMutationLock: (_id: string, task: () => unknown) => Promise.resolve(task()),
       throwIpcError: (code: string) => { throw new Error(code); },
     });
@@ -411,7 +414,11 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
     const accountId = list[0]!.accounts[0]!.id;
     expect(JSON.stringify(list)).not.toMatch(/source-refresh|source-access|untrusted-field/);
     ghost.enabled = false;
+    await expect(handlers.change({ trusted: true }, h.consumer, { kind: 'disconnect', secretKey: KEY, accountId: 'missing' })).rejects.toThrow('NOT_FOUND');
+    expect(broadcastGhostsChanged).not.toHaveBeenCalled();
+    broadcastGhostsChanged.mockImplementation(() => { expect(h.mgr.listAccounts(h.consumer, KEY)).toEqual([]); });
     expect(await handlers.change({ trusted: true }, h.consumer, { kind: 'disconnect', secretKey: KEY, accountId })).toEqual({ ok: true });
+    expect(broadcastGhostsChanged.mock.calls).toEqual([[roster, false, { projectionOnly: true }]]);
     expect(h.mgr.listAccounts(h.consumer, KEY)).toEqual([]);
     expect(h.mgr.listAccounts(GHOST, KEY)).toHaveLength(1);
     await expect(handlers.change({ trusted: true }, h.consumer, { kind: 'connect', secretKey: KEY, source: h.selection })).rejects.toThrow('PERMISSION_DENIED');

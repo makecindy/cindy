@@ -1315,6 +1315,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
   async function archive(
     proxySessionId: string,
     beforeMutation?: () => Promise<void>,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const owner = ownerToken();
     assertOwner(owner);
@@ -1366,7 +1367,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     await archiveSingleWorkerSession(proxySessionId, async () => {
       await beforeMutation?.();
       assertOwner(owner);
-    });
+    }, ...(assertCurrent ? [assertCurrent] as const : []));
     assertOwner(owner);
     runtime.untrack(proxySessionId);
   }
@@ -1420,9 +1421,9 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         (await isRemoteWorker(sessionId))
           ? runtime.hasPendingReport(sessionId)
           : base.hasPendingWorkerInput(sessionId),
-      archiveWorkerSession: async (sessionId, beforeMutation) => {
-        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation);
-        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation));
+      archiveWorkerSession: async (sessionId, beforeMutation, ...assertCurrent) => {
+        if (!(await isRemoteWorker(sessionId))) return base.archiveWorkerSession(sessionId, beforeMutation, ...assertCurrent);
+        await base.withSessionSendLock(sessionId, () => archive(sessionId, beforeMutation, ...assertCurrent));
       },
       dispatchWorkerMessage: async (params) => {
         if (!(await isRemoteWorker(params.targetSessionId))) return base.dispatchWorkerMessage(params);

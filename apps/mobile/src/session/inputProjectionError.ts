@@ -64,7 +64,7 @@ export function inputProjectionErrorNotice(error: string, projection?: QueueErro
   const windowRefusal = readRemoteModelWindowRefusal(error);
   if (windowRefusal) return { key: `message.queue.${windowRefusal.reason}`, windowRefusal };
   if (isAcpModelNotOfferedStartupError(error)) return { key: 'message.queue.acpModelNotOffered' };
-  const piCatalogMiss = /^LAZY_CREATE_FAILED: Model '[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*' is unavailable in the current Pi catalog\.(?: Choose a different model for this task\.)?(?![\s\S])/.test(error);
+  const piCatalogMiss = /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): Model '[A-Za-z0-9][\w.-]*(?:\/[A-Za-z0-9][\w.-]*)*' is unavailable in the current Pi catalog\.(?: Choose a different model for this task\.)?(?![\s\S])/.test(error);
   const recovery = projection?.recovery;
   const queue: unknown = projection?.pendingQueue;
   if (Array.isArray(queue) && recovery && typeof recovery === 'object'
