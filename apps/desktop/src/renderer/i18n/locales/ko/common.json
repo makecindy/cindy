@@ -10541,6 +10541,8 @@
         "manageAction": "관리",
         "manageAria": "{{name}} 관리",
         "oauthAuthorizationExpired": "인증 만료 · 다시 연결 필요",
+        "oauthReconnectSuggested": "계정을 다시 연결해야 할 수 있습니다",
+        "oauthReconnectSuggestedInSource": "계정을 다시 연결해야 할 수 있습니다. ‘{{name}}’에서 진행하세요",
         "installAria": "{{name}} 설치"
       },
       "market": {
@@ -19515,7 +19517,6 @@
       "steerNotSent": "전송되지 않았습니다. 지금은 끼어들기를 사용할 수 없습니다. 초안은 유지됩니다.",
       "credentialSwitchApplied": "모델 제공자 전환이 적용되었습니다.",
       "credentialSwitchFailed": "모델 제공자 전환에 실패했습니다. 모델을 다시 선택해 주세요.",
-      "sharedAntigravityMemoryHint": "공유된 Antigravity는 이 컴퓨터의 프로젝트 메모리에 자동으로 접근하지 않습니다. 사용하려면 Cindy 메모리를 지원하는 로컬 모델로 전환하세요.",
       "credentialSwitchKeptSettings": "전환이 완료되지 않았습니다. 작업에는 이전 설정이 계속 적용됩니다.",
       "modelSwitchContextGuard": {
         "warnToast": "이 대화는 이미 {{used}}를 사용 중입니다. 바꾸면 새 모델 용량({{total}})의 약 {{pct}}%가 됩니다",
