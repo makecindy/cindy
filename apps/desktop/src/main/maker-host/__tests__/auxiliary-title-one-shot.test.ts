@@ -337,6 +337,7 @@ describe('auxiliary task-title routing', () => {
       });
       const oneShot = createOneShotCandidates({
         getCatalog: () => catalog,
+        readLegacySubscriptionBelowReserve: async () => undefined,
         readClaudeApiKey: () => null,
         getChatgptBridgeAuth: async () => { throw new Error('unused'); },
         getChatgptBridgeAuthForDispatch: async () => { throw new Error('unused'); },
