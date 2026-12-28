@@ -8839,6 +8839,65 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("keeps preserved armed selection out of execution plan mode during explicit normal retries", async () => {
+    installPlanModeExtension();
+    let persistedEnabled = false;
+    captured.requestHandler = async (command) => {
+      if (command.type === "get_state") {
+        return {
+          success: true,
+          data: {
+            sessionFile: "/mock/s.jsonl",
+            model: { contextWindow: 200_000 },
+          },
+        };
+      }
+      if (command.type === "get_entries") {
+        return {
+          success: true,
+          data: {
+            entries: [
+              { customType: "plan-mode", data: { enabled: persistedEnabled } },
+            ],
+          },
+        };
+      }
+      if (command.type === "prompt" && command.message === "/plan") {
+        persistedEnabled = !persistedEnabled;
+      }
+      return { success: true, data: {} };
+    };
+    const agent = new PiAgent(
+      byomDeps(async () => ({ providers: [], env: {} })),
+    );
+    const handle = await agent.startSession({
+      sessionId: "plan-preserve-exec-snapshot",
+      workingDir: cwd,
+      model: "local-model",
+    });
+
+    await handle.setPlanMode!(true);
+    expect(handle.getPlanMode!()).toBe(true);
+    expect(handle.getExecutionPlanMode!()).toBe(true);
+
+    await handle.send(
+      { type: "user", content: "retried normal message" },
+      { planMode: false, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode!()).toBe(true);
+    expect(handle.getExecutionPlanMode!()).toBe(false);
+
+    captured.onEvent?.({ type: "agent_end", messages: [] });
+    await handle.send(
+      { type: "user", content: "retried plan message" },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode!()).toBe(true);
+    expect(handle.getExecutionPlanMode!()).toBe(true);
+
+    await handle.close();
+  });
+
   it("does not fail closed for a gateway/subscription route when native resolution throws", async () => {
     const agent = new PiAgent(
       byomDeps(async () => {

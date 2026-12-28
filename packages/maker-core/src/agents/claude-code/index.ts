@@ -8036,7 +8036,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       getExecutionPlanMode() {
-        return mutablePlanMode || planTurnActive || sdkPlanConfirmed()
+        return planTurnActive || sdkPlanConfirmed()
           || sdkPermissionModes.get(q)?.mayBePlan === true;
       },
 

@@ -15246,7 +15246,7 @@ assertRouteCurrent();
       },
 
       getExecutionPlanMode() {
-        return mutablePlanMode || planCycleActive || currentTurnPlanModeActive;
+        return planCycleActive || currentTurnPlanModeActive || pendingTurnStartPlanMode === true;
       },
 
       async setFastMode(enabled: boolean | 'ultrafast') {

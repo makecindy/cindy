@@ -27,6 +27,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }));
 
 import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { Session } from '../../../session.js';
 import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
@@ -2481,5 +2482,49 @@ describe('Plan entry follows the mode Claude last confirmed', () => {
     ]);
 
     await handle.close();
+  });
+
+  it('keeps preserved armed selection out of execution plan mode after ExitPlanMode approval in Full Access', async () => {
+    const { agent, handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    const session = new Session({
+      id: 'claude-plan-exec-snapshot',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle,
+      capabilities: agent.capabilities,
+      logger: createNoopLogger(),
+      permissionMode: 'bypassPermissions',
+      turnStallMs: 0,
+    });
+    const hostWriteAction = { kind: 'other' as const, description: 'host write tool' };
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => ({
+      kind: 'plan_review',
+      behavior: 'allow',
+    }));
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    expect(session.stablePlanModeState?.enabled).toBe(true);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toMatchObject({ verdict: 'block' });
+
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+    const approveResult = await canUseTool('ExitPlanMode', { plan: '1. apply fix' }, { toolUseID: 'tool-approve' });
+    expect(approveResult.behavior).toBe('allow');
+    await vi.waitFor(() => {
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('bypassPermissions');
+    });
+
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    expect(session.stablePlanModeState?.enabled).toBe(false);
+    expect(await session.reviewHostPermissionAction(hostWriteAction)).toEqual({ verdict: 'allow' });
+    expect(await canUseTool('Write', {}, { toolUseID: 'after-approve-write' })).toMatchObject({ behavior: 'allow' });
+
+    await session.close();
   });
 });
