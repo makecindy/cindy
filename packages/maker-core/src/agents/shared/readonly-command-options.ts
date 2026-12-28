@@ -285,6 +285,35 @@ const EXPANSION_PREFIX = String.raw`^(?:\$\{[^}]*\}|\$[A-Za-z_]\w*|\$[\d@*])*`;
 const EXPANDS_TO_OPTION = new RegExp(String.raw`${EXPANSION_PREFIX}(?:\$?-(?!$)|\$'(?:-|\\[xuUc0-7]))`);
 const BRACES_EXPAND_TO_OPTION = new RegExp(String.raw`${EXPANSION_PREFIX}\{(?=.*,)(?:.*[{,}])?-`);
 
+const COMMANDS_WITH_WRITE_OR_RUN_OPTIONS: ReadonlySet<string> = new Set([
+  'sort', 'uniq', 'find', 'rg', 'ag', 'tree', 'yq', 'base64', 'file', 'date', 'ps',
+  'sed', 'awk', 'gawk', 'mawk', 'nawk', 'git', 'gh', 'curl', 'ffprobe', 'sips', 'identify', 'mediainfo',
+]);
+
+const QUOTED_TEXT = /\\[\s\S]|\$'(?:[^'\\]|\\[\s\S])*'|\$?"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g;
+const LEADING_ASSIGNMENTS = /^\s*(?:[A-Za-z_]\w*=\S*\s+)+/;
+const SPLITTING_EXPANSION = /`|\$(?!\{?(?:HOME|TMPDIR|USER|LOGNAME|UID|EUID|PPID)\b)[\w{(@*=^~]/;
+const BRACES_ADD_OPTION = /(?:^|\s)\{(?=\S*(?:,|\.\.))(?:\S*(?:[{,}]|\.\.))?-/;
+const SYMBOL_RANGE = /\{(?!\w\.\.\w\})\S\.\.\S\}/;
+
+function markQuotedText(segment: string): string {
+  return segment.replace(QUOTED_TEXT, (span) => {
+    if (span === '\\\n') return '';
+    if (span.startsWith("$'")) return '-';
+    if (span.startsWith('\\')) return span.slice(1).replace(/[$`{},\s]/, '_');
+    const text = span.slice(span.startsWith('$') ? 2 : 1, -1);
+    return span.startsWith("'")
+      ? text.replace(/[$`{},\s]/g, '_')
+      : text.replace(/\\[\s\S]|\$(?![@=])|[`{},\s]/g, '_');
+  });
+}
+
+export function expansionMayAddOptions(bin: string, segment: string): boolean {
+  if (!COMMANDS_WITH_WRITE_OR_RUN_OPTIONS.has(bin)) return false;
+  const text = markQuotedText(segment).replace(LEADING_ASSIGNMENTS, '');
+  return SPLITTING_EXPANSION.test(text) || BRACES_ADD_OPTION.test(text) || SYMBOL_RANGE.test(text);
+}
+
 function joinContinuedLines(token: string): string {
   return token.replace(/\\\r?\n/g, '');
 }

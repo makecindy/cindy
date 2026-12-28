@@ -16,7 +16,11 @@ import {
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
-import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
+import {
+  expansionMayAddOptions,
+  readonlyCommandArgumentsAreSafe,
+  scanCurlGetOptions,
+} from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
 import { posixBackslashReadings } from './shell-backslash-readings.js';
 import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
@@ -3481,6 +3485,14 @@ function classifyGit(
   return isReadOnlyGitSubcommand(invocation.sub, invocation.args, segment) ? 'auto-approve' : 'prompt';
 }
 
+const RESCANNING_WRAPPERS: ReadonlySet<string> = new Set(['watch', 'flock', 'sg', 'script']);
+
+function textReadByShell(segment: string, rawTokens: readonly string[], commandTokens: readonly string[]): string {
+  const rescanned = rawTokens.slice(0, rawTokens.lastIndexOf(commandTokens[0]!))
+    .some((token) => RESCANNING_WRAPPERS.has(executableName(token)));
+  return rescanned ? commandTokens.join(' ') : segment;
+}
+
 function classifyShellSegment(
   segment: string,
   workspaceRoots: string[],
@@ -3521,6 +3533,7 @@ function classifyShellSegment(
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
+  if (expansionMayAddOptions(bin, textReadByShell(segment, rawTokens, tokens))) return 'prompt';
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
@@ -5319,6 +5332,7 @@ function isReadOnlyShellReading(
     }
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
+    if (expansionMayAddOptions(bin, cleanedSegment)) return false;
     const segmentOpts: ReadOnlyShellInspectionOptions = {
       ...opts,
       cwd: unwrapped.cwd,
