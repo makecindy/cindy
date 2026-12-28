@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => {
   const ipcListeners = new Map<string, (...args: unknown[]) => void>();
   let lastWindow: unknown = null;
+  let cursor = { x: 1700, y: 950 };
   return {
     ipcListeners,
     ipcOn: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
@@ -11,6 +12,11 @@ const mocks = vi.hoisted(() => {
     }),
     handle: vi.fn(),
     created: vi.fn(),
+    focusMainWindow: vi.fn(),
+    getCursor: () => cursor,
+    setCursor: (next: { x: number; y: number }) => {
+      cursor = next;
+    },
     getWindow: () => lastWindow,
     setWindow: (next: unknown) => {
       lastWindow = next;
@@ -29,11 +35,11 @@ vi.mock('electron', () => ({
     },
   },
   screen: {
-    getCursorScreenPoint: () => ({ x: 1700, y: 950 }),
+    getCursorScreenPoint: () => mocks.getCursor(),
     getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1032 } }),
   },
 }));
-vi.mock('../../deepLink.js', () => ({ focusMainWindow: vi.fn() }));
+vi.mock('../../deepLink.js', () => ({ focusMainWindow: mocks.focusMainWindow }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererEvent: () => true,
   isTrustedAppRendererWindow: () => true,
@@ -124,6 +130,9 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
     mocks.ipcListeners.clear();
     mocks.ipcOn.mockClear();
     mocks.created.mockClear();
+    mocks.handle.mockClear();
+    mocks.focusMainWindow.mockClear();
+    mocks.setCursor({ x: 1700, y: 950 });
     mocks.setWindow(null);
     const owner = {
       isDestroyed: () => false,
@@ -297,5 +306,126 @@ describe('WindowsQuotaPanel hidden prewarm', () => {
     panel.dispose();
     expect(mocks.ipcListeners.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe('Windows renderer disconnect boundary', () => {
+    const anchor = { x: 1690, y: 940, width: 20, height: 20 };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      panel.start();
+    });
+
+    function finishLoading(win: FakeWindow) {
+      const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
+      ipc({ sender: win.webContents }, 'ready');
+      ipc({ sender: win.webContents }, 'painted');
+    }
+
+    function openAndUnpin(): FakeWindow {
+      panel.open(anchor);
+      const win = mocks.getWindow() as FakeWindow;
+      finishLoading(win);
+      const ipc = mocks.ipcListeners.get(TRAY_EVENT)!;
+      ipc({ sender: win.webContents }, 'set-pinned', true);
+      ipc({ sender: win.webContents }, 'set-pinned', false);
+      return win;
+    }
+
+    it('clears unpinned hover-watch timer on render-process-gone so replacement recovery is not aborted', () => {
+      const first = openAndUnpin();
+      mocks.setCursor({ x: 100, y: 100 });
+      first.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+      const replacement = mocks.getWindow() as FakeWindow;
+      expect(replacement).not.toBe(first);
+      expect(first.isDestroyed()).toBe(true);
+
+      vi.advanceTimersByTime(600);
+      finishLoading(replacement);
+
+      expect(replacement.show).toHaveBeenCalledOnce();
+      expect(replacement.isVisible()).toBe(true);
+    });
+
+    it('stops unpinned hover-watch timer when recovery is exhausted and does not orphan timers on next hover', () => {
+      const first = openAndUnpin();
+      first.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+      const second = mocks.getWindow() as FakeWindow;
+      second.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+      const third = mocks.getWindow() as FakeWindow;
+      third.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+
+      expect(mocks.focusMainWindow).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+
+      mocks.setCursor({ x: 1700, y: 950 });
+      panel.hover(anchor, mocks.getCursor());
+      vi.advanceTimersByTime(100);
+      panel.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('notifies QuotaPanelController open:false when an active panel window closes externally', () => {
+      panel.open(anchor);
+      const win = mocks.getWindow() as FakeWindow;
+      finishLoading(win);
+      mocks.handle.mockClear();
+
+      win.emit('closed');
+
+      expect(mocks.handle).toHaveBeenCalledWith({ type: 'panel', open: false });
+      expect(vi.getTimerCount()).toBe(0);
+
+      panel.open(anchor);
+      const replacement = mocks.getWindow() as FakeWindow;
+      expect(replacement).not.toBe(win);
+      finishLoading(replacement);
+      expect(replacement.isVisible()).toBe(true);
+    });
+
+    it('clears preview state and avoids starting hover-watch when owner window is absent or destroyed', () => {
+      panel.dispose();
+      let owner: Electron.BrowserWindow | null = null;
+      panel = new WindowsQuotaPanel(() => owner, vi.fn());
+      panel.start();
+
+      panel.hover(anchor, mocks.getCursor());
+      vi.advanceTimersByTime(100);
+
+      expect(mocks.focusMainWindow).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+
+      owner = {
+        isDestroyed: () => false,
+        isMinimized: () => false,
+        webContents: { id: 1 },
+      } as unknown as Electron.BrowserWindow;
+      panel.hover(anchor, mocks.getCursor());
+      vi.advanceTimersByTime(100);
+      const win = mocks.getWindow() as FakeWindow;
+      finishLoading(win);
+      expect(win.isVisible()).toBe(true);
+    });
+
+    it('guards destroyed windows in hover-watch, leaveTray, and toggle without throwing', () => {
+      panel.hover(anchor, mocks.getCursor());
+      vi.advanceTimersByTime(100);
+      const win = mocks.getWindow() as FakeWindow;
+      finishLoading(win);
+
+      win.isDestroyed = () => true;
+      win.isVisible = () => {
+        throw new Error('Object has been destroyed');
+      };
+      (win as unknown as { getBounds: () => never }).getBounds = () => {
+        throw new Error('Object has been destroyed');
+      };
+
+      mocks.setCursor({ x: 0, y: 0 });
+      expect(() => vi.advanceTimersByTime(600)).not.toThrow();
+      expect(() => panel.leaveTray()).not.toThrow();
+      expect(() => panel.toggle(anchor)).not.toThrow();
+    });
   });
 });

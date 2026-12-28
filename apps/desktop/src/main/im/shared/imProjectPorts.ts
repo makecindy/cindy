@@ -27,6 +27,7 @@ export interface ImSharedProjectResolution {
   effort?: string | null;
   providerId: string | null;
   agentDeviceId?: string | null;
+  permissionMode?: string;
   fingerprint: string;
   modelGroupStart?: string;
 }

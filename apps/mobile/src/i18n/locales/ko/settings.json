@@ -95,6 +95,11 @@
       "followAppHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 현재 앱 배경화면을 따르는 중: {{name}}.",
       "companionHint": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 앱 따르기를 선택하면 앱 배경화면으로 돌아갑니다."
     },
+    "workerReports": {
+      "title": "Worker 보고",
+      "preview": "미리보기",
+      "oneLine": "한 줄만"
+    },
     "userBubble": {
       "title": "내 메시지 말풍선 색상",
       "presets": "색상",
