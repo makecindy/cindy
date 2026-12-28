@@ -1473,6 +1473,7 @@ describe('private topic delivery ownership between bots', () => {
       maker: { getSession: (key: string) => key === id ? replacement?.session : undefined },
       assertPermissionSettingsEditable: async () => {}, markRemoteSettingPersistedInsideHandler() {},
       log: original.logger, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {},
+      onBotPermissionChanged() {},
     };
     const setPlan = createSetSessionPlanMode({ ...ports, persistSessionFields: async (key, patch) => {
       sqlite.prepare('UPDATE sessions SET plan_mode_enabled = ? WHERE id = ?').run(Number(patch.planModeEnabled), key);
