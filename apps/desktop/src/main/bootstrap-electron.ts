@@ -573,6 +573,7 @@ import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopSta
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
+import { pickHostGrokBotExport } from './bot-import/registration.js';
 import { requestWindowLocalMode, type LocalModeHost } from './host-window-adapters/m8LocalModeRequest.js';
 import './localDb/orcaTeamStore.desktop.js';
 import {
@@ -2825,6 +2826,9 @@ function installHostClientMode(): boolean {
             error: error instanceof Error ? error.message : String(error),
           }),
         });
+      }
+      if (entry.channel === 'companion-import:pick-grok-bot-file') {
+        return pickHostGrokBotExport(event, input => ipcProxy.invoke(entry, [input], document));
       }
       if (entry.channel === 'skillhub:pick-destination') {
         const parent = BrowserWindow.fromWebContents(event.sender);

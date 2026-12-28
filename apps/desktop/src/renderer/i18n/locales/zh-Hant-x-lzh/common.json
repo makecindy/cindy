@@ -16753,7 +16753,6 @@
       "permissionDenied": "無權柄讀取或儲存此項，修復權柄後可再試。",
       "setupDeferred": "可於同伴言談中續行登門與驗證。",
       "automationInvalid": "自運之定義不能轉換，尚未建立。",
-      "backgroundServiceUnsupported": "後臺服務之時，暫不可自他應用納入同伴",
       "itemFailed": "此項未竟，可再試並覽納入詳情。",
       "chatPartial": "同伴已立，然部分資料未全存。下列各項仍須處置；其餘內容與言談皆可照常用之。",
       "imBotOwnerMissing": "未得已繫使用者之 ID，請往同伴之「傳訊之所」頁接此機器人。",

@@ -658,6 +658,7 @@ export class MakerMemoryManager {
       throw e;
     }
     this.openingStores.delete(db);
+    if (db.open === false) throw new MemoryError('not-ready', 'memory store was closed while opening; retry');
     if (this.deps.ownerScopeKey && this.deps.ownerScopeKey() !== scopeAtEntry) {
       try {
         db.close();
@@ -1028,6 +1029,23 @@ export class MakerMemoryManager {
         });
       }
     }
+  }
+
+  closeStoresUnder(directory: string): void {
+    const locate = (dir: string) => {
+      try { return localMemoryPathIdentity(fsSync.realpathSync.native(dir)); } catch { return localMemoryPathIdentity(path.resolve(dir)); }
+    };
+    const root = locate(directory);
+    const inside = (storageDir: string) => {
+      const relative = path.relative(root, locate(storageDir));
+      return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    };
+    for (const [key, { storageDir, db }] of this.stores) {
+      if (!inside(storageDir)) continue;
+      db.close();
+      this.stores.delete(key);
+    }
+    for (const db of this.openingStores.keys()) if (inside(path.dirname(db.name))) db.close();
   }
 
   hasStore(absWorkdir: string): boolean {
