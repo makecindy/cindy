@@ -210,6 +210,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     saveTargetRef.current = {};
     savingRef.current = false;
     setSaving(false);
+    return () => { saveTargetRef.current = {}; };
   }, [workdir, remoteHostId, deviceId, relPath]);
 
   const hasUnsavedEdits = useCallback(() => {

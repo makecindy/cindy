@@ -19,6 +19,7 @@ type Receipt = { ok: true; size: number; mtimeMs: number };
 type Request = { op?: string; workdir: string; relPath: string; content: string };
 
 const AUTOSAVE_MS = 950;
+const DIALOG_CLOSE_MS = 200;
 const owner = getDataOwnerGeneration();
 let run = 0;
 
@@ -270,4 +271,36 @@ it('shows the saved content when the write lands after switching directly to ano
   expect(tab.text()).toBe('first saved');
   await tab.pickInTree('second.md');
   expect(tab.text()).toBe('second');
+});
+
+it('keeps a new draft when a save-and-switch started before reopening the file finishes', async () => {
+  const tab = await openFirst('local');
+  const answer = async (choice: 'saveAndSwitch' | 'tertiary') => {
+    fireEvent.click(tab.view.getByRole('button', { name: i18n.t(`ccAgent.workdirBrowse.confirmSwitchAway.${choice}`) }));
+    await settle(DIALOG_CLOSE_MS);
+  };
+  tab.showTree();
+  await settle();
+  await tab.type(' saved');
+  fireEvent.click(tab.view.getByText('second.md'));
+  await answer('saveAndSwitch');
+  expect(tab.writeFile).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(tab.view.getByTitle(tab.workdir.slice(1)));
+  await answer('tertiary');
+  expect(tab.node()).toBeNull();
+  const listed = tab.view.getAllByText('first.md').find(entry => !entry.closest('.rsb-fbody-tree-pane'));
+  fireEvent.click(listed!);
+  await settle();
+  const editor = tab.node();
+  expect(tab.text()).toBe('first saved');
+  await tab.type(' draft');
+
+  await tab.receive(0);
+  await settle();
+  expect(tab.node()).toBe(editor);
+  expect(tab.text()).toBe('first saved draft');
+  await settle(AUTOSAVE_MS);
+  expect(tab.files.get(`${tab.workdir}/first.md`)).toBe('first saved draft');
+  expect(tab.files.get(`${tab.workdir}/second.md`)).toBe('second');
 });
