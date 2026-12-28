@@ -233,15 +233,26 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-it('keeps a result in Pending during a background follow-up, offline and after reopening the app', async () => {
-  remoteSessionStore.applySessionActivity(MAC, {
-    sessionId: 'idle', phase: 'running', compactDetail: 'Checking', attention: false, autoRunStartedAtMs: NOW,
+it('moves a result to Working during an automatic follow-up, keeps it there offline and after reopening the app, then returns it', async () => {
+  const report = (activity: object) => remoteSessionStore.applySessionActivity(MAC, {
+    sessionId: 'idle', compactDetail: '', attention: false, ...activity,
   });
-  expectSectionsUnchanged();
+  const during = {
+    ...SECTIONS,
+    inbox: SECTIONS.inbox.filter(id => id !== 'idle'),
+    working: [...SECTIONS.working, 'idle'].sort(),
+  };
+  report({ phase: 'running', autoRunStartedAtMs: NOW });
+  expect(readInbox()).toEqual(during);
   disconnect();
-  expectSectionsUnchanged();
+  expect(readInbox()).toEqual(during);
   await reopenWithoutNetwork();
-  expectSectionsUnchanged();
+  expect(readInbox()).toEqual(during);
+
+  connect();
+  report({ phase: 'completed' });
+  expect(readInbox().inbox).toContain('idle');
+  expect(readInbox().working).not.toContain('idle');
 });
 
 it('keeps every task in its section while its computer is offline, however often it drops', () => {

@@ -430,6 +430,7 @@ import {
   readSubscriptionPoolUsage,
   readSubscriptionPoolResetAt,
   readSubscriptionPoolModelAvailability,
+  readSubscriptionPoolModelQuotaAvailability,
   readSubscriptionPoolScheduling,
   readSubscriptionAccountCreditsAvailable,
   readLegacySubscriptionPoolUsage,
@@ -649,6 +650,38 @@ it.each(['paused', 'active', 'mixed', 'anthropic'])('keeps the saved pool order 
   } finally {
     setCustomProviderKeyReader(() => null);
     order.mockRestore();
+    h.apiKeyMembersDir = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('deletes a subscription provider without hiding the API key merged into it', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cindy-pool-remove-'));
+  h.apiKeyMembersDir = dir;
+  const providerId = 'openai-sub-11111111';
+  const membership = await vi.importActual<typeof import('../apiKeyMembers.js')>('../apiKeyMembers.js');
+  try {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.created[providerId] = { kind: 'openai', name: 'Second', account: 'second' };
+    h.placement['openai:second'] = providerId;
+    await membership.saveApiKeyPoolMembers(providerId, [{ connectionId: 'fixture-key' }], () => {});
+    h.apiMembers = membership.apiKeyPoolMembers(providerId);
+    setCustomProviderKeyReader(id => id === 'fixture-key' ? 'synthetic-key' : null);
+    h.pools.openai.accounts[1].paused = true;
+    const lease = await acquireSubscriptionAccount(providerId, 'gpt-6', [], false, { includeApiKeys: true });
+    expect(lease?.accountId).toBe(h.apiMembers[0].id);
+    h.pools.openai.accounts[1].paused = false;
+    const remove = () => runSubscriptionAccountCommand({ action: 'remove-provider', providerId });
+    await expect(remove()).rejects.toThrow('Account is in use');
+    expect(membership.apiKeyMemberForConnection('fixture-key')?.providerId).toBe(providerId);
+    expect(h.pools.openai.accounts).toHaveLength(2);
+    lease?.release();
+    await remove();
+    expect(membership.apiKeyMemberForConnection('fixture-key')?.providerId).toBe('fixture-key');
+    expect(h.pools.openai.accounts.map(entry => entry.id)).toEqual(['default']);
+    expect(h.created).toEqual({});
+  } finally {
+    setCustomProviderKeyReader(() => null);
     h.apiKeyMembersDir = undefined;
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1505,7 +1538,7 @@ it.skipIf(process.env.CINDY_VERIFY_POOL_LOOPBACK !== '1').each([
       },
     } as unknown as AgentSessionHandle;
   } } as unknown as BaseAgent);
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     runsRoot: '/synthetic-mixed-loopback', isAgentAvailable: () => true,
     isControllerAuthorized: peer => authorized && peer === controllerPeer, controllerTrust: () => invited ? 'guest' : 'owner',
     providerAccess: { resolve: async () => authorized ? providerId : null, isAllowed: () => authorized },
@@ -1730,7 +1763,7 @@ it.each(['guest-auth', 'guest-credit', 'paired-credit'] as const)(
         },
       } as unknown as AgentSessionHandle;
     } } as unknown as BaseAgent);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot: '/synthetic-mixed-group', isAgentAvailable: () => true,
       isControllerAuthorized: () => authorized, controllerTrust: () => guest ? 'guest' : 'owner',
       providerAccess: { resolve: async () => authorized ? 'openai' : null, isAllowed: () => authorized },
@@ -2017,7 +2050,7 @@ it('dispatches to the idle sibling through the real remote host rather than the 
   });
   let selected: string | undefined;
   const hosted: { lease: Awaited<ReturnType<typeof acquireSubscriptionAccount>> } = { lease: null };
-  const host = createRemoteAgentHost({ isAgentAvailable: () => true, isControllerAuthorized: () => true,
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,  isAgentAvailable: () => true, isControllerAuthorized: () => true,
     captureOwner: () => h.owner, isOwnerCurrent: owner => owner === h.owner, runsRoot: '/synthetic-host',
     startHosted: async input => {
       hosted.lease = await acquireSubscriptionAccount(input.options.providerId!, input.options.model, [], false, { remote: true, ownComputer: true });
@@ -4001,6 +4034,69 @@ describe('pooled Codex model discovery', () => {
     await expect(acquireSubscriptionAccount('openai', 'healthy-model', [])).rejects.toThrow('No subscription account');
     h.owner = 'other-owner';
     expect(readSubscriptionPoolCodexModels()).toEqual([]);
+  });
+
+  it('preserves supportsAudioInput from cache fallback, live model/list overrides, and snapshot restore', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.rpc.mockResolvedValue({
+      data: [
+        { id: 'cache-audio' },
+        { id: 'live-audio-only', inputModalities: ['text', 'audio'] },
+        { id: 'live-no-audio', inputModalities: ['text', 'image'] },
+      ],
+      nextCursor: null,
+    });
+    h.modelCacheRead.mockResolvedValue(JSON.stringify({
+      models: [
+        { slug: 'cache-audio', visibility: 'list', supported_in_api: true, input_modalities: ['text', 'image', 'audio'] },
+        { slug: 'live-no-audio', visibility: 'list', supported_in_api: true, input_modalities: ['text', 'image', 'audio'] },
+      ],
+    }));
+
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    const live = new Map(readSubscriptionPoolCodexModels()?.map(model => [model.id, model]));
+    expect(live.get('cache-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(live.get('live-audio-only')).toMatchObject({
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: false, supportsAudioInput: true },
+    });
+    expect(live.get('live-no-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
+
+    const owner = h.owner;
+    h.owner = 'another-owner';
+    readSubscriptionPoolCodexModels();
+    h.owner = owner;
+    h.rpc.mockRejectedValueOnce(new Error('offline'));
+    await refreshSubscriptionPool('openai');
+    await refreshSubscriptionPoolCodexModels();
+
+    const restored = new Map(readSubscriptionPoolCodexModels()?.map(model => [model.id, model]));
+    expect(restored.get('cache-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: true },
+    });
+    expect(restored.get('live-audio-only')).toMatchObject({
+      supportsImageInput: false,
+      supportsAudioInput: true,
+      discoveredMetadata: { supportsImageInput: false, supportsAudioInput: true },
+    });
+    expect(restored.get('live-no-audio')).toMatchObject({
+      supportsImageInput: true,
+      supportsAudioInput: false,
+      discoveredMetadata: { supportsImageInput: true, supportsAudioInput: false },
+    });
   });
 
   it('discovers only each provider models and keeps independent discovery alive when OpenAI is disconnected', async () => {
@@ -8877,6 +8973,103 @@ describe('native account assignment on the executing computer', () => {
     await expect(readBoundSubscriptionBelowReserve('anthropic', 'other', 'claude-sonnet-5', 10)).resolves.toBeUndefined();
   });
 
+  it('enforces the reserve on unpooled hosted Codex startup, send, and steer and rebinds reserve-depleted pool bindings', async () => {
+    let now = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const resetsAt = Math.floor(now / 1000) + 7200;
+      let usedPercent = 70;
+      delete h.pools.openai;
+      h.usage.mockImplementation(async () => ({
+        codexUsage: {
+          appServerBuckets: {
+            codex: {
+              limitId: 'codex',
+              updatedAt: now,
+              primary: { usedPercent, windowMinutes: 300, resetsAt },
+              secondary: null,
+            },
+          },
+          webSnapshot: null,
+          nativeAccountPool: true,
+        },
+      }));
+      const send = vi.fn(async () => {});
+      const steer = vi.fn(async () => {});
+      const abort = vi.fn(async () => {});
+      const startSession = vi.fn(async () => ({ id: 'legacy-codex', send, steer, abort, close: async () => {} }));
+      const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent, {
+        getState: async () => ({ authenticated: true, authSource: 'oauth' }),
+      });
+      const opts = {
+        sessionId: 'hosted-legacy-codex',
+        providerId: 'openai',
+        model: 'gpt-5',
+        subscriptionReservePercent: 20,
+        deviceHosted: { workingDir: '/controller' },
+      } as StartSessionOptions;
+
+      const handle = await agent.startSession(opts);
+      await handle.send({ type: 'user', content: 'first' });
+      await handle.steer?.({ type: 'user', content: 'nudge' });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(steer).toHaveBeenCalledTimes(1);
+
+      let releaseUsage!: () => void;
+      const usageDeferred = new Promise<void>(resolve => { releaseUsage = resolve; });
+      let usageStarted!: () => void;
+      const started = new Promise<void>(resolve => { usageStarted = resolve; });
+      h.usage.mockImplementationOnce(async () => {
+        usageStarted();
+        await usageDeferred;
+        return {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 50, windowMinutes: 300, resetsAt },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+            nativeAccountPool: true,
+          },
+        };
+      });
+      now += 120_000;
+      const abortedSend = handle.send({ type: 'user', content: 'stopped-mid-probe' });
+      await started;
+      await handle.abort();
+      expect(abort).toHaveBeenCalledTimes(1);
+      releaseUsage();
+      await expect(abortedSend).rejects.toThrow('Turn stopped before dispatch');
+      expect(send).toHaveBeenCalledTimes(1);
+
+      usedPercent = 95;
+      now += 120_000;
+      await expect(handle.send({ type: 'user', content: 'blocked' })).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      await expect(handle.steer?.({ type: 'user', content: 'blocked' })).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      await expect(agent.startSession({ ...opts, sessionId: 'hosted-legacy-codex-2' }))
+        .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      await handle.close();
+
+      h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+      h.usage.mockImplementation(async (_provider: string, dir: string) => ({
+        claudeUsage: { updatedAt: now, fiveHour: { utilization: dir.endsWith('second') ? 10 : 95, resetsAt } },
+      }));
+      now += 120_000;
+      h.bindings.set('task:rebind-reserve', { providerId: 'anthropic', accountId: 'default' });
+      await expect(acquireSubscriptionAccount('anthropic', 'claude-sonnet-5', ['task:rebind-reserve'], false, { resuming: true, reservePercent: 10 }))
+        .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+      const lease = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-5', ['task:rebind-reserve'], false, { resuming: false, reservePercent: 10 });
+      expect(lease?.accountId).toBe('second');
+      lease?.release();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('forces fresh usage on post-limit task lookup and preserves pre-pool default fallback', async () => {
     const resetsAt = Date.now() / 1000 + 7200;
     let secondUtilization = 40;
@@ -10443,7 +10636,7 @@ describe('shared subscription recovery through controller and account allocation
     } } as unknown as BaseAgent);
     let hostNow = Date.now();
     const probeResults: boolean[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot: '/synthetic-shared-pool-integration', isAgentAvailable: () => true,
       ...(weekly ? { now: () => hostNow, readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }) } : {}),
       isControllerAuthorized: () => authorized, controllerTrust: () => 'guest',
@@ -14134,6 +14327,57 @@ describe('subscription bindings at smart route source changes', () => {
     expect(h.bindings.get('task:manual-route')).toEqual(previous);
   });
 
+  it.each(['openai', 'anthropic'] as const)('marks and rejects an unbound default account in a %s pool consistently before changing a task binding', async provider => {
+    h.owner += `:unbound-default-${provider}`;
+    h.bound = false;
+    h.pools[provider] = {
+      strategy: 'order',
+      accounts: [
+        provider === 'anthropic'
+          ? { ...account('default'), lastConfirmedIdentity: 'old@example.test' }
+          : account('default'),
+        account('other'),
+      ],
+    };
+    const previous = { providerId: provider, accountId: 'other' } as const;
+    h.bindings.set('task:unbound-default-route', previous);
+    const sourcesBefore = listSubscriptionPoolSources(provider);
+    if (provider === 'anthropic') {
+      expect(sourcesBefore?.map(({ id, usable }) => ({ id, usable }))).toEqual([
+        { id: 'default', usable: false },
+        { id: 'other', usable: true },
+      ]);
+    } else {
+      expect(sourcesBefore?.map(({ id, usable }) => ({ id, usable }))).toEqual([
+        { id: 'other', usable: true },
+      ]);
+    }
+    expect(validateRoutedSubscriptionAccount(provider, 'default')).toBe(false);
+    await expect(resetRoutedTaskSubscriptionAccount('unbound-default-route', provider, 'default'))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(h.bindings.get('task:unbound-default-route')).toEqual(previous);
+    expect(listSubscriptionPoolSources(provider)?.map(({ id, usable }) => ({ id, usable })))
+      .toEqual(sourcesBefore?.map(({ id, usable }) => ({ id, usable })));
+  });
+
+  it('marks and rejects a sole unbound anthropic default account with lastConfirmedIdentity on cold start', async () => {
+    h.owner += ':sole-unbound-default-anthropic';
+    h.bound = false;
+    h.pools.anthropic = {
+      strategy: 'order',
+      accounts: [{ ...account('default'), lastConfirmedIdentity: 'old@example.test' }],
+    };
+    const previous = { providerId: 'openai', accountId: 'other' } as const;
+    h.bindings.set('task:sole-unbound-default', previous);
+    expect(listSubscriptionPoolSources('anthropic')?.map(({ id, usable }) => ({ id, usable }))).toEqual([
+      { id: 'default', usable: false },
+    ]);
+    expect(validateRoutedSubscriptionAccount('anthropic', 'default')).toBe(false);
+    await expect(resetRoutedTaskSubscriptionAccount('sole-unbound-default', 'anthropic', 'default'))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(h.bindings.get('task:sole-unbound-default')).toEqual(previous);
+  });
+
   it('preserves an existing native thread when starting again on its original account', async () => {
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('other')] };
     h.bindings.set('task:same-source-resume', { providerId: 'openai', accountId: 'other' });
@@ -14720,6 +14964,206 @@ it('keeps payment-required cooling out of plan-quota protection after a restart'
     expect(fallback?.accountId).toBe('default');
     fallback!.release();
     expect(readSubscriptionPoolAccountCoolingScopes('openai', 'second')).toEqual({ '': expect.any(Number) });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('preserves unknown quota status in readSubscriptionPoolModelQuotaAvailability', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  let caseIndex = 0;
+  const freshOwner = () => {
+    h.owner = `tidy-quota-${++caseIndex}`;
+    h.storedUsage.clear();
+  };
+  h.read.mockImplementation(async (_provider: string, dir: string) => ({
+    authenticated: true,
+    identity: dir.endsWith('default') ? 'a@example.test' : 'b@example.test',
+  }));
+  try {
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockResolvedValue({ claudeUsage: null });
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now - 15 * 60_000,
+        fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+        sevenDay: { utilization: 100, resetsAt: now / 1000 + 86400 },
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 20, resetsAt: now / 1000 + 86400 },
+          },
+        }
+        : { claudeUsage: null }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 20, resetsAt: now / 1000 + 86400 },
+          },
+        }
+        : {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 100, resetsAt: now / 1000 + 86400 },
+          },
+        }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 20, resetsAt: now / 1000 + 86400 },
+          },
+        }
+        : {
+          claudeUsage: {
+            updatedAt: now,
+            fiveHour: { utilization: 10, resetsAt: now / 1000 + 3600 },
+            sevenDay: { utilization: 25, resetsAt: now / 1000 + 86400 },
+          },
+        }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(true);
+
+    h.pools.anthropic = { strategy: 'order', accounts: [{ ...account('default'), paused: true }, account('second')] };
+    h.usage.mockResolvedValue({ claudeUsage: null });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: { utilization: 100, resetsAt: now / 1000 + 3600 },
+        sevenDay: null,
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(false);
+
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockResolvedValue({
+      claudeUsage: {
+        updatedAt: now,
+        fiveHour: null,
+        sevenDay: null,
+        scoped: [{ modelDisplayName: 'Sonnet', modelId: 'claude-sonnet-4-6', utilization: 20, resetsAt: now / 1000 + 86400 }],
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('anthropic', 'claude-sonnet-4-6')).toBe(true);
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockResolvedValue({});
+    freshOwner();
+    expect(await readSubscriptionPoolModelAvailability('openai', 'gpt-6')).toBe(false);
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(null);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 100, windowMinutes: 300, resetsAt: null },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+        : {}
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(null);
+
+    h.usage.mockResolvedValue({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: now,
+            primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+            secondary: null,
+          },
+        },
+        webSnapshot: null,
+      },
+    });
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(false);
+
+    h.usage.mockImplementation(async (_provider: string, dir: string) => (
+      dir.endsWith('default')
+        ? {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+        : {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 15, windowMinutes: 300, resetsAt: now / 1000 + 3600 },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+          },
+        }
+    ));
+    freshOwner();
+    expect(await readSubscriptionPoolModelQuotaAvailability('openai', 'gpt-6')).toBe(true);
   } finally {
     clock.mockRestore();
   }

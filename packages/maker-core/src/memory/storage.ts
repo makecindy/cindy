@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import matter from 'gray-matter';
+import { DEFAULT_SCHEMA, load, Type } from 'js-yaml';
 
 import {
   CURATED_MEMORY_TYPES,
@@ -514,7 +515,7 @@ export class MemoryStorage {
     let nextFrontmatter: MemoryFrontmatter;
     const mode = opts.mode ?? 'create';
 
-    const existing = await this.tryReadRaw(fullPath);
+    const existing = await this.tryReadRawWithStat(fullPath);
     if (mode === 'create') {
       if (existing) {
         throw new MemoryError(
@@ -532,7 +533,14 @@ export class MemoryStorage {
       if (!existing) {
         throw new MemoryError('not-found', `${filename} 不存在; 用 mode:'create' 新建`);
       }
-      const parsed = parseRawShard(existing, filename);
+      let parsed: ParsedShard;
+      try {
+        parsed = parseRawShard(existing.raw, filename);
+      } catch (error) {
+        if (!(error instanceof MemoryError && error.code === 'invalid-frontmatter')) throw error;
+        if (!this.nativeFileEdits && mode !== 'update') throw error;
+        parsed = parseFreeformShard(existing.raw, filename, existing.mtimeMs, this.config);
+      }
       preserveBody ||= parsed.frontmatter.bodyLength !== undefined;
       if (mode === 'append') {
         nextBody = `${parsed.body.trimEnd()}\n\n${opts.body}`;
@@ -610,7 +618,6 @@ export class MemoryStorage {
       if (!this.nativeFileEdits) {
         this.guardAfterMutation();
         await this.rebuildIndexLocked();
-        this.derivedIndexDirty = false;
       }
       this.beforeFileWrite?.();
     } catch (error) {
@@ -674,10 +681,9 @@ export class MemoryStorage {
   private async rebuildIndexLocked(): Promise<void> {
     try {
       await this.rebuildIndexInner();
+      this.derivedIndexDirty = false;
     } catch (e) {
-      if (e instanceof MemoryError && e.code === 'not-ready') {
-        this.markIndexDirty();
-      }
+      this.markIndexDirty();
       throw e;
     }
   }
@@ -881,12 +887,36 @@ function yamlDateToText(value: unknown): unknown {
   return value instanceof Date ? value.toISOString().replace(/T00:00:00\.000Z$/, '') : value;
 }
 
+const timestampTag = 'tag:yaml.org,2002:timestamp';
+const titleSchema = DEFAULT_SCHEMA.extend({
+  implicit: [new Type(timestampTag, { kind: 'scalar', resolve: () => false })],
+  explicit: [new Type(timestampTag, { kind: 'scalar' })],
+});
+
+function readDateTitle(source: string, date: Date): string {
+  try {
+    const data = load(source, { schema: titleSchema }) as { title?: unknown };
+    return typeof data?.title === 'string' ? data.title : date.toISOString();
+  } catch {
+    return date.toISOString();
+  }
+}
+
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
-  const parsed = matter(raw);
+  let parsed: ReturnType<typeof matter>;
+  try {
+    parsed = matter(raw, { language: 'yaml' });
+  } catch {
+    throw new MemoryError('invalid-frontmatter', `${filenameForErr} frontmatter YAML 格式非法`);
+  }
+  const rawData = parsed.data && typeof parsed.data === 'object' ? parsed.data : {};
   const data: Partial<MemoryFrontmatter> = Object.fromEntries(
-    Object.entries(parsed.data).map(([key, value]) => [key, yamlDateToText(value)]),
+    Object.entries(rawData).map(([key, value]) => [key, yamlDateToText(value)]),
   );
-  if (!data.title || !data.description || !isMemoryType(data.type)) {
+  if (rawData.title instanceof Date && /^ya?ml$/i.test(parsed.language)) {
+    data.title = readDateTitle(parsed.matter, rawData.title);
+  }
+  if (typeof data.title !== 'string' || !data.title || typeof data.description !== 'string' || !data.description || !isMemoryType(data.type)) {
     throw new MemoryError(
       'invalid-frontmatter',
       `${filenameForErr} frontmatter 缺字段或 type 非法`,
@@ -934,7 +964,7 @@ export function findCoreHeading(body: string): { start: number; end: number; ind
       fence = marker[1];
       continue;
     }
-    const heading = /^( {0,3})#[ \t]+(.+)$/.exec(line);
+    const heading = /^( {0,3})#[ \t](.+)$/.exec(line);
     const title = heading?.[2]?.trim();
     if (heading && title) {
       const start = match.index ?? 0;

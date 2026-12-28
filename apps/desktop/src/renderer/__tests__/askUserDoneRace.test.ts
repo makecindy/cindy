@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn() } }));
+vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 
 vi.mock('@/lib/messageService', () => ({
   list: vi.fn(async () => []),
@@ -67,6 +67,9 @@ import { setRemoteOptimisticAttachmentUrls } from '@/lib/composerDraftStore';
 import { aroundClientId, updateContent as updateMessageContent } from '@/lib/messageService';
 import { makerChatStore, type AskUserQuestionItem } from '@/lib/makerChatStore';
 import { toast } from '@/lib/toast';
+import { i18n } from '@/i18n';
+import { createModelImageInputUnsupportedError } from '../../shared/inputError';
+import type { AttachedFile } from '@/lib/fileTypes';
 
 const SESSION_ID = 'ask-user-done-race';
 const getPendingInteractions = vi.fn<() => Promise<unknown[]>>(async () => []);
@@ -413,6 +416,35 @@ describe('ask_user 与 done 的时序', () => {
     const calls = vi.mocked(window.electronAPI.maker.input.enqueue).mock.calls;
     expect(calls[0][1].text).not.toBe(calls[1][1].text);
     expect(calls[0][1].clientId).toBe(calls[1][1].clientId);
+  });
+
+  it.each(['steer', 'enqueue'] as const)('shows the image-unsupported notice when an async answer with an image is rejected during %s', async (stage) => {
+    makerChatStore.setSessionRuntime(SESSION_ID, { agentKind: 'codex' });
+    emitAskUserRequest('async-1', [{ question: 'Original?' }], 'async');
+    makerChatStore.setAskUserDraft(SESSION_ID, {
+      requestId: 'async-1', currentIndex: 0, answers: {}, started: true, customInput: 'Finished',
+    });
+    onInteractionDismissed?.({ sessionId: SESSION_ID, requestId: 'async-1', reason: 'turn_completed' });
+    if (stage === 'steer') {
+      onEvent?.({ sessionId: SESSION_ID, event: { type: 'status', source: 'codex', data: { isRunning: true } } });
+    }
+    vi.mocked(window.electronAPI.maker.resolveInteraction).mockResolvedValue({ accepted: false });
+    const reason = createModelImageInputUnsupportedError().message;
+    const error = new Error(`Error invoking remote method 'maker:input:${stage}': Error: [PRECONDITION_FAILED] ${reason}`);
+    if (stage === 'steer') vi.mocked(window.electronAPI.maker.input.steer).mockRejectedValueOnce(error);
+    else vi.mocked(window.electronAPI.maker.input.enqueue).mockRejectedValueOnce(error);
+    const attachment = {
+      id: 'image', name: 'screen.png', path: 'screen.png', ext: '.png', size: 1, category: 'image', mimeType: 'image/png',
+    } as AttachedFile;
+
+    makerChatStore.answerUserQuestion(SESSION_ID, 'async-1', { 'Original?': 'Finished' }, { attachments: [attachment] });
+
+    await vi.waitFor(() => expect(
+      stage === 'steer' ? window.electronAPI.maker.input.steer : window.electronAPI.maker.input.enqueue,
+    ).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED')));
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingAskUser?.requestId).toBe('async-1');
   });
 
   it.each(['codex', 'claude-code', 'pi'] as const)('%s preserves each live question and draft across completion and navigation', async (agentKind) => {

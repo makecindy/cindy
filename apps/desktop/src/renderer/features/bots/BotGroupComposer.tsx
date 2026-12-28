@@ -125,6 +125,7 @@ function isComposingKey(event: KeyboardEvent): boolean {
 export type BotGroupComposerAttachments = Pick<
   UseAttachmentsReturn,
   | 'attachments'
+  | 'pendingFiles'
   | 'pendingImages'
   | 'addFiles'
   | 'addClipboardImage'
@@ -390,7 +391,7 @@ export function BotGroupComposer({
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
   const pendingImages = attachmentState.pendingImages;
-  const pendingAttachmentCount = pendingImages?.length ?? 0;
+  const pendingAttachmentCount = attachmentState.pendingFiles?.length ?? pendingImages?.length ?? 0;
   const hasPendingAttachments = pendingAttachmentCount > 0;
   const pendingAttachmentsRef = useRef(hasPendingAttachments);
   pendingAttachmentsRef.current = hasPendingAttachments;
@@ -484,6 +485,15 @@ export function BotGroupComposer({
   }, [text, voice.displayText]);
   useRefitBotGroupComposerInputOnResize(textareaRef);
 
+  const explainPeopleOnlyBroadcast = (mentions: BotGroupMention, roster = members) => {
+    if (!allowMentionAll || !allowMentionAllBots || !mentions.all || mentions.allBots) return;
+    if (mentions.botIds.length) {
+      const named = new Set(mentions.botIds);
+      if (roster.some(member => member.actorKind !== 'human' && named.has(member.botId))) return;
+    }
+    toast.info(t('bots.groupChat.mention.peopleOnlyNotice'), { duration: 5000 });
+  };
+
   const sendThreadReply = async () => {
     if (!canSend || pendingAttachmentsRef.current || sendingRef.current || getBotGroupThreadReplyAttempt(draftKey)?.sending || !sendReply) return;
     const files = attachmentState.attachments;
@@ -530,6 +540,7 @@ export function BotGroupComposer({
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
         attachments: prepared.map(botGroupAttachmentPreview), quote: quoteView });
+      explainPeopleOnlyBroadcast(mentions, attempt.roster);
       const result = await sendReply({ text: attempt.text, clientId: attempt.clientId, mentions,
         ...(quoteView ? { quote: { messageId: quoteView.messageId } } : {}),
         ...(prepared.length ? { attachments: toBotGroupAttachmentInputs(prepared) } : {}),
@@ -588,13 +599,13 @@ export function BotGroupComposer({
     () => thread ? undefined :
       registerBotGroupComposer(groupId, {
         prepareRestore: () => {
-          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || pendingAttachmentsRef.current || divisionRef.current || selectionQuotesRef.current.length > 0) return null;
+          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || pendingAttachmentsRef.current || divisionRef.current || quoteRef.current || selectionQuotesRef.current.length > 0) return null;
           const revision = inputVersion.current.revision;
           return () => !ownsVoiceDraft() && revision === inputVersion.current.revision && !textRef.current && !topicTitleRef.current
-            && attachmentsRef.current.length === 0 && !pendingAttachmentsRef.current && !divisionRef.current;
+            && attachmentsRef.current.length === 0 && !pendingAttachmentsRef.current && !divisionRef.current && !quoteRef.current && selectionQuotesRef.current.length === 0;
         },
         restore: (entry) => {
-          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || pendingAttachmentsRef.current || divisionRef.current || selectionQuotesRef.current.length > 0) return false;
+          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || pendingAttachmentsRef.current || divisionRef.current || quoteRef.current || selectionQuotesRef.current.length > 0) return false;
           groupAttemptRef.current = { clientId: entry.input.clientId, signature: entry.signature,
             ...(entry.editHold ? { editSource: { groupId: entry.input.groupId, clientId: entry.input.clientId,
               revision: entry.editHold.revision } } : {}) };
@@ -696,6 +707,7 @@ export function BotGroupComposer({
     }
     if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)
       || inputVersion.current.revision !== revision) return;
+    if (!fields.division) explainPeopleOnlyBroadcast(mentions);
     textRef.current = '';
     setText('');
     mention.reset();

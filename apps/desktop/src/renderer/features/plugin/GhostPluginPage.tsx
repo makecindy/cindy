@@ -54,7 +54,11 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { readInstalledGhostsSnapshot, useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import {
@@ -68,6 +72,7 @@ import {
 import { readPluginRecommendationSnapshot } from '@/features/cc-agent/pluginHomeSuggestions';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
+import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { CINDY_PLUGIN_CREATOR_NAME } from '../../../shared/cindyBuiltInSkills';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isSlashCommandUnavailable, loadAllCommands } from '@/lib/slashCommands';
@@ -76,6 +81,7 @@ import {
   plainTextToTiptapDoc,
   saveDraft as saveComposerDraft,
   clearComposerVoiceDictation,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
@@ -317,6 +323,7 @@ function InstalledPluginDisclosure({
             >
               <GhostPluginIcon
                 iconDataUrl={item.iconDataUrl}
+                iconAbsent={!ghostPluginIconSource(item.iconDataUrl)}
                 iconId={item.id}
                 iconName={item.name}
                 onIconLoadError={onIconLoadError}
@@ -1385,8 +1392,10 @@ function LocalPluginCatalogSource({
   }, [refreshMarket]);
 
   const handleCreateWithCindy = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(getWorkspaceDraft().vendor));
     const commands = await loadAllCommands(agentKind, null);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const creator = commands.find((command) => (
       command.kind === 'agent-skill'
       && command.builtIn === true
@@ -1399,11 +1408,24 @@ function LocalPluginCatalogSource({
       toast.error(t('settings.ghosts.page.creatorUnavailable'));
       return;
     }
-    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+    const started = existing?.builtInSkillIntent?.name === CINDY_PLUGIN_CREATOR_NAME ? existing : undefined;
+    const firstBlock = existing?.text?.content?.[0];
+    const leading = firstBlock?.type === 'paragraph'
+      ? leadingSlashInvocation(firstBlock.content?.[0]?.text ?? '')?.name
+      : undefined;
+    const restored = leading === CINDY_PLUGIN_CREATOR_NAME || leading === `cindy:${CINDY_PLUGIN_CREATOR_NAME}`
+      ? leading
+      : undefined;
+    const keptText = started?.text ?? (restored ? existing?.text : undefined);
+    const previousBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+    if (previousBlocks.length === 0) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const command = plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`);
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`),
-      builtInSkillIntent: { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
-      attachments: [],
+      ...existing,
+      text: keptText ?? { ...command, content: [...(command.content ?? []), ...previousBlocks] },
+      builtInSkillIntent: started?.builtInSkillIntent ?? { name: CINDY_PLUGIN_CREATOR_NAME, commandName: restored ?? creator.name },
+      attachments: existing?.attachments ?? [],
       focusAtEnd: true,
     });
     openNewTaskLocalDialogue(navigate);
@@ -2602,6 +2624,7 @@ function LocalPluginCatalogSource({
                       <GhostPluginIcon key={item.pluginId} size="detail"
                         iconId={item.ghostId} iconName={item.name}
                         iconDataUrl={ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
+                        iconAbsent={!ghostPluginIconSource(item.icon?.url, item.icon?.sha256)}
                         onIconLoadError={handleMarketIconLoadError} />
                     ))}
                   </div>
@@ -2718,7 +2741,7 @@ function MarketRecommendationFace({
     {detailButton}
     <div className="plugin-recommendation-head pointer-events-none flex min-w-0 items-center gap-3">
       <GhostPluginIcon size={featured ? 'detail' : 'sm'} iconContainerRef={icon.containerRef} iconDataUrl={icon.iconDataUrl}
-        placeholderIconDataUrl={icon.placeholderIconDataUrl}
+        placeholderIconDataUrl={icon.placeholderIconDataUrl} iconAbsent={icon.iconAbsent}
         iconId={item.ghostId} iconName={item.name} officialCatalog={publisherFilter === 'official'} onIconLoad={icon.onIconLoad}
         onIconLoadError={() => icon.onIconLoadError(onIconLoadError)} />
       {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
@@ -2883,6 +2906,7 @@ export function MarketPluginCard({
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={rowIconUrl}
           placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
+          iconAbsent={marketIcon.iconAbsent}
           iconId={item.ghostId}
           iconName={item.name}
           officialCatalog={publisherFilter === 'official'}

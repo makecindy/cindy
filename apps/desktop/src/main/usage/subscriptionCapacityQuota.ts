@@ -858,7 +858,7 @@ export function observePluginEngineCapacityQuota(
   store: SubscriptionCapacityStore = defaultStore,
   observedPlan?: GoogleCapacityPlan,
 ): void {
-  if (isAppSessionBoundaryPending() || !usage) return;
+  if (isAppSessionBoundaryPending() || !usage || usage.windowsTruncated) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
     const plan = store.googlePlan(scopeKey);

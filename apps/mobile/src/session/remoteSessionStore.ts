@@ -55,7 +55,6 @@ import {
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
 import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
-import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -5169,6 +5168,7 @@ export const remoteSessionStore = {
       || existing?.phase === 'needs-interaction'
       || runStatus.isRunning
       || runStatus.sideTaskRunning
+      || this.getPendingInteractions(sessionId, deviceId).length > 0
     ) {
       return false;
     }
@@ -6009,6 +6009,34 @@ export const remoteSessionStore = {
     commitInputProjection(sessionId, next);
   },
 
+  withdrawInputProjectionClientId(
+    sessionId: string,
+    clientId: string,
+    options: { deviceId?: string } = {},
+  ): boolean {
+    if (!sessionStateWriteAllowed(sessionId, options.deviceId)) return false;
+    const current = inputProjections.get(sessionId);
+    if (!current) return false;
+    const pendingQueue = current.pendingQueue.filter((item) => item.clientId !== clientId);
+    const unsentInputs = current.unsentInputs?.filter(({ item }) => item.clientId !== clientId);
+    const removedUnsent = unsentInputs?.length !== current.unsentInputs?.length;
+    const alreadyWithdrawn = current.withdrawnQueueClientIds?.includes(clientId) === true;
+    if (pendingQueue.length === current.pendingQueue.length && !removedUnsent && alreadyWithdrawn) return false;
+    const withdrawnQueueClientIds = alreadyWithdrawn
+      ? current.withdrawnQueueClientIds
+      : [...(current.withdrawnQueueClientIds ?? []), clientId];
+    const { queueReceipt: _queueReceipt, unsentInputs: _unsentInputs, ...rest } = current;
+    bumpInputProjectionAuthorityEpoch(sessionId);
+    commitInputProjection(sessionId, {
+      ...rest,
+      ...(rest.clearBoundary ? { clearBoundary: { ...rest.clearBoundary } } : {}),
+      pendingQueue,
+      ...(unsentInputs?.length ? { unsentInputs } : {}),
+      withdrawnQueueClientIds,
+    });
+    return true;
+  },
+
   captureInputProjectionAuthorityEpoch(sessionId: string): number {
     return inputProjectionAuthorityEpochs.get(sessionId) ?? inputProjectionAuthorityEpochFloor;
   },
@@ -6138,7 +6166,6 @@ export const remoteSessionStore = {
       activityAttention: unknown;
       activityLastActivityAtMs: unknown;
       activityStartedAtMs: unknown;
-      activityAutoRunStartedAtMs: unknown;
       activityCompletionToken: string | null;
     }>();
     for (const item of list) {
@@ -6153,13 +6180,12 @@ export const remoteSessionStore = {
           activityAttention: item.activityAttention,
           activityLastActivityAtMs: item.worktreeProvisioningStatus === 'failed' ? undefined : item.activityLastActivityAtMs,
           activityStartedAtMs: item.activityStartedAtMs,
-          activityAutoRunStartedAtMs: item.activityAutoRunStartedAtMs,
           activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs, activityAutoRunStartedAtMs }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -6176,9 +6202,7 @@ export const remoteSessionStore = {
         if (activityPhase === 'running' || activityPhase === 'needs-interaction') {
           suppressedSessionActivity.delete(sessionId);
           const previous = sessionLiveActivity.get(sessionId);
-          const autoRunStartedAtMs = activityPhase === 'running' ? parseAutoRunStartedAt(activityAutoRunStartedAtMs) : undefined;
           const activityChanged = writeSessionLiveActivity(sessionId, {
-            ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
             sessionId,
             phase: activityPhase,
             compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
@@ -6366,6 +6390,8 @@ export const remoteSessionStore = {
     const next = existing.filter((item) => item.request.requestId !== requestId
       || !isInteractionResolveSuppressed(sessionId, item));
     if (next.length === existing.length) return;
+    const reads = pendingInteractionReads.get(sessionId);
+    if (reads) reads.version = {};
     setPendingInteractionState(sessionId, next);
     if (next.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
     emit();
@@ -6752,10 +6778,8 @@ export const remoteSessionStore = {
     changed = releaseInboxSignals(sessionId) || changed;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
-      const autoRunStartedAtMs = phase === 'running' ? parseAutoRunStartedAt(payload.autoRunStartedAtMs) : undefined;
       const next: RemoteSessionLiveActivity = {
         ...(completionToken ? { completionToken } : {}),
-        ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
         sessionId,
         phase,
         compactDetail,

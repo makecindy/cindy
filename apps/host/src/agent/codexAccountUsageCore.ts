@@ -1,5 +1,6 @@
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { legacyCodexAccountHome } from '../../../desktop/src/main/maker-host/codex-account-path.js';
 import { readCodexLocalAuthPreview } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import type { CodexRateLimitAccountIdentity } from '../../../desktop/src/main/usage/codexRateLimitReset.js';
 import {
@@ -9,13 +10,13 @@ import {
   recordCodexAccountUsageSnapshot,
   type CodexAccountUsagePayload,
 } from '../../../desktop/src/main/usageBroadcasterCore.js';
-import { userDataPath } from '../../../desktop/src/main/userDataPath.js';
+import { getUserDataDir, userDataPath } from '../../../desktop/src/main/userDataPath.js';
 
 export const HOST_CODEX_ACCOUNT_USAGE_NOTES = {
   order: '退出或更换 Codex 登录时，先停进程再清这个登录的额度；停进程期间 Cindy 账号变了就不清。先后和代次判断与桌面 setCodexAccountRetirement 一致。',
   ticket: '一次读取从开始时记下账号、登录变化次数和占用代次，写之前复核；读取途中换过登录、换过账号或被桌面占用过，结果就不落盘。',
   label: 'Host 写入时带上账号标识（和 readCodexLocalAuthPreview 的 accountKey 同一个算法）。标识不同或没有标识的旧记录整份替换，不合并。',
-  check: '读默认登录的记录时，带标识的要和当前登录一致才用。核对复用供应商列表已在用的登录预览，只取标识，不取令牌；返回和推送都不带标识。没有标识的记录多半是桌面写的，照旧显示。',
+  check: '读默认登录和额外连接的记录时，带标识的要和当前登录一致才用。核对复用供应商列表已在用的登录预览，只取标识，不取令牌；返回和推送都不带标识。没有标识的记录多半是桌面写的，照旧显示。',
   hold: '桌面占用期间不写也不清，每次读都丢掉内存里的旧值重新看文件；归还后第一次读写也一样，占用前的内存不会再写回去。',
   owed: '每次登录变化先记账，清完才销账。欠账期间不给出这个登录的额度；桌面占用时不清，归还后补。记账按 Cindy 账号分开，清到一半换了 Cindy 账号，账留到换回来再清。',
 } as const;
@@ -102,8 +103,11 @@ export async function recordHostCodexAccountUsage(
   await recordCodexAccountUsageSnapshot(snapshot, providerId, { ...(fingerprint ? { fingerprint } : {}), isCurrent });
 }
 
-async function belongsToCurrentLogin(fingerprint: string): Promise<boolean> {
-  return fingerprint === (await readCodexLocalAuthPreview(userDataPath('codex-home'))).accountKey;
+async function belongsToCurrentLogin(fingerprint: string, providerId: string): Promise<boolean> {
+  const owner = ownerId();
+  if (!owner || !/^[a-z0-9_-]{1,40}$/.test(providerId)) return false;
+  const home = providerId === DEFAULT_LOGIN ? userDataPath('codex-home') : legacyCodexAccountHome(getUserDataDir(), owner, providerId);
+  return fingerprint === (await readCodexLocalAuthPreview(home)).accountKey;
 }
 
 export async function readHostCodexAccountUsage(providerId: string = DEFAULT_LOGIN): Promise<CodexAccountUsagePayload | null> {
@@ -111,12 +115,12 @@ export async function readHostCodexAccountUsage(providerId: string = DEFAULT_LOG
   if (owed.get(ownerId())?.has(providerId)) return null;
   const found = await readAttributedCodexAccountUsage(providerId);
   if (!found) return null;
-  if (found.fingerprint !== null && providerId === DEFAULT_LOGIN && !await belongsToCurrentLogin(found.fingerprint)) return null;
+  if (found.fingerprint !== null && !await belongsToCurrentLogin(found.fingerprint, providerId)) return null;
   return found.snapshot;
 }
 
-export async function currentCodexUsageRecord(record: Record<string, unknown> | null): Promise<Record<string, unknown> | null> {
-  if (!record || owed.get(ownerId())?.has(DEFAULT_LOGIN)) return null;
+export async function currentCodexUsageRecord(record: Record<string, unknown> | null, providerId: string = DEFAULT_LOGIN): Promise<Record<string, unknown> | null> {
+  if (!record || owed.get(ownerId())?.has(providerId)) return null;
   const { accountFingerprint } = record;
-  return typeof accountFingerprint !== 'string' || await belongsToCurrentLogin(accountFingerprint) ? record : null;
+  return typeof accountFingerprint !== 'string' || await belongsToCurrentLogin(accountFingerprint, providerId) ? record : null;
 }

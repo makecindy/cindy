@@ -111,9 +111,9 @@ describe('sidebar multi-selection archive', () => {
     });
     const { result } = mount([session('selected')]);
     await act(async () => { await result.current.archive(); });
-    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.confirm.mock.calls[0][0]).toMatchObject({
       description: expect.stringContaining('ccAgent.sidebar.bulkSelection.confirmArchive.gitOperationWorktreeWarning'),
-    }));
+    });
     expect(mocks.confirm.mock.calls[0][0].description).not.toContain('dirtyWorktreeWarning');
   });
   it('logs refresh failure and still finishes navigation, selection clear, and toast after archive writes succeed', async () => {

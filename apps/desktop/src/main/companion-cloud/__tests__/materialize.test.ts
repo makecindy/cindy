@@ -7,6 +7,7 @@ import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
+import { createCompanionMirror, type CompanionMirrorCursor } from '../mirror.js';
 import { createCompanionCloudState } from '../state.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
 import { COMPANION_SESSION_CLEAR_KEY, COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
@@ -224,6 +225,58 @@ describe('materializeCompanion', () => {
       await run();
       expect(state.isDemoted(actor.externalId)).toBe(false);
       expect((await destination.read('digest_takeover.md')).body).toBe('digest body');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('completes V2 take-over when target project_*.md files lack required frontmatter or cloud contains legacy frontmatter', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cloud-v2-memory-'));
+    try {
+      const destinationDir = path.join(dir, 'destination');
+      const destination = new MemoryStorage(destinationDir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      await destination.init(dir);
+      await fs.writeFile(path.join(destinationDir, 'project_plan.md'), '---\ntitle: Local draft\n---\nold local content\n', 'utf8');
+      await fs.writeFile(path.join(destinationDir, 'project_notes.md'), '# Unstructured local note\nlocal text\n', 'utf8');
+
+      const cloudPlan = '---\ntitle: Project Plan\ndescription: Active plan\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced plan from computer A\n';
+      const cloudNotes = '---\ntitle: Project Notes\ndescription: Active notes\ntype: project\nupdatedAt: "2026-12-24T00:00:00.000Z"\n---\nSynced notes from computer A\n';
+      const cloudLegacy = '---\ntitle: Legacy Entry\n---\nHistorical cloud memory without description or type\n';
+      const prefs: Array<{ key: string; value: unknown }> = [
+        profilePref,
+        { key: 'companion.memory.v1:project_plan.md', value: { filename: 'project_plan.md', content: cloudPlan } },
+        { key: 'companion.memory.v1:project_notes.md', value: { filename: 'project_notes.md', content: cloudNotes } },
+        { key: 'companion.memory.v1:project_legacy.md', value: { filename: 'project_legacy.md', content: cloudLegacy } },
+      ];
+      const service = createBotMemoryService({
+        getStore: async () => destination as unknown as MakerMemoryStore,
+        readBot: async () => ({ scopeKey: 'proj:bot_mia', canonicalSessionId: null }),
+        requestRefresh: async () => undefined,
+      });
+      const restoreMemory = vi.fn((id: string, filename: string, raw: string) => service.restoreRaw(id, filename, raw));
+      const local = fakeLocal({
+        readMemory: (_id, filename) => fs.readFile(path.join(destinationDir, filename), 'utf8').catch(error => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        }),
+        restoreMemory,
+        removeMemory: (id, filename) => service.removeRaw(id, filename),
+      });
+      const log = { warn: vi.fn(), info: vi.fn() };
+      const { api } = cloud(prefs);
+      const { state } = memoryState();
+      state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(state.isDemoted(actor.externalId)).toBe(false);
+      expect(log.warn).not.toHaveBeenCalledWith('Companion content could not be restored', expect.anything());
+      expect(await fs.readFile(path.join(destinationDir, 'project_plan.md'), 'utf8')).toBe(cloudPlan);
+      expect(await fs.readFile(path.join(destinationDir, 'project_notes.md'), 'utf8')).toBe(cloudNotes);
+      expect(await fs.readFile(path.join(destinationDir, 'project_legacy.md'), 'utf8')).toBe(cloudLegacy);
+
+      restoreMemory.mockClear();
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM, log });
+      expect(restoreMemory).not.toHaveBeenCalled();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -693,6 +746,171 @@ describe('materializeCompanion', () => {
     const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
     expect(result.inserted).toBe(60);
     expect(state.bot('bot_mia')?.mirror).toMatchObject({ id: 'own-last', createdAt: 1_600_000_000_000 });
+  });
+
+  describe('messages written here while another computer ran the companion', () => {
+    const HOUR = 60 * 60_000;
+    const sentAt = 1_700_000_000_000;
+    const own = (id: string, createdAt: number) => ({ id, clientId: `c-${id}`, role: 'user', content: id, agentMeta: null, createdAt });
+
+    async function takeBack(prefs: Array<{ key: string; value: unknown }> = [], clearedHereAt?: number) {
+      const imported: string[] = [];
+      const { api } = fakeApi((route, method, data) => {
+        if (route === '/preferences' && method === 'GET') return [profilePref, ...prefs].map((p, i) => ({ ...p, revision: i + 1 }));
+        if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+          return [roomMessage('elsewhere', 2, 'actor-1', 'reply from laptop', sentAt + 9 * HOUR), roomMessage('sent-copy', 1, 'human', 'sent', sentAt)];
+        }
+        if (route === `/conversations/${ROOM}/import`) {
+          imported.push(...(data as { messages: Array<{ sourceId: string }> }).messages.map(message => message.sourceId));
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      });
+      const local = fakeLocal();
+      local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+      local.rows.push(own('sent', sentAt), own('offline-1', sentAt + HOUR), own('offline-2', sentAt + 2 * HOUR), own('offline-3', sentAt + 8 * HOUR));
+      if (clearedHereAt !== undefined) await local.host.applySessionClearedAt('session-1', clearedHereAt, { assertCurrent: () => undefined });
+      const { state } = memoryState();
+      state.update('bot_mia', actor.id, entry => {
+        entry.roomId = ROOM;
+        entry.demoted = true;
+        entry.mirror = { sessionId: 'session-1', createdAt: sentAt, id: 'sent', recent: ['sent'] };
+        entry.backfill = { sessionId: 'session-1', createdAt: sentAt, id: 'sent', done: true };
+      });
+      const materialize = () => materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+      await materialize();
+      const ordered = () => [...local.rows].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+      const mirror = createCompanionMirror({ api, state, humanActorId: () => 'human', canonicalSession: async () => 'session-1',
+        rowsAfter: async (_sessionId, cursor: CompanionMirrorCursor, limit) => ordered()
+          .filter(row => row.createdAt > cursor.createdAt || (row.createdAt === cursor.createdAt && row.id > cursor.id)).slice(0, limit),
+        latestRows: async (sessionId, limit) => local.host.latestRows(sessionId, limit),
+        sessionClearedAt: async sessionId => local.host.sessionClearedAt(sessionId) });
+      const sync = () => mirror.syncBot('bot_mia', actor.id, 'Mia');
+      return { imported, local, state, materialize, sync };
+    }
+
+    it('uploads every one of them exactly once after the companion comes back', async () => {
+      const t = await takeBack();
+      expect(t.local.rows.some(row => row.clientId === 'cloud-history:elsewhere')).toBe(true);
+      await t.sync();
+      expect(t.imported).toEqual(['cindy:session-1:offline-1', 'cindy:session-1:offline-2', 'cindy:session-1:offline-3']);
+      await t.sync();
+      await t.materialize();
+      await t.sync();
+      expect(t.imported).toHaveLength(3);
+    });
+
+    it.each([
+      ['on the other computer', [{ key: COMPANION_SESSION_CLEAR_KEY, value: { clearedAtMs: sentAt + 2 * HOUR } }], undefined],
+      ['on this computer', [], sentAt + 2 * HOUR],
+    ] as const)('does not upload the ones the owner had cleared %s', async (_where, prefs, clearedHereAt) => {
+      const t = await takeBack([...prefs], clearedHereAt);
+      await t.sync();
+      expect(t.imported).toEqual(['cindy:session-1:offline-3']);
+    });
+  });
+
+  describe('offline messages uploaded after newer room messages', () => {
+    const DAY = 24 * 60 * 60_000;
+    type RoomRow = ReturnType<typeof roomMessage>;
+
+    function statefulRoom(room: RoomRow[]) {
+      const imported: string[] = [];
+      const { api } = fakeApi((route, method, data) => {
+        if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+        if (route === `/conversations/${ROOM}/import`) {
+          for (const message of (data as { messages: Array<{ sourceId: string; authorId: string; createdAt: string; content: Array<{ text: string }> }> }).messages) {
+            imported.push(message.sourceId);
+            const seq = room.length + 1;
+            room.push(roomMessage(`copy-${seq}`, seq, message.authorId, message.content[0]!.text, Date.parse(message.createdAt)));
+          }
+          return {};
+        }
+        if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+          const query = new URLSearchParams(route.split('?')[1]);
+          const before = Number(query.get('before') ?? Number.POSITIVE_INFINITY);
+          return room.filter(message => Number(message.seq) < before).slice(-Number(query.get('limit')));
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      });
+      return { api, imported };
+    }
+
+    function computer(api: ReturnType<typeof fakeApi>['api']) {
+      const local = fakeLocal();
+      local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+      const { state } = memoryState();
+      const mirror = createCompanionMirror({ api, state, humanActorId: () => 'human', canonicalSession: async () => 'session-1',
+        rowsAfter: async (_sessionId, cursor: CompanionMirrorCursor, limit) => [...local.rows]
+          .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+          .filter(row => row.createdAt > cursor.createdAt || (row.createdAt === cursor.createdAt && row.id > cursor.id)).slice(0, limit),
+        latestRows: async (sessionId, limit) => local.host.latestRows(sessionId, limit) });
+      return { local, state,
+        comeHome: async () => {
+          state.update('bot_mia', actor.id, entry => { entry.roomId = ROOM; entry.demoted = true; });
+          await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+        },
+        sync: () => mirror.syncBot('bot_mia', actor.id, 'Mia') };
+    }
+
+    const recent = (count: number, now: number) => Array.from({ length: count }, (_, i) =>
+      roomMessage(`away-${i}`, i + 1, 'human', `away ${i}`, now - 10 * DAY + i * 60_000));
+    const offline = (count: number, now: number) => Array.from({ length: count }, (_, i) => ({ id: `offline-${String(i).padStart(4, '0')}`,
+      clientId: `c-offline-${i}`, role: 'user', content: `offline ${i}`, agentMeta: null, createdAt: now - 40 * DAY + i * 60_000 }));
+
+    it('uploads them once and never brings them back as copies when the companion returns again', async () => {
+      const now = Date.now();
+      const { api, imported } = statefulRoom(recent(400, now));
+      const t = computer(api);
+      t.local.rows.push(...offline(60, now));
+      t.state.update('bot_mia', actor.id, entry => {
+        entry.mirror = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent' };
+        entry.backfill = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent', done: true };
+      });
+      await t.comeHome();
+      await t.sync();
+      expect(imported).toEqual(Array.from({ length: 60 }, (_, i) => `cindy:session-1:offline-${String(i).padStart(4, '0')}`));
+      await t.comeHome();
+      await t.sync();
+      expect(imported).toHaveLength(60);
+      expect(t.local.rows.filter(row => row.content.startsWith('offline'))).toHaveLength(60);
+      expect(new Set(t.local.rows.map(row => row.content)).size).toBe(t.local.rows.length);
+    });
+
+    it('uploads an offline message that sits behind more imported history than one pass reads', async () => {
+      const now = Date.now();
+      const away = recent(3_000, now);
+      const room = away.slice(0, 1_000);
+      const { api, imported } = statefulRoom(room);
+      const t = computer(api);
+      t.local.rows.push({ ...offline(1, now)[0]!, createdAt: now - 60_000 });
+      t.state.update('bot_mia', actor.id, entry => {
+        entry.mirror = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent' };
+        entry.backfill = { sessionId: 'session-1', createdAt: now - 41 * DAY, id: 'sent', done: true };
+      });
+      await t.comeHome();
+      for (const end of [2_000, 3_000]) {
+        room.push(...away.slice(end - 1_000, end));
+        await t.comeHome();
+      }
+      expect(t.local.rows).toHaveLength(3_001);
+      await t.sync();
+      await t.sync();
+      expect(imported).toEqual(['cindy:session-1:offline-0000']);
+    });
+
+    it('leaves no gap in the recent history of the next computer', async () => {
+      const now = Date.now();
+      const room = recent(500, now);
+      for (const row of offline(60, now)) room.push(roomMessage(`copy-${row.id}`, room.length + 1, 'human', row.content, row.createdAt));
+      const { api } = statefulRoom(room);
+      const next = computer(api);
+      await next.comeHome();
+      const boundary = next.state.bot('bot_mia')?.localPrunedBefore ?? 0;
+      const here = new Set(next.local.rows.map(row => row.content));
+      const missing = room.filter(message => Date.parse(message.createdAt) >= boundary && !here.has(message.content[0]!.text));
+      expect(missing.map(message => message.id)).toEqual([]);
+    });
   });
 
   it('stays demoted when the context rebuild fails, until a retry rebuilds it', async () => {
