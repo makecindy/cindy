@@ -811,6 +811,8 @@ export interface LiziMcpSessionContext {
   startupCatalogKey?: object;
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   memoryScopeKey?: string;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   remoteHostId?: string;
   vendorOptions?: Record<string, unknown>;

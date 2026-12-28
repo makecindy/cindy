@@ -13,6 +13,7 @@ import { clearRouteSourceFailure } from '../../../desktop/src/main/model-groups/
 import { peekSessionSubscriptionPoolAccountId } from '../../../desktop/src/main/subscription-accounts/session.ts';
 import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.ts';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
+import { STEER_HANDOFF_PHASE } from '../../../desktop/src/main/maker-ipc/steerDeliveryCore.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
 import { readBotDmThreadContextNote } from '../../../desktop/src/main/maker-ipc/botDmThreadContext.ts';
 import { readReplyQuoteNote } from '../../../desktop/src/main/maker-ipc/chatReplyQuoteNote.ts';
@@ -1497,6 +1498,7 @@ export function createTurnExecutor(deps) {
   });
 
   async function steer(id, message, opts) {
+    if (opts?.[STEER_HANDOFF_PHASE]) opts[STEER_HANDOFF_PHASE].transactionEntered = true;
     opts.signal?.throwIfAborted();
     await opts[MCP_APP_MESSAGE_GUARD]?.();
     await opts.beforeProviderStart?.();
@@ -1871,12 +1873,17 @@ export function createTurnExecutor(deps) {
     workingDirectoryRecovery: workingDirectory,
     sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
     liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
+    liveTextSnapshot: id => histories.get(id)?.getSessionTextSnapshot(id) ?? null,
     drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),
     noteRecoveryRebuilt: id => recovery?.noteRebuilt(id),
     replay,
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     drainHistory(id) { return histories.get(id)?.drain(); },
     resetWireNotes: wireNotes.reset,
+    noteRewound(id) {
+      wireNotes.markDeviceForReassertion(id);
+      orcaTeamRosterNotes.forgetLeadContext(id);
+    },
     closeRuntime(id, expected, opts) {
       if (expected === undefined) return closeRuntime(id);
       const maker = deps.getMaker();
