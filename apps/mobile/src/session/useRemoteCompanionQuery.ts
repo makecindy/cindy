@@ -95,11 +95,15 @@ let taskTitlePushBound = false;
 export function applyCompanionTaskTitle(deviceId: string, taskId: string, title: string): void {
   syncPersistedMemoryOwner();
   const argsKey = JSON.stringify([taskId]);
+  const readsTask = (key: string) => {
+    const [keyDevice, channel, keyArgs] = (JSON.parse(key) as unknown[]).slice(-3);
+    return keyDevice === deviceId && channel === TASK_CHANNEL && keyArgs === argsKey;
+  };
   for (const [key, value] of swrQueryMemory) {
-    const [cachedDevice, channel, cachedArgs] = (JSON.parse(key) as unknown[]).slice(-3);
-    if (cachedDevice === deviceId && channel === TASK_CHANNEL && cachedArgs === argsKey) {
-      swrQueryMemory.set(key, { ...(value as object), title });
-    }
+    if (readsTask(key)) swrQueryMemory.set(key, { ...(value as object), title });
+  }
+  for (const [key, entry] of pending) {
+    if (readsTask(key)) entry.invalidated = true;
   }
   for (const listener of taskTitleListeners) listener(deviceId, taskId, title);
 }

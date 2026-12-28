@@ -19,15 +19,15 @@ export interface ProfileSession {
   threadRoot?: { rootSessionId: string; rootClientId: string } | null;
 }
 
-function TopicRow({ deviceId, thread, onSelect }: {
-  deviceId: string; thread: ProfileSession; onSelect(task: RemoteSession): void;
+function TopicRow({ deviceId, thread, online, onSelect }: {
+  deviceId: string; thread: ProfileSession; online: boolean; onSelect(task: RemoteSession): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
-  return <TopicRenameMenu deviceId={deviceId} session={session} writable={available} testID={`companion.topic.menu.${thread.id}`}>
+  return <TopicRenameMenu deviceId={deviceId} session={session} writable={online && available} testID={`companion.topic.menu.${thread.id}`}>
     {({ title, onLongPress }) => <Pressable accessibilityRole="button" disabled={!available} style={styles.row}
       onPress={() => { if (available) onSelect(session); }} onLongPress={onLongPress}>
       <Text numberOfLines={2} style={styles.title}>{title || t('groupChat.thread.title')}</Text>
@@ -56,7 +56,7 @@ export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, on
       router.push(companionThreadRoute(deviceId, deviceName, botId, selected.task.id,
         selected.thread.threadRoot.rootSessionId, selected.thread.threadRoot.rootClientId));
     }}>
-    {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} onSelect={task => {
+    {visible && rows.map(thread => <TopicRow key={thread.id} deviceId={deviceId} thread={thread} online={online} onSelect={task => {
       selection.current = { task, thread, owner: getMobileAuthOwner() };
       onClose();
     }} />)}

@@ -87,6 +87,7 @@ vi.mock('@/session/remoteSessionStore', async () => {
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { CompanionThreadIndex } from '@/session/CompanionThreadIndex';
 import { HomeCompanionThreads } from '@/session/HomeCompanionThreads';
+import { sessionMetaWriteGuard } from '@/session/remoteSessionStore';
 import { clearRemoteCompanionQueryCache } from '@/session/useRemoteCompanionQuery';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -99,8 +100,8 @@ const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id
 const row = (title: string) => [...host.querySelectorAll('button')].find((node) => node.textContent?.startsWith(title));
 const rowTitles = () => [...host.querySelectorAll('[data-can-long-press]')].map((node) => node.querySelector('span')?.textContent);
 const threadRow = (id: string) => ({ id, role: 'thread', status: 'active', threadRoot: { rootSessionId: 'main', rootClientId: `root-${id}` } });
-const index = (deviceId = 'mac') => el(CompanionThreadIndex, { deviceId, deviceName: 'Mac', botId: 'bot',
-  sessions: [threadRow('a'), threadRow('b')], online: true, visible: true, onClose: () => undefined });
+const index = (deviceId = 'mac', online = true) => el(CompanionThreadIndex, { deviceId, deviceName: 'Mac', botId: 'bot',
+  sessions: [threadRow('a'), threadRow('b')], online, visible: true, onClose: () => undefined });
 const home = (deviceId = 'mac') => el(HomeCompanionThreads, { deviceId, botId: 'bot', rootSessionId: 'main',
   hasTasks: false, active: true, refreshKey: 0, onOpen: () => undefined });
 const show = (node: ReturnType<typeof el>) => act(async () => { root.render(node); });
@@ -227,6 +228,58 @@ describe('topic names on the phone', () => {
     expect(rowTitles()[0]).toBe('Final');
   });
 
+  it.each([
+    ['the last saved name', true, 'Draft'],
+    ['the original name when neither was saved', false, 'First'],
+  ])('falls back to %s when the second of two quick renames fails', async (_kind, firstSaved, expected) => {
+    const replies: Array<(saved: boolean) => void> = [];
+    patchMeta = (id, patch) => new Promise((resolve, reject) => {
+      replies.push((saved) => {
+        if (!saved) { reject(new Error('read only')); return; }
+        titles[id] = patch.title;
+        resolve({ id, title: patch.title });
+      });
+    });
+    store.rows.set('a', { id: 'a', title: 'First' });
+    await show(index());
+    await rename('First', 'Draft');
+    await rename('Draft', 'Final');
+    await act(async () => replies.shift()!(firstSaved));
+    expect(rowTitles()[0]).toBe('Final');
+    await act(async () => replies.shift()!(false));
+    expect(rowTitles()[0]).toBe(expected);
+    expect(store.rows.get('a')!.title).toBe(expected);
+  });
+
+  it('marks a task read that overlaps a rename as out of date', async () => {
+    let finish!: () => void;
+    patchMeta = (id, patch) => new Promise((resolve) => { finish = () => resolve({ id, title: patch.title }); });
+    await show(index());
+    await rename('First', 'Budget');
+    const read = sessionMetaWriteGuard.captureSnapshot('a', ['title']);
+    expect(read.staleFields()).toEqual([]);
+    await act(async () => finish());
+    expect(read.staleFields()).toEqual(['title']);
+  });
+
+  it('does not reuse a read from before a rename when the list closes and reopens', async () => {
+    await show(index());
+    await show(el('div'));
+    const normal = h.invoke.getMockImplementation()!;
+    let finish!: () => void;
+    h.invoke.mockImplementationOnce((_device: string, _channel: string, args: any[]) => new Promise((resolve) => {
+      finish = () => resolve(args[0].map((id: string) => ({ id, source: 'bot', status: 'active', title: id === 'a' ? 'First' : 'Second' })));
+    }));
+    await show(index());
+    await show(el('div'));
+    titles.a = 'Renamed while closed';
+    await push('mac', 'a', 'Renamed while closed');
+    h.invoke.mockImplementation(normal);
+    await show(index());
+    await act(async () => finish());
+    expect(rowTitles()).toEqual(['Renamed while closed', 'Second']);
+  });
+
   it('ignores an older read that finishes after a newer name arrives', async () => {
     await show(index());
     let finish!: () => void;
@@ -255,6 +308,11 @@ describe('topic names on the phone', () => {
     expect(row('First')!.dataset.canLongPress).toBe('true');
     h.online = false;
     await show(index());
+    expect(row('First')!.dataset.canLongPress).toBe('false');
+  });
+
+  it('offers no rename while the companion page is offline', async () => {
+    await show(index('mac', false));
     expect(row('First')!.dataset.canLongPress).toBe('false');
   });
 
