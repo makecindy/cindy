@@ -84,6 +84,9 @@ const ANSI_ESCAPES: Record<string, string> = {
   a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
   '\\': '\\', "'": "'", '"': '"', '?': '?',
 };
+const ECHO_ESCAPES: Record<string, string> = {
+  a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\',
+};
 const ANSI_ESCAPE = /\\(x[\da-fA-F]{1,2}|[0-7]{1,3}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|c\\\\|c[^]|[^])/g;
 const EXPANSION = /[$`{}*?[]/;
 const POSIX_SHELL = /^(?:ba|z|da|k)?sh(?:-[\w.]+)?$/;
@@ -104,7 +107,13 @@ const CONTAINER_GLOBAL_OPTION_WITH_VALUE = /^(?:-[Hl]|--(?:config|context|host|l
 const CONTAINER_EXEC_OPTION_WITH_VALUE = /^(?:-[euw]|--(?:detach-keys|env|env-file|user|workdir|preserve-fds))$/;
 const CONTAINER_RUN_OPTION_WITH_VALUE = /^(?:-[aehlmnpuvw]|--(?:add-host|annotation|attach|blkio-weight|cap-add|cap-drop|cgroup-parent|cgroupns|cidfile|cpu-period|cpu-quota|cpu-rt-period|cpu-rt-runtime|cpu-shares|cpus|cpuset-cpus|cpuset-mems|detach-keys|device|dns|dns-option|dns-search|domainname|entrypoint|env|env-file|expose|gpus|group-add|health-cmd|health-interval|health-retries|health-start-period|health-timeout|hostname|ip|ip6|ipc|isolation|kernel-memory|label|label-file|link|log-driver|log-opt|mac-address|memory|memory-reservation|memory-swap|memory-swappiness|mount|name|network|network-alias|pid|pids-limit|platform|publish|pull|restart|runtime|security-opt|shm-size|stop-signal|stop-timeout|storage-opt|sysctl|tmpfs|ulimit|user|userns|uts|volume|volume-driver|volumes-from|workdir))$/;
 const KUBECTL_OPTION_WITH_VALUE = /^(?:-[cfknos]|--(?:as|as-group|as-uid|cache-dir|certificate-authority|client-certificate|client-key|cluster|container|context|filename|kubeconfig|namespace|output|pod-running-timeout|request-timeout|server|tls-server-name|token|user))$/;
-const PRINTF_SPECIFIER = /%(%|[-+# '0-9*$]*(?:\.(\d+|\*))?([a-zA-Z]))/g;
+const PRINTF_SPECIFIER = /%(%|([-+# '0-9*$]*)(?:\.(\d+|\*))?([a-zA-Z]))/g;
+const MAX_PRINTF_PADDING = 4;
+const CURL_NO_VALUE_OPTION = /^(?:-[46fikLqsSv]+|--(?:disable|fail|include|insecure|ipv4|ipv6|location|show-error|silent|verbose))$/;
+const CURL_SHORT_PROBE = /^-[46fikLqsSv]*[VhM][46fikLqsSvVhM]*$/;
+const WGET_NO_VALUE_OPTION = /^(?:-[dqv]+|-nv|--(?:debug|no-verbose|quiet|verbose))$/;
+const WGET_SHORT_PROBE = /^-[dqv]*[Vh][dqvVh]*$/;
+const WGET_OPTION_WITH_VALUE = /^(?:-[dqv]*[aeioPtTUw]|--(?:append-output|bind-address|body-data|body-file|ca-certificate|ca-directory|certificate|config|default-page|directory-prefix|domains|exclude-domains|execute|header|http-password|http-user|input-file|level|limit-rate|load-cookies|max-redirect|method|output-file|password|post-data|post-file|private-key|proxy-password|proxy-user|quota|referer|reject|save-cookies|timeout|tries|user|user-agent|wait|waitretry))$/;
 const FD_PATH = /^\/(?:dev|proc\/(?:self|\d+))\/fd\/(\d+)$/;
 const STDIN_IGNORING_COMMAND = /^(?:echo|printf|true|false|pwd|cd|ls|mkdir|rmdir|touch|sleep|date|uname|whoami|id|hostname|basename|dirname|realpath|test|\[)$/;
 const PREFIX_COMMANDS = new Map<string, { optionWithValue?: RegExp; operands?: number; lookupOption?: RegExp }>([
@@ -1107,17 +1116,16 @@ function isHighRiskInvocation(name: string, args: readonly string[], redirected:
 }
 
 function isFetchInfoProbe(name: string, args: readonly string[]): boolean {
-  let hasShortProbe = false;
-  let allOptions = true;
+  if (args.some((word) => EXPANSION.test(word))) return false;
+  const noValue = name === 'curl' ? CURL_NO_VALUE_OPTION : WGET_NO_VALUE_OPTION;
+  const shortProbe = name === 'curl' ? CURL_SHORT_PROBE : WGET_SHORT_PROBE;
   for (const word of args) {
-    if (word === '--') break;
-    if (EXPANSION.test(word)) return false;
-    if (word === '--version' || word === '--help') return true;
-    if (name === 'curl' && word === '--manual') return true;
-    if (!word.startsWith('-')) allOptions = false;
-    else if (word === '-V' || word === '-h' || (name === 'curl' && word === '-M')) hasShortProbe = true;
+    if (word === '--version' || word === '--help' || (name === 'curl' && word === '--manual')) return true;
+    if (shortProbe.test(word)) return true;
+    if (noValue.test(word) || (word.startsWith('--') && word.includes('='))) continue;
+    return false;
   }
-  return hasShortProbe && allOptions;
+  return false;
 }
 
 function isFetchCommand(name: string, args: readonly string[]): boolean {
@@ -1139,7 +1147,12 @@ function savesFetchOutput(name: string, args: readonly string[], mayStoreOutput:
       const word = args[index]!;
       if (word === '--') break;
       if (word === '--spider' || word === '--output-document=-' || /^-[A-Za-z]*O-$/.test(word)) return false;
-      if ((word === '-O' || word === '--output-document') && args[index + 1] === '-') return false;
+      if (word === '-O' || word === '--output-document' || /^-[dqv]+O$/.test(word)) {
+        if (args[index + 1] === '-') return false;
+        index += 1;
+        continue;
+      }
+      if (WGET_OPTION_WITH_VALUE.test(word)) index += 1;
     }
     return true;
   }
@@ -1271,10 +1284,93 @@ function ignoresStdin(command: ShellCommand): boolean {
   return runsShell(command) && !command.mayStoreOutput && !runsFdAsCode(command, 0);
 }
 
+function parsePrintfFlags(flagWidth: string): {
+  leftAlign: boolean;
+  zeroPad: boolean;
+  plusSign: boolean;
+  spaceSign: boolean;
+  width: number;
+} {
+  let leftAlign = false;
+  let zeroPad = false;
+  let plusSign = false;
+  let spaceSign = false;
+  let index = 0;
+  while (index < flagWidth.length) {
+    const char = flagWidth[index]!;
+    if (char === '-') leftAlign = true;
+    else if (char === '0') zeroPad = true;
+    else if (char === '+') plusSign = true;
+    else if (char === ' ') spaceSign = true;
+    else if (char !== '#' && char !== "'") break;
+    index += 1;
+  }
+  const widthText = flagWidth.slice(index);
+  const width = /^\d+$/.test(widthText) ? Number(widthText) : 0;
+  return { leftAlign, zeroPad, plusSign, spaceSign, width };
+}
+
+function decodeEchoEscapes(text: string): string {
+  if (!text.includes('\\')) return text;
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const slash = text.indexOf('\\', cursor);
+    if (slash < 0 || slash + 1 >= text.length) {
+      parts.push(text.slice(cursor));
+      break;
+    }
+    if (slash > cursor) parts.push(text.slice(cursor, slash));
+    const next = text[slash + 1]!;
+    if (next === 'c') break;
+    const simple = ECHO_ESCAPES[next];
+    if (simple !== undefined) {
+      parts.push(simple);
+      cursor = slash + 2;
+      continue;
+    }
+    if (next === '0') {
+      let end = slash + 2;
+      while (end < text.length && end < slash + 5 && text[end]! >= '0' && text[end]! <= '7') end += 1;
+      const value = end > slash + 2 ? Number.parseInt(text.slice(slash + 2, end), 8) & 255 : 0;
+      if (value > 0) parts.push(String.fromCodePoint(value));
+      cursor = end;
+      continue;
+    }
+    if (next === 'x' || next === 'u' || next === 'U') {
+      const limit = next === 'x' ? 2 : next === 'u' ? 4 : 8;
+      let end = slash + 2;
+      while (end < text.length && end < slash + 2 + limit && /[\da-fA-F]/.test(text[end]!)) end += 1;
+      if (end > slash + 2) {
+        const value = Number.parseInt(text.slice(slash + 2, end), 16);
+        if (value > 0 && value <= 0x10ffff && (value < 0xd800 || value > 0xdfff)) parts.push(String.fromCodePoint(value));
+        else if (value !== 0) parts.push(text.slice(slash, end));
+        cursor = end;
+        continue;
+      }
+    }
+    parts.push('\\', next);
+    cursor = slash + 2;
+  }
+  return parts.join('');
+}
+
 function formatPrintf(format: string, values: readonly string[]): { rendered: string; stripped: string; uncertain: boolean } {
   const template = decodeAnsiQuote(format) ?? format;
   const literals: string[] = [];
-  const specs: { isB: boolean; isString: boolean; isNumeric: boolean; precision: number | null }[] = [];
+  const specs: {
+    isB: boolean;
+    isChar: boolean;
+    isString: boolean;
+    isInt: boolean;
+    isNumeric: boolean;
+    precision: number | null;
+    leftAlign: boolean;
+    zeroPad: boolean;
+    plusSign: boolean;
+    spaceSign: boolean;
+    width: number;
+  }[] = [];
   let uncertain = false;
   let cursor = 0;
   let literal = '';
@@ -1290,13 +1386,17 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
     literals.push(literal);
     literal = '';
     if (spec.includes('*') || spec.includes('$')) uncertain = true;
-    const precision = match[2];
-    const conv = match[3] ?? '';
+    const flags = parsePrintfFlags(match[2] ?? '');
+    const precision = match[3];
+    const conv = match[4] ?? '';
     specs.push({
       isB: conv === 'b',
+      isChar: conv === 'c',
       isString: conv === 's' || conv === 'b',
+      isInt: /[diuoxX]/.test(conv),
       isNumeric: /[diuoxXfFeEgGaA]/.test(conv),
       precision: precision !== undefined && precision !== '*' ? Number(precision) : null,
+      ...flags,
     });
   }
   literals.push(literal + template.slice(cursor));
@@ -1316,10 +1416,31 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
         totalLength += chunk.length;
       }
       const spec = specs[i]!;
-      let value = argIndex < values.length ? values[argIndex]! : (spec.isNumeric && spec.precision !== 0 ? '0' : '');
+      let value = argIndex < values.length ? values[argIndex]! : (spec.isNumeric && !(spec.isInt && spec.precision === 0) ? '0' : '');
       argIndex += 1;
       if (spec.isB) value = decodeAnsiQuote(value) ?? value;
+      if (spec.isChar) value = value.slice(0, 1);
+      if (spec.isInt && spec.precision === 0 && /^[+-]?0+$/.test(value)) value = '';
+      if (spec.isInt && spec.precision !== null && spec.precision > 0) {
+        const sign = value[0] === '-' || value[0] === '+' ? value[0] : '';
+        const digits = sign ? value.slice(1) : value;
+        if (spec.precision > digits.length) {
+          value = `${sign}${'0'.repeat(Math.min(spec.precision - digits.length, MAX_PRINTF_PADDING))}${digits}`;
+        }
+      }
       if (spec.isString && spec.precision !== null) value = value.slice(0, spec.precision);
+      if (spec.isNumeric && value && !value.startsWith('-') && !value.startsWith('+')) {
+        if (spec.plusSign) value = `+${value}`;
+        else if (spec.spaceSign) value = ` ${value}`;
+      }
+      if (spec.width > value.length) {
+        const padCount = Math.min(spec.width - value.length, MAX_PRINTF_PADDING);
+        const padWithZero = spec.zeroPad && !spec.leftAlign && spec.isNumeric && (!spec.isInt || spec.precision === null);
+        const pad = (padWithZero ? '0' : ' ').repeat(padCount);
+        if (spec.leftAlign) value = `${value}${pad}`;
+        else if (padWithZero && (value[0] === '-' || value[0] === '+')) value = `${value[0]}${pad}${value.slice(1)}`;
+        else value = `${pad}${value}`;
+      }
       if (value) {
         parts.push(value);
         totalLength += value.length;
@@ -1350,8 +1471,17 @@ function printedPayloads({ words }: ShellCommand): string[] {
   const name = commandName(head);
   if (name === 'echo') {
     let start = 0;
-    while (start < args.length && /^-[neE]+$/.test(args[start]!)) start += 1;
-    return start < args.length ? [args.slice(start).join(' ')] : [];
+    let interpretEscapes = false;
+    while (start < args.length && /^-[neE]+$/.test(args[start]!)) {
+      for (const flag of args[start]!.slice(1)) {
+        if (flag === 'e') interpretEscapes = true;
+        else if (flag === 'E') interpretEscapes = false;
+      }
+      start += 1;
+    }
+    if (start >= args.length) return [];
+    const output = args.slice(start).join(' ');
+    return [interpretEscapes ? decodeEchoEscapes(output) : output];
   }
   if (name === 'printf') {
     const start = args[0] === '--' ? 1 : 0;
