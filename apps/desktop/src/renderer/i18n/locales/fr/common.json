@@ -11528,6 +11528,7 @@
         "heroUsage": "Total des utilisations",
         "heroWeeklyUsage": "Appels sur 7 jours",
         "heroWeeklyUsageExplanation": "Appels aux fonctions de l’extension enregistrés par Cindy sur 7 jours, toutes versions confondues, y compris les appels automatiques et ceux qui ont échoué.",
+        "pendingUpdate": "La version {{value}} a été téléchargée. Pour éviter toute interruption, le plugin se mettra à jour automatiquement dès qu’il ne sera plus utilisé.",
         "heroInstalledVersion": "Version installée",
         "heroListedVersion": "Version publiée",
         "heroLatestUpdate": "Dernière mise à jour",
