@@ -91,6 +91,14 @@ describe('right-sidebar-window IPC', () => {
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, resourceInput: [] }, allowOpen: true })).rejects.toThrow();
   });
+  it('preserves explicit navigation intent through the detached plugin task parser', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-task', sessionId: 's1', instanceId: 'planner', navigate: true };
+    await handler({ sender: mainWebContents }, { command, allowOpen: true });
+    expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
+    await expect(handler({ sender: mainWebContents }, { command: { ...command, navigate: 'yes' }, allowOpen: true })).rejects.toThrow();
+  });
   it('preserves embedded plugin task and device together through the detached-window parser', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);

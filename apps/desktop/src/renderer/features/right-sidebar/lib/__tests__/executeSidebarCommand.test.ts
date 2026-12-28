@@ -74,6 +74,10 @@ describe('executeSidebarCommand', () => {
     await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: userInitiated === true });
   });
+  it('forwards explicit navigation through the detached plugin task command', async () => {
+    await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated: false, navigate: true });
+    expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: false, navigate: true });
+  });
   it('passes the original usage event into task-tab acceptance', async () => {
     const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim',
       kind: 'task-view' as const, source: 'user' as const, revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f',

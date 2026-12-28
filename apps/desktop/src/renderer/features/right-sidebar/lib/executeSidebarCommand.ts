@@ -43,6 +43,7 @@ export async function executeSidebarCommand(
   if (command.type === 'open-plugin-task') {
     await openPluginTaskTab(command.sessionId, command.instanceId, {
       userInitiated: command.userInitiated === true,
+      ...(command.navigate === true ? { navigate: true } : {}),
       ...(command.resourceViewId ? { resourceViewId: command.resourceViewId } : {}),
       ...(command.resourceWorkingDir ? { resourceWorkingDir: command.resourceWorkingDir } : {}),
       ...(command.resourceInput ? { resourceInput: command.resourceInput } : {}),

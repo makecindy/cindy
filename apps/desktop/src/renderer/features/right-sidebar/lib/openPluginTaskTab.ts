@@ -35,7 +35,8 @@ export async function openPluginTaskTab(
     ...(targetSessionId ? { targetSessionId, targetDeviceId } : {}),
   };
   const route = await routeSidebarCommand(
-    { type: 'open-plugin-task', sessionId: hostSessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}) },
+    { type: 'open-plugin-task', sessionId: hostSessionId, instanceId, ...resource, ...(usageActivation ? { usageActivation } : {}),
+      ...(options.navigate === true ? { navigate: true } : {}) },
     { userInitiated },
   );
   if (route === 'attached') {

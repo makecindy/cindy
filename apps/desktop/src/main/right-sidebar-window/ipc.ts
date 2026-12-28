@@ -204,6 +204,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
         (typeof r.targetDeviceId !== 'string' || !r.targetDeviceId || r.targetDeviceId.length > 512)))) {
       throwIpcError('INVALID_PARAMS', 'Invalid embedded plugin task target');
     }
+    if (r.navigate !== undefined && typeof r.navigate !== 'boolean')
+      throwIpcError('INVALID_PARAMS', 'command.navigate must be boolean');
     const activation = parsePluginViewUsageActivation(r.usageActivation);
     const owner = getActiveDataOwnerPushStamp();
     const acceptedActivation = activation?.kind === 'task-view' && activation.instanceId === resource.instanceId &&
@@ -212,7 +214,8 @@ function parseCommand(raw: unknown): RsbWindowCommand {
     return { type: 'open-plugin-task', sessionId: r.sessionId, ...resource,
       ...(path === undefined ? {} : { resourceWorkingDir: path }),
       ...(hasTarget ? { targetSessionId: r.targetSessionId as string, targetDeviceId: r.targetDeviceId as string | null } : {}),
-      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}) };
+      ...(acceptedActivation ? { usageActivation: acceptedActivation } : {}),
+      ...(r.navigate === true ? { navigate: true } : {}) };
   }
   if (r.type === 'open-background-tasks-tab') {
     const hasFocusTaskId =

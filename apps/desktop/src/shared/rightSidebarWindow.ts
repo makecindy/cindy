@@ -50,6 +50,7 @@ export type RsbWindowCommand =
       targetDeviceId?: string | null;
       usageActivation?: PluginViewUsageActivation;
       userInitiated?: boolean;
+      navigate?: boolean;
     }
   | { type: 'open-terminal'; sessionId: string }
   | { type: 'toggle-review-tab'; sessionId: string }

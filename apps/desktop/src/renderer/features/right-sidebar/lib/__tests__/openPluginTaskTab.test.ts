@@ -256,6 +256,6 @@ it('reveals an existing popped-out tab without stealing native focus', async () 
 it('forwards explicit navigation separately from the user toggle flag', async () => {
   await openPluginTaskTab('task-1', 'sim', { userInitiated: false, navigate: true });
   expect(routeSidebarCommand).toHaveBeenLastCalledWith(
-    { type: 'open-plugin-task', sessionId: 'task-1', instanceId: 'sim' }, { userInitiated: false });
+    { type: 'open-plugin-task', sessionId: 'task-1', instanceId: 'sim', navigate: true }, { userInitiated: false });
   expect(visibility).toHaveBeenLastCalledWith('open', { sessionId: 'task-1', userInitiated: false, navigate: true });
 });
