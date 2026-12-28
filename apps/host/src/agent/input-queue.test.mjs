@@ -5590,7 +5590,7 @@ const SWITCH_WINDOWS = { big: 200_000, small: 100_000, 'big-alternate': 300_000,
 const switchModel = id => ({ id, efforts: [], defaultEffort: null, supportsFastMode: false });
 const switchViews = agent => [{ id: 'prov-a', connected: true, agents: [agent], source: 'user',
   routing: { [agent]: {} }, models: { [agent]: ['big', 'small'].map(switchModel) } }];
-async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice } = {}) {
+async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = {}, modelGroups, agentLocation, describeAgentDevice, readProviderGroupBinding = () => null } = {}) {
   t = lifoCleanup(t);
   const SWITCH_VIEWS = switchViews(agent);
   const db = await recoveryDatabase(t);
@@ -5631,6 +5631,7 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     modelGroups,
     agentLocation,
     describeAgentDevice,
+    readProviderGroupBinding,
     log: { debug() {}, info() {}, warn() {}, error() {}, ...log },
   });
   selection = createSelection();
@@ -14407,6 +14408,93 @@ test('shared model task: a refused place stops the message instead of using anot
   } finally {
     await h.queue.dispose();
   }
+});
+
+const groupMembershipCheck = bound => createHostProviderExecutionCheck({
+  hostProviderBindings: { readProviderGroupBinding: id => bound.has(id) ? { providerId: 'anthropic', memberKey: 'member', at: 1 } : null },
+  hostProviderGroups: { readProviderGroup: providerId => providerId === 'anthropic' ? { members: [] } : null },
+});
+
+for (const [source, agentDeviceId] of [['desktop', 'device-b'], ['desktop', 'share:abc'], ['scheduler', 'device-b']]) {
+  test(`provider group: a ${source} task last run on ${agentDeviceId} is refused while it belongs to a group, and runs there when it does not`, { timeout: 30_000 }, async () => {
+    const bound = new Set(['bound-cold', 'bound-archived']);
+    const status = new Map([['bound-archived', 'archived']]);
+    const created = [];
+    const renewed = [];
+    const h = createHarness({
+      supportsDeviceAgent: true,
+      readSession: async id => ({
+        id, status: status.get(id) ?? 'active', source, agentDeviceId, remoteHostId: null, agentKind: 'claude-code',
+        model: 'stored-model', workingDir: os.tmpdir(), providerId: 'anthropic', permissionMode: 'ask', planModeEnabled: false,
+      }),
+      admitLocalRoute: async () => assert.fail('another computer is not a local route'),
+      renewSharedModelTask: async route => { renewed.push(route.sessionId); return false; },
+      assertProviderExecutionSupported: groupMembershipCheck(bound),
+    });
+    const realCreate = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async (opts, ...rest) => {
+      created.push([opts.id, opts.agentDeviceId]);
+      return Object.assign(await realCreate(opts, ...rest), { agentDeviceId: opts.agentDeviceId });
+    };
+    const refused = async (id, clientId) => {
+      await h.queue.enqueue(id, { clientId, text: clientId });
+      await settleUntil(() => h.queue.projection(id).error, `${id} shows the refusal`);
+      assert.match(h.queue.projection(id).error, /does not yet support provider groups/);
+    };
+    try {
+      await refused('bound-cold', 'cold');
+      await assert.rejects(h.queue.enqueue('bound-archived', { clientId: 'archived', text: 'archived' }, undefined, {}), /does not yet support provider groups/);
+      await assert.rejects(h.queue.restoreSession('bound-cold', async () => {}), /does not yet support provider groups/);
+      assert.deepEqual([created, renewed], [[], []]);
+
+      await enqueue(h, 'joins-later', { clientId: 'first', text: 'first' });
+      const live = h.maker.getSession('joins-later');
+      assert.deepEqual([created, live.sent], [[['joins-later', agentDeviceId]], ['first']]);
+      live.emit({ type: 'done', data: {}, sessionTurnGeneration: live.generation, sessionInstanceId: live.instanceId });
+      await settleUntil(() => !h.queue.projection('joins-later').active, 'the first turn ends');
+      bound.add('joins-later');
+      await refused('joins-later', 'second');
+      assert.deepEqual([created.length, renewed, live.sent], [1, [], ['first']]);
+    } finally {
+      await h.queue.dispose();
+    }
+  });
+}
+
+test('provider group: a task in a group cannot be moved to another computer or a shared model, and nothing is asked or changed', { timeout: 30_000 }, async t => {
+  const bound = new Set(['grouped']);
+  const asked = [];
+  const r = await modelChangeRuntime(t, {
+    queue: { supportsDeviceAgent: true, assertProviderExecutionSupported: groupMembershipCheck(bound) },
+    readProviderGroupBinding: id => bound.has(id) ? { providerId: 'anthropic', memberKey: 'member', at: 1 } : null,
+    agentLocation: {
+      captureAccess: () => () => {},
+      prepareAccess: async id => { asked.push(id); return () => {}; },
+      async readRuntimeCatalog(id) {
+        asked.push(id);
+        return { stale: false, views: [{ id: 'remote-provider', connected: true, agents: ['claude-code'], source: 'user',
+          remoteInvocationEnabled: true, routing: { 'claude-code': {} }, models: { 'claude-code': [switchModel('remote-model')] } }] };
+      },
+    },
+  });
+  const move = (id, agentDeviceId) => r.selection.switchAgent({
+    sessionId: id, targetAgentKind: 'claude-code', model: 'remote-model', providerId: 'remote-provider', agentDeviceId });
+  await r.createTask('grouped');
+  const before = r.row('grouped');
+  for (const agentDeviceId of ['device-b', 'share:abc']) {
+    await assert.rejects(move('grouped', agentDeviceId), /does not yet support provider groups/);
+  }
+  assert.deepEqual([asked, r.row('grouped')], [[], before]);
+  assert.equal(await r.selection.readIntent('grouped'), null);
+
+  await r.createTask('ordinary');
+  await move('ordinary', 'device-b');
+  await r.runTurn('ordinary', 'moved');
+  assert.deepEqual([r.row('ordinary').agent_device_id, asked.includes('device-b')], ['device-b', true]);
+  bound.add('ordinary');
+  asked.length = 0;
+  await assert.rejects(r.selection.setModel('ordinary', 'remote-model', 'remote-provider'), /does not yet support provider groups/);
+  assert.deepEqual(asked, []);
 });
 
 for (const member of [true, false]) {
