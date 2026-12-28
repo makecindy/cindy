@@ -49,6 +49,7 @@ function taskInput(clientId: string, original: string, { context, files, context
 
 interface TaskHandoff {
   requireDurable: true;
+  ownPluginTask?: true;
   sourcePlugin: MessageSourcePlugin;
   autoReviewUserText?: string | { kind: 'delegated-continuation' };
   channelGuestInput?: true;
@@ -120,6 +121,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         assertTaskPending: content.assertPending,
         onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
         requireDurable: true,
+        ownPluginTask: true,
         inheritTargetPlanMode: true,
         sourcePlugin: { pluginId, ...(content.relay ? { relay: content.relay } : {}) },
         ...(content.fromGuest ? { channelGuestInput: true as const } : { autoReviewUserText: text }),

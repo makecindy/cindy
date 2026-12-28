@@ -17,6 +17,7 @@ import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
+import { isSessionHiddenSync } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
@@ -34,6 +35,7 @@ import {
 import { createPluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { assertSlowFsObserved, boundTargetQueue, waitUntil } from '../test-support/plugin-target-queue-fixture.js';
 import { createHostPluginPipeCore } from './pluginPipeCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import type { HostPluginTaskControlPorts, HostPluginTaskRuntimeControl } from './pluginTaskControlsCore.js';
@@ -775,4 +777,71 @@ test('G3 allows own hidden background task send for Cindy Chrome subtitles while
   });
   assert.equal(forgedDesktopHiddenSend.ok, false);
   if (!forgedDesktopHiddenSend.ok) assert.equal(forgedDesktopHiddenSend.error.code, 'TASK_NOT_FOUND');
+});
+
+test('G3 a hidden background task runs on the real queue while every other way into it stays closed', async (t) => {
+  const f = await boundTargetQueue(t, {
+    extraPlugins: [{
+      id: OTHER,
+      manifest: {
+        schemaVersion: 3, minCindyVersion: '0.1.61', id: OTHER, name: 'Other', version: '1.0.0', kind: 'chip',
+        entry: 'main.js', launch: 'resident', agent: { tasks: true, targets: true, hiddenTasks: true },
+      },
+    }],
+  });
+  const call = (plugin: string, body: object) =>
+    f.pages.get(plugin)!.send('send', { type: 'tasks-request', ...body }) as Promise<TaskResult>;
+  const value = <T>(reply: TaskResult) => {
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    return (reply as { data: unknown }).data as T;
+  };
+  const task = value<PluginTaskView>(await call('query-full', {
+    kind: 'create', title: 'Subtitles', requestKey: 'subtitles', route: f.route, hidden: true,
+  }));
+  assert.equal(task.hidden, true);
+  assert.equal(isSessionHiddenSync(task.taskId), true);
+
+  const say = async (plugin: string, text: string) => {
+    const { revision } = value<PluginTaskView>(await call('query-full', { kind: 'get', taskId: task.taskId }));
+    return call(plugin, { kind: 'send', taskId: task.taskId, requestKey: text, expectedRevision: revision, text });
+  };
+  const live = () => f.maker.getSession(task.taskId);
+  const run = value<PluginTaskRun>(await say('query-full', 'Translate cue 1'));
+  await waitUntil(() => live()?.running === true, 'the hidden task must start its turn');
+
+  const written = () => JSON.stringify([
+    f.db.prepare('SELECT * FROM plugin_task_requests ORDER BY id').all(),
+    f.db.prepare('SELECT * FROM messages ORDER BY id').all(),
+    f.queue.projection(task.taskId).pendingQueue.length,
+  ]);
+  const before = written();
+  for (const reply of [
+    await say(OTHER, 'Steal'),
+    await call(OTHER, { kind: 'cancel', runId: run.runId, requestKey: 'steal-cancel' }),
+    await call(OTHER, { kind: 'get', taskId: task.taskId }),
+  ]) assert.equal(reply.ok === false && reply.error.code, 'TASK_NOT_FOUND', JSON.stringify(reply));
+
+  const queue = f.queue.pluginTaskQueue();
+  const refuseAcceptance = { assertPending() {}, onQueueAcceptanceStarted() { assert.fail('must not reach the queue'); } };
+  assert.deepEqual(await queue.enqueueAgentInput(task.taskId, {
+    clientId: 'agent-input', text: 'x', persistedContent: 'x', sourcePlugin: { pluginId: OTHER },
+    onQueueAcceptanceStarted: refuseAcceptance.onQueueAcceptanceStarted,
+  }, async () => {}), { ok: false, errorCode: 'NOT_FOUND', message: 'Session does not exist' });
+  await assert.rejects(queue.enqueueTarget(task.taskId, 'plugin-target:hidden', 'x', { pluginId: OTHER }, 'queue', async () => {}, {
+    ...refuseAcceptance, files: [], onSteerAccepted() {},
+  }), { code: 'TARGET_UNAVAILABLE' });
+  f.db.prepare(`
+    INSERT INTO sessions (id, agent_kind, title, model, effort, fast_mode, permission_mode, plan_mode_enabled, provider_id, source, status, created_at, updated_at, hidden_at)
+    VALUES ('desktop-hidden', 'cc', 'Desktop Hidden', 'claude-sonnet-4-6', 'medium', 0, 'ask', 0, 'xd', 'desktop', 'active', 1000, 1000, 1000)
+  `).run();
+  assert.deepEqual(await queue.enqueueInput('desktop-hidden', 'plugin-task:forged', 'x', 'query-full', async () => {}, {
+    ...refuseAcceptance, files: [], contextFiles: [],
+  }), { ok: false, message: 'Session does not exist' });
+  assert.equal(written(), before);
+  assert.equal(live()?.running, true);
+
+  live()!.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => value<PluginTaskRun>(await call('query-full', { kind: 'getRun', runId: run.runId })).status === 'completed',
+    'the hidden task must settle');
+  assertSlowFsObserved(t);
 });
