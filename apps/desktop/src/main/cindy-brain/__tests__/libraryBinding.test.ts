@@ -1264,4 +1264,46 @@ describe('validateLibraryCandidateLocation', () => {
     expect(allowed.ok).toBe(true);
     if (allowed.ok) expect(allowed.libraryRoot).toBe(path.join(sibling, GHOST_ID));
   });
+
+  it('经符号链接配合 .. 穿越回受管目录或当前作品库(含已存在与未创建目标) → PATH_INVALID', async () => {
+    if (process.platform === 'win32') return;
+    const managedSub = path.join(managedRoot, 'sub');
+    const managedTarget = path.join(managedRoot, 'target');
+    await fs.promises.mkdir(managedSub, { recursive: true });
+    await fs.promises.mkdir(managedTarget, { recursive: true });
+
+    const currentLibraryRoot = path.join(tmp, 'external-lib', GHOST_ID);
+    const currentSub = path.join(currentLibraryRoot, 'sub');
+    const currentTarget = path.join(currentLibraryRoot, 'target');
+    await fs.promises.mkdir(currentSub, { recursive: true });
+    await fs.promises.mkdir(currentTarget, { recursive: true });
+
+    const externalDir = path.join(tmp, 'external');
+    await fs.promises.mkdir(path.join(externalDir, 'target'), { recursive: true });
+    const linkToManaged = path.join(externalDir, 'link-managed');
+    const linkToCurrent = path.join(externalDir, 'link-current');
+    await fs.promises.symlink(managedSub, linkToManaged, 'dir');
+    await fs.promises.symlink(currentSub, linkToCurrent, 'dir');
+
+    for (const bad of [
+      `${linkToManaged}/..`,
+      `${linkToManaged}/../target`,
+      `${linkToManaged}/../newdir`,
+      `${linkToCurrent}/..`,
+      `${linkToCurrent}/../target`,
+      `${linkToCurrent}/../newdir`,
+      `${linkToCurrent}/../..`,
+    ]) {
+      const res = await validateLibraryCandidateLocation({
+        candidate: bad,
+        ghostId: GHOST_ID,
+        currentLibraryRoot,
+        deps,
+      });
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) expect(res.errorCode, bad).toBe('PATH_INVALID');
+    }
+    expect(fs.existsSync(path.join(managedRoot, 'newdir'))).toBe(false);
+    expect(fs.existsSync(path.join(currentLibraryRoot, 'newdir'))).toBe(false);
+  });
 });

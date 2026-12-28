@@ -215,4 +215,43 @@ describe('migrateGhostLibrary', () => {
     expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(true);
     expect(fs.existsSync(fromRoot)).toBe(false);
   });
+
+  it('目标位置经符号链接配合 .. 穿越回受管目录或当前作品库(含已存在与未创建目标) → precheck 拒，原目录完好', async () => {
+    if (process.platform === 'win32') return;
+    const managedRoot = path.join(tmp, 'managed');
+    const managedSub = path.join(managedRoot, 'sub');
+    const managedTarget = path.join(managedRoot, 'target');
+    await fs.promises.mkdir(managedSub, { recursive: true });
+    await fs.promises.mkdir(managedTarget, { recursive: true });
+
+    const fromTarget = path.join(fromRoot, 'target');
+    await fs.promises.mkdir(fromTarget, { recursive: true });
+
+    const outsideDir = path.join(tmp, 'outside');
+    await fs.promises.mkdir(path.join(outsideDir, 'target'), { recursive: true });
+    const linkToManaged = path.join(outsideDir, 'link-managed');
+    const linkToCurrent = path.join(outsideDir, 'link-current');
+    await fs.promises.symlink(managedSub, linkToManaged, 'dir');
+    await fs.promises.symlink(path.join(fromRoot, 'canvases'), linkToCurrent, 'dir');
+
+    for (const target of [
+      `${linkToManaged}/../target`,
+      `${linkToManaged}/../newdir`,
+      `${linkToCurrent}/..`,
+      `${linkToCurrent}/../target`,
+      `${linkToCurrent}/../newdir`,
+      `${linkToCurrent}/../..`,
+    ]) {
+      candidate = target;
+      const res = await run();
+      expect(res.ok, target).toBe(false);
+      if (!res.ok) expect(res.phase, target).toBe('precheck');
+    }
+    expect(appliedBindings).toEqual([]);
+    expect(fs.existsSync(path.join(managedRoot, 'newdir'))).toBe(false);
+    expect(fs.existsSync(path.join(fromRoot, 'newdir'))).toBe(false);
+    expect(await fs.promises.readFile(path.join(fromRoot, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+    const siblings = await fs.promises.readdir(path.dirname(fromRoot));
+    expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
+  });
 });
