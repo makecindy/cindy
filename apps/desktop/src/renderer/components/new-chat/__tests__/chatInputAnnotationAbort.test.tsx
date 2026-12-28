@@ -9,7 +9,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
-import { useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import { startTransition, Suspense, useEffect, useLayoutEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
@@ -24,7 +24,7 @@ import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
 import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
 import { rewriteToRemoteMedia } from '../../../../shared/remoteMediaUrl';
-import { clearDraft, discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { clearDraft, discardDraft, getDraft, hasPendingDraftAttachments, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import {
   applyLocalBuiltinDraftRoute,
   applyPluginEngineDraftRoute,
@@ -2302,9 +2302,11 @@ interface ReferenceTarget {
   hidden?: boolean;
   pickerOnly?: boolean;
   deviceId?: string;
+  settles?: boolean;
+  gate?: { opened: boolean; promise: Promise<void> };
 }
 
-function renderReferenceComposer(initial: ReferenceTarget, settle?: { from: string; to: string }) {
+function renderReferenceComposer(initial: ReferenceTarget) {
   let attachments!: ReturnType<typeof useAttachments>;
   let expire = false;
   const expired: Editor[] = [];
@@ -2319,15 +2321,16 @@ function renderReferenceComposer(initial: ReferenceTarget, settle?: { from: stri
     }, []);
     return children;
   }
-  function Page({ sessionId, draftKey, hidden, pickerOnly, deviceId }: ReferenceTarget) {
+  function Page({ sessionId, draftKey, hidden, pickerOnly, deviceId, settles, gate }: ReferenceTarget) {
     const [settled, setSettled] = useState(false);
     const key = settled ? undefined : draftKey;
     attachments = useAttachments(sessionId, key);
     const { settleFilePickerDraft } = attachments;
     useEffect(() => {
-      if (!settle || hidden || settled) return;
-      if (settleFilePickerDraft(settle.from, settle.to)) setSettled(true);
-    }, [hidden, settled, settleFilePickerDraft]);
+      if (!settles || !draftKey || settled) return;
+      if (settleFilePickerDraft(draftKey, sessionId)) setSettled(true);
+    }, [draftKey, sessionId, settled, settles, settleFilePickerDraft]);
+    if (gate && !gate.opened) throw gate.promise;
     return hidden ? null : <FirstEditor key={pickerOnly ? 'picker' : 'composer'}>
       <ChatInput sessionId={sessionId} draftKey={key} deviceLinkDeviceId={deviceId ?? null} runtimeAgentKind="codex"
         modelPickerOnly={pickerOnly} attachmentState={attachments} hideRuntimeControls showFolderPicker={false}
@@ -2336,7 +2339,13 @@ function renderReferenceComposer(initial: ReferenceTarget, settle?: { from: stri
   }
   supplyRangeGeometry();
   vi.useFakeTimers();
-  const view = render(<Page {...initial} />);
+  let setTarget!: (target: ReferenceTarget) => void;
+  function Host() {
+    const [target, update] = useState(initial);
+    setTarget = update;
+    return <Suspense fallback={null}><Page {...target} /></Suspense>;
+  }
+  const view = render(<Host />);
   const settleTimers = () => act(async () => { await vi.advanceTimersByTimeAsync(300); });
   return {
     expired,
@@ -2344,9 +2353,14 @@ function renderReferenceComposer(initial: ReferenceTarget, settle?: { from: stri
     unmount: view.unmount,
     show: async (target: ReferenceTarget, expireFirst = false) => {
       expire = expireFirst;
-      view.rerender(<Page {...target} />);
+      act(() => setTarget(target));
       await settleTimers();
     },
+    startShowing: (target: ReferenceTarget) => act(async () => {
+      startTransition(() => setTarget(target));
+    }),
+    queueLocalFolder: () => act(() => attachments.addFolderPath('/work/docs', new File([], 'docs'))),
+    attachments: () => attachments.attachments.map(file => file.name),
     queue: () => act(() => {
       attachments.addFolderPath('/work/docs', 'task');
       attachments.addFileMention({ type: 'file', relPath: 'src/a.ts', name: 'a.ts' });
@@ -2431,10 +2445,10 @@ it('does not hand queued references to a composer that only picks a model', asyn
 it.each([['expires', true], ['stays alive', false]])(
   'keeps queued references when a side chat settles and the first editor %s', async (_case, expires) => {
     const pending = 'side-chat-pending:references';
-    const page = renderReferenceComposer({ sessionId: referenceA, draftKey: pending, hidden: true }, { from: pending, to: referenceA });
+    const page = renderReferenceComposer({ sessionId: referenceA, draftKey: pending, hidden: true });
     try {
       page.queue();
-      await page.show({ sessionId: referenceA, draftKey: pending }, expires);
+      await page.show({ sessionId: referenceA, draftKey: pending, settles: true }, expires);
       expect(shownReferences()).toEqual(queuedReferences);
       expect(savedReferences(expires ? referenceA : pending)).toEqual(queuedReferences);
       expect(savedReferences(expires ? pending : referenceA)).toEqual([]);
@@ -2450,12 +2464,12 @@ it.each(['stay', 'switch', 'discard', 'settle'])('keeps a folder with its draft 
   window.electronAPI = Object.create(api, { localDb: { value: Object.create(api.localDb, { sessionShare: { value: sessionShare } }) } });
   const pending = 'side-chat-pending:classifying';
   const source = change === 'settle' ? { sessionId: referenceA, draftKey: pending } : { sessionId: referenceA };
-  const settle = { from: pending, to: referenceA };
-  const page = renderReferenceComposer(source, change === 'settle' ? settle : undefined);
+  const page = renderReferenceComposer(source);
   await page.settleTimers();
   await page.dropUnclassified();
   if (change === 'switch') await page.show({ sessionId: referenceB, deviceId: 'device-b' });
   if (change === 'discard') act(() => discardDraft(referenceA));
+  if (change === 'settle') await page.show({ ...source, settles: true });
   await act(async () => classified.resolve({ kind: 'directory' }));
   await page.settleTimers();
   if (change === 'switch') {
@@ -2467,6 +2481,50 @@ it.each(['stay', 'switch', 'discard', 'settle'])('keeps a folder with its draft 
   expect(shownReferences()).toEqual(change === 'discard' ? [] : ['/controller/docs']);
   expect(savedReferences(referenceA)).toEqual(change === 'discard' ? [] : ['/controller/docs']);
   expect(getDraft(pending)?.text ?? null).toBeNull();
+});
+
+it('keeps references with the draft still on screen while the next page is being prepared', async () => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const gate = { opened: false, promise };
+  const page = renderReferenceComposer({ sessionId: referenceA, hidden: true });
+  await page.startShowing({ sessionId: referenceB, gate });
+  expect(h.editor).toBeNull();
+  page.queue();
+  await act(async () => { gate.opened = true; resolve(); });
+  await page.settleTimers();
+  expect(h.editor).not.toBeNull();
+  expect(shownReferences()).toEqual([]);
+  expect(savedReferences(referenceB)).toEqual([]);
+  await page.show({ sessionId: referenceA });
+  expect(shownReferences()).toEqual(queuedReferences);
+});
+
+it.each(['finishes', 'fails', 'is removed'])('waits for a remote folder upload before settling a side chat (%s)', async (outcome) => {
+  const pending = 'side-chat-pending:uploading';
+  const upload = Promise.withResolvers<{ ok: true; path: string; size: number } | { ok: false; code: string }>();
+  h.uploadChatFolder.mockReturnValue(upload.promise);
+  const cancel = vi.fn(async () => {});
+  window.electronAPI = Object.create(api, { fileBrowser: { value: Object.create(api.fileBrowser, { chatCancel: { value: cancel } }) } });
+  const target = { sessionId: referenceA, draftKey: pending, deviceId: 'device-a' };
+  const page = renderReferenceComposer({ ...target, hidden: true });
+  try {
+    page.queueLocalFolder();
+    await page.show({ ...target, settles: true });
+    expect(h.uploadChatFolder).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(hasPendingDraftAttachments(pending)).toBe(true);
+    if (outcome === 'is removed') page.unmount();
+    await act(async () => upload.resolve(outcome === 'fails'
+      ? { ok: false, code: 'TRANSFER_FAILED' } : { ok: true, path: '/staged/docs', size: 1 }));
+    await page.settleTimers();
+    expect(hasPendingDraftAttachments(pending)).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(outcome === 'is removed' ? 1 : 0);
+    if (outcome !== 'is removed') expect(page.attachments()).toEqual(outcome === 'finishes' ? ['docs'] : []);
+    expect(getDraft(pending)?.attachments.map(file => file.name) ?? []).toEqual(outcome === 'finishes' ? ['docs'] : []);
+  } finally {
+    page.unmount();
+    clearDraft(pending);
+  }
 });
 
 async function openComposer(draftKey = 'composer-regression', extra: Partial<ComponentProps<typeof ChatInput>> = {}) {

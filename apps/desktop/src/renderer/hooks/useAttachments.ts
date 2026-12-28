@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
@@ -27,6 +27,7 @@ import {
   getDraft as getComposerDraft,
   flushDraft,
   hasDraftAfterPendingSaves,
+  hasPendingDraftAttachments,
   isDraftDiscardTokenCurrent,
   isSameAttachmentPluginInput,
   saveDraft as saveComposerDraft,
@@ -575,9 +576,11 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     );
   }, [attachments, dataOwner, storageKey]);
 
+  const committedStorageKeyRef = useRef(storageKey);
+  useLayoutEffect(() => { committedStorageKeyRef.current = storageKey; }, [storageKey]);
   const referenceOriginsRef = useRef(new Map<string | undefined, AttachmentDraftScope>());
   const captureReferenceOrigin = useCallback((): AttachmentDraftScope => {
-    const { storageKey: originKey } = attachmentOperationScopeRef.current;
+    const originKey = committedStorageKeyRef.current;
     const known = referenceOriginsRef.current.get(originKey);
     if (known && isAttachmentDraftScopeActive(known)) return known;
     const origin: AttachmentDraftScope = {
@@ -1093,7 +1096,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   }, [addFilesToScope]);
 
   const settleFilePickerDraft = useCallback((draftKey: string, sessionId: string): boolean => {
-    if (hasDraftAfterPendingSaves(draftKey)) return false;
+    if (hasPendingDraftAttachments(draftKey) || hasDraftAfterPendingSaves(draftKey)) return false;
     const settled = { storageKey: sessionId, discardToken: captureDraftDiscardToken(sessionId) };
     const origins = referenceOriginsRef.current;
     const origin = origins.get(draftKey);
