@@ -75,22 +75,6 @@ export interface ProcessMonitorIpcOptions {
 let registered = false;
 let resetRegisteredState: (() => void) | null = null;
 
-function isMainFrameCrossDocumentNavigation(
-  detailsOrEvent: unknown,
-  isInPlace?: unknown,
-  isMainFrame?: unknown,
-): boolean {
-  const details =
-    detailsOrEvent && typeof detailsOrEvent === 'object'
-      ? (detailsOrEvent as { isMainFrame?: unknown; isSameDocument?: unknown })
-      : null;
-  const mainFrame =
-    typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame === true;
-  const sameDocument =
-    typeof details?.isSameDocument === 'boolean' ? details.isSameDocument : isInPlace === true;
-  return mainFrame && !sameDocument;
-}
-
 export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): void {
   if (registered) return;
   registered = true;
@@ -175,12 +159,17 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     try {
       disposers.push(onceWebContentsEvent(wc, 'destroyed', drop));
       disposers.push(onWebContentsEvent(wc, 'render-process-gone', drop));
+      disposers.push(onWebContentsEvent(wc, 'did-navigate', drop));
       disposers.push(
-        onWebContentsEvent(wc, 'did-start-navigation', (detailsOrEvent, _url, isInPlace, isMainFrame) => {
-          if (isMainFrameCrossDocumentNavigation(detailsOrEvent, isInPlace, isMainFrame)) {
-            drop();
-          }
-        }),
+        onWebContentsEvent(
+          wc,
+          'did-fail-load',
+          (_event, errorCode, _errorDescription, _validatedUrl, isMainFrame) => {
+            if (isMainFrame === true && errorCode !== -3) {
+              drop();
+            }
+          },
+        ),
       );
     } catch (error) {
       disposeAll();

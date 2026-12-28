@@ -408,7 +408,7 @@ describe('process monitor IPC authorization', () => {
     }
   });
 
-  it('drops subscription on main-frame cross-document navigation but keeps same-document and subframe navigation', async () => {
+  it('drops subscription on committed main-frame navigation or load failure while retaining cancelled, same-document, and subframe navigations', async () => {
     vi.useFakeTimers();
     const sample = vi.fn().mockResolvedValue({ capturedAtMs: 1, entries: [] });
     const sender = Object.assign(new EventEmitter(), {
@@ -423,14 +423,16 @@ describe('process monitor IPC authorization', () => {
       await Promise.resolve();
       expect(sample).toHaveBeenCalledTimes(1);
 
-      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
-      sender.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
-      sender.emit('did-start-navigation', {}, 'https://example.invalid', true, true);
-      sender.emit('did-start-navigation', {}, 'https://example.invalid', false, false);
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      sender.emit('did-start-navigation', {}, 'https://example.invalid', false, true);
+      sender.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://example.invalid', true);
+      sender.emit('did-fail-load', {}, -2, 'ERR_FAILED', 'https://example.invalid/frame', false);
+      sender.emit('did-navigate-in-page', {}, 'https://app.invalid/#next', true);
       await vi.advanceTimersByTimeAsync(50);
       expect(sample).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
 
-      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      sender.emit('did-navigate', {}, 'https://app.invalid/reloaded');
       expect(vi.getTimerCount()).toBe(0);
       expect(sender.eventNames()).toEqual([]);
       await vi.advanceTimersByTimeAsync(200);
@@ -440,9 +442,11 @@ describe('process monitor IPC authorization', () => {
       await Promise.resolve();
       expect(sample).toHaveBeenCalledTimes(3);
 
-      sender.emit('did-start-navigation', {}, 'https://example.invalid', false, true);
+      sender.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'https://app.invalid', true);
       expect(vi.getTimerCount()).toBe(0);
       expect(sender.eventNames()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sample).toHaveBeenCalledTimes(3);
     } finally {
       _resetProcessMonitorIpcForTests();
       vi.useRealTimers();
