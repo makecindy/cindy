@@ -307,7 +307,7 @@ it('a connected native window forwards only the directory its own picker recorde
   const dir = await directory();
   const registered = findHostIpcEntry('maker:set-writable-dirs');
   expect(registered?.documentScope).toBe('connection');
-  const calls: { writableSelections?: { sessionId: string; root: { path: string } }[] }[] = [];
+  const calls: { id: string; writableSelections?: { document: string; sessionId: string; root: { path: string } }[] }[] = [];
   const stream = { id: 'stream', instance: 'host', owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
     signal: new AbortController().signal };
   const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner,
@@ -318,7 +318,7 @@ it('a connected native window forwards only the directory its own picker recorde
       if (pathname.endsWith('ipc-manifest')) return Response.json({ protocol: 1, instanceId: 'host',
         entries: [{ channel: registered!.channel, fingerprint: hostIpcFingerprint(registered!) }] });
       if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: body.operation === 'open' ? 'ticket' : true });
-      calls.push(body);
+      calls.push({ ...body, id: new Headers(options?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER) });
       return Response.json({ ok: true, result: body.args[1] });
     },
   });
@@ -339,6 +339,16 @@ it('a connected native window forwards only the directory its own picker recorde
   await invoke(event, 'task', [dir]);
   await invoke(event, 'task', [dir]);
   expect(calls.map(call => call.writableSelections?.map(item => [item.sessionId, item.root.path]))).toEqual([[['task', dir]], []]);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+  try {
+    await recordClientWritablePick(captureClientWritablePick(window(), 'task'), dir, window);
+    await invoke(event, 'task', [dir]);
+    const current = calls.at(-1)!;
+    expect(current.id).not.toBe(window().document.id);
+    expect(current.writableSelections).toMatchObject([{ document: current.id, sessionId: 'task', root: { path: dir } }]);
+    await invoke(event, 'task', [dir]);
+    expect(calls.at(-1)?.writableSelections).toEqual([]);
+  } finally { clock.mockRestore(); }
   for (const change of ['owner', 'instance', 'boundary', 'page'] as const) {
     const pick = captureClientWritablePick(window(), 'task');
     let reads = 0;
@@ -497,3 +507,58 @@ it.each([true, undefined])('forwards matching session import picks only with rel
   expect(calls.map(call => call.writableSelections?.map(item => [item.sessionId, item.root.path])))
     .toEqual([[['session-import', dir]], [], [], [], [['session-import', other]]]);
 });
+
+it.each(['same-window', 'other-window', 'closed-window', 'other-account'] as const)(
+  'session import after the window id was replaced forwards only that window\'s own pick (%s)', async mode => {
+    const dir = await directory();
+    const registered = findHostIpcEntry('local-db:session-import:relocate');
+    const account = { ...owner };
+    const stream = { id: 'stream', instance: 'host', owner: account, signal: new AbortController().signal };
+    const calls: { id: string; writableSelections?: { document: string; root: { path: string } }[] }[] = [];
+    const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => ({ ...account }),
+      applyAuthState() {}, modelConnection: () => stream,
+      async fetch(url, options) {
+        const pathname = decodeURIComponent(new URL(String(url)).pathname);
+        const body = JSON.parse(String(options?.body));
+        if (pathname.endsWith('ipc-manifest')) return Response.json({ relocationSelections: true, protocol: 1, instanceId: 'host',
+          entries: [{ channel: registered!.channel, fingerprint: hostIpcFingerprint(registered!) }] });
+        if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: body.operation === 'open' ? 'ticket' : true });
+        calls.push({ ...body, id: new Headers(options?.headers).get(HOST_IPC_CALLER_DOCUMENT_HEADER) });
+        return Response.json({ ok: true, result: { ok: true } });
+      },
+    });
+    type Register = Parameters<typeof registerHostIpcProxies>[0];
+    let track!: Parameters<NonNullable<Register['trackWebContents']>>[0];
+    let invoke!: Parameters<Register['ipcMain']['handle']>[1];
+    registerHostIpcProxies({ proxy, entries: [registered!], trackWebContents: fn => { track = fn; },
+      ipcMain: { removeHandler() {}, handle(_, fn) { invoke = fn; } },
+      admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {}, 'trusted-main-window-main-frame'() {} } });
+    const open = () => {
+      const emitter = new EventEmitter();
+      onTestFinished(() => { emitter.emit('destroyed'); });
+      const sender = emitter as unknown as IpcMainInvokeEvent['sender'];
+      return { emitter, event: { sender } as IpcMainInvokeEvent,
+        window: () => ({ owner: { ...account }, instance: 'host', boundaryPending: false, document: track(sender) }) };
+    };
+    const first = open();
+    const second = open();
+    const request = { sessionId: 'session-import', workingDir: dir };
+    await invoke(first.event, request);
+    await invoke(second.event, request);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+    onTestFinished(() => clock.mockRestore());
+    await recordClientWritablePick(captureClientWritablePick(first.window(), 'session-import'), dir, first.window);
+    if (mode === 'closed-window') first.emitter.emit('destroyed');
+    if (mode === 'other-account') account.ownerGeneration += 1;
+    const caller = mode === 'other-window' || mode === 'closed-window' ? second : first;
+    await invoke(caller.event, request);
+    const sent = calls.at(-1)!;
+    if (mode !== 'same-window') {
+      expect(sent.writableSelections).toEqual([]);
+      return;
+    }
+    expect(sent.id).not.toBe(first.window().document.id);
+    expect(sent.writableSelections).toMatchObject([{ document: sent.id, root: { path: dir } }]);
+    await invoke(first.event, request);
+    expect(calls.at(-1)?.writableSelections).toEqual([]);
+  });

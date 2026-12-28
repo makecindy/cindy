@@ -785,7 +785,7 @@ it('refuses to reuse an unattested document lease for regional push', async () =
   expect(f.calls).toHaveLength(1);
 });
 
-it('a stream reconnect ends the previous settings observation without sending its commits or close through the new stream', async () => {
+it.each(['reconnect', 'expiry', 'rebind'])('forwards settings changes only to the current observer after %s', async reason => {
   const listeners = new Set<(commit: ControlCommit | null) => void>();
   let latest: ControlCommit = { observer: 'observer', seq: 1, version: 'v1', counts: {} };
   const commits = {
@@ -807,18 +807,59 @@ it('a stream reconnect ends the previous settings observation without sending it
   const first = (await f.proxy.nativeSettingsObservation!(documentId))!.epoch;
   expect(listeners.size).toBe(1);
 
-  const streamId = await f.reconnect();
-  expect(streamId).not.toBe(f.streamId);
-  await vi.waitFor(() => expect(listeners.size).toBe(0));
-  await target.invoke();
-  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest']));
+  if (reason === 'reconnect') {
+    const streamId = await f.reconnect();
+    expect(streamId).not.toBe(f.streamId);
+    await vi.waitFor(() => expect(listeners.size).toBe(0));
+    await target.invoke();
+  } else if (reason === 'rebind') {
+    f.beforeWrite.mockImplementationOnce(() => { throw new TypeError('offline', { cause: { code: 'ECONNREFUSED' } }); });
+    await expect(target.invoke()).rejects.toMatchObject({ code: 'CONNECTION_FAILED' });
+    await expect(target.invoke()).resolves.toBe(true);
+  } else {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+    try { await target.invoke(); } finally { now.mockRestore(); }
+    expect(f.calls.filter(item => item.operation === 'open').at(-1)?.documentId).not.toBe(documentId);
+  }
+  const operations = reason === 'rebind' ? ['open', 'attest'] : ['open', 'attest', 'open', 'attest'];
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(operations));
   const second = (await f.proxy.nativeSettingsObservation!(documentId))!.epoch;
-  expect(second).not.toBe(first);
+  if (reason === 'rebind') expect(second).toBe(first);
+  else expect(second).not.toBe(first);
   expect(listeners.size).toBe(1);
 
   latest = { observer: 'observer', seq: 2, version: 'v2', counts: {} };
   for (const listener of [...listeners]) listener(latest);
-  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual(['open', 'attest', 'open', 'attest', 'commit']));
+  await vi.waitFor(() => expect(observed().map(item => item.operation)).toEqual([...operations, 'commit']));
   expect(observed().slice(2).every(item => item.operation === 'open' || item.epoch === second)).toBe(true);
-  expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
+  if (reason !== 'rebind') expect(observed().filter(item => item.epoch === first).map(item => item.operation)).toEqual(['attest']);
+});
+
+it('replaces the settings observation after expiry on the same stream and keeps the local lookup key', async () => {
+  const listeners = new Set<(commit: ControlCommit | null) => void>();
+  const first = { observer: 'observer', seq: 1, version: 'v1', counts: {} };
+  const f = await fixture(true, undefined, { settingsObservation: { commits: () => ({
+    latest: () => first,
+    attest: async () => ({ ...first, digest: 'a'.repeat(64) }),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  }) } });
+  const page = f.page();
+  await page.invoke();
+  const local = f.calls[0]!.documentId;
+  const before = await f.proxy.nativeSettingsObservation!(local);
+  expect(before?.epoch).toBeTruthy();
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + DOCUMENT_LIFETIME_MS + 1);
+  try {
+    await page.invoke();
+    const after = await f.proxy.nativeSettingsObservation!(local);
+    expect(listeners.size).toBe(1);
+    expect(after?.epoch).toBeTruthy();
+    expect(after?.epoch).not.toBe(before?.epoch);
+    const wire = f.calls.filter(call => call.operation === 'open').at(-1)!.documentId;
+    expect(wire).not.toBe(local);
+    expect(f.calls.slice(-2).map(call => call.documentId)).toEqual([wire, wire]);
+  } finally { now.mockRestore(); }
 });

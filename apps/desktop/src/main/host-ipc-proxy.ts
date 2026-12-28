@@ -134,7 +134,7 @@ export interface HostIpcProxy {
     check(): void;
     approve(channel: string, request: string, step: string): Promise<void>;
   }>;
-  openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string } | null>;
+  openLocalModeWindow?(document: { id: string; signal: AbortSignal }): Promise<{ instance: string; stream: string; wireId: string } | null>;
   nativeSettingsObservation?(document: string): Promise<{ epoch: string } | undefined>;
   supports(entry: HostIpcEntry): Promise<boolean | null>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerScope): Promise<unknown>;
@@ -313,6 +313,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     ticket?: string;
     timer?: NodeJS.Timeout;
     kickRenewal?: () => void;
+    renewal?: Promise<void>;
+    ended?: AbortController;
     regional?: { retire(): void; check(): void; link: RegionalLink };
     validUntil?: number;
     binding?: ReturnType<HostWindowRoles['open']>;
@@ -361,6 +363,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const relayDocuments = new Map<string, string>();
   const connectedLeases = new Map<string, DocumentLease>();
   const pendingCaptureRetires = new Map<string, PendingCaptureRetire>();
+  const expiredWindows = new WeakSet<AbortSignal>();
   const captureWireOpened = new WeakSet<AbortSignal>();
   function runPendingCaptureRetire(entry: PendingCaptureRetire): Promise<void> {
     if (entry.inFlight) return entry.inFlight;
@@ -427,6 +430,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     lease.timer = undefined;
     lease.kickRenewal = undefined;
     leases.delete(id);
+    lease.ended?.abort();
     lease.binding?.stop();
     lease.regional?.retire();
     if (lease.stream && lease.isCaptureTraffic) {
@@ -452,7 +456,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
+  async function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
@@ -465,7 +469,29 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
       if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
-      return acquireDocument(old);
+      if (!stream || old.validUntil === undefined || Date.now() < old.validUntil) return acquireDocument(old);
+      if (old.isCaptureTraffic || old.signal !== signal || deps.isOwnerBoundaryPending?.() ||
+          stream.signal.aborted || deps.modelConnection?.() !== stream || instance !== instanceId ||
+          !matchesHostIpcOwnerStamp(owner, deps.readOwner())) {
+        throw createIpcError('PERMISSION_DENIED', 'Window cannot be reopened');
+      }
+      currentBinding(old);
+      old.kickRenewal?.();
+      if (old.renewal) {
+        await old.renewal;
+        callerSignal.throwIfAborted();
+        signal.throwIfAborted();
+        const current = leases.get(id);
+        if (!current || current.stream !== stream || current.signal !== signal || stream.signal.aborted ||
+            deps.modelConnection?.() !== stream || instance !== instanceId || deps.isOwnerBoundaryPending?.() ||
+            !matchesHostIpcOwnerStamp(owner, deps.readOwner()) || !matchesHostIpcOwnerStamp(owner, current.owner)) {
+          throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+        }
+        if (current !== old || Date.now() < old.validUntil) return acquireDocument(current);
+        if (old.kickRenewal) throw createIpcError('CONNECTION_FAILED', 'Window renewal unconfirmed');
+      }
+      expiredWindows.add(signal);
+      requireBinding ||= !!old.bindWindow;
     }
     if (old) finishDocument(id, 'release', leases);
     const isSameScope = () => !signal.aborted && instance === instanceId
@@ -479,7 +505,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     };
     const born = Date.now();
     const rotateCaptureWire = Boolean(stream && captureWireOpened.has(signal));
-    const wireId = rotateCaptureWire ? newUuidV7() : id;
+    const wireId = stream && (rotateCaptureWire || expiredWindows.has(signal)) ? newUuidV7() : id;
     const bindWindow = (generation: number) => stream && (wireId === id
       ? deps.windows?.open(wireId, signal, stream, owner, born, () =>
           generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp)
@@ -500,19 +526,22 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           return reply.status === 200 && typeof ticket === 'string' ? ticket : null;
         }, () => null)
       : undefined;
-    const lease: DocumentLease = { wireId, signal, instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
+    const ended = stream ? new AbortController() : undefined;
+    const lease: DocumentLease = { wireId, signal, instance, owner, stream, ended, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
       assertCurrent();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
-      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream);
+      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, AbortSignal.any([signal, ended!.signal]), stream);
       let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
-      let renewing = false;
+      const renew = (forced: boolean) => {
+        lease.renewal ??= runRenewal(forced).finally(() => { lease.renewal = undefined; });
+      };
       const stopRenewal = (allowResume: boolean) => {
         clearTimeout(lease.timer);
         lease.timer = undefined;
         lease.kickRenewal = allowResume ? () => {
-          if (renewing || lease.timer || !isSameScope() || deps.isOwnerBoundaryPending?.()) return;
+          if (lease.renewal || lease.timer || !isSameScope() || deps.isOwnerBoundaryPending?.()) return;
           lease.kickRenewal = undefined;
           void renew(true);
         } : undefined;
@@ -526,9 +555,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         lease.timer = setTimeout(() => { void renew(false); }, Math.min(DOCUMENT_LIFETIME_MS / 12, Math.max(1_000, Math.floor(remaining / 2)))).unref();
       };
-      const renew = async (forced: boolean) => {
-        if (renewing) return;
-        renewing = true;
+      const runRenewal = async (forced: boolean) => {
         clearTimeout(lease.timer);
         lease.timer = undefined;
         let sentRenew = false;
@@ -573,8 +600,6 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             return;
           }
           scheduleRetry(sentRenew);
-        } finally {
-          renewing = false;
         }
       };
       lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
@@ -583,7 +608,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     leases.set(id, lease);
     if (stream) {
       const drop = () => { if (leases.get(id) === lease) finishDocument(id, 'release', leases); };
-      stream.signal.addEventListener('abort', drop, { once: true, signal });
+      stream.signal.addEventListener('abort', drop, { once: true, signal: AbortSignal.any([signal, ended!.signal]) });
       void lease.ready.catch(drop);
     }
     return acquireDocument(lease);
@@ -1022,15 +1047,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         binding = document.binding;
         if (entry.channel === 'maker:set-writable-dirs' && typeof wireArgs[0] === 'string' && Array.isArray(wireArgs[1])) {
           lifetime.writableSelections = takeClientDirectorySelections({
-            instance, document: document.wireId, sessionId: wireArgs[0], owner,
-          }, caller.signal, wireArgs[1]);
+            instance, document: caller.id, sessionId: wireArgs[0], owner,
+          }, caller.signal, wireArgs[1]).map(selection => ({ ...selection, document: document.wireId }));
         } else if (entry.channel === 'local-db:session-import:relocate') {
           const request = wireArgs[0] as { sessionId?: unknown; workingDir?: unknown } | null;
           if (request && typeof request.sessionId === 'string' && typeof request.workingDir === 'string') {
             const selections = takeClientDirectorySelections({
-              instance, document: document.wireId, sessionId: request.sessionId, owner,
+              instance, document: caller.id, sessionId: request.sessionId, owner,
             }, caller.signal, [request.workingDir]);
-            if (relocationSelections) lifetime.writableSelections = selections;
+            if (relocationSelections) lifetime.writableSelections = selections.map(selection => ({ ...selection, document: document.wireId }));
           }
         }
       }
@@ -1045,6 +1070,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const window = binding?.contributionHandoff;
         if (!window) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
         await handoff.client.ensure(window, handoff.call);
+      }
+      if (stream && leaseId) {
+        const active = connectedLeases.get(leaseId);
+        if (!active || active.stream !== stream || active.wireId !== expectedWireId ||
+            active.ticket !== lifetime?.documentTicket || Date.now() >= (active.validUntil ?? 0))
+          throw createIpcError('CONNECTION_CANCELLED', 'Window expired before dispatch');
       }
       const download = binding?.subscribe(entry.channel, wireArgs);
       const reply = await post(hostIpcPath(entry.channel), {
@@ -1196,7 +1227,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const stream = deps.modelConnection?.();
       const value = envelope as { document?: unknown; streamId?: unknown; value?: unknown } | null;
       if (!stream || stream.signal.aborted || value?.streamId !== stream.id || typeof value.document !== 'string') return false;
-      const lease = connectedLeases.get(value.document);
+      const lease = [...connectedLeases.values()].find(item => item.wireId === value.document);
       if (lease?.stream !== stream || !lease.regional) return false;
       try { lease.regional.check(); } catch { return false; }
       return regional.receive(stream, { type: 'plugin_push', channel, document: value.document, payload: value.value, ownerStamp });
@@ -1218,7 +1249,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
       };
       valid();
-      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream, false, deps.windows !== undefined);
+      const { wireId, ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream, false, deps.windows !== undefined);
       if (binding && 'kind' in binding && binding.kind === 'capture-traffic') return deny();
       const lease = connectedLeases.get(id);
       if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();
@@ -1228,9 +1259,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       };
       check();
       if (lease.regional) { lease.regional.check(); return lease.regional.link; }
-      const registration = regional.register(stream, id, owner, target);
+      const registration = regional.register(stream, wireId, owner, target);
       if (!registration) return deny();
-      const connectionId = createHash('sha256').update(JSON.stringify([stream.id, id, documentTicket])).digest('hex');
+      const connectionId = createHash('sha256').update(JSON.stringify([stream.id, wireId, documentTicket])).digest('hex');
       const link: RegionalLink = {
         control: { peerInstance: instance, connectionId, assertCurrent: check, assertConnectionCurrent: check, assertDeliveryCurrent: check },
         async request(identity, operation, operationId, epoch, preflight = false) {
@@ -1239,11 +1270,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           const reply = await post('/api/im/regional-handover', {
             owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }, documentTicket,
             peerInstance: identity.instance, profile: identity.profile, realm: identity.realm, operation, operationId, epoch, preflight,
-          }, { instance, streamId: stream.id, document: { id, signal: AbortSignal.any([signal, stream.signal]) },
+          }, { instance, streamId: stream.id, document: { id: wireId, signal: AbortSignal.any([signal, stream.signal]) },
             timeoutMs: HOST_IPC_DEFAULT_TIMEOUT_MS, acceptedWork: operation !== 'query' && 'write' });
           check();
           const body = reply.body as { instance: string; document: string; operationId: string; result: RegionalReceipt | null };
-          if (reply.status !== 200 || body?.instance !== instance || body.document !== id || body.operationId !== operationId) return deny();
+          if (reply.status !== 200 || body?.instance !== instance || body.document !== wireId || body.operationId !== operationId) return deny();
           const receipt = body.result;
           if (receipt === null && operation === 'query') return null;
           if (!receipt || receipt.operationId !== operationId || receipt.generation !== owner.ownerGeneration ||
@@ -1317,13 +1348,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
       if (!stream || stream.signal.aborted || stream.instance !== instance || !matchesHostIpcOwnerStamp(stream.owner, owner))
         throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
-      const { binding } = await openDocument(document.id, document.signal, instance, owner, stream);
+      const { binding, wireId } = await openDocument(document.id, document.signal, instance, owner, stream);
       if (binding && 'kind' in binding && binding.kind === 'capture-traffic') {
         throw createIpcError('PERMISSION_DENIED', 'Capture window cannot change local mode');
       }
       if (stream.signal.aborted || deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(owner, deps.readOwner()))
         throw createIpcError('OWNER_CHANGED', 'Window connection changed');
-      return { instance, stream: stream.id };
+      return { instance, stream: stream.id, wireId };
     },
     async supports(entry) {
       try {
