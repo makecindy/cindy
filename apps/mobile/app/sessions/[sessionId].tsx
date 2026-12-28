@@ -954,7 +954,9 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
-import { readRestoredQuestionRow, RestoredQuestionsBar, settleRestoredFollowUpFailure } from '@/session/RestoredQuestionsBar';
+import {
+  readRestoredQuestionRow, RestoredQuestionsBar, restoredFailureStillNeedsNotice, settleRestoredFollowUpFailure, type RestoredFollowUpFailure,
+} from '@/session/RestoredQuestionsBar';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -1606,6 +1608,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const pending = useSessionPendingInteractions(sessionId);
   const pendingInteractionsAuthoritative = useSessionPendingInteractionsAuthoritative(sessionId);
   const inputProjection = useSessionInputProjection(sessionId);
+  const restoredQuestionIdsRef = useRef<readonly string[] | undefined>(undefined);
+  restoredQuestionIdsRef.current = inputProjection.restoredQuestionClientIds;
   const remoteSessionRunning = useSessionRunning(sessionId);
   const makerTurnRunning = useSessionMakerTurnRunning(sessionId);
   const recommendationSession = currentSession;
@@ -10209,7 +10213,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [],
   );
 
-  const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission, onAlreadyHandled?: () => void): Promise<boolean> => {
+  const handleFollowUpAskUser = useCallback(async (submission: AskUserFollowUpSubmission, report?: (failure: RestoredFollowUpFailure) => void): Promise<boolean> => {
     if (!sessionId || !canUseComposer) return false;
     if (submission.requestId) {
       const liveMatch = pending.find((item) => readRequestId(item) === submission.requestId);
@@ -10249,7 +10253,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       );
       queued.text = modelText;
       const shouldSteer = remoteSessionRunning && !inputProjection.queuePaused;
-      const restoredOpts = onAlreadyHandled ? { restoredQuestion: true } : {};
+      const restoredOpts = report ? { restoredQuestion: true } : {};
       const steered = shouldSteer
         ? await maker.input.steer(sessionId, queued, { touchUserSend: true, ...restoredOpts })
         : false;
@@ -10262,10 +10266,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return true;
     } catch (err) {
-      if (onAlreadyHandled) {
-        settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')),
-          () => setError(t('interaction.panel.restoredSendUnconfirmed')));
-      }
+      if (report) settleRestoredFollowUpFailure(err, () => report('handled'), () => report('refused'), () => report('unconfirmed'));
       else setError(formatRemoteError(err));
       return false;
     }
@@ -15414,8 +15415,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               }}
               onFollowUp={handleFollowUpAskUser}
               onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}
-              onStale={() => setError(t('interaction.panel.restoredStale'))}
-              onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}
+              onNotice={(message) => showTransientNotice(message, SESSION_TRANSIENT_NOTICE_READ_MS)}
+              onDetachedFailure={(clientId) => {
+                if (!restoredFailureStillNeedsNotice(restoredQuestionIdsRef.current, clientId)) return;
+                showTransientNotice(t('interaction.panel.restoredSendUnconfirmed'), SESSION_TRANSIENT_NOTICE_READ_MS);
+              }}
               onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'), SESSION_TRANSIENT_NOTICE_READ_MS)}
             />
           ) : null}

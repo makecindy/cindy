@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isRestoredQuestionAlreadyAnswered } from '@cindy/maker-shared/interaction';
@@ -21,6 +21,12 @@ const REFUSED_FOLLOW_UP_CODES = new Set<SyncErrorCode>([
   'SYNC_NOT_FOUND', 'SYNC_CHANNEL_NOT_ALLOWED', 'SYNC_VERSION_MISMATCH', 'SYNC_PAYLOAD_TOO_LARGE', 'SYNC_RATE_LIMITED',
   'SYNC_AUTH_EXPIRED', 'SYNC_REMOTE_DISABLED',
 ]);
+
+export type RestoredFollowUpFailure = 'handled' | 'refused' | 'unconfirmed';
+
+export function restoredFailureStillNeedsNotice(latestRestoredIds: readonly string[] | undefined, clientId: string): boolean {
+  return !latestRestoredIds || latestRestoredIds.includes(clientId);
+}
 
 export function settleRestoredFollowUpFailure(
   error: unknown,
@@ -56,8 +62,8 @@ export function RestoredQuestionsBar({
   recheck,
   onFollowUp,
   onDismiss,
-  onStale,
-  onVerifyFailed,
+  onNotice,
+  onDetachedFailure,
   onDismissed,
 }: {
   sessionId: string;
@@ -67,10 +73,10 @@ export function RestoredQuestionsBar({
   liveQuestionActive: boolean;
   load: (clientId: string) => Promise<RemoteMessage | null>;
   recheck: () => Promise<readonly string[] | undefined>;
-  onFollowUp: (submission: AskUserFollowUpSubmission, onAlreadyHandled: () => void) => Promise<boolean>;
+  onFollowUp: (submission: AskUserFollowUpSubmission, report: (failure: RestoredFollowUpFailure) => void) => Promise<boolean>;
   onDismiss: (batch: string) => Promise<boolean>;
-  onStale: () => void;
-  onVerifyFailed: () => void;
+  onNotice: (message: string) => void;
+  onDetachedFailure: (clientId: string) => void;
   onDismissed: () => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -96,6 +102,14 @@ export function RestoredQuestionsBar({
     });
     return () => { current = false; };
   }, [key, sessionId, attempt]);
+  const [cardNotice, setCardNotice] = useState<{ clientId: string; message: string } | null>(null);
+  const clientIdsRef = useRef(clientIds);
+  clientIdsRef.current = clientIds;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   if (!cards.length) return null;
   const expanded = collapsed === null ? !liveQuestionActive : !collapsed;
@@ -104,24 +118,40 @@ export function RestoredQuestionsBar({
   const current = cards[index]!;
   const timeFormat = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' });
   const Chevron = expanded ? ChevronUp : ChevronDown;
-  const step = (delta: number) => setSelected(cards[(index + delta + total) % total]!.clientId);
+  const step = (delta: number) => {
+    setCardNotice(null);
+    setSelected(cards[(index + delta + total) % total]!.clientId);
+  };
+  const dropCard = (clientId: string) => setCards((loaded) => loaded.filter((item) => item.clientId !== clientId));
 
   const submit = async (entry: LoadedCard, submission: AskUserFollowUpSubmission) => {
+    setCardNotice(null);
     let latest: readonly string[] | undefined;
     try {
       latest = await recheck();
     } catch {
-      onVerifyFailed();
+      setCardNotice({ clientId: entry.clientId, message: t('interaction.panel.restoredVerifyFailed') });
       return false;
     }
     if (!latest?.includes(entry.clientId)) {
-      onStale();
+      dropCard(entry.clientId);
+      onNotice(t('interaction.panel.restoredStale'));
       return false;
     }
     const next = cards[cards.findIndex((item) => item.clientId === entry.clientId) + 1];
-    const accepted = await onFollowUp(submission, () => {
-      setCards((loaded) => loaded.filter((item) => item.clientId !== entry.clientId));
-      onStale();
+    const accepted = await onFollowUp(submission, (failure) => {
+      if (!mounted.current) {
+        if (failure !== 'handled') onDetachedFailure(entry.clientId);
+        return;
+      }
+      if (failure === 'handled') {
+        dropCard(entry.clientId);
+        onNotice(t('interaction.panel.restoredStale'));
+        return;
+      }
+      if (!clientIdsRef.current.includes(entry.clientId)) return;
+      setCardNotice({ clientId: entry.clientId,
+        message: t(failure === 'refused' ? 'interaction.panel.restoredSendFailed' : 'interaction.panel.restoredSendUnconfirmed') });
     });
     if (accepted && next) setSelected(next.clientId);
     return accepted;
@@ -132,7 +162,7 @@ export function RestoredQuestionsBar({
     setClosing(true);
     try {
       if (await onDismiss(batch)) onDismissed();
-      else onStale();
+      else onNotice(t('interaction.panel.restoredStale'));
     } finally {
       setClosing(false);
     }
@@ -201,6 +231,8 @@ export function RestoredQuestionsBar({
                 requestId={current.card.requestId}
                 classification={current.card.classification}
                 restored
+                notice={cardNotice?.clientId === current.clientId ? cardNotice.message : null}
+                onAnswerChange={() => setCardNotice(null)}
                 onFollowUp={(submission) => submit(current, submission)}
               />
             ) : (

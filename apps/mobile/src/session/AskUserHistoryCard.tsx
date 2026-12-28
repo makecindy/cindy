@@ -111,6 +111,8 @@ interface AskUserHistoryCardProps {
   onJumpToMessage?: (clientId: string) => void;
   onFollowUp?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
   restored?: boolean;
+  notice?: string | null;
+  onAnswerChange?: () => void;
 }
 
 export function AskUserHistoryCard({
@@ -123,6 +125,8 @@ export function AskUserHistoryCard({
   onJumpToMessage,
   onFollowUp,
   restored = false,
+  notice = null,
+  onAnswerChange,
 }: AskUserHistoryCardProps) {
   const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
@@ -349,6 +353,7 @@ export function AskUserHistoryCard({
                         : undefined}
                       disabled={submitting}
                       onPress={() => {
+                        onAnswerChange?.();
                         if (item.question.multiSelect) {
                           setMultiSelections((prev) => {
                             const next = new Set(prev[item.key] ?? []);
@@ -388,6 +393,7 @@ export function AskUserHistoryCard({
                 <TextInput
                   editable={!submitting}
                   onChangeText={(value) => {
+                    onAnswerChange?.();
                     setCustomTexts((prev) => ({ ...prev, [item.key]: value }));
                     if (!item.question.multiSelect && value.trim()) {
                       setDraftAnswers((prev) => {
@@ -414,6 +420,7 @@ export function AskUserHistoryCard({
           <Text style={styles.disclaimer}>
             {t(restored ? 'interaction.panel.restoredFollowUpDisclaimer' : 'interaction.panel.followUpDisclaimer')}
           </Text>
+          {notice ? <Text style={styles.notice} testID="message.askUserCard.notice">{notice}</Text> : null}
           <View style={styles.footerActions}>
             {restored ? null : <Pressable
               accessibilityRole="button"
@@ -622,6 +629,7 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
+    notice: { color: colors.statusError, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     footerActions: {
       flexDirection: 'row',
       justifyContent: 'flex-end',

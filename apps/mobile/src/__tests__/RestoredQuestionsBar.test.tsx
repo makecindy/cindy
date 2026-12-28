@@ -39,7 +39,9 @@ vi.mock('@/theme', async () => {
 import { i18n } from '@/i18n';
 import { normalizeInputProjection } from '@/session/inputProjection';
 import { restoredAskUserCard } from '@/session/messageNormalize';
-import { readRestoredQuestionRow, RestoredQuestionsBar, settleRestoredFollowUpFailure } from '@/session/RestoredQuestionsBar';
+import {
+  readRestoredQuestionRow, RestoredQuestionsBar, restoredFailureStillNeedsNotice, settleRestoredFollowUpFailure, type RestoredFollowUpFailure,
+} from '@/session/RestoredQuestionsBar';
 import type { RemoteMessage } from '@/session/types';
 
 const row = (index: number, status = 'cancelled'): RemoteMessage => ({
@@ -65,15 +67,17 @@ const byTestId = (id: string) => host.querySelector<HTMLElement>(`[data-testid="
 const press = async (element: Element | null) => { await act(async () => { (element as HTMLElement).click(); }); };
 const label = (text: string) => host.querySelector<HTMLElement>(`[aria-label="${text}"]`);
 const findButton = (text: string) => [...host.querySelectorAll('button')].find((item) => item.textContent?.includes(text)) ?? null;
+const cardNotice = () => byTestId('message.askUserCard.notice')?.textContent ?? null;
+const staleText = () => i18n.t('interaction.panel.restoredStale');
 
 function mount(props: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) {
   const calls = {
     load: vi.fn(async (clientId: string) => [0, 1, 2].map((index) => row(index)).find((item) => item.clientId === clientId) ?? null),
     recheck: vi.fn(async () => ['card-0', 'card-1', 'card-2'] as readonly string[]),
-    onFollowUp: vi.fn(async (_submission: unknown, _onAlreadyHandled: () => void) => true),
+    onFollowUp: vi.fn(async (_submission: unknown, _report: (failure: RestoredFollowUpFailure) => void) => true),
     onDismiss: vi.fn(async () => true),
-    onStale: vi.fn(),
-    onVerifyFailed: vi.fn(),
+    onNotice: vi.fn(),
+    onDetachedFailure: vi.fn(),
     onDismissed: vi.fn(),
   };
   const render = async (overrides: Partial<Parameters<typeof RestoredQuestionsBar>[0]> = {}) => act(async () => root.render(
@@ -130,8 +134,12 @@ describe('questions from before restart on the phone', () => {
     calls.recheck.mockResolvedValueOnce(['card-1', 'card-2']);
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
-    expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(calls.onNotice).toHaveBeenCalledExactlyOnceWith(staleText());
     expect(calls.onFollowUp).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain('Question 0?');
+    await render({ clientIds: ['card-0', 'card-1', 'card-2'] });
+    await act(async () => root.render(<></>));
+    await render();
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
     expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
@@ -144,30 +152,28 @@ describe('questions from before restart on the phone', () => {
     calls.recheck.mockRejectedValueOnce(new Error('offline'));
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
-    expect(calls.onVerifyFailed).toHaveBeenCalledOnce();
-    expect(calls.onStale).not.toHaveBeenCalled();
+    expect(cardNotice()).toBe(i18n.t('interaction.panel.restoredVerifyFailed'));
+    expect(calls.onNotice).not.toHaveBeenCalled();
     expect(calls.onFollowUp).not.toHaveBeenCalled();
     expect(host.textContent).toContain('Question 0?');
     await press(byTestId('message.askUserCard.followUpSubmit'));
     expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
   });
 
-  const rejectWith = (error: Error, onRefused: () => void, onUnconfirmed: () => void = vi.fn()) =>
-    async (_submission: unknown, onAlreadyHandled: () => void) => {
-      settleRestoredFollowUpFailure(error, onAlreadyHandled, onRefused, onUnconfirmed);
-      return false;
-    };
+  const rejectWith = (error: Error) => async (_submission: unknown, report: (failure: RestoredFollowUpFailure) => void) => {
+    settleRestoredFollowUpFailure(error, () => report('handled'), () => report('refused'), () => report('unconfirmed'));
+    return false;
+  };
 
   it('drops the card and says it was already handled only when the computer marks it answered on the other device', async () => {
     const { calls, render } = mount();
-    const onNotSent = vi.fn();
     calls.onFollowUp.mockImplementationOnce(rejectWith(
-      new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED'), onNotSent));
+      new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED')));
     await render();
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
-    expect(calls.onStale).toHaveBeenCalledOnce();
-    expect(onNotSent).not.toHaveBeenCalled();
+    expect(calls.onNotice).toHaveBeenCalledExactlyOnceWith(staleText());
+    expect(cardNotice()).toBeNull();
     expect(host.textContent).not.toContain('Question 0?');
     expect(host.textContent).toContain('Question 1?');
     expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/2');
@@ -181,21 +187,79 @@ describe('questions from before restart on the phone', () => {
     ['the computer did not answer in time', '[INVOKE_TIMEOUT] invoke timed out', 'unconfirmed'],
     ['the link is not connected', '[NOT_CONNECTED] link is not connected', 'unconfirmed'],
     ['an unknown error happened', 'socket closed unexpectedly', 'unconfirmed'],
-  ] as const)('keeps the card and the chosen answer when %s, and only says it was not sent when the computer refused', async (_case, message, outcome) => {
+  ] as const)('keeps the card and the chosen answer when %s, and shows on that card whether it was refused or just unconfirmed', async (_case, message, outcome) => {
     const { calls, render } = mount();
-    const onRefused = vi.fn();
-    const onUnconfirmed = vi.fn();
-    calls.onFollowUp.mockImplementationOnce(rejectWith(new Error(message), onRefused, onUnconfirmed));
+    calls.onFollowUp.mockImplementationOnce(rejectWith(new Error(message)));
     await render();
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
-    expect(onRefused).toHaveBeenCalledTimes(outcome === 'refused' ? 1 : 0);
-    expect(onUnconfirmed).toHaveBeenCalledTimes(outcome === 'unconfirmed' ? 1 : 0);
-    expect(calls.onStale).not.toHaveBeenCalled();
+    expect(cardNotice()).toBe(i18n.t(outcome === 'refused' ? 'interaction.panel.restoredSendFailed' : 'interaction.panel.restoredSendUnconfirmed'));
+    expect(calls.onNotice).not.toHaveBeenCalled();
     expect(host.textContent).toContain('Question 0?');
     expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/3');
     await press(byTestId('message.askUserCard.followUpSubmit'));
     expect(calls.onFollowUp).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
+  });
+
+  const pendingFailure = (calls: ReturnType<typeof mount>['calls']) => {
+    let settle!: (failure: RestoredFollowUpFailure) => void;
+    calls.onFollowUp.mockImplementationOnce((_submission, report) => new Promise<boolean>((resolve) => {
+      settle = (failure) => { report(failure); resolve(false); };
+    }));
+    return (failure: RestoredFollowUpFailure) => act(async () => { settle(failure); });
+  };
+
+  it('says nothing when the unconfirmed answer had in fact been received and the computer already removed the card', async () => {
+    const { calls, render } = mount();
+    const fail = pendingFailure(calls);
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    await render({ clientIds: ['card-1', 'card-2'] });
+    expect(host.textContent).toContain('Question 1?');
+    await fail('unconfirmed');
+    expect(cardNotice()).toBeNull();
+    expect(calls.onNotice).not.toHaveBeenCalled();
+    expect(calls.onDetachedFailure).not.toHaveBeenCalled();
+  });
+
+  it('keeps the failure on the card that was sent, not on the card the user turned to', async () => {
+    const { calls, render } = mount();
+    const fail = pendingFailure(calls);
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    await press(label(i18n.t('interaction.panel.restoredNext')));
+    expect(host.textContent).toContain('Question 1?');
+    await fail('unconfirmed');
+    expect(cardNotice()).toBeNull();
+    await press(label(i18n.t('interaction.panel.restoredPrevious')));
+    expect(host.textContent).toContain('Question 0?');
+  });
+
+  it('clears the card notice once the user changes the answer', async () => {
+    const { calls, render } = mount();
+    calls.onFollowUp.mockImplementationOnce(rejectWith(new Error('[INVOKE_TIMEOUT] invoke timed out')));
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(cardNotice()).toBe(i18n.t('interaction.panel.restoredSendUnconfirmed'));
+    await press(findButton('Answer 0'));
+    expect(cardNotice()).toBeNull();
+  });
+
+  it('hands an unconfirmed answer to the page when the bar vanished because the link dropped, which then says so', async () => {
+    const { calls, render } = mount();
+    const fail = pendingFailure(calls);
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    await act(async () => root.render(<></>));
+    await fail('unconfirmed');
+    expect(calls.onDetachedFailure).toHaveBeenCalledExactlyOnceWith('card-0');
+    expect(restoredFailureStillNeedsNotice(undefined, 'card-0')).toBe(true);
+    expect(restoredFailureStillNeedsNotice(['card-0', 'card-1'], 'card-0')).toBe(true);
+    expect(restoredFailureStillNeedsNotice(['card-1'], 'card-0')).toBe(false);
   });
 
   it('stops reminding with the batch it was shown and tells the user when it already changed', async () => {
@@ -207,7 +271,7 @@ describe('questions from before restart on the phone', () => {
     expect(calls.onDismissed).toHaveBeenCalledOnce();
     calls.onDismiss.mockResolvedValueOnce(false);
     await press(byTestId('session.restoredQuestions.close'));
-    expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(calls.onNotice).toHaveBeenCalledExactlyOnceWith(staleText());
     expect(calls.onDismissed).toHaveBeenCalledOnce();
     expect(calls.onFollowUp).not.toHaveBeenCalled();
   });
@@ -241,11 +305,13 @@ describe('questions from before restart on the phone', () => {
     expect(screen).toContain('liveQuestionActive={pending.length > 0}');
     expect(screen).toContain('onFollowUp={handleFollowUpAskUser}');
     expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');
-    expect(screen).toContain("onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}");
+    expect(screen).toContain('onNotice={(message) => showTransientNotice(message, SESSION_TRANSIENT_NOTICE_READ_MS)}');
+    expect(screen).toContain('if (!restoredFailureStillNeedsNotice(restoredQuestionIdsRef.current, clientId)) return;');
+    expect(screen).toContain("showTransientNotice(t('interaction.panel.restoredSendUnconfirmed'), SESSION_TRANSIENT_NOTICE_READ_MS);");
+    expect(screen).not.toMatch(/setError\(t\('interaction\.panel\.restored/);
     expect(screen).toContain("onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'), SESSION_TRANSIENT_NOTICE_READ_MS)}");
-    expect(screen).toContain("settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')),");
-    expect(screen).toContain("() => setError(t('interaction.panel.restoredSendUnconfirmed')));");
-    expect(screen).toContain("const restoredOpts = onAlreadyHandled ? { restoredQuestion: true } : {};");
+    expect(screen).toContain("if (report) settleRestoredFollowUpFailure(err, () => report('handled'), () => report('refused'), () => report('unconfirmed'));");
+    expect(screen).toContain("const restoredOpts = report ? { restoredQuestion: true } : {};");
     expect(screen).toContain("await maker.input.steer(sessionId, queued, { touchUserSend: true, ...restoredOpts })");
     expect(screen).toContain("await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now(), ...restoredOpts })");
     const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
