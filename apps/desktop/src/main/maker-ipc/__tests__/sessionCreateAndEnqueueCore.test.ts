@@ -151,6 +151,54 @@ describe('runSessionCreateAndEnqueue', () => {
     }));
   });
 
+  it('forwards on-demand source, actual session engine, and sparse profile when retrying an existing unsent session', async () => {
+    const beginWorktreeProvisioning = vi.fn<NonNullable<SessionCreateAndEnqueuePorts['beginWorktreeProvisioning']>>(
+      async () => ({ state: 'provisioning' as const }),
+    );
+    const ports = makePorts({
+      getExistingSession: vi.fn(async () => ({
+        id: 'session-atomic-1',
+        status: 'active',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+        projectDir: '/repo',
+        worktreePath: null,
+      })),
+      hasAcceptedInput: vi.fn(async () => false),
+      getWorktreeProvisioningStatus: vi.fn(() => null),
+      detectWorktreeCwd: vi.fn(async () => ({ isGitRepo: true, repoRoot: '/repo', defaultBranch: 'main' })),
+      beginWorktreeProvisioning,
+    });
+    const result = await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      worktree: { workingDir: '/repo', onDemand: true, agentKind: 'pi', sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    expect(result.status).toBe('accepted');
+    expect(result.worktreeProvisioning).toBe(true);
+    expect(beginWorktreeProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-atomic-1',
+      baseRepo: '/repo',
+      workingDir: '/repo',
+      sourceRef: 'topic',
+      sparseProfile: 'client',
+      onDemand: true,
+      agentKind: 'codex',
+      reconcileExistingRegistration: true,
+    }));
+
+    beginWorktreeProvisioning.mockClear();
+    await runSessionCreateAndEnqueue(baseRequest({
+      agentKind: 'claude-code',
+      orcaEnable: { mode: 'auto' },
+      worktree: { workingDir: '/repo', onDemand: true, sourceBranch: 'topic', sparseProfile: 'client' },
+    }), ports);
+    const orcaCall = beginWorktreeProvisioning.mock.calls[0]?.[0];
+    expect(orcaCall?.sparseProfile).toBe('client');
+    expect(orcaCall?.onDemand).toBeUndefined();
+    expect(orcaCall?.agentKind).toBeUndefined();
+  });
+
   it('starts async worktree provisioning without blocking acceptance', async () => {
     const beginWorktreeProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
     const ports = makePorts({
@@ -1306,11 +1354,17 @@ describe('runSessionCreateAndEnqueue', () => {
     { selection: 'explicit group', isSourceRoute: false, model: '', device: 'desk-2' },
     { selection: 'saved source', isSourceRoute: true, model: 'saved', device: 'desk-2' },
     { selection: 'host-local source', isSourceRoute: true, model: 'saved', device: undefined },
-  ])('persists the $selection decision once after acceptance, including a concurrent retry', async ({ isSourceRoute, model, device }) => {
+    { selection: 'explicit group with remote Pi', isSourceRoute: false, model: '', device: 'desk-2', pi: true },
+    { selection: 'saved source with remote Pi', isSourceRoute: true, model: 'saved', device: 'desk-2', pi: true },
+  ])('persists the $selection decision once after acceptance, including a concurrent retry', async ({ isSourceRoute, model, device, pi }) => {
+    const route = pi
+      ? { agentKind: 'pi', providerId: 'work', model: 'astra', agentDeviceId: device } as const
+      : { agentKind: 'codex', providerId: 'work', model: 'astra', effort: 'high', agentDeviceId: device } as const;
+    const sourceName = pi ? 'Daily' : 'Work';
     const result: ModelGroupResolveResult = {
-      outcome: 'routed', decisionId: 'decision', groupName: 'Daily', modelName: 'Astra', sourceName: 'Work',
-      route: { agentKind: 'codex', providerId: 'work', model: 'astra', effort: 'high', agentDeviceId: device },
-      why: 'autoBalance', quota: null, trace: [],
+      outcome: 'routed', decisionId: 'decision', groupName: 'Daily', modelName: 'Astra', sourceName,
+      route, why: 'autoBalance', quota: null,
+      trace: pi ? [{ ...route, modelName: 'Astra', sourceName, state: 'picked', why: 'autoBalance', quota: null }] : [],
     };
     const request = baseRequest({ model, modelRoute: { routeId: 'daily', isSourceRoute } });
     const createNote = vi.fn(async () => undefined);
@@ -1347,7 +1401,12 @@ describe('runSessionCreateAndEnqueue', () => {
     const receipts = await Promise.all([runSessionCreateAndEnqueue(request, ports), runSessionCreateAndEnqueue(request, ports)]);
     expect(receipts[0]).toMatchObject({ status: 'accepted', modelRouteApplied: true, session: { model: 'astra' } });
     expect(receipts[1].status).toBe('accepted');
-    expect(inputs).toEqual([request.firstMessage.clientId, request.firstMessage.clientId]);
+    if (pi) {
+      expect(receipts[0].agentKind).toBe('pi');
+      expect(inputs).toContain(request.firstMessage.clientId);
+    } else {
+      expect(inputs).toEqual([request.firstMessage.clientId, request.firstMessage.clientId]);
+    }
     expect(order.filter(channel => channel === 'maker:create-session')).toHaveLength(1);
     expect(order.filter(channel => channel.startsWith('model-groups:'))).toEqual([
       'model-groups:resolve', 'model-groups:bind-session', 'model-groups:commit', 'model-groups:route-note',
@@ -1357,10 +1416,56 @@ describe('runSessionCreateAndEnqueue', () => {
       clientId: `model-group-route:${request.id}`,
       createdAt: 1001,
       note: {
-        pluginName: 'Daily', outcome: 'routed', source: 'model-group', effort: 'high',
-        modelName: device ? 'Astra · Work · Studio · Codex' : 'Astra · Work · Codex',
+        pluginName: 'Daily', outcome: 'routed', source: 'model-group',
+        ...(pi ? { modelName: 'Astra · Daily · Studio · Pi' } : {
+          effort: 'high',
+          modelName: device ? 'Astra · Work · Studio · Codex' : 'Astra · Work · Codex',
+        }),
         reason: i18n.t('modelGroups.why.autoBalance'),
       },
+    });
+  });
+
+  it('localizes the first route note with the mobile request uiLanguage', async () => {
+    const result: ModelGroupResolveResult = {
+      outcome: 'routed', groupName: 'Daily', modelName: 'Astra', sourceName: 'Work',
+      route: { agentKind: 'codex', providerId: 'work', model: 'astra', agentDeviceId: 'desk-2' },
+      why: 'autoBalance', quota: null, trace: [],
+    };
+    const dispatchedNotes: unknown[] = [];
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      modelGroupNoteText: {
+        t: i18n.t,
+        locale: i18n.getResolvedMainLocale,
+        locationName: (id, locale) => id === 'desk-2'
+          ? locale === 'zh-CN' ? '工作室' : 'Studio'
+          : locale === 'zh-CN' ? '未知设备' : 'Unknown',
+      },
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: async () => null,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+      async dispatchLocal(channel, args) {
+        if (channel === 'model-groups:resolve') return modelGroupResolveResultForRemote(result);
+        if (channel === 'model-groups:route-note') {
+          dispatchedNotes.push(sanitizeModelGroupRouteNote((args[0] as { note: unknown }).note));
+        }
+        if (channel === 'maker:create-session') {
+          const opts = args[0] as { id: string };
+          return { sessionId: opts.id, session: { id: opts.id, status: 'active' } };
+        }
+        if (channel === 'maker:input:enqueue') return { sessionId: String(args[0]) };
+        return {};
+      },
+    });
+    await runSessionCreateAndEnqueue(baseRequest({
+      firstMessage: { ...baseRequest().firstMessage, uiLanguage: 'zh-CN' },
+      modelRoute: { routeId: 'daily' },
+    }), ports);
+    await vi.waitFor(() => expect(dispatchedNotes).toHaveLength(1));
+    expect(dispatchedNotes[0]).toMatchObject({
+      modelName: 'Astra · Work · 工作室 · Codex',
+      reason: i18n.t('modelGroups.why.autoBalance', 'zh-CN'),
     });
   });
 

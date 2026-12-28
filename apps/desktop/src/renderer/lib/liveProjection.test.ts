@@ -79,6 +79,20 @@ describe('projectLiveView', () => {
     expect(view.querySelector('textarea')?.value).toBe('new draft');
   });
 
+  it('preserves pending childList mutations when an input event fires on the same element', async () => {
+    const { host, view } = createDocuments('<main><div contenteditable="true"></div></main>');
+    const editable = host.querySelector<HTMLElement>('[contenteditable]')!;
+    stop = projectLiveView(host, view);
+    await flushProjection();
+
+    editable.append('hello');
+    await Promise.resolve();
+    editable.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushProjection();
+
+    expect(view.querySelector('[contenteditable]')?.textContent).toBe('hello');
+  });
+
   it('excludes password values, executable scripts and external frames on initial and later updates', async () => {
     const blocked = '<script>void 0</script><iframe src="https://example.invalid/"></iframe>';
     const { host, view } = createDocuments(

@@ -70,6 +70,7 @@ export interface DbClient {
   drizzleWithPreSend?(preSend: () => void): BetterSQLite3Database<typeof schema>;
   readonly vecAvailable: boolean;
   readonly corruptionError?: Error | null;
+  isActiveWorkerFor?(userId: string, dbPath: string): boolean;
   dispose(): Promise<void>;
 }
 
@@ -183,6 +184,9 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
           withTransport(op, () => transport.send<R>(op, args, transferList, preSend)),
       }),
     get corruptionError() { return boundary.failure; },
+    isActiveWorkerFor: (userId, dbPath) =>
+      kind === 'worker-thread' && !disposed && !unavailableError && !boundary.failure &&
+      opts.userId === userId && opts.dbPath === dbPath,
     get vecAvailable() {
       return (transport as DbTransport & { isVecAvailable?: boolean }).isVecAvailable ?? false;
     },

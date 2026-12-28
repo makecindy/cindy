@@ -22,9 +22,9 @@ import { joinAnthropicMessagesUrl } from '@cindy/responses-anthropic-bridge';
 
 import {
   classifyProviderError,
+  classifyStreamedProviderError,
   providerNetworkErrorCode,
   providerRetryAfterAt,
-  type ProviderErrorClassification,
   type ProviderErrorCode,
 } from '../../shared/providerErrors.js';
 import { getActiveCatalog } from './active-catalog.js';
@@ -236,6 +236,17 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function hasExplicitResponsesFailure(raw: string): boolean {
+  let body: unknown;
+  try { body = JSON.parse(raw); } catch { return false; }
+  if (!isPlainObject(body)) return false;
+  if (body.object === 'response' && body.status === 'failed') return true;
+  if (!isPlainObject(body.error)) return false;
+  const { code, message } = body.error;
+  return (typeof code === 'string' && code.trim().length > 0)
+    || (typeof message === 'string' && message.trim().length > 0);
+}
+
 function responsesProbeFailure(raw: string): ProviderErrorCode | undefined {
   let response: unknown;
   try { response = JSON.parse(raw); }
@@ -332,23 +343,6 @@ async function readFirstSsePayload(
   }
 }
 
-function classifyStreamedError(error: Record<string, unknown>): ProviderErrorClassification {
-  const bodyText = JSON.stringify(error).slice(0, MAX_ERROR_BODY_BYTES);
-  const explicitStatus =
-    typeof error.status === 'number'
-      ? error.status
-      : typeof error.status_code === 'number'
-        ? error.status_code
-        : typeof error.code === 'number'
-          ? error.code
-          : undefined;
-  const type = typeof error.type === 'string' ? error.type.toLowerCase() : '';
-  const inferredStatus =
-    explicitStatus ?? (type.includes('server') || type.includes('overload') ? 503 : 400);
-  return classifyProviderError({ status: inferredStatus, bodyText });
-}
-
-
 function probeUpstreamOrigin(baseUrl: string): string {
   try {
     return new URL(baseUrl).origin;
@@ -424,8 +418,9 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       throw new TypeError('no-auth provider probes require a loopback URL');
     }
     const start = Date.now();
+    const wire = spec.wireProtocol ?? (spec.agent === 'claude-code' ? 'anthropic-messages' : 'openai-responses');
     const observe = async (raw: string) => {
-      const observed = parseAuxiliaryResponse(raw, spec.wireProtocol ?? (spec.agent === 'claude-code' ? 'anthropic-messages' : 'openai-responses'));
+      const observed = parseAuxiliaryResponse(raw, wire);
       if (observed.tokens) await record(observed.tokens, observed.model ? { model: observed.model } : {});
     };
     const row = probeModel(spec);
@@ -521,7 +516,7 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
           try {
             const event: unknown = JSON.parse(firstPayload);
             if (isPlainObject(event) && isPlainObject(event.error)) {
-              const cls = classifyStreamedError(event.error);
+              const cls = classifyStreamedProviderError(event.error);
               return { ok: false, code: cls.code, status: res.status, latencyMs, detail: cls.detail };
             }
           } catch {
@@ -543,8 +538,11 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
         await observe(raw).catch(() => {});
         return { ok: true, latencyMs };
       }
-      try { await observe(await readBoundedResponseText(res, MAX_ERROR_BODY_BYTES)); }
-      catch { }
+      const raw = await readBoundedResponseText(res, MAX_ERROR_BODY_BYTES).catch(() => '');
+      await observe(raw).catch(() => {});
+      if (wire === 'openai-responses' && hasExplicitResponsesFailure(raw)) {
+        return { ok: false, code: 'UPSTREAM_ERROR', status: res.status, latencyMs };
+      }
       return { ok: true, latencyMs };
     }
     let bodyText = '';

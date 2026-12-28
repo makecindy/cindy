@@ -561,6 +561,7 @@ function formatSessionAmounts(amounts: RegionalMoney[] | undefined, fallback: Re
 function toQuotaHoverCardSessionUsage(
   sessionUsage: SessionUsageMoney,
   sessionTokens: number | null,
+  cacheHitRateText: string | null,
 ): QuotaHoverCardSessionUsage | null {
   const { actualMoney, estimatedValueMoney, totalMoney } = sessionUsage;
   if (
@@ -572,6 +573,7 @@ function toQuotaHoverCardSessionUsage(
 
   return {
     costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+    cacheHitRateText,
     tokensText: hasPositiveSessionTokens(sessionTokens)
       ? formatCompactTokens(Math.floor(sessionTokens!))
       : null,
@@ -757,8 +759,14 @@ export function TodaySpendChip({
   const { hasSavedKey: hasGatewayKey, isReconciling: gatewayKeyReconciling } = useApiKey();
   const claudeOAuthConnected = useClaudeOAuthConnected(isDefaultRouteClaudeSession);
   const observedClaudeRoute = useClaudeSessionRoute(sessionId, isDefaultRouteClaudeSession);
+  const implicitClaudeBinding = useSessionSubscriptionAccount(
+    null, null, isDefaultRouteClaudeSession && observedClaudeRoute !== 'gateway',
+  );
+  const implicitClaudeAccount = implicitClaudeBinding?.providerId === 'anthropic'
+    ? implicitClaudeBinding : null;
+  const hasImplicitClaudeBinding = implicitClaudeAccount?.state === 'bound';
   const ccBillingFormPending =
-    isDefaultRouteClaudeSession &&
+    isDefaultRouteClaudeSession && !hasImplicitClaudeBinding &&
     observedClaudeRoute == null &&
     (gatewayKeyReconciling || (!hasGatewayKey && claudeOAuthConnected == null));
   const { providers: localQuotaProviders, loading: localQuotaLoading, error: localQuotaError } = useProviders();
@@ -793,9 +801,9 @@ export function TodaySpendChip({
         !isRemoteClaudeSession &&
         (isClaudeAccount ||
           (providerId == null &&
-            (observedClaudeRoute != null
+            (hasImplicitClaudeBinding || (observedClaudeRoute != null
               ? observedClaudeRoute === 'subscription'
-              : !gatewayKeyReconciling && !hasGatewayKey && claudeOAuthConnected === true)))) ||
+              : !gatewayKeyReconciling && !hasGatewayKey && claudeOAuthConnected === true))))) ||
         ((vendorKey === 'pi' || vendorKey === 'codex') && !remoteHostId && isClaudeAccount)));
   const isOpenAiAccount =
     providerId === 'openai' || isOpenAiSubscriptionProvider(selectedQuotaProvider);
@@ -909,7 +917,7 @@ export function TodaySpendChip({
     vendorKey === 'cc' &&
     !isAnyRemoteSession &&
     !isSubscriptionBridge &&
-    !ccBillingFormPending &&
+    !ccBillingFormPending && !hasImplicitClaudeBinding &&
     (providerId === 'xd' ||
       (providerId == null &&
         (observedClaudeRoute != null
@@ -940,8 +948,12 @@ export function TodaySpendChip({
         !isClaudeSubscription &&
         !isSubscriptionBridge &&
         (providerId == null || providerId === 'xd')));
+  const claudeTaskAccount = isClaudeSubscription && !isSubscriptionBridge ? implicitClaudeAccount : null;
   const taskAccount = sessionAccountDisplay(
-    usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge) ? sessionAccount : null, t,
+    claudeTaskAccount?.state === 'unassigned' ? { providerId: 'anthropic', state: 'loading' }
+      : claudeTaskAccount ?? (usesCodexQuotaForm || (isClaudeSubscription && !isSubscriptionBridge)
+        ? sessionAccount : null),
+    t,
   );
   const readsTaskAccountUsage = taskAccount?.replacesUsage === true;
   const hasPerProviderUsageReader =
@@ -1104,7 +1116,7 @@ export function TodaySpendChip({
   const isClaudeFamilySelection = vendorKey === 'cc' && /^(?:opus|sonnet|haiku|fable)$/i.test(
     stripContextWindowSuffix(modelId?.trim() ?? ''),
   );
-  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, sessionCacheHitRateText } = useSessionQuotaInsights({
     sessionId,
     enabled: quotaPopoverOpen,
     routingContext: effectiveRoutingContext,
@@ -1119,7 +1131,7 @@ export function TodaySpendChip({
     sessionUsage,
     sessionTokens,
   });
-  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal);
+  const quotaCardSessionUsage = toQuotaHoverCardSessionUsage(sessionUsage, sessionTokenTotal, sessionCacheHitRateText);
   const capacityProviderId =
     providerId ??
     (usesCodexQuotaForm

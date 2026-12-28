@@ -10,10 +10,19 @@ const mediaLibrary = vi.hoisted(() => ({
   requestPermissionsAsync: vi.fn(),
   openSettings: vi.fn(),
 }));
+const foreground = vi.hoisted(() => ({
+  listeners: new Set<(state: string) => void>(),
+}));
 
 vi.mock('react-native', () => ({
   Linking: { openSettings: mediaLibrary.openSettings },
   Platform: { get OS() { return platform.os; } },
+}));
+vi.mock('@/platform/appForegroundState', () => ({
+  subscribeAppForegroundState: (listener: (state: string) => void) => {
+    foreground.listeners.add(listener);
+    return { remove: () => foreground.listeners.delete(listener) };
+  },
 }));
 vi.mock('expo-media-library', () => ({
   AssetField: {},
@@ -61,6 +70,7 @@ function failNextRead(call: 'getPermissionsAsync' | 'exeForMetadata') {
 
 beforeEach(() => {
   platform.os = 'ios';
+  foreground.listeners.clear();
   mediaLibrary.exeForMetadata.mockReset();
   mediaLibrary.getPermissionsAsync.mockReset();
   mediaLibrary.requestPermissionsAsync.mockReset();
@@ -70,10 +80,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  expect(foreground.listeners.size).toBe(0);
   expect(mediaLibrary.listeners.size).toBe(0);
 });
 
 const notifyLibraryChanged = () => act(async () => mediaLibrary.listeners.forEach((listener) => listener()));
+const returnToForeground = () => act(async () => foreground.listeners.forEach((listener) => listener('active')));
 
 describe('useContextSheetMediaAssets', () => {
   it.each([
@@ -378,6 +390,47 @@ describe('useContextSheetMediaAssets', () => {
     expect(mediaLibrary.openSettings).toHaveBeenCalledOnce();
     expect(mediaLibrary.requestPermissionsAsync).not.toHaveBeenCalled();
     expect(mediaLibrary.exeForMetadata).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['完全访问', { granted: true, accessPrivileges: 'all' }],
+    ['部分照片', { granted: true, accessPrivileges: 'limited' }],
+  ] as const)('去系统设置恢复%s后回到仍打开的面板，照片条立即显示照片', async (_label, permission) => {
+    mediaLibrary.getPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: false });
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    expect(result.current.status).toBe('denied');
+    await act(async () => { result.current.requestPermission(); });
+    expect(mediaLibrary.openSettings).toHaveBeenCalledOnce();
+
+    mediaLibrary.getPermissionsAsync.mockResolvedValue(permission);
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await returnToForeground();
+    expect(result.current.assets).toEqual(library);
+    expect(result.current.status).toBe('ready');
+    expect(mediaLibrary.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('系统授权弹窗关闭时回到前台，不打断正在等待的授权结果', async () => {
+    const denied = { granted: false, canAskAgain: false };
+    const canAsk = { granted: false, canAskAgain: true };
+    mediaLibrary.getPermissionsAsync.mockResolvedValueOnce(denied)
+      .mockResolvedValueOnce(canAsk)
+      .mockResolvedValueOnce(canAsk);
+    let answerPrompt!: (permission: { granted: boolean; accessPrivileges: string }) => void;
+    mediaLibrary.requestPermissionsAsync.mockReturnValueOnce(new Promise((resolve) => { answerPrompt = resolve; }));
+    const { result } = renderHook(() => useContextSheetMediaAssets({ enabled: true, kind: 'recent' }));
+    await act(async () => {});
+    expect(result.current.status).toBe('denied');
+    await act(async () => { result.current.requestPermission(); });
+    expect(mediaLibrary.requestPermissionsAsync).toHaveBeenCalledOnce();
+
+    await returnToForeground();
+    expect(mediaLibrary.exeForMetadata).not.toHaveBeenCalled();
+    mediaLibrary.exeForMetadata.mockResolvedValueOnce(found(library));
+    await act(async () => { answerPrompt({ granted: true, accessPrivileges: 'all' }); });
+    expect(result.current.status).toBe('ready');
+    expect(result.current.assets).toEqual(library);
   });
 
   it('切换读取类别后，旧照片条的权限回调不触发额外检查', async () => {

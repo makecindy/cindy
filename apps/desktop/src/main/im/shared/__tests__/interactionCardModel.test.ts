@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
+import { buildWecomTemplateCard, layoutTelegramCard, stripTelegramHtmlTags } from '@cindy/im';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
@@ -10,6 +11,7 @@ import {
 
 import { composeInteractionCard } from '../../../hook-control/interactions';
 import { ui } from '../../feishu/uiText';
+import { permissionOperationPreview } from '../autoReviewUnavailablePrompt';
 import { createCardBuilders } from '../cardBuilders';
 import {
   buildAskAnswerDecision,
@@ -383,8 +385,7 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(imDecisions).toEqual(hookDecisions);
 
     expect(hook.card.body).toContain('Bash');
-    expect(hook.card.body).toContain('echo ');
-    expect(hook.card.body.length).toBeLessThan(800);
+    expect(hook.card.body).toContain(`\n\`\`\`\n${PERMISSION_RICH.input.command}\n\`\`\``);
     expect(im.body).toContain('echo ');
     expect(im.body).not.toContain('"command"');
     expect(im.body!.length).toBeLessThan(1000);
@@ -451,6 +452,28 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
+  it('hides always-allow on IM and Hook cards for one-time ACP permission requests', () => {
+    const request: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'acp-permission-once',
+      metadata: {
+        permissionScope: 'once',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow', kind: 'allow_always' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(hook?.decisions.has('perm:always')).toBe(false);
+    expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
   it('offers always-allow only for Forge plugin install requests carrying the Forge suggestion', () => {
     const forgeRequest: PermissionRequest = {
       kind: 'permission',
@@ -493,6 +516,43 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(marketHook?.decisions.has('perm:always')).toBe(false);
   });
 
+  it('Forge 始终允许在 Hook 卡片使用持久授权措辞并说明作用范围', () => {
+    const forgeRequest: PermissionRequest = {
+      kind: 'permission',
+      requestId: 'req-plugin-forge-copy',
+      toolName: 'cindy.plugin.install',
+      input: { ghost_id: 'dev-tool', version: '1.1.0', operation: 'update', origin: 'forge' },
+      description: 'v1.1.0 · Locally developed plugin',
+      metadata: { hostOwnedConfirmation: 'plugin_install' },
+      suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    };
+    const hook = composeInteractionCard(forgeRequest)!;
+    expect(hook.card.buttons.map((button) => button.label)).toEqual(['允许一次', '始终允许', '拒绝']);
+    expect(hook.card.body).toContain('后续从同一目录更新此本地开发的插件时不再弹窗确认。');
+    expect(hook.decisions.get('perm:always')).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    });
+
+    const sessionRequest: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'req-perm-session-copy',
+      metadata: { permissionScope: 'session' },
+    };
+    expect(composeInteractionCard(sessionRequest)?.card.buttons.map((button) => button.label))
+      .toContain('本任务总是允许');
+    expect(composeInteractionCard(sessionRequest)?.card.body)
+      .not.toContain('后续从同一目录更新此本地开发的插件时不再弹窗确认。');
+
+    setMainLocale('en');
+    const englishHook = composeInteractionCard(forgeRequest)!;
+    expect(englishHook.card.buttons.map((button) => button.label))
+      .toEqual(['Allow once', 'Always allow', 'Deny']);
+    expect(englishHook.card.body)
+      .toContain('Skip future confirmation prompts when updating this locally developed plugin from the same folder.');
+  });
+
   it('安全默认: IM cancelPending 与 hook defaultDecision 同形(只有 reason 由渠道给)', async () => {
     const reason = 'turn_closed';
     for (const req of [ASK_NO_OPTIONS, PLAN_LONG, PERMISSION_RICH]) {
@@ -510,7 +570,7 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
       composeInteractionModel(PLAN_LONG).buildDefaultDecision('hook_interaction_timeout'),
     );
     const hookAsk = composeInteractionCard(ASK_NO_OPTIONS)!;
-    expect(hookAsk.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {} });
+    expect(hookAsk.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
   });
 
   it('授权卡收口(buildResolvedPermissionCard): 保留原始正文, 去按钮, 追加决策结果', () => {
@@ -604,4 +664,66 @@ it.each(['once', 'session'])('IM page permission scope %s preserves the existing
     suggestions: scope === 'session' ? [{ destination: 'session' }] : undefined };
   const card = cards.buildPermissionCard(request);
   expect(card.buttons?.some(button => button.id === 'permission:allow:always')).toBe(scope === 'session');
+});
+
+describe('权限卡写明没有显示完的内容', () => {
+  const request = (toolName: string, input: Record<string, unknown>): PermissionRequest =>
+    ({ kind: 'permission', requestId: 'req-long', toolName, input });
+  const changes = [
+    { path: 'README.md', kind: { type: 'update' }, diff: '+x'.repeat(2000) },
+    { path: '备份.sql', kind: { type: 'delete' }, diff: '-x' },
+  ];
+  const surfaces: Array<[string, (req: PermissionRequest) => string]> = [
+    ['按钮卡片', (req) => feishuCards.buildPermissionCard(req).body ?? ''],
+    ['纯文字', permissionOperationPreview],
+  ];
+
+  it.each(surfaces)('%s先列全文件再放改动', (_name, render) => {
+    const body = render(request('file_change', { changes }));
+    expect(body).toContain('共 2 个文件：\n修改 README.md\n删除 备份.sql\n\n修改 README.md\n+x');
+    expect(body).toMatch(/还有 \d+ 个字没有显示/);
+  });
+
+  it.each(surfaces)('%s对外部工具和未知工具的长参数写明剩余字数', (_name, render) => {
+    for (const toolName of ['mcp__db__run', 'custom_tool']) {
+      expect(render(request(toolName, { sql: 'x'.repeat(3000) }))).toMatch(/还有 2\d{3} 个字没有显示/);
+    }
+  });
+});
+
+describe('企业微信授权卡片原样显示命令', () => {
+  const build = (command: string) => {
+    const request: PermissionRequest = { kind: 'permission', requestId: 'req-wecom', toolName: 'Bash', input: { command } };
+    return buildWecomTemplateCard(cards.buildPermissionCard(request), 'card');
+  };
+
+  it.each([
+    'rm -rf **/dist/**',
+    'echo `cat token.txt`',
+    'python tools/__main__.py',
+    'echo "[完成]($(date))"',
+    'cat <<E\n```\n**a**\n```\nE',
+  ])('卡片上的命令与实际执行的一致 %#', (command) => {
+    expect(build(command).card.sub_title_text?.endsWith(`\n${command}`)).toBe(true);
+  });
+
+  it.each([
+    ['文字消息', `echo ${'x'.repeat(3000)} **end**`],
+    ['文件', `echo ${'x'.repeat(3000)} \`\`\` **end**`],
+  ])('卡片放不下时用%s给出完整命令', (_name, command) => {
+    const built = build(command);
+    expect(built.verbatimFileText ?? built.longBodyMarkdown).toContain(command);
+  });
+});
+
+describe('授权卡片完整、原样显示命令', () => {
+  it('点击后更新的卡片带着原来的命令, 并原样显示', () => {
+    const command = 'cat <<E\n```\n**a** `b`\n```\nE';
+    const card = cards.buildPermissionCard({ kind: 'permission', requestId: 'req-tg', toolName: 'Bash', input: { command } });
+    const resolved = cards.buildResolvedPermissionCard(card, 'Allowed');
+    expect(resolved.verbatim).toEqual({ text: command, full: command });
+    for (const spec of [card, resolved]) {
+      expect(stripTelegramHtmlTags(layoutTelegramCard(spec).html)).toContain(`\n${command}`);
+    }
+  });
 });

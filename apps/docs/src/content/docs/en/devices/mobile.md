@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
   - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/pages/TaskContent.ets"
+  - "apps/harmony/entry/src/main/ets/services/homeManagement.js"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
@@ -20,9 +22,11 @@ sources:
   - "apps/mobile/app/sessions/[sessionId].tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-terminal/**"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
@@ -47,12 +51,12 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-28
+verifiedRevision: c869ae4ed739730f71d0091dce8d5693b8a955d4
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
-2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
+2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. If the phone is already signed in, scanning with the system camera or opening the sign-in link asks before switching accounts. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
 3. Look for **Allow same-account devices to control this machine** in the desktop dialog. If it shows **Enable**, open it and turn on the permission.
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
 
@@ -61,6 +65,14 @@ If the computer is missing, check the account and edition on both devices and ma
 When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Paste multiple lines in a remote terminal
+
+Tap **Paste** in the shortcut bar on your phone. If the terminal has bracketed paste enabled, the text appears on the input line for you to review. Otherwise, your phone shows a preview. Tap **Cancel** to keep your draft or **Send** to send the text. Commands may run immediately when you send them.
+
+## What to do if Codex stops after repeated context compaction
+
+Tap **Error Details** to see the input size Codex reported. That number can’t tell you whether an external action went through. Before continuing, check the original session’s queued messages and the last step with a confirmed result. For orders or payments, check the service’s records first. Don’t resubmit while the status is unclear.
 
 ## Continue a voice conversation in CarPlay
 
@@ -89,9 +101,11 @@ Tap a task notification to open the task. Review any approval request in Cindy b
 
 ## Play a game from your computer on your phone
 
-Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
+Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads. On a slow connection the download keeps going, with the downloaded size and speed shown below the title. If the connection drops, the download continues once it is back.
 
 Games with a demo start playing automatically. Tap the game or **Play** to take over, then tap **For You** at the top to watch the demo again. For games without a demo, tap **Play** on the cover.
+
+To send a message without losing your place, tap the down arrow at the top right. The game pauses and **Keep playing** appears above the message box. Tap it to return to the same moment, or tap **×** beside it to end the session. Multiplayer rooms keep running while minimized. If you leave the task, stay in another app too long, or your phone reclaims the game page, the game starts over next time.
 
 Tap **×** at the top left to return to the Cindy card. After changing the code on your computer, tap the game title during the demo to open the details, then tap **Reload webpage**.
 
@@ -109,9 +123,15 @@ Rotating your phone during a video preview keeps your playback position. When yo
 
 ## Get and share files on your phone
 
-In a task or a companion chat, ask Cindy to send the PDFs. Pictures in the file list below the reply show a thumbnail. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
+In a task or a companion chat, ask Cindy to send the PDFs. In the file list below the reply, pictures show a thumbnail and most videos show a cover. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
 
-Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
+On phones and computers, the list shows the first five files. Expand it to see the rest. Cards link to the original file, including videos over 100 MB. Transfer and preview support depend on the connection and file format.
+
+On the same device, video and file cards share cached copies of the original. While the version is unchanged and the copy is still available, you can save a fully cached video or replay a downloaded one without downloading it again. Connections that support range requests can fetch just the missing parts.
+
+Tap the share icon beside a file to save or forward it. You can tap several files; they download one after another, each with its own progress. Tap the progress ring to cancel that file; tap again to continue from the part already downloaded. You can switch to another task while files download.
+
+For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
 If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
 

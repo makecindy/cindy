@@ -91,4 +91,23 @@ describe('newMakerWorktreeBranchPreferenceCache', () => {
       revision: 2,
     });
   });
+
+  it('keeps trailing-space POSIX repositories distinct from their trimmed sibling', () => {
+    const plain = applyNewMakerWorktreeBranchPreference({
+      baseRepo: '/tmp/repo',
+      sourceBranch: 'main',
+    });
+    const trailing = applyNewMakerWorktreeBranchPreference({
+      baseRepo: '/tmp/repo ',
+      sourceBranch: 'release/space',
+    });
+
+    expect(trailing).toEqual({
+      baseRepo: path.resolve('/tmp/repo '),
+      sourceBranch: 'release/space',
+      revision: 1,
+    });
+    expect(getNewMakerWorktreeBranchPreference('/tmp/repo')).toEqual(plain);
+    expect(getNewMakerWorktreeBranchPreference('/tmp/repo ')).toEqual(trailing);
+  });
 });

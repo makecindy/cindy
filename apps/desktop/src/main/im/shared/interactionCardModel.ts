@@ -122,7 +122,7 @@ export function attributeImQuestion(decision: InteractionDecision, isOwner?: boo
 }
 
 export function buildAskNoAnswerDecision(): InteractionDecision {
-  return { kind: 'ask_user_question', answers: {} };
+  return { kind: 'ask_user_question', answers: {}, dismissed: true };
 }
 
 export function buildAskAnswersDecision(answers: Record<string, string>): InteractionDecision {

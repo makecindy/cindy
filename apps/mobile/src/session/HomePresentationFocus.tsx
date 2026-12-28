@@ -17,7 +17,7 @@ function readNavigationFocused(navigation: React.ContextType<typeof NavigationCo
   return typeof navigation?.isFocused === 'function' ? navigation.isFocused() : true;
 }
 
-export function HomePresentationFocus({ active, children }: { active: boolean; children: ReactNode }) {
+export function HomePresentationFocus({ active, screenFocused, children }: { active: boolean; screenFocused?: boolean; children: ReactNode }) {
   const { NavigationContext } = ReactNavigation;
   const NavigationRouteContext = readNavigationExport<typeof NavigationRouteContextType>('NavigationRouteContext');
   const NavigationProvider = readNavigationExport<typeof NavigationProviderType>('NavigationProvider');
@@ -87,7 +87,7 @@ export function HomePresentationFocus({ active, children }: { active: boolean; c
     const type = active && readNavigationFocused(navigation) ? 'focus' : 'blur';
     for (const listener of [...listeners[type]]) listener({ type });
   }, [active, listeners, navigation]);
-  const effectiveFocused = active && routeFocused;
+  const effectiveFocused = active && (screenFocused ?? routeFocused);
   const focusedTree = typeof NavigationProvider === 'function'
     ? <NavigationProvider
         route={effectiveFocused ? FOCUSED_SENTINEL_ROUTE : UNFOCUSED_SENTINEL_ROUTE}

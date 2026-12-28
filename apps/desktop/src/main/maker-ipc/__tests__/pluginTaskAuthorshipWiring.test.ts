@@ -1,11 +1,10 @@
-import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
 import { TurnDispatchRejectedError, type Session } from '@cindy/maker-core';
 import { captureHostWakeRoute, createChannelTurnObserver, hostWakeTurnSource } from '../channelTurnSignal.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { readMessageSourcePlugin, readMessageSourcePluginRelay, sanitizeSourceName } from '@cindy/maker-shared/message-source';
-import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
+import { createSendToSessionInternal, createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -22,8 +21,6 @@ import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createOrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
-import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
-import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 
 const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
 const compile = (code: string) => ts.transpileModule(code, {
@@ -217,7 +214,7 @@ it('uses accepted plugin task text for Auto review and preserves it through queu
   const pluginStart = source.indexOf('      dispatch: async (pluginId, taskId, clientId, text');
   expect(pluginStart).toBeGreaterThan(0);
   const pluginDispatch = source.slice(pluginStart, source.indexOf('      inspect:', pluginStart));
-  expect(pluginDispatch).toContain('autoReviewUserText: text, forceQueue: true');
+  expect(pluginDispatch).toContain('{ autoReviewUserText: text }), forceQueue: true');
   const queues = [...dispatch.matchAll(/await enqueueSendToSessionMessage\(\{([\s\S]*?)\}\);/g)];
   expect(queues).toHaveLength(7);
   for (const call of queues) {
@@ -233,30 +230,14 @@ it.each(['codex', 'claude-code'] as const)(
       agentKind, model: 'm', permissionMode: 'auto', workingDir: '/answer',
     });
     const enqueue = vi.fn(async (params) => build(params));
-    const bindings = {
-      assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
-      sessionQueueOriginForDispatcher: () => undefined, readSenderIdentity: async () => ({}),
-      extractPlainText: (text: string) => text,
-      getDbClient: () => ({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) } }),
-      botSessionLinks: {}, eq: () => undefined, isShadowedCompanionSession: () => false,
-      isCompanionShadowed: () => false, assertReviewExternalInputAllowed: async () => {},
-      syncBotLanePermission: async () => {}, reconcileBotModelRoute: async () => {},
-      runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
-      modelChoiceStore: { read: async () => null },
+    const send = createSendToSessionInternal({
       maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind }) },
-      assertSessionNotRestarting: () => {}, withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(), withSendToSessionLockAndWake: (_id: string, run: () => Promise<unknown>, onReleased: () => void) => run().finally(onReleased), scheduledModelScope: { restoreBeforeSend: async () => {} },
       getSessionRowSnapshot: async () => ({ status: 'active', title: 'task', userSendAt: null,
         agentDeviceId: agentKind === 'claude-code' ? 'share:attachment-fixture' : undefined }),
-      isProviderShareAgentDeviceId,
-      canRecoverDirectSessionOrigin,
-      prepareDispatcherReply,
       inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn(), wakeSession: vi.fn() },
-      handoffProvisioningHolder: null,
       enqueueSendToSessionMessage: enqueue,
-    };
-    const start = source.indexOf('  async function sendToSessionInternal(params: {');
-    const end = source.indexOf('  const welcomeDispatchReceipts', start);
-    const send = new Function(...Object.keys(bindings), compile(source.slice(start, end) + '\nreturn sendToSessionInternal;'))(...Object.values(bindings));
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
+    });
     const image = { id: 'image', name: 'photo.png', path: '', ext: '.png', size: 4,
       category: 'image', mimeType: 'image/png', url: 'cindy-media://blobs/photo.png' };
     const base = { targetSessionId: 'task', clientId: 'plugin-task:image', message: '', forceQueue: agentKind === 'codex',
