@@ -1,4 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+  isSharedTaskPeer,
+  type LinkAcceptPayload,
+} from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
@@ -11,6 +16,8 @@ const MAX_PERSISTED_LOCKS = 64;
 const PROBE_CLIENT_ID = '__cindy_edit_lock_probe__';
 const PROBE_CLIENT_ID_ALT = '__cindy_edit_lock_probe_alt__';
 const PROBE_INVALID_LOCK_ID = '!';
+
+export type QueueEditLockPeerOpen = (deviceId: string) => Promise<Pick<LinkAcceptPayload, 'capabilities'>>;
 
 interface RemoteEdit {
   owner: MobileAuthOwnerGeneration;
@@ -39,7 +46,8 @@ interface PendingUnlock extends RemoteEdit {
 
 interface RecoveryContext {
   readyGeneration: (deviceId: string) => string | undefined;
-  invoke: RemoteInvoke;
+  invoke?: RemoteInvoke;
+  openLink?: QueueEditLockPeerOpen;
 }
 
 const pending = new WeakMap<MobileAuthOwnerGeneration, Set<PendingUnlock>>();
@@ -222,14 +230,30 @@ function isIdScopedEditLockSupportedError(error: unknown): boolean {
   return formatted.includes('INVALID_PARAMS') && formatted.includes('Invalid queue edit lock id');
 }
 
-async function supportsIdScopedEditLock(edit: RemoteEdit, clientId: string): Promise<boolean> {
+type IdScopedEditLockSupport = 'supported' | 'unsupported' | 'defer';
+
+async function checkIdScopedEditLockSupport(
+  edit: RemoteEdit,
+  clientId: string,
+  openLink?: QueueEditLockPeerOpen,
+): Promise<IdScopedEditLockSupport> {
   if (!isMobileAuthOwnerCurrent(edit.owner)) throw new Error('OWNER_CHANGED');
+  if (openLink) {
+    const accepted = await openLink(edit.deviceId);
+    if (!isMobileAuthOwnerCurrent(edit.owner)) throw new Error('OWNER_CHANGED');
+    if (accepted?.capabilities?.includes(DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1)) {
+      return 'supported';
+    }
+    if (isSharedTaskPeer(edit.deviceId)) return 'unsupported';
+  } else if (isSharedTaskPeer(edit.deviceId)) {
+    return 'defer';
+  }
   const probeClientId = clientId === PROBE_CLIENT_ID ? PROBE_CLIENT_ID_ALT : PROBE_CLIENT_ID;
   try {
     await edit.input.setEditLock(edit.sessionId, probeClientId, false, PROBE_INVALID_LOCK_ID);
-    return false;
+    return 'unsupported';
   } catch (error) {
-    if (isIdScopedEditLockSupportedError(error)) return true;
+    if (isIdScopedEditLockSupportedError(error)) return 'supported';
     throw error;
   }
 }
@@ -241,11 +265,17 @@ async function retry(unlock: PendingUnlock, entries: Set<PendingUnlock>) {
   }
   unlock.inFlight = true;
   try {
-    const latest = unlock.useLatestInvoke ? latestRecovery.get(unlock.owner) : undefined;
-    const target = latest ? { ...unlock, input: createRecoveryInput(unlock.deviceId, latest.invoke) } : unlock;
+    const latest = latestRecovery.get(unlock.owner);
+    const target = unlock.useLatestInvoke && latest?.invoke
+      ? { ...unlock, input: createRecoveryInput(unlock.deviceId, latest.invoke) }
+      : unlock;
     if (!unlock.verified) {
-      const supported = await supportsIdScopedEditLock(target, unlock.clientId);
-      if (!supported) {
+      const support = await checkIdScopedEditLockSupport(target, unlock.clientId, latest?.openLink);
+      if (support === 'defer') {
+        unlock.lastGeneration = undefined;
+        return;
+      }
+      if (support === 'unsupported') {
         entries.delete(unlock);
         void removePersistedQueueEditLock(unlock.owner.accountKey, persistedLockKey(unlock));
         return;
@@ -299,7 +329,7 @@ function hydratePersistedUnlocks(owner: MobileAuthOwnerGeneration): void {
     if (map.size === 0) return;
     const owned = ownedInGeneration.get(owner);
     const latest = latestRecovery.get(owner);
-    if (!latest) return;
+    if (!latest?.invoke) return;
     const entries = pending.get(owner) ?? new Set<PendingUnlock>();
     const existingKeys = new Set<string>();
     for (const entry of entries) existingKeys.add(persistedLockKey(entry));
@@ -335,11 +365,17 @@ function hydratePersistedUnlocks(owner: MobileAuthOwnerGeneration): void {
 export function recoverQueueEditUnlocks(
   readyGeneration: (deviceId: string) => string | undefined,
   invoke?: RemoteInvoke,
+  openLink?: QueueEditLockPeerOpen,
 ): void {
   const owner = getMobileAuthOwner();
-  if (invoke && owner.accountKey) {
-    latestRecovery.set(owner, { readyGeneration, invoke });
-    hydratePersistedUnlocks(owner);
+  if (owner.accountKey && (invoke || openLink)) {
+    const prev = latestRecovery.get(owner);
+    latestRecovery.set(owner, {
+      readyGeneration,
+      invoke: invoke ?? prev?.invoke,
+      openLink: openLink ?? prev?.openLink,
+    });
+    if (invoke) hydratePersistedUnlocks(owner);
   }
   const entries = pending.get(owner);
   if (!entries) return;

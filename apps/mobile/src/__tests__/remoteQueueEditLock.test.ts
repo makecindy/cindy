@@ -21,6 +21,12 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+import {
+  DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+  SHARED_TASK_CAPABILITY,
+  sharedTaskGuestPeer,
+} from '@cindy/device-link';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { buildQueueRowPresentation } from '@/session/inputProjection';
@@ -416,4 +422,149 @@ it.each(['offline-exit', 'restart'])('never replays an unacknowledged lock onto 
   expect([...f.held.keys()]).toEqual(['q1']);
   const unlockCallsForRow = f.calls.filter(call => call[3] === 'q1' && call[4] === false && call[5]);
   expect(unlockCallsForRow).toHaveLength(mode === 'offline-exit' ? 1 : 0);
+});
+
+it.each(['offline-exit', 'restart'])('recovers an unacknowledged lock on an ID-capable shared-task peer on %s', async mode => {
+  setMobileAuthOwner('editor');
+  const peer = sharedTaskGuestPeer('shared-1', 'member-1', 'mac');
+  const held = new Map<string, string>();
+  const calls: unknown[][] = [];
+  let offline = false;
+  let loseReply = true;
+  const invoke = async (device: string, channel: string, args: unknown[]) => {
+    const [session, row, locked, options] = args as [string, string, boolean, { editLockId?: string } | undefined];
+    calls.push([device, channel, ...args]);
+    if (offline) throw new Error('DEVICE_OFFLINE');
+    if (row !== 'q1') throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
+    const editLockId = options?.editLockId;
+    if (editLockId !== undefined && !/^[a-zA-Z0-9_-]{1,128}$/.test(editLockId)) {
+      throw new Error('[INVALID_PARAMS] Invalid queue edit lock id');
+    }
+    if (locked) held.set(editLockId ?? '', row);
+    else held.delete(editLockId ?? '');
+    if (loseReply) {
+      loseReply = false;
+      throw new Error('INVOKE_TIMEOUT');
+    }
+    return {
+      sessionId: session,
+      pendingQueue: [{ clientId: 'q1', text: 'q1' }],
+      queueEditLocks: [...held.values()],
+      ...(locked && editLockId ? { editLockId } : {}),
+    };
+  };
+  const openLink = vi.fn(async () => {
+    if (offline) throw new Error('DEVICE_OFFLINE');
+    return {
+      capabilities: [
+        DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+        SHARED_TASK_CAPABILITY,
+        DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+      ],
+    };
+  });
+  const { input } = createMobileMakerTransport({ deviceId: peer, invoke: invoke as RemoteInvoke });
+  const first = acquireQueueEditLock(
+    null,
+    'q1',
+    createRemoteQueueEditLock({
+      owner: getMobileAuthOwner(),
+      deviceId: peer,
+      sessionId: 'task',
+      input,
+      editLockId: 'shared-lost-ack',
+      onError: vi.fn(),
+    }),
+  );
+  await expect(first.ready).rejects.toThrow('INVOKE_TIMEOUT');
+  expect([...held.keys()]).toEqual(['shared-lost-ack']);
+
+  if (mode === 'offline-exit') {
+    offline = true;
+    await expect(releaseQueueEditLockAfter(first, null)).rejects.toThrow('DEVICE_OFFLINE');
+    offline = false;
+    recoverQueueEditUnlocks(device => device === peer ? 'online' : undefined, invoke as RemoteInvoke, openLink);
+  } else {
+    // reset-modules: simulate cold start recovery from AsyncStorage
+    vi.resetModules();
+    const auth = await import('@/auth/authOwnerGeneration');
+    const lockModule = await import('@/session/remoteQueueEditLock');
+    auth.setMobileAuthOwner('editor');
+    lockModule.recoverQueueEditUnlocks(device => device === peer ? 'restarted-online' : undefined, invoke as RemoteInvoke, openLink);
+  }
+
+  await vi.waitFor(() => {
+    expect(held.size).toBe(0);
+  });
+  expect(openLink).toHaveBeenCalledWith(peer);
+  expect(calls.some(call => call[3] !== 'q1')).toBe(false);
+  expect(calls.at(-1)).toEqual([peer, 'maker:input:set-edit-lock', 'task', 'q1', false, { editLockId: 'shared-lost-ack' }]);
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+});
+
+it.each(['offline-exit', 'restart'])('never replays an unacknowledged lock on a legacy shared-task peer on %s', async mode => {
+  setMobileAuthOwner('editor');
+  const peer = sharedTaskGuestPeer('shared-1', 'member-1', 'mac');
+  const held = new Map<string, string>();
+  const calls: unknown[][] = [];
+  let offline = true;
+  const invoke = async (device: string, channel: string, args: unknown[]) => {
+    const [session, row, locked] = args as [string, string, boolean];
+    calls.push([device, channel, ...args]);
+    if (offline) throw new Error('DEVICE_OFFLINE');
+    if (row !== 'q1') throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
+    if (locked) held.set(row, row);
+    else held.delete(row);
+    return {
+      sessionId: session,
+      pendingQueue: [{ clientId: 'q1', text: 'q1' }],
+      queueEditLocks: [...held.values()],
+    };
+  };
+  const openLink = vi.fn(async () => ({
+    capabilities: [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, SHARED_TASK_CAPABILITY],
+  }));
+  const { input } = createMobileMakerTransport({ deviceId: peer, invoke: invoke as RemoteInvoke });
+  const failed = acquireQueueEditLock(
+    null,
+    'q1',
+    createRemoteQueueEditLock({
+      owner: getMobileAuthOwner(),
+      deviceId: peer,
+      sessionId: 'task',
+      input,
+      editLockId: 'shared-legacy',
+      onError: vi.fn(),
+    }),
+  );
+  await expect(failed.ready).rejects.toThrow('DEVICE_OFFLINE');
+
+  if (mode === 'offline-exit') {
+    await expect(releaseQueueEditLockAfter(failed, null)).rejects.toThrow('DEVICE_OFFLINE');
+  }
+
+  offline = false;
+  held.set('q1', 'q1');
+
+  if (mode === 'restart') {
+    // reset-modules: simulate cold start recovery from AsyncStorage
+    vi.resetModules();
+    const auth = await import('@/auth/authOwnerGeneration');
+    const lockModule = await import('@/session/remoteQueueEditLock');
+    auth.setMobileAuthOwner('editor');
+    lockModule.recoverQueueEditUnlocks(device => device === peer ? 'restarted-online' : undefined, invoke as RemoteInvoke, openLink);
+  } else {
+    recoverQueueEditUnlocks(device => device === peer ? 'online' : undefined, invoke as RemoteInvoke, openLink);
+  }
+
+  await vi.waitFor(() => {
+    expect(storage.size).toBe(0);
+  });
+  expect(openLink).toHaveBeenCalledWith(peer);
+  expect([...held.keys()]).toEqual(['q1']);
+  expect(calls.some(call => call[3] !== 'q1')).toBe(false);
+  const unlockCalls = calls.filter(call => call[4] === false);
+  expect(unlockCalls).toHaveLength(mode === 'offline-exit' ? 1 : 0);
 });

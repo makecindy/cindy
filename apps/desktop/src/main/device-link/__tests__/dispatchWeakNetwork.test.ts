@@ -22,6 +22,7 @@ import {
   SHARED_TASK_CAPABILITY,
   DeviceLinkError,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
@@ -1742,7 +1743,13 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     expect(client.sendLinkAccept).not.toHaveBeenCalled();
     __testing.handleLinkOpen(client as never, peer, 'new', payload);
     await Promise.resolve();
-    expect(client.sendLinkAccept).toHaveBeenCalledWith(peer, 'new', expect.anything());
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(peer, 'new', expect.objectContaining({
+      capabilities: expect.arrayContaining([
+        DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+        SHARED_TASK_CAPABILITY,
+        DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+      ]),
+    }));
     rejectOld(new Error('old network failure'));
     await Promise.resolve(); await Promise.resolve();
     expect(client.closeLink).not.toHaveBeenCalled();
@@ -1754,7 +1761,11 @@ describe('[1] link-accept 发送失败的有限重试', () => {
     __testing.setActiveClient(client as never);
     __testing.handleLinkOpen(client as never, 'ctrl-a', 'open-1', undefined);
     expect(client.sendLinkAccept).toHaveBeenCalledWith('ctrl-a', 'open-1', expect.objectContaining({
-      capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+      capabilities: expect.arrayContaining([
+        DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+        DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
+        CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
+      ]),
     }));
   });
 
