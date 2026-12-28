@@ -2844,6 +2844,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   }, current: originalRuntimeCurrent });
   selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
   resumeCompanionInvitations();
+  if (localOwner) startupResume.start();
 }
 
 function projectWorktreeProtected(id: string) {
@@ -3636,9 +3637,11 @@ const startupResume = createStartupResumeCore(hostStartupResumePorts({
     fetch: (url, init) => hostOutbound.outboundFetch(url, init),
     log: (message, fields) => hostLog.info(message, fields),
   }),
-  profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  profileDir, version: layout.version,
+  isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
   isDeclared: () => startupResumeDeclared,
-  canStart: () => startupQueuedResumeRunner !== null && deviceLink !== null && runtime.state === 'ready',
+  isReady: () => startupQueuedResumeRunner !== null && runtime.state === 'ready',
+  hasDeviceLink: () => deviceLink !== null,
   companionShadow: hostCompanionShadow,
   async waitForCompanionShadow() {
     const companion = companionAssembly?.runtime();

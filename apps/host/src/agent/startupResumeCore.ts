@@ -1,11 +1,12 @@
 import '../../../desktop/src/main/maker-ipc/usageLimitAutoResume.ts';
 import { randomUUID } from 'node:crypto';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.ts';
+import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { listInterruptedResumeCandidateRows } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.ts';
 import { listInterruptedPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { botSessionInputBlockReason, isShadowedCompanionSession } from '../../../desktop/src/main/maker-ipc/botSessionInputGuard.ts';
 import { readInterruptedTurnAutoResumeSettingsFrom } from '../../../desktop/src/main/maker-host/interruptedTurnAutoResumeSettingsCore.ts';
+import { consumeUpdateResume } from '../../../desktop/src/main/maker-host/startupInterruptedResume.ts';
 import {
   STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS,
   StartupAutoContinuePending,
@@ -57,10 +58,12 @@ export interface StartupResumeCorePorts {
 export interface HostStartupResumeSources {
   dispatcher: StartupResumeDispatcher | null;
   profileDir: string;
+  version: string;
   isHeld(): boolean;
   holdGeneration(): number;
   isDeclared(): boolean;
-  canStart(): boolean;
+  isReady(): boolean;
+  hasDeviceLink(): boolean;
   companionShadow(): ((botId: string) => boolean) | null;
   waitForCompanionShadow(): Promise<((botId: string) => boolean) | null>;
   publish(event: { type: 'session_changed'; sessionId: string; patch: Record<string, unknown> }): void;
@@ -112,15 +115,34 @@ export async function listHostInterruptedCandidates(
 }
 
 export function hostStartupResumePorts(sources: HostStartupResumeSources): StartupResumeCorePorts {
+  const autoResumeEnabled = () => readInterruptedTurnAutoResumeSettingsFrom(sources.profileDir).enabled;
+  let update: ReturnType<typeof consumeUpdateResume> | undefined;
+  let updateScope: string | null = null;
+  const resumesAfterUpdate = (): boolean => {
+    if (update === undefined) {
+      if (!sources.isDeclared() || sources.isHeld()) return false;
+      const requested = consumeUpdateResume(sources.profileDir, sources.version);
+      update = autoResumeEnabled() ? null : requested;
+    }
+    if (update === null) return false;
+    const { dataOwnerId } = getActiveAppSession();
+    const scope = activeOwnerScopeKey();
+    if (updateScope === null && update.isRecent()) {
+      if (dataOwnerId === null) return false;
+      if (dataOwnerId === update.ownerId) updateScope = scope;
+    }
+    if (updateScope !== scope) update = null;
+    return update !== null;
+  };
   return {
     dispatcher: sources.dispatcher,
     scope: () => activeOwnerScopeKey(),
     db: () => getCurrentDbClientSnapshot()?.client ?? null,
     isHeld: () => sources.isHeld(),
     holdGeneration: () => sources.holdGeneration(),
-    isEnabled: () => readInterruptedTurnAutoResumeSettingsFrom(sources.profileDir).enabled,
+    isEnabled: () => resumesAfterUpdate() || autoResumeEnabled(),
     isDeclared: () => sources.isDeclared(),
-    canStart: () => sources.canStart(),
+    canStart: () => sources.isReady() && (sources.hasDeviceLink() || getActiveAppSession().mode === 'local'),
     listCandidates: () => listHostInterruptedCandidates(sources.companionShadow()),
     async listStartupCandidates(group, isCurrent) {
       if (group === 'ordinary') return listHostInterruptedCandidates(null, group);
