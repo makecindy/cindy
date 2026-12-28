@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
+import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport, type AgentEvent, type Maker, type Session } from '@cindy/maker-core';
+import type { Schedule } from '@cindy/maker-scheduler';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
@@ -32,7 +33,11 @@ import {
   createCanApplyAutomaticRuntimeSelection,
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
-import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
+import {
+  createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
+} from '../sessionRuntimeSelectionApply.js';
+import { MakerScheduleRunner, type SchedulerRunnerRuntime } from '../../scheduler-host/runner.js';
+import { ScheduledModelSelectionApplyError } from '../scheduledModelSelection.js';
 import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
@@ -157,6 +162,7 @@ async function selectPoolModel(
   }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
   return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
+    releaseRuntime: () => { active = undefined; },
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
       { source: 'user', configStaged }),
@@ -254,13 +260,206 @@ describe('local Codex subscription changes before send', () => {
 });
 
 describe('Pi model changes under the session lock', () => {
+  async function scheduledPiSession(providerId = 'openai') {
+    const f = await selectPoolModel('hot', 'local');
+    const { id, model, contextWindow } = f.row;
+    f.row.providerId = providerId;
+    setSessionProvider(id, providerId);
+    f.row.contextTokens = 237_500;
+    f.live.previewModelSwitch.mockResolvedValue({ action: 'hot', targetContextWindow: contextWindow, windowVerified: true, reason: '' });
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...f.row, clearedAt: null }),
+      getLiveSession: f.getSession, closeSession: f.closeSession, log: f.log,
+      drainPersistQueue: async () => {}, listMessages: vi.fn(), findLatestRebuildMeta: vi.fn(),
+      withCloseSuppressed: async (_id, fn) => fn(), commitRebuild: vi.fn(),
+      setPendingHandoff: vi.fn(), replayUserMessage: vi.fn(),
+    });
+    f.prepareModelWindowSwitch.mockImplementation(rollover.prepareModelWindowSwitch);
+    const refresh = (overrides: Partial<InternalRuntimeSelectionOptions> = {}) =>
+      f.select(id, model, providerId, undefined, undefined, {
+        ...piModelSelectionUnderLockOptions({ model, providerId }, {
+          source: 'agent', refreshPiConfiguration: true, routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+        }),
+        ...overrides,
+      });
+    return { ...f, refresh };
+  }
+
+  it.each([
+    { entry: 'direct', cold: false }, { entry: 'queued', cold: false },
+    { entry: 'direct', cold: true }, { entry: 'queued', cold: true },
+  ])('dispatches repeated $entry runs following the Pi route across 90% usage (cold: $cold)', async ({ entry, cold }) => {
+    const f = await scheduledPiSession();
+    const { id, model, providerId, contextWindow } = f.row;
+    const listeners = new Set<(event: AgentEvent) => void>();
+    const send = vi.fn<Session['send']>(async (_message, options) => {
+      await options?.onAccepted?.();
+      await options?.resolveAutoReviewUserIntent?.();
+      options?.onDispatching?.();
+      for (const listener of listeners) listener({ type: 'done', data: {}, source: 'pi', turnOrigin: options?.origin });
+      return { accepted: true };
+    });
+    Object.assign(f.live, {
+      send, workDir: '/fixture', getStatus: () => 'active', hasStartedClosing: () => false,
+      stablePermissionModeState: { mode: 'ask' }, stablePlanModeState: { enabled: false },
+      onEvent: (listener: (event: AgentEvent) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    const runner = new MakerScheduleRunner({
+      maker: {
+        getSession: f.getSession, getSessionMeta: async () => ({ ...f.row, workDir: '/fixture' }),
+        createSession: async () => f.live, isSessionAlive: () => !!f.getSession(),
+        listActiveSessions: () => f.getSession() ? [f.live] : [],
+        getCapabilities: () => ({ availableModels: [] }), recyclePiRuntimeIfResourcesDrifted: async () => false,
+      } as unknown as Maker,
+      getDb: () => ({ update: () => ({ set: () => ({ where: vi.fn() }) }) }) as never,
+      notifier: { notify: vi.fn() }, logger: { ...f.log, error: vi.fn() },
+      applyPiModelSelectionUnderLock: async (sid, nextModel, nextProvider, previous, options) => {
+        const result = await f.select(sid, nextModel, nextProvider, undefined, undefined,
+          piModelSelectionUnderLockOptions(previous, options));
+        if (result.contextWindowConfirmationRequired || result.superseded) {
+          throw new ScheduledModelSelectionApplyError({ model: nextModel, providerId: nextProvider },
+            result.superseded ? 'superseded' : 'context-window-confirmation');
+        }
+        return { status: result.deferred ? 'deferred' : 'applied' };
+      },
+      schedulerQueue: entry === 'queued' ? {
+        isSessionBusy: () => true, hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: vi.fn(),
+        enqueuePrompt: async request => {
+          if (cold) f.releaseRuntime();
+          await request.onPreparing?.();
+          await request.onAccepted({ permissionMode: 'ask', planMode: false });
+          await send(request.text, { origin: request.origin });
+          return { clientId: request.origin.runId };
+        },
+      } : undefined,
+    }, {
+      getSessionRowSnapshot: async () => f.row, getSessionFsSnapshot: async () => ({ permissionMode: 'ask', planModeEnabled: false }),
+      restoreScheduledTarget: vi.fn(), isSessionInTurn: () => false, wireSessionToIpc: vi.fn(), noteSilentStopUserSend: vi.fn(),
+      createMessage: vi.fn(), touchUserSendInDb: vi.fn(async () => {}), agentHandoffPending: { peek: async () => null },
+    } as unknown as SchedulerRunnerRuntime);
+    const schedule: Schedule = {
+      id: 'follow-pi', targetSessionId: id, name: 'Follow Pi', prompt: 'Continue', jobType: 'prompt',
+      agentKind: 'pi', source: 'user', kind: 'cron', cronExpr: '* * * * *', timezone: 'UTC',
+      recurring: true, manual: false, workspaceKind: 'project', workingDir: '', useWorktree: false,
+      notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+    };
+    for (const [index, tokens] of [224_999, 225_000, 237_500, 237_500].entries()) {
+      f.row.contextTokens = tokens;
+      if (cold && entry === 'direct') f.releaseRuntime();
+      await expect(runner.fire(schedule, {
+        runId: `run-${index}`, firedAt: Date.now(), signal: new AbortController().signal,
+      }), `dispatch at ${tokens}/${contextWindow}`).resolves.toMatchObject({ sessionId: id });
+      expect(f.live.setModel).toHaveBeenCalledTimes(index + 1);
+      expect(f.live.setModel).toHaveBeenLastCalledWith(model, expect.objectContaining({ providerId }));
+      expect(send).toHaveBeenCalledTimes(index + 1);
+      expect(f.live.setModel.mock.invocationCallOrder[index]).toBeLessThan(send.mock.invocationCallOrder[index]!);
+      expect(f.row.sdkSessionId).toBe('native-history');
+    }
+    expect(f.rehydrate).toHaveBeenCalledTimes(cold ? 4 : 0);
+    expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['smaller', 'unverified', 'rebuild', 'provider', 'non-scheduler'] as const)(
+    'keeps Pi confirmation for refresh scenario %s', async scenario => {
+      const f = await scheduledPiSession();
+      const targetContextWindow = scenario === 'smaller' ? 200_000 : f.row.contextWindow;
+      f.live.previewModelSwitch.mockResolvedValue({
+        action: scenario === 'rebuild' ? 'rebuild' : 'hot',
+        targetContextWindow, windowVerified: scenario !== 'unverified' && scenario !== 'rebuild', reason: '',
+      });
+      const result = await f.refresh({
+        ...(scenario === 'provider' ? { previousPiRoute: { model: current, providerId: 'other' } } : {}),
+        ...(scenario === 'non-scheduler' ? { routeChangeAttribution: undefined } : {}),
+      });
+      expect(result).toMatchObject({
+        contextWindowConfirmationRequired: targetContextWindow, contextTokensForConfirmation: f.row.contextTokens,
+      });
+      expect(f.live.setModel).not.toHaveBeenCalled();
+      expect(f.closeSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { concurrentStart: false, finalWindow: 200_000 },
+    { concurrentStart: true, finalWindow: 200_000 },
+    { concurrentStart: true, finalWindow: 0 },
+  ])('checks the final Pi window $finalWindow after a verified refresh (concurrent start: $concurrentStart)', async ({
+    concurrentStart, finalWindow,
+  }) => {
+    const f = await scheduledPiSession();
+    if (concurrentStart) {
+      f.releaseRuntime();
+      const start = f.rehydrate.getMockImplementation()!;
+      f.rehydrate.mockImplementationOnce(async () => {
+        await start();
+        throw new ColdPiRehydrationError('bootstrap-failed', 'another start won the race');
+      });
+    }
+    f.live.setModel.mockImplementationOnce(async () => {
+      f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow: finalWindow });
+    });
+    if (finalWindow) {
+      await expect(f.refresh()).resolves.toMatchObject({ contextWindowConfirmationRequired: finalWindow });
+    } else {
+      await expect(f.refresh()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    }
+    expect(f.rehydrate).toHaveBeenCalledTimes(concurrentStart ? 1 : 0);
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.closeSession).toHaveBeenCalledOnce();
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it.each([true, false])('checks the restored Pi window when live usage is initially zero (verified: %s)', async windowVerified => {
+    const f = await scheduledPiSession();
+    f.releaseRuntime();
+    f.live.getUsageSnapshot = () => ({ contextTokens: 0, contextWindow: f.row.contextWindow });
+    f.live.previewModelSwitch.mockResolvedValue({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified, reason: '',
+    });
+    const result = await f.refresh();
+    expect(f.rehydrate).toHaveBeenCalledOnce();
+    expect(result.contextWindowConfirmationRequired).toBe(windowVerified ? undefined : f.row.contextWindow);
+    expect(f.live.setModel).toHaveBeenCalledTimes(windowVerified ? 1 : 0);
+    expect(f.closeSession).toHaveBeenCalledTimes(windowVerified ? 0 : 1);
+    expect(f.row.sdkSessionId).toBe('native-history');
+  });
+
+  it('stops before retiring Pi when a scheduled refresh becomes a rebuild at apply', async () => {
+    const f = await scheduledPiSession();
+    f.live.previewModelSwitch.mockResolvedValueOnce({
+      action: 'hot', targetContextWindow: f.row.contextWindow, windowVerified: true, reason: '',
+    }).mockResolvedValue({ action: 'rebuild', targetContextWindow: 200_000, windowVerified: false, reason: '' });
+    await expect(f.refresh()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['ssh', 'scoped'])('keeps the %s Pi route outside the local scheduler exception', async origin => {
+    const f = await scheduledPiSession('remote-pi');
+    if (origin === 'ssh') Object.assign(f.row, { remoteHostId: 'ssh-host' });
+    await expect(f.refresh(origin === 'ssh' ? {} : { deviceLinkModelSelectionOrigin: 'scoped' }))
+      .rejects.toMatchObject({ code: 'MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED' });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+  });
+
+  it('honors a saved Pi route override even when the live route already matches', async () => {
+    const f = await scheduledPiSession();
+    f.prepareModelWindowSwitch.mockResolvedValueOnce('not-needed');
+    await f.refresh({ applyingUnattendedSelection: true });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id,
+      expect.objectContaining({ confirmedTargetPressure: true, recheckTargetPressure: true }));
+  });
+
   it.each([
     { options: { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
       routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } }, by: 'scheduler', reason: 'scheduled' },
     { options: { refreshPiConfiguration: true, source: 'agent' }, by: 'agent', reason: 'pi-config-refresh' },
     { options: {}, by: 'user', reason: 'explicit' },
   ] as const)('records the committed route for $by', async ({ options, by, reason }) => {
-    const { piModelSelectionUnderLockOptions } = await import('../sessionRuntimeSelectionApply.js');
     const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
     const { select, row, live } = await selectPoolModel('hot');
     const previousRoute = { model: current, providerId: 'openai' };
