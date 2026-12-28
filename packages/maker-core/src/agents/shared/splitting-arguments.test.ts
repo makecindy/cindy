@@ -150,6 +150,88 @@ describe('包装命令交给 shell 的整条文字', () => {
   });
 });
 
+describe('选项结束之后的参数', () => {
+  it.each([
+    'sort --', 'sort -r --', 'sort -k 2 --', 'sort -k2 --', 'sort --key=2 --', 'sort in.txt --', "sort -t ' ' --",
+    'rg --', 'rg foo --', "rg -n 'a$' --", 'rg -e foo --', 'rg -t ts foo --', 'ag foo --', 'ag -C 2 foo --',
+    'tree --', 'tree -L 2 --', 'file --', 'file -b --', 'base64 --', 'base64 -d --', 'sed -n -- 1,5p', 'sed -n 1,5p --',
+    'timeout 5 sort --', 'flock lock.txt sort --', 'watch -x sort --', 'LC_ALL=$LANG sort --', 'env -- sort --',
+  ])('%s 后面只会当作输入,保持直接放行', (command) => {
+    for (const operand of ['$FILE', '$FILE $OTHER', '"$@"', '${FILE}', 'src/$FILE', '{a,-x}', '$FILE 2>/dev/null', '$FILE | head -5']) {
+      expect(classifyShellCommand(`${command} ${operand}`, roots, opts), operand).toBe('auto-approve');
+      expect(classifyShellCommand(`(pwd && ${command} ${operand})`, roots, opts), operand).toBe('auto-approve');
+    }
+  });
+
+  it.each([
+    'uniq --', 'uniq -f 1 --', 'find --', 'find . -name --', 'date --', 'ps --', 'yq . --', 'curl -s --', 'gh pr view --',
+    'sort -k --', 'sort -t --', 'sort --key --', 'sort -rk --', 'rg -e --', 'rg -g --', 'rg foo -A --', 'ag -G --',
+    'tree -L --', 'tree -P --', 'file -m --', 'base64 -i --', 'base64 -di --', 'base64 -w --',
+    'sort $OTHER --', 'sort "$OTHER" --', 'sort -k $OTHER --', 'sort $HOME --', 'sort * --', 'sort {a,b} --', 'sort $OTHER -- --',
+    'sort -k 2>/dev/null --', 'sort -k <<<x --', "sort $'a' --", 'sort --$OTHER', 'sort --"$OTHER"', 'sort "-- "', 'sort \\ --',
+    'git log --decorate-refs --', 'git log --grep --', 'git log -S --', 'git log -n --', 'git log --unknown --', 'git --namespace -- log',
+    'git log "$OTHER" --', 'git remote --', 'git reflog --', 'git branch --list --', 'git tag -l --', 'git cat-file -p --',
+    'env -- sort', 'env -u sort -- sort', 'flock -- lock.txt sort', 'timeout $OTHER sort --', 'watch sort --', 'watch -- sort',
+    "watch 'sort' --", 'sed -n --', 'sed -nE --', 'awk -l x', 'awk --include x',
+  ])('%s 不能确定后面都是输入时送审', (command) => {
+    for (const operand of ['$FILE', '$FILE $OTHER']) {
+      expect(classifyShellCommand(`${command} ${operand}`, roots, opts), operand).not.toBe('auto-approve');
+      expect(isReadOnlyShellInspectionCommand(`${command} ${operand}`, roots, opts), operand).toBe(false);
+    }
+  });
+
+  it('包装命令交给 shell 的文字里同样适用', () => {
+    expect(classifyShellCommand("watch 'sort -- $FILE'", roots, opts)).toBe('auto-approve');
+    expect(classifyShellCommand('flock lock.txt -c "sort -- \\$FILE"', roots, opts)).toBe('auto-approve');
+    for (const command of ['watch "sort -- $FILE"', 'watch sort -- "$FILE"', "watch 'sort -k -- $FILE'", "watch 'uniq -- $FILE'"]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
+  });
+
+  it('交给 shell 的文字含多条命令时逐条判断', () => {
+    for (const text of ['sort -- $FILE | head -5', 'sort -- $FILE; sort -r -- $FILE', 'ls && sort "$FILE"', 'sort a.txt; ls $FILE']) {
+      const literal = text.replaceAll('$FILE', 'a.txt');
+      expect(classifyShellCommand(`watch '${text}'`, roots, opts), text).toBe(classifyShellCommand(`watch '${literal}'`, roots, opts));
+    }
+    for (const text of ['sort -- $FILE; uniq $FILE', 'ls; sort $FILE', 'cat a.txt | uniq $FILE', 'sort $FILE; sort -- $FILE', 'ls; env sort $FILE']) {
+      expect(classifyShellCommand(`watch '${text}'`, roots, opts), text).toBe('prompt');
+    }
+  });
+
+  it('引号里的文字不算前面变量名的一部分', () => {
+    for (const command of ['sort "$HOME"$X', 'sort f$H"OME"', 'sort $H""OME', 'sort $H\\OME', "sort $H'OME'", 'sort $H\\\n"OME"', 'sort {a,\\\n"-r"}']) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
+    for (const command of ['sort $HOME"$FILE"', "sort $HOME'/a b'", 'sort $HO\\\nME/a.txt', 'sort a"$FILE"']) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+  });
+
+  it('命令替换仍按里面的命令审核', () => {
+    for (const command of ['sort -- $(ls)', 'sort -- `ls`', 'git log -- $(git ls-files)', 'sort -- ${FILE:-a}', 'sort -- "$(ls)"']) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+      expect(isReadOnlyShellInspectionCommand(command, roots, opts), command).toBe(false);
+    }
+    for (const command of ['sort -- $(sudo id)', 'sort -- `sudo id`', "awk '{print}' $(sudo id)"]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
+    }
+  });
+
+  it('awk 的脚本之后不再解析选项', () => {
+    for (const command of [
+      "awk '{print $1}' $FILE", "awk -F, '{print $1}' $FILE", "awk -F ',' -v n=1 '{print n}' $FILE", "awk -- '{print}' $FILE",
+    ]) {
+      expect(isReadOnlyShellInspectionCommand(command, roots, opts), command).toBe(true);
+    }
+    for (const command of [
+      'awk $FILE', "awk $FILE '{print}'", "awk -v n=$FILE '{print n}' a.txt", "awk -F $FILE '{print}' a.txt", "awk -v \"n=$FILE\" '{print}' $FILE",
+      "awk -v '{print}' $FILE",
+    ]) {
+      expect(isReadOnlyShellInspectionCommand(command, roots, opts), command).toBe(false);
+    }
+  });
+});
+
 describe('参数展开不会多出选项时保持直接放行', () => {
   it.each([
     'ls "$HOME/x"', 'cat "$FILE"', 'ls $HOME/x', 'grep foo $HOME/a.txt', 'cat $FILE', 'grep $PATTERN notes.txt',

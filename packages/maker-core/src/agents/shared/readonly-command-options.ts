@@ -297,14 +297,15 @@ const BRACES_ADD_OPTION = /(?:^|\s)\{(?=\S*(?:,|\.\.))(?:\S*(?:[{,}]|\.\.))?-/;
 const SYMBOL_RANGE = /\{(?!\w\.\.\w\})\S\.\.\S\}/;
 
 function markQuotedText(segment: string): string {
-  return segment.replace(QUOTED_TEXT, (span) => {
-    if (span === '\\\n') return '';
-    if (span.startsWith("$'")) return '-';
-    if (span.startsWith('\\')) return span.slice(1).replace(/[$`{},\s]/, '_');
+  const joined = segment.replace(QUOTED_TEXT, (span) => span === '\\\n' ? '' : span);
+  return joined.replace(QUOTED_TEXT, (span, offset: number) => {
+    const boundary = /\w/.test(joined[offset - 1] ?? '') ? ':' : '';
+    if (span.startsWith("$'")) return `${boundary}-`;
+    if (span.startsWith('\\')) return boundary + span.slice(1).replace(/[$`{},\s]/, '_');
     const text = span.slice(span.startsWith('$') ? 2 : 1, -1);
-    return span.startsWith("'")
+    return boundary + (span.startsWith("'")
       ? text.replace(/[$`{},\s]/g, '_')
-      : text.replace(/\\[\s\S]|\$(?![@=])|[`{},\s]/g, '_');
+      : text.replace(/\\[\s\S]|\$(?![@=])|[`{},\s]/g, '_'));
   });
 }
 
@@ -429,6 +430,27 @@ function scanArguments(
     operands,
     operandIsLast: firstOperandIndex < 0 || firstOperandIndex === args.length - 1,
   };
+}
+
+const INPUT_ONLY_AFTER_OPTIONS: ReadonlySet<string> = new Set(['sort', 'rg', 'ag', 'tree', 'file', 'base64']);
+const UNKNOWN_OPTION = '--unknown-option';
+
+export function argumentsBeforeInputs(bin: string, args: readonly string[]): number | null {
+  if (/^[gmn]?awk$/.test(bin)) {
+    let index = 0;
+    while (args[index] !== '--' && looksLikeOption(args[index] ?? '')) {
+      index += /^(?:-[Fv]|--field-separator|--assign)$/.test(args[index]!) ? 2 : 1;
+    }
+    return index + (args[index] === '--' ? 2 : 1);
+  }
+  const marker = args.indexOf('--');
+  if (marker < 0) return null;
+  const before = args.slice(0, marker);
+  if (bin === 'sed') return before.every((arg) => !looksLikeOption(arg) || /^-[nEr]+$/.test(arg)) ? marker + 1 : null;
+  const spec = INPUT_ONLY_AFTER_OPTIONS.has(bin) ? READONLY_COMMAND_OPTIONS.get(bin) : undefined;
+  if (!spec || (bin === 'base64' && before.some((arg) => /^-\w*i/.test(arg)))) return null;
+  const endsOptions = scanArguments(spec, [...before, '--', UNKNOWN_OPTION]) !== null;
+  return endsOptions && scanArguments(spec, [...before, UNKNOWN_OPTION]) === null ? marker + 1 : null;
 }
 
 function findExpressionIsReadOnly(rawArgs: readonly string[]): boolean {

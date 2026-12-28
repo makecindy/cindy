@@ -17,6 +17,7 @@ import {
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
 import {
+  argumentsBeforeInputs,
   expansionMayAddOptions,
   readonlyCommandArgumentsAreSafe,
   scanCurlGetOptions,
@@ -3507,11 +3508,31 @@ function quotedShellText(word: string): string | undefined {
   return text === undefined || /[#\n]/.test(text) ? undefined : text;
 }
 
+const LITERAL_TEXT = /\\[\s\S]|(?<!\$)'[^']*'|(?<!\$)"(?:[^"\\$`]|\\[\s\S])*"/g;
+
+function expansionsAreInputs(segment: string, commandTokens: readonly string[]): boolean {
+  const words = segment.replace(/(?:\s+[)}]+)+\s*$/, '').match(SHELL_WORDS) ?? [];
+  const start = words.length - commandTokens.length + 1;
+  const count = argumentsBeforeInputs(executableName(commandTokens[0]!), commandTokens.slice(1));
+  if (start < 1 || count === null) return false;
+  const before = words.slice(0, start + count);
+  const firstWord = before.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+  return before.slice(firstWord).every((word) => !/[$`*?[{<>]/.test(word.replace(LITERAL_TEXT, '')))
+    && before.slice(start).every((word, index) => tokenize(word)[0] === commandTokens[index + 1]);
+}
+
+function argumentsMayGainOptions(segment: string, commandTokens: readonly string[]): boolean {
+  return expansionMayAddOptions(executableName(commandTokens[0] ?? ''), segment)
+    && !expansionsAreInputs(segment, commandTokens);
+}
+
+type RescannedText = { text: string; exact: boolean };
+
 function textRescannedByShell(
   segment: string,
   rawTokens: readonly string[],
   commandTokens: readonly string[],
-): string | null {
+): RescannedText | null {
   let current = stripShellControlTokens([...rawTokens]);
   let texts = 0;
   let joinsArguments = false;
@@ -3532,7 +3553,9 @@ function textRescannedByShell(
     : undefined;
   const wrapsLaterCommand = /[;&|]/.test(text ?? '')
     && tokenize(text ?? '').some((token) => RESCANNING_WRAPPERS.has(executableName(token)));
-  return text !== undefined && !wrapsLaterCommand ? text : commandTokens.join(' ').replace(/['"\\]/g, '');
+  return text !== undefined && !wrapsLaterCommand
+    ? { text, exact: true }
+    : { text: commandTokens.join(' ').replace(/['"\\]/g, ''), exact: false };
 }
 
 function classifyShellSegment(
@@ -3575,8 +3598,12 @@ function classifyShellSegment(
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
-  const rescannedText = textRescannedByShell(segment, rawTokens, tokens);
-  if ([segment, rescannedText ?? ''].some((text) => expansionMayAddOptions(bin, text))) return 'prompt';
+  if (argumentsMayGainOptions(segment, tokens)) return 'prompt';
+  const rescanned = textRescannedByShell(segment, rawTokens, tokens);
+  if (rescanned?.exact
+    ? splitTopLevelSegments(rescanned.text).some((part) =>
+      argumentsMayGainOptions(part, unwrapCommand(tokenize(part)).tokens))
+    : rescanned && expansionMayAddOptions(bin, rescanned.text)) return 'prompt';
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
@@ -5375,7 +5402,7 @@ function isReadOnlyShellReading(
     }
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
-    if (expansionMayAddOptions(bin, cleanedSegment)) return false;
+    if (argumentsMayGainOptions(cleanedSegment, tokens)) return false;
     const segmentOpts: ReadOnlyShellInspectionOptions = {
       ...opts,
       cwd: unwrapped.cwd,
