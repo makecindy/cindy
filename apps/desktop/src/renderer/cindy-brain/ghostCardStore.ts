@@ -2,6 +2,7 @@ import { parseRemoteResourceChangedPayload, REMOTE_RESOURCE_CHANGED_CHANNEL } fr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { withRemoteCardMedia } from './remoteCardMedia';
 import { GHOST_CARD_SPAWN_SEP, ghostCardRootCallId } from '../../shared/ghost';
 import { extractIpcError } from '../../shared/ipcError';
 import { isGhostCardPendingLocking, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
@@ -554,12 +555,13 @@ function readRemoteCard(deviceId: string, sessionId: string, callId: string): Pr
     if (card) {
       remoteRetryAt.delete(callId);
       remoteUnread.delete(callId);
+      const html = withRemoteCardMedia(card.html, deviceId);
       setReady(callId, {
         status: 'ready',
         ghostId: card.ghostId,
         sessionId,
-        html: card.html,
-        height: current?.status === 'ready' && current.html === card.html ? current.height : card.height,
+        html,
+        height: current?.status === 'ready' && current.html === html ? current.height : card.height,
         remote: { deviceId, sessionId, revision: card.revision, externalLinks: card.externalLinks, ...(card.mailUpload ? { mailUpload: true } : {}),
           ...(card.pending !== undefined ? { pending: card.pending } : {}) },
       });

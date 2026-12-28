@@ -18,6 +18,7 @@ import { getToastSnapshot, toast } from '@/lib/toast';
 import { __resetGhostCardStoreForTest, ensureRemoteCard, getGhostCardEntry, ensureSessionCards, retainRemoteCardSession } from '../ghostCardStore';
 import { __resetGhostCardActionsForTest, answerRemoteCardConfirm, dispatchGhostCardAction, getRemoteCardPrompt } from '../ghostCardActions';
 import { readRemoteCardIdentity } from '../useRemoteCardIdentity';
+import { parseRemoteMediaUrl, rewriteToRemoteMedia, toRemoteMediaPreviewUrl } from '../../../shared/remoteMediaUrl';
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const route = { agentKind: 'cc' as const, providerId: 'anthropic', model: 'm', effort: 'low', fastMode: false };
@@ -103,6 +104,23 @@ describe('remote plugin cards', () => {
     expect(api.ghosts.getRemoteCard).toHaveBeenCalledTimes(5);
     expect(getGhostCardEntry('a')).toEqual({ status: 'missing' });
     expect(getGhostCardEntry('b')).toEqual({ status: 'missing' });
+  });
+
+  it('loads pictures and sound of a remote card from the task computer', async () => {
+    const { api } = stubApi();
+    const image = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const audio = `cindy-media://blobs/${'b'.repeat(64)}.mp3`;
+    api.ghosts.getRemoteCard.mockResolvedValue({ card: { ghostId: 'xd-mivo', height: 120, revision: 'rev', externalLinks: false,
+      html: `<div style="background:url(&quot;${image}&quot;)"><img src="${image}" alt=""/><div data-ghost-audio="${audio}"></div><p>${image}</p></div>` } });
+    retainRemoteCardSession('host', 'session');
+    ensureRemoteCard('host', 'session', 'call');
+    await flush();
+    const entry = getGhostCardEntry('call');
+    const html = entry?.status === 'ready' ? entry.html : '';
+    const remoteImage = toRemoteMediaPreviewUrl(rewriteToRemoteMedia(image, 'host'));
+    expect(html).toBe(`<div style="background:url(&quot;${remoteImage}&quot;)"><img src="${remoteImage}" alt=""/>`
+      + `<div data-ghost-audio="${rewriteToRemoteMedia(audio, 'host')}"></div><p>${image}</p></div>`);
+    expect(parseRemoteMediaUrl(remoteImage)).toEqual({ origin: { kind: 'device', deviceId: 'host' }, origUrl: image });
   });
 
   it('preserves an offline remote card and its action owner under cache pressure', async () => {

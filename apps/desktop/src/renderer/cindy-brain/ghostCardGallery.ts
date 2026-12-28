@@ -1,6 +1,7 @@
 import { ghostCardRootCallId } from '../../shared/ghost';
 import type { GhostCardEntry, GhostCardSnapshot } from './ghostCardStore';
 import type { GalleryImage } from '@/components/chat/ImageGalleryContext';
+import { parseRemoteMediaUrl, stripRemoteMediaPreview } from '../../shared/remoteMediaUrl';
 
 const CINDY_MEDIA_IMAGE_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.(?:png|jpe?g|gif|webp)$/;
 
@@ -12,7 +13,7 @@ export function getGhostCardGalleryImages(cardDocument: Document): HTMLImageElem
   return [...cardDocument.querySelectorAll<HTMLImageElement>('img[src]')].filter((img) => {
     const src = img.getAttribute('src')?.trim() ?? '';
     return (
-      CINDY_MEDIA_IMAGE_RE.test(src) &&
+      CINDY_MEDIA_IMAGE_RE.test(parseRemoteMediaUrl(src)?.origUrl ?? src) &&
       !img.closest('[data-ghost-action], [data-ghost-link]') &&
       !img.dataset.ghostModel
     );
@@ -21,7 +22,7 @@ export function getGhostCardGalleryImages(cardDocument: Document): HTMLImageElem
 
 export function extractGhostCardGallerySrcs(html: string): string[] {
   const cardDocument = new DOMParser().parseFromString(html, 'text/html');
-  return getGhostCardGalleryImages(cardDocument).map((img) => img.getAttribute('src')!.trim());
+  return getGhostCardGalleryImages(cardDocument).map((img) => stripRemoteMediaPreview(img.getAttribute('src')!.trim()));
 }
 
 export function ghostCardGalleryId(callId: string, imageIndex: number): string {

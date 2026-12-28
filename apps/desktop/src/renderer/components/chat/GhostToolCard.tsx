@@ -56,6 +56,8 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurr
 import { applyGhostCardBusyVisual, clearGhostCardBusyMarks } from '@/cindy-brain/ghostCardBusy';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
+import { retryRemoteCardImage } from '@/cindy-brain/remoteCardMedia';
+import { isRemoteMediaUrl, stripRemoteMediaPreview } from '@/../shared/remoteMediaUrl';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
 import { useGhostCardThemeVars } from '@/cindy-brain/useGhostCardThemeVars';
 import { alignFrameWithGate } from '@/lib/hiddenAnimationGate';
@@ -120,7 +122,7 @@ function buildCardSrcDoc(sanitizedHtml: string, themeVars: string): string {
   return [
     '<!doctype html><html><head>',
     '<meta charset="utf-8">',
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src cindy-media:; style-src \'unsafe-inline\'">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src cindy-media: cindy-remote-media:; style-src \'unsafe-inline\'">',
     themeVars ? `<style>${themeVars}</style>` : '',
     readGhostCardForm(sanitizedHtml) ? '<style>[data-ghost-form]{display:none}</style>' : '',
     readMailCard(sanitizedHtml) ? `<style>
@@ -612,6 +614,7 @@ function GhostCardCanvas({
       };
       const onContextMenu = (e: MouseEvent): void => {
         e.preventDefault();
+        if (isRemoteMediaUrl(url)) return;
         const f = iframeRef.current?.getBoundingClientRect();
         if (!f) return;
         iframeRef.current?.blur();
@@ -716,7 +719,7 @@ function GhostCardCanvas({
     }
     fillPrStatus(doc);
     fillGhostCardIcons(doc);
-    const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"]');
+    const imgs = doc.querySelectorAll<HTMLImageElement>('img[src^="cindy-media://"], img[src^="cindy-remote-media://"]');
     imgs.forEach((img) => {
       if (!img.closest('[data-ghost-action], [data-ghost-link]')) {
         img.style.cursor = 'pointer';
@@ -743,7 +746,7 @@ function GhostCardCanvas({
         }
         const index = getGhostCardGalleryImages(img.ownerDocument).indexOf(img);
         setLightbox({
-          src: img.src,
+          src: stripRemoteMediaPreview(img.src),
           galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
         });
       });
@@ -752,17 +755,18 @@ function GhostCardCanvas({
         const f = iframeRef.current?.getBoundingClientRect();
         if (!f) return;
         iframeRef.current?.blur();
-        setImgMenu({ x: f.left + e.clientX, y: f.top + e.clientY, src: img.src });
+        setImgMenu({ x: f.left + e.clientX, y: f.top + e.clientY, src: stripRemoteMediaPreview(img.src) });
       });
       img.addEventListener('load', measureHeight);
       img.addEventListener('error', measureHeight);
+      retryRemoteCardImage(img);
     });
     const audioSlots = doc.querySelectorAll<HTMLElement>('div[data-ghost-audio]');
     const presentAudioUrls = new Set<string>();
     const presentAudioSlots = new Map<HTMLElement, string>();
     audioSlots.forEach((slot) => {
       const url = slot.dataset.ghostAudio ?? '';
-      if (!url.startsWith('cindy-media://')) return;
+      if (!url.startsWith('cindy-media://') && !isRemoteMediaUrl(url)) return;
       presentAudioUrls.add(url);
       presentAudioSlots.set(slot, url);
       bindAudioSlot(slot, url);
@@ -1208,10 +1212,12 @@ function GhostCardCanvas({
               <Copy className="mr-2 h-4 w-4" />
               {t('chat.media.copyImage')}
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void revealMenuImage()}>
-              <FolderOpen className="mr-2 h-4 w-4" />
-              {t('chat.media.revealImage')}
-            </DropdownMenuItem>
+            {isRemoteMediaUrl(imgMenu.src) ? null : (
+              <DropdownMenuItem onClick={() => void revealMenuImage()}>
+                <FolderOpen className="mr-2 h-4 w-4" />
+                {t('chat.media.revealImage')}
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
