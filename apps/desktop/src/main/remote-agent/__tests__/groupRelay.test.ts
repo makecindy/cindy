@@ -4901,6 +4901,13 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
     sameAccount: true,
   };
 
+  const OPENAI_MEMBER_STUDIO: GroupRelayMember = {
+    memberKey: 'device:studio:openai',
+    agentDeviceId: 'studio',
+    providerId: 'openai',
+    sameAccount: true,
+  };
+
   it('resolves subscription provider kind for OpenAI, Anthropic, created pools, and skips non-subscription providers', async () => {
     expect(subscriptionProviderForMember('openai', 'codex')).toBe('openai');
     expect(subscriptionProviderForMember('openai-sub-deadbeef', 'codex')).toBe('openai');
@@ -5039,14 +5046,22 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
     },
   );
 
-  it.each(['removed-default', 'removed-secondary'] as const)(
-    'offers and redeems relayed same-device Codex switch on cold resume failure (%s)',
+  it.each(['removed-default', 'removed-secondary', 'paused-at-offer', 'paused-at-redemption', 'paused-and-disabled'] as const)(
+    'checks relayed Codex switch eligibility on cold resume failure (%s)',
     async (mode) => {
-      const canSwitchMemberAccount = vi.fn(async () => true);
+      let miniAllowed = true;
+      let probes = 0;
+      const canSwitchMemberAccount = vi.fn(async () => {
+        probes++;
+        if (mode === 'paused-at-offer' || mode === 'paused-and-disabled'
+          || (mode === 'paused-at-redemption' && probes === 2)) miniAllowed = false;
+        return true;
+      });
       const candidate = { kind: 'member', ...OPENAI_MEMBER_MINI } as const;
       const env = setup({
         plans: [candidate],
         canSwitchMemberAccount,
+        isMemberAllowed: (_id, key) => key !== OPENAI_MEMBER_MINI.memberKey || miniAllowed,
         owner: { resolveProvider: async () => 'openai' },
         mini: {
           beforeStart: async ({ options }) => {
@@ -5059,6 +5074,7 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
           },
         },
       });
+      if (mode === 'paused-and-disabled') env.relay.isSwitchMemberCurrent = () => miniAllowed;
       try {
         const first = await openAsGuest(
           env,
@@ -5069,7 +5085,8 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
           'codex',
         );
         await first.client.close('close', 'navigation');
-        env.relay.plan.mockResolvedValue(candidate);
+        env.relay.plan.mockImplementation(async ({ exclude }) => exclude.has(OPENAI_MEMBER_MINI.memberKey)
+          ? { kind: 'member' as const, ...OPENAI_MEMBER_STUDIO } : candidate);
 
         let token: string | undefined;
         await expect(openAsGuest(
@@ -5084,6 +5101,11 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
           'codex',
         )).rejects.toThrow(mode === 'removed-default' ? 'Subscription account was removed' : 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
 
+        if (mode === 'paused-and-disabled') {
+          expect(canSwitchMemberAccount).toHaveBeenCalledOnce();
+          expect(token).toBeUndefined();
+          return;
+        }
         expect(token).toEqual(expect.stringMatching(/^relay-resume_/));
         expect(canSwitchMemberAccount).toHaveBeenCalledWith({
           member: OPENAI_MEMBER_MINI,
@@ -5107,6 +5129,12 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
         );
         try {
           await replacement.client.call('send', [{ type: 'user', content: 'continue on account 2' }]);
+          if (mode === 'paused-at-offer' || mode === 'paused-at-redemption') {
+            expect(probes).toBe(mode === 'paused-at-offer' ? 1 : 2);
+            expect(env.memberStarted.mini).toHaveLength(1);
+            expect(env.memberStarted.studio[0]?.sends).toEqual([{ type: 'user', content: 'continue on account 2' }]);
+            return;
+          }
           expect(env.memberStarted.mini).toHaveLength(2);
           expect(env.memberStarted.mini[1]?.sends).toEqual([{ type: 'user', content: 'continue on account 2' }]);
         } finally {
@@ -5184,12 +5212,6 @@ describe('OpenAI removed-account relay and local switch recovery', () => {
   });
 
   it('falls back to cross-member planning when the source member is paused while its account probe awaits', async () => {
-    const OPENAI_MEMBER_STUDIO: GroupRelayMember = {
-      memberKey: 'device:studio:openai',
-      agentDeviceId: 'studio',
-      providerId: 'openai',
-      sameAccount: true,
-    };
     let miniAllowed = true;
     const canSwitchMemberAccount = vi.fn(async () => {
       miniAllowed = false;

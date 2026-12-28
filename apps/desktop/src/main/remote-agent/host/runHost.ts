@@ -3254,7 +3254,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   function relayResumeSwitchAllowed(controller: string, sessionId: string, replacement: RelayResumeSwitch): boolean {
     return !replacement.superseded && !disposed && deps.isOwnerCurrent(replacement.owner) && deps.isControllerAuthorized(controller)
       && !deps.directGuestExecution?.sessionDelegated(controller, sessionId)
-      && deps.groupRelay?.isSwitchMemberCurrent?.(replacement.providerId, replacement.member) === true
+      && (deps.groupRelay?.isSwitchMemberCurrent?.(replacement.providerId, replacement.member) === true
+        || deps.groupRelay?.isMemberAllowed?.(replacement.providerId, replacement.member.memberKey) === false)
       && deps.providerAccess?.isAllowed(replacement.providerId, controller, replacement.model, sessionId) === true;
   }
 
@@ -3274,16 +3275,19 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       && relayResumeSwitchAllowed(controller, sessionId, replacement);
     if (!isCurrent()) return null;
     const quotaFailure = failure.code === 'SUBSCRIPTION_ACCOUNT_LIMITED';
-    if (quotaFailure && !relayDeps.noteStartFailure(providerId, member, failure.message, model)) return null;
+    const sourceUnavailable = () => relayDeps.isMemberAllowed?.(providerId, member.memberKey) === false;
+    if (quotaFailure && !sourceUnavailable() && !relayDeps.noteStartFailure(providerId, member, failure.message, model)) return null;
     const activeRound = groupSwitchRounds.get(roundKey);
     if (activeRound?.relayResumeSwitch && now() - activeRound.at <= GROUP_SWITCH_ROUND_MS) return null;
     const exclude = noteGroupSwitchTried(run, member);
     const round = groupSwitchRounds.get(roundKey)!;
     const candidate = await planGroupReplacement(relayDeps, { kind, model, providerId, exclude }, {
       controller, isCurrent, sameDevice: relayedAccountReplacement(controller, sessionId, replacement),
-      beforeOtherMembers: () => quotaFailure || relayDeps.noteStartFailure(providerId, member, failure, model),
+      beforeOtherMembers: () => quotaFailure || sourceUnavailable() || relayDeps.noteStartFailure(providerId, member, failure, model),
     });
-    const candidateCurrent = isCurrent() && groupSwitchRounds.get(roundKey) === round && !round.relayResumeSwitch;
+    const target = candidate?.kind === 'member' ? candidate : candidate?.kind === 'local' ? localGroupMember(providerId) : null;
+    const candidateCurrent = isCurrent() && groupSwitchRounds.get(roundKey) === round && !round.relayResumeSwitch
+      && (!target || relayDeps.isSwitchMemberCurrent?.(providerId, target, reshareKeyForGuest(controller)) === true);
     if (!candidateCurrent || !(candidate?.kind === 'member' || (candidate?.kind === 'local' && deps.isAgentAvailable(kind)))) {
       if (trace) {
         trace.target = 'none';
