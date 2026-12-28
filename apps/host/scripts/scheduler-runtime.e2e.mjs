@@ -475,6 +475,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     readStoredSessionContextWindowBudget: async () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
+    readProviderGroupBinding: () => null, readProviderGroup: () => null,
     log: logger,
   });
   hostScheduler = createHostScheduler({

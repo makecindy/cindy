@@ -12,6 +12,7 @@ import type { PeerLinks } from '@cindy/agent-net';
 import { createPluginTaskReviewResolver } from '../pluginTaskReviewContext.js';
 import { createPluginTargetReviewLoader } from '../../cindy-brain/pluginTargetReview.js';
 import { buildAutoPermissionReviewPrompt, createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../../maker-host/autoReviewAskText.js';
 import { appendAutoReviewUserIntent, normalizeAutoReviewUserIntent, resolveAutoReviewDecision, toolAutoReviewAction, withAutoReviewContext } from '../../../../../../packages/maker-core/src/agents/shared/auto-review-decision.js';
 import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput, type OrcaWorkerApprovalContext } from '../orcaWorkerApprovalContext.js';
 import { createOrcaLeadReviewContext } from '../orcaLeadReviewContext.js';
@@ -20,6 +21,8 @@ import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthori
 import type { CurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { readWorkerAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
+
+const hostAskText = createAutoReviewAskText((key) => key);
 
 type Provenance = { clientId: string; autoResume?: boolean; retrySourceClientId?: string; authoredText?: string; delegatedRequest?: unknown };
 type Resolve = (request: AutoReviewRequest) => Promise<AutoReviewRequest>;
@@ -440,6 +443,7 @@ it('gives both Auto reviewers the verified catalog for the exact remote Worker r
     const f = catalogFixture(launcher);
     await f.queryThroughMcp();
     const review = createAutoPermissionReviewer({
+      hostAskText,
       logger: { debug() {}, info() {}, warn() {} },
       async requestText(_request, prompt) {
         const [instructions, evidence] = prompt.split('\n<review_input>\n');

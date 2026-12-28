@@ -360,7 +360,8 @@ type VoiceInputModelSelectionResultData = {
       | 'custom-asr-config-missing'
       | 'custom-asr-key-missing'
       | 'custom-asr-provider-unavailable'
-      | 'codex-realtime-unsupported';
+      | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
   };
   customAsrApiKeyConfigured: boolean;
   customAsrReusableProviders?: Array<{
@@ -746,6 +747,7 @@ interface SchemaDriftWarningPayload {
 interface OrcaTeamRecord {
   id: string;
   leadSessionId: string;
+  localWorkerCleanupConfirmed?: true;
   status: 'active' | 'completed' | 'cancelled' | 'failed';
   workerPermissionMode: 'auto' | 'bypassPermissions';
   completedAt: string | null;
@@ -2057,6 +2059,8 @@ interface ElectronAPI {
     recommendations: (pluginIds?: string[]) => Promise<import('../shared/pluginMarket').PluginMarketItem[]>;
     snapshot: () => Promise<import('../shared/pluginMarket').PluginMarketSnapshot>;
     detail: (pluginId: string, options?: { includeReadme?: boolean; includeUpdates?: boolean }) => Promise<import('../shared/pluginMarket').PluginMarketDetail>;
+    organizationPreviews: (ids: string[]) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview[]>;
+    publicSharePreview: (url: string) => Promise<import('@cindy/maker-shared/botGroupChat').GroupPluginPreview | null>;
     prepareShare: (pluginId: string, options?: import('../shared/share').ShareOptions) => Promise<import('../shared/share').ShareContent>;
     prepareLocalShare: (instanceId: string, operationId: string, options: import('../shared/share').ShareOptions, expected: import('../shared/share').LocalPluginShareBinding, uploadConfirmed: boolean) => Promise<import('../shared/share').SharePreparation>;
     localShareDetail: (snapshotId: string) => Promise<import('@cindy/plugin-protocol').LocalPluginShareSnapshot>;
@@ -2173,7 +2177,8 @@ interface ElectronAPI {
         | 'custom-asr-config-missing'
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable'
-        | 'codex-realtime-unsupported';
+        | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -2188,7 +2193,8 @@ interface ElectronAPI {
         | 'custom-asr-config-missing'
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable'
-        | 'codex-realtime-unsupported';
+        | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     getOverlayStartChecks?: () => Promise<{
@@ -2524,6 +2530,7 @@ interface ElectronAPI {
    * 弹出窗口自身(sidebarWindowPreload)另有 getAssignment / 握手 / mergeBack 等。
    */
   sidebarTabWindow: {
+    groupPluginShare?: Pick<ElectronAPI['pluginMarket'], 'query' | 'organizationPreviews' | 'publicSharePreview' | 'prepareShare'>;
     navigateGroupTopic?: (
       tabId: string,
       target: import('../shared/sidebarTabWindow').SidebarGroupTopicNavigation,
@@ -2599,6 +2606,8 @@ interface ElectronAPI {
     selectSoundFile: () => Promise<{ ok: true; path: string | null; name: string | null }>;
     onSessionActivity: (cb: (list: AgentIslandSessionActivity[]) => void) => () => void;
     listRestoredAwaitingQuestions?: () => Promise<string[]>;
+    listRestoredQuestionCards?: (sessionId: string, options?: { verify?: boolean }) => Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null>;
+    dismissRestoredQuestions?: (sessionId: string, batch: string) => Promise<boolean>;
     onRestoredAwaitingQuestionsChanged?: (cb: () => void) => () => void;
   };
 
@@ -5402,7 +5411,9 @@ interface ElectronAPI {
   worktreeCleanupCandidatesV3?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest & { refreshSizes?: boolean; sizesStale?: boolean; cacheOnly?: boolean; viewId?: string } & import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
   worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
   worktreeCandidateSize?: (request: import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSizeRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null>;
+  worktreeCurrentSizeV2?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null>;
   worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
+  worktreeUnmergedStatus?: (request: import('../shared/worktreeUnmerged').WorktreeUnmergedStatusRequest) => Promise<import('../shared/worktreeUnmerged').WorktreeUnmergedStatusResponse>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
   worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
@@ -5433,6 +5444,12 @@ interface ElectronAPI {
       }
     | { state: 'gone'; worktreePath: string }
   >;
+  worktreeBaseStatus?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus>;
+  worktreeRefreshBase?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult>;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
     snapshotApplied?: boolean;
@@ -7652,7 +7669,7 @@ interface ElectronAPI {
       enqueue: (
         sessionId: string,
         item: import('../shared/agentInputQueue').AgentInputQueuedMessage,
-        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; restoredQuestion?: boolean },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       compact: (
         sessionId: string,
@@ -7666,6 +7683,7 @@ interface ElectronAPI {
           removeFromQueue?: boolean;
           touchUserSend?: boolean;
           expectedClearBoundaryMs?: number | null;
+          restoredQuestion?: boolean;
         },
       ) => Promise<boolean>;
       stop: (

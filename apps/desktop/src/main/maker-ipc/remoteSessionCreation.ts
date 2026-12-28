@@ -77,7 +77,7 @@ export function createRemoteSessionExecutionResolver(deps: {
         model: resolved.config.model,
         providerId: resolved.config.providerId ?? null,
         effort: resolved.config.effort ?? null,
-        fastMode: false,
+        fastMode: resolved.config.fastMode,
         agentDeviceId: deviceId,
         ...(resolved.config.permissionMode ? { permissionMode: resolved.config.permissionMode } : {}),
       };
@@ -210,7 +210,7 @@ export function createRemoteSessionOpener(deps: {
           model: route.model,
           providerId: route.providerId,
           effort: (route.effort ?? null) as RemoteSessionCreated['effort'],
-          fastMode: route.agentKind === 'acp' ? false : (input.fast ?? route.fastMode ?? false),
+          fastMode: input.fast ?? route.fastMode ?? false,
           agentDeviceId: route.agentDeviceId ?? null,
         };
       } else {
@@ -278,7 +278,9 @@ export function createRemoteSessionOpener(deps: {
             agentKind: execution.agentKind === 'claude-code' ? 'cc' : execution.agentKind,
             model: execution.model, providerId: execution.providerId,
             agentDeviceId: execution.agentDeviceId ?? null,
-            effort: execution.effort ?? '', fastMode: execution.fastMode,
+            effort: execution.effort ?? '',
+            ...(preparedModelGroup && execution.agentKind === 'acp'
+              ? { carriedFastMode: execution.fastMode } : { fastMode: execution.fastMode }),
             permissionMode: execution.permissionMode ?? input.permissionMode,
             ...(options?.createdBySession ? { createdBySession: options.createdBySession } : {}),
           },

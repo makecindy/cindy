@@ -1423,12 +1423,24 @@ describe('same-harness native relocation', () => {
     );
   });
 
+  it.each([['acp', false], ['cc', undefined]] as const)('does not hand a %s speed to the built-in engine that takes over', async (agentKind, expected) => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        agentKind, model: 'm', providerId: agentKind === 'acp' ? 'acp-plugin:example:engine' : 'anthropic', fastMode: true, source: 'desktop',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5.4', providerId: 'openai', applyNow: true });
+    const patch = vi.mocked(deps.applyAgentSwitchToDb).mock.calls[0]![1] as { fastMode?: unknown };
+    expect(patch.fastMode).toBe(expected);
+  });
+
   it('preserves the selected plugin effort during prepareCleanSafetyRebuildForSession', async () => {
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: string; carriedFastMode?: boolean; permissionMode?: string | null }) => ({
       providerId: target.providerId,
       engineName: 'Antigravity',
       model: target.model,
       effort: target.effort ?? '',
+      fastMode: target.carriedFastMode ?? false,
       permissionMode: target.permissionMode ?? 'ask',
     }));
     const { deps } = makeDeps({
@@ -1437,6 +1449,7 @@ describe('same-harness native relocation', () => {
         model: 'gemini-3-pro',
         providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
         effort: 'max',
+        fastMode: true,
         sdkSessionId: 'acp-thread-1',
         source: 'desktop',
       })),
@@ -1463,6 +1476,7 @@ describe('same-harness native relocation', () => {
       agentKind: 'acp',
       model: 'gemini-3-pro',
       effort: 'max',
+      fastMode: true,
       sdkSessionId: null,
     }));
   });
@@ -4817,7 +4831,7 @@ it.each(['cancel', 'owner'] as const)('does not mutate a local session after plu
       await Promise.resolve();
       if (cause === 'cancel') controller.abort(new Error('switch cancelled'));
       else owner++;
-      return { model: 'test', effort: 'high', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: 'high', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     },
   });
   await expect(performSessionAgentSwitch(deps, {
@@ -4844,7 +4858,7 @@ it.each(['available', 'missing', 'disabled'])('rechecks scheduled ACP on the cur
     admitRemotePluginEngineTarget: admitRemote,
     admitPluginEngineTarget: vi.fn(() => {
       if (state === 'available') throw new Error('Plugin missing locally');
-      return { model: 'test', effort: '', permissionMode: 'default', engineName: 'Example' };
+      return { model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example' };
     }),
     applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
   });
@@ -4886,7 +4900,7 @@ it.each([true, false])('switches a plugin engine to another computer with an exp
       agentDeviceId: null, sdkSessionId: 'native-local',
     })),
     admitRemotePluginEngineTarget: vi.fn(async () => ({
-      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+      model: 'test', effort: '', permissionMode: 'default', fastMode: false, engineName: 'Example',
     })),
     listMessagesForHandoff: vi.fn(async () => [
       { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },

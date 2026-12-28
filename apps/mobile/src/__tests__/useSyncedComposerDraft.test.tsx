@@ -11,6 +11,7 @@ import {
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
 } from '@cindy/device-link';
+import { CONNECT_READY_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 
 const storageMap = new Map<string, string>();
 const draftPushListeners = new Set<(deviceId: string, event: ComposerDraftChangedEvent) => void>();
@@ -3803,6 +3804,72 @@ describe('useSyncedComposerDraft', () => {
     })]]]);
   });
 
+  it('tracks per-scope hydration across online, offline, failure, and immediate text persistence', async () => {
+    let text = '';
+    let resolveRemote!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return await new Promise<unknown>((resolve) => {
+          resolveRemote = resolve;
+        });
+      }
+      return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, applied: true, revision: 2, draft: null };
+    });
+
+    const hook = mountHook({
+      localDeviceId: 'phone-1',
+      deviceId: 'mac-a',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      resolveRemote({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 1,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'Remote draft A',
+          attachments: [],
+          revision: 1,
+          updatedAt: 1000,
+          sourceDeviceId: 'desktop-a',
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+    expect(text).toBe('Remote draft A');
+
+    vi.mocked(AsyncStorage.setItem).mockClear();
+    act(() => {
+      hook.current.syncText('Remote draft A\n\nShared link', { immediate: true });
+    });
+    expect(AsyncStorage.setItem).toHaveBeenCalled();
+
+    hook.rerender({ deviceId: 'mac-b', connected: false });
+    expect(hook.current.hydrated).toBe(false);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+  });
+
   it('keeps concurrent remote image preview resolutions alive across preview state updates and discards stale scope results', async () => {
     const resolvers = new Map<string, (url: string) => void>();
     const fetchCalls: string[] = [];
@@ -5430,5 +5497,80 @@ describe('useSyncedComposerDraft', () => {
       revision: 3,
     });
     expect(setTextCount).toBe(1);
+  });
+
+  it('waits while connecting before declaring hydrated, then settles on remote GET, offline, or connect timeout', async () => {
+    let resolveGet!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveGet = resolve;
+        });
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    const hook = mountHook({
+      deviceId: 'mac-connecting',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: false,
+      connecting: true,
+      getCurrentText: () => '',
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: () => {},
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => {},
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+
+    hook.rerender({ connected: true, connecting: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+    expect(invoke).toHaveBeenCalledWith(
+      'mac-connecting',
+      COMPOSER_DRAFT_GET_CHANNEL,
+      [COMPOSER_DRAFT_NEW_SESSION_KEY],
+    );
+
+    await act(async () => {
+      resolveGet({ sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 1 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+
+    hook.rerender({ deviceId: 'mac-offline-fallthrough', connected: false, connecting: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    hook.rerender({ deviceId: 'mac-offline-fallthrough', connected: false, connecting: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+
+    hook.rerender({ deviceId: 'mac-stuck-connecting', connected: false, connecting: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CONNECT_READY_TIMEOUT_MS);
+    });
+    expect(hook.current.hydrated).toBe(true);
   });
 });

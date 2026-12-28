@@ -8,6 +8,7 @@ import type { NativeForegroundState } from '@/notifications/backgroundWork';
 import type { AppStateStatus, ScrollViewProps } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
 import CloudCompanionRoute from '../../app/companions/cloud/[actorId]';
+import { beginPendingOpen } from '@/session/pendingOpen';
 
 const h = vi.hoisted(() => ({
   platform: 'ios' as 'ios' | 'android',
@@ -61,7 +62,7 @@ vi.mock('expo-router', () => ({ Stack: {
 }, useRouter: () => ({}), useIsFocused: () => h.focused, useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {},
   useLocalSearchParams: () => ({ actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' }),
 }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0, useIsFocused: () => true }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
   ? { getForegroundState: h.readNativeForegroundState } : null }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
@@ -109,6 +110,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
   }, action?.label),
 }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
+vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => null }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28 }));
 vi.mock('@/session/BotGroupMessageText', async () => {
   const { createElement: el } = await import('react');
@@ -272,6 +274,14 @@ it.each(['background', 'inactive', 'blur'] as const)('pauses picker polling on %
   expect(byTestId(pickerId)).toBe(panel);
   expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
   expect(h.setHome).not.toHaveBeenCalled();
+});
+
+it('clears the tapped companion as soon as its cloud page is shown', async () => {
+  const request = beginPendingOpen({ kind: 'companion', id: 'mia', deviceId: 'mac' })!;
+  await act(async () => { request.go(() => {}); await new Promise(requestAnimationFrame); });
+  expect([request.sent, request.live]).toEqual([true, true]);
+  await act(async () => root.render(createElement(CloudCompanionRoute)));
+  expect(request.live).toBe(false);
 });
 
 it.each(['before opening the picker', 'after opening the picker'] as const)('reads in the reconciled foreground %s even when raw state stays in background', async when => {

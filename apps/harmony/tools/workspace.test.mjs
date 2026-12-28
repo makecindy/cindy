@@ -24,7 +24,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } from './companionDetails'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText, taskErrorTitle } from './homeManagement'; export { buildCompactionStormTerminalError } from '../../../../../../../packages/maker-core/src/agents/codex/compaction-storm'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, scheduleInboxRefresh, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -45,6 +45,38 @@ const bundled = await build({
       }));
     }
   }]
+});
+
+test('companion profile actions reject blank required fields and provide confirmation fallbacks', async () => {
+  globalThis.harmonyPorts = {};
+  const { isCompanionActionReady, companionActionConfirmation, companionActionDecision, companionActionSnapshotMatches } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-action-contract');
+  const fields = [
+    { id: 'name', kind: 'text', required: true },
+    { id: 'enabled', kind: 'toggle', required: true },
+    { id: 'mode', kind: 'select', required: true },
+  ];
+  assert.equal(isCompanionActionReady(fields, { name: '  ', enabled: true, mode: 'fast' }), false);
+  assert.equal(isCompanionActionReady(fields, { name: 'Ada', enabled: false, mode: 'fast' }), true);
+  assert.equal(isCompanionActionReady(fields, { name: 'Ada', enabled: true, mode: '' }), false);
+  assert.equal(isCompanionActionReady(fields, { name: 'Ada', enabled: true, mode: 'fast' }), true);
+  assert.deepEqual(companionActionConfirmation({ label: '删除伙伴', confirmation: { body: '确认删除吗？' } }), {
+    title: '删除伙伴', body: '确认删除吗？', confirmLabel: '删除伙伴',
+  });
+  const confirmation = { title: '确认', body: '说明', confirmLabel: '继续' };
+  assert.equal(companionActionDecision(confirmation, false, false), 'confirm');
+  assert.equal(companionActionDecision(confirmation, true, false), 'ignore');
+  assert.equal(companionActionDecision(confirmation, true, true), 'execute');
+  assert.equal(companionActionDecision(confirmation, false, true), 'execute');
+  assert.equal(companionActionDecision(null, false, false), 'execute');
+  const snapshot = { panelId: 'delete', actionId: 'delete', host: 'mac', botId: 'bot', revision: 'r1', payload: { name: 'Ada' } };
+  assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot }), true);
+  for (const key of ['panelId', 'actionId', 'host', 'botId']) {
+    assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot, [key]: 'changed' }), false, key);
+  }
+  assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot, revision: 'r2' }), false);
+  assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot, payload: { name: 'Grace' } }), false);
+  assert.equal(companionActionDecision(confirmation, true, false), 'ignore');
+  assert.equal(companionActionDecision(confirmation, false, false), 'confirm');
 });
 test('Harmony hidden directory retains its rows until return and never retains a switched account', async t => {
   globalThis.harmonyPorts = {};
@@ -7770,6 +7802,30 @@ test('provider share picker isolates pages, cancels stale loads/links and invali
     ['refresh'],
   ]);
 
+  const expiringEffects = [];
+  const createExpiringLink = async expiresAt => {
+    const result = picker.createLink('mac-b', 'p-b3b', {
+      onLink: (link, expiry) => expiringEffects.push(['link', link, expiry]),
+      copyLink: async link => expiringEffects.push(['copy', link]),
+      onCopied: () => expiringEffects.push(['toast']),
+      refresh: async () => expiringEffects.push(['refresh']),
+    });
+    nextCall('mac-b', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/limited', expiresAt } } });
+    return result;
+  };
+  const expired = '2020-01-01T00:00:00Z', valid = '2099-01-01T00:00:00Z';
+  assert.deepEqual(await createExpiringLink(expired), { current: true, link: '', error: '' });
+  assert.deepEqual(expiringEffects.splice(0), [['link', '', Date.parse(expired)]]);
+  assert.ok((await createExpiringLink('invalid')).error);
+  assert.deepEqual(expiringEffects, []);
+  assert.equal((await createExpiringLink(valid)).link, 'https://cindy.cn/s/limited');
+  assert.deepEqual(expiringEffects, [
+    ['link', 'https://cindy.cn/s/limited', Date.parse(valid)],
+    ['copy', 'https://cindy.cn/s/limited'],
+    ['toast'],
+    ['refresh'],
+  ]);
+
   const closedClipboard = [];
   const closedPicker = app.settings.createProviderSharePicker();
   const closingLink = closedPicker.createLink('mac-a', 'p-a', {
@@ -9242,6 +9298,73 @@ test('task list folds repeated automation runs before project collapse while inb
   assert.ok(inboxAllIds.includes('sentry-0'));
   assert.ok(inboxAllIds.includes('sentry-5'));
   assert.ok(inbox.every(section => section.rows.every(r => !r.automationGroup)));
+});
+
+test('task detail explains Codex compaction stops in live and historical errors before retry', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage, taskErrorTitle, buildCompactionStormTerminalError } =
+    await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#compaction');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  ws.state.task = 'task';
+  for (const switchedModel of [null, { from: 'model-a', to: 'model-b' }]) {
+    const error = buildCompactionStormTerminalError({
+      ineffectiveCount: 3, elapsedMs: 75000, contextTokens: 286253, switchedModel,
+    });
+    ws.push('maker:input:projection', {
+      error: error.message, errorReason: error.reason, queuePaused: false,
+      pendingQueue: [{ clientId: 'queued', text: '继续', persistedContent: '继续' }],
+    });
+    const [history] = taskPage([{ id: 'err', sessionId: 'task', role: 'error', content: JSON.stringify(error) }], 'task');
+    assert.equal(view.queuedInputs, 1);
+    assert.equal(view.taskError.rawError, error.message);
+    assert.equal(history.rawError, error.message);
+    for (const reason of [view.taskError.reason, history.errorReason]) {
+      const title = taskErrorTitle('zh-CN', reason);
+      assert.match(title, /Codex 反复压缩上下文/);
+      assert.match(title, switchedModel ? /切回原模型/ : /原因尚未确定/);
+      assert.match(title, /排队消息.*只读.*外部操作.*不要重复提交/);
+      assert.doesNotMatch(title, /286253/);
+      assert.match(taskErrorTitle('en', reason), /review queued messages.*read-only.*resubmit/);
+    }
+  }
+  assert.equal(taskErrorTitle('zh-CN', ''), '回复未完成');
+  assert.equal(taskErrorTitle('zh-CN', 'codex_reconnect_stalled'), '回复未完成');
+});
+
+test('task detail explains an ended remote run without promising recovery that is not scheduled', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage, taskErrorTitle } =
+    await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#remote-run');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  ws.state.task = 'task';
+  const message = '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.';
+  const manual = '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.';
+  const live = (errorReason, networkRecoveryWait, locale = 'zh-CN', error = errorReason === 'remote_agent_manual_recovery' ? manual : message) => {
+    ws.push('maker:input:projection', { error, errorReason, networkRecoveryWait, queuePaused: false, pendingQueue: [] });
+    const { reason, rawError, waitingForComputer } = view.taskError;
+    return taskErrorTitle(locale, reason, rawError, waitingForComputer);
+  };
+  const wait = { expiresAt: Date.now() + 60_000, reason: 'remote-device' };
+  assert.match(live('remote_agent_run_ended', wait), /正在等待运行所在的电脑恢复.*接着原对话继续/);
+  assert.match(live('remote_agent_run_ended', null), /如果没有自动继续，可以手动/);
+  assert.match(live('remote_agent_manual_recovery', null), /不会自动继续.*手动/);
+  assert.equal(live('remote_agent_closed', wait), '回复未完成');
+  assert.equal(live('remote_agent_run_ended', wait, 'zh-CN', 'Waiting for the remote device to reconnect'), '回复未完成');
+  assert.equal(live('remote_agent_run_ended', null, 'zh-CN', 'The original remote run was cancelled.'), '回复未完成');
+  for (const locale of ['en', 'zh-CN', 'zh-TW', 'zh-Hans-x-lzh', 'zh-Hant-x-lzh', 'de', 'es', 'fr', 'ja', 'ko', 'pt-BR', 'pt-PT']) {
+    const titles = [live('remote_agent_run_ended', wait, locale), live('remote_agent_run_ended', null, locale), live('remote_agent_manual_recovery', null, locale)];
+    assert.equal(new Set(titles).size, 3);
+    assert.ok(titles.every(Boolean));
+  }
+  const [history] = taskPage([{ id: 'err', sessionId: 'task', role: 'error',
+    content: JSON.stringify({ message, reason: 'remote_agent_run_ended' }) }], 'task');
+  assert.match(taskErrorTitle('zh-CN', history.errorReason, history.rawError), /如果没有自动继续，可以手动/);
+  assert.equal(taskErrorTitle('zh-CN', 'remote_agent_manual_recovery',
+    '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed.'), '回复未完成');
 });
 
 test('task detail parses error rows, projects retryable errors, reads automation origin, collapses long prompts and defaults project badge', async t => {
@@ -10838,4 +10961,209 @@ test('hold-to-send waits for release after early recognition and lets cancellati
   await app.finishHeldVoice(true, submit);
   assert.equal(app.state.draft, '');
   assert.deepEqual(sent, ['first']);
+});
+
+async function settingsWorkspace(t) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#settings-regression');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'fixture-account' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  return app;
+}
+
+test('settings cleanup only requests rebuildable data from the active account', async t => {
+  const app = await settingsWorkspace(t);
+  const calls = [];
+  app.cache = { clearRebuildable: async owner => calls.push(owner), forget: () => assert.fail('full purge') };
+  await app.settings.clearLocalCache();
+  app.session = undefined;
+  await assert.rejects(app.settings.clearLocalCache());
+  assert.deepEqual(calls, ['fixture-account']);
+});
+
+async function projectFixture(t, version = 9) {
+  const app = await settingsWorkspace(t);
+  const row = { id: 'task', title: 'Demo', status: 'active', workingDir: '/demo', remoteHostId: 'lab:a' };
+  const projectKey = 'remote:lab%3Aa:/demo';
+  const ownerStamp = { dataOwnerId: app.session.id, ownerGeneration: 7 };
+  const writes = [];
+  let snapshot = { settingsSupported: true, settingsVersion: version, platform: 'darwin', aliases: [], icons: {}, ownerStamp };
+  const peer = { id: 'mac', client: app.client, owner: app.session.id, projects: snapshot, rows: new Map([[row.id, row]]),
+    signals: new Map(), schedules: new Map(), fetched: new Set(), truncated: new Set(),
+    call: async (channel, args) => {
+      if (channel === 'sidebar-settings:get-project-aliases') return snapshot;
+      assert.equal(channel, 'sidebar-settings:set-project-info');
+      writes.push(args[0]);
+      if (peer.reject) throw new Error('offline');
+      if (peer.receipt) return peer.receipt();
+      snapshot = { ...snapshot, mutedProjects: args[0].value.notificationsMuted ? [projectKey] : [] };
+      return snapshot;
+    },
+  };
+  app.home.peers.set(peer.id, peer);
+  app.show({ devices: [{ id: peer.id, title: 'Demo' }] });
+  const item = () => ({ ...app.home.item(peer, row), host: peer.id });
+  return { app, peer, row, projectKey, writes, item, ownerStamp };
+}
+
+test('settings mute writes only the changed project fields and refreshes both entry points', async t => {
+  const { app, item, peer, writes, ownerStamp, projectKey } = await projectFixture(t);
+  assert.equal(item().allowProjectMute, true);
+  const editor = app.homeProject('mac', 'task');
+  const profile = await editor.project();
+  assert.equal(profile.allowMute, true);
+  assert.equal(profile.notificationsMuted, false);
+  await editor.saveProject(profile.name, profile.icon, profile.directories, false);
+  assert.deepEqual(writes, []);
+  await editor.saveProject('Demo', profile.icon, profile.directories, true);
+  assert.deepEqual(writes[0], { projectKey, field: 'profile', value: { name: 'Demo', notificationsMuted: true }, ...ownerStamp });
+  assert.equal(item().projectMuted, true);
+  assert.equal(app.state.homeIndex.find(r => r.id === 'task').projectMuted, true);
+  assert.equal((await app.homeProject('mac', 'task').project()).notificationsMuted, true);
+  await app.setHomeProjectMuted(item(), false);
+  assert.deepEqual(writes[1], { projectKey, field: 'profile', value: { notificationsMuted: false }, ...ownerStamp });
+  assert.equal(!!item().projectMuted, false);
+  peer.reject = true;
+  await assert.rejects(app.setHomeProjectMuted(item(), true), /offline/);
+  assert.equal(!!item().projectMuted, false);
+});
+
+test('settings mute respects older computers, dialogue tasks, stale selections and late receipts', async t => {
+  const legacy = await projectFixture(t, 8);
+  assert.equal(legacy.item().allowProjectMute, false);
+  await assert.rejects(legacy.app.setHomeProjectMuted(legacy.item(), true));
+  assert.deepEqual(legacy.writes, []);
+  legacy.row.workspaceKind = 'dialogue';
+  assert.throws(() => legacy.app.homeProject('mac', 'task'));
+  const { app, peer, item, projectKey, writes, ownerStamp } = await projectFixture(t);
+  await assert.rejects(app.setHomeProjectMuted({ ...item(), project: '/elsewhere' }, true));
+  assert.equal(writes.length, 0);
+  peer.receipt = () => ({ ...peer.projects, mutedProjects: [projectKey], ownerStamp: { ...ownerStamp, ownerGeneration: 8 } });
+  await assert.rejects(app.setHomeProjectMuted(item(), true));
+  peer.receipt = () => peer.projects;
+  await assert.rejects(app.setHomeProjectMuted(item(), true));
+  peer.receipt = () => { app.home.peers.clear(); return { ...peer.projects, mutedProjects: [projectKey] }; };
+  await assert.rejects(app.setHomeProjectMuted(item(), true));
+  assert.equal(!!item().projectMuted, false);
+});
+
+test('settings diagnostic log is opt-in, bounded, scoped and contains only known codes', async t => {
+  const app = await settingsWorkspace(t);
+  app.show({ relay: 'online' });
+  assert.equal(app.settings.diagnosticLog(), '');
+  app.settings.setDiagnostics(true);
+  app.show({ relay: 'connecting', error: 'private task title', pushStatus: 'private text', pushDetail: 'device name' });
+  const log = app.settings.diagnosticLog();
+  assert.match(log, /relay\.connecting/);
+  assert.match(log, /push\.unavailable/);
+  assert.doesNotMatch(log, /private|device name|fixture-account/);
+  app.settings.setDiagnostics(false);
+  app.show({ relay: 'offline' });
+  assert.equal(app.settings.diagnosticLog(), log);
+  app.settings.setDiagnostics(true);
+  for (let i = 0; i < 80; i++) app.show({ relay: i % 2 ? 'offline' : 'connecting' });
+  assert.equal(app.settings.diagnosticLog().split('\n').length, 64);
+  app.authEpoch++;
+  assert.equal(app.settings.diagnosticLog(), '');
+  app.show({ relay: 'online' });
+  app.settings.clearDiagnostics();
+  assert.equal(app.settings.diagnosticLog(), '');
+});
+
+test('settings prompt preference keeps the previous choice if flushing fails', async t => {
+  let stored = true, fail = true;
+  globalThis.harmonyPorts = { homeDisplayPreferences: () => ({
+    getSync: () => stored,
+    putSync: (_, value) => { stored = value; },
+    flush: async () => { if (fail) throw new Error('fixture'); },
+  }) };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#prompt-store');
+  const app = new Workspace(() => {}, true);
+  app.show({ promptEnabled: true });
+  await assert.rejects(app.changePrompts(false));
+  assert.equal(app.state.promptEnabled, true);
+  assert.equal(stored, true);
+  fail = false;
+  await app.changePrompts(false);
+  assert.equal(app.state.promptEnabled, false);
+  assert.equal(stored, false);
+});
+
+test('settings provider links stay scoped to their computer and mutations require positive receipts', async t => {
+  const app = await settingsWorkspace(t);
+  const linkId = '1'.repeat(64);
+  const createdAt = '2026-01-02T03:00:00Z', expiresAt = '2026-01-03T03:00:00Z';
+  const calls = [];
+  let receipt = { ok: false };
+  app.show({ devices: [{ id: 'mac', title: 'Demo' }] });
+  app.available = host => host === 'mac';
+  app.client = {
+    isLinkReady: () => true,
+    async invoke(host, { channel, args }) {
+      assert.equal(host, 'mac');
+      assert.equal(channel, 'provider-group:remote');
+      const command = args[0].command;
+      calls.push(command);
+      const result = command.action === 'owned' ? {
+        ready: true, shares: [{ shareId: 's', providerId: 'p', links: [
+          { linkId, createdAt, expiresAt, link: 'private' },
+          { linkId: 'invalid', createdAt, expiresAt },
+          { linkId: '2'.repeat(64), createdAt, expiresAt: 'invalid' },
+        ] }],
+      } : receipt;
+      return { ok: true, result: { result, respondedAt: Date.now() } };
+    },
+  };
+  const service = app.settings;
+  const [group] = await service.listProviderShares();
+  assert.deepEqual(group.shares[0].links, [{ linkId, createdAt: Date.parse(createdAt), expiresAt: Date.parse(expiresAt) }]);
+  await assert.rejects(service.decideProviderShareRequest('mac', 'r', 'approve'));
+  await assert.rejects(service.updateProviderShareMember('mac', 's', 'm', 'pause-member'));
+  await assert.rejects(service.revokeProviderShareLink('mac', linkId));
+  receipt = undefined;
+  await assert.rejects(service.decideProviderShareRequest('mac', 'r', 'reject'));
+  const count = calls.length;
+  await assert.rejects(service.revokeProviderShareLink('mac', 'bad-id'));
+  await assert.rejects(service.revokeProviderShareLink('other', linkId));
+  assert.equal(calls.length, count);
+  receipt = { ok: true };
+  await service.revokeProviderShareLink('mac', linkId);
+  assert.deepEqual(calls.at(-1), { action: 'revoke-link', linkId });
+  app.client.invoke = async () => { app.authEpoch++; return { ok: true, result: { result: receipt } }; };
+  await assert.rejects(service.revokeProviderShareLink('mac', linkId));
+});
+
+test('settings project menu refreshes an already-muted project without writing and rejects moved tasks', async t => {
+  const { app, peer, item, writes, projectKey, row } = await projectFixture(t);
+  const stale = item();
+  const call = peer.call;
+  peer.call = async (channel, args) => ({ ...await call(channel, args), mutedProjects: [projectKey] });
+  await app.setHomeProjectMuted(stale, true);
+  assert.equal(item().projectMuted, true);
+  assert.equal(writes.length, 0);
+  peer.call = async (channel, args) => {
+    const result = await call(channel, args);
+    row.workingDir = '/moved';
+    return result;
+  };
+  await assert.rejects(app.setHomeProjectMuted(stale, true));
+  assert.equal(writes.length, 0);
+});
+
+test('settings task detail mute updates home and rejects saving after leaving the task', async t => {
+  const { app, peer, item, writes, row } = await projectFixture(t);
+  app.show({ device: peer.id, linked: true, task: row.id, taskTools: true });
+  app.taskRow = row;
+  app.invoke = peer.call;
+  const editor = app.taskActions();
+  const profile = await editor.project();
+  await editor.saveProject(profile.name, profile.icon, profile.directories, true);
+  assert.equal(item().projectMuted, true);
+  assert.deepEqual(writes[0].value, { notificationsMuted: true });
+  app.version++;
+  await assert.rejects(editor.saveProject(profile.name, profile.icon, profile.directories, false));
+  assert.equal(writes.length, 1);
 });

@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
+import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE, ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_MODEL_NOT_OFFERED_MESSAGE, ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { remoteInterruption } from '../../../../main/remote-agent/__tests__/remoteInterruption.fixture';
+import { AgentInputCoordinator } from '../../../../main/maker-ipc/agent-input-coordinator';
+import type { AgentInputQueuedMessage } from '../../../../shared/agentInputQueue';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { SUPPORTED_LOCALES } from '../../../../shared/locale';
 import es from '@/i18n/locales/es/common.json';
@@ -46,6 +53,29 @@ const raw = JSON.stringify({ error: {
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { data, message, reason } = classifyCodexError({
+    message: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+  });
+  const state = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+    sessionId: 'codex-denial', source: 'codex', type: 'error', data: { ...data, isTerminal: true },
+  } as Parameters<typeof handleStreamEvent>[1]);
+  expect(state.error).toContain('HTTP 403');
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={state.error!} errorReason={state.errorReason} agentKind="codex" onRetry={vi.fn()} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.modelAccessDenied)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.remoteError.MODEL_SELECTION_UNAVAILABLE)).toBeNull();
+  if (surface === 'live') {
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(/HTTP 403/)).toBeTruthy();
+  }
+});
 
 it.each(['live', 'queued', 'tail', 'history'])('explains the owner token limit without replay on %s', async surface => {
   const i18n = createInstance();
@@ -1119,6 +1149,151 @@ it.each([['DEVICE_OFFLINE', 'offline'], ['TIMEOUT', 'timeout']] as const)(
   },
 );
 
+describe('an ended remote run', () => {
+  let ended: string;
+  let manual: string;
+  let shareChanged: string;
+  beforeAll(async () => {
+    const native = await remoteInterruption('native');
+    const manualEnd = await remoteInterruption('manual');
+    const shareEnd = await remoteInterruption('shared-permission-changed');
+    expect([native.reason, manualEnd.reason, shareEnd.reason])
+      .toEqual([REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON]);
+    [ended, manual, shareChanged] = [native.message, manualEnd.message, shareEnd.message];
+  });
+  const wait = { expiresAt: Date.now() + 60_000, reason: 'remote-device' as const };
+
+  async function show(node: ReactNode, locale: keyof typeof locales = 'zh-CN') {
+    const i18n = createInstance();
+    await i18n.init({ lng: locale, resources: { [locale]: { translation: locales[locale] } }, interpolation: { escapeValue: false } });
+    return render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>);
+  }
+
+  it.each([
+    ['share:one', undefined], ['own-computer', undefined], ['share:one', 'controlled-desktop'],
+  ])('says the run was interrupted and is waiting to resume (executor %s, controlled %s)', async (agentDeviceId, deviceLinkDeviceId) => {
+    await show(<ErrorBanner error={ended} errorReason={REMOTE_RUN_ENDED_REASON} agentDeviceId={agentDeviceId}
+      deviceLinkDeviceId={deviceLinkDeviceId} networkRecoveryWait={wait} onCancelUsageLimitWait={vi.fn()} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunWaiting)).toBeTruthy();
+    expect(screen.queryByText(zhCN.sharedTaskRecovery.reason.unknown)).toBeNull();
+    expect(screen.queryByText(zhCN.chat.remoteError.REMOTE_AGENT_UNAVAILABLE)).toBeNull();
+    expect(screen.getByText(zhCN.chat.errorBanner.networkRecoveryRemoteDeviceAutoContinue)).toBeTruthy();
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(ended)).toBeTruthy();
+  });
+
+  it.each(['share:one', 'own-computer'])('never promises automatic recovery without a live wait (%s)', async agentDeviceId => {
+    const choose = vi.fn();
+    const h = await show(<ErrorBanner error={ended} errorReason={REMOTE_RUN_ENDED_REASON} agentDeviceId={agentDeviceId}
+      onChooseComputer={choose} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunEnded)).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: zhCN.sharedTaskRecovery.choose })).toHaveLength(agentDeviceId === 'share:one' ? 1 : 0);
+    h.unmount();
+    await show(<ErrorBanner error={manual} errorReason={REMOTE_RUN_MANUAL_RECOVERY_REASON} agentDeviceId={agentDeviceId}
+      onChooseComputer={choose} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunManual)).toBeTruthy();
+  });
+
+  it.each([[REMOTE_RUN_ENDED_REASON, 'remoteRunEnded'], [REMOTE_RUN_MANUAL_RECOVERY_REASON, 'remoteRunManual']] as const)(
+    'keeps the reason in the restored banner and history for %s', async (reason, key) => {
+      const message = redactSensitiveText(reason === REMOTE_RUN_ENDED_REASON ? ended : manual);
+      const h = await show(<ErrorTailErrorBanner errorText={remoteErrorMessageForBanner(message)} errorReason={reason} agentDeviceId="share:one"
+        onContinue={vi.fn()} onDismiss={vi.fn()} />);
+      expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+      h.unmount();
+      await show(<ErrorMessageCard message={message} reason={reason} />);
+      expect(screen.getByText(zhCN.chat.errorBanner[key])).toBeTruthy();
+    },
+  );
+
+  it('keeps the unknown explanation when the reason does not say the run ended', async () => {
+    await show(<ErrorBanner error="[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (read-failed)."
+      errorReason="remote_agent_closed" agentDeviceId="share:one" networkRecoveryWait={wait} onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.sharedTaskRecovery.reason.unknown)).toBeTruthy();
+  });
+
+  it.each(['live', 'tail', 'history'] as const)('keeps the changed-share guidance in the %s error', async surface => {
+    const message = shareChanged;
+    const reason = REMOTE_RUN_MANUAL_RECOVERY_REASON;
+    await show(surface === 'live' ? <ErrorBanner error={message} errorReason={reason} agentDeviceId="share:one" onRetry={vi.fn()} />
+      : surface === 'tail' ? <ErrorTailErrorBanner errorText={message} errorReason={reason} agentDeviceId="share:one" onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} />);
+    expect(screen.getByText(zhCN.chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE)).toBeTruthy();
+    expect(screen.queryByText(zhCN.chat.errorBanner.remoteRunManual)).toBeNull();
+  });
+
+  it('keeps the reason from the live stream event to the banner', async () => {
+    const state = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+      sessionId: 'remote', source: 'codex', type: 'error',
+      data: { message: ended, reason: REMOTE_RUN_ENDED_REASON, isTerminal: true },
+    } as Parameters<typeof handleStreamEvent>[1]);
+    await show(<ErrorBanner error={state.error!} errorReason={state.errorReason} agentDeviceId="share:one" onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunEnded)).toBeTruthy();
+  });
+
+  it('explains a manual interruption that ended without its own error message', async () => {
+    await show(<ErrorBanner error="Session event loop stopped unexpectedly without a terminal event"
+      errorReason={REMOTE_RUN_MANUAL_RECOVERY_REASON} agentDeviceId="share:one" onRetry={vi.fn()} />);
+    expect(screen.getByText(zhCN.chat.errorBanner.remoteRunManual)).toBeTruthy();
+  });
+
+  it.each([
+    ['waiting', undefined],
+    ['failed', 'The original remote run failed.'],
+    ['cancelled', 'The original remote run was cancelled.'],
+    ['unresolved-request', 'A request from the original remote run could not be recovered. Check the other computer before continuing manually.'],
+    ['completed', true],
+  ] as const)('keeps the original notice while an earlier run is read back: %s', async (_outcome, settled) => {
+    const sessionId = 'read-back';
+    const coordinator = new AgentInputCoordinator({
+      emitProjection: () => {}, isTurnRunning: () => false, hasPendingInteraction: () => false,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => undefined, createUserMessage: async () => ({}) as never,
+      touchUserSend: async () => undefined, sendToAgent: async () => ({ kind: 'session-dispatch', source: 'test', dispatched: true }),
+      steerToAgent: async () => {}, abortSession: async () => {}, closeSessionForRebuild: async () => {},
+    });
+    const item: AgentInputQueuedMessage = { clientId: 'continue', text: 'continue', persistedContent: 'continue',
+      model: 'gpt-5', effort: 'medium', permissionMode: 'default', workingDir: '/tmp/project',
+      chatMessage: { role: 'user', content: 'continue', clientId: 'continue' },
+      createOpts: { agentKind: 'codex', model: 'gpt-5', workingDir: '/tmp/project' } };
+    const token = coordinator.restoreNetworkRecovery(sessionId, { kind: 'queue-head', item,
+      error: 'Waiting for the remote device to reconnect', errorReason: REMOTE_RUN_ENDED_REASON }, coordinator.getGeneration(sessionId))!;
+    expect(coordinator.armNetworkRecoveryWait(sessionId, token, Date.now() + 60_000, 'remote-device')).toBe(true);
+    if (settled !== undefined) coordinator.discardRemoteReadRecovery(sessionId, token, settled);
+    const projection = coordinator.getProjection(sessionId);
+    if (settled === true) {
+      expect(projection).toMatchObject({ error: null, networkRecoveryWait: null });
+      return;
+    }
+    expect(projection).toMatchObject({ errorReason: REMOTE_RUN_ENDED_REASON,
+      networkRecoveryWait: settled === undefined ? { reason: 'remote-device' } : null });
+    for (const surface of ['live', 'tail', 'history'] as const) {
+      const text = async (reason: string | null) => {
+        const h = await show(surface === 'live' ? <ErrorBanner error={projection.error!} errorReason={reason} agentDeviceId="share:one"
+          networkRecoveryWait={projection.networkRecoveryWait} onRetry={vi.fn()} />
+          : surface === 'tail' ? <ErrorTailErrorBanner errorText={remoteErrorMessageForBanner(projection.error!)} errorReason={reason}
+            agentDeviceId="share:one" onContinue={vi.fn()} onDismiss={vi.fn()} />
+          : <ErrorMessageCard message={projection.error!} reason={reason ?? undefined} />);
+        const content = h.container.textContent;
+        h.unmount();
+        return content;
+      };
+      const shown = await text(projection.errorReason ?? null);
+      expect(shown).not.toContain(zhCN.chat.errorBanner.remoteRunWaiting);
+      expect(shown).not.toContain(zhCN.chat.errorBanner.remoteRunEnded);
+      expect(shown).toBe(await text(null));
+    }
+  });
+
+  it.each(SUPPORTED_LOCALES)('translates every state in %s', async locale => {
+    const copy = locales[locale].chat.errorBanner;
+    const texts = [copy.remoteRunWaiting, copy.remoteRunEnded, copy.remoteRunManual];
+    expect(new Set(texts).size).toBe(3);
+    await show(<ErrorBanner error={ended} errorReason={REMOTE_RUN_ENDED_REASON} agentDeviceId="share:one"
+      networkRecoveryWait={wait} onRetry={vi.fn()} />, locale);
+    expect(screen.getByText(copy.remoteRunWaiting)).toBeTruthy();
+  });
+});
+
 it('offers a route choice for confirmed shared-provider quota exhaustion without misclassifying local billing', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
@@ -1431,17 +1606,21 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     const wechat = locales[locale].chat.remoteError.AUTO_REVIEW_UNAVAILABLE_WECHAT;
     const renderSurface = (sessionSource?: string) => {
       cleanup();
-      render(<I18nextProvider i18n={i18n}>{surface === 'live'
+      render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'live'
         ? <ErrorBanner error={bannerError} sessionSource={sessionSource} onRetry={vi.fn()} />
         : surface === 'tail'
           ? <ErrorTailErrorBanner errorText={bannerError} sessionSource={sessionSource} onContinue={vi.fn()} onDismiss={vi.fn()} />
-          : <ErrorMessageCard message={rawRemoteError} sessionSource={sessionSource} />}</I18nextProvider>);
+          : <ErrorMessageCard message={rawRemoteError} sessionSource={sessionSource} canConfigureAutoReview />}</I18nextProvider></MemoryRouter>);
     };
     renderSurface('desktop');
     expect(screen.getByText(generic)).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.tabs.providers })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.sections.auxiliaryModels })).toBeTruthy();
     expect(screen.queryByText(wechat)).toBeNull();
     renderSurface('wechat');
     expect(screen.getByText(wechat)).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.tabs.providers })).toBeTruthy();
+    expect(screen.getByRole('button', { name: locales[locale].settings.sections.auxiliaryModels })).toBeTruthy();
     expect(screen.queryByText(generic)).toBeNull();
     expect(screen.queryByText(/Switch this task/)).toBeNull();
   });
@@ -1451,14 +1630,35 @@ it.each(['live', 'tail', 'history'] as const)('localizes quota exhaustion on %s 
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
   const message = '[AUTO_REVIEW_UNAVAILABLE_QUOTA] PRIVATE_UPSTREAM_BODY';
-  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+  render(<MemoryRouter><I18nextProvider i18n={i18n}>{surface === 'live'
     ? <ErrorBanner error={message} onRetry={vi.fn()} />
     : surface === 'tail'
       ? <ErrorTailErrorBanner errorText={message} onContinue={vi.fn()} onDismiss={vi.fn()} />
-      : <ErrorMessageCard message={message} />}</I18nextProvider>);
+      : <ErrorMessageCard message={message} canConfigureAutoReview />}</I18nextProvider></MemoryRouter>);
   expect(screen.getByText(zhCN.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
+  expect(screen.getByRole('button', { name: zhCN.settings.tabs.providers })).toBeTruthy();
+  expect(screen.getByRole('button', { name: zhCN.settings.sections.auxiliaryModels })).toBeTruthy();
   expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
 });
+
+it.each(['AUTO_REVIEW_UNAVAILABLE', 'AUTO_REVIEW_UNAVAILABLE_QUOTA'] as const)(
+  'keeps local settings out of remote and shared %s notices', async code => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+    const message = `[${code}] PRIVATE_UPSTREAM_BODY`;
+    render(<MemoryRouter><I18nextProvider i18n={i18n}>
+      <ErrorBanner error={message} remoteHostId="host" onRetry={vi.fn()} />
+      <ErrorBanner error={message} agentDeviceId="agent" onRetry={vi.fn()} />
+      <ErrorTailErrorBanner errorText={message} deviceLinkDeviceId={sharedTaskHostPeer('shared-task', 'desktop')}
+        onContinue={vi.fn()} onDismiss={vi.fn()} />
+      <ErrorMessageCard message={message} />
+    </I18nextProvider></MemoryRouter>);
+    expect(screen.getAllByText(en.chat.remoteError[code])).toHaveLength(4);
+    expect(screen.queryByText(en.settings.tabs.providers)).toBeNull();
+    expect(screen.queryByText(en.settings.sections.auxiliaryModels)).toBeNull();
+    expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY/)).toBeNull();
+  },
+);
 
 it('distinguishes a refused response from the unavailable fallback in live and saved errors', async () => {
   const i18n = createInstance();

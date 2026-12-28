@@ -165,4 +165,37 @@ describe('BotGroupMessageAttachments order', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('places a single share-excluded inline read tail on the last attachment row without remounting images', () => {
+    const firstImg = image('img-1', 'first.png');
+    const secondImg = image('img-2', 'second.png');
+    const doc = file('doc-1', 'notes.txt');
+    const { container, rerender } = render(
+      <Tooltip.Provider>
+        <BotGroupMessageAttachments attachments={[firstImg, secondImg]} align="start" readTail={false} />
+      </Tooltip.Provider>,
+    );
+    expect(container.querySelectorAll('[data-read-tail]')).toHaveLength(0);
+    const secondImageEl = screen.getByAltText('second.png');
+
+    rerender(
+      <Tooltip.Provider>
+        <BotGroupMessageAttachments attachments={[firstImg, secondImg]} align="start" readTail />
+      </Tooltip.Provider>,
+    );
+    const pictureTails = container.querySelectorAll('[data-read-tail]');
+    expect(pictureTails).toHaveLength(1);
+    expect(pictureTails[0]?.hasAttribute('data-share-exclude')).toBe(true);
+    expect(screen.getByAltText('second.png')).toBe(secondImageEl);
+
+    rerender(
+      <Tooltip.Provider>
+        <BotGroupMessageAttachments attachments={[firstImg, doc]} align="start" readTail />
+      </Tooltip.Provider>,
+    );
+    const chipTails = container.querySelectorAll('[data-read-tail]');
+    expect(chipTails).toHaveLength(1);
+    expect(chipTails[0]?.hasAttribute('data-share-exclude')).toBe(true);
+    expect(chipTails[0]?.parentElement?.contains(screen.getByRole('button', { name: 'notes.txt' }))).toBe(true);
+  });
 });
