@@ -148,7 +148,7 @@ mountPage({
   route: '/',
   host: ctx => ({
     saveMediaAs: async ({ url }: { url: string }) => {
-      if (ctx.case !== 'sequence-svg') throw new Error('Unexpected fixture export');
+      if (ctx.case !== 'sequence-svg' && ctx.case !== 'sequence-svg-default') throw new Error('Unexpected fixture export');
       const image = new Image();
       image.src = url;
       await image.decode();
@@ -173,8 +173,13 @@ mountPage({
       cancel: async () => undefined,
     },
     readTextFilePreview: async () => {
-      if (ctx.case === 'sequence-svg') {
-        const data = '```mermaid\nsequenceDiagram\n  Editor->>Store: Save draft\n  Store-->>Editor: Saved\n```';
+      if (ctx.case === 'sequence-svg' || ctx.case === 'sequence-svg-default') {
+        const theme = ctx.theme === 'dark' ? 'dark' : 'forest';
+        const config = ctx.case === 'sequence-svg' ? ['---', 'config:', '  theme: ' + theme, '---'] : [];
+        const data = [
+          '```mermaid', ...config, 'sequenceDiagram',
+          '  Editor->>Store: Save draft', '  Store-->>Editor: Saved', '```',
+        ].join('\n');
         return { success: true, data, size: data.length };
       }
       if (ctx.case === 'solidity-preview') return { success: true, data: solidity, size: solidity.length };

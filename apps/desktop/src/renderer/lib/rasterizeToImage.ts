@@ -1,6 +1,6 @@
 import { getFontEmbedCSS, toBlob as domNodeToBlob } from 'html-to-image';
 
-import { inlineFlowchartColors } from '@/lib/mermaidDiagram';
+import { inlineFlowchartColors, PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
 import { contrastRatio, isDarkBackground, parseCssColor } from '../../shared/theme-import/color';
 
@@ -92,10 +92,12 @@ function prepareSvgForExport(svgText: string): SVGSVGElement {
   return svg;
 }
 
-function addSequenceBackdrop(svg: SVGSVGElement, preview?: Element | null): boolean {
+function addSequenceBackdrop(svg: SVGSVGElement, preview: Element | null): boolean {
   if (!preview || svg.getAttribute('aria-roledescription') !== 'sequence') return false;
   const rendered = preview.querySelector('svg');
-  if (!rendered || hasVisibleBackground(getComputedStyle(rendered).backgroundColor)) return false;
+  if (!rendered || svg.style.backgroundColor || svg.style.backgroundImage) return false;
+  const style = getComputedStyle(rendered);
+  if (hasVisibleBackground(style.backgroundColor) || (style.backgroundImage && style.backgroundImage !== 'none')) return false;
   const message = rendered.querySelector('.messageText');
   const ink = message && parseCssColor(getComputedStyle(message).fill);
   if (!ink || isDarkBackground(ink)) return false;
@@ -115,10 +117,17 @@ function addSequenceBackdrop(svg: SVGSVGElement, preview?: Element | null): bool
   return true;
 }
 
-export function svgToBlob(svgText: string, preview?: Element | null): Blob {
+export function svgToBlob(svgText: string, preview: Element | null): Blob {
   const svg = prepareSvgForExport(svgText);
-  const hasBackdrop = addSequenceBackdrop(svg, preview);
-  const content = svg.classList.contains('flowchart') || hasBackdrop
+  const usePreviewBackground = svg.hasAttribute(PREVIEW_BACKGROUND_ATTR);
+  if (usePreviewBackground) {
+    svg.removeAttribute(PREVIEW_BACKGROUND_ATTR);
+    if (!svg.style.backgroundColor && !svg.style.backgroundImage) {
+      svg.style.backgroundColor = resolveExportBackground(preview);
+    }
+  }
+  const hasBackdrop = usePreviewBackground || addSequenceBackdrop(svg, preview);
+  const content = hasBackdrop || svg.classList.contains('flowchart')
     ? new XMLSerializer().serializeToString(svg)
     : svgText;
   return new Blob([content], { type: 'image/svg+xml' });

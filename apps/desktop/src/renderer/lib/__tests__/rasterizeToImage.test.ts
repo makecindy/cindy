@@ -12,6 +12,7 @@ vi.mock('html-to-image', () => ({
   toBlob: htmlToImageMocks.toBlob,
 }));
 
+import { PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import {
   EXPORT_MAX_EDGE_PX,
   EXPORT_MAX_OUTPUT_PIXELS,
@@ -67,11 +68,33 @@ describe('svgToBlob sequence diagrams', () => {
     for (const source of [
       sequence.replace('211, 211, 211', '25, 25, 25'),
       sequence.replace('<svg ', '<svg style="background-color: ivory" '),
+      sequence.replace('<svg ', '<svg style="background-image: linear-gradient(red, blue)" '),
       sequence.replace('sequence', 'classDiagram'),
     ]) {
       expect(await save(source, 'black')).toBe(source);
     }
   });
+
+  it('leaves application-themed diagrams on the preview background path', async () => {
+    const source = sequence.replace('<svg ', `<svg ${PREVIEW_BACKGROUND_ATTR}="" `);
+    const result = await save(source, 'rgb(30, 35, 40)');
+    const root = new DOMParser().parseFromString(result, 'image/svg+xml').querySelector('svg')!;
+    expect(root.style.backgroundColor).toBe('rgb(30, 35, 40)');
+    expect(root.hasAttribute(PREVIEW_BACKGROUND_ATTR)).toBe(false);
+    expect(root.querySelector('rect')).toBeNull();
+  });
+});
+
+it('keeps an explicit SVG background ahead of the preview fallback', async () => {
+  const preview = document.createElement('div');
+  preview.style.backgroundColor = 'black';
+  const source = `<svg ${PREVIEW_BACKGROUND_ATTR}="" style="background: ivory" viewBox="-10 -5 50 20"><text>Q &amp; A</text></svg>`;
+  const blob = svgToBlob(source, preview);
+  const saved = new DOMParser().parseFromString(await blob.text(), 'image/svg+xml');
+  const svg = saved.querySelector('svg')!;
+  expect(svg.style.backgroundColor).toBe('ivory');
+  expect(svg.hasAttribute(PREVIEW_BACKGROUND_ATTR)).toBe(false);
+  expect(svg.querySelector('text')?.textContent).toBe('Q & A');
 });
 
 describe('svgToPngBlob XML contract', () => {

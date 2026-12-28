@@ -40,7 +40,8 @@ export default {
     'source-find': { about: 'Markdown source search owns Find and Escape ahead of global search' },
     'source-background-editor': { about: 'Source search reopens without stealing or closing a covered editor search' },
     'nested-mermaid': { about: 'A diagram opened from the document owns shortcuts until it closes' },
-    'sequence-svg': { about: 'Save a sequence diagram and view the exported SVG on white without application styles' },
+    'sequence-svg': { about: 'Save a dark or forest sequence diagram and view the exported SVG on white without application styles' },
+    'sequence-svg-default': { about: 'Save a sequence diagram using the application theme and check its preview background' },
     'loading-editor': { about: 'The foreground document owns find and Escape before its file read completes' },
     'focus-restore': { about: 'Closing find restores the document toolbar opener for keyboard navigation' },
     'ime-escape': { about: 'An IME-cancelling Escape and its repeats keep search open until a new press' },
@@ -53,7 +54,7 @@ export default {
     'toolbar-tooltip': { about: 'Focused and hovered toolbar tooltips own Escape before document find' },
   },
   async check(page, ui) {
-    if (ui.case === 'sequence-svg') {
+    if (ui.case === 'sequence-svg' || ui.case === 'sequence-svg-default') {
       await page.getByTestId('open-preview').click();
       const card = page.locator('[data-text-lightbox-card]');
       await card.getByRole('button', { name: await ui.t('chat.mermaid.clickToZoom'), exact: true }).click();
@@ -71,7 +72,7 @@ export default {
       await ui.capture('sequence-saved');
       assert.equal(pixel.type, 'data:image/svg+xml');
       if (ui.role !== 'before') {
-        assert.equal(pixel.rgba[3], ui.theme === 'dark' ? 255 : 0);
+        assert.equal(pixel.rgba[3], ui.theme === 'dark' || ui.case === 'sequence-svg-default' ? 255 : 0);
         if (ui.theme === 'dark') assert.ok(Math.max(...pixel.rgba.slice(0, 3)) < 128);
       }
       return;

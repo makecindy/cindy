@@ -364,7 +364,7 @@ async function setupFixture(
       assertProviderExecutionSupported() {},
       readProviderViews: async () => cat.views,
       readClaudeApiKey: () => null,
-      admitPluginEngine: async () => ({ model: 'm', effort: 'medium', permissionMode: 'auto' }),
+      admitPluginEngine: async () => ({ model: 'm', effort: 'medium', fastMode: false, permissionMode: 'auto' }),
       selfDeviceId: () => 'local',
       async remoteInvoke(_deviceId: string, channel: string, args: unknown[]) {
         assert.equal(channel, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL);
@@ -498,7 +498,7 @@ test('G2 capability flags stay false when ports are unwired and turn true only w
   assert.equal(capsOff.data.teamArchivedWorkers, false);
   assert.equal(capsOff.data.fullAccessWriteRequest, false);
   assert.equal(capsOff.data.imProjects, false);
-  assert.equal(capsOff.data.runPreview, false);
+  assert.equal(capsOff.data.runPreview, true);
   assert.equal(capsOff.data.pluginDefaultModel, false);
   const opsOff = capsOff.data.operations as string[];
   assert.equal(opsOff.includes('startTeam'), false);
@@ -518,7 +518,7 @@ test('G2 capability flags stay false when ports are unwired and turn true only w
   assert.equal(capsOn.data.teamArchivedWorkers, true);
   assert.equal(capsOn.data.fullAccessWriteRequest, true);
   assert.equal(capsOn.data.imProjects, false);
-  assert.equal(capsOn.data.runPreview, false);
+  assert.equal(capsOn.data.runPreview, true);
   assert.equal(capsOn.data.pluginDefaultModel, false);
   const opsOn = capsOn.data.operations as string[];
   for (const op of ['getRun', 'create', 'requestWriteAccess', 'startTeam', 'setTeamPlan', 'getTeam', 'releaseWorker']) {

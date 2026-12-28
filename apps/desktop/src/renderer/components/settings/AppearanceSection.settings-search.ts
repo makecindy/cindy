@@ -106,6 +106,17 @@ export const appearanceSettings = defineSettings({
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  draftInputPosition: {
+    id: 'appearance.draftInputPosition',
+    tab: 'appearance',
+    targetId: 'settings-draft-input-position',
+    titleKey: 'settings.appearance.draftInputPosition.label',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'center', labelKey: 'settings.appearance.draftInputPosition.center' },
+      { value: 'bottom', labelKey: 'settings.appearance.draftInputPosition.bottom' },
+    ],
+  },
   workerReports: {
     id: 'appearance.workerReports',
     tab: 'appearance',

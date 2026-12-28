@@ -55,7 +55,8 @@ import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
-import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
+import { useStableCallback } from '@/hooks/useStableCallback';
+import { showConfirm, SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
 import { goBackGuarded } from '@/utils/backGuard';
 import {
   iconSize,
@@ -214,7 +215,7 @@ export default function RemoteTerminalScreen() {
   const sessionIdRef = useRef<string | null>(null);
   const generationRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
-  const replayingRef = useRef<boolean>(false);
+  const activeReplayRef = useRef<symbol | null>(null);
   const gapPendingRef = useRef<boolean>(false);
   const pendingExitRef = useRef<RemoteTerminalExitInfo | null>(null);
   const knownHostCursorRef = useRef<number>(0);
@@ -249,7 +250,7 @@ export default function RemoteTerminalScreen() {
   }, []);
 
   const resetStreamSyncState = useCallback(() => {
-    replayingRef.current = false;
+    activeReplayRef.current = null;
     gapPendingRef.current = false;
     pendingExitRef.current = null;
     knownHostCursorRef.current = 0;
@@ -277,11 +278,9 @@ export default function RemoteTerminalScreen() {
       generationRef.current = null;
       resetStreamSyncState();
       setCloseReason(reason);
-      if (reason === 'disabled') {
-        setErrorKind('disabled');
-        setPhase('error');
-      } else if (reason === 'revoked') {
-        setErrorKind('revoked');
+      if (reason === 'disabled' || reason === 'revoked') {
+        connectAttemptRef.current += 1;
+        setErrorKind(reason);
         setPhase('error');
       } else {
         setPhase('disconnected');
@@ -295,6 +294,7 @@ export default function RemoteTerminalScreen() {
       sid: string,
       generation: string,
       fromCursor: number,
+      stillActive: () => boolean,
     ): Promise<{ completed: boolean; sawHostExit: boolean }> => {
       let cursor = fromCursor;
       let sawHostExit = false;
@@ -303,16 +303,11 @@ export default function RemoteTerminalScreen() {
           { op: 'read', sessionId: sid, cursor, generation },
         ]);
         const reply = parseRemoteTerminalReadReply(raw);
-        if (
-          !reply ||
-          !mountedRef.current ||
-          sessionIdRef.current !== sid ||
-          generationRef.current !== generation
-        ) {
+        if (!reply || !stillActive()) {
           return { completed: false, sawHostExit };
         }
         if (reply.resetRequired) {
-          bufferRef.current.clear();
+          bufferRef.current.resetAll();
           lastSeqRef.current = 0;
         }
         if (reply.truncated) setHostTruncated(true);
@@ -340,27 +335,25 @@ export default function RemoteTerminalScreen() {
   );
 
   const catchUpAndDrain = useCallback(
-    async (sid: string, generation: string, expectedAttempt?: number) => {
-      if (replayingRef.current) return;
-      replayingRef.current = true;
+    async (sid: string, generation: string, expectedAttempt = connectAttemptRef.current) => {
+      const currentConnection = () =>
+        mountedRef.current &&
+        connectAttemptRef.current === expectedAttempt &&
+        sessionIdRef.current === sid &&
+        generationRef.current === generation;
+      if (activeReplayRef.current || !currentConnection()) return;
+      const replay = Symbol();
+      activeReplayRef.current = replay;
+      const stillActive = () => activeReplayRef.current === replay && currentConnection();
       const startedWithPendingTailRead = pendingExitNeedsTailReadRef.current;
       let outcome = { completed: false, sawHostExit: false };
       try {
-        outcome = await catchUpOutput(sid, generation, lastSeqRef.current);
+        outcome = await catchUpOutput(sid, generation, lastSeqRef.current, stillActive);
       } catch {
         outcome = { completed: false, sawHostExit: false };
       } finally {
-        const stillActive =
-          mountedRef.current &&
-          (expectedAttempt === undefined || connectAttemptRef.current === expectedAttempt) &&
-          sessionIdRef.current === sid &&
-          generationRef.current === generation;
-        replayingRef.current = false;
-
-        if (!stillActive) {
-          bufferedEventsRef.current = [];
-          return;
-        }
+        if (!stillActive()) return;
+        activeReplayRef.current = null;
 
         const closedEvent = bufferedEventsRef.current.find(
           (item): item is RemoteTerminalPushPayload & { event: { type: 'closed'; reason: RemoteTerminalCloseReason } } =>
@@ -459,7 +452,7 @@ export default function RemoteTerminalScreen() {
         return;
       }
 
-      if (replayingRef.current || gapPendingRef.current) {
+      if (activeReplayRef.current || gapPendingRef.current) {
         bufferPushEvent(payload);
         return;
       }
@@ -516,6 +509,7 @@ export default function RemoteTerminalScreen() {
   const closeCurrentSession = useCallback(
     async (explicit = false) => {
       retireRestart();
+      connectAttemptRef.current += 1;
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
       generationRef.current = null;
@@ -571,6 +565,7 @@ export default function RemoteTerminalScreen() {
         }
 
         const existingId = reattach ? sessionIdRef.current : null;
+        const existingGeneration = generationRef.current;
         const { cols, rows } = geometryRef.current;
         const openRaw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
           {
@@ -599,9 +594,13 @@ export default function RemoteTerminalScreen() {
           return;
         }
 
-        const prevGeneration = generationRef.current;
+        if (existingId === opened.sessionId && existingGeneration === opened.generation && !sessionIdRef.current) {
+          return;
+        }
+        const keepBuffer = opened.reattached && sessionIdRef.current === opened.sessionId
+          && generationRef.current === opened.generation;
+        if (!keepBuffer) resetStreamSyncState();
         const prevCursor = lastSeqRef.current;
-        const keepBuffer = opened.reattached && prevGeneration === opened.generation;
         const startCursor = keepBuffer ? prevCursor : 0;
         const needsCatchUp = opened.cursor > startCursor;
         knownHostCursorRef.current = Math.max(keepBuffer ? knownHostCursorRef.current : 0, opened.cursor);
@@ -614,9 +613,11 @@ export default function RemoteTerminalScreen() {
 
         sessionIdRef.current = opened.sessionId;
         generationRef.current = opened.generation;
+        setCloseReason(null);
         setShellLabel(opened.shellDisplayName);
         setCwdLabel(opened.cwd);
 
+        if (keepBuffer) bufferRef.current.resetInputMode();
         if (!keepBuffer) {
           bufferRef.current.resetAll();
           setHostTruncated(false);
@@ -637,8 +638,8 @@ export default function RemoteTerminalScreen() {
           await catchUpAndDrain(opened.sessionId, opened.generation, attempt);
         }
       } catch (err) {
-        resetStreamSyncState();
         if (!mountedRef.current || connectAttemptRef.current !== attempt) return;
+        resetStreamSyncState();
         setErrorKind(classifyRemoteTerminalError(err));
         setPhase('error');
       }
@@ -684,12 +685,16 @@ export default function RemoteTerminalScreen() {
   useEffect(() => {
     const prev = prevLinkStatusRef.current;
     prevLinkStatusRef.current = linkStatus;
+    if (prev !== linkStatus) {
+      inputEpochRef.current += 1;
+      bufferRef.current.resetInputMode();
+    }
     if (linkStatus !== 'online' || !sessionIdRef.current) return;
     if (phase === 'disconnected' && closeReason === null) {
       void connectOrReattach(true);
       return;
     }
-    if (prev !== 'online' && phase === 'running' && generationRef.current && !replayingRef.current) {
+    if (prev !== 'online' && phase === 'running' && generationRef.current && !activeReplayRef.current) {
       void catchUpAndDrain(sessionIdRef.current, generationRef.current);
     }
   }, [catchUpAndDrain, closeReason, connectOrReattach, linkStatus, phase]);
@@ -703,11 +708,13 @@ export default function RemoteTerminalScreen() {
     const timer = setInterval(() => {
       const sentSid = sessionIdRef.current;
       const sentGen = generationRef.current;
+      const sentAttempt = connectAttemptRef.current;
       if (!active || !sentSid || !sentGen) return;
       void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'ping', sessionId: sentSid }])
         .then((raw) => {
           if (
             !mountedRef.current ||
+            connectAttemptRef.current !== sentAttempt ||
             sessionIdRef.current !== sentSid ||
             generationRef.current !== sentGen
           ) {
@@ -730,12 +737,12 @@ export default function RemoteTerminalScreen() {
             pendingExitNeedsTailReadRef.current;
           if (needsCatchUp) {
             gapPendingRef.current = true;
-            if (!replayingRef.current) {
+            if (!activeReplayRef.current) {
               void catchUpAndDrain(sentSid, sentGen);
             }
             return;
           }
-          if (pendingExitRef.current && !replayingRef.current) {
+          if (pendingExitRef.current && !activeReplayRef.current) {
             const finalExit = pendingExitRef.current;
             pendingExitRef.current = null;
             showExit(finalExit);
@@ -744,6 +751,7 @@ export default function RemoteTerminalScreen() {
         .catch(() => {
           if (
             mountedRef.current &&
+            connectAttemptRef.current === sentAttempt &&
             sessionIdRef.current === sentSid &&
             generationRef.current === sentGen &&
             phaseRef.current === 'running'
@@ -817,22 +825,54 @@ export default function RemoteTerminalScreen() {
     [deviceId, flushSnapshot, invoke],
   );
 
-  const sendShortcut = useCallback(
-    (seq: string, mode: 'flush-draft' | 'clear-draft' = 'flush-draft') => {
-      const pending = draftRef.current;
-      if (pending.length > 0) {
-        updateDraft('');
+  const sendWithDraft = useStableCallback(async (shortcut: string) => {
+    const epoch = inputEpochRef.current;
+    const attempt = connectAttemptRef.current;
+    const pending = draftRef.current;
+    const current = () => mountedRef.current && phaseRef.current === 'running'
+      && deviceIdRef.current === deviceId && sessionIdRef.current !== null
+      && inputEpochRef.current === epoch && connectAttemptRef.current === attempt
+      && draftRef.current === pending;
+
+    const paste = shortcut === 'paste';
+    let text = pending;
+    if (paste) {
+      const clipboard = await Clipboard.getStringAsync().catch(() => '');
+      if (!clipboard || !current()) return;
+      text += clipboard;
+    }
+    if (paste || /[\r\n]/.test(text)) {
+      text = text
+        .replace(/(?:\x1b\[|\x9b)20[01]~/g, '')
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '')
+        .replace(/\r?\n/g, '\r');
+      if (!text && paste) return;
+      const bracketed = () => bufferRef.current.bracketedPaste
+        && !gapPendingRef.current && !activeReplayRef.current && linkStatus === 'online';
+      if (text.includes('\r') && !bracketed()) {
+        const preview = text.replace(/\r/g, '\n');
+        const accepted = await showConfirm({
+          title: t('remoteTerminal.confirmMultiline'),
+          message: secureInput ? preview.replace(/[^\n]/gu, '•') : preview,
+          cancelLabel: t('devices.common.cancel'),
+          confirmLabel: t('remoteTerminal.send'),
+          cancelable: true,
+        });
+        if (!accepted || !current()) return;
       }
-      setCtrlArmed(false);
-      if (mode === 'clear-draft') {
-        setSecureInput(false);
-        void sendData(seq);
-        return;
-      }
-      void sendData(pending.length > 0 ? `${pending}${seq}` : seq);
-    },
-    [sendData, updateDraft],
-  );
+      if (bracketed()) text = '\x1b[200~' + text + '\x1b[201~';
+    }
+    if (pending) updateDraft('');
+    setCtrlArmed(false);
+    void sendData(paste ? text : text + shortcut);
+  });
+
+  const sendInterrupt = useStableCallback(() => {
+    updateDraft('');
+    setCtrlArmed(false);
+    setSecureInput(false);
+    void sendData(TERMINAL_SHORTCUT_SEQUENCES.ctrlC);
+  });
 
   const handleDraftChange = useCallback(
     (nextText: string) => {
@@ -847,20 +887,20 @@ export default function RemoteTerminalScreen() {
         if (typed) {
           const encoded = encodeCtrlKey(typed);
           if (encoded) {
-            setCtrlArmed(false);
-            updateDraft('');
-            const payload =
-              encoded === TERMINAL_SHORTCUT_SEQUENCES.ctrlC || prev.length === 0
-                ? encoded
-                : `${prev}${encoded}`;
-            void sendData(payload);
+            if (encoded === TERMINAL_SHORTCUT_SEQUENCES.ctrlC) {
+              setCtrlArmed(false);
+              updateDraft('');
+              void sendData(encoded);
+            } else {
+              sendWithDraft(encoded);
+            }
             return;
           }
         }
       }
       updateDraft(nextText);
     },
-    [ctrlArmed, sendData, updateDraft],
+    [ctrlArmed, sendData, sendWithDraft, updateDraft],
   );
 
   const handleSubmitDraft = useCallback(() => {
@@ -870,19 +910,6 @@ export default function RemoteTerminalScreen() {
     setCtrlArmed(false);
     setSecureInput(false);
     void sendData(payload);
-  }, [sendData, updateDraft]);
-
-  const handlePaste = useCallback(async () => {
-    try {
-      const text = await Clipboard.getStringAsync();
-      if (text) {
-        const pending = draftRef.current;
-        if (pending.length > 0) updateDraft('');
-        setCtrlArmed(false);
-        await sendData(pending.length > 0 ? `${pending}${text}` : text);
-      }
-    } catch {
-    }
   }, [sendData, updateDraft]);
 
   const handleClear = useCallback(() => {
@@ -910,7 +937,7 @@ export default function RemoteTerminalScreen() {
       ]);
       if (!current()) return;
       const opened = parseRemoteTerminalOpenReply(raw);
-      if (opened) {
+      if (opened && opened.sessionId === sid) {
         resetStreamSyncState();
         generationRef.current = opened.generation;
         lastSeqRef.current = 0;
@@ -1239,7 +1266,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.ctrlC')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.ctrlC, 'clear-draft')}
+                  onPress={sendInterrupt}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1256,7 +1283,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.tab')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.tab, 'flush-draft')}
+                  onPress={() => sendWithDraft(TERMINAL_SHORTCUT_SEQUENCES.tab)}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1273,7 +1300,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.esc')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.esc, 'flush-draft')}
+                  onPress={() => sendWithDraft(TERMINAL_SHORTCUT_SEQUENCES.esc)}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1311,7 +1338,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.up')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.up, 'flush-draft')}
+                  onPress={() => sendWithDraft(TERMINAL_SHORTCUT_SEQUENCES.up)}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1328,7 +1355,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.down')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.down, 'flush-draft')}
+                  onPress={() => sendWithDraft(TERMINAL_SHORTCUT_SEQUENCES.down)}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1345,7 +1372,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.left')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.left, 'flush-draft')}
+                  onPress={() => sendWithDraft(TERMINAL_SHORTCUT_SEQUENCES.left)}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1362,7 +1389,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.right')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => sendShortcut(TERMINAL_SHORTCUT_SEQUENCES.right, 'flush-draft')}
+                  onPress={() => sendWithDraft(TERMINAL_SHORTCUT_SEQUENCES.right)}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
@@ -1379,7 +1406,7 @@ export default function RemoteTerminalScreen() {
                   accessibilityLabel={t('remoteTerminal.keys.paste')}
                   accessibilityRole="button"
                   disabled={!inputEnabled}
-                  onPress={() => void handlePaste()}
+                  onPress={() => sendWithDraft('paste')}
                   style={({ pressed }) => [
                     styles.shortcutKey,
                     !inputEnabled && styles.shortcutKeyDisabled,
