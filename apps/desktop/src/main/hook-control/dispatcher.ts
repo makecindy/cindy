@@ -1887,7 +1887,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             },
           }) : null;
     const heldQuestions = new Map<string, () => Promise<void> | undefined>();
+    let questionAsked = false;
     const openQuestion: NonNullable<HookRunRequest['onQuestion']> = async (request, controls) => {
+      questionAsked = true;
       const held = sendFns.has(task.connectionId) ? undefined : runningEntry.unsentCards;
       if (!held) return notices?.open(request, controls);
       held.set(request.requestId, () => { void openQuestion(request, controls).catch(() => undefined); return true; });
@@ -2112,15 +2114,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     else if (!runningEntry.questionAbort.signal.aborted) for (const [id, open] of heldQuestions) {
       if (runningEntry.unsentCards?.delete(id)) void open()?.catch(() => undefined);
     }
-    await notices?.drain();
-    drainingQuestions.delete(requestKey);
     const terminalRecord = {
       connectionId: task.connectionId,
       requestId: task.requestId,
       ack: task.ack,
     };
-    let persistedBeforePublish = false;
     const publishingKey = ackKey(task.connectionId, task.requestId);
+    const persistPendingFinal = (): boolean => persistTerminal({
+      ...terminalRecord,
+      turnEnd: durableTurnEnd(turnEnd, task.run.source?.im),
+      delivery: 'pending',
+    });
+    const persistedBeforeDrain = questionAsked && isCurrentGeneration(task.accountGeneration) && persistPendingFinal();
+    if (persistedBeforeDrain) publishingClientFinals.add(publishingKey);
+    await notices?.drain();
+    drainingQuestions.delete(requestKey);
+    let persistedBeforePublish = false;
     if (turnCarrier) {
       const clientFinal = await turnCarrier.publishFinal(
         {
@@ -2130,11 +2139,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(outcome.process ? { process: outcome.process } : {}),
         },
         () => {
-          persistedBeforePublish = persistTerminal({
-            ...terminalRecord,
-            turnEnd: durableTurnEnd(turnEnd, task.run.source?.im),
-            delivery: 'pending',
-          });
+          persistedBeforePublish = persistedBeforeDrain || persistPendingFinal();
           const durable = persistedBeforePublish || !terminalLedger;
           if (durable) publishingClientFinals.add(publishingKey);
           return durable;

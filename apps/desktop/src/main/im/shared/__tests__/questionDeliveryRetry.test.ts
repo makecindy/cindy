@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -11,6 +13,7 @@ import type { ImOutputDriver, TextChannelIM } from '@cindy/im';
 import { createHookDispatcher, type HookRunOutcome, type HookRunRequest, type HookSessionRunner } from '../../../hook-control/dispatcher';
 import type { HookBindingStore } from '../../../hook-control/bindings';
 import { createHookQuestionPublisher } from '../../../hook-control/questionPublisher';
+import { createHookRequestLedger, type HookRequestLedger } from '../../../hook-control/requestLedger';
 import { createMsgOpResultRouter } from '../../../hook-control/telegramMsgOp';
 import { createTelegramNoticePublisher } from '../../../hook-control/telegramNoticeOps';
 import { presentImQuestion } from '../questionPresentation';
@@ -35,7 +38,7 @@ function makeHookRequest(delivery?: 'async') {
   };
 }
 
-function makeMinimalDispatcher(log: { info(msg: string): void; warn(msg: string): void }) {
+function makeMinimalDispatcher(log: { info(msg: string): void; warn(msg: string): void }, terminalLedger?: HookRequestLedger) {
   const calls: HookRunRequest[] = [];
   const resolvers: Array<(o: HookRunOutcome) => void> = [];
   const runner: HookSessionRunner = {
@@ -64,6 +67,7 @@ function makeMinimalDispatcher(log: { info(msg: string): void; warn(msg: string)
     bindings,
     runner,
     log,
+    ...(terminalLedger ? { terminalLedger } : {}),
   });
   return {
     d,
@@ -599,10 +603,10 @@ describe('Dispatcher account switch and connection replacement abort retry timer
   });
 });
 
-async function startWired(im: 'slack' | 'feishu' | 'telegram') {
+async function startWired(im: 'slack' | 'feishu' | 'telegram', terminalLedger?: HookRequestLedger) {
   vi.useFakeTimers();
   const log = { info: vi.fn(), warn: vi.fn() };
-  const h = makeMinimalDispatcher(log);
+  const h = makeMinimalDispatcher(log, terminalLedger);
   const wire = { notice: (_frame: HookMessage) => true, open: true, failNext: false, sent: [] as HookMessage[], reply: undefined as undefined | ((m: HookMessage) => void) };
   const transportSend = (m: HookMessage): boolean => {
     if (!wire.open || !wire.notice(m)) return false;
@@ -611,7 +615,7 @@ async function startWired(im: 'slack' | 'feishu' | 'telegram') {
     wire.reply?.(m);
     return true;
   };
-  const connect = () => h.d.onConnected('conn-1', (m) => transportSend(m),
+  const connect = (d = h.d) => d.onConnected('conn-1', (m) => transportSend(m),
     [HOOK_FEATURE_IM_QUESTIONS, HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_TELEGRAM_QUESTION_OPS]);
   const dispatch = (requestId: string, externalKey: string) => h.d.handleDispatch('conn-1', {
     requestId, externalKey, workspace: 'xdmaker', sessionId: null, prompt: 'go', source: { im },
@@ -844,6 +848,80 @@ describe.each(['slack', 'feishu'] as const)('%s async questions still held when 
     p.online();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(p.shown().map(card => card.kind)).toEqual(['ask_user_question']);
+    p.d.dispose();
+  });
+});
+
+describe.each(['slack', 'feishu', 'telegram'] as const)('%s final reply while question delivery is still finishing', im => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  async function startCleanup() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'question-final-'));
+    dirs.push(dir);
+    const openLedger = () => createHookRequestLedger({ filePath: path.join(dir, 'ledger.json'), log: { warn: vi.fn() } });
+    const p = await startWired(im, openLedger());
+    const offline = (d = p.d) => { p.wire.open = false; d.onDisconnected('conn-1'); };
+    const online = (d = p.d) => { p.wire.open = true; p.connect(d); };
+    const isQuestion = (m: HookMessage) => m.type === 'interaction.request' || (m.type === 'msg.op' && m.payload.purpose === 'turn-notice');
+    const delivered = () => p.wire.sent.flatMap(m => (m.type === 'turn.end' ? ['reply'] : isQuestion(m) ? ['question'] : []));
+    let failures = 1;
+    p.wire.reply = m => {
+      if (m.type !== 'msg.op') return;
+      const { opId } = m.payload;
+      const limited = isQuestion(m) && failures-- > 0;
+      queueMicrotask(() => p.d.onMessageOpResult(limited
+        ? { opId, ok: false, errorCode: 'RATE_LIMITED', retryAfterMs: 5_000 } : { opId, ok: true, messageId: '42' }));
+    };
+    if (im !== 'telegram') offline();
+    p.ask();
+    await vi.advanceTimersByTimeAsync(100);
+    p.finish();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(delivered()).not.toContain('reply');
+    p.wire.sent.length = 0;
+    return { ...p, openLedger, offline, online, delivered };
+  }
+
+  it('sends the reply once after switching accounts and back', async () => {
+    const p = await startCleanup();
+    await p.d.deactivateAccount();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.delivered()).toEqual([]);
+    p.d.activateAccount();
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    p.offline();
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.delivered()).toEqual(['reply']);
+    expect(p.openLedger().listPending('conn-1')).toEqual([]);
+    p.d.dispose();
+  });
+
+  it('sends the reply once after the app restarts', async () => {
+    const p = await startCleanup();
+    vi.clearAllTimers();
+    const next = makeMinimalDispatcher(p.log, p.openLedger());
+    p.online(next.d);
+    await vi.advanceTimersByTimeAsync(20_000);
+    p.offline(next.d);
+    p.online(next.d);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.delivered()).toEqual(['reply']);
+    next.d.dispose();
+  });
+
+  it('keeps the question ahead of the reply and sends both once when reconnecting', async () => {
+    const p = await startCleanup();
+    p.offline();
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    p.offline();
+    p.online();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(p.delivered()).toEqual(im === 'telegram' ? ['reply'] : ['question', 'reply']);
+    expect(p.openLedger().listPending('conn-1')).toEqual([]);
     p.d.dispose();
   });
 });
