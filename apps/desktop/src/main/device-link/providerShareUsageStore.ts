@@ -24,6 +24,7 @@ const MAX_ROWS = 20_000;
 const MAX_RECENT_USAGE_IDS = 20_000;
 const MAX_DIRECT_RECEIPT_ROUTES = 20_000;
 const MAX_DIRECT_TASK_LOCATIONS = 20_000;
+const DIRECT_TASK_LOCATION_TTL_MS = 120 * 86_400_000;
 const MAX_DIRECT_CLEANUP_TARGETS = 20_000;
 const DIRECT_RECEIPT_GRACE_MS = 30 * 60_000;
 const USAGE_RETRY_DEDUP_MS = DIRECT_RECEIPT_GRACE_MS + 2 * 60_000;
@@ -285,7 +286,7 @@ function parseDirectTaskLocation(value: unknown): ProviderShareDirectTaskLocatio
   return { ...location, committedAt: route.committedAt };
 }
 
-const directCleanupKey = (target: ProviderShareDirectCleanupTarget) => JSON.stringify([
+const directCleanupKey = (target: Omit<ProviderShareDirectCleanupTarget, 'cleanupEpoch'>) => JSON.stringify([
   target.ownerScope, target.shareId, target.memberId, target.guestDeviceId, target.executorDeviceId,
 ]);
 
@@ -512,6 +513,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   let hadDeltaOnDisk = false;
   let staleDeltaOnDisk = false;
   let lastPrunedDay: string | null = null;
+  let lastLocationPruneDay: string | null = null;
   const activeTmpFiles = new Set<string>();
   let staleTmpCleanupPromise: Promise<number> | null = null;
 
@@ -531,6 +533,49 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       }
     }
     return pruned;
+  }
+
+  function* evictableDirectTaskLocations(at: number, cutoff = Infinity) {
+    const active = new Set<string>();
+    for (const route of directReceiptRoutes.values()) {
+      if (route.revokedAt === undefined && route.expiresAt > at) active.add(directTaskLocationKey(route));
+    }
+    const pendingMembers = new Set<string>();
+    for (const [key, member] of memberGenerations) if (member.pendingCleanup) pendingMembers.add(key);
+    const pendingTargets = new Set<string>();
+    for (const [key, target] of directCleanupTargets) if (target.pendingId) pendingTargets.add(key);
+    for (const [key, location] of directTaskLocations) {
+      if (location.committedAt > cutoff || active.has(key)
+        || (pendingMembers.size && pendingMembers.has(memberGenerationKey(location)))
+        || (pendingTargets.size && pendingTargets.has(directCleanupKey(location)))) continue;
+      yield { key, committedAt: location.committedAt };
+    }
+  }
+
+  function pruneExpiredDirectTaskLocations(at: number): boolean {
+    const day = localDay(at);
+    if (lastLocationPruneDay === day) return false;
+    lastLocationPruneDay = day;
+    let pruned = false;
+    for (const { key } of evictableDirectTaskLocations(at, at - DIRECT_TASK_LOCATION_TTL_MS)) {
+      directTaskLocations.delete(key);
+      dirtyLocationDelKeys.add(key);
+      pruned = true;
+    }
+    return pruned;
+  }
+
+  function planLocationEviction(route: ProviderShareDirectReceiptRoute, stage: 'register' | 'commit'): string[] {
+    const needed = directTaskLocations.size + 1 - MAX_DIRECT_TASK_LOCATIONS;
+    if (needed <= 0 || route.standbyOnly || directTaskLocations.has(directTaskLocationKey(route))) return [];
+    const candidates: Array<{ key: string; committedAt: number }> = [];
+    for (const entry of evictableDirectTaskLocations(now())) {
+      if (needed > 1 || !candidates.length) candidates.push(entry);
+      else if (entry.committedAt < candidates[0]!.committedAt) candidates[0] = entry;
+      if (stage === 'register' && candidates.length === needed) return [];
+    }
+    if (candidates.length < needed) throw new Error('Direct task location ledger is full');
+    return candidates.sort((a, b) => a.committedAt - b.committedAt).slice(0, needed).map(entry => entry.key);
   }
 
   function ensureStaleTmpCleaned(): Promise<number> {
@@ -755,7 +800,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
     const loadedLocationDelKeys: string[] = [];
     for (const [key, location] of loadedLocations) {
-      const cleanup = loadedTargets.get(directCleanupKey({ ...location, cleanupEpoch: 0 }));
+      const cleanup = loadedTargets.get(directCleanupKey(location));
       if (cleanup?.pendingId || cleanup?.cleaned) {
         loadedLocations.delete(key);
         loadedLocationDelKeys.push(key);
@@ -781,7 +826,8 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     staleDeltaOnDisk = loadedStaleDelta;
     migrationNeedsBaseCompaction = migratedLegacyLocations;
     rows = loadedRows;
-    if (migrateLocations || shouldPersistIncomplete) {
+    const expiredLocations = pruneExpiredDirectTaskLocations(loadNow);
+    if (migrateLocations || shouldPersistIncomplete || expiredLocations) {
       if (shouldPersistIncomplete) dirtyIncomplete = true;
       scheduleFlush();
     }
@@ -935,12 +981,13 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     }
     for (const [id, at] of recentUsageIds) if (at < currentNow - USAGE_RETRY_DEDUP_MS) recentUsageIds.delete(id);
     const prunedRoutes = pruneExpiredDirectReceiptRoutes(currentNow);
+    const prunedLocations = pruneExpiredDirectTaskLocations(currentNow);
     const { deletedRows, deletedStandby } = (writeOptions.forceBase || lastPrunedDay !== today || map.size > MAX_ROWS)
       ? prune(map)
       : { deletedRows: [] as string[], deletedStandby: [] as string[] };
     for (const key of deletedRows) dirtyRowKeys.add(key);
     for (const key of deletedStandby) dirtyStandbyKeys.add(key);
-    const hadPruned = deletedRows.length > 0 || deletedStandby.length > 0 || prunedRoutes;
+    const hadPruned = deletedRows.length > 0 || deletedStandby.length > 0 || prunedRoutes || prunedLocations;
 
     const hadDirty = dirty;
     const flushedRowKeys = new Set(dirtyRowKeys);
@@ -1005,6 +1052,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         ? new Map(directReceiptRoutes).set(directReceiptRouteKey(commit.route), commit.route) : directReceiptRoutes;
       const taskLocations = commit?.location
         ? new Map(directTaskLocations).set(directTaskLocationKey(commit.location), commit.location) : directTaskLocations;
+      if (commit?.location) for (const key of patch.locationsDel ?? []) taskLocations.delete(key);
       const nextSnapshotId = randomUUID();
       const body = JSON.stringify({
         version: FILE_VERSION,
@@ -1107,13 +1155,13 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       changed = true;
     }
     for (const [key, location] of directTaskLocations) {
-      if (!matched.has(directCleanupKey({ ...location, cleanupEpoch: 0 }))) continue;
+      if (!matched.has(directCleanupKey(location))) continue;
       directTaskLocations.delete(key);
       locationsDel.push(key);
       changed = true;
     }
     for (const [key, route] of directReceiptRoutes) {
-      if (route.revokedAt !== undefined || !matched.has(directCleanupKey({ ...route, cleanupEpoch: 0 }))) continue;
+      if (route.revokedAt !== undefined || !matched.has(directCleanupKey(route))) continue;
       const updated = { ...route, revokedAt: now() };
       directReceiptRoutes.set(key, updated);
       routesSet.push([key, updated]);
@@ -1266,7 +1314,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       'shareId' | 'memberId' | 'guestDeviceId' | 'executorDeviceId'>):
       (ProviderShareDirectCleanupTarget & { pendingId: string }) | null {
       load();
-      const row = directCleanupTargets.get(directCleanupKey({ ...target, ownerScope, cleanupEpoch: 0 }));
+      const row = directCleanupTargets.get(directCleanupKey({ ...target, ownerScope }));
       return row?.pendingId ? { ...row, pendingId: row.pendingId } : null;
     },
     listPendingDirectCleanup(ownerScope: string, limit = 32, offset = 0): ProviderShareDirectCleanupTarget[] {
@@ -1319,9 +1367,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         if (!route || route.expiresAt <= now()) throw new Error('Invalid direct receipt route');
         await loadAsync();
         if (!memberGenerationReady(route, route.memberJoinedAt)) throw new Error('Provider share member cleanup is pending');
-        if (!route.standbyOnly && !directTaskLocations.has(directTaskLocationKey(route)) && directTaskLocations.size >= MAX_DIRECT_TASK_LOCATIONS) {
-          throw new Error('Direct task location ledger is full');
-        }
+        planLocationEviction(route, 'register');
         pruneExpiredDirectReceiptRoutes(now());
         const key = directReceiptRouteKey(route);
         if (directReceiptRoutes.get(key)?.revokedAt !== undefined) {
@@ -1374,20 +1420,18 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         if (!memberGenerationReady(route, route.memberJoinedAt)) throw new Error('Provider share member cleanup is pending');
         if (route.committedAt !== undefined) return;
         const locationKey = directTaskLocationKey(route);
-        const previousLocation = directTaskLocations.get(locationKey);
-        if (!route.standbyOnly && !previousLocation && directTaskLocations.size >= MAX_DIRECT_TASK_LOCATIONS) {
-          throw new Error('Direct task location ledger is full');
-        }
+        const locationsDel = planLocationEviction(route, 'commit');
         const updated = { ...route, committedAt: now() };
         const location = updated.standbyOnly ? undefined : parseDirectTaskLocation(updated)!;
         await writeChanges(
           {
             routesSet: [[key, updated]],
-            ...(location ? { locationsSet: [[locationKey, location]] } : {}),
+            ...(location ? { locationsSet: [[locationKey, location]], locationsDel } : {}),
           },
           { commit: { route: updated, location } },
         );
         directReceiptRoutes.set(key, updated);
+        for (const oldKey of locationsDel) directTaskLocations.delete(oldKey);
         if (location) directTaskLocations.set(locationKey, location);
       });
     },
@@ -1572,6 +1616,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     async flush(): Promise<void> {
       await loadAsync();
       await serializeMutation(async () => {
+        pruneExpiredDirectTaskLocations(now());
         if (dirty || hasDelta() || cleanupPersistenceFailed || staleDeltaOnDisk
           || migrationNeedsBaseCompaction || dirtyRouteDelKeys.size > 0 || dirtyLocationDelKeys.size > 0) {
           await writeChanges({}, { forceBase: true });

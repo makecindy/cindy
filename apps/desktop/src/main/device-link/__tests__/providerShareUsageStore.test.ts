@@ -454,28 +454,143 @@ describe('provider share usage store', () => {
     expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(route)).toBeNull();
   });
 
-  it('rejects new locations at capacity without evicting old tasks and still permits renewal', async () => {
+  it('expires inactive locations after 120 days, retaining route, membership and cleanup fences across delta retries', async () => {
+    const file = path.join(dir, 'location-age.json');
+    let now = new Date(2026, 9, 27, 12).getTime();
+    const cutoff = now - 120 * 86_400_000;
+    const route = directRoute(now);
+    const old = { ...route, sessionId: 'old', executorDeviceId: 'old-pc', committedAt: cutoff };
+    const recent = { ...old, sessionId: 'recent', committedAt: cutoff + 1 };
+    const active = { ...old, sessionId: 'active' };
+    const pending = { ...old, memberId: 'pending' };
+    const revoked = { ...old, sessionId: 'revoked', revokedAt: now };
+    const member = { ...pending, joinedAt: 'g1', pendingCleanup: true, present: true };
+    fs.writeFileSync(file, JSON.stringify({ version: 1, snapshotId: route.generation, rows: [],
+      directTaskLocations: [old, recent, active, pending, revoked],
+      directCleanupTargets: [{ ...old, cleanupEpoch: 7 }],
+      memberGenerations: [member], directReceiptRoutes: [revoked],
+    }));
+    fs.writeFileSync(`${file}.delta.json`, JSON.stringify({ version: 1, baseSnapshotId: route.generation,
+      directReceiptRoutes: { set: [{ ...active, generation: '22222222-2222-4222-8222-222222222222' }] },
+    }));
+    const open = () => createProviderShareUsageStore(file, { now: () => now, deltaMinBaseEntries: 0 });
+    const store = open();
+    await store.preload();
+    expect(store.findDirectTaskLocation(old)).toBeNull();
+    expect(store.findDirectTaskLocation(revoked)).toBeNull();
+    expect(store.findDirectTaskLocation(active)).not.toBeNull();
+    expect(store.findDirectTaskLocation(recent)).not.toBeNull();
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('delta denied'));
+    await expect(store.registerDirectReceiptRoute(route)).rejects.toThrow('delta denied');
+    await store.registerDirectReceiptRoute(route);
+    expect(JSON.parse(fs.readFileSync(`${file}.delta.json`, 'utf8')).directTaskLocations.del).toHaveLength(2);
+    now -= 1;
+    const restarted = open();
+    expect(restarted.findDirectTaskLocation(old)).toBeNull();
+    expect(restarted.findDirectTaskLocation(revoked)).toBeNull();
+    expect(restarted.listPendingMemberCleanup(route.ownerScope, route.ownerDeviceId)).toHaveLength(1);
+    await restarted.acknowledgeMemberCleanup(member);
+    expect(restarted.findDirectTaskLocation(pending)).not.toBeNull();
+    await restarted.enqueueDirectCleanup(route.ownerScope, target => target.memberId === old.memberId);
+    expect(open().listPendingDirectCleanup(route.ownerScope)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ executorDeviceId: 'old-pc', cleanupEpoch: 7 }),
+      expect.objectContaining({ executorDeviceId: route.executorDeviceId, cleanupEpoch: 1 }),
+    ]));
+  });
+
+  it.each(['register', 'flush'])('prunes aged locations on a later %s while preserving late receipt validation', async (action) => {
+    const file = path.join(dir, 'location-daily.json');
+    let now = Date.now();
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    const route = { ...directRoute(now), expiresAt: now + 120 * 86_400_000 };
+    await store.registerDirectReceiptRoute(route);
+    await store.commitDirectReceiptRoute(route);
+    now = route.expiresAt;
+    if (action === 'flush') await store.flush();
+    else await store.registerDirectReceiptRoute({ ...directRoute(now), sessionId: 'next' });
+    expect(store.findDirectTaskLocation(route)).toBeNull();
+    const restarted = createProviderShareUsageStore(file, { now: () => now });
+    const receipt = { ...route, usageId: route.generation, samples: [sample('gpt', 1, 1)] };
+    await expect(restarted.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, 'foreign', receipt)).rejects.toThrow('REMOTE_AGENT_INVALID');
+    expect(await restarted.recordDirectReceipt(route.ownerScope, route.ownerDeviceId, route.executorDeviceId, receipt)).toBe(true);
+    await restarted.flush();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).directTaskLocations).toEqual([]);
+  });
+
+  it('atomically replaces the oldest inactive location at capacity and keeps renewal and cleanup independent', async () => {
     const file = path.join(dir, 'full-location.json');
     const now = new Date(2026, 9, 27, 12).getTime();
     const route = directRoute(now);
     const overflow = { ...route, sessionId: 'overflow' };
-    fs.writeFileSync(file, JSON.stringify({ version: 1, rows: [],
-      directTaskLocations: Array.from({ length: 20_000 }, (_, index) => ({ ...route, sessionId: `task-${index}`, committedAt: now })),
-      directReceiptRoutes: [overflow], directCleanupTargets: [{ ...route, cleanupEpoch: 1 }],
+    const active = { ...route, sessionId: 'task-3', committedAt: now - 500 };
+    const renewing = { ...route, sessionId: 'task-6', committedAt: now - 600 };
+    const provisional = { ...route, sessionId: renewing.sessionId, generation: '33333333-3333-4333-8333-333333333333' };
+    const victim = { ...route, sessionId: 'task-9', committedAt: now - 400, executorDeviceId: 'old-pc' };
+    const locations = Array.from({ length: 20_000 }, (_, index) => ({ ...route, sessionId: `task-${index}`, committedAt: now }));
+    locations[3] = active;
+    locations[6] = renewing;
+    locations[9] = victim;
+    fs.writeFileSync(file, JSON.stringify({ version: 1, rows: [], snapshotId: route.generation,
+      directTaskLocations: locations, directReceiptRoutes: [active, provisional], directCleanupTargets: [{ ...victim, cleanupEpoch: 7 }],
     }));
     const store = createProviderShareUsageStore(file, { now: () => now });
-    await expect(store.registerDirectReceiptRoute({ ...overflow, sessionId: 'new' })).rejects.toThrow('location ledger is full');
-    await expect(store.commitDirectReceiptRoute(overflow)).rejects.toThrow('location ledger is full');
+    const standby = { ...route, sessionId: 'standby', standbyOnly: true as const, standbyLimit: 1 };
+    await store.registerDirectReceiptRoute(standby);
+    await store.commitDirectReceiptRoute(standby);
+    expect(store.findDirectTaskLocation(standby)).toBeNull();
+    await store.registerDirectReceiptRoute(overflow);
+    expect(store.findDirectTaskLocation(victim)).not.toBeNull();
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async () => {
+      expect(store.findDirectTaskLocation(victim)).not.toBeNull();
+      throw new Error('commit denied');
+    });
+    await expect(store.commitDirectReceiptRoute(overflow)).rejects.toThrow('commit denied');
     expect(store.findDirectTaskLocation(overflow)).toBeNull();
-    expect(store.listActiveDirectReceiptRoutes(route.ownerScope)[0]?.committedAt).toBeUndefined();
+    expect(store.findDirectTaskLocation(victim)).not.toBeNull();
+    expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(victim)).not.toBeNull();
+    await store.commitDirectReceiptRoute(overflow);
+    expect(store.findDirectTaskLocation(victim)).toBeNull();
+    expect(store.findDirectTaskLocation(active)).not.toBeNull();
+    expect(store.findDirectTaskLocation(renewing)?.generation).toBe(renewing.generation);
+    const delta = JSON.parse(fs.readFileSync(`${file}.delta.json`, 'utf8')).directTaskLocations;
+    expect(delta.del).toHaveLength(1);
+    expect(delta.set).toMatchObject([{ sessionId: overflow.sessionId }]);
     const renewed = { ...route, sessionId: 'task-0', model: 'gpt-new',
       generation: '22222222-2222-4222-8222-222222222222' };
     await store.registerDirectReceiptRoute(renewed);
     await store.commitDirectReceiptRoute(renewed);
     const restarted = createProviderShareUsageStore(file, { now: () => now });
+    expect(restarted.findDirectTaskLocation(victim)).toBeNull();
+    expect(restarted.findDirectTaskLocation(overflow)).not.toBeNull();
     expect(restarted.findDirectTaskLocation(renewed)).toMatchObject({ model: 'gpt-new' });
     expect(restarted.findDirectTaskLocation({ ...route, sessionId: 'task-19999' })).not.toBeNull();
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).directTaskLocations).toHaveLength(20_000);
+    await restarted.flush();
+    const compacted = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(compacted.directTaskLocations).toHaveLength(20_000);
+    expect(compacted.directCleanupTargets).toContainEqual(expect.objectContaining({ executorDeviceId: 'old-pc', cleanupEpoch: 7 }));
+    expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(victim)).toBeNull();
+  });
+
+  it('fails closed when every location is protected and rechecks provisional routes at commit', async () => {
+    const file = path.join(dir, 'active-locations.json');
+    const now = Date.now();
+    const route = directRoute(now);
+    const active = Array.from({ length: 20_000 }, (_, index) => ({ ...route, sessionId: `task-${index}`, committedAt: now }));
+    const next = { ...route, sessionId: 'next' };
+    fs.writeFileSync(file, JSON.stringify({ version: 1, rows: [], directTaskLocations: active,
+      directReceiptRoutes: [...active, next],
+    }));
+    const store = createProviderShareUsageStore(file, { now: () => now });
+    await expect(store.registerDirectReceiptRoute({ ...next, sessionId: 'new' })).rejects.toThrow('Direct task location ledger is full');
+    await expect(store.commitDirectReceiptRoute(next)).rejects.toThrow('Direct task location ledger is full');
+    expect(store.findDirectTaskLocation(next)).toBeNull();
+    expect(store.listActiveDirectReceiptRoutes(route.ownerScope).at(-1)?.committedAt).toBeUndefined();
+    await store.markDirectReceiptRouteRevoked(active[4]!);
+    await store.commitDirectReceiptRoute(next);
+    const restarted = createProviderShareUsageStore(file, { now: () => now });
+    expect(restarted.findDirectTaskLocation(active[4]!)).toBeNull();
+    expect(restarted.findDirectTaskLocation(next)).not.toBeNull();
+    expect(restarted.findDirectTaskLocation(active[5]!)).not.toBeNull();
   });
 
   it('aggregates per member and model, filters by range and only returns requested shares', async () => {
