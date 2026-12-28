@@ -32,13 +32,11 @@ const state = (badge: boolean) => object({
   items: { type: 'array', maxItems: 512, items: item, optional: true },
 });
 
-// channel 必须写成 channel: channelName，host-channel-coverage 扫描器只认
-// PropertyAssignment 形式的 channel 字段，shorthand 会让 v1/v2 通道从清单消失。
-const nativeInterest = (channelName: string, badge: boolean): HostIpcEntry => ({
-  channel: channelName, contractVersion: 1, audience: ['local'], access: 'read', nativeOnly: true,
-  sender: 'trusted-app-renderer', documentScope: 'connection',
-  params: [object({ epoch: { type: 'string', nonBlank: true, maxLength: 16 }, entries: { type: 'array', maxItems: 512, items: interest } })],
-  result: object({ updates: { type: 'array', maxItems: 512, items: object({ key: text(8192), revision: { type: 'number', integer: true }, state: state(badge) }) } }),
+const interestParams = (): HostIpcEntry['params'] => [
+  object({ epoch: { type: 'string', nonBlank: true, maxLength: 16 }, entries: { type: 'array', maxItems: 512, items: interest } }),
+];
+const interestResult = (badge: boolean): HostIpcEntry['result'] => object({
+  updates: { type: 'array', maxItems: 512, items: object({ key: text(8192), revision: { type: 'number', integer: true }, state: state(badge) }) },
 });
 
 const request = object({
@@ -54,8 +52,16 @@ export const PLUGIN_UI_IPC: readonly HostIpcEntry[] = [
     params: [request],
     result: { type: 'json' },
   },
-  nativeInterest(PLUGIN_UI_NATIVE_INTEREST, false),
-  nativeInterest(PLUGIN_UI_NATIVE_INTEREST_V2, true),
+  {
+    channel: PLUGIN_UI_NATIVE_INTEREST, contractVersion: 1, audience: ['local'], access: 'read', nativeOnly: true,
+    sender: 'trusted-app-renderer', documentScope: 'connection',
+    params: interestParams(), result: interestResult(false),
+  },
+  {
+    channel: PLUGIN_UI_NATIVE_INTEREST_V2, contractVersion: 1, audience: ['local'], access: 'read', nativeOnly: true,
+    sender: 'trusted-app-renderer', documentScope: 'connection',
+    params: interestParams(), result: interestResult(true),
+  },
   {
     channel: PLUGIN_UI_VIEWS, contractVersion: 1, audience: ['local'], access: 'write', readActions: PLUGIN_UI_VIEW_READS, nativeOnly: true,
     sender: 'trusted-app-renderer', documentScope: 'connection', timeoutMs: 100_000,
