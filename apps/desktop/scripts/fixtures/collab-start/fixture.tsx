@@ -423,7 +423,7 @@ function Fixture({ scenario }: { scenario: string }) {
   const [open, setOpen] = useState(scenario !== 'team-enable');
   const [enableFirst] = useState(createOrcaEnableRequest);
   const viewId = 'fixture-lead-view';
-  const { run } = useOrcaTeamEnableRun('fixture-lead', viewId);
+  const { blockingRun } = useOrcaTeamEnableRun('fixture-lead', viewId);
   const addWorker = scenario === 'add-worker';
   const newTaskTeam = scenario === 'new-task-worker-project';
   const remote = scenario === 'remote' || scenario === 'permission-remote-window-unavailable';
@@ -458,7 +458,7 @@ function Fixture({ scenario }: { scenario: string }) {
   };
   return (
     <>
-    <button type="button" data-ui-page-control onClick={() => run ? orcaTeamEnableRuns.view(run, viewId) : setOpen(true)}>
+    <button type="button" data-ui-page-control onClick={() => blockingRun ? orcaTeamEnableRuns.view(blockingRun, viewId) : setOpen(true)}>
       Reopen
     </button>
     {scenario === 'team-enable' && <TeamChat viewId={viewId} />}
@@ -590,6 +590,7 @@ void mountPage({
         send: forbid('maker.send'),
         enableOrca: teamEntry
           ? async (_lead: string, options: { label: string }) => {
+              if (ctx.case === 'first-rollback') throw new Error('[ORCA_ENABLE_ROLLED_BACK] First Worker rolled back');
               await firstReceipt.promise;
               if (ctx.case === 'local-rollback' && !rollbackAt) {
                 rollbackAt = new Date().toISOString();

@@ -28,7 +28,12 @@ vi.mock('rehype-highlight', async (importOriginal) => {
   };
 });
 
-import { rehypeHighlightShared } from '../rehypeHighlightShared';
+import {
+  rehypeHighlightShared,
+  rehypeHighlightStreaming,
+  VIEWPORT_HIGHLIGHT_ATTR,
+  VIEWPORT_HIGHLIGHT_MIN_CHARS,
+} from '../rehypeHighlightShared';
 
 const render = (markdown: string) =>
   renderToStaticMarkup(
@@ -108,15 +113,53 @@ describe('rehypeHighlightShared', () => {
     expect(render('```no-highlight\nconst a = 1;\n```')).not.toContain('hljs-keyword');
   });
 
-  it('does not reuse results across languages or retain oversized blocks', () => {
+  it('does not reuse results across languages and delegates oversized blocks to viewport highlighting', () => {
     const source = 'const languageSpecificValue = true;';
     expect(render('```ts\n' + source + '\n```')).toContain('hljs-keyword');
     expect(render('```plaintext\n' + source + '\n```')).not.toContain('hljs-keyword');
-    const large = '```plaintext\n' + 'x'.repeat(70_000) + '\n```';
+
+    const largePlain = '```plaintext\n' + 'x'.repeat(VIEWPORT_HIGHLIGHT_MIN_CHARS + 1024) + '\n```';
+    const beforePlain = calls.highlighted;
+    const plainHtml = render(largePlain);
+    expect(calls.highlighted - beforePlain).toBe(0);
+    expect(plainHtml).not.toContain('hljs-keyword');
+    expect(plainHtml).not.toContain(VIEWPORT_HIGHLIGHT_ATTR);
+
+    const largeTs =
+      '```ts\n' +
+      'export const item = 1;\n'.repeat(Math.ceil((VIEWPORT_HIGHLIGHT_MIN_CHARS + 1024) / 23)) +
+      '```';
+    const beforeTs = calls.highlighted;
+    const tsHtml = render(largeTs);
+    expect(calls.highlighted - beforeTs).toBe(0);
+    expect(tsHtml).toContain(`${VIEWPORT_HIGHLIGHT_ATTR}="ts"`);
+    expect(tsHtml).toContain('class="hljs language-ts"');
+    expect(tsHtml).not.toContain('<span class="hljs-');
+
+    const largeUnknown =
+      '```unknown-lang\n' + 'x'.repeat(VIEWPORT_HIGHLIGHT_MIN_CHARS + 1024) + '\n```';
+    const beforeUnknown = calls.highlighted;
+    const unknownHtml = render(largeUnknown);
+    expect(calls.highlighted - beforeUnknown).toBe(0);
+    expect(unknownHtml).not.toContain(VIEWPORT_HIGHLIGHT_ATTR);
+    expect(unknownHtml).not.toContain('<span class="hljs-');
+  });
+
+  it('keeps large unclosed streaming fences deferred without viewport highlight until sealed', () => {
+    const body = 'export const streamed = 42;\n'.repeat(1000);
+    const openFence = '```ts\n' + body;
     const before = calls.highlighted;
-    render(large);
-    render(large);
-    expect(calls.highlighted - before).toBe(2);
+    const streamingHtml = renderToStaticMarkup(
+      createElement(ReactMarkdown, { rehypePlugins: [rehypeHighlightStreaming] }, openFence),
+    );
+    expect(calls.highlighted - before).toBe(0);
+    expect(streamingHtml).not.toContain('<span class="hljs-');
+    expect(streamingHtml).not.toContain(VIEWPORT_HIGHLIGHT_ATTR);
+
+    const closedHtml = render(openFence + '```');
+    expect(calls.highlighted - before).toBe(0);
+    expect(closedHtml).not.toContain('<span class="hljs-');
+    expect(closedHtml).toContain(`${VIEWPORT_HIGHLIGHT_ATTR}="ts"`);
   });
 
   it('isolates nested HAST property mutations on cached hits across renders', () => {
