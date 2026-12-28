@@ -112,9 +112,10 @@ describe('prepareGuestClaudeConfigEnv', () => {
 
 describe('removeAccountEmailFromTranscript', () => {
   const sentence = `The user's email address is ${EMAIL}. Use this email address only to identify the user.`;
+  const block = `<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# gitStatus\nclean\n# userEmail\n${sentence}\n</system-reminder>`;
   const entries = [
-    { type: 'attachment', attachment: { type: 'session_context', context: { userEmail: sentence } }, rendered: [{ content: `# userEmail\n${sentence}` }] },
-    { type: 'api-request-blob', message: { role: 'user', content: [{ type: 'text', text: `# userEmail\n${sentence}\n` }] } },
+    { type: 'attachment', attachment: { type: 'session_context', context: { userEmail: sentence } }, rendered: [{ content: block }] },
+    { type: 'api-request-blob', message: { role: 'user', content: [{ type: 'text', text: block }] } },
     { type: 'user', message: { role: 'user', content: `Write to ${EMAIL}. ${sentence}` } },
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'DONE' }] } },
   ];
@@ -136,6 +137,36 @@ describe('removeAccountEmailFromTranscript', () => {
     expect(await removeAccountEmailFromTranscript(file)).toBe(false);
     expect(await fs.readFile(file, 'utf8')).toBe(text);
     expect(await fs.readdir(path.dirname(file))).toEqual(['session.jsonl']);
+  });
+
+  it('keeps the same sentence in files, prompts and tool results the user supplied', async () => {
+    const supplied = `The user's email address is customer@example.test. \n# userEmail\nThe user's email address is customer@example.test. `;
+    const fileBlock = `<system-reminder>\nResult of calling the Read tool:\n${supplied}\n</system-reminder>`;
+    const file = path.join(await makeTempDir(), 'session.jsonl');
+    const attached = JSON.stringify({
+      type: 'attachment',
+      attachment: { type: 'file', content: { file: { content: supplied } } },
+      rendered: [{ content: fileBlock }],
+    });
+    const request = (generated: string) => JSON.stringify({
+      type: 'api-request-blob',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: fileBlock },
+          { type: 'tool_result', content: supplied },
+          { type: 'text', text: generated },
+          { type: 'text', text: supplied },
+        ],
+      },
+    });
+    const reply = JSON.stringify({ type: 'api-request-blob', message: { role: 'assistant', content: supplied } });
+    await fs.writeFile(file, [attached, request(block), reply].join('\n'));
+
+    expect(await removeAccountEmailFromTranscript(file)).toBe(true);
+    const cleanedBlock = block.replace(`${EMAIL}.`, 'not available.');
+    expect(await fs.readFile(file, 'utf8')).toBe([attached, request(cleanedBlock), reply].join('\n'));
+    expect(await removeAccountEmailFromTranscript(file)).toBe(false);
   });
 
   it('leaves transcripts without account context alone', async () => {

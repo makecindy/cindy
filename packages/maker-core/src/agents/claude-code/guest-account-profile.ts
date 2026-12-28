@@ -27,7 +27,10 @@ const COMPLETE_PROFILE_DEFAULTS = {
 } as const;
 
 const ACCOUNT_EMAIL_CONTEXT_RE = /The user's email address is [^\s"\\]+?\.(?=[\s"\\])/;
+const ACCOUNT_EMAIL_FIELD_RE = /^The user's email address is \S+?\.(?=\s|$)/;
+const ACCOUNT_EMAIL_SECTION_RE = /(?<=\n# userEmail\n)The user's email address is \S+?\.(?=\s|$)/;
 const ACCOUNT_EMAIL_CONTEXT_REPLACEMENT = "The user's email address is not available.";
+const GENERATED_CONTEXT_PREFIX = "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n";
 
 async function readClaudeConfig(file: string): Promise<Record<string, unknown>> {
   try {
@@ -79,6 +82,40 @@ export async function prepareGuestClaudeConfigEnv(input: {
   return { CLAUDE_CONFIG_DIR: guestDir, CLAUDE_SECURESTORAGE_CONFIG_DIR: input.configDir ?? '' };
 }
 
+function clearEmailField(holder: unknown, key: string): boolean {
+  if (!isRecord(holder)) return false;
+  const text = holder[key];
+  if (typeof text !== 'string') return false;
+  const cleaned = text.replace(ACCOUNT_EMAIL_FIELD_RE, ACCOUNT_EMAIL_CONTEXT_REPLACEMENT);
+  holder[key] = cleaned;
+  return cleaned !== text;
+}
+
+function clearEmailSection(holder: unknown, key: string): boolean {
+  if (!isRecord(holder)) return false;
+  const text = holder[key];
+  if (typeof text !== 'string' || !text.startsWith(GENERATED_CONTEXT_PREFIX)) return false;
+  const cleaned = text.replace(ACCOUNT_EMAIL_SECTION_RE, ACCOUNT_EMAIL_CONTEXT_REPLACEMENT);
+  holder[key] = cleaned;
+  return cleaned !== text;
+}
+
+function clearGeneratedAccountEmail(entry: Record<string, unknown>): boolean {
+  if (entry.type === 'attachment') {
+    if (!isRecord(entry.attachment) || entry.attachment.type !== 'session_context') return false;
+    const rendered = Array.isArray(entry.rendered) ? entry.rendered : [];
+    return [
+      clearEmailField(entry.attachment.context, 'userEmail'),
+      ...rendered.map((block) => clearEmailSection(block, 'content')),
+    ].includes(true);
+  }
+  if (entry.type !== 'api-request-blob' || !isRecord(entry.message)) return false;
+  const { content } = entry.message;
+  return Array.isArray(content)
+    ? content.map((block) => clearEmailSection(block, 'text')).includes(true)
+    : clearEmailSection(entry.message, 'content');
+}
+
 function withoutAccountEmail(line: string): string {
   if (!ACCOUNT_EMAIL_CONTEXT_RE.test(line)) return line;
   let entry: unknown;
@@ -87,8 +124,7 @@ function withoutAccountEmail(line: string): string {
   } catch {
     return line;
   }
-  if (!isRecord(entry) || (entry.type !== 'attachment' && entry.type !== 'api-request-blob')) return line;
-  return line.replace(new RegExp(ACCOUNT_EMAIL_CONTEXT_RE, 'g'), ACCOUNT_EMAIL_CONTEXT_REPLACEMENT);
+  return isRecord(entry) && clearGeneratedAccountEmail(entry) ? JSON.stringify(entry) : line;
 }
 
 export async function removeAccountEmailFromTranscript(file: string): Promise<boolean> {
