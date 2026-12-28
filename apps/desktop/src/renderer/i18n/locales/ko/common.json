@@ -1418,7 +1418,7 @@
     "screenRecording": "화면 기록",
     "accessibility": "키보드 및 마우스 제어",
     "screenRecordingHelp": "화면 기록 또는 화면 및 시스템 오디오 녹음에서 현재 실행 중인 {{app}}의 화면 기록을 허용하세요. macOS에서 요청하면 {{app}}를 다시 여세요.",
-    "accessibilityHelp": "개인정보 보호 및 보안에서 시스템이 안내하는 앱을 선택하세요. System & App Protection Override가 보이면 제어를 허용할 앱을 선택하고, 이전 버전에서는 손쉬운 사용을 켜세요.",
+    "accessibilityHelp": "개인정보 보호 및 보안에서 시스템이 안내하는 앱을 선택하세요. ‘시스템 및 앱 보호 기능 오버라이드’가 보이면 제어를 허용할 앱을 선택하고, 이전 버전에서는 손쉬운 사용을 켜세요.",
     "permissionChecking": "확인 중…",
     "permissionGranted": "허용됨",
     "permissionUnknown": "확인되지 않음",
@@ -1434,7 +1434,7 @@
     "title": "원격 데스크톱",
     "allow": "원격 데스크톱 허용",
     "allowHint": "같은 계정의 기기에서 이 컴퓨터의 모든 앱을 보고 조작하도록 허용합니다. 위의 기기 제어도 켜주세요.",
-    "permissionHint": "컴퓨터 시스템 설정에서 화면 기록과 손쉬운 사용을 허용한 후 다시 연결하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
+    "permissionHint": "컴퓨터 시스템 설정에서 화면 기록과 손쉬운 사용을 허용한 후 다시 연결하세요. macOS 27.3 이상에서는 ‘시스템 및 앱 보호 기능 오버라이드’에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
     "inputUnsupported": "이 컴퓨터의 현재 데스크톱 환경에서는 Cindy를 통한 원격 키보드 및 마우스 제어가 지원되지 않습니다.",
     "controlUnavailable": "원격 키보드 및 마우스 제어를 일시적으로 사용할 수 없습니다. 다시 연결해 주세요.",
     "standbyHint": "켜면 Cindy를 종료해도 백그라운드에서 연결을 기다릴 수 있습니다. 연결을 끊어도 다시 연결할 수 있습니다. 대기를 중지하려면 이 설정을 끄세요.",
@@ -1664,7 +1664,7 @@
     "credentialSigningRequired": "Mac 개발 버전에 서명 설정이 없습니다. Mac에서 서명을 설정하고 Cindy를 다시 시작한 후 다시 시도해 주세요.",
     "credentialPasswordRejected": "Mac 로그인 암호를 확인하지 못했습니다. 다시 입력해 주세요.",
     "credentialIdentityChanged": "컴퓨터의 신원을 확인할 수 없습니다. 확인되지 않은 기기로 암호를 보내지 않습니다.",
-    "credentialAccessibilityRequired": "원격 Mac에서 원격 데스크탑 안내에 표시된 앱의 제어 권한을 확인한 뒤 다시 연결하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
+    "credentialAccessibilityRequired": "원격 Mac에서 원격 데스크탑 안내에 표시된 앱의 제어 권한을 확인한 뒤 다시 연결하세요. macOS 27.3 이상에서는 ‘시스템 및 앱 보호 기능 오버라이드’에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요.",
     "credentialUnlockUnavailable": "이 Mac의 잠금을 안전하게 해제하지 못했습니다. 잠금 화면에서 본인 계정을 선택한 후 다시 연결하세요. 계속 실패하면 Mac에서 직접 잠금을 해제하세요.",
     "disconnecting": "연결 끊는 중…",
     "loadingDisplayModes": "해상도 불러오는 중…",
@@ -3995,7 +3995,7 @@
         },
         "accessibility": {
           "label": "자동 입력",
-          "tooltip": "선택한 앱에 받아쓰기를 입력하고, 문장을 다듬기 위해 커서 주변의 텍스트를 읽고, 사전에 반영할 수정 내용을 감지하도록 Cindy에 허용합니다. Mac에 표시되는 손쉬운 사용 또는 System & App Protection Override에서 허용하세요."
+          "tooltip": "선택한 앱에 받아쓰기를 입력하고, 문장을 다듬기 위해 커서 주변의 텍스트를 읽고, 사전에 반영할 수정 내용을 감지하도록 Cindy에 허용합니다. Mac에 표시되는 손쉬운 사용 또는 ‘시스템 및 앱 보호 기능 오버라이드’에서 허용하세요."
         }
       },
       "interactionSound": {
@@ -7390,7 +7390,7 @@
         "permissionIntro": {
           "title": "컴퓨터 자동 조작 활성화",
           "description": "{{appName}}가 Cua Driver를 로컬에 설치하거나 시작하여 화면을 읽고 클릭, 입력 등의 작업을 수행합니다. 사용자가 직접 컴퓨터 자동 조작 작업을 시작한 경우에만 활성화하세요.",
-          "macosDescription": "{{appName}}가 Cua Driver를 로컬에 설치하거나 시작하여 화면을 읽고 클릭, 입력 등의 작업을 수행합니다. 사용자가 직접 컴퓨터 자동 조작 작업을 시작한 경우에만 활성화하세요. CuaDriver에 화면 기록을 허용하세요. System & App Protection Override에서 제어를 허용할 앱을 선택하고, 이전 macOS 버전에서는 손쉬운 사용을 켜세요.",
+          "macosDescription": "{{appName}}가 Cua Driver를 로컬에 설치하거나 시작하여 화면을 읽고 클릭, 입력 등의 작업을 수행합니다. 사용자가 직접 컴퓨터 자동 조작 작업을 시작한 경우에만 활성화하세요. CuaDriver에 화면 기록을 허용하세요. ‘시스템 및 앱 보호 기능 오버라이드’에서 제어를 허용할 앱을 선택하고, 이전 macOS 버전에서는 손쉬운 사용을 켜세요.",
           "confirm": "계속",
           "cancel": "나중에"
         },
@@ -7411,7 +7411,7 @@
         },
         "permissions": {
           "title": "시스템 권한",
-          "macosHint": "CuaDriver에 화면 기록을 허용하세요. System & App Protection Override에서 제어를 허용할 앱을 선택하고, 이전 버전에서는 손쉬운 사용을 켜세요.",
+          "macosHint": "CuaDriver에 화면 기록을 허용하세요. ‘시스템 및 앱 보호 기능 오버라이드’에서 제어를 허용할 앱을 선택하고, 이전 버전에서는 손쉬운 사용을 켜세요.",
           "accessibilityLabel": "키보드 및 마우스 제어",
           "screenRecordingLabel": "화면 기록",
           "grant": "허용",
@@ -20139,7 +20139,7 @@
       "unavailable": "현재 앱에서는 자동 입력을 사용할 수 없습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요.",
       "unconfirmed": "자동 입력 성공 여부를 확인할 수 없습니다. 필요한 경우 인식된 텍스트를 복사하세요.",
       "permission": "현재 앱에 음성 입력을 자동으로 넣으려면 손쉬운 사용 권한이 필요합니다. 권한을 허용한 뒤 다시 시도하세요.",
-      "appNotAllowed": "{{app}}이(가) 현재 앱을 제어하도록 허용되지 않아 자동 입력하지 못했습니다. System & App Protection Override에서 {{app}}에 이 앱을 추가하거나, 텍스트를 복사해 직접 붙여넣으세요.",
+      "appNotAllowed": "{{app}}이(가) 현재 앱을 제어하도록 허용되지 않아 자동 입력하지 못했습니다. ‘시스템 및 앱 보호 기능 오버라이드’에서 {{app}}에 이 앱을 추가하거나, 텍스트를 복사해 직접 붙여넣으세요.",
       "failed": "자동 입력에 실패했습니다. 인식된 텍스트를 복사한 뒤 수동으로 입력하세요.",
       "copiedToClipboard": "현재 앱에 붙여넣으려면 Ctrl+V를 누르세요.",
       "clipboardUnconfirmed": "시스템 클립보드가 업데이트되었는지 확인할 수 없습니다. 복사를 클릭해 텍스트를 직접 복사하세요."
@@ -25198,7 +25198,7 @@
       "expired": "대기 시간이 너무 길어 대리 입력이 종료되었습니다."
     },
     "failure": {
-      "permission": "Cindy가 이 Mac의 화면을 읽을 수 없습니다. 실행 중인 Cindy의 제어 권한을 확인하세요. macOS 27.3 이상에서는 System & App Protection Override에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요. Cindy에 일부 앱만 허용했다면 이 앱도 추가하세요.",
+      "permission": "Cindy가 이 Mac의 화면을 읽을 수 없습니다. 실행 중인 Cindy의 제어 권한을 확인하세요. macOS 27.3 이상에서는 ‘시스템 및 앱 보호 기능 오버라이드’에서, 이전 버전에서는 손쉬운 사용에서 제어 권한을 확인하세요. Cindy에 일부 앱만 허용했다면 이 앱도 추가하세요.",
       "target_gone": "대상 창이 닫혔습니다.",
       "unreadable": "이 화면을 읽을 수 없습니다. 호스트 컴퓨터에서 직접 완료한 뒤 Agent에게 넘기세요.",
       "action_failed": "방금 작업이 적용되지 않았습니다. 화면을 확인하고 다시 시도하세요.",
@@ -30343,11 +30343,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "System & App Protection Override에서 {{app}} 오른쪽의 ⓘ를 누르세요. 목록에 없으면 ＋를 눌러 실행 중인 앱을 추가하세요.",
+    "pane": "시스템 및 앱 보호 기능 오버라이드",
+    "selectApp": "‘시스템 및 앱 보호 기능 오버라이드’에서 {{app}} 오른쪽의 ⓘ를 누르세요. 목록에 없으면 ＋를 눌러 실행 중인 앱을 추가하세요.",
     "review": "$t(macControlPermission.selectApp)\n앱 선택 옵션이 있으면 제어 대상을 지정한 앱으로 제한할 수 있습니다. Mac 전체 제어를 허용하면 모든 앱과 데이터에 접근할 수 있습니다. 동의한다면 각 항목을 읽고 확인한 뒤 창 하단에서 허용하세요.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n원격 키보드와 마우스는 Mac 전체를 조작하므로 Mac 전체 제어가 필요합니다. ＋로 추가할 때는 Override System Protections를 선택하고, 이미 목록에 있으면 ⓘ에서 Control Your Entire Mac and All Apps를 켜세요. 일부 앱만 허용하면 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 허용하기 전에 macOS가 보여 주는 접근 범위를 확인하세요.",
-    "chosenAppsOnly": "{{app}}은(는) 선택한 앱만 제어할 수 있어 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 원격으로 제어하려면 System & App Protection Override에서 {{app}} 오른쪽의 ⓘ를 누르고 Control Your Entire Mac and All Apps를 켜세요."
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n원격 키보드와 마우스는 Mac 전체를 조작하므로 Mac 전체 제어가 필요합니다. ＋로 추가할 때는 ‘시스템 보호 기능 오버라이드’를 선택하고, 이미 목록에 있으면 ⓘ에서 ‘Mac 전체 및 모든 앱 제어’를 켜세요. 일부 앱만 허용하면 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 허용하기 전에 macOS가 보여 주는 접근 범위를 확인하세요.",
+    "chosenAppsOnly": "{{app}}은(는) 선택한 앱만 제어할 수 있어 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 원격으로 제어하려면 ‘시스템 및 앱 보호 기능 오버라이드’에서 {{app}} 오른쪽의 ⓘ를 누르고 ‘Mac 전체 및 모든 앱 제어’를 켜세요."
   },
   "shortcuts": {
     "palette": {
