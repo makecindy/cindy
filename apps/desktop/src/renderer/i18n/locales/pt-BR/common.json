@@ -22199,6 +22199,8 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (somente leitura)",
       "mailLegacy": "Histórico de rascunhos (somente leitura)",
+      "mailBodyTooLong": "A mensagem excede o limite de tamanho. Encurte o texto antes de enviar.",
+      "mailBodyInvalidCharacter": "A mensagem contém caracteres de controle não compatíveis. Remova-os antes de enviar.",
       "taskAutoArchived": "“{{title}}” arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -27291,7 +27293,8 @@
       "starting": "Iniciando…",
       "cancel": "Cancelar",
       "failed": "Falha ao criar meta",
-      "busy": "Outra criação já está em andamento. Tente novamente em instantes."
+      "busy": "Outra criação já está em andamento. Tente novamente em instantes.",
+      "attachmentsNotIncluded": "Anexos, imagens e comentários de página na caixa de entrada não são incluídos na meta e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",

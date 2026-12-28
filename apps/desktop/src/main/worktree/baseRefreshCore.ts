@@ -32,7 +32,6 @@ const MERGE_WRITE_TIMEOUT_MS = 60_000;
 const UNMERGED_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 const GIT_IN_PROGRESS_MARKERS = [
   'MERGE_HEAD',
-  'REBASE_HEAD',
   'rebase-merge',
   'rebase-apply',
   'CHERRY_PICK_HEAD',

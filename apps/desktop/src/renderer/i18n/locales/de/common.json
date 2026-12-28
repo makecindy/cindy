@@ -21942,6 +21942,8 @@
       "mailRemoveAttachment": "{{name}} entfernen",
       "mailUpdated": "Entwurf aktualisiert (schreibgeschützt)",
       "mailLegacy": "Entwurfsverlauf (schreibgeschützt)",
+      "mailBodyTooLong": "Die Nachricht überschreitet das Längenlimit. Kürze sie vor dem Senden.",
+      "mailBodyInvalidCharacter": "Die Nachricht enthält nicht unterstützte Steuerzeichen. Entferne sie vor dem Senden.",
       "taskAutoArchived": "„{{title}}“ archiviert",
       "taskAutoArchivedUndo": "Rückgängig",
       "taskAutoArchivePending": "Wird beim Verlassen dieser Aufgabe archiviert",
@@ -26955,7 +26957,8 @@
       "starting": "Wird gestartet…",
       "cancel": "Abbrechen",
       "failed": "Ziel konnte nicht erstellt werden",
-      "busy": "Eine andere Erstellung läuft bereits. Versuch es gleich noch einmal."
+      "busy": "Eine andere Erstellung läuft bereits. Versuch es gleich noch einmal.",
+      "attachmentsNotIncluded": "Anhänge, Bilder und Seitenkommentare im Eingabefeld werden nicht in das Ziel übernommen und bleiben im Eingabefeld erhalten."
     },
     "usageLimitedUntil": "wird um {{time}} fortgesetzt",
     "capacityRetryAt": "Erneuter Versuch um {{time}}",

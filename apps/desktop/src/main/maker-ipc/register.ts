@@ -9551,7 +9551,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   initGithubIssueSubmit(
     issueConfirmBridge,
-    (sessionId) => turnModelPromiseBySession.get(sessionId) ?? readSessionModelForUsage(sessionId),
+    (sessionId) => (sessionTurnActivityTracker.isSessionInTurn(sessionId) ? turnModelPromiseBySession.get(sessionId) : undefined) ?? readSessionModelForUsage(sessionId),
     (sessionId) => maker.getSession(sessionId)?.agentKind === 'acp',
   );
   initRenameSessionsConfirm(renameSessionsConfirmBridge);
@@ -21505,6 +21505,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
       const snapshot = inputCoordinator.getQueueControlSnapshot(sessionId);
       const inspection = inputCoordinator.getQueueInspection(sessionId);
+      const orcaSources = inputCoordinator.getOrcaQueueInspectionSources(sessionId);
       return {
         pendingQueue: snapshot.pendingQueue,
         steeringClientIds: snapshot.steeringQueueClientIds,
@@ -21516,7 +21517,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           position: entry.position,
           source:
             entry.source === 'orca'
-              ? ('lead' as const)
+              ? orcaSources.get(entry.queuedMessageId) === 'peer' || orcaSources.get(entry.queuedMessageId) === 'worker'
+                ? ('worker' as const)
+                : ('lead' as const)
               : entry.source === 'scheduler'
                 ? ('scheduler' as const)
                 : ('user' as const),
@@ -21748,7 +21751,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getWorkerQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
-    getActiveInputClientId: (sessionId) => inputCoordinator.getActiveInputClientId(sessionId),
+    getActiveInputClientId: (sessionId, vendorGeneration) =>
+      inputCoordinator.getActiveInputClientId(sessionId, vendorGeneration),
+    getActiveTurnDeliveredInputs: (sessionId, opts) =>
+      inputCoordinator.getActiveTurnDeliveredInputs(sessionId, opts),
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
@@ -27231,7 +27237,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined
         ? { senderSessionId: item.origin.senderSessionId, expiresAtMs: item.expiresAtMs } : undefined;
-      if ((expiry || item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+      const sealPeer = Boolean(item.orcaPeerDelivery) && !opts?.admissionFailed;
+      if (sealPeer || ((expiry || item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         const clientIds = new Set([item.clientId, ...(item.mergedDeliveryClientIds ?? [])]);
         for (const clientId of clientIds) void saveCancelledInputDelivery(sessionId, clientId, expiry).catch((error) => {
           log.warn('input delivery cancellation persistence failed', { sessionId, error: String(error) });
@@ -29299,18 +29306,51 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
-      for (const row of activityService?.listRestoredActiveSessions() ?? []) {
+      const indexById = new Map<string, number>();
+      for (let i = 0; i < sessionsList.length; i += 1) {
+        const current = sessionsList[i];
+        const sid = current?.sessionId;
+        if (typeof sid !== 'string') continue;
+        indexById.set(sid, i);
+        if (!provisioningById.has(sid) && current.isTurnRunning !== true
+          && activityService?.isUnvalidatedRestoredUnread?.(sid)) {
+          const {
+            activityCompletionToken: _completionToken,
+            activityCurrentActionSummary: _actionSummary,
+            ...existing
+          } = current;
+          sessionsList[i] = { ...existing, activityPhase: 'idle', activityAttention: false };
+        }
+      }
+      for (const row of activityService?.listPublishableActiveSessions() ?? []) {
         if (provisioningById.has(row.sessionId)) continue;
-        const index = sessionsList.findIndex((item) => item.sessionId === row.sessionId);
-        if (index < 0) {
+        const index = indexById.get(row.sessionId);
+        if (index === undefined) {
+          indexById.set(row.sessionId, sessionsList.length);
           sessionsList.push(row);
           continue;
         }
-        if (row.activityPhase !== 'needs-interaction') continue;
         const current = sessionsList[index];
-        if (!current || !activityService?.showsRestoredAwaiting(row.sessionId, current.activityPhase)) continue;
-        const { activityCompletionToken: _completionToken, ...existing } = current;
-        sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
+        if (!current) continue;
+        if (row.activityPhase === 'needs-interaction'
+          && activityService?.showsRestoredAwaiting(row.sessionId, current.activityPhase)) {
+          const { activityCompletionToken: _completionToken, ...existing } = current;
+          sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
+          continue;
+        }
+        if (row.activityPhase === 'running'
+          && current.activityPhase !== 'running'
+          && current.activityPhase !== 'needs-interaction'
+          && current.activityAttention !== true) {
+          const { activityCompletionToken: _completionToken, ...existing } = current;
+          sessionsList[index] = {
+            ...existing,
+            activityPhase: 'running',
+            activityAttention: false,
+            ...(typeof row.activityCurrentActionSummary === 'string'
+              ? { activityCurrentActionSummary: row.activityCurrentActionSummary } : {}),
+          };
+        }
       }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;

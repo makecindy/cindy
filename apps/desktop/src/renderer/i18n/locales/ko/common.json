@@ -21829,6 +21829,8 @@
       "mailRemoveAttachment": "{{name}} 삭제",
       "mailUpdated": "업데이트된 초안 (읽기 전용)",
       "mailLegacy": "초안 기록 (읽기 전용)",
+      "mailBodyTooLong": "본문이 길이 제한을 초과했습니다. 내용을 줄인 뒤 전송하세요.",
+      "mailBodyInvalidCharacter": "본문에 지원되지 않는 제어 문자가 포함되어 있습니다. 제거한 뒤 전송하세요.",
       "taskAutoArchived": "\"{{title}}\"을(를) 보관했습니다",
       "taskAutoArchivedUndo": "실행 취소",
       "taskAutoArchivePending": "이 작업을 나가면 자동으로 보관됩니다",
@@ -26771,7 +26773,8 @@
       "starting": "생성 중…",
       "cancel": "취소",
       "failed": "목표 생성 실패",
-      "busy": "생성이 진행 중입니다. 잠시 후 다시 시도해 주세요."
+      "busy": "생성이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+      "attachmentsNotIncluded": "입력창의 첨부 파일, 이미지, 페이지 주석은 목표에 포함되지 않으며 생성 후에도 입력창에 그대로 남습니다."
     },
     "usageLimitedUntil": "{{time}} 재개",
     "capacityRetryAt": "{{time}}에 다시 시도",

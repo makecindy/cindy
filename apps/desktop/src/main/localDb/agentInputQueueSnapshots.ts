@@ -4,6 +4,7 @@ import type { InputDeliveryReceipt } from '@cindy/device-link';
 
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current';
 import { agentInputQueueSnapshots, messages, sessions } from './schema';
+import { nonTerminalBoundaryMessageSql } from './sessionTerminal.js';
 import { createLogger } from '../logger';
 import {
   isUncertainPeerSteerItem,
@@ -477,6 +478,7 @@ const pendingErrorTail = `EXISTS (
     WHERE tail.session_id = session.id
       AND tail.rewind_at IS NULL
       AND tail.created_at > COALESCE(session.cleared_at, 0)
+      AND ${nonTerminalBoundaryMessageSql('tail')}
     ORDER BY tail.created_at DESC, tail.rowid DESC
     LIMIT 1
   )

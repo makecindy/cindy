@@ -21820,6 +21820,8 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
+      "mailBodyTooLong": "正文逾限，请删减后再遣。",
+      "mailBodyInvalidCharacter": "正文含不支持之控制字符，请移除后再遣。",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",
@@ -26771,7 +26773,8 @@
       "starting": "方立…",
       "cancel": "罢",
       "failed": "立新目标未成",
-      "busy": "已有一事方立，请稍候再试"
+      "busy": "已有一事方立，请稍候再试",
+      "attachmentsNotIncluded": "输入框中所附文件、图像与网页批注不随目标而去，立成后仍留于框中。"
     },
     "usageLimitedUntil": "{{time}} 复",
     "capacityRetryAt": "{{time}} 再试",

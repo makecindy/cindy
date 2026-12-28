@@ -22199,6 +22199,8 @@
       "mailRemoveAttachment": "Remover {{name}}",
       "mailUpdated": "Rascunho atualizado (só de leitura)",
       "mailLegacy": "Histórico de rascunhos (só de leitura)",
+      "mailBodyTooLong": "A mensagem excede o limite de comprimento. Encurte o texto antes de enviar.",
+      "mailBodyInvalidCharacter": "A mensagem contém carateres de controlo não suportados. Remova-os antes de enviar.",
       "taskAutoArchived": "«{{title}}» arquivada",
       "taskAutoArchivedUndo": "Desfazer",
       "taskAutoArchivePending": "Será arquivada ao sair desta tarefa",
@@ -27291,7 +27293,8 @@
       "starting": "A iniciar…",
       "cancel": "Cancelar",
       "failed": "Não foi possível criar o objetivo",
-      "busy": "Já está uma criação em curso. Tente novamente dentro de instantes."
+      "busy": "Já está uma criação em curso. Tente novamente dentro de instantes.",
+      "attachmentsNotIncluded": "Os anexos, imagens e comentários de página na caixa de entrada não são incluídos no objetivo e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",

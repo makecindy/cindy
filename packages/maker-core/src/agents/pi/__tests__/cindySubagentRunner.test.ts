@@ -193,6 +193,8 @@ async function makeFixture(options: {
   echoSteer?: boolean;
   legacyBridge?: boolean;
   bridgeFileMissing?: boolean;
+  taskText?: string;
+  exitBeforeReading?: { code: number; stderr: string };
 } = {}) {
   const root = await tempRoot();
   const runId = randomUUID();
@@ -336,6 +338,9 @@ const controlRequestMarker = createControlRequestMarker({
 if (!process.env.PI_CODING_AGENT_DIR || !fs.existsSync(path.join(process.env.PI_CODING_AGENT_DIR, 'models.json'))) {
   process.exit(9);
 }
+${options.exitBeforeReading
+    ? `fs.writeSync(2, ${JSON.stringify(options.exitBeforeReading.stderr)});\nprocess.exit(${options.exitBeforeReading.code});`
+    : ''}
 if (process.env.CINDY_PI_TASK_SYSTEM_PROMPT_FILE) process.exit(14);
 if (Object.keys(process.env).some((key) => key.startsWith('CINDY_PI_REMOTE_MCP_SECRET_'))) {
   process.exit(10);
@@ -512,7 +517,7 @@ process.stdin.on('end', () => {
       sessionDir: options.poisonSessionDirIndex === index ? poisonedSessionDir : sessions,
       agent: 'scout',
       title: `scout ${index + 1}`,
-      task: `task ${index + 1}`,
+      task: options.taskText ?? `task ${index + 1}`,
       tools: 'read,grep,find,ls',
       profilePrompt: options.profilePrompt ?? 'fixture prompt',
       provider: 'fixture',
@@ -815,6 +820,22 @@ describe('Cindy durable PI Subagent runner', () => {
       resultReady: false,
       output: '',
     });
+  });
+
+  it('reports why a child exited before reading a large task and lets the runner finish', async () => {
+    const fixture = await makeFixture({
+      taskText: 'x'.repeat(1024 * 1024),
+      exitBeforeReading: { code: 7, stderr: 'fixture provider is not signed in\n' },
+    });
+    await waitFor(
+      async () => (fixture.child.exitCode !== null || fixture.child.signalCode !== null ? true : null),
+      undefined,
+      'the runner to exit after its child stopped reading',
+    );
+    const [run] = await listPiSubagentRuns(fixture.root);
+    expect(run?.state).toBe('failed');
+    expect(run?.tasks[0]).toMatchObject({ status: 'failed', error: 'fixture provider is not signed in' });
+    expect(fixture.stderr()).not.toMatch(/EPIPE|EOF/);
   });
 
   it('waits through agent_end and completes after a successful automatic retry', async () => {
