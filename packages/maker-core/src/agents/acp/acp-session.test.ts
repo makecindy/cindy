@@ -3298,6 +3298,78 @@ describe('AcpSession permissions', () => {
     await session.close();
   });
 
+  it('invalidates session approvals when config_option_update exits plan mode while auto mode is selected', async () => {
+    const sessionScopedOptions = [
+      { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'always-session', name: 'Allow for session', kind: 'allow_always', _meta: { cindy: { scope: 'session' } } },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+    const modeOptions = (currentValue: string) => ([
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue,
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]);
+    let currentMode = 'plan';
+    const agent = createFakeAgent({
+      configOptions: modeOptions('plan'),
+      handlers: {
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'mode' && typeof value === 'string') currentMode = value;
+          return { configOptions: modeOptions(currentMode) };
+        },
+      },
+    });
+    const { session } = await open(agent, { permissionMode: 'auto' });
+    await session.setPlanMode(true);
+    const invalidationCountBeforePrompt = agent.sent.filter((message) => message.method === ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD).length;
+
+    let resolvePending!: (decision: InteractionDecision) => void;
+    const promptSeen = new Promise<void>((resolve) => {
+      session.setInteractionResolver(async (request) => {
+        expect(request.kind).toBe('permission');
+        if (request.kind === 'permission') {
+          expect(request.suggestions).toEqual([{ type: 'acpSessionApproval', destination: 'session' }]);
+        }
+        resolve();
+        return await new Promise<InteractionDecision>((done) => { resolvePending = done; });
+      });
+    });
+
+    await session.send({ type: 'user', content: 'plan turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const pendingPermission = agent.requestPermission({
+      toolCall: { toolCallId: 't-config-plan-exit', title: 'Run npm test', kind: 'execute', rawInput: { command: 'npm test' } },
+      options: sessionScopedOptions,
+    });
+    await promptSeen;
+
+    agent.update({ sessionUpdate: 'config_option_update', configOptions: modeOptions('default') });
+    await vi.waitFor(() => {
+      const invalidations = agent.sent.filter((message) => message.method === ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD);
+      expect(invalidations.length).toBe(invalidationCountBeforePrompt + 1);
+      expect(invalidations.at(-1)?.params).toMatchObject({
+        sessionId: 'sess-1',
+        reason: 'plan_mode_changed',
+        permissionMode: 'auto',
+        planMode: false,
+      });
+    });
+
+    resolvePending({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    });
+    expect(await pendingPermission).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
   it.each(['ask', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {
     const agent = createFakeAgent();
     const { session } = await open(agent, { permissionMode });
