@@ -5,7 +5,7 @@ import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/mak
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
-import { shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { isOrcaPeerDeliveryItem, shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -435,7 +435,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
         discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
       }
-      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
+      const sealPeer = isOrcaPeerDeliveryItem(item) && !opts?.admissionFailed;
+      if (sealPeer || ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed)) {
         ctx.sealDiscardedInput(id, item);
       }
       void settleTaskActionInput(item).catch(() => undefined);

@@ -1234,6 +1234,7 @@ function main() {
         if (stderr.length < 16000) stderr += chunk;
         safeAppendTranscript(state, { type: 'cindy.subagent.stderr', at: Date.now(), childId: task.childId, text: String(chunk).slice(0, 4000) });
       });
+      child.stdin.on('error', function () {});
       child.on('error', function (error) { settle(null, null, error); });
       child.on('close', function (code, signal) { settle(code, signal); });
       send(task, { id: stateRequestId, type: 'get_state' });
