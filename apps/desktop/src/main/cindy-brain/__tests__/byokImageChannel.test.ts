@@ -342,9 +342,9 @@ describe('dynamic image channel lifecycle', () => {
 });
 
 describe('Art BYOK image channel host wiring', () => {
-  const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../providerMediaSourcesCore.ts', import.meta.url), 'utf8');
   const start = source.indexOf('function getImageChannelRegistry()');
-  const end = source.indexOf('\nfunction resolveImageChannelForModel', start);
+  const end = source.indexOf('\n  function resolveImageChannelForModel', start);
   const body = source.slice(start, end);
 
   it('registers a live BYOK channel without reusing xd/openai/gemini/xai', () => {

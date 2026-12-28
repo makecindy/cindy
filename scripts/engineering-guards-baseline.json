@@ -100,7 +100,7 @@
       "apps/desktop/src/main/cindy-make/mergeCleanupResidue.ts": 2,
       "apps/desktop/src/main/cindy-make/testTempDirectory.ts": 2,
       "apps/desktop/src/main/cindy-media/blobStore.ts": 14,
-      "apps/desktop/src/main/cindy-media/publishImage.ts": 2,
+      "apps/desktop/src/main/cindy-media/publishImageCore.ts": 2,
       "apps/desktop/src/main/cindy-media/refCompensationJournal.ts": 3,
       "apps/desktop/src/main/cindy-media/taskImageDeliveryCore.ts": 3,
       "apps/desktop/src/main/clientEndpointsService.ts": 4,

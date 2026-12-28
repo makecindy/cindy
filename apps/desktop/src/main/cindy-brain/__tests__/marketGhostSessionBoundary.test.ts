@@ -578,8 +578,11 @@ describe('market Ghost session boundary', () => {
     const helperBody = source.slice(helperStart, helperEnd);
     expect(helperBody).toContain('isAppSessionBoundaryPending()');
     expect(helperBody).not.toContain('isGhostSkillProjectionBoundaryStableForOwner');
+    const mediaSources = readFileSync(new URL('../providerMediaSourcesCore.ts', import.meta.url), 'utf8');
+    expect(source).toContain('isAppSessionBoundaryPending: () => isAppSessionBoundaryPending(),');
+    expect(mediaSources).toContain('const isGhostBoundaryPending = isAppSessionBoundaryPending;');
     const injections =
-      source.match(/isOwnerBoundaryPending: \(\) => isGhostBoundaryPending\(\)/g)?.length ?? 0;
+      mediaSources.match(/isOwnerBoundaryPending: \(\) => isGhostBoundaryPending\(\)/g)?.length ?? 0;
     expect(injections).toBeGreaterThanOrEqual(2);
   });
 

@@ -1,61 +1,21 @@
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { buildUserProvider, isModelDisabled, isOrganizationManagedProvider, isProviderDisabled, XAI_API_CUSTOM_PROVIDER_ID,
-  xaiApiOfficialRuntimeAgents, type AgentKind, type ModelDisableOverrides, type Provider } from '@cindy/model-providers';
-import ts from 'typescript';
+import { buildUserProvider, isModelDisabled, isProviderDisabled, type AgentKind, type ModelDisableOverrides, type Provider } from '@cindy/model-providers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import * as appSession from '../../appSessionState.js';
-import * as imageParameters from '../../cindy-media/imageParameters.js';
-import * as mediaCapabilities from '../../cindy-media/mediaCapabilities.js';
-import * as mediaRuntime from '../../cindy-media/providerMediaRuntime.js';
-import * as customVideo from '../../cindy-media/customVideoProtocol.js';
-import * as sharedImage from '../../cindy-media/sharedSubscriptionImage.js';
-import * as gatewayImageClient from '../../cindy-proxy-media/api/gatewayImageClient.js';
-import * as xaiVideo from '../../cindy-proxy-media/video/providers/xai.js';
+import { configureProviderMediaRuntime } from '../../cindy-media/providerMediaRuntime.js';
 import { VideoProviderRegistry } from '../../cindy-proxy-media/video/registry.js';
-import * as geminiConnection from '../../maker-host/gemini-image-connection.js';
-import * as byokMedia from '../../model-access/byokMedia.js';
-import * as mediaModels from '../../model-access/mediaModelsCore.js';
-import * as byokImageChannel from '../byokImageChannel.js';
-import * as cindyMediaCatalog from '../cindyMediaCatalog.js';
-import * as codexAuth from '../codexImageAuthBinding.js';
-import * as codexImageClient from '../codexImageClient.js';
-import * as customImageChannel from '../customImageChannel.js';
-import * as customMedia from '../customMediaConnection.js';
-import * as geminiImageClient from '../geminiImageClient.js';
-import * as imageRegistry from '../imageChannelRegistry.js';
-import * as xaiImageClient from '../xaiImageClient.js';
+import { setCodexImageAuthBinding } from '../codexImageAuthBinding.js';
+import { createProviderMediaSources, type ProviderMediaSourcePorts } from '../providerMediaSourcesCore.js';
 
-type Runtime = Parameters<typeof mediaRuntime.configureProviderMediaRuntime>[0];
+const session = vi.hoisted(() => ({ owner: 'a', generation: 1 }));
+vi.mock('../../appSessionState.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  activeOwnerScopeKey: () => `${session.owner}:${session.generation}`,
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: session.owner, generation: session.generation }),
+}));
 
-const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-function between(from: string, to: string): string {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  if (start < 0 || end < 0) throw new Error(`missing source range: ${from}`);
-  return source.slice(start, end);
-}
-const code = ts.transpileModule([
-  between('function getVideoProviderRegistry()', '\nfunction isVideoCatalogProviderReady('),
-  between('const MEDIA_PREFERENCE_PREFIX', '\nfunction resolveMediaPreferenceModel('),
-  between('function assertMediaModelStillEnabled(', '\nfunction getGhostVideoCapabilities('),
-  between('const registeredCodexImageAccounts', '\nfunction getPluginOneshotModelSelection('),
-].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-
-function installSources(ports: Record<string, unknown>): Runtime {
-  let installed: Runtime | undefined;
-  const bindings: Record<string, unknown> = {
-    createHash, isModelDisabled, isOrganizationManagedProvider, isProviderDisabled, XAI_API_CUSTOM_PROVIDER_ID, xaiApiOfficialRuntimeAgents,
-    ...appSession, ...imageParameters, ...mediaCapabilities, ...mediaRuntime, ...customVideo, ...sharedImage, ...gatewayImageClient,
-    ...xaiVideo, ...geminiConnection, ...byokMedia, ...mediaModels, ...byokImageChannel, ...cindyMediaCatalog, ...codexAuth,
-    ...codexImageClient, ...customImageChannel, ...customMedia, declaredCustomMediaAgents: customMedia.customMediaAgents,
-    ...geminiImageClient, ...imageRegistry, ...xaiImageClient, ...ports,
-    configureProviderMediaRuntime: (next: Runtime) => { installed = next; mediaRuntime.configureProviderMediaRuntime(next); },
-  };
-  const own = new Set(['customMediaAgents']);
-  const names = Object.keys(bindings).filter(name => !own.has(name));
-  new Function(...names, code)(...names.map(name => bindings[name]));
-  return installed!;
+function installSources(ports: ProviderMediaSourcePorts) {
+  const { runtime } = createProviderMediaSources(ports);
+  configureProviderMediaRuntime(runtime);
+  return runtime;
 }
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
@@ -87,7 +47,7 @@ const providers = () => [
 
 function harness() {
   const state = {
-    providers: providers(), owner: 'a', generation: 1, pending: false, grok: true, codexLogin: true, openaiKey: '', geminiKey: 'invalid-gemini-key',
+    providers: providers(), pending: false, grok: true, codexLogin: true, openaiKey: '', geminiKey: 'invalid-gemini-key',
     companyKey: 'invalid-company-key' as string | null, relayKey: 'invalid-relay-key' as string | null, grokGeneration: 1,
     hidden: new Set<string>(), overrides: { disabledModels: {}, disabledProviders: {} } as ModelDisableOverrides, grokToken: 'invalid-grok-token',
   };
@@ -97,15 +57,12 @@ function harness() {
   const catalogModels = (kind: string) => state.providers.flatMap(provider => ((kind === 'image' ? provider.imageModels : provider.videoModels) ?? [])
     .filter(model => !isProviderDisabled(state.overrides, provider.id) && !isModelDisabled(state.overrides, provider.id, model.id))
     .map(model => ({ id: model.id, label: model.name, providerId: provider.id, supportsEdit: true })));
-  codexAuth.setCodexImageAuthBinding({
+  setCodexImageAuthBinding({
     getAuth: async () => ({ accessToken: 'invalid-codex-token', accountId: 'invalid-account' }),
     onAuthFailure: async () => undefined,
   });
   const runtime = installSources({
-    isGhostBoundaryPending: () => state.pending,
     isAppSessionBoundaryPending: () => state.pending,
-    activeOwnerScopeKey: () => `${state.owner}:${state.generation}`,
-    getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: state.owner, generation: state.generation }),
     getActiveCatalog: () => ({ providers: state.providers }),
     getXdGatewayModels: () => [],
     getCindyVideoProviderRegistry: () => registry,
@@ -142,7 +99,7 @@ function harness() {
 
 describe('provider media sources', () => {
   let h: ReturnType<typeof harness>;
-  beforeEach(() => { h = harness(); });
+  beforeEach(() => { session.owner = 'a'; h = harness(); });
 
   const listed = (models: { providerId: string; id: string }[]) => models.map(model => `${model.providerId}/${model.id}`);
 
@@ -225,7 +182,7 @@ describe('provider media sources', () => {
     h.state.grokGeneration = 2;
     expect(() => connection.assertCurrent()).toThrow(changed);
     h.state.grokGeneration = 1;
-    h.state.owner = 'b';
+    session.owner = 'b';
     expect(() => connection.assertCurrent()).toThrow(changed);
     h.state.grok = false;
     await expect(h.runtime.resolveVideoConnection!('xai', 'xai/grok-video')).resolves.toBeNull();
@@ -241,7 +198,7 @@ describe('provider media sources', () => {
     h.state.relayKey = 'invalid-replaced-key';
     expect(() => draw.assertCurrent()).toThrow('媒体连接或账号已改变，请恢复原连接后查询原任务；不要重新生成');
     h.state.relayKey = 'invalid-relay-key';
-    h.state.owner = 'b';
+    session.owner = 'b';
     expect(() => film.assertCurrent()).toThrow('视频连接或账号已改变，本次操作已停止；请恢复原连接后查询原任务');
     expect(() => draw.assertCurrent()).toThrow();
     expect(await h.runtime.resolveHttpConnection!('relay', 'team/draw', 'video.generate', 'pi')).toBeNull();
