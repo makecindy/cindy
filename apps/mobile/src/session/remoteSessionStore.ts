@@ -6792,12 +6792,14 @@ export const remoteSessionStore = {
       changed = writeSessionLiveActivity(sessionId, next) || changed;
       bumpSessionActivityIncomingEpoch(deviceId, sessionId);
       const current = readSessionRunStatus(sessionId);
-      changed = writeSessionRunStatus(sessionId, clearLiveGenerationOnWideRunStart(current, {
-        ...current,
-        isRunning: true,
-        sideTaskRunning: current.sideTaskRunning,
-        startedAt: current.startedAt ?? Date.now(),
-      })) || changed;
+      changed = writeSessionRunStatus(sessionId, phase === 'needs-interaction' && payload.isTurnRunning === false
+        ? { ...current, isRunning: false }
+        : clearLiveGenerationOnWideRunStart(current, {
+          ...current,
+          isRunning: true,
+          sideTaskRunning: current.sideTaskRunning,
+          startedAt: current.startedAt ?? Date.now(),
+        })) || changed;
       if (phase === 'needs-interaction') {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       }

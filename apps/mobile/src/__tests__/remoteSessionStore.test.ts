@@ -9251,3 +9251,40 @@ it('counts every kind of store subscriber and forgets the ones that left', () =>
   releases.forEach(release => release());
   expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });
+
+describe('a task the computer still holds restored question cards for', () => {
+  beforeEach(() => remoteSessionStore.clear());
+  const waiting = (extra: Record<string, unknown> = {}) => ({ sessionId: 'restored', phase: 'needs-interaction', attention: true, compactDetail: '', ...extra });
+  const show = () => remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('restored')]);
+
+  it('is not running after a restart when it never ran, so a new message goes straight out', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toMatchObject({ phase: 'needs-interaction', attention: true });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+  });
+
+  it('stops counting as running once a turn ends with cards left, so a new message goes straight out', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'running', attention: false, compactDetail: '' });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(true);
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toMatchObject({ phase: 'needs-interaction', attention: true });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+  });
+
+  it('keeps a turn that really stopped to ask running', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'running', attention: false, compactDetail: '' });
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ interactionKind: 'ask_user_question' }));
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(true);
+  });
+
+  it('is not running once the cards are cleared', () => {
+    show();
+    remoteSessionStore.applySessionActivity('dev-1', waiting({ isTurnRunning: false }));
+    remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'restored', phase: 'completed', attention: false, compactDetail: '' });
+    expect(remoteSessionStore.isSessionRunning('restored')).toBe(false);
+    expect(remoteSessionStore.getSessionLiveActivity('restored')).toBeNull();
+  });
+});

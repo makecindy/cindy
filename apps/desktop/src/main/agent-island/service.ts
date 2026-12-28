@@ -2149,11 +2149,11 @@ export class AgentIslandService {
     if (!restored.size) return [...list];
     const listed = new Set(list.map((activity) => activity.sessionId));
     const missing = [...restored].filter((sessionId) => !listed.has(sessionId))
-      .map((sessionId) => ({ sessionId, phase: 'needs-interaction', attention: true, compactDetail: '' }) as AgentIslandSessionActivity);
+      .map((sessionId) => ({ sessionId, phase: 'needs-interaction', attention: true, compactDetail: '', isTurnRunning: false }) as AgentIslandSessionActivity);
     return [...list.map((activity) => {
       if (!this.showsRestoredAwaiting(activity.sessionId, activity.phase, restored)) return activity;
       const { completionToken: _completionToken, ...rest } = activity;
-      return { ...rest, phase: 'needs-interaction' as const, attention: true };
+      return { ...rest, phase: 'needs-interaction' as const, attention: true, isTurnRunning: false };
     }), ...missing];
   }
 

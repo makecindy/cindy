@@ -61,6 +61,7 @@ export interface AgentIslandPermissionActionSnapshot {
 
 export interface AgentIslandSessionActivity
   extends Omit<SessionActivitySnapshot, 'phase' | 'interactionKind'> {
+  isTurnRunning?: boolean;
   completionToken?: string;
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';

@@ -10871,7 +10871,7 @@ describe('async questions handed off across a restart', () => {
     const twoCards: QuestionSource = () => [{ sessionId: 's1', minutes: 120, questions: [card('q1'), card('q2')] }];
     const lastPush = () => mocks.tapWindowBroadcast.mock.calls
       .filter(([channel, payload]) => channel === SESSION_ACTIVITY_CHANNEL && (payload as { sessionId?: string }).sessionId === 's1')
-      .map(([, payload]) => payload as { phase: string; attention: boolean; completionToken?: string; completionNotification?: string }).at(-1);
+      .map(([, payload]) => payload as { phase: string; attention: boolean; completionToken?: string; completionNotification?: string; isTurnRunning?: boolean }).at(-1);
     const answer = (service: AgentIslandService, requestId: string) => {
       const clientId = followUp(requestId);
       service.claimRestoredQuestionFollowUp('s1', clientId, () => false, true);
@@ -10890,9 +10890,10 @@ describe('async questions handed off across a restart', () => {
       expect(cardIds(service)).toEqual(['card-q2']);
       service.handleUserPrompt(meta, followUp('q1'));
       await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'running' }), { timeout: 3_000 });
+      expect(lastPush()?.isTurnRunning).toBeUndefined();
       service.handleAgentEvent(meta, textEvent('Week 12 it is.', true));
       service.handleAgentEvent(meta, doneEvent());
-      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true }), { timeout: 3_000 });
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true, isTurnRunning: false }), { timeout: 3_000 });
       expect(lastPush()?.completionToken).toBeUndefined();
       expect(pushedAfterReplay(service)).toMatchObject({ phase: 'needs-interaction', attention: true });
     });
@@ -11075,11 +11076,11 @@ describe('async questions handed off across a restart', () => {
     });
 
     const waitingStays = async (service: AgentIslandService) => {
-      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true }), { timeout: 3_000 });
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true, isTurnRunning: false }), { timeout: 3_000 });
       const replayed: Array<{ sessionId: string; phase: string; attention: boolean }> = [];
       service.replaySessionActivity((payload) => { replayed.push(payload as never); });
-      expect(replayed.filter((payload) => payload.sessionId === 's1').at(-1)).toMatchObject({ phase: 'needs-interaction', attention: true });
-      expect(pushedAfterReplay(service)).toMatchObject({ phase: 'needs-interaction', attention: true });
+      expect(replayed.filter((payload) => payload.sessionId === 's1').at(-1)).toMatchObject({ phase: 'needs-interaction', attention: true, isTurnRunning: false });
+      expect(pushedAfterReplay(service)).toMatchObject({ phase: 'needs-interaction', attention: true, isTurnRunning: false });
       expect(service.listRestoredActiveSessions().find((row) => row.sessionId === 's1')).toMatchObject({ activityPhase: 'needs-interaction', activityAttention: true });
     };
     const silentSchedule = { kind: 'scheduler', scheduleId: 'follow-up', runId: 'auto-9' } as unknown as AgentEvent['turnOrigin'];
@@ -11179,6 +11180,7 @@ describe('async questions handed off across a restart', () => {
       watcher.follow();
       handleInteractionRequestForTest(host, meta, { kind: 'ask_user_question', requestId: 'q9', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
       await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction' }), { timeout: 3_000 });
+      expect(lastPush()?.isTurnRunning).toBeUndefined();
       watcher.follow();
       expect(watcher.replies).toEqual(['s1']);
     });
