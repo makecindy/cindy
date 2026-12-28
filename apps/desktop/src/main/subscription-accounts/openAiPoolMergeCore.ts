@@ -54,29 +54,47 @@ export function createLegacyOpenAiPoolImport(ports: LegacyOpenAiPoolPorts) {
         }
         const ref = resolveSubscriptionPoolProvider(member.providerId);
         if (ref?.kind !== 'openai') throw new Error('Unknown OpenAI account');
-        const native = pending && Object.hasOwn(pending, member.providerId)
-          ? pending[member.providerId].filter(id => pool.accounts.some(account => account.id === id)
-            && [member.providerId, providerId].includes(accountProviderId('openai', id)))
+        const saved = pending && Object.hasOwn(pending, member.providerId) ? pending[member.providerId] : undefined;
+        if ((pending && !saved) || saved?.some(id => !pool.accounts.some(account => account.id === id)
+          || ![member.providerId, providerId].includes(accountProviderId('openai', id)))) {
+          throw new Error('Subscription account changed during import');
+        }
+        const current = pending && member.providerId === providerId ? []
           : providerAccounts('openai', pool.accounts, member.providerId).map(account => account.id);
-        if (pending && native.length !== pending[member.providerId]?.length) throw new Error('Subscription account changed during import');
-        if (!native.length && ref.ownAccount && accountProviderId('openai', ref.ownAccount) === providerId) native.push(ref.ownAccount);
-        if (!native.length) throw new Error('Subscription account not available');
-        return { member, native };
+        const native = [...new Set([...(saved ?? []), ...current])];
+        if (!pending && !native.length && ref.ownAccount && accountProviderId('openai', ref.ownAccount) === providerId) native.push(ref.ownAccount);
+        return { member, native, subscription: true, ownAccount: ref.ownAccount };
       });
-      const native = sources.flatMap(source => source.native);
+      let missing = sources.filter(source => source.subscription && !source.native.length);
+      if (pending && missing.length > 1) {
+        for (const { native, ownAccount } of missing) {
+          if (ownAccount && pool.accounts.some(account => account.id === ownAccount)
+            && accountProviderId('openai', ownAccount) === providerId) native.push(ownAccount);
+        }
+        missing = missing.filter(source => !source.native.length);
+      }
+      if (missing.length > 1 || (missing.length && !pending)) throw new Error('Subscription account not available');
       const byId = new Map(sources.flatMap(({ member, native }) => native.map(id => [id, member] as const)));
-      const keys = sources.filter(source => !source.native.length).map(({ member }) => ({
+      const placed = new Set(pending ? providerAccounts('openai', pool.accounts, providerId).map(account => account.id) : []);
+      const remaining = [...placed].filter(id => !byId.has(id));
+      if (missing.length && !remaining.length) throw new Error('Subscription account not available');
+      const recovered = missing[0];
+      if (recovered?.member.providerId === providerId && recovered.ownAccount && remaining.includes(recovered.ownAccount)) {
+        byId.set(recovered.ownAccount, recovered.member);
+      }
+      const keys = sources.filter(source => !source.subscription).map(({ member }) => ({
         connectionId: member.providerId, weight: member.weight, limit: member.limit,
         limitSet: member.limitSet, paused: member.paused,
       }));
       await saveApiKeyPoolMembers(providerId, keys, assertCurrent, undefined, undefined, undefined, false,
-        Object.fromEntries(sources.filter(source => source.native.length).map(({ member, native }) => [member.providerId, native])));
+        Object.fromEntries(sources.filter(source => source.subscription)
+          .map(({ member, native }) => [member.providerId, native])));
       await updatePool('openai', current => {
         assertCurrent();
         return { ...current, ...(providerId === 'openai' ? { strategy: previous.strategy } : {}),
           accounts: current.accounts.map(account => {
             const member = byId.get(account.id);
-            if (!member) return account;
+            if (!member || (member.providerId !== providerId && placed.has(account.id))) return account;
             const oldSettings = previous.localAccountSettings;
             const weight = oldSettings?.weights?.[member.providerId];
             const explicitLimit = oldSettings?.limits && Object.hasOwn(oldSettings.limits, member.providerId);
@@ -85,19 +103,23 @@ export function createLegacyOpenAiPoolImport(ports: LegacyOpenAiPoolPorts) {
               ...(member.paused ? { paused: true } : {}) };
           }) };
       });
-      await placeSubscriptionAccount('openai', native, providerId, assertCurrent);
+      await placeSubscriptionAccount('openai', [...byId.keys()], providerId, assertCurrent);
       if (providerId !== 'openai') await writeProviderStrategy(providerId, previous.strategy, assertCurrent);
-      const keyByMember = new Map(sources.filter(source => !source.native.length)
+      const keyByMember = new Map(sources.filter(source => !source.subscription)
         .map(({ member }) => [member.key, member.providerId]));
       const legacyBindings = Object.fromEntries(Object.entries(ports.listBindings()).flatMap(([sessionId, binding]) => {
         if (binding.providerId !== providerId || binding.groupDeviceId) return [];
         const connectionId = keyByMember.get(binding.memberKey);
         return connectionId ? [[sessionId, { source: providerId, connectionId }]] : [];
       }));
-      await saveApiKeyPoolMembers(providerId, keys, assertCurrent, sources.flatMap(({ member, native }) =>
-        native.length ? native : [member.providerId]), legacyBindings, previous.autoSwitch);
+      const orderSlot = recovered ?? sources.find(source => source.subscription && source.member.providerId === providerId);
+      const order = sources.flatMap(source => {
+        if (!source.subscription) return [source.member.providerId];
+        return source === orderSlot ? [...source.native, ...remaining] : source.native;
+      });
+      await saveApiKeyPoolMembers(providerId, keys, assertCurrent, order, legacyBindings, previous.autoSwitch);
       assertCurrent();
-      if (native.length + keys.length >= 2 && resolveSubscriptionPoolProvider(providerId)?.created) {
+      if (order.length >= 2 && resolveSubscriptionPoolProvider(providerId)?.created) {
         const identities = providerAccounts('openai', readPool('openai')?.accounts ?? [], providerId)
           .map((account) => account.lastConfirmedIdentity)
           .filter((value): value is string => Boolean(value));

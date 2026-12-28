@@ -75,7 +75,7 @@ async function fixture(context: TestContext) {
   t.after(() => clearCurrentDbClient(client));
   setSessionOpeningModelAdmission(async body => body);
 
-  const state = { held: false, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined };
+  const state = { held: false, credentials: true, generation: 0, onEncrypt: undefined as (() => void) | undefined, onAutomation: undefined as (() => void) | undefined };
   const gate = createHostWriteAdmission(() => state.held ? 'Fixture hold' : null, () => false);
   const memory = createHostMemoryManager({ userDataDir: profileDir, ownerId });
   t.after(() => memory.dispose());
@@ -110,10 +110,13 @@ async function fixture(context: TestContext) {
         } };
       },
       automationScheduler: () => scheduler.companionAutomationScheduler(),
-      credentials: () => ({
+      credentials: () => !state.credentials ? null : ({
         encrypt(value: string) { state.onEncrypt?.(); return Buffer.from(Buffer.from(value).map(byte => byte ^ 0x5a)).toString('base64'); },
+      }),
+      readCredentials: () => !state.credentials ? null : ({
         decrypt: (value: string) => Buffer.from(Buffer.from(value, 'base64').map(byte => byte ^ 0x5a)).toString(),
       }),
+      isHandedOver: () => true,
     },
   });
   const entries = [...HOST_IPC_FAMILIES['companion-packages'], ...HOST_IPC_FAMILIES['companion-profile']];
@@ -214,7 +217,8 @@ for (const release of ['after the import stops', 'while the import is still runn
     assert.ok(installation);
     if (invited) assert.equal(installation.botId, invited.botId);
     if (release === 'after the import stops') {
-      await until(async () => !tree(host.profileDir).some(file => file.includes('.tmp:')), 'the interrupted write to be cleaned up');
+      await until(async () => !fs.readdirSync(host.profileDir, { recursive: true, withFileTypes: true })
+        .some(entry => entry.isFile() && entry.name.endsWith('.tmp')), 'the interrupted write to be cleaned up');
       const held = tree(host.profileDir);
       assert.equal((await host.status(installation.requestId))?.status, 'running');
       await assert.rejects(host.invite());
@@ -261,6 +265,27 @@ test('an invitation interrupted before anything was saved says so and works when
   assert.deepEqual(host.rows("SELECT id FROM bot_profiles WHERE id LIKE 'import_%'"), []);
   const result = await host.settled((await host.invite()).requestId);
   assert.equal(result.botId, installation.botId);
+  await assertInvited(host, result);
+});
+
+test('an invitation interrupted by a restart finishes once the restarted service has its credentials', { timeout: 60_000 }, async t => {
+  const host = await fixture(t);
+  let writes = 0;
+  host.state.onEncrypt = () => { if (++writes === 4) host.hold(true); };
+  await host.invite().catch(() => undefined);
+  await until(async () => writes >= 4, 'the interruption');
+  host.state.onEncrypt = undefined;
+  await until(async () => !fs.readdirSync(host.profileDir, { recursive: true }).some(name => String(name).endsWith('.tmp')), 'the interrupted write to be cleaned up');
+  const { installation } = await host.entry();
+  assert.ok(installation);
+  host.state.credentials = false;
+  host.hold(false);
+  await host.resume();
+  assert.equal((await host.status(installation.requestId))?.status, 'running');
+  host.state.credentials = true;
+  await host.resume();
+  const result = await host.settled(installation.requestId);
+  assert.equal(result.status, 'complete');
   await assertInvited(host, result);
 });
 

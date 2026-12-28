@@ -18,6 +18,7 @@ export const HOST_ASSISTANT_REPLY_NOTES = {
   writes: 'The delivery signal of the moment the reply finished stays with it. A pause, an account change or a shutdown aborts that signal for good, so a late answer is dropped even when the Host is writable again.',
   maintenance: 'A reply being checked counts as running plugin work, so an update waits for it or is put off. Plugin requests made while the Host winds down are refused by the shared rule, but an answer that had already arrived is still saved.',
   deletion: 'Deleting a task purges its messages in the same database statement, so a reply that is gone or was undone is simply not found and the answer is dropped.',
+  undo: 'An undo can land after that lookup. The write itself therefore skips an undone reply, so neither the text nor a card changes and no window is told.',
   notices: 'The processing mark is cleared for the same account even while the profile is paused, otherwise open windows would keep showing it.',
 };
 
@@ -34,7 +35,7 @@ export function createHostAssistantReplies(ports: {
   plugins(): InstalledGhost[];
   deliverySignal(): AbortSignal;
   assertWritable(): void;
-  saveCard(row: GhostCardRow): Promise<void>;
+  saveCard(row: GhostCardRow & { sessionId: string }): Promise<boolean>;
   publish(channel: string, payload: unknown, ownerStamp: DataOwnerPushStamp): void;
   track<T>(job: Promise<T>): Promise<T>;
   log: Pick<Logger, 'warn'>;
@@ -79,7 +80,7 @@ export function createHostAssistantReplies(ports: {
         }
         await assertReplyExists(id, messageId);
         assertWritable();
-        await ports.saveCard(built.row);
+        if (!await ports.saveCard(built.row)) throw new Error('PLUGIN_REPLY_NOT_FOUND');
         publish('ghosts:card-updated', built.update, owner);
       },
       broadcastRewritten: payload => publish('ghosts:assistant-message-rewritten', payload, owner),

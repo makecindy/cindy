@@ -396,11 +396,14 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
   it('permits only the trusted Cindy UI and keeps reference revocation available while disabled', async () => {
     const h = setup();
     const ghost = { manifest: h.consumerManifest, enabled: true, approval: { state: 'approved' } };
+    const roster = [{ manifest: h.consumerManifest }];
+    const broadcastGhostsChanged = vi.fn();
     const handlers = createAccountReuseIpc({
       listReusableAccounts, getGhostSavedCredentialManager: () => { throw new Error('Unexpected saved credential access'); },
       assertTrustedAppRendererEvent: (event: { trusted: boolean }) => { if (!event.trusted) throw new Error('UNTRUSTED'); },
       isGhostInstanceId: () => true, requireGhostAvailableForActiveSession: () => {}, findGhostForInstanceId: () => ghost,
       getGhostOauthAccountManager: () => h.mgr, getGhostSetupChangeBus: () => ({ emit() {} }),
+      getGhostManager: () => ({ list: () => roster }), broadcastGhostsChanged,
       withActiveOwnerGhostOauthMutationLock: (_id: string, task: () => unknown) => Promise.resolve(task()),
       throwIpcError: (code: string) => { throw new Error(code); },
     });
@@ -411,7 +414,11 @@ describe('reuse of owner-selected existing OAuth accounts', () => {
     const accountId = list[0]!.accounts[0]!.id;
     expect(JSON.stringify(list)).not.toMatch(/source-refresh|source-access|untrusted-field/);
     ghost.enabled = false;
+    await expect(handlers.change({ trusted: true }, h.consumer, { kind: 'disconnect', secretKey: KEY, accountId: 'missing' })).rejects.toThrow('NOT_FOUND');
+    expect(broadcastGhostsChanged).not.toHaveBeenCalled();
+    broadcastGhostsChanged.mockImplementation(() => { expect(h.mgr.listAccounts(h.consumer, KEY)).toEqual([]); });
     expect(await handlers.change({ trusted: true }, h.consumer, { kind: 'disconnect', secretKey: KEY, accountId })).toEqual({ ok: true });
+    expect(broadcastGhostsChanged.mock.calls).toEqual([[roster, false, { projectionOnly: true }]]);
     expect(h.mgr.listAccounts(h.consumer, KEY)).toEqual([]);
     expect(h.mgr.listAccounts(GHOST, KEY)).toHaveLength(1);
     await expect(handlers.change({ trusted: true }, h.consumer, { kind: 'connect', secretKey: KEY, source: h.selection })).rejects.toThrow('PERMISSION_DENIED');
@@ -664,19 +671,23 @@ describe('插件 OAuth clientId 迁移', () => {
 
   it('reports a retry when crash recovery cannot strictly read the account manifest', () => {
     const vault = memoryVault();
+    const warn = vi.fn();
     const mgr = new GhostOauthAccountManager({
       vault: {
         ...vault,
         readStrict: () => {
-          throw new Error('keychain temporarily unavailable');
+          throw Object.assign(new Error("EACCES: permission denied, open '/fake/home/safe-storage/x.enc'"), { code: 'EACCES' });
         },
       },
       fetchImpl: vi.fn() as unknown as typeof fetch,
       openExternal: vi.fn(),
+      logger: { info: vi.fn(), warn },
     });
 
     expect(mgr.reconcileAccountsForInstalledManifestWithResult(oauthManifest('old-client'), GHOST))
       .toEqual({ restored: 0, retryPending: true });
+    expect(warn.mock.calls).toEqual([['ghost oauth client migration recovery read failed',
+      { ghostId: GHOST, secretKey: KEY, stage: 'accounts-read', code: 'EACCES' }]]);
   });
 
   it('插件切回签发 client 时只在 commit 后复活旧 token，不误复活新 client 账号', () => {
@@ -4220,6 +4231,37 @@ describe('identity.displayTemplate 展示名', () => {
     await vi.waitFor(() => {
       expect(mgr.listAccounts(GHOST, KEY)[0]?.label).toBe('acme · devuser');
     });
+  });
+
+  it('回填失败的日志只含插件、凭据种类、阶段和错误码,令牌照常可用', async () => {
+    const accountId = '5f0c2d3e-8a41-4c57-9b1e-2f6d7a8b9c0d';
+    const vault = memoryVault({
+      [`${KEY}-client-id`]: 'cid',
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: accountId,
+        accounts: [{ id: accountId, label: 'U0EXAMPLE1', status: 'connected', createdAt: 1 }],
+      }),
+      [`${KEY}-rt-${accountId}`]: 'rt-old',
+    });
+    const warn = vi.fn();
+    let locks = 0;
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: slackFetch({ team: 'acme', user: 'devuser', user_id: 'U0EXAMPLE1' }) as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      logger: { info: vi.fn(), warn },
+      withMutationLock: async (_ghostId, task) => {
+        locks += 1;
+        if (locks > 1) {
+          throw Object.assign(new Error(`EACCES: permission denied, mkdir '/fake/home/locks/${accountId}'`), { code: 'EACCES' });
+        }
+        return task();
+      },
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, SLACK_DECL)).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => { expect(warn).toHaveBeenCalled(); });
+    expect(warn.mock.calls).toEqual([['ghost oauth 展示名/头像回填失败(不影响令牌获取)',
+      { ghostId: GHOST, secretKey: KEY, stage: 'identity-backfill', code: 'EACCES' }]]);
   });
 
   it('回填幂等:已有展示名的账号刷新令牌不再拉身份端点', async () => {
