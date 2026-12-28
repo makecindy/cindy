@@ -82,7 +82,9 @@ test('only the released log pointer is omitted from the independent Host copy', 
 });
 
 for (const region of ['cn', 'global'] as const) {
-  test(`snapshot omits managed built-in skill links while keeping digest parity and rejecting untrusted links (${region})`, async t => {
+  test(`snapshot omits managed built-in skill links while keeping digest parity and rejecting untrusted links (${region})`, {
+    skip: process.platform === 'win32',
+  }, async t => {
     const root = await realpath(await mkdtemp(join(tmpdir(), `linux-import-skills-${region}-`)));
     t.after(() => rm(root, { recursive: true, force: true }));
     const appData = join(root, 'app-data');
