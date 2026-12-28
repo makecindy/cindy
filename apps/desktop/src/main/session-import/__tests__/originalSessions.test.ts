@@ -14,7 +14,7 @@ import { createDbClientForHandle } from '../../localDb/client/createDbClientForH
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
 import { newPluginEngineAccountId } from '../../plugin-engine-accounts/paths.js';
-import { updatePluginEnginePool, writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
+import { DEFAULT_PLUGIN_ENGINE_ACCOUNT, updatePluginEnginePool, writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
 import { configureUserDataDir } from '../../userDataPath.js';
 import { listOriginalSessions, openOriginalSession } from '../originalSessionsCore.js';
 import { installImportRuntime } from '../sessionImportOwnership.js';
@@ -182,9 +182,12 @@ it('leaves sessions of background tasks alone', async () => {
   expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
 });
 
-it('offers nothing while the default account is paused, because replies would go to another account', async () => {
+it.each([
+  { name: 'is paused', change: { accounts: [{ ...DEFAULT_PLUGIN_ENGINE_ACCOUNT, paused: true }] } },
+  { name: 'belongs to a separate provider', change: { providers: { abcdefgh: { strategy: 'expiring' as const } }, placement: { default: 'abcdefgh' } } },
+])('offers nothing while the default account $name', async ({ change }) => {
   await f.list();
-  await updatePluginEnginePool(engine.key, pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: true })) }));
+  await updatePluginEnginePool(engine.key, pool => ({ ...pool, ...change }));
   expect(await f.open()).toMatchObject({ taskId: null, issue: 'engine-unavailable' });
   expect(await f.list()).toMatchObject({ sessions: [], issue: 'engine-unavailable' });
   expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
@@ -238,6 +241,14 @@ it('only opens listed sessions in folders that exist, on engines that are turned
   expect(await f.open()).toMatchObject({ issue: 'engine-unavailable' });
   expect(await f.list()).toMatchObject({ issue: 'engine-unavailable', sessions: [] });
   expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
+});
+
+it('does not announce the task to the next account when the account changes during the last save', async () => {
+  await f.list();
+  f.db.function('switch_account', () => { commitVolatileAppSession('cloud', 'bob'); return 1; });
+  f.db.exec("CREATE TRIGGER last AFTER UPDATE OF hidden_at ON sessions BEGIN SELECT switch_account(); END");
+  await expect(f.open()).rejects.toThrow('account changed');
+  expect(f.created).toEqual([]);
 });
 
 it('does not write into the next account when the account changes while the engine is loading', async () => {

@@ -74,8 +74,9 @@ async function findEngine(ports: OriginalSessionsPorts, providerId: string) {
   const engines = ref && !ref.suffix && !ref.hostProviderId ? await ports.engines(providerId) : [];
   const engine = engines.find(view => view.providerId === providerId);
   const maker = ports.maker();
-  const usable = !!engine && offersOriginalSessions(engine)
-    && effectivePluginEnginePool(engine.key).accounts.some(account => account.id === 'default' && !account.paused);
+  const pool = engine && effectivePluginEnginePool(engine.key);
+  const usable = !!engine && !!pool && offersOriginalSessions(engine) && !pool.placement?.default
+    && pool.accounts.some(account => account.id === 'default' && !account.paused);
   if (!ref || !engine || !maker || !usable) throw new OriginalSessionError('engine-unavailable');
   return { ref, engine, maker, engines };
 }
@@ -239,6 +240,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
     });
     throw error;
   }
+  request.preSend();
   invalidateImportScan();
   importRuntime().sessionCreated(taskId);
   return { taskId, history: shown ? 'shown' : 'unavailable', issue: null, detail: null };
