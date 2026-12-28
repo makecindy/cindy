@@ -193,7 +193,8 @@ export function registerAgentProcess(
   label?: string | null,
 ): () => void {
   const identity = Symbol(`${kind}-process-${pid}`);
-  const windowsService = process.platform === 'win32' && kind === 'codex' && role === 'control-plane-service';
+  const windowsService = process.platform === 'win32' && kind === 'codex' &&
+    (role === 'control-plane-service' || role === 'shared');
   const osIdentity = role === 'task-host' || windowsService ? readInitialTaskHostIdentity(pid) : null;
   const forgetClaude = process.platform === 'win32' && kind === 'claude' && osIdentity
     ? rememberClaudeProcess(pid, osIdentity)

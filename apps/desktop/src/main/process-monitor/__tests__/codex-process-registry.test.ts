@@ -48,6 +48,18 @@ describe('codex process registry', () => {
     ]);
   });
 
+  it('Windows 共享宿主通过目录联接启动时保留系统映像路径，不归属单一任务', () => {
+    mockProcessIdentity({
+      status: 'ok', creationTimeTicks: '456', executablePath: 'D:\\v2\\codex.exe',
+      commandLine: 'D:\\current\\codex.exe app-server',
+    });
+    registerCodexProcessRole(306, 'task-host', undefined, null);
+    expect(listRegisteredLocalAgentProcesses()).toEqual([
+      { pid: 306, kind: 'codex', executablePath: 'd:\\v2\\codex.exe' },
+    ]);
+    expect(resolveAgentProcessRegistration(306, 'sample')).toMatchObject({ role: 'shared', sessionId: null });
+  });
+
   it('登记角色并在 disposer 时清理', () => {
     const dispose = registerCodexProcessRole(101, 'task-host');
     expect(resolveCodexProcessRole(101)).toBe('task-host');
