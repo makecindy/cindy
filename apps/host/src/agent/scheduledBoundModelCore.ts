@@ -21,7 +21,7 @@ export interface ScheduledBoundModelApply {
 
 export interface ScheduledBoundModelPorts extends Pick<ScopePorts, 'createId' | 'ownerEpoch' | 'onRestoreDeferred'> {
   store: ReturnType<typeof createScheduledModelBaselineStore>;
-  accounts: Pick<ReturnType<typeof createScheduledTaskAccounts>, 'resolveRestoreProfile' | 'restore'>;
+  accounts: Pick<ReturnType<typeof createScheduledTaskAccounts>, 'assertAvailable' | 'recordBeforeMove' | 'removedAccount' | 'resolveRestoreProfile' | 'restore'>;
   readTask(sessionId: string): Promise<(NonNullable<Awaited<ReturnType<ApplyPorts['getTarget']>>> & { scheduledModelBaseline?: string | null }) | null>;
   isTurnRunning(sessionId: string): boolean;
   hasOpenTurn(sessionId: string): boolean;
@@ -46,6 +46,8 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
     applyScheduledModelSelection(selection, {
       getTarget: () => ports.readTask(sessionId),
       isBusy: () => ports.isTurnRunning(sessionId),
+      assertAccount: ports.accounts.assertAvailable,
+      ...(options.restoring ? {} : { recordAccount: route => ports.accounts.recordBeforeMove(sessionId, route) }),
       async resolveSelection(route, task) {
         assertSameDevice(route, task ?? null);
         const resolved = await ports.resolveSelection(route, task);
@@ -69,6 +71,7 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
     bindingMatchesBaseline: ports.bindingMatchesBaseline,
     recoverDisabledBaseline: (sessionId, baseline, options) =>
       ports.recoverDisabledBaseline(sessionId, baseline, options, check),
+    removedAccount: ports.accounts.removedAccount,
     resolveRestoreProfile: ports.accounts.resolveRestoreProfile,
     apply: (sessionId, profile) => apply(sessionId, profile, { restoring: true, check }),
     restorePriorTaskAccounts: ports.accounts.restore,

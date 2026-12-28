@@ -1159,7 +1159,7 @@ function unwrapCommand(
     if (!COMMAND_WRAPPERS.has(head)) break;
     const ownWrites = wrapperWrites(head, toks.slice(1));
     for (const target of ownWrites.targets) writes.push({ target, cwd, cwdUnknown });
-    writesUnresolved ||= ownWrites.unresolved;
+    writesUnresolved ||= ownWrites.unresolved || !isSystemProgram(toks[0]);
     if (head === 'env') {
       let i = 1;
       let bail = false;
@@ -1410,6 +1410,15 @@ function baseName(p: string): string {
 
 function executableName(token: string): string {
   return baseName(token).toLowerCase().replace(/\.exe$/, '');
+}
+
+const SYSTEM_BIN_PATH = /^\/(?:usr\/s?bin|s?bin)\//;
+const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
+
+function isSystemProgram(token: string, systemPath = SYSTEM_BIN_PATH): boolean {
+  const program = token.replace(/\\/g, '');
+  if (executableName(program) !== executableName(token)) return false;
+  return !program.includes('/') || (systemPath.test(program) && !program.split('/').includes('..'));
 }
 
 type ShellSeparator = 'and' | 'or' | 'pipe' | 'sequence' | 'background' | 'end';
@@ -3524,21 +3533,7 @@ function classifyShellSegment(
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
-  const cmd0Raw = tokens[0].replace(/\\/g, '');
-  if (executableName(cmd0Raw) !== bin) return 'prompt';
-  const cmd0 = cmd0Raw.startsWith('/')
-    ? '/' +
-      cmd0Raw
-        .split('/')
-        .slice(1)
-        .reduce<string[]>((parts, seg) => {
-          if (seg === '..') parts.pop();
-          else if (seg !== '' && seg !== '.') parts.push(seg);
-          return parts;
-        }, [])
-        .join('/')
-    : cmd0Raw;
-  if (cmd0.includes('/') && !/^\/(?:usr\/s?bin|s?bin)\//.test(cmd0)) return 'prompt';
+  if (!isSystemProgram(tokens[0])) return 'prompt';
   if (bin === 'git') {
     if (wrapperChangedCwd) return 'prompt';
     return classifyGit(tokens, deQuoted, workspaceRoots, opts);
@@ -5225,8 +5220,6 @@ function isReadOnlyAttachmentInspection(
   return false;
 }
 
-const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin|s?bin)\//;
-
 function isReadOnlyShellReading(
   command: string,
   workspaceRoots: string[],
@@ -5300,23 +5293,7 @@ function isReadOnlyShellReading(
     }
     const bin = executableName(tokens[0]!);
     if (bin === 'printenv' && !tokens.slice(1).some((t) => !t.startsWith('-') && t !== '--')) return false;
-    const cmd0Raw = tokens[0]!.replace(/\\/g, '');
-    if (executableName(cmd0Raw) !== bin) return false;
-    const cmd0 = cmd0Raw.startsWith('/')
-      ? '/' +
-        cmd0Raw
-          .split('/')
-          .slice(1)
-          .reduce<string[]>((parts, part) => {
-            if (part === '..') parts.pop();
-            else if (part !== '' && part !== '.') parts.push(part);
-            return parts;
-          }, [])
-          .join('/')
-      : cmd0Raw;
-    if (cmd0.includes('/') && !TRUSTED_SYSTEM_BIN_PATH.test(cmd0)) {
-      return false;
-    }
+    if (!isSystemProgram(tokens[0]!, TRUSTED_SYSTEM_BIN_PATH)) return false;
 
     const deQuoted = stripExpansions(cleanedSegment.replace(/['"\\]/g, ''));
     const segmentOpts: ReadOnlyShellInspectionOptions = {
@@ -5394,6 +5371,7 @@ function classifyShellReading(
       trackedCwd = next.cwd;
       trackedCwdUnknown = next.cwdUnknown;
       if ((segBin === 'cd' || segBin === 'pushd')
+        && isSystemProgram(segTokens[0] ?? '')
         && !next.cwdUnknown && next.cwd
         && isInsideWorkspace(next.cwd, workspaceRoots, aliasFirmlinks)
         && !segmentHasSideEffectRedirectOrSubstitution(seg)) {

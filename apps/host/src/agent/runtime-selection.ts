@@ -49,11 +49,12 @@ import {
 import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/maker-ipc/agentDeviceRuntimeSelection.js';
 import { resolveProviderShareClientBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
-import { isScheduledDeviceAgentTask } from './send-preflight.js';
+import { isDeviceAgentTask } from './send-preflight.js';
 import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
 import { activeHostClaudeAccounts } from './claudeAccountsCore.js';
-import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
+import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
+import type { HostAgentLocation } from './agent-location.js';
 import {
   createCanApplyAutomaticRuntimeSelection,
   createReadSessionRuntimeProfiles,
@@ -229,7 +230,8 @@ interface HostPendingSwitchOptions {
 export interface HostRuntimeSelectionDeps {
   nativeHistoryRelocation?(): import('./wave4/nativeHistoryRelocateCore.js').HostNativeHistoryRelocation['relocate'] | undefined;
   llamaCppPreflight?: HostManagedModelPreflight;
-  agentLocation?: Pick<ReturnType<typeof createHostScheduleAgentLocation>, 'captureAccess' | 'readRuntimeCatalog'>;
+  agentLocation?: HostAgentLocation;
+  describeAgentDevice?(agentDeviceId: string | null): string | null;
   getMaker(): Maker;
   getMakerIfReady(): Maker | null;
   publish(event: Record<string, unknown>): void;
@@ -450,6 +452,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   });
   const updateScheduledPreference = createUpdateScheduledPreference(explicitPorts<Parameters<typeof createUpdateScheduledPreference>[0]>({
     broadcastSessionRuntimeProjection,
+    releaseRemovedAccount: scheduledAccounts.releaseRemoved,
     onBaselineCleared,
   }));
   const retireScheduledBaseline = createRetireScheduledBaseline(explicitPorts<Parameters<typeof createRetireScheduledBaseline>[0]>({
@@ -564,8 +567,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
     assertStoredLocalModelAvailable: undefined,
-    assertAgentDeviceRouteUsable: undefined,
-    describeAgentDevice: undefined,
+    assertAgentDeviceRouteUsable: (deviceId, agent, model, providerId) =>
+      readAgentDeviceHandoffWindow(deviceId, agent, model, providerId, false),
+    describeAgentDevice: deviceId => deps.describeAgentDevice?.(deviceId) ?? null,
     cancelPendingRemoteStart: undefined,
     canSwitchCompletedAutomationSession: undefined,
     resolveBuiltinPermissionMode,
@@ -601,8 +605,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       ? sessionId => deps.pendingHandoff.hasCleanSafetyRebuild!(sessionId)
       : undefined,
     withSessionLock: withSendToSessionLock,
-    assertModelRouteUsable: async (agent, model, providerId, _sessionId, _targetAgentDeviceId, remoteHostId) =>
-      assertModelRouteUsable(agent, model, providerId, remoteHostId),
+    assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId) => {
+      const agentDeviceId = targetAgentDeviceId !== undefined
+        ? targetAgentDeviceId
+        : sessionId ? await readSessionAgentDeviceId(sessionId) : null;
+      return agentDeviceId ? undefined : assertModelRouteUsable(agent, model, providerId, remoteHostId);
+    },
     getSessionRow: readAgentSwitchSessionRow,
     getLiveSession: sessionId => maker().getSession(sessionId),
     hasCindyHelper: (sessionId, target) => {
@@ -720,17 +728,23 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
     applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
   }), sessionId, patch, options);
-  function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
+  function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null, runtimeSelection = true) {
     if (!deps.agentLocation) throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: deviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
-    return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
+    return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, runtimeSelection);
   }
-  async function assertAgentDeviceRouteUsable(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
-    const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId);
+  async function readAgentDeviceHandoffWindow(deviceId: string, agent: AgentKind, model: string, providerId: string | null, runtimeSelection: boolean) {
+    const catalog = await readUsableAgentDeviceCatalog(deviceId, agent, model, providerId, runtimeSelection);
     return resolveDeviceHandoffWindow(catalog, deviceId, agent, model, providerId);
+  }
+  function assertAgentDeviceRouteUsable(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
+    return readAgentDeviceHandoffWindow(deviceId, agent, model, providerId, true);
+  }
+  async function readSessionAgentDeviceId(sessionId: string): Promise<string | null> {
+    return (await getSessionRowSnapshot(sessionId))?.agentDeviceId ?? null;
   }
   const wakeAfterSelection = (sessionId: string) => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId);
   const reconcileBotModelRoute = { acceptTaskChoice: async () => {} };
-  const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(() => ({
+  const agentDeviceSelectionPorts = () => ({
     maker: maker(), agentSwitchPending: pendingSwitches, assertAgentDeviceRouteUsable, readUsableAgentDeviceCatalog,
     agentSwitchDeps, wakeSessionInputAfterCredentialSwitch: wakeAfterSelection,
     markRemoteSettingPersistedInsideHandler: () => {},
@@ -750,6 +764,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     persistSessionFields, updateScheduledPreference, reconcileBotModelRoute,
     broadcastSessionPatched, broadcastSessionRuntimeProjection, log: deps.log, verifyExecutionRouteOnApply: true,
+  }) satisfies ReturnType<Parameters<typeof createAgentDeviceRuntimeSelection>[0]>;
+  const applyShareRuntimeSelection = createAgentDeviceRuntimeSelection(agentDeviceSelectionPorts);
+  const applyAgentDeviceRuntimeSelection = createAgentDeviceRuntimeSelection(() => ({
+    ...agentDeviceSelectionPorts(),
     async startSelectedDeviceRuntime(sessionId, profile, assertCurrent, wireModelId) {
       const row = await getSessionRowSnapshot(sessionId);
       assertCurrent();
@@ -789,12 +807,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     broadcastSessionRuntimeProjection,
     assertReviewSettingsUnlocked,
     canApplyAutomaticRuntimeSelection,
-    applyAgentDeviceRuntimeSelection: (input) => {
+    applyAgentDeviceRuntimeSelection: async (input) => {
       const { agentDeviceId } = input.runtimeStatus;
-      if (!agentDeviceId || !isScheduledDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
+      if (!agentDeviceId || !isDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
         throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
-      const assertAccess = deps.agentLocation.captureAccess(agentDeviceId);
-      return applyAgentDeviceRuntimeSelection({
+      const assertAccess = await deps.agentLocation.prepareAccess(agentDeviceId);
+      input.assertRuntimeOwnerCurrent();
+      const apply = isProviderShareAgentDeviceId(agentDeviceId) ? applyShareRuntimeSelection : applyAgentDeviceRuntimeSelection;
+      return apply({
         ...input,
         assertRuntimeOwnerCurrent: () => { input.assertRuntimeOwnerCurrent(); assertAccess(); },
       });
@@ -1101,7 +1121,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     readSessionRuntimeProfiles, canApplyAutomaticRuntimeSelection,
     readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
     readModelGroupFallbackCandidate: deps.modelGroups?.readFallbackCandidate,
-    readSessionAgentDeviceId: async () => null,
+    readSessionAgentDeviceId,
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     getDesktopProviderService: providerService as Parameters<typeof createSessionRuntimeFallback<Session>>[0]['getDesktopProviderService'],
     pendingSessionRuntimeFallbackRebuilds,
@@ -1696,6 +1716,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     providerGroupSessionSwitch: providerGroupSessionSwitch(params => performSessionAgentSwitch({
       ...agentSwitchDeps,
+      assertAgentDeviceRouteUsable: undefined,
       assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId) => {
         if (targetAgentDeviceId) return undefined;
         return agentSwitchDeps.assertModelRouteUsable?.(agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId);
@@ -1751,6 +1772,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         return result.switched;
       });
     },
+    applyPendingAgentSwitchForControl: (sessionId: string, assertCurrent: () => void) =>
+      applyPendingPick(sessionId, undefined, assertCurrent, pendingSwitches.revision?.(sessionId), true),
     async applyPendingAgentSwitch(sessionId: string, options?: HostPendingSwitchOptions) {
       if (options?.clientId && !options.scheduled && deps.inputQueue.scheduledQuotaOrigin(sessionId, options.clientId))
         options = { ...options, scheduled: true };

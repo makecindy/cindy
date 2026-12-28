@@ -15,7 +15,8 @@ import { DrizzleScheduleStorage } from '../storage';
 import * as scheduleGrants from '../feishuDeliveryStore';
 import { createScheduleReplyOriginFiles } from '../replyOriginFilesCore';
 import { Scheduler, ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
-import { scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
+import { isScheduleFailureSupersededBySession, scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
 import type { PluginEngineView } from '../../../shared/pluginEngines';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -612,6 +613,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         targetSessionId: 'rotated', request: channel ? { sessionId: 'rotated', clientId: 'shared' } : undefined,
       }, () => storage.insert(schedule));
       await expect(restoreRotatedBotCanonicalSessions({
+        pendingHandoff: { readGeneration: () => 0, clear: vi.fn() },
         client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
         ensureQueueRestored: async () => true, hasPendingInput: () => false,
       })).resolves.toHaveLength(1);
@@ -684,6 +686,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
           () => storage.insert(schedule),
         );
         await expect(restoreRotatedBotCanonicalSessions({
+          pendingHandoff: { readGeneration: () => 0, clear: vi.fn() },
           client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
           ensureQueueRestored: async () => true, hasPendingInput: () => false,
         })).resolves.toHaveLength(1);
@@ -3995,6 +3998,29 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([false, true])('preserves Codex model access denial through queued dispatch (auto-resume=%s)', async pending => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+    const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({ type: 'error', source: 'codex', data: {
+      message: CODEX_MODEL_ACCESS_DENIED_MESSAGE, reason: 'model_unavailable', isTerminal: true, errorStatus: 403,
+    } });
+    await Promise.resolve();
+    if (pending) queue.failAutoResume();
+    await expect(fire).rejects.toThrow();
+    const failed = latestNotifiedRun(notifier);
+    expect(failed.errorMsg).toBe((pending ? 'scheduled task auto-resume failed: ' : '') +
+      CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)');
+    expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelAccessDenied');
+    const finishedAt = failed.finishedAt!;
+    const nextTurn = { activeTurnStartedAt: finishedAt + 20, lastTurnEndedAt: finishedAt + 30 };
+    expect(isScheduleFailureSupersededBySession(failed, { ...nextTurn, hasErrorTail: true })).toBe(false);
+    expect(isScheduleFailureSupersededBySession(failed, { ...nextTurn, hasErrorTail: false })).toBe(true);
   });
 
   it.each([false, true])('retains provider failure details with auto-resume pending=%s', async (pending) => {

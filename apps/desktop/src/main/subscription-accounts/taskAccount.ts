@@ -1,7 +1,7 @@
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { deleteAccountBindings, readAccountBinding, readPool, replaceTaskAccountBinding, writeAccountBindings } from './store.js';
-import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
+import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider, type SubscriptionPoolProviderRef } from './placement.js';
 import { apiKeyPoolMembers, clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
 export function readSessionBoundSubscriptionAccount(
@@ -30,6 +30,17 @@ export function hasConflictingSessionSubscriptionAccounts(
   return !!task && !!native && task !== native;
 }
 
+function offersAccount(ref: SubscriptionPoolProviderRef, accountId: string): boolean {
+  return providerAccounts(ref.kind, readPool(ref.kind)?.accounts ?? [], ref.providerId).some(account => account.id === accountId)
+    || (ref.kind === 'openai' && apiKeyPoolMembers(ref.providerId).some(member => member.id === accountId));
+}
+
+export function subscriptionAccountOffered(providerId: string, accountId: string): boolean {
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  return !!ref && (offersAccount(ref, accountId)
+    || accountId === (readPool(ref.kind) ? pinnedOwnAccount(ref) : ref.ownAccount));
+}
+
 export async function bindSessionSubscriptionAccount(
   sessionId: string,
   providerId: string,
@@ -43,11 +54,8 @@ export async function bindSessionSubscriptionAccount(
   const native = options.sdkSessionId ? readAccountBinding(`native:${options.sdkSessionId}`, ref.kind) : undefined;
   const prepare = needsAccountRecovery(accountId, bound?.accountId, native?.accountId) && options.prepareChange;
   if (!prepare && bound?.accountId === accountId && (bound.via ?? ref.kind) === ref.providerId) return true;
-  const hasAccount = () => providerAccounts(ref.kind, readPool(ref.kind)?.accounts ?? [], ref.providerId)
-    .some(account => account.id === accountId) || (ref.kind === 'openai'
-      && apiKeyPoolMembers(ref.providerId).some(member => member.id === accountId));
-  if (!hasAccount()) return false;
-  if (prepare && (!await prepare() || !hasAccount())) return false;
+  if (!offersAccount(ref, accountId)) return false;
+  if (prepare && (!await prepare() || !offersAccount(ref, accountId))) return false;
   await writeAccountBindings([`task:${sessionId}`], ref.kind, accountId, ref.providerId, options.assertCurrent, options.onReplaced);
   return true;
 }

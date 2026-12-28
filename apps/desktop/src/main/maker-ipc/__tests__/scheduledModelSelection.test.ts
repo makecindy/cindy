@@ -1409,6 +1409,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
       _sessionId: string,
       patch: Record<string, unknown> | null,
       expectedBaseline?: string | null,
+      _repicked?: boolean,
     ) => {
       if (expectedBaseline !== undefined && row.scheduledModelBaseline !== expectedBaseline) return false;
       if (patch === null) {
@@ -1709,6 +1710,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveModelId: 'gemini-4-neon',
         effectiveProviderId: AGY,
       });
+      expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(false);
       expect(h.assertModelRouteUsable).not.toHaveBeenCalled();
       expect(h.persistSessionFields).not.toHaveBeenCalled();
       expect(h.runtimeSetModel).not.toHaveBeenCalled();
@@ -1734,6 +1736,7 @@ describe('maker:set-model while a temporary scheduledModelBaseline is active', (
         effectiveModelId: 'gemini-4-pro',
         effectiveProviderId: AGY,
       });
+      expect(h.updateScheduledPreference.mock.lastCall?.[3]).toBe(true);
       expect(JSON.parse(h.row.scheduledModelBaseline!)).toMatchObject({
         model: 'gemini-4-pro',
         effort: 'medium',

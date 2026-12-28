@@ -33,8 +33,9 @@ export interface ProcessMonitorSamplerDeps {
   listLocalAgentProcesses?: ListLocalAgentProcesses;
   classify(cmdLineLower: string): MonitoredAgentKind | null;
   isAcpHarnessCommandLine?(cmdLineLower: string): boolean;
-  resolveAgentProcessRegistration?(pid: number): AgentProcessRegistration | null;
+  resolveAgentProcessRegistration?(pid: number, purpose: 'sample'): AgentProcessRegistration | null;
   resolveSessionLabel?(sessionId: string): Promise<string | null> | string | null;
+  isSessionBusy?(sessionId: string): boolean;
   selfPid: number;
   log: SamplerLogger;
   osScanIntervalMs?: number;
@@ -168,7 +169,7 @@ export function createProcessMonitorSampler(
     const isAcpHarnessCmd = deps.isAcpHarnessCommandLine ?? isElectronNodeUtilityCommandLine;
     for (const row of rows) {
       if (row.ppid !== deps.selfPid) continue;
-      const registration = deps.resolveAgentProcessRegistration?.(row.pid) ?? null;
+      const registration = deps.resolveAgentProcessRegistration?.(row.pid, 'sample') ?? null;
       const localKind = localWindowsAgentKind(row, registration, localProcesses);
       const kind: MonitoredAgentKind | null =
         localKind ?? deps.classify(row.cmdLineLower) ??
@@ -202,9 +203,14 @@ export function createProcessMonitorSampler(
         memoryKb,
         processCount,
         terminable,
-        ...(terminable && registration ? { processInstanceId: registration.instanceId } : {}),
+        ...((terminable || sessionLabel) && registration ? { processInstanceId: registration.instanceId } : {}),
         ...(agentRole ? { agentRole } : {}),
-        ...(sessionLabel ? { sessionLabel } : {}),
+        ...(registrationMatchesKind ? { registeredAtMs: registration.registeredAtMs } : {}),
+        ...(sessionLabel && liveSessionId ? {
+          sessionLabel,
+          sessionId: liveSessionId,
+          busy: deps.isSessionBusy?.(liveSessionId),
+        } : {}),
       });
     }
     for (const sessionId of [...sessionLabels.keys()]) {
