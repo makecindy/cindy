@@ -217,10 +217,12 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   let held = false;
   let holds = 0;
   const published: string[] = [];
+  const remoteOpen = new Set<string>();
   const isProfileHeld = () => held;
   const config = createHostProviderConfig({
     profileDir: profile, ownerId: OWNER, credentials, openExternal: async () => { throw new Error('this fixture never opens a browser'); },
     isProfileHeld, profileHoldGeneration: () => holds, getClaudeBinary: () => claudeBinary, getCodexBinary: () => codexBinary, publish: channel => { published.push(channel); },
+    getRemoteProviderInvocationEnabled: id => remoteOpen.has(id),
   });
   t.after(async () => { await config.close().catch(() => undefined); });
   const modelAccess = createHostModelAccess({ ownerId: OWNER, region: 'global', readKey: () => null, writeKey: () => false,
@@ -270,7 +272,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
     setAccount('default', account, serial);
     fs.renameSync(path.join(home, '.codex', 'auth.json'), path.join(home, 'next-login.json'));
   };
-  return { config, graph, project, profile, directoryOf, setAccount, nextLogin, published, tokenOf, calls, requests, home, editStore, ...tasks,
+  return { config, graph, project, profile, directoryOf, setAccount, nextLogin, published, remoteOpen, tokenOf, calls, requests, home, editStore, ...tasks,
     launchedAs: () => calls('launch').map(call => accountOf(call.token)),
     sentAs: () => requests.filter(request => request.url.includes('/codex/')).map(request => accountOf(request.authorization?.replace(/^Bearer /, '') ?? null)),
     answer,
@@ -823,5 +825,82 @@ for (const used of accountsInUse) {
     await writeStoredAccountUsage('openai', account, { primary: { usedPercent: 95, windowDurationMins: 300, resetsAt }, secondary: null,
       accountFingerprint: codexAccountDisplayKey(`${account}@example.com`, `workspace-${account}`), updatedAt: Date.now() } as never);
     assert.equal(await f.beforeSend(), 'below-reserve');
+  });
+}
+
+const OLDER = 'openai-12345678';
+const OTHER_MODEL = 'gpt-5.4-mini';
+const allowOnly = (model: string) => JSON.stringify({ providers: { [OLDER]: { members: {}, models: [model] } } });
+
+async function olderConnection(t: TestContext, usedPercent = 0) {
+  const f = await fixture(t);
+  await createCustomProvider({ id: OLDER, name: 'Older', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://fixture.invalid', models: [{ id: MODEL, name: MODEL }] } } } as never);
+  await f.config.list();
+  await updatePool('openai', pool => ({ ...pool, legacyCodexAccounts: { [OLDER]: SECOND } }));
+  f.nextLogin({ usedPercent });
+  assert.equal((await f.config.codexAccounts.loginCodexAccount(OLDER, () => true)).ok, true);
+  const input = {
+    kind: 'codex', hostSessionId: 'hosted', shadowDir: f.project, mirrorRoot: f.project, mcpServers: [],
+    options: { model: MODEL, providerId: OLDER, subscriptionReservePercent: RESERVE },
+    workspace: { workingDir: '/elsewhere/project', platform: 'darwin', extraDirs: [], writableDirs: [] },
+    tunnel: { url: 'http://127.0.0.1:9/tunnel', token: 'tunnel-token' },
+  } as unknown as HostedStartInput;
+  const start = () => f.graph.maker.startHostedAgentSession('codex', hostedStartOptions(input));
+  const belowReserve = () => readHostBoundSubscriptionBelowReserve(OLDER, 'hosted', MODEL, RESERVE);
+  return { ...f, start, belowReserve };
+}
+
+test('another computer can use an older separate ChatGPT connection that is open to it', unix, async t => {
+  const f = await olderConnection(t);
+  f.remoteOpen.add(OLDER);
+  f.editStore('remote-model-access.json', allowOnly(MODEL));
+
+  const session = await f.start();
+  t.after(() => session.close());
+
+  assert.equal(f.launchedAs().length, 1);
+  assert.equal(readAccountBinding('task:hosted', 'openai')?.accountId, SECOND);
+  assert.equal(await f.belowReserve(), false);
+});
+
+test('another computer cannot start on an older separate ChatGPT connection below the reserve, and no other account is used instead', unix, async t => {
+  const f = await olderConnection(t, 95);
+  f.remoteOpen.add(OLDER);
+  f.editStore('remote-model-access.json', allowOnly(MODEL));
+
+  await assert.rejects(f.start(), BELOW_RESERVE);
+
+  assert.equal(await f.belowReserve(), true);
+  assert.deepEqual(f.launchedAs(), []);
+});
+
+for (const [name, open, model] of [['is not open to it', false, MODEL], ['does not offer it the model', true, OTHER_MODEL]] as const) {
+  test(`another computer cannot use an older separate ChatGPT connection that ${name}, and no other account is used instead`, unix, async t => {
+    const f = await olderConnection(t);
+    if (open) f.remoteOpen.add(OLDER);
+    f.editStore('remote-model-access.json', allowOnly(model));
+
+    await assert.rejects(f.start());
+
+    assert.deepEqual(f.launchedAs(), []);
+  });
+}
+
+for (const [name, close] of [
+  ['the connection is closed to it', (f: Awaited<ReturnType<typeof olderConnection>>) => { f.remoteOpen.delete(OLDER); }],
+  ['the model is taken away', (f: Awaited<ReturnType<typeof olderConnection>>) => { f.editStore('remote-model-access.json', allowOnly(OTHER_MODEL)); }],
+] as const) {
+  test(`another computer's running task on an older separate ChatGPT connection stops before the next message once ${name}`, unix, async t => {
+    const f = await olderConnection(t);
+    f.remoteOpen.add(OLDER);
+    f.editStore('remote-model-access.json', allowOnly(MODEL));
+    const session = await f.start();
+    t.after(() => session.close());
+
+    close(f);
+
+    await assert.rejects(session.send({ type: 'user', content: 'hello' }), /remote access was revoked/);
+    assert.equal(f.calls('turn').length, 0);
   });
 }

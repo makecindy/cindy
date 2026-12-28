@@ -311,7 +311,7 @@ async function limitedFixture(context: TestContext, kind: SubscriptionProvider, 
         return { rateLimits: { five_hour: window(login.limits.main), ...(login.limits.model === undefined ? {} : { seven_day: window(login.limits.model) }) } };
       },
     } as never,
-    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => false, holdGeneration: () => 0, changed() {}, assertWritable() {},
+    codexHome: () => codexHome, legacyCodexProvider: () => ({ authenticated: false }), held: () => false, holdGeneration: () => 0, changed() {}, assertWritable() {}, remoteInvocationAllowed: () => false,
     outboundFetch: async () => { throw new Error('this fixture sends no request'); },
   });
   t.after(() => accounts.close());

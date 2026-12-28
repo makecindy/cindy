@@ -159,6 +159,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     legacyCodexProvider: id => codexAccounts.codexAccountState(id),
     outboundFetch: (...args) => hostOutbound.outboundFetch(...args),
     assertWritable: () => { check(); refuseWhenHeld(); },
+    remoteInvocationAllowed: id => options.getRemoteProviderInvocationEnabled?.(id) === true,
     changed: providerId => {
       if (!isCurrent()) return;
       options.publish?.(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId });
