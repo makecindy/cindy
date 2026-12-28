@@ -5,6 +5,7 @@ import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
+import { sharedTaskWatchAccepts } from './sharedTaskPathScope.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES } from '../agent-app-update/constants.js';
 import { isCindyMemoryToolCall } from '../im/shared/channelToolPolicy.js';
@@ -331,7 +332,8 @@ export function captureSharedTaskPush(source: string, channel: string, payload: 
   if (channel === FILE_BROWSER_EVENT_CHANNEL) {
     const workdir = row?.workdir;
     if (typeof workdir !== 'string' || !capture.authorize('file.read') ||
-        !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir))) return null;
+        !subscriptions.controllerHasTopic(source, fsWatchTopic(workdir)) ||
+        !sharedTaskWatchAccepts(sessionId, workdir, row?.relPath)) return null;
     return () => capture.isCurrent() && capture.authorize('file.read');
   }
   if (row?.sessionId !== sessionId) return null;

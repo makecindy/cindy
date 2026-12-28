@@ -60,19 +60,24 @@ void mountPage({
         if (request.op !== 'plugin-action' || !interest) throw new Error('Unexpected action target');
         visible = !visible;
         const notes = ['同一仓库可以同时检出多个分支，每个分支有自己的工作目录。', '负责实现的成员', '负责检查改动的成员'];
-        const publish = (items: PluginMessageItem[]) => (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('pluginUiState', {
+        const publish = (items: PluginMessageItem[], busy = false) => (window as unknown as { __uiPage: UiPageRuntime }).__uiPage.emit?.('pluginUiState', {
           epoch, updates: [{ key: pluginUiInterestKey(interest), revision: ++revision, state: {
-            title: visible ? '收起注解' : '术语注解', message: { version, items },
+            title: visible ? '收起注解' : '术语注解', message: { version, items, busy },
           } }],
         });
-        if (clientId === 'table' && visible) {
+        if (!visible) {
+          publish([]);
+        } else if (clientId === 'table') {
           const rows = blocks.filter(block => block.column === 2 && block.row);
           const show = (count: number) => publish(rows.slice(0, count).map(({ id }) => ({ block: id, text: '待处理', position: 'after' })));
           show(10);
           window.addEventListener('next-batch', () => show(30), { once: true });
         } else {
-          publish(visible ? blocks.filter(block => block.kind === 'paragraph' || block.column === 1 && block.row)
-            .map(({ id }, index) => ({ block: id, text: notes[index], position: 'after' })) : []);
+          const items = blocks.filter(block => block.kind === 'paragraph' || block.column === 1 && block.row)
+            .map(({ id }, index) => ({ block: id, text: notes[index], position: 'after' as const }));
+          publish(items.slice(0, 1), true);
+          const batch = revision;
+          window.addEventListener('next-batch', () => { if (batch === revision) publish(items); }, { once: true });
         }
         return {};
       },
