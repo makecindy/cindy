@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PiSubagentRunStatus } from '@cindy/maker-core/pi-subagent-runs';
 import {
   getWorktreeBaseStatusForSession,
   refreshWorktreeBaseForSession,
@@ -12,6 +13,7 @@ import {
   _clearWorktreeBaseRefreshQuarantineForTests,
   markWorktreeBaseRefreshQuarantined,
 } from '../baseRefreshFence';
+import { createPiSubagentControl } from '../../maker-ipc/piSubagentControlCore';
 import { configureUserDataDir } from '../../userDataPath';
 import { ensureLocalTurnCheckoutReady } from '../WorktreeManager';
 import type { WorktreeMeta } from '../types';
@@ -369,9 +371,14 @@ describe('baseRefreshCore git integration', () => {
 
     await criticalEntered;
 
+    const symlinkDir = path.join(f.root, 'linked-task');
+    await fs.symlink(f.wtDir, symlinkDir, process.platform === 'win32' ? 'junction' : 'dir');
+
     let leadReady = false;
     let workerReady = false;
     let acpWorkerReady = false;
+    let symlinkTurnReady = false;
+    let piResumeReady = false;
     let leadSawHead = '';
     let leadSawStale: unknown = 'unset';
     const leadTurn = ensureLocalTurnCheckoutReady({
@@ -403,6 +410,50 @@ describe('baseRefreshCore git integration', () => {
     }).then(() => {
       acpWorkerReady = true;
     });
+    const symlinkTurn = ensureLocalTurnCheckoutReady({
+      id: 'symlink-worker-1',
+      agentKind: 'claude-code',
+      workDir: path.join(symlinkDir, 'nested'),
+      agentDeviceId: null,
+      remoteHostId: null,
+    }).then(() => {
+      symlinkTurnReady = true;
+    });
+    const terminalRun: PiSubagentRunStatus = {
+      version: 1,
+      runId: 'run-1',
+      taskId: 'task-1',
+      parentSessionId: 'pi-worker-1',
+      runnerInstanceId: 'runner-1',
+      state: 'completed',
+      startedAt: 1,
+      updatedAt: 1,
+      tasks: [{ childId: 'child-1', sessionId: 'pi-worker-1', agent: 'pi', status: 'completed' }],
+    };
+    let piListRunsResolved = false;
+    const piControl = createPiSubagentControl({
+      getUserDataDir: () => f.root,
+      getLiveSession: () => ({
+        agentKind: 'pi',
+        workDir: symlinkDir,
+        remoteHostId: null,
+        agentDeviceId: null,
+        resumeBackgroundTask: vi.fn(async () => {
+          piResumeReady = true;
+        }),
+        stopBackgroundTask: vi.fn(async () => undefined),
+      }),
+      listRuns: async () => {
+        piListRunsResolved = true;
+        return [terminalRun];
+      },
+    });
+    const piResume = piControl.control({
+      sessionId: 'pi-worker-1',
+      taskId: 'task-1',
+      action: 'resume',
+      message: 'continue',
+    });
 
     const abortController = new AbortController();
     const cancelledTurn = ensureLocalTurnCheckoutReady(
@@ -416,22 +467,35 @@ describe('baseRefreshCore git integration', () => {
       abortController.signal,
     );
 
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    expect(piListRunsResolved).toBe(true);
     expect(leadReady).toBe(false);
     expect(workerReady).toBe(false);
     expect(acpWorkerReady).toBe(false);
+    expect(symlinkTurnReady).toBe(false);
+    expect(piResumeReady).toBe(false);
 
     const cancelReason = new Error('turn cancelled');
     abortController.abort(cancelReason);
     await expect(cancelledTurn).rejects.toBe(cancelReason);
 
     allowContinue();
-    const [refreshResult] = await Promise.all([refreshPromise, leadTurn, workerTurn, acpWorkerTurn]);
+    const [refreshResult] = await Promise.all([
+      refreshPromise,
+      leadTurn,
+      workerTurn,
+      acpWorkerTurn,
+      symlinkTurn,
+      piResume,
+    ]);
     expect(refreshResult).toMatchObject({ ok: true, status: 'updated', currentCommit: v2Commit });
     expect(leadReady).toBe(true);
     expect(workerReady).toBe(true);
     expect(acpWorkerReady).toBe(true);
+    expect(symlinkTurnReady).toBe(true);
+    expect(piResumeReady).toBe(true);
     expect(leadSawStale).toBeUndefined();
     expect(leadSawHead).toBe(v2Commit);
   });
@@ -458,6 +522,8 @@ describe('baseRefreshCore git integration', () => {
     const f = await createWorktreeFixture();
     configureUserDataDir(f.root);
     await f.advanceRemote('README.md', 'v2\n', 'remote update');
+    const symlinkDir = path.join(f.root, 'linked-quarantine');
+    await fs.symlink(f.wtDir, symlinkDir, process.platform === 'win32' ? 'junction' : 'dir');
     markWorktreeBaseRefreshQuarantined(f.wtDir);
 
     const refreshResult = await refreshWorktreeBaseForSession('sess-1', f.ports);
@@ -497,5 +563,47 @@ describe('baseRefreshCore git integration', () => {
         remoteHostId: null,
       }),
     ).rejects.toThrow();
+
+    await expect(
+      ensureLocalTurnCheckoutReady({
+        id: 'symlink-worker-1',
+        agentKind: 'codex',
+        workDir: path.join(symlinkDir, 'nested'),
+        agentDeviceId: null,
+        remoteHostId: null,
+      }),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    const terminalRun: PiSubagentRunStatus = {
+      version: 1,
+      runId: 'run-q',
+      taskId: 'task-q',
+      parentSessionId: 'pi-quarantine',
+      runnerInstanceId: 'runner-q',
+      state: 'completed',
+      startedAt: 1,
+      updatedAt: 1,
+      tasks: [{ childId: 'child-q', sessionId: 'pi-quarantine', agent: 'pi', status: 'completed' }],
+    };
+    const piControl = createPiSubagentControl({
+      getUserDataDir: () => f.root,
+      getLiveSession: () => ({
+        agentKind: 'pi',
+        workDir: symlinkDir,
+        remoteHostId: null,
+        agentDeviceId: null,
+        resumeBackgroundTask: vi.fn(async () => undefined),
+        stopBackgroundTask: vi.fn(async () => undefined),
+      }),
+      listRuns: async () => [terminalRun],
+    });
+    await expect(
+      piControl.control({
+        sessionId: 'pi-quarantine',
+        taskId: 'task-q',
+        action: 'resume',
+        message: 'continue',
+      }),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
 });

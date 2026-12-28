@@ -1597,15 +1597,15 @@ export async function ensureLocalTurnCheckoutReady(
   if (session.agentDeviceId || session.remoteHostId) return;
   if (session.agentKind === 'acp') {
     await ensureBackgroundCheckoutReady(session.id, signal);
-    if (session.workDir) {
-      await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
-    }
+    await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
     return;
   }
   const localTurnDir = pathKey(session.workDir);
-  if (!localTurnDir || !getManagedWorktreeBasePath(localTurnDir)) return;
   try {
-    await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
+    if (localTurnDir && getManagedWorktreeBasePath(localTurnDir)) {
+      await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
+    }
+    await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
   } catch (error) {
     if (signal?.aborted) throw createAbortError(signal.reason);
     const { message, hint } = classifyError(classifyAny(error));

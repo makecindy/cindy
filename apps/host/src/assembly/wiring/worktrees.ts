@@ -44,10 +44,13 @@ export function isWorktreePathBusyInHost(
   sessionId: string,
   worktreePath: string,
 ): boolean {
+  const targetSession = ports.agentGraph?.maker.getSession(sessionId);
   if (
     ports.inputQueue.isTurnRunning(sessionId)
     || ports.inputQueue.hasPendingQueuedWork(sessionId)
-    || ports.agentGraph?.maker.getSession(sessionId)?.isTurnRunning() === true
+    || targetSession?.isTurnRunning() === true
+    || targetSession?.hasPendingHostOperation?.() === true
+    || (targetSession?.listBackgroundTasks?.().length ?? 0) > 0
   ) {
     return true;
   }
@@ -56,6 +59,7 @@ export function isWorktreePathBusyInHost(
     if (session.remoteHostId || session.agentDeviceId || !session.workDir) continue;
     const busy =
       session.isTurnRunning()
+      || session.hasPendingHostOperation?.() === true
       || session.listBackgroundTasks().length > 0
       || ports.inputQueue.isTurnRunning(session.id)
       || ports.inputQueue.hasPendingQueuedWork(session.id);

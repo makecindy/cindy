@@ -8,8 +8,13 @@ import {
   piSubagentRunRoot,
 } from '@cindy/maker-core/pi-subagent-runs';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { awaitActiveWorktreeBaseRefresh } from '../worktree/baseRefreshFence.js';
 
-type LiveSession = Pick<Session, 'agentKind' | 'resumeBackgroundTask' | 'stopBackgroundTask'>;
+type LiveSession = Pick<Session, 'agentKind' | 'resumeBackgroundTask' | 'stopBackgroundTask'> & {
+  readonly workDir?: string;
+  readonly remoteHostId?: string | null;
+  readonly agentDeviceId?: string | null;
+};
 
 export interface PiSubagentControlPorts {
   getUserDataDir(): string;
@@ -74,6 +79,17 @@ export function createPiSubagentControl(ports: PiSubagentControlPorts) {
       if (!terminal || live?.agentKind !== 'pi')
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Resume requires a loaded parent PI task and a terminal run.');
       assertCurrent();
+      if (!live.remoteHostId && !live.agentDeviceId) {
+        try {
+          await awaitActiveWorktreeBaseRefresh({ sessionId: body.sessionId, workDir: live.workDir });
+        } catch (error) {
+          throwIpcError(
+            'PRECONDITION_FAILED',
+            error instanceof Error ? error.message : 'Worktree base refresh blocked',
+          );
+        }
+        assertCurrent();
+      }
       await live.resumeBackgroundTask(run.taskId, body.message as string, childId, assertCurrent);
       return { ok: true as const, controlled: 1 };
     }
