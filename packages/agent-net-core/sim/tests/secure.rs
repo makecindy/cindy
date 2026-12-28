@@ -1467,3 +1467,91 @@ fn fallback_upgrades_in_progress_standby_measure_and_switches_after_two_silent_r
     let n2 = pair.responder.as_mut().expect("responder").recv(pair.now, &mut received);
     assert_eq!(&received[..n2], b"immediately silent direct path");
 }
+
+#[test]
+fn overlay_mtu_cap_defers_while_oversized_inflight_and_path_reset_preserves_data() {
+    let mut pair = Pair::new(902, Config { max_packet_size: 1400, send_packet_size: 1326, ..Config::default() }, b"client hello");
+    pair.run_until(
+        2_000_000,
+        &mut |_, packet| Some(packet.to_vec()),
+        &|p| p.initiator.is_established() && p.responder.as_ref().is_some_and(SecureConnection::is_established),
+    );
+    assert!(pair.initiator.is_established());
+    assert!(pair.responder.as_ref().expect("responder").is_established());
+    let mut buffer = [0u8; 2048];
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+
+    let first_payload: Vec<u8> = (0..16_000).map(|i| (i % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &first_payload), first_payload.len());
+
+    let mut held_packets = Vec::new();
+    for _ in 0..4 {
+        if let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            held_packets.push(buffer[..size].to_vec());
+        }
+    }
+    assert!(held_packets.iter().any(|p| p.len() > 1100));
+
+    assert!(!pair.initiator.try_set_send_packet_size(1100));
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+
+    pair.now += 50_000;
+    pair.initiator.on_overlay_path_change(pair.now);
+    assert_eq!(pair.initiator.stats().srtt_us, 0);
+
+    let mut received = Vec::new();
+    let mut recv_buf = [0u8; 4096];
+    let mut drained = false;
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            received.extend_from_slice(&recv_buf[..n]);
+        }
+        if pair.initiator.try_set_send_packet_size(1100) && received.len() == first_payload.len() {
+            drained = true;
+            break;
+        }
+    }
+    assert!(drained);
+    assert_eq!(received, first_payload);
+    assert_eq!(pair.initiator.active_send_packet_size(), 1100);
+
+    let second_payload: Vec<u8> = (0..24_000).map(|i| ((i * 7 + 3) % 251) as u8).collect();
+    assert_eq!(pair.initiator.send(pair.now, &second_payload), second_payload.len());
+    let mut second_received = Vec::new();
+    let mut max_packet = 0usize;
+    for _ in 0..400 {
+        pair.now += 5_000;
+        pair.initiator.tick(pair.now);
+        pair.responder.as_mut().expect("responder").tick(pair.now);
+        while let Some(size) = pair.initiator.poll_transmit(pair.now, &mut buffer) {
+            max_packet = max_packet.max(size);
+            let _ = pair.responder.as_mut().expect("responder").on_packet(pair.now, &buffer[..size]);
+        }
+        while let Some(size) = pair.responder.as_mut().expect("responder").poll_transmit(pair.now, &mut buffer) {
+            let _ = pair.initiator.on_packet(pair.now, &buffer[..size]);
+        }
+        loop {
+            let n = pair.responder.as_mut().expect("responder").recv(pair.now, &mut recv_buf);
+            if n == 0 { break; }
+            second_received.extend_from_slice(&recv_buf[..n]);
+        }
+        if second_received.len() == second_payload.len() {
+            break;
+        }
+    }
+    assert_eq!(second_received, second_payload);
+    assert!(max_packet > 0 && max_packet <= 1100, "max packet during overlay cap was {max_packet}");
+    assert!(pair.initiator.try_set_send_packet_size(1326));
+    assert_eq!(pair.initiator.active_send_packet_size(), 1326);
+}

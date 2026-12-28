@@ -27,7 +27,7 @@ interface NativeState {
   events: { kind: 'open' | 'finish'; stream: number }[];
   data: { stream: number; data: Uint8Array }[];
   rttUs: number; sent: number; received: number; rotations: number;
-  buffered?: [number, number][];
+  buffered?: [number, number, (number | null)?, number?][];
   probeRtts?: [Address | { link: number }, number][];
 }
 interface Poll {
@@ -139,6 +139,7 @@ const MAX_IO_BYTES = 1024 * 1024;
 const MAX_IO_WRITES = 512;
 const MAX_RELAYED = 512;
 const RELAY_UDP_DIAL_WAIT_MS = 200;
+const WEBRTC_DIRECT_STREAM_STALL_MS = 2_500;
 const now = () => performance.now();
 
 export class NativeTransport implements Transport {
@@ -1727,17 +1728,34 @@ class NativeChannel implements PeerChannel {
           this.owner.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
         }
       }
+      this.router?.observePath(isLink ? 'relay' : 'direct');
       const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
       const tag = rtcRoute ? `webrtc:${rtcRoute}` : 'link' in state.path ? 'relay' : `${state.path.address}:${state.path.port}`;
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
         const current = this.path();
-        this.router?.observePath(current);
         for (const handler of this.pathHandlers) handler(current);
       }
     }
     const beforeSession = this.sessionBufferedAmount();
-    const core = Array.isArray(state.buffered) ? new Map(state.buffered.map(([stream, bytes]) => [stream, bytes])) : null;
+    let maxStreamStallMs = 0;
+    const core = Array.isArray(state.buffered)
+      ? new Map(state.buffered.map(([stream, bytes, , stalledMs]) => {
+          if (bytes > 0 && typeof stalledMs === 'number' && Number.isFinite(stalledMs) && stalledMs > maxStreamStallMs) {
+            maxStreamStallMs = stalledMs;
+          }
+          return [stream, bytes] as const;
+        }))
+      : null;
+    if (
+      maxStreamStallMs >= WEBRTC_DIRECT_STREAM_STALL_MS
+      && !this.events.closed
+      && !this.lastUnderlyingDirectUdp
+      && this.webrtcDeviceId
+      && this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) === 'direct'
+    ) {
+      this.owner.webrtcOverlay.noteDirectStall(this.webrtcDeviceId);
+    }
     for (const outgoing of [this.data, this.guardedData, this.control, ...(this.lanes ? Object.values(this.lanes) : []), ...this.bodies]) {
       outgoing.core = outgoing.stream === null || !core ? 0 : core.get(outgoing.stream) ?? 0;
     }

@@ -2015,7 +2015,12 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
 
     const pair = createLinkedRtcRuntimes();
     let directUdp = false;
-    const initiator = new AgentNetWebRtcOverlay({ runtime: pair.initiatorRuntime, role: 'initiator', retryBaseMs: 60_000 });
+    const initiator = new AgentNetWebRtcOverlay({
+      runtime: pair.initiatorRuntime,
+      role: 'initiator',
+      retryBaseMs: 60_000,
+      directUdpFallbackGraceMs: 0,
+    });
     const responder = new AgentNetWebRtcOverlay({ runtime: pair.responderRuntime, role: 'responder' });
     initiator.attachPeer('peer-udp-takeover', {
       sendControl: (m) => responder.onControl('peer-udp-takeover', m),
@@ -3648,6 +3653,582 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
         second.close();
       } finally {
         (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = prevRtc;
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe('direct UDP grace, keepalive RTT degradation, pairType diagnostics, and send drop telemetry', () => {
+    it('delays WebRTC offer for 2.5s after direct UDP drops, cancels on quick recovery, and bypasses grace on first connect or full network switch', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 1_000;
+        const advance = async (ms: number) => {
+          clock += ms;
+          await vi.advanceTimersByTimeAsync(ms);
+        };
+        const offers: string[] = [];
+        const runtime: AgentNetRtcRuntime = {
+          create(id) {
+            return {
+              offer: async () => {
+                offers.push(id);
+                return 'v=0\r\n';
+              },
+              accept: async () => 'v=0\r\n',
+              answer: async () => {},
+              send: () => true,
+              close: () => {},
+            };
+          },
+        };
+        const initiator = new AgentNetWebRtcOverlay({
+          runtime,
+          role: 'initiator',
+          now: () => clock,
+          offerStaggerMs: 0,
+        });
+        try {
+          let lanDirect = true;
+          initiator.attachPeer('lan-peer', {
+            sendControl: () => {},
+            deliverDatagram: () => {},
+            relayRttMs: () => 5,
+            isDirectUdp: () => lanDirect,
+          });
+          initiator.onControl('lan-peer', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          expect(offers).toHaveLength(0);
+
+          lanDirect = false;
+          initiator.setDirectUdp('lan-peer', false);
+          await advance(2_000);
+          expect(offers).toHaveLength(0);
+
+          initiator.networkChanged({ resetBackoff: false });
+          await advance(499);
+          expect(offers).toHaveLength(0);
+
+          lanDirect = true;
+          initiator.setDirectUdp('lan-peer', true);
+          await advance(10_000);
+          expect(offers).toHaveLength(0);
+
+          lanDirect = false;
+          initiator.setDirectUdp('lan-peer', false);
+          await advance(2_499);
+          expect(offers).toHaveLength(0);
+          await advance(1);
+          expect(offers).toHaveLength(1);
+
+          lanDirect = true;
+          initiator.setDirectUdp('lan-peer', true);
+          lanDirect = false;
+          initiator.setDirectUdp('lan-peer', false);
+          await advance(500);
+          expect(offers).toHaveLength(1);
+          initiator.networkChanged({ resetBackoff: true });
+          await advance(0);
+          expect(offers).toHaveLength(2);
+
+          initiator.attachPeer('cell-peer', {
+            sendControl: () => {},
+            deliverDatagram: () => {},
+            relayRttMs: () => 50,
+            isDirectUdp: () => false,
+          });
+          initiator.onControl('cell-peer', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          expect(offers).toHaveLength(3);
+        } finally {
+          initiator.close();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('downgrades active webrtc(direct) to relay after 2 consecutive slow keepalive pongs unless direct is preferred', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 1_000;
+        let pingDelayMs = 5;
+        let directPreferred = false;
+        const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+        const responderActiveEvents: Array<boolean> = [];
+        let pendingRespond: Array<() => void> = [];
+        let onInitiatorFrame: ((frame: Uint8Array) => void) | null = null;
+        let onResponderFrame: ((frame: Uint8Array) => void) | null = null;
+
+        const initiatorRuntime: AgentNetRtcRuntime = {
+          create(_id, events) {
+            onInitiatorFrame = events.datagram;
+            return {
+              offer: async () => 'v=0\r\n',
+              accept: async () => 'v=0\r\n',
+              answer: async () => {
+                events.open({ route: 'direct', pairType: 'srflx-srflx' });
+              },
+              send: (frame) => {
+                const copy = frame.slice();
+                if (copy[0] === 0x01) {
+                  const delay = pingDelayMs;
+                  setTimeout(() => {
+                    clock += delay;
+                    onResponderFrame?.(copy);
+                  }, delay);
+                } else {
+                  pendingRespond.push(() => onResponderFrame?.(copy));
+                  queueMicrotask(() => {
+                    const batch = pendingRespond;
+                    pendingRespond = [];
+                    for (const fn of batch) fn();
+                  });
+                }
+                return true;
+              },
+              close: () => {},
+            };
+          },
+        };
+        const responderRuntime: AgentNetRtcRuntime = {
+          create(_id, events) {
+            onResponderFrame = events.datagram;
+            return {
+              offer: async () => 'v=0\r\n',
+              accept: async () => {
+                events.open({ route: 'direct', pairType: 'srflx-srflx' });
+                return 'v=0\r\n';
+              },
+              answer: async () => {},
+              send: (frame) => {
+                onInitiatorFrame?.(frame.slice());
+                return true;
+              },
+              close: () => {},
+            };
+          },
+        };
+
+        const runCase = async (preferDirect: boolean) => {
+          logs.length = 0;
+          responderActiveEvents.length = 0;
+          directPreferred = preferDirect;
+          pingDelayMs = 5;
+          const initiator = new AgentNetWebRtcOverlay({
+            runtime: initiatorRuntime,
+            role: 'initiator',
+            now: () => clock,
+            pingIntervalMs: 1_000,
+            pingTimeoutMs: 5_000,
+            slowerRetryMs: 60_000,
+            offerStaggerMs: 0,
+            onLog: (level, message) => logs.push({ level, message }),
+          });
+          const responder = new AgentNetWebRtcOverlay({
+            runtime: responderRuntime,
+            role: 'responder',
+            now: () => clock,
+            onLog: (level, message) => logs.push({ level, message }),
+          });
+          try {
+            initiator.attachPeer('peer-degrade', {
+              sendControl: (m) => responder.onControl('peer-degrade', m),
+              deliverDatagram: () => {},
+              relayRttMs: () => 10,
+              isDirectPreferred: () => directPreferred,
+            });
+            responder.attachPeer('peer-degrade', {
+              sendControl: (m) => initiator.onControl('peer-degrade', m),
+              deliverDatagram: () => {},
+              relayRttMs: () => 10,
+              onActiveChanged: (active) => responderActiveEvents.push(active),
+            });
+            await vi.advanceTimersByTimeAsync(20);
+            expect(initiator.isActive('peer-degrade')).toBe(true);
+            expect(logs.some((l) => l.message.includes('agent-net webrtc(direct) active') && l.message.includes('pair=srflx-srflx'))).toBe(true);
+            expect(logs.some((l) => l.message.includes('agent-net webrtc(direct) responder active') && l.message.includes('pair=srflx-srflx'))).toBe(true);
+
+            pingDelayMs = 120;
+            clock += 1_000;
+            await vi.advanceTimersByTimeAsync(1_200);
+            expect(initiator.isActive('peer-degrade')).toBe(true);
+
+            pingDelayMs = 8;
+            clock += 1_000;
+            await vi.advanceTimersByTimeAsync(1_100);
+            expect(initiator.isActive('peer-degrade')).toBe(true);
+
+            pingDelayMs = 120;
+            clock += 1_000;
+            await vi.advanceTimersByTimeAsync(1_200);
+            expect(initiator.isActive('peer-degrade')).toBe(true);
+
+            pingDelayMs = 125;
+            clock += 1_000;
+            await vi.advanceTimersByTimeAsync(1_200);
+            if (preferDirect) {
+              expect(initiator.isActive('peer-degrade')).toBe(true);
+            } else {
+              expect(initiator.isActive('peer-degrade')).toBe(false);
+              expect(logs.some((l) => l.message.includes('downgraded to relay after rtt degradation'))).toBe(true);
+              expect(responderActiveEvents.at(-1)).toBe(false);
+            }
+          } finally {
+            initiator.close();
+            responder.close();
+          }
+        };
+
+        await runCase(false);
+        await runCase(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('propagates sanitized pairType through DOM runtime, bridge, host, and overlay logs while throttling send drop warnings', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 10_000;
+        const prevRtc = (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection;
+        let currentPair = { localType: 'srflx', remoteType: 'srflx' };
+        let createdChannel: { onopen?: () => void; readyState: string; bufferedAmount: number; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> } | null = null;
+        let iceTarget: EventTarget | null = null;
+
+        class StatsPc extends EventTarget {
+          iceGatheringState = 'complete';
+          connectionState = 'connected';
+          iceConnectionState = 'connected';
+          localDescription: { type: string; sdp: string } | null = null;
+          sctp: { transport: { iceTransport: EventTarget } };
+          constructor() {
+            super();
+            iceTarget = new EventTarget();
+            this.sctp = { transport: { iceTransport: iceTarget } };
+          }
+          createDataChannel(label: string, init?: { ordered?: boolean; maxRetransmits?: number }) {
+            createdChannel = {
+              label,
+              ordered: init?.ordered ?? true,
+              maxRetransmits: init?.maxRetransmits ?? null,
+              readyState: 'open',
+              bufferedAmount: 0,
+              send: vi.fn(),
+              close: vi.fn(),
+            } as unknown as typeof createdChannel;
+            return createdChannel;
+          }
+          async createOffer() { return { type: 'offer', sdp: 'v=0\r\n' }; }
+          async setLocalDescription(desc: { type: string; sdp: string }) { this.localDescription = desc; }
+          async setRemoteDescription() {}
+          async getStats() {
+            return new Map<string, Record<string, unknown>>([
+              ['pair-1', { id: 'pair-1', type: 'candidate-pair', state: 'succeeded', nominated: true, localCandidateId: 'loc-1', remoteCandidateId: 'rem-1' }],
+              ['loc-1', { id: 'loc-1', type: 'local-candidate', candidateType: currentPair.localType }],
+              ['rem-1', { id: 'rem-1', type: 'remote-candidate', candidateType: currentPair.remoteType }],
+            ]);
+          }
+          close() {}
+        }
+
+        (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = StatsPc;
+        try {
+          const domRuntime = createDomAgentNetRtcRuntime();
+          const bridge = createAgentNetRtcBridge();
+          const host = createAgentNetRtcHost(domRuntime, (event) => bridge.receive(event));
+          const detach = bridge.attach((cmd) => { void host.command(cmd); });
+
+          const opened: Array<{ route?: string; pairType?: string }> = [];
+          const routed: Array<{ route: string; pairType?: string }> = [];
+          const session = bridge.runtime.create('pair-1', {
+            open: (info) => opened.push(info ?? { route: 'direct' }),
+            routeChanged: (route, info) => routed.push({ route, ...(info?.pairType ? { pairType: info.pairType } : {}) }),
+            datagram: () => {},
+            closed: () => {},
+          });
+          await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
+          await session.answer('v=0\r\n');
+          createdChannel!.onopen?.();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(opened).toEqual([{ route: 'direct' }]);
+          expect(routed).toEqual([{ route: 'direct', pairType: 'srflx-srflx' }]);
+
+          currentPair = { localType: 'host', remoteType: 'host' };
+          iceTarget!.dispatchEvent(new Event('selectedcandidatepairchange'));
+          await vi.advanceTimersByTimeAsync(0);
+          expect(routed).toEqual([
+            { route: 'direct', pairType: 'srflx-srflx' },
+            { route: 'direct', pairType: 'host-host' },
+          ]);
+
+          session.close();
+          detach();
+          host.dispose();
+
+          const logs: Array<{ level: 'info' | 'warn'; message: string }> = [];
+          let dropNextSend = false;
+          let initEvents!: AgentNetRtcSessionEvents;
+          const stubRuntime: AgentNetRtcRuntime = {
+            create(_id, events) {
+              initEvents = events;
+              return {
+                offer: async () => 'v=0\r\n',
+                accept: async () => 'v=0\r\n',
+                answer: async () => {
+                  events.open({ route: 'direct', pairType: '192.168.1.1-10.0.0.1' });
+                  events.routeChanged?.('direct', { pairType: 'host-host' });
+                },
+                send: (frame) => {
+                  if (frame[0] === 0x01) {
+                    const reply = Uint8Array.of(0x02, ...frame.subarray(1));
+                    setTimeout(() => events.datagram(reply), 2);
+                    return true;
+                  }
+                  if (frame[0] === 0x00 && dropNextSend) return false;
+                  return true;
+                },
+                close: () => {},
+              };
+            },
+          };
+          const overlay = new AgentNetWebRtcOverlay({
+            runtime: stubRuntime,
+            role: 'initiator',
+            now: () => clock,
+            offerStaggerMs: 0,
+            onLog: (level, message) => logs.push({ level, message }),
+          });
+          try {
+            overlay.attachPeer('peer-log', {
+              sendControl: (m) => {
+                const sig = parseAgentNetRtcSignal(m.rtcSignal);
+                if (sig?.action === 'offer') {
+                  overlay.onControl('peer-log', { rtcSignal: { v: 1, id: sig.id, action: 'answer', sdp: 'v=0\r\n' } });
+                }
+              },
+              deliverDatagram: () => {},
+              relayRttMs: () => 40,
+            });
+            overlay.onControl('peer-log', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+            await vi.advanceTimersByTimeAsync(10);
+            expect(overlay.isActive('peer-log')).toBe(true);
+            const activeLog = logs.find((l) => l.message.includes('agent-net webrtc(direct) active'))?.message ?? '';
+            expect(activeLog).toContain('pair=host-host');
+            expect(activeLog).not.toContain('192.168.1.1');
+
+            dropNextSend = true;
+            for (let i = 0; i < 5; i++) {
+              expect(overlay.send('peer-log', Uint8Array.of(0x44, i))).toBe(true);
+              clock += 200;
+            }
+            const dropWarns1 = logs.filter((l) => l.level === 'warn' && l.message.includes('send dropped'));
+            expect(dropWarns1).toHaveLength(1);
+            expect(dropWarns1[0]!.message).toContain('dropped=1');
+
+            clock += 5_000;
+            expect(overlay.send('peer-log', Uint8Array.of(0x44, 99))).toBe(true);
+            const dropWarns2 = logs.filter((l) => l.level === 'warn' && l.message.includes('send dropped'));
+            expect(dropWarns2).toHaveLength(2);
+            expect(dropWarns2[1]!.message).toContain('dropped=6');
+            void initEvents;
+          } finally {
+            overlay.close();
+          }
+        } finally {
+          (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = prevRtc;
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('preserves longer failure backoff and active direct-UDP grace across availability flaps, direct UDP flaps, and control replacement', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 1_000;
+        const advance = async (ms: number) => {
+          clock += ms;
+          await vi.advanceTimersByTimeAsync(ms);
+        };
+        let available = true;
+        const availListeners = new Set<(next: boolean) => void>();
+        const setAvailable = (next: boolean) => {
+          available = next;
+          for (const listener of availListeners) listener(next);
+        };
+        let failOffer = false;
+        const offers: string[] = [];
+        const runtime: AgentNetRtcRuntime = {
+          isAvailable: () => available,
+          onAvailabilityChanged: (listener) => {
+            availListeners.add(listener);
+            return () => availListeners.delete(listener);
+          },
+          create(id) {
+            return {
+              offer: async () => {
+                offers.push(id);
+                if (failOffer) throw new Error('offer-failed');
+                return 'v=0\r\n';
+              },
+              accept: async () => 'v=0\r\n',
+              answer: async () => {},
+              send: () => true,
+              close: () => {},
+            };
+          },
+        };
+        const initiator = new AgentNetWebRtcOverlay({
+          runtime,
+          role: 'initiator',
+          now: () => clock,
+          retryBaseMs: 10_000,
+          offerStaggerMs: 0,
+        });
+        try {
+          let directUdp = true;
+          const makePort = () => ({
+            sendControl: () => {},
+            deliverDatagram: () => {},
+            relayRttMs: () => 5,
+            isDirectUdp: () => directUdp,
+          });
+          initiator.attachPeer('peer-grace', makePort());
+          initiator.onControl('peer-grace', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          expect(offers).toHaveLength(0);
+
+          directUdp = false;
+          initiator.setDirectUdp('peer-grace', false);
+          await advance(500);
+          setAvailable(false);
+          await advance(300);
+          setAvailable(true);
+          await advance(1_699);
+          expect(offers).toHaveLength(0);
+
+          initiator.attachPeer('peer-grace', makePort());
+          initiator.onControl('peer-grace', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          expect(offers).toHaveLength(0);
+
+          failOffer = true;
+          await advance(1);
+          expect(offers).toHaveLength(1);
+
+          await advance(2_000);
+          directUdp = true;
+          initiator.setDirectUdp('peer-grace', true);
+          directUdp = false;
+          initiator.setDirectUdp('peer-grace', false);
+          await advance(7_999);
+          expect(offers).toHaveLength(1);
+
+          failOffer = false;
+          await advance(1);
+          expect(offers).toHaveLength(2);
+        } finally {
+          initiator.close();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('resets consecutive slow pong counter on route change and applies slowerRetryMs backoff after RTT degradation downgrade', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 1_000;
+        let pingDelayMs = 5;
+        let initEvents!: AgentNetRtcSessionEvents;
+        const offers: string[] = [];
+        const logs: string[] = [];
+        const runtime: AgentNetRtcRuntime = {
+          create(id, events) {
+            initEvents = events;
+            return {
+              offer: async () => {
+                offers.push(id);
+                return 'v=0\r\n';
+              },
+              accept: async () => 'v=0\r\n',
+              answer: async () => {
+                events.open({ route: 'direct', pairType: 'srflx-srflx' });
+              },
+              send: (frame) => {
+                if (frame[0] === 0x01) {
+                  const delay = pingDelayMs;
+                  const reply = Uint8Array.of(0x02, ...frame.subarray(1));
+                  setTimeout(() => {
+                    clock += delay;
+                    events.datagram(reply);
+                  }, delay);
+                }
+                return true;
+              },
+              close: () => {},
+            };
+          },
+        };
+        const initiator = new AgentNetWebRtcOverlay({
+          runtime,
+          role: 'initiator',
+          now: () => clock,
+          pingIntervalMs: 1_000,
+          pingTimeoutMs: 5_000,
+          slowerRetryMs: 60_000,
+          offerStaggerMs: 0,
+          onLog: (_level, message) => logs.push(message),
+        });
+        try {
+          initiator.attachPeer('peer-route-reset', {
+            sendControl: (m) => {
+              const sig = parseAgentNetRtcSignal(m.rtcSignal);
+              if (sig?.action === 'offer') {
+                initiator.onControl('peer-route-reset', { rtcSignal: { v: 1, id: sig.id, action: 'answer', sdp: 'v=0\r\n' } });
+              }
+            },
+            deliverDatagram: () => {},
+            relayRttMs: () => 10,
+          });
+          initiator.onControl('peer-route-reset', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await vi.advanceTimersByTimeAsync(20);
+          expect(initiator.isActive('peer-route-reset')).toBe(true);
+          expect(offers).toHaveLength(1);
+
+          pingDelayMs = 120;
+          clock += 1_000;
+          await vi.advanceTimersByTimeAsync(1_200);
+          expect(initiator.isActive('peer-route-reset')).toBe(true);
+
+          pingDelayMs = 5;
+          initEvents.routeChanged?.('turn', { pairType: 'relay-srflx' });
+          await vi.advanceTimersByTimeAsync(20);
+          initEvents.routeChanged?.('direct', { pairType: 'host-host' });
+
+          pingDelayMs = 120;
+          clock += 1_000;
+          await vi.advanceTimersByTimeAsync(1_200);
+          expect(initiator.isActive('peer-route-reset')).toBe(true);
+
+          pingDelayMs = 125;
+          clock += 1_000;
+          await vi.advanceTimersByTimeAsync(1_200);
+          expect(initiator.isActive('peer-route-reset')).toBe(false);
+          expect(logs.some((m) => m.includes('downgraded to relay after rtt degradation'))).toBe(true);
+
+          clock += 45_000;
+          await vi.advanceTimersByTimeAsync(45_000);
+          expect(offers).toHaveLength(1);
+
+          clock += 30_000;
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(offers).toHaveLength(2);
+        } finally {
+          initiator.close();
+        }
+      } finally {
         vi.useRealTimers();
       }
     });

@@ -114,7 +114,9 @@ it('never allocates STUN or TURN when the official route becomes self-hosted whi
   expect(requestToken).not.toHaveBeenCalled();
   directUdp = false;
   overlay.setDirectUdp('desktop', false);
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(2_499);
+  expect(requestToken).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   expect(requestToken).toHaveBeenCalledOnce();
   fake.relay = true;
   release('stale-token');
@@ -160,12 +162,14 @@ it('passes binary frames, backpressure and route changes; background release fen
   const session = rtc.create('desktop', peer);
   await session.offer(DEFAULT_CLOUDFLARE_STUN_SERVERS);
   const id = native.rtcOffer.mock.calls[0][0], frame = Uint8Array.of(0, 220);
-  emit({ id, type: 'open', route: 'turn' });
+  emit({ id, type: 'open', route: 'turn', pairType: 'relay-srflx' });
   emit({ id, type: 'route', route: 'direct' });
+  emit({ id, type: 'route', route: 'direct', pairType: 'host-host' });
   emit({ id, type: 'writable', ok: false });
   emit({ id, type: 'datagram', frame });
-  expect(peer.open).toHaveBeenCalledWith({ route: 'turn' });
-  expect(peer.routeChanged).toHaveBeenCalledWith('direct');
+  expect(peer.open).toHaveBeenCalledWith({ route: 'turn', pairType: 'relay-srflx' });
+  expect(peer.routeChanged).toHaveBeenNthCalledWith(1, 'direct');
+  expect(peer.routeChanged).toHaveBeenNthCalledWith(2, 'direct', { pairType: 'host-host' });
   expect(peer.writable).toHaveBeenCalledWith(false);
   expect(peer.datagram).toHaveBeenCalledWith(frame);
   expect(session.send(frame)).toBe(false);

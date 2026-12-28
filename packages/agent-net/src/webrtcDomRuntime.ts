@@ -71,8 +71,13 @@ export interface DomAgentNetRtcRuntimeOptions {
   gatherTimeoutMs?: number;
 }
 
-async function detectSelectedRoute(pc: RTCPeerConnection): Promise<AgentNetRtcRoute> {
-  if (typeof pc.getStats !== 'function') return 'direct';
+function formatCandidatePairType(localType?: string, remoteType?: string): string | undefined {
+  const valid = (value?: string) => value === 'host' || value === 'srflx' || value === 'prflx' || value === 'relay';
+  return valid(localType) && valid(remoteType) ? `${localType}-${remoteType}` : undefined;
+}
+
+async function detectSelectedRoute(pc: RTCPeerConnection): Promise<{ route: AgentNetRtcRoute; pairType?: string }> {
+  if (typeof pc.getStats !== 'function') return { route: 'direct' };
   try {
     const stats = await pc.getStats();
     let selectedPairId: string | null = null;
@@ -92,12 +97,14 @@ async function detectSelectedRoute(pc: RTCPeerConnection): Promise<AgentNetRtcRo
       (selectedPairId ? pairs.get(selectedPairId) : undefined) ??
       [...pairs.values()].find((p) => p.selected || (p.state === 'succeeded' && p.nominated)) ??
       [...pairs.values()].find((p) => p.state === 'succeeded');
-    if (!pair) return 'direct';
+    if (!pair) return { route: 'direct' };
     const localType = pair.localCandidateId ? candidates.get(pair.localCandidateId)?.candidateType : undefined;
     const remoteType = pair.remoteCandidateId ? candidates.get(pair.remoteCandidateId)?.candidateType : undefined;
-    return localType === 'relay' || remoteType === 'relay' ? 'turn' : 'direct';
+    const route: AgentNetRtcRoute = localType === 'relay' || remoteType === 'relay' ? 'turn' : 'direct';
+    const pairType = formatCandidatePairType(localType, remoteType);
+    return pairType ? { route, pairType } : { route };
   } catch {
-    return 'direct';
+    return { route: 'direct' };
   }
 }
 
@@ -112,6 +119,7 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
       let closed = false;
       let congested = false;
       let lastRoute: AgentNetRtcRoute = 'direct';
+      let lastPairType: string | undefined;
       let forcedTurnRoute = false;
       let detachIceListener: (() => void) | undefined;
       let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -157,21 +165,26 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
           const peer = pc;
           events.open({ route: lastRoute });
           if (!peer || forcedTurnRoute) return;
-          void detectSelectedRoute(peer).then((route) => {
+          void detectSelectedRoute(peer).then(({ route, pairType }) => {
             if (closed || pc !== peer || dc !== channel) return;
-            if (route !== lastRoute) {
+            if (route !== lastRoute || (pairType && pairType !== lastPairType)) {
               lastRoute = route;
-              events.routeChanged?.(route);
+              if (pairType) lastPairType = pairType;
+              if (pairType) events.routeChanged?.(route, { pairType });
+              else events.routeChanged?.(route);
             }
             const iceTransport = (peer as { sctp?: { transport?: { iceTransport?: EventTarget } } })
               .sctp?.transport?.iceTransport;
             if (iceTransport && typeof iceTransport.addEventListener === 'function') {
               const onPairChange = () => {
                 if (closed || pc !== peer || dc !== channel) return;
-                void detectSelectedRoute(peer).then((nextRoute) => {
-                  if (closed || pc !== peer || dc !== channel || nextRoute === lastRoute) return;
+                void detectSelectedRoute(peer).then(({ route: nextRoute, pairType: nextPairType }) => {
+                  if (closed || pc !== peer || dc !== channel) return;
+                  if (nextRoute === lastRoute && (!nextPairType || nextPairType === lastPairType)) return;
                   lastRoute = nextRoute;
-                  events.routeChanged?.(nextRoute);
+                  if (nextPairType) lastPairType = nextPairType;
+                  if (nextPairType) events.routeChanged?.(nextRoute, { pairType: nextPairType });
+                  else events.routeChanged?.(nextRoute);
                 });
               };
               iceTransport.addEventListener('selectedcandidatepairchange', onPairChange);

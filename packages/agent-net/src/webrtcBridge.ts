@@ -22,8 +22,8 @@ export type AgentNetRtcBridgeCommand = { id: string; connection: string } & (
 
 export type AgentNetRtcBridgeEvent =
   | { type: 'reply'; id: string; ok: boolean; value?: string; reason?: 'capacity' }
-  | { type: 'open'; connection: string; route?: AgentNetRtcRoute }
-  | { type: 'route'; connection: string; route: AgentNetRtcRoute }
+  | { type: 'open'; connection: string; route?: AgentNetRtcRoute; pairType?: string }
+  | { type: 'route'; connection: string; route: AgentNetRtcRoute; pairType?: string }
   | { type: 'datagram'; connection: string; frame: Uint8Array }
   | { type: 'writable'; connection: string; ok: boolean }
   | { type: 'ack'; connection: string; bytes: number }
@@ -191,7 +191,8 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
           entry.writable = true;
           entry.inflightBytes = 0;
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
-          entry.events.open({ route });
+          const pairType = typeof e.pairType === 'string' ? e.pairType : undefined;
+          entry.events.open({ route, ...(pairType ? { pairType } : {}) });
           if (entry.earlyDatagrams.length > 0 && sessions.get(e.connection) === entry) {
             const buffered = entry.earlyDatagrams.splice(0);
             for (const frame of buffered) {
@@ -203,7 +204,9 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       } else if (e.type === 'route') {
         if (entry.open) {
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
-          entry.events.routeChanged?.(route);
+          const pairType = typeof e.pairType === 'string' ? e.pairType : undefined;
+          if (pairType) entry.events.routeChanged?.(route, { pairType });
+          else entry.events.routeChanged?.(route);
         }
       } else if (e.type === 'ack' && typeof e.bytes === 'number' && Number.isFinite(e.bytes) && e.bytes > 0) {
         entry.inflightBytes = Math.max(0, entry.inflightBytes - e.bytes);
@@ -264,8 +267,18 @@ export function createAgentNetRtcHost(
           if (session) throw new Error('RTC_SESSION_LIMIT');
           if (sessions.size >= maxPeers) throw new Error(AGENT_NET_RTC_CAPACITY_ERROR);
           session = runtime.create(c.connection, {
-            open: (info) => emit({ type: 'open', connection: c.connection, ...(info?.route ? { route: info.route } : {}) }),
-            routeChanged: (route) => emit({ type: 'route', connection: c.connection, route }),
+            open: (info) => emit({
+              type: 'open',
+              connection: c.connection,
+              ...(info?.route ? { route: info.route } : {}),
+              ...(info?.pairType ? { pairType: info.pairType } : {}),
+            }),
+            routeChanged: (route, info) => emit({
+              type: 'route',
+              connection: c.connection,
+              route,
+              ...(info?.pairType ? { pairType: info.pairType } : {}),
+            }),
             datagram: (frame) => emit({ type: 'datagram', connection: c.connection, frame }),
             writable: (ok) => {
               if (ok) {
