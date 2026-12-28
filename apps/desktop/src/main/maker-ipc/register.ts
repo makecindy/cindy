@@ -516,7 +516,7 @@ import {
 import { captureModelChoice } from '../product-token-usage/reporting.js';
 import { pluginTokenAttribution } from '../product-token-usage/pluginAttribution.js';
 import { createTurnModelAttribution } from './turnModelAttribution.js';
-import { createUserMessageDurableWrite } from './userMessageDurableWrite.js';
+import { createUserMessageDurableWrite, type UserMessageDurableWrite } from './userMessageDurableWrite.js';
 import { createInterruptedTurnAutoResumeHooks } from './interruptedTurnAutoResumeHooks.js';
 import { DESKTOP_SLEEP_WORK_GATE, REMOTE_AGENT_WAKE_GATE, holdSleepDecision, isLocalSleepExecution, isSleepWorkHeld, observeSleepDecision } from '../sleepAware.js';
 import { createAutoResumeRuntime } from './autoResumeRuntime.js';
@@ -762,6 +762,7 @@ import {
   awaitAgentInputQueueSnapshotPersistence as awaitQueuedSnapshotWrite,
   loadAgentInputQueueSnapshotState,
   getPersistedInputClientIds,
+  readPersistedInputReceiptStates,
   hasAnyPersistedSessionMessage,
   loadAgentInputQueueSnapshotCounts,
   listQueuedOrcaReportSessionIds,
@@ -17024,6 +17025,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           beforeSteer,
           steerControlInput: (item, expectedTurn) =>
             inputCoordinator.steerControlInput(targetSessionId, { item }, expectedTurn),
+          steerControlInputWithOutcome: (item, expectedTurn) =>
+            inputCoordinator.steerControlInputWithOutcome(targetSessionId, { item }, expectedTurn),
         });
         if (steerOutcome.kind === 'steered') {
           if (params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
@@ -21107,6 +21110,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     steerControlInput: (sessionId, item, expectedTurn) =>
       inputCoordinator.steerControlInput(sessionId, { item }, expectedTurn),
+    steerControlInputWithOutcome: (sessionId, item, expectedTurn) =>
+      inputCoordinator.steerControlInputWithOutcome(sessionId, { item }, expectedTurn),
+    checkPeerDeliveryReceipt: (sessionId, clientId) =>
+      inputCoordinator.checkPeerDeliveryReceipt(sessionId, clientId),
     hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),
     withSendToSessionLock,
     prepareUnhealthySession: (sessionId) => prepareUnhealthySessionForSend(sessionId),
@@ -21122,7 +21129,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await inputCoordinator.ensureQueueRestored(sessionId);
       const noticeVerified = verifyNotice ? await verifyNotice() : true;
       if (!noticeVerified || !current() || isNoticeCurrent?.() === false) throw new Error('Orca input owner or assignment changed');
-      if (item.orcaReportDelivery || item.durableDelivery) {
+      if (item.orcaReportDelivery || item.durableDelivery || item.orcaPeerDelivery) {
         await inputCoordinator.enqueueDurably(sessionId, item, current, onQueueOwned,
           verifyNotice ? { inputIsCurrent: isNoticeCurrent } : undefined);
       } else {
@@ -24814,7 +24821,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
   };
 
-  const createUserMessageDurably: typeof createDbMessage = createUserMessageDurableWrite({
+  const createUserMessageDurably: UserMessageDurableWrite = createUserMessageDurableWrite({
     autoResumeBookkeeping,
     silentStopAutoResumeGuard,
     interruptedTurnAutoResumeGuard,
@@ -27314,6 +27321,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return inheritSnapshotLoadedDbClient({ ...snapshot, items }, snapshot);
     },
     getPersistedClientIds: getPersistedInputClientIds,
+    readPersistedInputReceipts: readPersistedInputReceiptStates,
     getQueueAttachmentReceipts: (sid, cid) => queuedAttachmentOwnership.getCurrentReceipts(sid, cid),
     restoreQueueAttachments: (sid, cid, receipts) => {
       if (queuedAttachmentOwnership.getCurrentOwnerId(sid, cid)) return;
