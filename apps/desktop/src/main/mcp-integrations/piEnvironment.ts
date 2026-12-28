@@ -294,6 +294,8 @@ async function getPiExtraSpawnConfig(
     workingDir: sessionCtx?.workingDir ?? '',
     ...(sessionCtx?.remoteHostId ? { remoteHostId: sessionCtx.remoteHostId } : {}),
     ...(sessionCtx?.memoryScopeKey ? { memoryScopeKey: sessionCtx.memoryScopeKey } : {}),
+    ...(sessionCtx?.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
+    ...(sessionCtx?.isMemoryAccessAllowed ? { isMemoryAccessAllowed: sessionCtx.isMemoryAccessAllowed } : {}),
     vendorOptions,
     mcpCallerKind: sessionCtx?.mcpCallerKind ?? 'unknown',
     mcpCallerAttested: sessionCtx?.mcpCallerAttested === true,
@@ -318,7 +320,7 @@ async function getPiExtraSpawnConfig(
     tokens.splice(index, 1);
     if (tokens.length > 0) return;
     instanceTokens!.delete(sessionCtx.sessionInstanceId);
-    if (closeIfLast) bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+    if (closeIfLast) bridge.closeSessionInstance(sessionCtx.sessionInstanceId, 'task');
   };
   const closeOwnedSessionInstance = (): void => {
     releaseInstanceRegistrationToken(true);
@@ -537,6 +539,8 @@ async function doStart(
         agentKind: active.agentKind,
         workingDir: active.workingDir,
         ...(active.memoryScopeKey ? { memoryScopeKey: active.memoryScopeKey } : {}),
+        ...(active.memoryProjectOnly ? { memoryProjectOnly: true } : {}),
+        ...(active.isMemoryAccessAllowed ? { isMemoryAccessAllowed: active.isMemoryAccessAllowed } : {}),
         ...(active.remoteHostId ? { remoteHostId: active.remoteHostId } : {}),
         vendorOptions: active.vendorOptions,
         sessionId: active.sessionId,

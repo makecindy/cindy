@@ -21,6 +21,7 @@ import {
   dayKeysEndingAt,
   distinctRemoteSubscriptions,
   paygSource,
+  pluginEnginePoolRoutingAccounts,
   pluginEnginePoolSources,
   pluginEngineSource,
   type MenubarCollectDeps,
@@ -462,6 +463,48 @@ describe('collectMenubarInputs', () => {
       readPluginEnginePool: async id => pool(id, [account(id === split.providerId ? 'bravo' : 'alpha', id === split.providerId ? 'bra@example.test' : 'ada@example.test')]),
     }));
     expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
+  });
+
+  it.each([
+    { baseAccount: 'absent', expected: ['w•••k@example.test'] },
+    { baseAccount: 'paused', expected: ['w•••k@example.test'] },
+    { baseAccount: 'ready', expected: ['b•••a', 'w•••k@example.test'] },
+  ])('keeps the renamed engine email out of generated split brands (base account $baseAccount)', async ({ baseAccount, expected }) => {
+    const chosen = 'work@example.test';
+    const base = {
+      key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
+      name: chosen, declaredName: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const split = {
+      ...base, key: base.key + '~abcdefgh', providerId: base.providerId + '~abcdefgh', accountProviderOf: base.key,
+      name: 'Antigravity · bra@example.test', declaredName: undefined,
+    };
+    const raw = (key: string) => rawMainString(key, 'en');
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: () => [base, split],
+      readPluginEnginePool: async id => ({
+        providerId: id, configured: true, strategy: 'rotate',
+        accounts: id === base.providerId && baseAccount === 'absent' ? [] : [{
+          id: id === base.providerId ? 'default' : 'bravo', identity: id === base.providerId ? 'ada@example.test' : 'bra@example.test',
+          paused: id === base.providerId && baseAccount === 'paused', running: 0, status: 'ready', limit: 1, weight: 1, directory: '',
+          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+        }],
+      }),
+    }));
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW, locale: 'en', moneySymbol: '$',
+      settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
+    expect(view.sources.map(source => source.name).sort()).toEqual(expected);
+    expect(shown).not.toContain(chosen);
   });
 
   it.each([
@@ -1488,6 +1531,58 @@ describe('collectMenubarInputs', () => {
     expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
   });
 
+  it.each(['kimi', 'opencode-go'] as const)('retains %s cards through stale readings and transient failures until retention expires', async plan => {
+    const kimi = plan === 'kimi';
+    const offered = provider({
+      id: 'peer-plan', remoteInvocationEnabled: true, auth: { method: 'apiKey' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [], pi: [] },
+      [kimi ? 'kimiCodingUsageAgents' : 'opencodeGoUsageAgents']: ['claude-code', 'pi'],
+    } as never);
+    const reset = NOW + 60000;
+    type Mode = 'ready' | 'stale' | 'network' | 'updating' | 'auth' | 'no-credentials' | 'unsupported';
+    let mode: Mode = 'ready';
+    const readyResult = {
+      status: 'ready', stale: false, snapshot: kimi ? {
+        kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [{ id: 'limit_7d', usedPercent: 42, resetsAt: reset }],
+      } : {
+        kind: 'opencode-go-quota', fetchedAt: NOW, windows: [{ id: 'weekly', usedPercent: 42, limited: false, resetsAt: reset }],
+      },
+    };
+    const invoke = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => {
+      if (mode === 'ready') return { ok: true, result: readyResult };
+      if (mode === 'stale') return { ok: true, result: { ...readyResult, stale: true } };
+      if (mode === 'auth' || mode === 'no-credentials' || mode === 'network' || mode === 'updating') {
+        return { ok: true, result: { status: 'unavailable', error: mode } };
+      }
+      return { ok: true, result: { status: 'unsupported' } };
+    });
+    const peer = remoteDeps(invoke, [offered], 'unrelated');
+    const first = retainRemoteSubscriptions(new Map(), await readRemoteSubscriptions(peer), NOW);
+    const expectedIds = first.sources.map((source) => source.id).sort();
+    expect(expectedIds).toHaveLength(2);
+    expect(distinctRemoteSubscriptions([], first.sources).map((source) => source.id)).toEqual(['remote:peer:peer-plan']);
+
+    for (const failure of ['stale', 'network', 'updating'] as const) {
+      mode = failure;
+      const read = await readRemoteSubscriptions(peer);
+      expect(read.incomplete).toBe(true);
+      expect([...read.failed].sort()).toEqual(expectedIds);
+      const retained = retainRemoteSubscriptions(first.seen, read, NOW + 1000);
+      expect(retained.sources.map((source) => source.id).sort()).toEqual(expectedIds);
+      expect(retained.sources.every((source) => source.lastSeenAtMs === NOW)).toBe(true);
+      expect(distinctRemoteSubscriptions([], retained.sources).map((source) => source.id)).toEqual(['remote:peer:peer-plan']);
+      expect(retainRemoteSubscriptions(retained.seen, read, NOW + REMOTE_RETAIN_MS).sources).toEqual([]);
+    }
+
+    for (const permanent of ['auth', 'no-credentials', 'unsupported'] as const) {
+      mode = permanent;
+      const read = await readRemoteSubscriptions(peer);
+      expect(read.incomplete).toBe(false);
+      expect(read.failed.size).toBe(0);
+      expect(retainRemoteSubscriptions(first.seen, read, NOW + 1000).sources).toEqual([]);
+    }
+  });
+
   it('reads GLM windows only for an offered same-account connection', async () => {
     const glm = { agents: ['pi'], models: { pi: [] }, auth: { method: 'apiKey' }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true, zhipuCodingPlanUsageAgents: ['pi'] };
     const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
@@ -2156,6 +2251,23 @@ it('labels usage with catalog display names and folds route variants together', 
   expect(series.tokens[0]).toEqual([200, 100, 100, 0]);
 });
 
+it('keeps OpenRouter Auto Router separate from Cindy auto in usage labels and series', () => {
+  const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
+  const days = dayKeysEndingAt('2026-10-11', 1);
+  const row = (agentKind: string, model: string, tokens: number) =>
+    ({ day: '2026-10-11', agentKind, model, tokens, money: money(1), apiMoney: money(0), subscriptionEstimateMoney: money(1) });
+  const names = modelDisplayNames([
+    { id: 'openrouter', models: { pi: [{ id: 'openrouter/auto', name: 'Auto Router' }, { id: 'auto', name: 'Auto' }] } },
+    { id: 'xd', models: { pi: [{ id: 'auto', name: 'Auto' }] } },
+  ] as never);
+  const payload = { todayKey: '2026-10-11', modelDaily: [
+    row('pi', 'openrouter/auto', 60), row('pi', 'auto', 40),
+  ] } as unknown as UsageHistoryPayload;
+  const series = usageScope(payload, days, [], names).modelSeries!;
+  expect(series.models.map((m) => m.name)).toEqual(['Auto Router', 'auto']);
+  expect(series.tokens[0]).toEqual([60, 40, 0]);
+});
+
 it('includes auxiliary tokens in widget totals without inventing a Claude harness', () => {
   const money = { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
   const payload = { modelDaily: [{ day: '2026-11-17', agentKind: 'auxiliary', model: 'helper',
@@ -2464,6 +2576,17 @@ describe('plugin engine quota collection', () => {
     );
     expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-cindy')).toBe(MENUBAR_CINDY_LOGO);
     expect(logoForKind('openai-spectrum', 'OpenAI')).toBe(logoForKind('openai', 'OpenAI'));
+  });
+
+  it('shows a shortened plugin report but keeps its windows out of the routing accounts', () => {
+    const engine = { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', name: 'Antigravity' } as Parameters<typeof pluginEnginePoolRoutingAccounts>[0];
+    const plugin = {
+      updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt: NOW + 3_600_000 }],
+      balances: [{ currency: 'USD', amount: '2' }], windowsTruncated: true as const,
+    };
+    const pool = { providerId: engine.providerId, accounts: [{ id: 'a', paused: false, status: 'ready', usage: { plugin } }] } as unknown as Parameters<typeof pluginEnginePoolRoutingAccounts>[1];
+    expect(pluginEngineSource(engine, plugin, NOW)).toMatchObject({ windowsTruncated: true, windows: [{ usedPercent: 100 }] });
+    expect(pluginEnginePoolRoutingAccounts(engine, pool, NOW)).toMatchObject([{ windows: [], balances: [{ currency: 'USD', amount: 2 }] }]);
   });
 
   it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {

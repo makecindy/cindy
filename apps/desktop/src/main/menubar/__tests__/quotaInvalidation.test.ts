@@ -1009,6 +1009,8 @@ it('never serves a build read for the previous account', async () => {
     expect(await next).not.toBe(old);
   } finally {
     mocks.auth.dataOwnerId = 'owner';
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    getQuotaOverviewService().acquire()();
   }
 });
 
@@ -1301,6 +1303,103 @@ it.each(['logout', 'owner', 'session-invalidated'])('clears the presented share 
     expect(JSON.stringify(mocks.publish.mock.lastCall?.[0])).not.toContain('Private sharer');
   } finally {
     finishOverview?.(collected);
+    service.stop();
+    releaseBoundary?.();
+  }
+});
+
+function prepareAccountSwitchPanel() {
+  mocks.auth.user.membershipKind = 'personal';
+  mocks.balanceFetch.mockImplementation(async () => creditUsageFixture('7'));
+  mocks.sharedRead.mockImplementation(async () => ({ version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: Date.now(), balance: null,
+      windows: [{ kind: 'week', remainingPercent: 82, resetsAt: Date.now() + 60 * 60_000, windowMinutes: 10080, label: null }] }] },
+  }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, activities: () => [],
+  }));
+}
+const presentedSourceIds = () => (mocks.publish.mock.lastCall?.[0] as MenubarView).sources.map(source => source.id).sort();
+
+it.each(['idle', 'usage-changed', 'collecting'])('restores the original account quota as soon as a failed account switch rolls back (%s)', async during => {
+  prepareAccountSwitchPanel();
+  const service = new MenubarService({ openNewTask() {}, overview });
+  let releaseBoundary: (() => void) | undefined;
+  try {
+    service.init();
+    await vi.advanceTimersByTimeAsync(0);
+    const original = presentedSourceIds();
+    expect(original).toEqual(['cindy', 'share:share-one']);
+
+    let finishCollect: (() => void) | undefined;
+    if (during === 'collecting') {
+      mocks.collect.mockImplementationOnce(async () => {
+        await new Promise<void>(done => { finishCollect = done; });
+        return emptyMenubarInputs(Date.now(), 'Fixture');
+      });
+      overview.rebuildSoon();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    releaseBoundary = beginAppSessionBoundary();
+    expect(presentedSourceIds()).toEqual([]);
+    if (during === 'usage-changed') for (const listener of mocks.usageListeners) listener();
+    finishCollect?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentedSourceIds()).toEqual([]);
+
+    const collects = mocks.collect.mock.calls.length;
+    releaseBoundary();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(presentedSourceIds()).toEqual(original);
+    expect(mocks.collect).toHaveBeenCalledTimes(collects + 1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(presentedSourceIds()).toEqual(original);
+    expect(mocks.collect).toHaveBeenCalledTimes(collects + 1);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+  } finally {
+    service.stop();
+    releaseBoundary?.();
+  }
+});
+
+it('reads the new account once after a successful switch and keeps serving its cached quota', async () => {
+  prepareAccountSwitchPanel();
+  const service = new MenubarService({ openNewTask() {}, overview });
+  let releaseBoundary: (() => void) | undefined;
+  try {
+    service.init();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    releaseBoundary = beginAppSessionBoundary();
+    mocks.auth.dataOwnerId = 'other';
+    mocks.auth.ownerGeneration++;
+    releaseBoundary();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(presentedSourceIds()).toEqual([]);
+    expect(mocks.collect).toHaveBeenCalledTimes(1);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+
+    mocks.balanceFetch.mockImplementation(async () => creditUsageFixture('3'));
+    for (const changed of [...mocks.authListeners]) changed({ isAuthenticated: true });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(presentedSourceIds()).toEqual(['cindy', 'share:share-one']);
+    expect(overview.latest()).toMatchObject({ ownerId: 'other' });
+    expect(overview.cachedBalance()?.available).toBe(3);
+    expect(mocks.collect).toHaveBeenCalledTimes(2);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+
+    for (const listener of mocks.usageListeners) listener();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(mocks.collect).toHaveBeenCalledTimes(3);
+    expect(mocks.balanceFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(2);
+  } finally {
     service.stop();
     releaseBoundary?.();
   }

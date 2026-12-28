@@ -11,7 +11,7 @@ vi.mock('@/session/messageMarkdown', () => ({ parseMobileMarkdownInlines: () => 
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => 'now' }));
 vi.mock('@/theme', () => ({ useThemedStyles: () => ({}) }));
 vi.mock('@/session/CompanionListRow', async () => { const { createElement } = await import('react'); return {
-  CompanionListRow: ({ unread, accessibilityLabel }: any) => createElement('button', { 'data-unread': String(unread), 'aria-label': accessibilityLabel }),
+  CompanionListRow: ({ unread, unreadCount, accessibilityLabel }: any) => createElement('button', { 'data-unread': String(unread), 'data-unread-count': unreadCount === undefined ? '' : String(unreadCount), 'aria-label': accessibilityLabel }),
 }; });
 import { chatRoomRow, chatReadAt, chatReadSequence, type ChatSnapshot } from '@/chat/chatServerClient';
 import { markRemoteResourceRead } from '@/device-link/remoteResourceCache';
@@ -36,5 +36,21 @@ it('reads a group row as unread until the last of two same-millisecond replies i
     await act(async () => { await markRemoteResourceRead('owner', '', 'group', row.item.display.lastReplyAt!, second); });
     expect(node.querySelector('[data-unread]')?.getAttribute('data-unread')).toBe('false');
     expect(node.querySelector('[data-unread]')?.getAttribute('aria-label')).not.toContain('devices.companions.unread');
+  } finally { act(() => root.unmount()); }
+});
+
+it('shows a neutral count for an unread legacy group row without server unread metadata', async () => {
+  await markRemoteResourceRead('owner', 'mac', 'g-legacy', 10);
+  const row = {
+    key: 'mac:g-legacy', host: { deviceId: 'mac', deviceName: 'Mac' },
+    item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g-legacy' }, revision: '1',
+      display: { title: 'Legacy Group', lastReplyAt: 15 }, links: [] },
+  };
+  const node = document.createElement('div'), root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(BotGroupListRow, { row, online: true, onPress: () => {} })));
+    const button = node.querySelector('[data-unread]');
+    expect(button?.getAttribute('data-unread')).toBe('true');
+    expect(button?.getAttribute('data-unread-count')).toBe('1');
   } finally { act(() => root.unmount()); }
 });

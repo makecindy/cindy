@@ -312,7 +312,19 @@ export class AppShortcutStore {
         }, {
           preserveDefaults: true,
           assertWritable,
-          publishLocked,
+          publishLocked: publishLocked && (async commit => {
+            let failure: { error: unknown } | undefined;
+            await publishLocked(() => {
+              try {
+                commit();
+              } catch (error) {
+                failure = { error };
+                return;
+              }
+              if (!unavailable) reportWritten?.(accepted);
+            });
+            if (failure) throw failure.error;
+          }),
           prepareWrite: (state, patch) => {
             const reservation = this.prepareGlobalShortcuts(
               normalizeAppShortcutOverrides(state.value.overrides, this.options.platform),
@@ -324,7 +336,7 @@ export class AppShortcutStore {
           },
         });
         if (unavailable) throw new ShortcutReservationError();
-        reportWritten?.(accepted);
+        if (!publishLocked) reportWritten?.(accepted);
         return accepted.length > 0;
       },
     };

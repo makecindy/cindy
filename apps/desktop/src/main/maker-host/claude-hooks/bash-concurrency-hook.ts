@@ -12,6 +12,33 @@ import { describeErrorChain } from '../../utils/errorChain.js';
 
 const BASH_TOOL_NAME = 'Bash';
 
+function isHeavyCommand(input: unknown): boolean {
+  const command = (input as { command?: unknown } | null)?.command;
+  if (typeof command !== 'string') return false;
+  const words = command.slice(0, 512).trimStart().split(/\s+/);
+  let i = 0;
+  if (words[0] === 'cd' && words[2] === '&&') i = 3;
+  if (words[i] === 'env') i++;
+  while (/^[A-Za-z_]\w*=/.test(words[i] ?? '')) i++;
+  let program = words[i++]?.split(/[\\/]/).pop() ?? '';
+  if (/^(?:pnpm|npm|yarn|bun|npx)$/.test(program)) {
+    while (i < words.length) {
+      const flag = words[i]!;
+      if (/^(?:--filter|--dir|-C|--workspace)$/.test(flag)) i += 2;
+      else if (/^(?:-w|-r|--recursive|--silent|--filter=.+|run|exec|dlx|--yes|-y)$/.test(flag)) i++;
+      else break;
+    }
+    program = words[i++] ?? '';
+    if (/^(?:build|test|typecheck)(?:$|:)/.test(program)) return true;
+  }
+  if (/^(?:vitest|jest|tsc|esbuild|make|ninja|xcodebuild|pytest)$/.test(program)) return true;
+  const subcommand = words[i] ?? '';
+  if (/^(?:cargo|go|dotnet)$/.test(program)) return /^(?:build|test|check|publish)$/.test(subcommand);
+  return (program === 'playwright' && subcommand === 'test')
+    || (program === 'node' && subcommand === '--test')
+    || (program === 'cmake' && subcommand === '--build');
+}
+
 const PRE_TOOL_USE_TIMEOUT_SEC = 360;
 
 interface ReleaseHookFields {
@@ -82,6 +109,7 @@ export function createBashConcurrencyHooks(
         toolUseId: toolUseID,
         sessionId: scopeId,
         signal: acquireSignal,
+        ...(isHeavyCommand(pre.tool_input) ? { heavy: true } : {}),
         ...(subagentId ? { subagentId } : {}),
       });
       if (queryScope?.signal.aborted || (options.signal.aborted && admission !== 'aborted')) {

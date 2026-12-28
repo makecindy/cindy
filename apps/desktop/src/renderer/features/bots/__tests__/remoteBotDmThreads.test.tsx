@@ -27,10 +27,11 @@ const h = vi.hoisted(() => ({
   pushListeners: new Set<(push: unknown, stamp?: unknown) => void>(),
   relayStatus: null as ((state: { status: 'stopped' | 'connecting' | 'online' }) => void) | null,
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] },
+  t: (key: string) => key,
 }));
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({ t: h.t, i18n: { language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('react-router-dom', () => ({
@@ -116,6 +117,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
+import '../BotDmThreadViews';
 import { useBotDmThreadForMessage } from '../botDmThreadsContext';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
 
@@ -257,10 +259,12 @@ afterEach(() => {
 describe('remote companion private topics', () => {
   it('offers the topic action for user and assistant messages in a writable supported remote chat', async () => {
     render(<RemoteBotSessionView />);
-    expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'assistant-start-topic' })).toBeTruthy();
+    await waitFor(() => {
+      expect(invokeCalls('local-db:bots:dm-thread:list', 'home')).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'user-start-topic' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'assistant-start-topic' })).toBeTruthy();
+    });
     expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1);
-    expect(invokeCalls('local-db:bots:dm-thread:list', 'home')).toHaveLength(1);
     expect(h.localList).not.toHaveBeenCalled();
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localGet).not.toHaveBeenCalled();
@@ -363,6 +367,27 @@ describe('remote companion private topics', () => {
     })));
     expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
     expect(h.localEnsure).not.toHaveBeenCalled();
+  });
+
+  it('opens only the last remote topic when two are clicked before the first is ready', async () => {
+    render(
+      <RightSidebarHostProvider value={{
+        isCollapsed: () => false,
+        setAvailable: vi.fn(),
+        setSessionId: vi.fn(),
+        setWorkdir: vi.fn(),
+      }}>
+        <RemoteBotSessionView />
+      </RightSidebarHostProvider>,
+    );
+    const first = await screen.findByRole('button', { name: 'user-start-topic' });
+    const last = screen.getByRole('button', { name: 'assistant-start-topic' });
+    await act(async () => {
+      first.click();
+      last.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootClientId: 'assistant-root' }));
   });
 
   it('keeps each device topic list and opening target isolated when the route switches devices', async () => {

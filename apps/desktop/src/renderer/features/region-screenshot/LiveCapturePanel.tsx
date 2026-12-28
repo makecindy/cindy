@@ -197,8 +197,19 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
       }
       if (state.active) timer = setTimeout(tick, Math.max(0, frameInterval - (performance.now() - tickStarted)));
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (state.phase === 'ready' || state.phase === 'preparing' || state.phase === 'countdown') {
+        bridge.cancel(token);
+      } else if (state.phase === 'capturing' || state.phase === 'paused') {
+        void finish();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
     timer = setTimeout(tick, 250);
-    return () => { state.active = false; clearTimeout(timer); state.recorder?.dispose(); stopAudio(); };
+    return () => { state.active = false; clearTimeout(timer); window.removeEventListener('keydown', onKeyDown); state.recorder?.dispose(); stopAudio(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

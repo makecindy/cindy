@@ -95,6 +95,7 @@ import { useResyncAgentIslandSettingsAfterLogin } from '@/hooks/useAgentIslandSe
 import {
   getDraft,
   getDraftForOwnerPreferenceSync,
+  applyLocalBuiltinDraftRoute,
   applyPluginEngineDraftRoute,
   applyRemoteDraftModelGroupPreference,
   applyRemoteDraftPluginEnginePreference,
@@ -354,6 +355,7 @@ export function App() {
         thinking,
         markModelChoice,
         selectDraftAgent,
+        selectLocalRoute,
         taskProviderId,
         appDefaultSelection,
         modelGroup,
@@ -386,6 +388,7 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
                 ...(deviceId ? { deviceId } : {}),
               });
             } else {
@@ -393,6 +396,7 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
               });
             }
             if (permissionMode !== undefined) {
@@ -438,6 +442,12 @@ export function App() {
                 isModelEnabled,
               }),
           );
+        } else if (active && selectLocalRoute && !isSecondaryWindow() && !isSidebarWindow()) {
+          applyLocalBuiltinDraftRoute(vendor, {
+            model: resolvedModelId,
+            providerId: resolvedProviderId || null,
+            ...(effort !== undefined ? { effort: effort as Effort } : {}),
+          });
         } else if (active) {
           const patch =
             markModelChoice === false ? patchVendorPrefsPreservingModelChoice : patchVendorPrefs;

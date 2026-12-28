@@ -7,8 +7,10 @@ const mocks = vi.hoisted(() => ({
   input: null as null | { agentMeta: string },
   activeLink: null as null | { botId: string; role?: string; routeKey?: string },
   channelLinks: [] as Array<{ routeKey?: string | null }>,
+  binding: null as null | { channel: string; botContextId: string; userId: string; scopeKey?: string },
   where: vi.fn(),
 }));
+vi.mock('../../binding', () => ({ bindingStore: { findByTarget: () => mocks.binding } }));
 vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), error: vi.fn() }) }));
 vi.mock('drizzle-orm', () => ({
   eq: (column: unknown, value: unknown) => [column, value],
@@ -60,6 +62,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.activeLink = null;
   mocks.channelLinks = [];
+  mocks.binding = null;
   activateImAccountBoundary();
   mocks.origin = { sessionId: 'original' };
   mocks.input = null;
@@ -137,6 +140,56 @@ describe('Feishu notification origins', () => {
     expect(await resolveFeishuReplyInput(im, 'original', input, buddy)).toBeNull();
     mocks.activeLink = null;
     expect(await resolveFeishuReplyInput(im, 'original', input, buddy)).toBeNull();
+    expect(sendNotification).not.toHaveBeenCalled();
+  });
+  it.each([undefined, 'buddy'])('resolves a taken-over desktop direct-root input only while the matching owner DM binding is active (%s)', async (buddy) => {
+    const scopeKey = 'feishu-root:om_root:oc_chat';
+    const input = { im: 'feishu', feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner', scopeKey } };
+    mocks.origin = null;
+    mocks.session = { workingDir: '/tmp/task', status: 'active', source: 'desktop' };
+    mocks.binding = { channel: 'feishu', botContextId: 'cli_bot', userId: 'ou_owner' };
+    expect(await resolveFeishuReplyInput(im, 'desktop-sess-1', input, buddy)).toEqual({ userId: 'ou_owner', scopeKey });
+
+    for (const bad of [
+      null,
+      { channel: 'feishu', botContextId: 'cli_bot', userId: 'ou_owner', scopeKey: 'feishu-topic:om_x:omt_x:oc_chat' },
+      { channel: 'feishu', botContextId: 'cli_other', userId: 'ou_owner' },
+      { channel: 'feishu', botContextId: 'cli_bot', userId: 'ou_other' },
+      { channel: 'telegram', botContextId: 'cli_bot', userId: 'ou_owner' },
+    ]) {
+      mocks.binding = bad;
+      expect(await resolveFeishuReplyInput(im, 'desktop-sess-1', input, buddy)).toBeNull();
+    }
+
+    mocks.binding = { channel: 'feishu', botContextId: 'cli_bot', userId: 'ou_owner' };
+    expect(await resolveFeishuReplyInput(im, 'desktop-sess-1', {
+      im: 'feishu',
+      feishuReply: { botContextId: 'cli_bot', ownerId: 'ou_owner', scopeKey: 'feishu-topic:om_root:omt_topic:oc_chat' },
+    }, buddy)).toBeNull();
+
+    mocks.session = { workingDir: '/tmp/task', status: 'active', source: 'bot' };
+    expect(await resolveFeishuReplyInput(im, 'bot-sess-1', input, buddy)).toBeNull();
+
+    mocks.session = { workingDir: '/tmp/task', status: 'archived', source: 'desktop' };
+    expect(await resolveFeishuReplyInput(im, 'desktop-sess-1', input, buddy)).toBeNull();
+    mocks.session = { workingDir: '/tmp/task', status: 'active', orcaRole: 'worker', source: 'desktop' };
+    expect(await resolveFeishuReplyInput(im, 'desktop-sess-1', input, buddy)).toBeNull();
+    mocks.session = { workingDir: '', status: 'active', source: 'desktop' };
+    expect(await resolveFeishuReplyInput(im, 'desktop-sess-1', input, buddy)).toBeNull();
+
+    mocks.session = {
+      workingDir: '/tmp/task', status: 'active', source: 'feishu',
+      feishuBotAppId: 'cli_bot', feishuOpenId: 'ou_owner',
+    };
+    mocks.binding = null;
+    expect(await resolveFeishuReplyInput(im, 'native-dm', input, buddy)).toBeNull();
+
+    mocks.session = {
+      workingDir: '/tmp/task', status: 'active', source: 'feishu',
+      feishuBotAppId: 'cli_bot', feishuOpenId: scopeKey, imUserId: 'ou_owner',
+    };
+    mocks.binding = { channel: 'feishu', botContextId: 'cli_other', userId: 'ou_other' };
+    expect(await resolveFeishuReplyInput(im, 'taken-over-topic', input, buddy)).toBeNull();
     expect(sendNotification).not.toHaveBeenCalled();
   });
   it('stores the provider receipt and resolves the original session by bot, owner, chat and root', async () => {

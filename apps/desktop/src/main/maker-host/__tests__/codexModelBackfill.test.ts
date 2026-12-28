@@ -88,6 +88,15 @@ describe('maybeBackfillCodexModels', () => {
 });
 
 describe('createCodexModelBackfillCoordinator', () => {
+  it('hands the phase source to the live refresh it starts', async () => {
+    const refreshLive = vi.fn(async () => true);
+    const observePhases = vi.fn();
+    const coordinator = createCodexModelBackfillCoordinator(makeDeps({ refreshLive }));
+
+    await expect(coordinator.request({ observePhases })).resolves.toBe('applied');
+    expect(refreshLive).toHaveBeenCalledExactlyOnceWith(observePhases);
+  });
+
   it('未授权不消费重试额度,授权就绪后仍能补拉', async () => {
     let authed = false;
     const refreshLive = vi.fn(async () => true);
