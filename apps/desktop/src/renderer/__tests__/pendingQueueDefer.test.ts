@@ -617,6 +617,26 @@ describe('renderer input queue facade', () => {
     );
   });
 
+  it.each(['', ' edited'])('keeps literal intent when saving a queued question%s', async (suffix) => {
+    const item = { ...queued('q-literal', '/compact explain this command'), literalText: true as const };
+    const sid = `literal-edit-${Math.random().toString(36).slice(2, 8)}`;
+    makerChatStore.initGlobalListeners();
+    projectionHandler?.(projection(sid, { pendingQueue: [item] }));
+    const saved = await makerChatStore.updateQueueItemContent(sid, item.clientId, {
+      content: {
+        text: item.text + suffix,
+        mentions: [],
+        hasQuotes: false,
+        agentReferences: [],
+        pastedTextRanges: [],
+        slashCommandRanges: [],
+      },
+      files: [],
+    });
+    expect(saved).toBe(true);
+    expect(input.updateContent.mock.calls.at(-1)?.[2]).toMatchObject({ literalText: true });
+  });
+
   it('keeps the voice dictation marker when a queued row is edited', async () => {
     const dictated = { ...queued('q-voice', 'dictated text'), voiceDictation: true as const };
     const typed = queued('q-typed', 'typed text');
@@ -1893,7 +1913,7 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     expect(warningToast).toHaveBeenCalledTimes(1);
   });
 
-  it('persists planModeAtSend on remote outbox messages and restores createOpts.planMode after restart', async () => {
+  it('restores plan mode and literal intent on remote outbox replay after restart', async () => {
     setDataOwnerGeneration('owner-plan');
     resetDesktopRemoteOutboxForTest();
     const persisted = new Map<string, DesktopRemoteOutboxMessageRecord>();
@@ -1914,11 +1934,12 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
     makerChatStore.setSessionRuntime(sid, { planModeEnabled: true });
     remoteInvoke.mockRejectedValue(new Error('[NOT_CONNECTED] offline'));
 
-    await makerChatStore.sendMessage(sid, 'plan only change', MODEL, EFFORT, PERM, WD);
+    await makerChatStore.sendMessage(sid, '/compact explain this command', MODEL, EFFORT, PERM, WD, undefined, undefined, { literalText: true });
     await flushPromises();
 
     const saved = [...persisted.values()].find((r) => r.sessionId === sid);
     expect(saved?.queued.planModeAtSend).toBe(true);
+    expect(saved?.queued.literalText).toBe(true);
 
     const recoveredSid = `${sid}-restarted`;
     const recoveredRecord: DesktopRemoteOutboxMessageRecord = {
@@ -1932,11 +1953,11 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
       },
     };
     remoteProjectsStore.pinSessionOrigin('mac-mini', recoveredSid);
-    const dispatchedCreateOpts: Array<{ planMode?: boolean }> = [];
+    const dispatchedItems: AgentInputQueuedMessage[] = [];
     remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
       if (channel === 'maker:input:enqueue') {
         const item = args[1] as AgentInputQueuedMessage;
-        dispatchedCreateOpts.push({ planMode: item.createOpts?.planMode });
+        dispatchedItems.push(item);
         return projection(recoveredSid, { pendingQueue: [item] });
       }
       return undefined;
@@ -1944,9 +1965,10 @@ describe('annotation burn-in in the renderer send / queue-edit paths', () => {
 
     makerChatStore.rehydratePersistedRemoteOptimisticSend(recoveredRecord);
     await vi.waitFor(() => {
-      expect(dispatchedCreateOpts).toHaveLength(1);
+      expect(dispatchedItems).toHaveLength(1);
     });
-    expect(dispatchedCreateOpts[0]?.planMode).toBe(true);
+    expect(dispatchedItems[0]?.createOpts?.planMode).toBe(true);
+    expect(dispatchedItems[0]?.literalText).toBe(true);
     resetDesktopRemoteOutboxForTest();
   });
 

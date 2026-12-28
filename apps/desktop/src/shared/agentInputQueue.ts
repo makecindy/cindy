@@ -662,7 +662,6 @@ export function updateQueuedMessageContent(
   }
   if (next.voiceDictation === true) merged.voiceDictation = true;
   if (next.literalText === true) merged.literalText = true;
-  else delete merged.literalText;
   const nextMentions = next.mentions ?? entry.mentions;
   if (nextMentions && nextMentions.length > 0) merged.mentions = nextMentions;
   else delete merged.mentions;

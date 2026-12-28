@@ -1554,6 +1554,7 @@ function registerRemoteOptimisticSend(
         workingDir: queued.workingDir,
         attachments: toOutboxAttachments(recoveryFiles ?? queued.chatMessage.retryFiles),
         ...(queued.mentions?.length ? { mentions: queued.mentions } : {}),
+        ...(queued.literalText === true ? { literalText: true as const } : {}),
         ...(queued.chatMessage.quotesEncoded ? { quotesEncoded: true } : {}),
         ...(queued.chatMessage.agentReferences?.length
           ? { agentReferences: queued.chatMessage.agentReferences }
@@ -13034,6 +13035,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
   }
   const files = fromOutboxAttachments(record.queued.attachments);
   const queuedOpts = {
+    ...(record.queued.literalText === true ? { literalText: true } : {}),
     ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
     ...(record.queued.agentReferences
       ? { agentReferences: record.queued.agentReferences as AgentInputReference[] }
@@ -15732,6 +15734,7 @@ function queuedContentProjectionMatches(
     JSON.stringify(stableFiles(accepted.files)) ===
       JSON.stringify(stableFiles(replacement.files)) &&
     JSON.stringify(accepted.mentions ?? []) === JSON.stringify(replacement.mentions ?? []) &&
+    accepted.literalText === replacement.literalText &&
     accepted.chatMessage.quotesEncoded === replacement.chatMessage.quotesEncoded &&
     JSON.stringify(accepted.chatMessage.agentReferences ?? []) ===
       JSON.stringify(replacement.chatMessage.agentReferences ?? []) &&
@@ -15973,6 +15976,7 @@ async function updateQueueItemContent(
     content.mentions,
     {
       ...(queued.vendorOptions ? { vendorOptions: queued.vendorOptions } : {}),
+      ...(queued.literalText === true ? { literalText: true } : {}),
       ...((textUnchanged ? queued.chatMessage.quotesEncoded === true : content.hasQuotes)
         ? { quotesEncoded: true }
         : {}),

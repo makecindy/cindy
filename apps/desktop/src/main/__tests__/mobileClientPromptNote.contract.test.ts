@@ -18,7 +18,8 @@ describe('注入接线(源码级守卫)', () => {
     expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, {');
     expect(source).toContain("force: attachedHandoff.attached, confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local'");
     expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
-    expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
+    expect(source).toContain('const sendPromptNoteOpts = soForReconcile.literalText === true ? { literalText: true } : undefined;');
+    expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sendPromptNoteOpts)');
     expect(source).toContain('content: persistUserMessage.content');
     expect(source).not.toMatch(/content:\s*outgoing/);
   });
@@ -161,7 +162,8 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   it('steer 投递也注入说明,且只进 wire payload', () => {
     const steer = readFileSync(resolve(process.cwd(), 'src/main/maker-ipc/makerSteerTransaction.ts'), 'utf8');
     expect(steer).toContain("isMobileControllerInvoke() || so.fromMobileClient === true");
-    expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
+    expect(steer).toContain('const steerPromptNoteOpts = so.literalText === true ? { literalText: true } : undefined;');
+    expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts)');
     expect(steer).toContain('prependPrivateChatContext(normalized as HandoffWireMessage, steerReplyQuoteNote, sessionId,');
     expect(steer).toContain('prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)');
     expect(steer).toContain("prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");

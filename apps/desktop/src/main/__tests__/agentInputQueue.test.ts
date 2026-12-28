@@ -946,6 +946,12 @@ describe('agentInputQueue', () => {
     expect(updated.voiceDictation).toBe(true);
   });
 
+  it('preserves literal intent when the queue editor omits the flag', () => {
+    const original = queuedMessage(undefined);
+    original.literalText = true;
+    expect(updateQueuedMessageContent(original, queuedMessage(undefined)).literalText).toBe(true);
+  });
+
   it('keeps the dictation marker a queued row already carried', () => {
     const dictated = queuedMessage(undefined);
     dictated.voiceDictation = true;
