@@ -22486,14 +22486,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const modelGroupsSignature = botModelGroupsSignature(selection.chain, groups);
       const currentAgentKind = live?.agentKind ?? dbToMakerEngineKind(row.agentKind);
       const isPluginEngine = currentAgentKind === 'acp';
+      const readOnlyProjectLane = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
       return {
         chain: selection.chain,
         acceptsTaskEffort: botRouteAcceptsTaskEffort(selection.chain, row.pendingModelChoice),
         ...(modelGroupsSignature !== undefined ? { modelGroupsSignature } : {}),
         scheduledModelBaseline: row.scheduledModelBaseline,
         followsCindyDefault: selection.followsCindyDefault,
-        ...(row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey)
-          || row.role === 'channel' && row.routeKey?.startsWith('im:plugin:') ? { localOnly: true } : {}),
+        ...(readOnlyProjectLane || (row.role === 'channel' && row.routeKey?.startsWith('im:plugin:')) ? { localOnly: true } : {}),
+        ...(readOnlyProjectLane ? { readOnlyProjectLane: true } : {}),
         isReadOnlyCopy: () => isShadowedCompanionSession(row, isCompanionShadowed),
         current: {
           agentDeviceId: row.agentDeviceId,
