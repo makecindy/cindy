@@ -904,7 +904,7 @@
       "detailNote": "The agent runs on {{name}}’s computer or another computer {{name}} arranges, using their sign-in and quota. Chat content and files the agent reads pass through {{name}}’s computer and are saved on the computer that runs the session. To use it, choose it in the model list when you start a session.",
       "credentialConsent": {
         "label": "Trust {{name}}",
-        "description": "When on, sessions that use this share no longer ask before reading keys or other sensitive information, just like your own providers. Applies to this computer only.",
+        "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding personal and cross-project memories). Applies to this computer only.",
         "ariaLabel": "Trust {{name}} ({{provider}})",
         "writeFailed": "Could not save the trust setting"
       },
@@ -11419,6 +11419,7 @@
         "heroUsage": "Total uses",
         "heroWeeklyUsage": "Calls in the last 7 days",
         "heroWeeklyUsageExplanation": "Plugin function calls recorded by Cindy across all versions in the last 7 days, including automated and failed calls.",
+        "pendingUpdate": "Version {{value}} has downloaded. This plugin is in use and will update automatically when idle to avoid interruptions.",
         "heroInstalledVersion": "Installed version",
         "heroListedVersion": "Published version",
         "heroLatestUpdate": "Last updated",
@@ -11759,6 +11760,8 @@
         "managingDeviceCaption": "Managing remotely",
         "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
+        "accountReconnect": "Account may need to be reconnected on {{device}}",
+        "accountReconnectInSource": "Account may need to be reconnected in the plugin that provides it on {{device}}",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
         "refresh": "Refresh Plugins",
@@ -19736,7 +19739,7 @@
       "sessionApprovalHint": "Skips further credential confirmations in this session. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
       "trustHint": "Trust {{name}} to skip future prompts",
       "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
-      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustScope": "Also allows local project memory for regular projects (personal memories stay private). Applies to this share on this computer only; turn off anytime in Settings → Providers.",
       "trustAction": "Trust & allow"
     },
     "mediaDownload": {
@@ -20224,6 +20227,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Use Original Text",
     "rateLimited": "Too many voice requests. Wait a moment, then try again.",
+    "localModelUnavailable": "The on-device recognition model is unavailable. Download it again in Voice settings, or turn off “Always recognize on this computer”.",
     "status": {
       "listening": "Voice input",
       "submitting": "Finalizing",
@@ -26130,6 +26134,11 @@
     "noEvents": "No events yet. Create a session and send a message to see the stream."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No request from you covers this step.",
+      "guestNoRequest": "Someone else started this, and their message doesn't say what to do.",
+      "guestMemory": "Someone else wants to read or change your saved memory."
+    },
     "toasts": {
       "googleConnected": "Google connected",
       "codexConnected": "ChatGPT account connected",
