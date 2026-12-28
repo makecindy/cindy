@@ -926,9 +926,9 @@ describe('executeCodexFileRestorePlan', () => {
         await fs.writeFile(await gitInternalPath('info/attributes'), '*.bin filter=evil\n', 'utf8');
         await writeFile('other.bin', 'hostile filter input\n');
 
-        const plainBaseline = await shadowSavepoint('plain-turn-start');
+        const plainBaseline = await shadowSavepoint('turn-start');
         await writeFile('plain.txt', 'plain edited\n');
-        const plainAfterEdit = await shadowSavepoint('plain-after-edit', { baselineCommit: plainBaseline });
+        const plainAfterEdit = await shadowSavepoint('after-edit', { baselineCommit: plainBaseline });
         const plainResult = await executeCodexFileRestorePlan(
           buildPlan([{ commit: plainAfterEdit, baselineCommit: plainBaseline }], currentHead),
           { createRollbackId: () => 'rb-git-config-env-plain' },
