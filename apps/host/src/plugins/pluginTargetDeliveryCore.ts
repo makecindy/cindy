@@ -65,6 +65,7 @@ export interface HostPluginTargetReview {
 
 export interface HostPluginTargetDelivery {
   handle(pluginId: string, payload: unknown, assertAuthorized: () => void, canWrite: () => boolean): Promise<unknown>;
+  assertDelivery(sessionId: string, clientId: string): Promise<void>;
   accepted(sessionId: string, item: AgentInputQueuedMessage, execution: SessionExecutionIdentity): Promise<void>;
   settled(
     sessionId: string,
@@ -221,7 +222,17 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         && (route.modelGroup !== undefined || route.agentDeviceId !== undefined || route.agentKind === 'acp'));
   };
 
+  const assertDelivery = async (sessionId: string, clientId: string) => {
+    const generation = epoch;
+    const guard = () => {
+      if (generation !== epoch) fail('PERMISSION_DENIED');
+    };
+    await scope.run({ guard, queue: ports.queue() }, () => slot.assertQueuedDelivery(sessionId, clientId));
+    guard();
+  };
+
   return {
+    assertDelivery,
     async handle(pluginId, payload, assertAuthorized, canWrite) {
       const request = payload as PluginTargetRequest | null;
       if (!request || (request.kind !== 'send' && request.kind !== 'cancel')) {
@@ -243,12 +254,9 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     },
     async accepted(sessionId, item, execution) {
       const generation = epoch;
-      const guard = () => {
-        if (generation !== epoch) fail('PERMISSION_DENIED');
-      };
       try {
-        await scope.run({ guard, queue: ports.queue() }, () => slot.assertQueuedDelivery(sessionId, item.clientId));
-        guard();
+        await assertDelivery(sessionId, item.clientId);
+        if (generation !== epoch) fail('PERMISSION_DENIED');
       } catch (error) {
         if (generation !== epoch && boundary <= generation)
           heldTerminals.set(item.clientId, { taskId: sessionId, terminal: { ...execution, outcome: 'failed' } });

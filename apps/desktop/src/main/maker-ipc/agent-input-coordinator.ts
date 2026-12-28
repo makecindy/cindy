@@ -495,6 +495,7 @@ export interface AgentInputCoordinatorDeps {
     subscribeAwake(listener: () => void): () => void;
   };
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
+  assertQueuedPluginTargetDelivery?(sessionId: string, clientId: string): Promise<void>;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
   awaitQueuePersistence?: (sessionId: string) => Promise<void>;
@@ -3930,6 +3931,15 @@ export class AgentInputCoordinator {
       opts?.beforeMutation,
       hasTaskActionAuthorization() ? assertTaskActionCurrent : undefined,
     );
+    const pluginGuard = storedItem?.clientId.startsWith('plugin-target:') ? async () => {
+      try {
+        if (!this.deps.assertQueuedPluginTargetDelivery) throw new Error('Plugin delivery unavailable');
+        await this.deps.assertQueuedPluginTargetDelivery(sessionId, storedItem.clientId);
+      } catch (error) {
+        revokedQueuedSteerCode = 'PLUGIN_TARGET_AUTHORIZATION_EXPIRED';
+        throw error;
+      }
+    } : undefined;
     const assertSteerAuthority = async () => {
       try {
         await beforeMutation?.();
@@ -3937,6 +3947,7 @@ export class AgentInputCoordinator {
         authorizationFailed = true;
         throw error;
       }
+      if (pluginGuard) await pluginGuard();
     };
     try {
       if (requiresOrcaReportPersistence(item) && item.durableDelivery) {
@@ -4015,7 +4026,7 @@ export class AgentInputCoordinator {
             throw error;
           }
         } : deliveryGuard,
-        beforeMutation ? assertSteerAuthority : undefined,
+        beforeMutation || pluginGuard ? assertSteerAuthority : undefined,
       );
       const workerInputs = this.deps.workerInputs;
       if (workerInputs && steerVendorTurnGeneration !== null && steerRuntime &&
@@ -4058,9 +4069,10 @@ export class AgentInputCoordinator {
       observation.attempted = true;
       await this.deps.steerToAgent(sessionId, steerMessage, {
         [STEER_HANDOFF_PHASE]: handoffPhase,
-        ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
-          try { await opts.beforeMutation!(); }
+        ...(opts?.beforeMutation || pluginGuard ? { beforeProviderStart: async () => {
+          try { await opts?.beforeMutation?.(); }
           catch (error) { authorizationFailed = true; throw error; }
+          if (pluginGuard) await pluginGuard();
         } } : {}),
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),

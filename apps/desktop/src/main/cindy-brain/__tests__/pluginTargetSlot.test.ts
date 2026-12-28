@@ -846,6 +846,31 @@ describe('plugin target queries and delivery', () => {
     await expect(f.call({ ...f.request, text: 'different' })).rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
     expect(f.send).toHaveBeenCalledOnce();
   });
+  it.each(['v2:', ''])('uses the stored delivery rules for concurrent retries with prefix "%s"', async prefix => {
+    const f = fixture();
+    const queue = { ...f.request, delivery: 'queue' };
+    const steer = { ...f.request, delivery: 'steer' };
+    const result = await f.call(queue);
+    const receipt = receipts.get(key('plugin', f.request.requestKey))!;
+    receipt.hash = receipt.hash!.replace(/^v3:/, prefix);
+    const accepted = { status: 'fulfilled', value: result };
+    const conflict = { status: 'rejected', reason: expect.objectContaining({ code: 'REQUEST_KEY_CONFLICT' }) };
+    expect(await Promise.allSettled([f.call(f.request), f.call(queue), f.call(steer)]))
+      .toEqual([accepted, accepted, conflict]);
+    expect(await Promise.allSettled([f.call(steer), f.call(f.request), f.call(queue)]))
+      .toEqual([conflict, accepted, accepted]);
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it('shares a new reservation only with equivalent steering requests', async () => {
+    const f = fixture();
+    const [first, steer, queue] = await Promise.allSettled([
+      f.call(f.request), f.call({ ...f.request, delivery: 'steer' }), f.call({ ...f.request, delivery: 'queue' }),
+    ]);
+    expect(first.status).toBe('fulfilled');
+    expect(steer).toEqual(first);
+    expect(queue).toMatchObject({ status: 'rejected', reason: { code: 'REQUEST_KEY_CONFLICT' } });
+    expect(f.send).toHaveBeenCalledOnce();
+  });
   it('reports steering and deduplicates an explicit queue retry', async () => {
     const f = fixture();
     f.send.mockResolvedValueOnce('steer');

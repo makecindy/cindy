@@ -64,6 +64,7 @@ export interface HostPluginTaskLifecycleHooks {
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted',
     outputMessageId: string | undefined,
   ): void;
+  assertTargetDelivery?(sessionId: string, clientId: string): Promise<void>;
   onTargetAccepted?(
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -382,6 +383,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onPersistedSendRejected: (id, message, item, recovering) => {
       ctx.scheduleBridge().onPersistedSendRejected(id, message, item, recovering);
       executor.onPersistedSendRejected(id, message);
+    },
+    assertQueuedPluginTargetDelivery: async (id, clientId) => {
+      const hooks = ctx.pluginTaskLifecycle?.();
+      if (!hooks?.assertTargetDelivery) throw new Error('Plugin delivery unavailable');
+      await hooks.assertTargetDelivery(id, clientId);
     },
     getSchedulerRunSignal: undefined,
     onAcceptedQueuedMessage: async (id, item, restoredFromSnapshot) => {

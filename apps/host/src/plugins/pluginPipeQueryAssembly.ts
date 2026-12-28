@@ -1234,6 +1234,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       targetWorktrees.interrupt();
       unbind = ports.tasks?.bind({
         ...dispatch.hooks,
+        assertTargetDelivery: targetDelivery.assertDelivery,
         onTargetAccepted: targetDelivery.accepted,
         onSettled(...args) {
           dispatch.hooks.onSettled(...args);

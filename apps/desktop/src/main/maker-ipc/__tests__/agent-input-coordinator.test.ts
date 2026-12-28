@@ -4488,6 +4488,7 @@ function createHarness(opts?: {
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
   claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
+  assertQueuedPluginTargetDelivery?: AgentInputCoordinatorDeps['assertQueuedPluginTargetDelivery'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   isAwaitingBackgroundTasks?: AgentInputCoordinatorDeps['isAwaitingBackgroundTasks'];
   hasPendingAgentSwitch?: AgentInputCoordinatorDeps['hasPendingAgentSwitch'];
@@ -4670,6 +4671,7 @@ function createHarness(opts?: {
     onUnconfirmedAutoResumeTurn,
     supersedeRetriedUserTurn,
     isTurnRunning: () => running,
+    ...(opts?.assertQueuedPluginTargetDelivery ? { assertQueuedPluginTargetDelivery: opts.assertQueuedPluginTargetDelivery } : {}),
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
     ...(opts?.isAwaitingBackgroundTasks ? { isAwaitingBackgroundTasks: opts.isAwaitingBackgroundTasks } : {}),
     ...(opts?.hasPendingAgentSwitch ? { hasPendingAgentSwitch: opts.hasPendingAgentSwitch } : {}),
@@ -14051,6 +14053,35 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
   }
   const queuedIds = (h: ReturnType<typeof createHarness>) =>
     h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId);
+
+  it.each(['initial', 'mutation', 'provider', 'allowed'])('checks queued plugin authority at %s', async phase => {
+    const clientId = 'plugin-target:queued';
+    let revoked = phase === 'initial';
+    const validate = vi.fn(async () => { if (revoked) throw new Error('PERMISSION_DENIED'); });
+    const { h } = await waitingHarness({
+      supportsSameTurnSteer: () => true,
+      assertQueuedPluginTargetDelivery: validate,
+    });
+    const delivered = vi.fn();
+    h.steerToAgent.mockImplementationOnce(async (_id, _message, opts) => {
+      revoked = phase === 'mutation';
+      await opts?.[MCP_APP_MESSAGE_GUARD]?.();
+      revoked = phase === 'provider';
+      await opts?.beforeProviderStart?.();
+      delivered();
+    });
+    h.coordinator.enqueue(sid, { ...makeItem(clientId, 'queued plugin'), sourcePlugin: { pluginId: 'p', name: 'P' } });
+    await vi.waitFor(() => expect(queuedIds(h)).toEqual([]));
+    expect(validate).toHaveBeenCalledWith(sid, clientId);
+    if (phase === 'initial') expect(h.steerToAgent).not.toHaveBeenCalled();
+    if (phase === 'allowed') expect(delivered).toHaveBeenCalledOnce();
+    else {
+      expect(delivered).not.toHaveBeenCalled();
+      expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId }));
+    }
+    expect(h.coordinator.getProjection(sid).error).toBeNull();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+  });
 
   it('steers eligible arrivals in order across retained inputs without manual intervention', async () => {
     const { h } = await waitingHarness({ supportsSameTurnSteer: () => true });

@@ -97,9 +97,18 @@ const isTarget = (value: unknown): value is PluginTargetRef => {
   return !!target && kinds.includes(target.kind) && typeof target.id === 'string' &&
     target.id.length > 0 && target.id.length <= 4096 && !target.id.includes('\0');
 };
+type TargetReservation =
+  | { previous: PluginTargetReceipt }
+  | { receipt: PluginTargetReceipt; candidate: PluginTargetView };
+
 export class PluginTargetSlot {
   adapter: PluginTargetAdapter | null = null;
-  private inFlight = new Map<string, { hash: string; cancelled: boolean; result?: Promise<unknown> }>();
+  private inFlight = new Map<string, {
+    hash: string;
+    operation: { cancelled: boolean };
+    reservation: Promise<TargetReservation>;
+    result: Promise<unknown>;
+  }>();
   supportsDelegationExecution(): boolean {
     return this.adapter?.delegationReviewAvailable?.() === true;
   }
@@ -180,7 +189,7 @@ export class PluginTargetSlot {
     }
     if (request.kind === 'cancel') {
       const pending = this.inFlight.get(runtimeKey);
-      if (pending) pending.cancelled = true;
+      if (pending) pending.operation.cancelled = true;
       const receipt = await store.cancel(pluginId, request.requestKey);
       authorized();
       if (receipt.taskId) {
@@ -263,12 +272,7 @@ export class PluginTargetSlot {
         .digest('hex');
       const hash = `${defaultsToSteer ? 'v3' : 'v2'}:${fingerprint(contentIdentity(route, delivery))}`;
       const pending = this.inFlight.get(runtimeKey);
-      if (pending) {
-        if (pending.cancelled) return fail('SUPERSEDED');
-        if (pending.hash !== hash) return fail('REQUEST_KEY_CONFLICT');
-        return pending.result!;
-      }
-      const operation = { hash, cancelled: false, result: undefined as Promise<unknown> | undefined };
+      const operation = pending?.operation ?? { cancelled: false };
       const guard = () => {
         authorized();
         if (operation.cancelled) fail('SUPERSEDED');
@@ -289,10 +293,18 @@ export class PluginTargetSlot {
             ...(previous.delegation ? { executionId: previous.id, requestKey: previous.requestKey, target: previous.target } : {}) };
         return fail('DELIVERY_UNCERTAIN');
       };
-      const deliver = async () => {
+      if (pending) {
+        guard();
+        const reservation = await pending.reservation;
+        guard();
+        if ('previous' in reservation) return replay(reservation.previous);
+        if (pending.hash !== hash) return fail('REQUEST_KEY_CONFLICT');
+        return pending.result;
+      }
+      const reserve = async (): Promise<TargetReservation> => {
         const existing = await store.get(pluginId, request.requestKey);
         guard();
-        if (existing) return replay(existing);
+        if (existing) return { previous: existing };
         const candidate = await resolve(target);
         guard();
         const approvalRevision = adapter.approvalRevision(pluginId);
@@ -309,7 +321,18 @@ export class PluginTargetSlot {
         guard();
         const reserved = await store.reserve(receipt);
         guard();
-        if (!reserved) return replay((await store.get(pluginId, request.requestKey))!);
+        if (reserved) return { receipt, candidate };
+        const previous = await store.get(pluginId, request.requestKey);
+        guard();
+        if (!previous) return fail('DELIVERY_UNCERTAIN');
+        return { previous };
+      };
+      const reservation = reserve();
+      const deliver = async () => {
+        const entry = await reservation;
+        guard();
+        if ('previous' in entry) return replay(entry.previous);
+        const { receipt, candidate } = entry;
         const taskId = receipt.taskId!;
         const validateTarget = async () => {
           guard();
@@ -355,9 +378,9 @@ export class PluginTargetSlot {
         return { taskId, accepted: true, delivery: actualDelivery, ...worktreeStatus,
           ...(receipt.delegation ? { executionId: receipt.id, requestKey: receipt.requestKey, target: receipt.target } : {}) };
       };
-      operation.result = deliver().finally(() => this.inFlight.delete(runtimeKey));
-      this.inFlight.set(runtimeKey, operation);
-      return operation.result;
+      const result = deliver().finally(() => this.inFlight.delete(runtimeKey));
+      this.inFlight.set(runtimeKey, { operation, hash, reservation, result });
+      return result;
     });
   }
 }

@@ -966,7 +966,9 @@ test('targets-request queues and steers into a local task once, withdraws on can
   delegate(`json_remove(payload, '$.delegation')`);
   assert.deepEqual(await send('first', 'First note'), first);
   assert.equal((await send('first', 'Edited note')).error?.code, 'REQUEST_KEY_CONFLICT');
-  assert.deepEqual((await send('nudge', 'Also check the logs', { delivery: 'steer' })).data.delivery, 'steer');
+  const nudge = await send('nudge', 'Also check the logs');
+  assert.equal(nudge.data.delivery, 'steer');
+  assert.deepEqual(await send('nudge', 'Also check the logs', { delivery: 'steer' }), nudge);
   assert.equal(live.steerMessages.length, 1);
   const steer = live.steer;
   live.steer = async (...args: Parameters<typeof steer>) => { await steer(...args); f.state.writable = false; };
@@ -977,9 +979,9 @@ test('targets-request queues and steers into a local task once, withdraws on can
   f.state.writable = true;
   const notes = (live.steerMessages.at(-1) as { content: Array<{ type: string; path?: string }> }).content.find(block => block.type === 'file');
   assert.equal(await fs.readFile(notes!.path!, 'utf8'), 'notes');
-  assert.equal((await send('later', 'Later note')).data.delivery, 'queue');
-  assert.equal((await send('queued', 'Queued note')).data.delivery, 'queue');
-  assert.equal((await send('revoked', 'Revoked note')).data.delivery, 'queue');
+  assert.equal((await send('later', 'Later note', { delivery: 'queue' })).data.delivery, 'queue');
+  assert.equal((await send('queued', 'Queued note', { delivery: 'queue' })).data.delivery, 'queue');
+  assert.equal((await send('revoked', 'Revoked note', { delivery: 'queue' })).data.delivery, 'queue');
   assert.deepEqual((await f.call({ kind: 'cancel', requestKey: 'later' })).data, { cancelled: true, runningWorkMayHaveStarted: true });
   assert.deepEqual([(await get('first')).status, (await get('first')).settled], ['accepted', false]);
   f.db.prepare(`UPDATE plugin_task_requests SET payload = json_set(payload, '$.approvalRevision', 'retired')
@@ -1024,7 +1026,7 @@ test('targets-request keeps an accepted queued note behind a real profile hold o
     assert.equal((await send('first', 'First note')).ok, true, cut);
     await waitUntil(() => delivered.length === 1, `${cut}: the first note must start a turn`);
     const live = f.maker.getSession(f.taskId)!;
-    assert.equal((await send('old', 'Old note')).data.delivery, 'queue', cut);
+    assert.equal((await f.call({ kind: 'send', requestKey: 'old', target, text: 'Old note', delivery: 'queue' })).data.delivery, 'queue', cut);
     let fired = 0;
     const handover = () => {
       fired++;
@@ -1109,7 +1111,7 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
     assert.equal((await call({ kind: 'send', requestKey: 'first', target, text: 'First note' })).ok, true, owner);
     await waitUntil(() => sent.length === 1, `${owner}: the first note must start a turn`);
     const live = f.maker.getSession(f.taskId)!;
-    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.delivery, 'queue', owner);
+    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note', delivery: 'queue' })).data.delivery, 'queue', owner);
     const hold = () => {
       f.queue.holdForDesktop(HOLD_MESSAGE);
       f.runtime.pauseForDesktop(HOLD_MESSAGE);
@@ -1153,10 +1155,10 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
     assert.deepEqual(terminal(), cut);
     const read = (await call({ kind: 'get', requestKey: 'old' })).data;
     assert.deepEqual([read.status, read.settled, read.result], ['accepted', true, cut]);
-    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note' })).data.accepted, true);
+    assert.equal((await call({ kind: 'send', requestKey: 'old', target, text: 'Old note', delivery: 'queue' })).data.accepted, true);
     await f.queue.resume(f.taskId);
     assert.deepEqual(delivered(), ['First note']);
-    assert.equal((await call({ kind: 'send', requestKey: 'old-again', target, text: 'Old note' })).data.delivery, 'queue');
+    assert.equal((await call({ kind: 'send', requestKey: 'old-again', target, text: 'Old note', delivery: 'queue' })).data.delivery, 'queue');
     await waitUntil(() => sent.length === 2, 'a new request key must deliver the note');
     f.maker.getSession(f.taskId)!.emit({ type: 'done', data: { status: 'completed' } });
     await waitUntil(() => !f.queue.isTurnRunning(f.taskId), 'the new note must finish');
@@ -1272,7 +1274,7 @@ test('targets-request records a steered note against the turn it actually joined
   assert.equal((await send('first', 'First note')).data.delivery, 'queue');
   await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 1, 'first note must start a turn');
   const live = f.maker.getSession(f.taskId)!;
-  assert.equal((await send('second', 'Second note')).data.delivery, 'queue');
+  assert.equal((await f.call({ kind: 'send', requestKey: 'second', target, text: 'Second note', delivery: 'queue' })).data.delivery, 'queue');
   let validations = 0;
   const joined: unknown[] = [];
   const delivery = await f.queue.pluginTaskQueue().enqueueTarget(f.taskId, 'plugin-target:joined', 'Joined note',
