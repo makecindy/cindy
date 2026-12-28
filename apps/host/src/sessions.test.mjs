@@ -479,13 +479,15 @@ test('Host stores interleaved Claude streams under the correct parents across a 
   assert.notEqual(main, sub);
   assert.equal(emit('text', { text: 'B', isFinal: true }, child), sub);
   emit('tool_use', { toolUseId: 'toolu_read', toolName: 'Read', input: {} }, child);
+  const other = emit('text', { text: 'C' }, { parentUuid: 'toolu_other' });
   assert.equal(emit('text', { text: '1' }), main);
   history.flushAssistantBlock(session.id);
+  assert.equal(history.consumeLastAssistantPersistId(session.id), main);
   await history.drain();
   assert.equal(history.hasFailedWrites(), false);
   const rows = sqlite.prepare("SELECT client_id,content,agent_meta FROM messages WHERE role='assistant' ORDER BY content").all();
   assert.deepEqual(rows.map(row => [row.client_id, row.content, JSON.parse(row.agent_meta)?.parentUuid]),
-    [[main, 'A1', undefined], [sub, 'B', child.parentUuid]]);
+    [[main, 'A1', undefined], [sub, 'B', child.parentUuid], [other, 'C', 'toolu_other']]);
 });
 
 test('Host event history updates and retracts the original rows without duplicate notifications', async t => {

@@ -3980,6 +3980,8 @@ describe('interleaved assistant streams', () => {
     if (first !== 'completed-main') expect(emit(answer, undefined, true)).toBe(main);
     expect(getSessionTextSnapshot(SESSION)?.event.data.text).toBe(answer);
     flushAssistantBlock(SESSION);
+    expect(consumeLastAssistantPersistId(SESSION)).toBe(main);
+    expect(consumeLastTopLevelAssistantPersistId(SESSION)).toBe(main);
     await drainPersistQueue();
     const rows = vi.mocked(createMessage).mock.calls.map(([, body]) => ({
       ...body, sessionId: SESSION, id: body.clientId, createdAt: new Date(body.createdAt!).toISOString(),
@@ -4006,6 +4008,7 @@ describe('interleaved assistant streams', () => {
     const childItem = onAssistantTextEvent(SESSION, item, child);
     expect(childItem).not.toBe(mainItem);
     sealAssistantBlockForLateFinal(SESSION);
+    expect(consumeLastAssistantPersistId(SESSION)).toBe(mainItem);
     const correction = { ...item, text: 'corrected', isFullText: true, isFinal: true };
     expect(onAssistantTextEvent(SESSION, correction, main)).toBe(mainItem);
     resetTurnPersistState(SESSION);

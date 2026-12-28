@@ -3111,6 +3111,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return block.persistId;
   }
 
+  function* assistantStreamsWithMainLast(streams: Map<string, AssistantStream>) {
+    const main = streams.get(MAIN_ASSISTANT);
+    for (const stream of streams.values()) {
+      if (stream !== main) yield stream;
+    }
+    if (main) yield main;
+  }
+
   function flushAssistantBlock(
     sessionId: string,
     agentMetaFallback: AgentMeta | null = null,
@@ -3123,7 +3131,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (stream) flushAssistantBlockInternal(sessionId, stream, agentMetaFallback);
       return;
     }
-    for (const stream of streams.values()) {
+    for (const stream of assistantStreamsWithMainLast(streams)) {
       flushAssistantBlockInternal(sessionId, stream, agentMetaFallback);
     }
   }
@@ -3206,7 +3214,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): void {
     const streams = assistantStreams.get(sessionId);
     if (!streams) return;
-    for (const stream of streams.values()) {
+    for (const stream of assistantStreamsWithMainLast(streams)) {
       const flushed = flushAssistantBlockInternal(sessionId, stream, agentMetaFallback);
       if (!flushed) continue;
       const requestId = flushed.agentMeta?.requestId;
