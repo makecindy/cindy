@@ -19,7 +19,8 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { flushMainLogSync, initLogger } from '../../../desktop/src/main/logger.ts';
 import { createHostProviderConfig } from '../agent/provider-config.ts';
-import { writeModelContextLimit } from '../../../desktop/src/main/maker-host/model-context-limit-store.ts';
+import { readModelCatalogOverrides, writeModelImageInputOverride, writeModelReasoningOverride } from '../../../desktop/src/main/maker-host/model-catalog-override-store.ts';
+import { readModelContextLimit, writeModelContextLimit } from '../../../desktop/src/main/maker-host/model-context-limit-store.ts';
 import { createHostDeferredCodexRestart } from '../agent/codex-deferred-restart.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -392,6 +393,75 @@ test('3. a failed delete restores the key, headers, row and provider order slot'
   assert.equal(f.rows(), rowsBefore);
   assert.deepEqual(readProviderOrder(), orderBefore);
   f.assertNoSecretIn(error);
+});
+
+test('a recreated Host connection uses the current model defaults without a restart', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  const create = () => f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+  await create();
+  const target = { agent: 'codex' as const, providerId: 'fixture-a', modelId: 'fixture-model' };
+  const prefs = () => {
+    const model = getActiveCatalog().providers.find(p => p.id === target.providerId)!.models.codex!.find(m => m.id === target.modelId)!;
+    return [model.supportsImageInput, model.efforts];
+  };
+  const defaults = prefs();
+  const refresh = async () => { await f.config.list(); };
+  await writeModelImageInputOverride([target], true, refresh);
+  await writeModelReasoningOverride([target], 'low-high', refresh);
+  assert.deepEqual(prefs(), [true, ['low', 'high']]);
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', target.providerId), { ok: true });
+  assert.equal(readModelCatalogOverrides().patches['fixture-a:fixture-model'], undefined);
+  await create();
+  assert.deepEqual(prefs(), defaults);
+});
+
+test('deleting a connection resets only its local model preferences, including retired models', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  await f.invoke('maker:provider:custom:create', connection(), { codex: KEY_1 });
+  const providerId = 'fixture-a';
+  const modelId = 'retired:variant';
+  const other = 'fixture-a-extra';
+  const target = { agent: 'codex' as const, providerId, modelId };
+  const targets = [target, { ...target, providerId: other }];
+  const refresh = async () => {};
+  writeModelContextLimit('codex', providerId, modelId, 32000);
+  writeModelContextLimit('pi', providerId, modelId, 16000);
+  writeModelContextLimit('codex', providerId, modelId, 64000, 'remote-machine');
+  writeModelContextLimit('codex', other, modelId, 128000);
+  await writeModelImageInputOverride(targets, false, refresh);
+  await writeModelReasoningOverride(targets, 'low-high', refresh);
+  const before = readModelCatalogOverrides().patches;
+  assert.deepEqual(before[providerId + ':' + modelId]?.perAgent?.codex, { supportsImageInput: false, reasoningOverride: 'low-high' });
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', providerId), { ok: true });
+  assert.equal(readModelContextLimit('codex', providerId, modelId), null);
+  assert.equal(readModelContextLimit('pi', providerId, modelId), null);
+  assert.equal(readModelContextLimit('codex', providerId, modelId, 'remote-machine'), 64000);
+  assert.equal(readModelContextLimit('codex', other, modelId), 128000);
+  const after = readModelCatalogOverrides().patches;
+  assert.equal(after[providerId + ':' + modelId], undefined);
+  assert.deepEqual(after[other + ':' + modelId], before[other + ':' + modelId]);
+});
+
+test('deleting legacy xAI keeps limits a shorter provider can own until that provider is deleted', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  await createCustomProvider(connection({ id: 'xai', name: 'Legacy xAI' }) as never);
+  await f.invoke('maker:provider:custom:create', connection({
+    id: 'custom',
+    runtimes: { codex: { baseUrl: 'https://provider.invalid/v1', models: [{ id: 'xai:fixture', name: 'Fixture' }] } },
+  }), { codex: KEY_1 });
+  writeModelContextLimit('codex', 'custom', 'xai:fixture', 16000);
+  writeModelContextLimit('codex', 'custom:xai', 'retired', 32000);
+  writeModelContextLimit('codex', 'custom', 'xai:kept', 48000);
+  writeModelContextLimit('codex', 'custom:xai', 'fixture-model', 64000);
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', 'xai'), { ok: true });
+  assert.equal(readModelContextLimit('codex', 'custom', 'xai:fixture'), 16000);
+  assert.equal(readModelContextLimit('codex', 'custom:xai', 'retired'), 32000);
+  assert.equal(readModelContextLimit('codex', 'custom', 'xai:kept'), 48000);
+  assert.equal(readModelContextLimit('codex', 'custom:xai', 'fixture-model'), 64000);
+  assert.deepEqual(await f.invoke('maker:provider:custom:delete', 'custom'), { ok: true });
+  for (const model of ['fixture', 'retired', 'kept', 'fixture-model']) {
+    assert.equal(readModelContextLimit('codex', 'custom:xai', model), null);
+  }
 });
 
 test('4. disconnect clears the stored key and keeps the connection', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -456,6 +456,7 @@ export function registerProviderHandlers(
       createCustomProvider: (...args) => createCustomProvider(...args),
       deleteCustomProvider: (...args) => deleteCustomProvider(...args),
       getCustomProvider: (...args) => getCustomProvider(...args),
+      listCustomProviders: () => listCustomProviders(),
       updateCustomProvider: (...args) => updateCustomProvider(...args),
       updateCustomProviderIfUnchanged: (...args) => updateCustomProviderIfUnchanged(...args),
     },

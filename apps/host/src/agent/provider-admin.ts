@@ -18,7 +18,8 @@ import { CustomProviderMigrationHeldError } from '../../../desktop/src/main/make
 import { bindGeminiImageConnection, geminiImageConnectionId } from '../../../desktop/src/main/maker-host/gemini-image-connection.js';
 import { createGenericOAuthService } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createProviderModelFetch } from '../../../desktop/src/main/maker-host/providerModelFetchCore.js';
-import { stageProviderModelCompactionClear } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
+import { stageProviderModelCapabilitiesClear } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
+import { stageProviderContextLimitsClear, stageProviderModelCompactionClear } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { stageProviderDisableOverridesClear } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { stageProviderOrderClear } from '../../../desktop/src/main/maker-host/provider-order-store.js';
 import {
@@ -98,9 +99,9 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
   const admit = () => admitFor(currentCall())();
   const captured = () => admitFor(currentCall(), false);
   const secrets = () => current().config.mutationSecrets;
-  const staged = (stage: (providerId: string) => () => boolean) => (providerId: string) => {
+  const staged = <Args extends unknown[]>(stage: (...args: Args) => () => boolean) => (...args: Args) => {
     admit();
-    const restore = stage(providerId);
+    const restore = stage(...args);
     return () => { admit(); return restore(); };
   };
   const written = (write: () => void): boolean => {
@@ -174,11 +175,14 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     currentOwnerSession: () => getActiveAppSession(),
     stageClearProviderModelPriceOverrides: staged(stageProviderModelPriceOverridesClear),
     broadcastPricingChanged: () => deps.broadcastReferenceModelPricingChanged(),
+    stageClearProviderContextLimits: staged(stageProviderContextLimitsClear),
+    stageClearProviderModelCapabilities: staged(id => stageProviderModelCapabilitiesClear(id)),
     stageClearProviderModelCompaction: staged(stageProviderModelCompactionClear),
   }, {
     store: {
       customProviderExists: id => store.customProviderExists(id),
       getCustomProvider: id => store.getCustomProvider(id),
+      listCustomProviders: () => store.listCustomProviders(),
       createCustomProvider: (config, now) => store.createCustomProvider(config, now, { assertWritable: admit }),
       updateCustomProvider: (id, config, now, options) =>
         store.updateCustomProvider(id, config, now, { ...options, assertWritable: admit }),

@@ -10,7 +10,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
 import { resolveCustomMediaConnection } from '../../cindy-brain/customMediaConnection.js';
 import Database from 'better-sqlite3';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { mkdtemp, mkdir, writeFile, rm, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -150,6 +150,8 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     listProviderIds: () => [],
     setProviderOrder: vi.fn(() => true),
     getProviderOrder: () => [],
+    stageClearProviderContextLimits: vi.fn(() => () => true),
+    stageClearProviderModelCapabilities: vi.fn(() => () => true),
     stageClearProviderOrder: vi.fn(() => () => true),
     listPresets: () => [],
     getModelCatalog: () => BUNDLED_CATALOG,
@@ -1931,6 +1933,418 @@ describe('provider:custom:* CRUD handlers', () => {
     ).rejects.toThrow(/PERMISSION_DENIED.*guard unavailable/);
     expect(deps.storeCustomProviderKey).not.toHaveBeenCalled();
   });
+
+  async function modelDeletionFixture(over: Partial<ProviderHandlerDeps> = {}) {
+    mountDb();
+    const owner = await import('../../ownerContext.js');
+    const limits = await import('../../maker-host/model-context-limit-store.js');
+    const catalog = await import('../../maker-host/model-catalog-override-store.js');
+    const folder = await mkdtemp(join(tmpdir(), 'provider-recreation-'));
+    onTestFinished(() => rm(folder, { recursive: true, force: true }));
+    vi.spyOn(owner, 'ownerScopedPath').mockImplementation((...parts) => join(folder, ...parts));
+    vi.spyOn(owner, 'ownerGeneration').mockReturnValue(1);
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      stageClearProviderContextLimits: limits.stageProviderContextLimitsClear,
+      stageClearProviderModelCapabilities: catalog.stageProviderModelCapabilitiesClear,
+      stageClearProviderModelCompaction: limits.stageProviderModelCompactionClear,
+      ...over,
+    }));
+    return { harness, folder, limits, catalog };
+  }
+
+  it.each(['custom', 'xai'])('deleting %s preserves the other provider context limit', async deleted => {
+    const { harness, limits } = await modelDeletionFixture();
+    const { uniqueCustomProviderId } = await import('../../../renderer/lib/customProviderId.js');
+    const id = uniqueCustomProviderId('Custom', new Set(['xai']));
+    expect(id).toBe('custom');
+    await createCustomProvider({ ...validConfig, id: 'xai', name: 'Legacy xAI' });
+    const other = buildUserProvider((await getCustomProvider('xai'))!);
+    expect(other.id).toBe('custom:xai');
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, {
+      id, name: 'Custom', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://first.example.test/v1', wireProtocol: 'openai-chat', models: [{ id: 'xai:fixture', name: 'Fixture' }] } },
+    })).resolves.toEqual({ ok: true });
+    limits.writeModelContextLimit('codex', other.id, 'meta/llama-4', 32000);
+    limits.writeModelContextLimit('pi', id, 'xai:fixture', 16000);
+    expect(limits.readModelContextLimit('codex', other.id, 'meta/llama-4')).toBe(32000);
+    expect(limits.readModelContextLimit('pi', id, 'xai:fixture')).toBe(16000);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, deleted)).resolves.toEqual({ ok: true });
+    const survivor = deleted === 'custom' ? 'xai' : id;
+    expect(await getCustomProvider(deleted)).toBeNull();
+    expect(await getCustomProvider(survivor)).not.toBeNull();
+    if (survivor === 'xai') expect(limits.readModelContextLimit('codex', other.id, 'meta/llama-4')).toBe(32000);
+    else expect(limits.readModelContextLimit('pi', id, 'xai:fixture')).toBe(16000);
+  });
+
+  it('keeps an ambiguous context limit after the shorter provider retired its model', async () => {
+    const { harness, limits } = await modelDeletionFixture();
+    const runtime = validConfig.runtimes.codex!;
+    const short = { ...validConfig, id: 'custom' };
+    await createCustomProvider({ ...short, runtimes: { codex: {
+      ...runtime, models: [...runtime.models, { id: 'xai:kept', name: 'Kept' }],
+    } } });
+    limits.writeModelContextLimit('codex', 'custom', 'xai:kept', 16000);
+    await customProviderStore.updateCustomProvider('custom', short);
+    expect((await getCustomProvider('custom'))!.runtimes.codex!.models.map(model => model.id)).toEqual(['meta/llama-4']);
+    await createCustomProvider({ ...validConfig, id: 'xai', name: 'Legacy xAI' });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'xai')).resolves.toEqual({ ok: true });
+    expect(limits.readModelContextLimit('codex', 'custom', 'xai:kept')).toBe(16000);
+  });
+
+  it.each([
+    ['custom', 'Pi only'], ['xai', 'Pi only'],
+    ['custom', 'no model list'], ['xai', 'no model list'],
+  ])('deleting %s keeps a retired Codex limit of the other provider (%s)', async (deleted, shape) => {
+    const { harness, limits } = await modelDeletionFixture();
+    const survivor = deleted === 'custom' ? 'xai' : 'custom';
+    const { baseUrl } = validConfig.runtimes.codex!;
+    await createCustomProvider({ ...validConfig, id: survivor, name: survivor });
+    await createCustomProvider({ id: deleted, name: deleted, runtimes: { pi: {
+      baseUrl, wireProtocol: 'openai-chat', models: [{ id: deleted === 'custom' ? 'xai:retired' : 'retired', name: 'Retired' }],
+    } } });
+    if (shape === 'no model list') {
+      raw!.prepare('UPDATE custom_providers SET runtimes = ? WHERE id = ?')
+        .run(JSON.stringify({ codex: { baseUrl } }), survivor);
+    }
+    const [providerId, prefix] = survivor === 'xai' ? ['custom:xai', ''] : ['custom', 'xai:'];
+    for (const model of ['retired', 'meta/llama-4']) limits.writeModelContextLimit('codex', providerId!, prefix + model, 16000);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, deleted)).resolves.toEqual({ ok: true });
+    expect(await getCustomProvider(survivor)).not.toBeNull();
+    for (const model of ['retired', 'meta/llama-4']) {
+      expect(limits.readModelContextLimit('codex', providerId!, prefix + model)).toBe(16000);
+    }
+  });
+
+  it.each([['custom', 'xai'], ['xai', 'custom']])(
+    'keeps shared-prefix limits when deleting %s and clears them once %s is deleted too', async (first, last) => {
+      const { harness, limits } = await modelDeletionFixture();
+      for (const id of ['custom', 'xai', 'custom-2']) await createCustomProvider({ ...validConfig, id, name: id });
+      const agents = ['claude-code', 'codex', 'pi'] as const;
+      for (const agent of agents) {
+        limits.writeModelContextLimit(agent, 'custom:xai', 'shared', 16000);
+        limits.writeModelContextLimit(agent, 'custom', 'plain:variant', 32000);
+        limits.writeModelContextLimit(agent, 'custom-2', 'shared', 64000);
+      }
+      const read = () => agents.map(agent => [
+        limits.readModelContextLimit(agent, 'custom:xai', 'shared'),
+        limits.readModelContextLimit(agent, 'custom', 'plain:variant'),
+        limits.readModelContextLimit(agent, 'custom-2', 'shared'),
+      ]);
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first)).resolves.toEqual({ ok: true });
+      expect(read()).toEqual(agents.map(() => [16000, first === 'custom' ? null : 32000, 64000]));
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, last)).resolves.toEqual({ ok: true });
+      expect(read()).toEqual(agents.map(() => [null, null, 64000]));
+    },
+  );
+
+  it('keeps context limits that a managed catalog provider can own', async () => {
+    const managed = { ...buildUserProvider(validConfig), id: 'custom:team', source: 'organization' as const };
+    const { harness, limits } = await modelDeletionFixture({
+      getModelCatalog: () => ({ ...BUNDLED_CATALOG, providers: [managed] }),
+    });
+    await createCustomProvider({ ...validConfig, id: 'custom' });
+    limits.writeModelContextLimit('codex', 'custom:team', 'meta/llama-4', 16000);
+    limits.writeModelContextLimit('codex', 'custom', 'meta/llama-4', 32000);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'custom')).resolves.toEqual({ ok: true });
+    expect(limits.readModelContextLimit('codex', 'custom:team', 'meta/llama-4')).toBe(16000);
+    expect(limits.readModelContextLimit('codex', 'custom', 'meta/llama-4')).toBeNull();
+  });
+
+  it.each([
+    'recreate', 'rollback', 'concurrent rollback', 'concurrent delete',
+    'read failure after delete', 'read failure after rollback', 'missing file', 'malformed file',
+  ] as const)(
+    'updates the running desktop catalog on provider deletion (%s)', async scenario => {
+      const active = await import('../../maker-host/active-catalog.js');
+      const service = await import('../../maker-host/createDesktopProviderService.js');
+      const store = await import('../../maker-host/model-catalog-override-store.js');
+      const sync = async () => service.syncLocalCatalogOverridesIntoActiveCatalog();
+      const syncOnDeletion = vi.fn(service.syncLocalCatalogOverridesIntoActiveCatalog);
+      const bindings = {
+        stageProviderModelCapabilitiesClear: store.stageProviderModelCapabilitiesClear,
+        syncLocalCatalogOverridesIntoActiveCatalog: syncOnDeletion,
+        refreshCustomProvidersIntoCatalog: service.refreshCustomProvidersIntoCatalog,
+      };
+      const source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+      const wiring: Partial<ProviderHandlerDeps> = {};
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && node.expression.getText(source) === 'registerProviderHandlers') {
+          const options = node.arguments[1]!;
+          if (!ts.isObjectLiteralExpression(options)) return;
+          for (const key of ['refreshCatalog', 'stageClearProviderModelCapabilities'] as const) {
+            const property = options.properties.find(p => p.name?.getText(source) === key);
+            if (!property || !ts.isPropertyAssignment(property)) throw new Error(key);
+            const script = ts.transpileModule(`return ${property.initializer.getText(source)};`, {
+              compilerOptions: { target: ts.ScriptTarget.ES2022 },
+            }).outputText;
+            wiring[key] = new Function(...Object.keys(bindings), script)(...Object.values(bindings));
+          }
+        } else ts.forEachChild(node, visit);
+      };
+      visit(source);
+      const { harness, catalog, folder } = await modelDeletionFixture(wiring);
+      const savedOverrides = active.getLocalCatalogOverridesSnapshot();
+      const savedConfigs = active.getActiveCustomProviderConfigs();
+      onTestFinished(() => {
+        active.setLocalCatalogOverrides(savedOverrides);
+        if (savedConfigs) active.setCustomProviderConfigs([...savedConfigs]);
+        else active.setCustomProviders([]);
+      });
+      await sync();
+      const create = (id: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, {
+        id, name: id, auth: { method: 'apiKey' },
+        runtimes: { pi: { baseUrl: 'https://relay.example.test/v1', wireProtocol: 'openai-chat', models: [{ id: 'fixture-model', name: 'Fixture' }] } },
+      });
+      const first = { agent: 'pi' as const, providerId: 'relay-first', modelId: 'fixture-model' };
+      const other = { ...first, providerId: 'relay-other' };
+      const model = (id: string) => active.getActiveCatalog().providers.find(p => p.id === id)!.models.pi![0]!;
+      const prefs = (id: string) => [model(id).supportsImageInput, model(id).efforts];
+      await create(first.providerId);
+      await create(other.providerId);
+      const defaults = prefs(first.providerId);
+      expect(defaults).not.toEqual([true, ['low', 'high']]);
+      await catalog.writeModelImageInputOverride([first, other], true, sync);
+      await catalog.writeModelReasoningOverride([first, other], 'low-high', sync);
+      expect(prefs(first.providerId)).toEqual([true, ['low', 'high']]);
+      if (scenario.startsWith('read failure') || scenario.endsWith('file')) {
+        const builtIn = { ...first, providerId: 'xai', modelId: 'grok-4' };
+        await catalog.writeModelImageInputOverride([builtIn], true, sync);
+        const before = active.getLocalCatalogOverridesSnapshot();
+        const file = join(folder, 'model-catalog-overrides.json');
+        const missing = scenario === 'missing file';
+        const malformed = scenario === 'malformed file';
+        const denied = vi.fn(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+        syncOnDeletion.mockImplementationOnce((...args) => {
+          if (missing || malformed) {
+            if (missing) fs.unlinkSync(file);
+            else fs.writeFileSync(file, '{"patches":');
+            service.syncLocalCatalogOverridesIntoActiveCatalog(...args);
+            return;
+          }
+          const read = fs.readFileSync;
+          const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((path: fs.PathOrFileDescriptor, opts?: unknown) =>
+            path === file ? denied() : read(path, opts as never)) as typeof fs.readFileSync);
+          try { service.syncLocalCatalogOverridesIntoActiveCatalog(...args); } finally { spy.mockRestore(); }
+        });
+        const rollback = scenario.endsWith('rollback');
+        if (rollback) raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        const deletion = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.providerId);
+        if (rollback) await expect(deletion).rejects.toThrow();
+        else await expect(deletion).resolves.toEqual({ ok: true });
+        const current = active.getLocalCatalogOverridesSnapshot();
+        expect(active.getActiveCatalog().providers.some(p => p.id === first.providerId)).toBe(rollback);
+        if (missing) {
+          expect(current.patches).toEqual({});
+          expect(fs.existsSync(file)).toBe(false);
+          return;
+        }
+        expect(denied).toHaveBeenCalledTimes(malformed ? 0 : 1);
+        const expected = { ...before.patches };
+        if (!rollback) delete expected['relay-first:fixture-model'];
+        expect(current.patches).toEqual(expected);
+        expect(prefs(other.providerId)).toEqual([true, ['low', 'high']]);
+        if (malformed) {
+          expect(readFileSync(file, 'utf8')).toBe('{"patches":');
+          return;
+        }
+        const disk = JSON.parse(readFileSync(file, 'utf8'));
+        expect(disk.patches['xai:grok-4']).toEqual(before.patches['xai:grok-4']);
+        expect(disk.patches['relay-first:fixture-model']).toEqual(rollback ? before.patches['relay-first:fixture-model'] : undefined);
+        const retry = vi.spyOn(fs, 'readFileSync');
+        try {
+          expect(catalog.readModelCatalogOverrides().patches).toEqual(disk.patches);
+          expect(retry.mock.calls.some(([path]) => path === file)).toBe(true);
+        } finally {
+          retry.mockRestore();
+        }
+        await sync();
+        expect(active.getLocalCatalogOverridesSnapshot().patches).toEqual(disk.patches);
+        return;
+      }
+      const remove = customProviderStore.deleteCustomProvider;
+      if (scenario.startsWith('concurrent')) {
+        vi.spyOn(customProviderStore, 'deleteCustomProvider').mockImplementationOnce(async id => {
+          await catalog.writeModelImageInputOverride([other], false, sync);
+          return remove(id);
+        });
+      }
+      if (scenario.endsWith('rollback')) {
+        raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.providerId)).rejects.toThrow();
+        expect(catalog.readModelImageInputOverride(first)).toBe(true);
+        expect(prefs(first.providerId)).toEqual([true, ['low', 'high']]);
+      } else {
+        await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.providerId);
+        expect(catalog.readModelImageInputOverride(first)).toBeNull();
+        await create(first.providerId);
+        expect(prefs(first.providerId)).toEqual(defaults);
+      }
+      expect(prefs(other.providerId)).toEqual([!scenario.startsWith('concurrent'), ['low', 'high']]);
+      expect(active.getLocalCatalogOverridesSnapshot()).toEqual(catalog.readModelCatalogOverrides());
+      if (scenario === 'recreate') {
+        await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, other.providerId);
+        await create(other.providerId);
+        expect(prefs(other.providerId)).toEqual(defaults);
+      }
+    },
+  );
+
+  it('keeps context limits when the provider list cannot be read', async () => {
+    const { harness, limits } = await modelDeletionFixture();
+    await createCustomProvider({ ...validConfig, id: 'custom' });
+    limits.writeModelContextLimit('codex', 'custom', 'retired', 16000);
+    modelRefreshDiagnostics.mockClear();
+    vi.spyOn(customProviderStore, 'listCustomProviders').mockRejectedValueOnce(
+      Object.assign(new Error('private response https://private.invalid/value'), { code: 'secret-code' }),
+    );
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'custom')).resolves.toEqual({ ok: true });
+    expect(await getCustomProvider('custom')).toBeNull();
+    expect(limits.readModelContextLimit('codex', 'custom', 'retired')).toBe(16000);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider', 'provider context limit cleanup skipped',
+      { stage: 'list-custom-providers', code: 'PROVIDER_LIST_UNAVAILABLE' },
+    ]]);
+  });
+
+  it('rolls back only the limits removed by the failed deletion', async () => {
+    const { harness, limits } = await modelDeletionFixture();
+    await createCustomProvider({ ...validConfig, id: 'custom' });
+    await createCustomProvider({ ...validConfig, id: 'xai', name: 'Legacy xAI' });
+    limits.writeModelContextLimit('codex', 'custom', 'retired', 16000);
+    limits.writeModelContextLimit('codex', 'custom:xai', 'retired', 32000);
+    const observed: (number | null)[] = [];
+    vi.spyOn(customProviderStore, 'deleteCustomProvider').mockImplementationOnce(async () => {
+      observed.push(limits.readModelContextLimit('codex', 'custom', 'retired'));
+      observed.push(limits.readModelContextLimit('codex', 'custom:xai', 'retired'));
+      limits.writeModelContextLimit('codex', 'custom:xai', 'retired', null);
+      throw new Error('delete failed');
+    });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'custom')).rejects.toThrow();
+    expect(observed).toEqual([null, 32000]);
+    expect(limits.readModelContextLimit('codex', 'custom', 'retired')).toBe(16000);
+    expect(limits.readModelContextLimit('codex', 'custom:xai', 'retired')).toBeNull();
+  });
+
+  it.each(['model-context-limit-prefs.json', 'model-catalog-overrides.json'])(
+    'restores every preference when writing %s fails', async failing => {
+      const { harness, limits, catalog } = await modelDeletionFixture();
+      const files = await import('../../utils/atomicWriteFile.js');
+      await createCustomProvider({ ...validConfig, id: 'custom' });
+      const target = { agent: 'codex' as const, providerId: 'custom', modelId: 'meta/llama-4' };
+      limits.writeModelContextLimit('codex', 'custom', target.modelId, 16000);
+      limits.writeModelContextLimit('codex', 'openrouter', target.modelId, 32000);
+      const kept = { ...target, providerId: 'openrouter' };
+      await catalog.writeModelImageInputOverride([target, kept], false, async () => {});
+      const rename = files.renameSyncWithRetry;
+      let refused = 0;
+      const spy = vi.spyOn(files, 'renameSyncWithRetry').mockImplementation((from, to, ...rest) => {
+        if (!refused && to.endsWith(failing)) {
+          refused += 1;
+          throw new Error('disk full');
+        }
+        return rename(from, to, ...rest);
+      });
+      onTestFinished(() => spy.mockRestore());
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'custom')).rejects.toThrow();
+      expect(refused).toBe(1);
+      expect(await getCustomProvider('custom')).not.toBeNull();
+      expect(limits.readModelContextLimit('codex', 'custom', target.modelId)).toBe(16000);
+      expect(catalog.readModelImageInputOverride(target)).toBe(false);
+    },
+  );
+
+  it('clears base and engine capabilities for the legacy custom ID without touching other fields or the built-in provider', async () => {
+    const { harness, folder, limits, catalog } = await modelDeletionFixture();
+    await createCustomProvider({ ...validConfig, id: 'xai' });
+    const file = join(folder, 'model-catalog-overrides.json');
+    const custom = 'custom%3Axai:old';
+    const builtIn = { base: { supportsImageInput: true } };
+    const broken = { base: { unknownField: true } };
+    await writeFile(file, JSON.stringify({ version: 1, patches: {
+      [custom]: {
+        base: { name: 'My model', supportsImageInput: true },
+        perAgent: { pi: { supportsStore: false, supportsImageInput: false }, codex: { reasoningOverride: 'omit' } },
+      },
+      'xai:old': builtIn,
+      'custom%3Axai:broken': broken,
+    } }));
+    expect(catalog.readModelCatalogOverrides().patches[custom]?.base?.supportsImageInput).toBe(true);
+    limits.writeModelContextLimit('claude-code', 'custom:xai', 'old', 16000);
+    limits.writeModelContextLimit('claude-code', 'xai', 'old', 32000);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'xai')).resolves.toEqual({ ok: true });
+    expect(catalog.readModelCatalogOverrides().patches[custom]).toEqual({
+      base: { name: 'My model' }, perAgent: { pi: { supportsStore: false } },
+    });
+    expect(JSON.parse(readFileSync(file, 'utf8')).patches).toMatchObject({
+      'xai:old': builtIn, 'custom%3Axai:broken': broken,
+    });
+    expect(limits.readModelContextLimit('claude-code', 'custom:xai', 'old')).toBeNull();
+    expect(limits.readModelContextLimit('claude-code', 'xai', 'old')).toBe(32000);
+  });
+
+  it.each(['context', 'image', 'reasoning', 'different name', 'database failure', 'catalog read failure'])(
+    'isolates model preferences on provider deletion (%s)',
+    async field => {
+      const { harness, folder, limits, catalog } = await modelDeletionFixture();
+      const { applyExistingModelLocalPatch } = await import('../../maker-host/model-plane/localCatalogOverrides.js');
+      const { uniqueCustomProviderId } = await import('../../../renderer/lib/customProviderId.js');
+      const agent = 'pi' as const;
+      const modelId = 'fixture-model';
+      const create = async (name: string, baseUrl: string) => {
+        const id = uniqueCustomProviderId(name, new Set((await listCustomProviders()).map(p => p.id)));
+        await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, {
+          id, name, auth: { method: 'apiKey' },
+          runtimes: { pi: { baseUrl, wireProtocol: 'openai-chat', models: [{ id: modelId, name: 'Fixture' }] } },
+        })).resolves.toEqual({ ok: true });
+        return buildUserProvider((await getCustomProvider(id))!);
+      };
+      const first = await create('Local Relay', 'https://first.example.test/v1');
+      const target = { agent, providerId: first.id, modelId };
+      const refresh = async () => {};
+      limits.writeModelContextLimit(agent, first.id, modelId, 8192);
+      await limits.writeModelCompactionWithRefresh([target], 65, refresh, refresh);
+      await catalog.writeModelImageInputOverride([target], true, refresh);
+      await catalog.writeModelReasoningOverride([target], 'low-high', refresh);
+      const project = (provider: typeof first) => applyExistingModelLocalPatch(
+        provider.id, agent, provider.models.pi![0]!, catalog.readModelCatalogOverrides(),
+      );
+      expect(project(first)).toMatchObject({ supportsImageInput: true, efforts: ['low', 'high'] });
+      expect(limits.readModelContextLimit(agent, first.id, modelId)).toBe(8192);
+      expect(limits.readModelCompactionPct(first.id, modelId)).toBe(65);
+      if (field === 'database failure' || field === 'catalog read failure') {
+        const file = join(folder, 'model-catalog-overrides.json');
+        if (field === 'database failure') {
+          raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        } else {
+          await writeFile(file, '{');
+        }
+        await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.id)).rejects.toThrow();
+        expect(await getCustomProvider(first.id)).not.toBeNull();
+        expect(limits.readModelContextLimit(agent, first.id, modelId)).toBe(8192);
+        expect(limits.readModelCompactionPct(first.id, modelId)).toBe(65);
+        if (field === 'database failure') {
+          expect(project(first)).toMatchObject({ supportsImageInput: true, efforts: ['low', 'high'] });
+        } else {
+          expect(readFileSync(file, 'utf8')).toBe('{');
+        }
+        return;
+      }
+      await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, first.id)).resolves.toEqual({ ok: true });
+      expect(await getCustomProvider(first.id)).toBeNull();
+      expect(limits.readModelCompactionPct(first.id, modelId)).toBeNull();
+      const next = await create(field === 'different name' ? 'New Relay' : 'Local Relay', 'https://second.example.test/v1');
+      expect(next.id === first.id).toBe(field !== 'different name');
+      const base = next.models.pi![0]!;
+      const actual = project(next);
+      if (field === 'context' || field === 'different name')
+        expect(limits.readModelContextLimit(agent, next.id, modelId)).toBeNull();
+      if (field === 'image' || field === 'different name')
+        expect(actual.supportsImageInput).toBe(base.supportsImageInput);
+      if (field === 'reasoning' || field === 'different name')
+        expect(actual.efforts).toEqual(base.efforts);
+    },
+  );
 
   it('creates a valid provider, persists it, refreshes + broadcasts', async () => {
     mountDb();

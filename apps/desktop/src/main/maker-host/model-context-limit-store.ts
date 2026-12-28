@@ -173,6 +173,35 @@ function dropCachedStore(): void {
   store = createStore(() => ownerScopedUserDataPath('model-context-limit-prefs.json'));
 }
 
+export function stageProviderContextLimitsClear(providerId: string, remainingProviderIds: readonly string[]): () => boolean {
+  const otherPrefixes = remainingProviderIds.filter(id => id !== providerId).map(id => id + ':');
+  const file = ownerScopedUserDataPath('model-context-limit-prefs.json');
+  const pinned = createStore(() => file);
+  const limits = { ...pinned.readStrict().limits };
+  const prefixes = (['claude-code', 'codex', 'pi'] as const).map(agent => modelContextLimitKey(agent, providerId, ''));
+  const removed: Record<string, number> = {};
+  for (const [key, value] of Object.entries(limits)) {
+    if (!prefixes.some(prefix => key.startsWith(prefix))) continue;
+    const localId = key.slice(key.indexOf(':') + 1);
+    if (otherPrefixes.some(prefix => localId.startsWith(prefix))) continue;
+    removed[key] = value;
+    delete limits[key];
+  }
+  if (!Object.keys(removed).length) return () => true;
+  pinned.writePatch({ limits });
+  dropCachedStore();
+  return () => {
+    try {
+      pinned.writePatch({ limits: { ...removed, ...pinned.readStrict().limits } });
+      dropCachedStore();
+      return true;
+    } catch {
+      log.warn('restore provider context limits failed');
+      return false;
+    }
+  };
+}
+
 export function stageProviderModelCompactionClear(providerId: string): () => boolean {
   const filePath = ownerScopedUserDataPath('model-context-limit-prefs.json');
   const ownerStore = createStore(() => filePath);
