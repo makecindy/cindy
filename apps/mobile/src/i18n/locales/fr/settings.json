@@ -95,6 +95,11 @@
       "followAppHint": "S'applique à toute l'application avec cet ami. Suit actuellement le fond d'écran de l'application : {{name}}.",
       "companionHint": "S'applique à toute l'application avec cet ami. Choisissez Suivre l'app pour revenir au fond d'écran de l'application."
     },
+    "workerReports": {
+      "title": "Rapports des Workers",
+      "preview": "Aperçu",
+      "oneLine": "Une ligne"
+    },
     "userBubble": {
       "title": "Couleur de mes bulles",
       "presets": "Couleur",

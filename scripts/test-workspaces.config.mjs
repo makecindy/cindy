@@ -542,6 +542,7 @@ export default {
     },
     noCollectableWorkspace('@cindy/embedding-client', 'packages/embedding-client'),
     requiredUnitWorkspace('@cindy/file-browser-core', 'packages/file-browser-core'),
+    requiredUnitWorkspace('@cindy/frontmatter', 'packages/frontmatter'),
     noCollectableWorkspace('@cindy/github-client', 'packages/github-client'),
     noCollectableWorkspace('@cindy/gitlab-client', 'packages/gitlab-client'),
     noCollectableWorkspace('@cindy/heartbeat-client', 'packages/heartbeat-client'),

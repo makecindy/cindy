@@ -56,6 +56,8 @@ export interface GithubHostDeps {
   watchDirectory?: WatchHeadDirectory;
   headChanged?: Parameters<typeof createHostGitWatcher>[0]['publish'];
   statusChanged?: (owner: Stamp, status: PrStatusResult) => void;
+  pullRequestObserved?: Parameters<typeof createHostPullRequestReader>[0]['observed'];
+  pullRequestsInvalidated?: () => void;
   readGhToken?: () => ReturnType<ReturnType<typeof getSharedGhCliTokenSource>['readTokenDetailed']>;
   listGhLogins?: () => Promise<GhCliLoginList | null>;
   readGhTokenForLogin?: (login: string) => Promise<string | null>;
@@ -370,6 +372,8 @@ export function createHostGithubService(deps: GithubHostDeps) {
     readGitlabToken: deps.readGitlabToken,
     captureGitlabCredentialReader: deps.captureGitlabCredentialReader,
     statusChanged: deps.statusChanged,
+    observed: deps.pullRequestObserved,
+    invalidated: deps.pullRequestsInvalidated,
     capture(ctx, github) {
       const op = admit(ctx);
       const generation = github ? appAccessGeneration : null;

@@ -99,6 +99,8 @@ export function createHostPullRequestReader(deps: {
   listGhLogins: () => Promise<GhCliLoginList | null>;
   readGhTokenForLogin: (login: string) => Promise<string | null>;
   statusChanged?(owner: Context['owner'], status: PrStatusResult): void;
+  observed?(query: PrStatusQuery, result: PrStatusResult): void;
+  invalidated?(): void;
 }) {
   const requests = new AsyncLocalStorage<Request>();
   let credentialGeneration = 0;
@@ -308,6 +310,7 @@ export function createHostPullRequestReader(deps: {
           } catch {
             return;
           }
+          deps.observed?.(query, result);
           broadcaster.observe(query, result);
         },
       });
@@ -317,6 +320,12 @@ export function createHostPullRequestReader(deps: {
     statusServices.set(cacheKey, entry);
     if (statusServices.size > 8) statusServices.delete(statusServices.keys().next().value!);
     return entry.service;
+  }
+  function withStatuses<T>(ctx: Context, queries: PrStatusQuery[], refresh: boolean,
+    read: (service: PrStatusService, queries: PrStatusQuery[]) => Promise<T>, allowCredentialRefresh = true) {
+    const hosts = [...new Set(queries.flatMap(q => q.provider === 'gitlab' && q.host ? [q.host] : []))].sort();
+    return run(ctx, queries.some(q => q.provider !== 'gitlab'), hosts, refresh,
+      () => read(statusService(), queries), allowCredentialRefresh);
   }
   const heldJournals = new Map<string, Journal>();
   const read = new GithubReadService(async () => {
@@ -386,6 +395,7 @@ export function createHostPullRequestReader(deps: {
     }
     statusServices.clear();
     repoAccounts.reset();
+    deps.invalidated?.();
   }
   return {
     invalidateStatuses() {
@@ -395,12 +405,16 @@ export function createHostPullRequestReader(deps: {
       invalidateAll(true);
     },
     async statuses(ctx: Context, value: unknown, options: unknown, allowCredentialRefresh = true) {
-      const queries = parsePullRequestQueries(value);
       const refresh = (options as { refresh?: unknown } | null)?.refresh === true;
-      const hosts = [...new Set(queries.flatMap(q => q.provider === 'gitlab' && q.host ? [q.host] : []))].sort();
-      return run(ctx, queries.some(q => q.provider !== 'gitlab'), hosts, refresh, async () =>
-        (await statusService().getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal })).map(withoutPrMetadata), allowCredentialRefresh);
+      return (await withStatuses(ctx, parsePullRequestQueries(value), refresh, (service, queries) =>
+        service.getStatuses(queries, { refresh, waitForFresh: true, signal: ctx.signal }), allowCredentialRefresh)).map(withoutPrMetadata);
     },
+    followed: <Cached extends boolean = false>(
+      ctx: Context, queries: readonly PrStatusQuery[], { refresh = false, cached }: { refresh?: boolean; cached?: Cached },
+    ) => withStatuses(ctx, [...queries], refresh, async (service, wanted) => (cached
+      ? await service.cachedStatuses(wanted)
+      : await service.getStatuses(wanted, { refresh, waitForFresh: true, signal: ctx.signal })) as
+        Cached extends true ? (PrStatusResult | undefined)[] : PrStatusResult[]),
     read(ctx: Context, method: GithubReadMethod, value: unknown) {
       let args: ReturnType<typeof parseGithubReadArgs>;
       try { args = parseGithubReadArgs(value); }

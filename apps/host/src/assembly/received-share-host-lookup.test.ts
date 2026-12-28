@@ -347,7 +347,8 @@ async function startOwnerPeer(
 
 async function setupHarness(
   context: TestContext,
-  options: { injectSession?: boolean; initialPassportId?: string; prepareProfile?: (profile: string) => void } = {},
+  options: { handover?: boolean;
+  injectSession?: boolean; initialPassportId?: string; prepareProfile?: (profile: string) => void } = {},
 ) {
   const t = lifoCleanup(context);
   const priorAppData = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -548,7 +549,7 @@ async function setupHarness(
   let passportId = options.initialPassportId ?? 'guest-passport';
   const services: ProviderDirectoryServices = {
     profileDir: profile,
-    sessionControlAdmission: { profile, current: () => lease },
+    sessionControlAdmission: options.handover === false ? undefined : { profile, current: () => lease },
     taskWriteAdmission: { profileHoldGeneration: () => holdGen },
     account: { authenticated: true, realm: 'global' },
     get accountUser() { return { id: OWNER, passportId }; },
@@ -735,6 +736,15 @@ test('with shareSession injected and without pre-reading directory, direct insig
   await waitFor(() => h.remoteOwnerA.state.aborts === 1, 'owner aborted direct guest run');
   await h.outbound.close('guest-session');
   assert.equal(h.directoryHits, 0);
+});
+
+test('a Host started on its own, with no profile handed over from Desktop, reaches a received share', { timeout: 60_000 }, async t => {
+  const h = await setupHarness(t, { injectSession: true, handover: false });
+  if (!h.trusted) return h.refusesUntrusted();
+  assert.equal((await h.readInsights(SHARE_ID, false)).status.quota, 'ready');
+  await h.outbound.start(h.remoteOwnerA.input(SHARE_ID));
+  assert.equal(h.remoteOwnerA.state.starts, 1);
+  await h.outbound.close('guest-session');
 });
 
 test('session fallback filters out cross-region, non-active, policy-disabled rows and immediately invalidates on account, hold, leave, host swap, and session stop', { timeout: 90_000 }, async t => {
