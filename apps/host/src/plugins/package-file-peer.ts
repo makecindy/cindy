@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { chromium, type Browser, type JSHandle } from 'playwright-core';
+import { hostChromium } from './chromium-loader.js';
+import type { Browser, JSHandle } from 'playwright-core';
 import {
   FILE_PEER_CHANNEL, FILE_PEER_MAX_CONNECTIONS, FILE_PEER_RUNTIME_SOURCE, FILE_PEER_VERSION,
   parseFilePeerRequest, type createFilePeerRuntime, type DesktopIceServer, type PeerAttachment,
@@ -92,7 +93,7 @@ export function createHostPackageFilePeer(options: {
   function browser() {
     if (launch) return launch;
     const pending = (async () => {
-      const instance = await chromium.launch({
+      const instance = await hostChromium().launch({
         headless: true, chromiumSandbox: true, executablePath: options.executablePath, timeout: 10_000,
       });
       try {

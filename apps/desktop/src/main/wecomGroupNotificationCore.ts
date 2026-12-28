@@ -35,7 +35,9 @@ const desktopAccount = {
   isCurrent: isImAccountGenerationCurrent,
 };
 
-export type NotificationGuard = Pick<DomesticImScope, 'assertCurrent' | 'assertDelivery' | 'signal'>;
+export type NotificationGuard = Pick<DomesticImScope, 'assertCurrent' | 'assertDelivery' | 'signal'> & {
+  beforeDispatch?: () => Promise<void>;
+};
 
 interface WebhookBinding {
   webhook: string | null;
@@ -361,10 +363,17 @@ export class WecomGroupNotificationCore implements WecomGroupNotificationPublish
       if (scope && generation !== this.configGeneration) throw new Error('WECOM_GROUP_CONFIG_CHANGED');
     };
     return this.enqueue(async () => {
+      let dispatched = false;
       for (const chunk of splitUtf8(markdown.trim() || 'Cindy 通知')) {
         check();
         if (!this.getState().enabled) throw new Error('WECOM_GROUP_NOTIFICATIONS_DISABLED');
-        await this.send(this.requireStoredUrl(), chunk, scope, check);
+        const url = this.requireStoredUrl();
+        if (!dispatched && scope?.beforeDispatch) {
+          await scope.beforeDispatch();
+          dispatched = true;
+          check();
+        }
+        await this.send(url, chunk, scope, check);
       }
     });
   }

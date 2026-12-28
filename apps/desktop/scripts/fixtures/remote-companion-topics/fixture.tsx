@@ -23,14 +23,16 @@ const chat: Row[] = [
   { id: 'ask-notes', role: 'user', content: '更新说明也写一版。', createdAt: yesterday(7) },
   { id: 'notes', role: 'assistant', content: '初稿写完了，需要的话可以单独讨论措辞。', createdAt: yesterday(6) },
 ];
-const topics = [
+const topics: { id: string; client: string; title: string; updatedAt: string; rows: Row[] }[] = [
   { id: 'topic-notes', client: 'notes', title: '更新说明的初稿', updatedAt: yesterday(1), rows: [
     { id: 'r1', role: 'user', content: '第二段再短一点。', createdAt: yesterday(2) },
     { id: 'r2', role: 'assistant', content: '已改短，只保留改了什么和怎么升级。', createdAt: yesterday(1) },
-  ] as Row[] },
+  ] },
+  ...Array.from({ length: 59 }, (_, index) => ({ id: `topic-${index}`, client: `earlier-${index}`,
+    title: index % 5 === 0 ? `第 ${index + 1} 次周会：把安装包、更新说明和回滚步骤的负责人、截止时间和验证方法逐条核对一遍` : `第 ${index + 1} 次周会`,
+    updatedAt: yesterday((index + 1) * 24 * 60), rows: [] })),
 ];
 const rowsOf = (id: string) => id === 'chat' ? chat : topics.find(topic => topic.id === id)?.rows ?? [];
-const answers = ['好的，已补上：升级失败时先退回上一个安装包，再核对版本号。', '每一步后面都写上当天值班的人。'];
 
 const state = { online: true, snapshot: [] as unknown[] };
 const listeners = new Set<() => void>();
@@ -54,13 +56,6 @@ const projection = (sessionId: string) => ({ sessionId, turnInProgress: false, p
   queueInteractionLocks: [], queueEditLocks: [], queueAbortPending: false, error: null, recovery: null, errorRetryText: null, credentialSwitchWait: null });
 const capabilities = { availableModels: [], permissionModes: [], effortLevels: [], hasFastMode: false };
 
-function receive(sessionId: string, row: Row) {
-  rowsOf(sessionId).push(row);
-  const topic = topics.find(item => item.id === sessionId);
-  if (topic) topic.updatedAt = row.createdAt;
-  emit('remote-push', { deviceId: 'office', channel: 'local-db:messages:created', payload: { sessionId, message: message(sessionId, row) } });
-}
-
 async function invoke(_deviceId: string, channel: string, args: any[]): Promise<unknown> {
   if (!state.online) throw new Error('[DEVICE_OFFLINE] The other computer is offline');
   if (channel === 'maker:remote-resources:get') return {
@@ -72,22 +67,11 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
   if (channel === 'local-db:bots:dm-thread:list') return topics.filter(topic => topic.rows.length).map(topic => ({ sessionId: topic.id,
     rootSessionId: 'chat', rootClientId: topic.client, replyCount: topic.rows.length, lastReplyAt: Date.parse(topic.updatedAt),
     lastAssistantAt: Date.parse(topic.updatedAt), createdAt: 1 }));
-  if (channel === 'local-db:bots:dm-thread:ensure') {
-    const client = args[0].rootClientId as string;
-    topics.push({ id: `topic-${client}`, client, title: '发布清单', updatedAt: new Date().toISOString(), rows: [] });
-    return { ok: true, sessionId: `topic-${client}`, created: true };
-  }
   if (channel === 'local-db:sessions:get') return session(args[0]);
   if (channel === 'local-db:sessions:get-many') return args[0].map(session);
   if (channel === 'local-db:messages:around-client-id') return chat.filter(row => row.id === args[1]).map(row => message('chat', row));
   if (channel === 'local-db:messages:list') return rowsOf(args[0]).map(row => message(args[0], row));
   if (channel === 'maker:input:get-projection') return projection(args[0]);
-  if (channel === 'maker:input:enqueue') {
-    const [sessionId, queued] = args as [string, { clientId: string; text: string }];
-    receive(sessionId, { id: queued.clientId, role: 'user', content: queued.text, createdAt: new Date().toISOString() });
-    setTimeout(() => receive(sessionId, { id: `answer-${queued.clientId}`, role: 'assistant', content: answers.shift() ?? '好的。', createdAt: new Date().toISOString() }), 1500);
-    return projection(sessionId);
-  }
   if (channel === 'maker:get-capabilities') return capabilities;
   if (channel === 'maker:list-agent-skills' || channel === 'maker:list-agent-commands') return { success: true, skills: [], commands: [] };
   if (channel === 'maker:provider:list') return { providers: [] };
@@ -98,6 +82,7 @@ async function invoke(_deviceId: string, channel: string, args: any[]): Promise<
 
 Object.assign(window, {
   __useRemoteBots: () => useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => state.snapshot),
+  __renameTopic: (id: string, title: string) => { topics.find(topic => topic.id === id)!.title = title; },
   __setCompanionOnline: (online: boolean) => {
     state.online = online;
     emit('device-status', { status: 'online', directDataDeviceIds: directDevices() });

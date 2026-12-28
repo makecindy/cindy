@@ -15,7 +15,7 @@ interface FakeWindow {
   documentId: string | null;
   trusted: boolean;
   destroyed: boolean;
-  readonly sent: Array<{ channel: string; payload: unknown }>;
+  readonly sent: Array<{ channel: string; payload: unknown; ownerStamp?: HostIpcOwnerStamp }>;
   cancel(): void;
 }
 
@@ -72,8 +72,8 @@ function createHarness() {
       const win = [...windows.values()].find(candidate => candidate.sender === sender);
       return win && !win.destroyed ? win.documentId : null;
     },
-    sendToWindow: (win, channel, payload) => {
-      win.sent.push({ channel, payload });
+    sendToWindow: (win, channel, payload, ownerStamp) => {
+      win.sent.push({ channel, payload, ...(ownerStamp !== undefined ? { ownerStamp } : {}) });
     },
     watchWindow: (win, onCancel) => {
       watchCallbacks.get(win)?.(onCancel);
@@ -197,6 +197,32 @@ describe('hostPluginConfirmationsCore', () => {
     winA.documentId = 'doc-a';
     expect(h.bridge.handleHostPrompt('plugin-publisher:progress', routed)).toBe(false);
     expect(winA.sent).toHaveLength(2);
+    expect(winB.sent).toEqual([]);
+  });
+
+  it('delivers GitHub release progress only to the original document window with ownerStamp and rejects mismatched frames', () => {
+    const h = createHarness();
+    const winA = h.addWindow('a', 'doc-a');
+    const winB = h.addWindow('b', 'doc-b');
+    const progress = {
+      instanceId: 'install:11111111-1111-1111-1111-111111111111',
+      progress: { phase: 'downloading', loaded: 50, total: 100, percent: 50 },
+    };
+    const routed = { ...progress, document: 'doc-a', streamId: 'stream-1', ownerStamp: h.owner };
+
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', routed)).toBe(true);
+    expect(winA.sent).toEqual([
+      { channel: 'ghosts:github-release:progress', payload: progress, ownerStamp: h.owner },
+    ]);
+
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', progress)).toBe(false);
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', { ...routed, streamId: 'wrong-stream' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', { ...routed, document: 'doc-missing' })).toBe(false);
+    expect(h.bridge.handleHostPrompt('ghosts:github-release:progress', {
+      ...routed,
+      ownerStamp: { dataOwnerId: 'owner-2', ownerGeneration: 3 },
+    })).toBe(false);
+    expect(winA.sent).toHaveLength(1);
     expect(winB.sent).toEqual([]);
   });
 

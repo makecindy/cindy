@@ -1,221 +1,277 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
+import {
+  useRightSidebarCollapsed,
+  useRightSidebarVisibleTabId,
+  useRightSidebarHost,
+} from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
+import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
+import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 import { useWindowShown } from '@/hooks/useWindowVisible';
-import type { Session } from '@/lib/ccAgent.types';
-import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { BotChatIdentity } from './BotSessionContentHeader';
-import { BotDmThreadIndexPanel, BotDmThreadPanel } from './BotDmThreadViews';
-import { isBotDmThreadUnread } from './botDmThreads';
+import { BotDmThreadIndexPanel, type BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
+import type { BotDmThreadPanelState } from './BotDmThreadViews';
+import { useBotDmThreadList } from './botDmThreads';
 import { BotDmThreadsProvider, type BotDmThreadsValue } from './botDmThreadsContext';
-import { BOT_DM_THREAD_PARAM } from './botDmThreadRoute';
-import { botDmThreadReadKey, getBotLastReadAt, subscribeBotReadState } from './botReadState';
-import { hydrateRemoteBotDmTopic, readRemoteBotDmTopicSessions, useRemoteBotDmThreads } from './remoteBotDmThreads';
+import { formatTopicTabTitle, hydrateDmThreadTabState } from './botGroupSidebarSession';
+import {
+  commitRemoteBotDmThreadSession,
+  resolveRemoteBotDmThreadSession,
+  useRemoteBotDmThreadProfile,
+  useRemoteBotDmTopicIndex,
+} from './remoteBotDmThreads';
 import { useThreadPanelResize } from './useThreadPanelResize';
 
-const NO_MENTIONS: readonly ComposerBotMention[] = [];
+const BotDmThreadPanel = lazy(() => import('./BotDmThreadViews').then((module) => ({ default: module.BotDmThreadPanel })));
+const TITLE_LIMIT = 60;
 const NO_THREAD_OPEN_ANIMATION = () => {};
 
-interface OpenTopic {
-  rootSessionId: string;
-  rootClientId: string;
-  sessionId: string | null;
-  phase: 'opening' | 'ready' | 'failed';
-  message?: string;
+async function readRootMessage(rootSessionId: string, rootClientId: string) {
+  const { makerChatStore } = await import('@/lib/makerChatStore');
+  return makerChatStore.getSnapshot(rootSessionId).messages.find((message) => message.clientId === rootClientId);
 }
 
-export function RemoteBotDmThreadHost({ bot, deviceId, deviceName, rootSessionId, online, children }: {
-  bot: BotChatIdentity;
+function topicTitle(text: string | undefined): string {
+  const line = text?.replace(/\s+/g, ' ').trim() ?? '';
+  return line.length > TITLE_LIMIT ? `${line.slice(0, TITLE_LIMIT - 1)}…` : line;
+}
+
+export function RemoteBotDmThreadHost({
+  enabled,
+  deviceId,
+  deviceName,
+  bot,
+  rootSessionId,
+  children,
+}: {
+  enabled: boolean;
   deviceId: string;
-  deviceName: string;
+  deviceName?: string;
+  bot: BotChatIdentity;
   rootSessionId: string;
-  online: boolean;
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const shown = useWindowShown();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const [open, setOpen] = useState<OpenTopic | null>(null);
+  const windowShown = useWindowShown();
+  const focused = useSplitPaneFocus();
+  const rightSidebarHost = useRightSidebarHost();
+  const rightSidebarCollapsed = useRightSidebarCollapsed(rightSidebarHost);
+  const { profile, supported } = useRemoteBotDmThreadProfile(deviceId, bot.id, enabled, rootSessionId);
+  const active = enabled && supported;
+  const useNativeSidebar = Boolean(active && rightSidebarHost && focused);
+  const topicProjections = useMemo(() => (supported && profile ? profile.sessions : []).filter((session) =>
+    session.role === 'thread' && session.status !== 'deleted'
+      && session.threadRoot?.rootSessionId === rootSessionId), [profile, rootSessionId, supported]);
+  const topicSessionIds = useMemo(() => topicProjections.map((session) => session.id).sort(), [topicProjections]);
+  const { threads, unavailable, reload, readVersion } = useBotDmThreadList(
+    bot.id,
+    rootSessionId,
+    topicSessionIds,
+    active && windowShown,
+    deviceId,
+  );
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const projectionsRef = useRef(topicProjections);
+  projectionsRef.current = topicProjections;
+
+  const sidebarBucket = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        useNativeSidebar
+          ? subscribeSidebarTabs((changedId) => {
+              if (changedId === rootSessionId) listener();
+            })
+          : () => {},
+      [rootSessionId, useNativeSidebar],
+    ),
+    () => (useNativeSidebar ? getSidebarTabBucket(rootSessionId) : null),
+    () => null,
+  );
+  const visibleTopicTabId = useRightSidebarVisibleTabId(rightSidebarHost, rootSessionId);
+  const nativeActiveTab = !rightSidebarCollapsed
+    ? sidebarBucket?.tabs.find((tab) => tab.id === (visibleTopicTabId === undefined ? sidebarBucket.activeTabId : visibleTopicTabId))
+    : undefined;
+  const nativeThread = nativeActiveTab?.kind === 'dm-thread' ? hydrateDmThreadTabState(nativeActiveTab.state) : null;
+  const nativeOpenRootClientId = nativeThread && nativeThread.deviceId === deviceId
+    && (!nativeThread.rootSessionId || nativeThread.rootSessionId === rootSessionId)
+    ? nativeThread.rootClientId || null : null;
+
+  const historyAvailable = active && !unavailable;
   const [indexOpen, setIndexOpen] = useState(false);
-  const [readVersion, setReadVersion] = useState(0);
-  const [verified, setVerified] = useState(false);
-  const { data, read, refresh } = useRemoteBotDmThreads({
-    deviceId, botId: bot.id, rootSessionId, online, shown, browsing: indexOpen || open !== null,
-  });
-  const connected = data !== null;
+  const showIndex = historyAvailable && indexOpen;
+  const index = useRemoteBotDmTopicIndex(deviceId, bot.id, rootSessionId, showIndex, threads);
+  const toggleIndex = useCallback(() => {
+    if (useNativeSidebar && rightSidebarHost && !rightSidebarHost.isCollapsed()) {
+      requestRightSidebarVisibility('close', { sessionId: rootSessionId, userInitiated: true });
+    }
+    setIndexOpen(previous => !previous);
+  }, [rightSidebarHost, rootSessionId, useNativeSidebar]);
+  const [open, setOpen] = useState<{ rootClientId: string; state: BotDmThreadPanelState } | null>(null);
+  const threadLayoutRef = useRef<HTMLDivElement>(null);
+  const threadResize = useThreadPanelResize(
+    threadLayoutRef,
+    showIndex ? 'index' : useNativeSidebar ? null : (open?.rootClientId ?? null),
+    NO_THREAD_OPEN_ANIMATION,
+  );
   const attempt = useRef(0);
-  const topicToRestore = useRef(searchParams.get(BOT_DM_THREAD_PARAM));
-  useEffect(() => () => { attempt.current += 1; }, []);
-  useEffect(() => subscribeBotReadState(() => setReadVersion(version => version + 1)), []);
 
-  const setLink = useCallback((sessionId: string | null) => {
-    setSearchParams((params) => {
-      if (params.get(BOT_DM_THREAD_PARAM) === sessionId) return params;
-      const next = new URLSearchParams(params);
-      if (sessionId) next.set(BOT_DM_THREAD_PARAM, sessionId);
-      else next.delete(BOT_DM_THREAD_PARAM);
-      return next;
-    }, { replace: true });
-  }, [setSearchParams]);
+  useEffect(() => {
+    if (!active) {
+      attempt.current += 1;
+      setOpen(null);
+      setIndexOpen(false);
+    }
+    return () => { attempt.current += 1; };
+  }, [active]);
 
-  const openTopic = useCallback((root: Pick<OpenTopic, 'rootSessionId' | 'rootClientId'>, knownSessionId: string | null) => {
+  const openNativeThread = useCallback((rootClientId: string, topic?: BotDmThreadIndexRow) => {
+    void (async () => {
+      const root = topic?.title ? undefined : await readRootMessage(rootSessionId, rootClientId).catch(() => undefined);
+      const existingProjection = projectionsRef.current.find((session) =>
+        session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
+      const knownSessionId = topic?.sessionId ?? threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
+      await settleUserSidebarOpen(openDmThreadTab({
+        botId: bot.id,
+        sidebarSessionId: rootSessionId,
+        rootSessionId,
+        rootClientId,
+        threadSessionId: knownSessionId,
+        title: formatTopicTabTitle(topic?.title || root?.content),
+        deviceId,
+        ...(deviceName ? { deviceName } : {}),
+        botName: bot.name,
+      }));
+    })();
+  }, [bot.id, bot.name, deviceId, deviceName, rootSessionId]);
+
+  const ensure = useCallback((rootClientId: string, topicSessionId?: string) => {
     const request = ++attempt.current;
     const owner = getDataOwnerGeneration();
-    const isCurrent = () => request === attempt.current && isDataOwnerGenerationCurrent(owner);
-    let sessionId = knownSessionId;
-    const show = (phase: OpenTopic['phase'], message?: string) => {
-      if (isCurrent()) setOpen({ rootSessionId: root.rootSessionId, rootClientId: root.rootClientId, sessionId, phase, message });
-    };
-    setIndexOpen(false);
-    setLink(sessionId);
-    show('opening');
+    setOpen({ rootClientId, state: { kind: 'opening' } });
     void (async () => {
-      if (!sessionId) {
-        const result = await window.electronAPI.deviceLink.invoke(deviceId, 'local-db:bots:dm-thread:ensure', [{
-          botId: bot.id, rootSessionId: root.rootSessionId, rootClientId: root.rootClientId,
-        }]) as { ok: true; sessionId: string } | { ok: false; errorCode?: string };
-        if (!isCurrent()) return;
-        if (!result.ok) {
-          show('failed', t(result.errorCode === 'ROOT_UNAVAILABLE' ? 'bots.dmThread.rootUnavailable' : 'bots.dmThread.openFailed'));
-          return;
-        }
-        sessionId = result.sessionId;
+      const root = await readRootMessage(rootSessionId, rootClientId).catch(() => undefined);
+      if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
+      const existingProjection = projectionsRef.current.find((session) =>
+        session.threadRoot?.rootSessionId === rootSessionId && session.threadRoot.rootClientId === rootClientId);
+      const knownSessionId = topicSessionId ?? threadsRef.current.get(rootClientId)?.sessionId ?? existingProjection?.id ?? null;
+      const resolved = await resolveRemoteBotDmThreadSession({
+        deviceId,
+        botId: bot.id,
+        rootSessionId,
+        rootClientId,
+        title: topicTitle(root?.content),
+        knownSessionId,
+        isCurrent: () => request === attempt.current && isDataOwnerGenerationCurrent(owner),
+      }).catch(() => ({ ok: false as const, kind: 'failed' as const }));
+      if (request !== attempt.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!resolved.ok) {
+        setOpen({
+          rootClientId,
+          state: resolved.kind === 'unavailable'
+            ? { kind: 'unavailable' }
+            : {
+                kind: 'failed',
+                message: t(resolved.kind === 'rootUnavailable' ? 'bots.dmThread.rootUnavailable' : 'bots.dmThread.openFailed'),
+              },
+        });
+        return;
       }
-      const topic = (await read(isCurrent))?.topics.find(row => row.sessionId === sessionId
-        && row.rootSessionId === root.rootSessionId && row.rootClientId === root.rootClientId);
-      if (!isCurrent()) return;
-      const ready = topic ? await hydrateRemoteBotDmTopic(deviceId, deviceName, topic.sessionId, rootSessionId, isCurrent) : false;
-      if (!isCurrent()) return;
-      if (ready) { setLink(sessionId); setVerified(true); }
-      show(ready ? 'ready' : 'failed', t('bots.dmThread.openFailed'));
-    })().catch(() => show('failed', t('bots.dmThread.openFailed')));
-  }, [bot.id, deviceId, deviceName, read, rootSessionId, setLink, t]);
+      try {
+        commitRemoteBotDmThreadSession(deviceId, deviceName, resolved.session);
+      } catch {
+        setOpen({ rootClientId, state: { kind: 'failed', message: t('bots.dmThread.openFailed') } });
+        return;
+      }
+      setOpen({ rootClientId, state: { kind: 'ready', sessionId: resolved.session.id } });
+      reload();
+    })();
+  }, [bot.id, deviceId, deviceName, reload, rootSessionId, t]);
 
   const close = useCallback(() => {
     attempt.current += 1;
     setOpen(null);
-    setLink(null);
-    refresh();
-  }, [refresh, setLink]);
+    reload();
+  }, [reload]);
 
-  useEffect(() => {
-    if (online) return;
+  const threadBot = useMemo<BotChatIdentity>(() => ({
+    id: bot.id,
+    ...(bot.templateId ? { templateId: bot.templateId } : {}),
+    ...(bot.deviceId ? { deviceId: bot.deviceId } : {}),
+    ...(bot.deviceName ? { deviceName: bot.deviceName } : {}),
+    name: bot.name,
+    avatar: bot.avatar ?? null,
+    avatarColor: bot.avatarColor ?? null,
+  }), [bot.avatar, bot.avatarColor, bot.deviceId, bot.deviceName, bot.id, bot.name, bot.templateId]);
+
+  const openTopic = useCallback((rootClientId: string, topic?: BotDmThreadIndexRow) => {
     setIndexOpen(false);
-    attempt.current += 1;
-    setOpen(current => {
-      if (current?.phase === 'ready') return current;
-      if (current) topicToRestore.current = current.sessionId;
-      return null;
-    });
-  }, [online]);
+    if (useNativeSidebar) {
+      openNativeThread(rootClientId, topic);
+      return;
+    }
+    if (open?.rootClientId === rootClientId && open.state.kind !== 'failed') return;
+    ensure(rootClientId, topic?.sessionId);
+  }, [ensure, open, openNativeThread, useNativeSidebar]);
 
-  useEffect(() => {
-    if (!data || !topicToRestore.current) return;
-    const topic = data.topics.find(row => row.sessionId === topicToRestore.current);
-    topicToRestore.current = null;
-    if (topic) openTopic(topic, topic.sessionId);
-  }, [data, openTopic]);
-
-  const listed = Boolean(open && data?.topics.some(topic => topic.sessionId === open.sessionId
-    && topic.rootSessionId === open.rootSessionId && topic.rootClientId === open.rootClientId));
-  const readySessionId = open?.phase === 'ready' ? open.sessionId : null;
-  const verifying = useRef<number | null>(null);
-  useEffect(() => { if (!data) setVerified(false); }, [data]);
-  useEffect(() => {
-    const request = attempt.current;
-    if (!data || !listed || !readySessionId || verified || verifying.current === request) return;
-    verifying.current = request;
-    const owner = getDataOwnerGeneration();
-    const isCurrent = () => request === attempt.current && isDataOwnerGenerationCurrent(owner);
-    void hydrateRemoteBotDmTopic(deviceId, deviceName, readySessionId, rootSessionId, isCurrent)
-      .then(ready => { if (ready && isCurrent()) setVerified(true); })
-      .catch(() => undefined)
-      .finally(() => { if (verifying.current === request) verifying.current = null; });
-  }, [data, deviceId, deviceName, listed, readySessionId, rootSessionId, verified]);
-
-  const [details, setDetails] = useState<ReadonlyMap<string, Session> | null>();
-  const readingDetails = useRef<object | null>(null);
-  useEffect(() => () => { readingDetails.current = null; }, [connected, indexOpen]);
-  useEffect(() => {
-    if (!indexOpen || !data || readingDetails.current) return;
-    const request = {};
-    readingDetails.current = request;
-    const owner = getDataOwnerGeneration();
-    const finish = (value: ReadonlyMap<string, Session> | null) => {
-      if (readingDetails.current !== request) return;
-      readingDetails.current = null;
-      if (isDataOwnerGenerationCurrent(owner)) setDetails(previous => value ?? previous ?? null);
-    };
-    void readRemoteBotDmTopicSessions(deviceId, data.topics.map(topic => topic.sessionId),
-      () => readingDetails.current === request && isDataOwnerGenerationCurrent(owner)).then(finish, () => finish(null));
-  }, [data, deviceId, indexOpen]);
-  const toggleIndex = useCallback(() => {
-    setDetails(undefined);
-    setIndexOpen(previous => !previous);
-  }, []);
-
-  const layoutRef = useRef<HTMLDivElement>(null);
-  const showIndex = connected && indexOpen;
-  const resize = useThreadPanelResize(layoutRef, showIndex ? 'index' : (open?.rootClientId ?? null), NO_THREAD_OPEN_ANIMATION);
-  const openRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
-  const openThread = openRootClientId ? data?.threads.get(openRootClientId) : undefined;
-  const openSummary = openThread?.sessionId === open?.sessionId ? openThread : undefined;
-  const value = useMemo<BotDmThreadsValue | null>(() => data && {
+  const value = useMemo<BotDmThreadsValue | null>(() => active ? {
     botId: bot.id,
     botName: bot.name,
-    bot,
+    toggleIndex: historyAvailable ? toggleIndex : undefined,
+    bot: threadBot,
     rootSessionId,
-    threads: data.threads,
-    openRootClientId,
-    toggleIndex,
-    isUnread: thread => getBotLastReadAt(botDmThreadReadKey(thread.sessionId)) !== null && isBotDmThreadUnread(thread),
-    openThread: (rootClientId) => {
-      const current = openRootClientId === rootClientId ? open : null;
-      if (current?.phase === 'opening' || (current?.phase === 'ready' && listed)) { setIndexOpen(false); return; }
-      const known = data.topics.find(topic => topic.rootSessionId === rootSessionId && topic.rootClientId === rootClientId)
-        ?? data.threads.get(rootClientId);
-      openTopic({ rootSessionId, rootClientId }, known?.sessionId ?? (current?.phase === 'failed' ? current.sessionId : null));
-    },
+    threads,
+    openRootClientId: useNativeSidebar ? nativeOpenRootClientId : (open?.rootClientId ?? null),
+    isUnread: () => false,
+    openThread: (rootClientId) => openTopic(rootClientId),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- readVersion re-renders the unread dots
-  }, [bot, data, listed, open, openRootClientId, openTopic, readVersion, rootSessionId, toggleIndex]);
+  } : null, [active, bot.id, bot.name, historyAvailable, nativeOpenRootClientId, open, openTopic, readVersion, rootSessionId, threads, threadBot, toggleIndex, useNativeSidebar]);
+  const openThread = open ? threads.get(open.rootClientId) : undefined;
 
   return (
     <BotDmThreadsProvider value={value}>
-      <div ref={layoutRef} className="flex h-full min-w-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+      <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {active && unavailable && (useNativeSidebar || open?.state.kind !== 'unavailable') && (
+            <p role="status" className="shrink-0 px-5 py-2 text-13 text-[var(--text-secondary)]">
+              {t('bots.dmThread.clientUnavailable')}
+            </p>
+          )}
+          {children}
+        </div>
         {showIndex ? (
           <BotDmThreadIndexPanel
-            resize={resize}
-            onClose={toggleIndex}
-            status={details === undefined ? 'loading' : details === null ? 'failed' : 'ready'}
-            rows={data.topics.flatMap(topic => {
-              const session = details?.get(topic.sessionId);
-              return session ? [{ ...topic, title: session.title, updatedAt: Date.parse(session.updatedAt) }] : [];
-            }).sort((a, b) => b.updatedAt - a.updatedAt)}
-            onOpen={topic => openTopic(topic, topic.sessionId)}
+            rows={index.rows}
+            status={index.status}
+            resize={threadResize}
+            onOpen={topic => openTopic(topic.rootClientId, topic)}
+            onRetry={index.retry}
+            onClose={() => setIndexOpen(false)}
           />
-        ) : open ? (
-          <BotDmThreadPanel
-            key={JSON.stringify([open.rootSessionId, open.rootClientId])}
-            visible={shown}
-            bot={bot}
-            deviceId={deviceId}
-            readOnly={!listed || !verified}
-            rootSessionId={open.rootSessionId}
-            sidebarSessionId={rootSessionId}
-            rootClientId={open.rootClientId}
-            state={open.phase === 'ready' && open.sessionId ? { kind: 'ready', sessionId: open.sessionId }
-              : open.phase === 'failed' ? { kind: 'failed', message: open.message ?? '' } : { kind: 'opening' }}
-            mentions={NO_MENTIONS}
-            lastAssistantAt={openSummary?.lastAssistantAt ?? null}
-            replyCount={openSummary?.replyCount}
-            onRetry={() => openTopic(open, open.sessionId)}
-            onClose={close}
-            resize={resize}
-          />
+        ) : !useNativeSidebar && active && open ? (
+          <Suspense fallback={null}>
+            <BotDmThreadPanel
+              key={JSON.stringify([deviceId, rootSessionId, open.rootClientId])}
+              visible={windowShown}
+              deviceId={deviceId}
+              bot={threadBot}
+              rootSessionId={rootSessionId}
+              sidebarSessionId={rootSessionId}
+              rootClientId={open.rootClientId}
+              state={open.state}
+              mentions={[]}
+              replyCount={openThread?.replyCount}
+              onRetry={() => ensure(open.rootClientId)}
+              onClose={close}
+              resize={threadResize}
+            />
+          </Suspense>
         ) : null}
       </div>
     </BotDmThreadsProvider>

@@ -9,7 +9,10 @@ const h = vi.hoisted(() => ({
   cloud: { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] } as CompanionCloudSnapshot,
   cloudListeners: new Set<() => void>(),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', async importOriginal => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('../companionCloudStore', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
@@ -22,7 +25,6 @@ vi.mock('../companionCloudStore', async () => {
 vi.mock('../botReadState', () => ({ getBotLastReadAt: () => null, markBotRead: vi.fn(),
   getBotLastReadAtMap: () => ({}), seedMissingBotReadState: vi.fn() }));
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
-vi.mock('../RemoteBotDmThreadHost', () => ({ RemoteBotDmThreadHost: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ readOnly }: { readOnly?: boolean }) => <div data-testid="chat" data-readonly={String(!!readOnly)} />,
 }));

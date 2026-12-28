@@ -2355,6 +2355,98 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   });
 
+  it.each((['ask', 'auto', 'bypassPermissions'] as const).flatMap((permissionMode) =>
+    (['input', 'confirm'] as const).flatMap((method) =>
+      [undefined, '{"toolName":"write","input":{"path":"a.txt","content":"xxx', '{"toolName":"write"}', '{"input":{}}']
+        .map((payload) => ({ permissionMode, method, payload }))),
+  ))('denies an unreadable durable Subagent request: $permissionMode/$method/$payload', async ({ permissionMode, method, payload }) => {
+    const run = pendingSubagentRun({}, {}, method);
+    run.tasks[0]!.pendingApproval = {
+      id: 'approval-1', method, title: 'cindy:permission',
+      ...(method === 'input' ? { placeholder: payload } : { message: payload }),
+    };
+    const { control, resolver, review } = await resolveDurableRequest(run, permissionMode);
+    expect(control.mock.calls[0]![3]).toMatchObject(method === 'input'
+      ? { value: 'system-deny:Request unreadable; try a smaller operation.' } : { confirmed: false });
+    expect((control.mock.calls[0]![3] as { value?: string }).value?.length ?? 0).toBeLessThanOrEqual(64);
+    expect(resolver).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask', 'auto', 'bypassPermissions'] as const)('asks the user about a shortened durable Subagent command in %s mode', async (permissionMode) => {
+    const input = { command: '[Content omitted: showing the first 4 of 900000 characters]\necho' };
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName: 'bash', input, inputIncomplete: true }, {}, 'input'), permissionMode,
+    );
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(resolver).toHaveBeenCalledWith(expect.objectContaining({ toolName: 'bash', input }));
+    expect(review).not.toHaveBeenCalled();
+  });
+
+  const readRequests = [
+    ['read', { path: 'notes.txt' }],
+    ['grep', { pattern: 'x', path: 'notes.txt' }],
+    ['find', { pattern: '*', path: 'notes' }],
+    ['ls', { path: 'notes' }],
+    ['bash', { command: 'cat < notes.txt' }],
+    ['powershell', { command: 'Get-Content notes.txt' }],
+  ] as const;
+  const credentialPath = '/fixture-home/.ssh/id_rsa';
+
+  it.each(readRequests.flatMap(([toolName, input]) => [
+    { toolName, input, evidence: 'credential', sent: { resolvedCredentialPaths: [credentialPath] }, reviewed: [credentialPath], status: 'credential-paths' },
+    { toolName, input, evidence: 'missing', sent: {}, reviewed: null, status: 'unverifiable' },
+    { toolName, input, evidence: 'malformed', sent: { resolvedCredentialPaths: credentialPath }, reviewed: null, status: 'unverifiable' },
+  ]))('confirms a durable Subagent $toolName with $evidence read evidence', async ({ toolName, input, sent, reviewed, status }) => {
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName, input, ...sent }, {}, 'input'), 'auto', 'ask',
+    );
+    expect(review).toHaveBeenCalledOnce();
+    const action = review.mock.calls[0]![0].action as { description: string };
+    expect(action).toMatchObject({ kind: 'other', requireConsent: true });
+    expect(JSON.parse(action.description)).toEqual({
+      toolName, input, resolvedCredentialPaths: reviewed, credentialEvidenceStatus: status,
+    });
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+  });
+
+  it.each([
+    ...readRequests.filter(([toolName]) => toolName !== 'bash' && toolName !== 'powershell'),
+    ['bash', { command: 'git status' }],
+  ] as const)('keeps an ordinary durable Subagent %s silent in Auto', async (toolName, input) => {
+    const { control, resolver, review } = await resolveDurableRequest(
+      pendingSubagentRun({ toolName, input, resolvedCredentialPaths: [] }, {}, 'input'), 'auto', 'ask',
+    );
+    expect(control.mock.calls[0]![3]).toMatchObject({ value: 'allow' });
+    expect(review).not.toHaveBeenCalled();
+    expect(resolver).not.toHaveBeenCalled();
+  });
+
+  async function resolveDurableRequest(
+    run: PiSubagentRunStatus,
+    permissionMode: 'ask' | 'auto' | 'bypassPermissions',
+    verdict: 'allow' | 'ask' = 'allow',
+  ) {
+    useFakePollClock();
+    const discovery = deferSubagentDiscovery(run);
+    const control = vi.spyOn(piSubagentRuns, 'controlPiSubagentRuns').mockResolvedValue(1);
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => ({ verdict }));
+    const resolver = vi.fn(async () => ({ kind: 'permission', behavior: 'allow' }) as const);
+    const handle = await new PiAgent(buildDeps({ reviewAutoPermissionAction: review }))
+      .startSession({ ...opts(), permissionMode });
+    handle.setInteractionResolver(resolver);
+    discovery.publish();
+    try {
+      await pollUntil(() => expect(control).toHaveBeenCalled());
+    } finally {
+      discovery.clear();
+      await closeWithoutPolls(handle.close());
+    }
+    return { control, resolver, review };
+  }
+
   it('never answers durable Subagent approvals owned by another runtime', async () => {
     useFakePollClock();
     const run = pendingSubagentRun(
@@ -2999,6 +3091,13 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
           title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
           placeholder: JSON.stringify({ operation: 'snapshot_list', arguments_json: '{}' }) });
         await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledWith('snapshot_list', {}));
+        knobs.onEvent?.({ type: 'extension_ui_request', method: 'input', id: 'github-query',
+          title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
+          placeholder: JSON.stringify({ operation: 'github_info', arguments_json: '{}' }) });
+        await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
+          type: 'extension_ui_response', id: 'github-query',
+          value: expect.stringContaining('cindy-github is installed, enabled and authorized'),
+        })));
       }
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
       request('another-process');

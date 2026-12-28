@@ -8,7 +8,7 @@ import { createPrivateNetwork, createDelegation, generateIdentity, issueCertific
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { resetAgentNetClockOffsets, sharingOriginsPayload, sharingOriginsPolicyValid, type SharingOrigins } from '@cindy/agent-net-protocol';
 import { AgentNetSharingClient } from '../sharingClient.js';
-import { AgentNetSharingTransport } from '../sharingTransport.js';
+import { AgentNetSharingTransport, isAgentNetDelegationExpired, isAgentNetGuestAuthRejection } from '../sharingTransport.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -233,6 +233,60 @@ it('rejects altered receipt shape, mismatched kind and insecure or ambiguous han
     link.replace('/shared-task/', '/provider-share/'), link + '&unexpected=1']) expect(parseAgentNetSharingInvitation(value)).toBeNull();
   expect(parseAgentNetSharingInvitation(link, 'provider-share')).toBeNull();
   expect(() => buildAgentNetSharingInvitation(receipt, 'http://192.168.10.2')).toThrow('SECURE_SHARING_INVITATION_REQUIRED');
+});
+
+it('invalidates cached delegations selectively by grant identity and classifies guest auth and expiry rejections', async () => {
+  const { identity: host, bootstrap } = createPrivateNetwork('Invalidate fixture'), guest = generateIdentity('guest');
+  const scope = { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 };
+  const first = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope, lifetimeMs: 300_000 });
+  const second = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope, lifetimeMs: 360_000 });
+  const third = createDelegation(host, bootstrap.ownerCertificate, { kind: 'shared-task', resourceId: 'task', guest, scope, lifetimeMs: 420_000 });
+  const signer = { identity: guest, sign: async (text: string) => signature(guest.signingPrivateKey, text), random: async () => toBase64Url(new Uint8Array(18).fill(7)) };
+  const issued = [first, second, third];
+  let fetchCalls = 0;
+  const client = new AgentNetSharingClient({
+    base: 'https://relay.example.test', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+    signer, assertCurrent() {}, hash: bytes => bytes, getIdentityCard: async () => issuedCard(),
+    fetch: async () => {
+      const next = issued[Math.min(fetchCalls++, issued.length - 1)]!;
+      return Response.json({ id: next.id, status: 'ready', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, delegation: next });
+    },
+  });
+  const lease = new AgentNetSharingTransport({
+    client, applicant: signer, assertCurrent() {}, verifyCertificate, verifyDelegation,
+    scope: { kind: 'shared-task', resourceId: 'task', networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey,
+      hostDeviceId: host.deviceId, memberId: scope.memberId, guestSubject: scope.guestSubject },
+  });
+  try {
+    await expect(lease.acquire()).resolves.toEqual(first);
+    expect(fetchCalls).toBe(1);
+    lease.invalidate({ id: 'unrelated-grant', expiresAt: first.expiresAt });
+    lease.invalidate({ id: first.id, expiresAt: first.expiresAt + 1 });
+    await expect(lease.acquire()).resolves.toEqual(first);
+    expect(fetchCalls).toBe(1);
+
+    lease.invalidate({ id: first.id, expiresAt: first.expiresAt });
+    await expect(lease.acquire()).resolves.toEqual(second);
+    expect(fetchCalls).toBe(2);
+
+    lease.invalidate();
+    await expect(lease.acquire()).resolves.toEqual(third);
+    expect(fetchCalls).toBe(3);
+
+    for (const code of ['AGENT_NET_UPGRADE_401', 'AGENT_NET_UPGRADE_403', 'AGENT_NET_CLOSED_4401', 'AGENT_NET_CLOSED_4403', 'AGENT_NET_CLOSED_4410', 'GRANT_INVALID']) {
+      expect(isAgentNetGuestAuthRejection(new Error(code))).toBe(true);
+    }
+    for (const code of ['AGENT_NET_UPGRADE_503', 'AGENT_NET_CLOSED_4408', 'AGENT_NET_DELEGATION_EXPIRED', 'NETWORK_DOWN']) {
+      expect(isAgentNetGuestAuthRejection(new Error(code))).toBe(false);
+    }
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_DELEGATION_EXPIRED'))).toBe(true);
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_CLOSED_4408'))).toBe(true);
+    expect(isAgentNetDelegationExpired(new Error('AGENT_NET_UPGRADE_401'))).toBe(false);
+  } finally {
+    lease.close();
+    client.close();
+  }
 });
 
 it.each([60_000, 135_000] as const)('syncs sharing origins on cold start with at most one retry when local clock is %ims fast', async skewMs => {

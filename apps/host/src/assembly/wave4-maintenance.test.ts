@@ -56,6 +56,7 @@ import { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
 const cadence = 'maker:memory:tidy-set-cadence';
 const tidyRun = 'maker:memory:tidy-run';
 const status = 'maker:memory:tidy-status';
+const statusWithRuns = 'maker:memory:tidy-status:v2';
 const policy = 'worktree:get-auto-cleanup-policy';
 const setPolicy = 'worktree:set-auto-cleanup-policy';
 const apply = 'maker:turn-change-set:apply';
@@ -96,6 +97,7 @@ interface FixtureState {
   device?: boolean;
   stream?: string;
   dropStream?: string | null;
+  legacyClient?: boolean;
   deniedStatus?: number | null;
   stop?: AbortController;
   ticket?: string;
@@ -306,6 +308,10 @@ async function fixture(t: TestContext) {
       applyAuthState: () => assert.fail('Unexpected authentication change'),
       fetch: async (target, init) => {
         const targetUrl = String(target);
+        if (state.legacyClient && targetUrl.endsWith('/control/ipc-manifest')) {
+          const manifest = await (await fetch(target, init)).json() as { entries: Array<{ channel: string }> };
+          return Response.json({ ...manifest, entries: manifest.entries.filter(entry => entry.channel !== statusWithRuns) });
+        }
         if (state.dropStream && targetUrl.endsWith(encodeURIComponent(state.dropStream))) {
           const reqHeaders = new Headers(init?.headers);
           reqHeaders.delete('x-cindy-model-connection');
@@ -466,6 +472,27 @@ test('tools, plugin pages, child frames and unendorsed roles cannot change setti
   await assert.rejects(fs.stat(f.tidyFile), { code: 'ENOENT' });
 });
 
+test('run history is served only on the extended status contract', async t => {
+  const f = await fixture(t);
+  const main = f.openWindow('main');
+  const recentRuns = [
+    { trigger: 'scheduled', startedAt: 3, finishedAt: 4, outcome: 'error', reason: 'timeout' },
+    { trigger: 'manual', startedAt: 1, finishedAt: 2, outcome: 'updated' },
+  ];
+  await fs.mkdir(path.dirname(f.tidyFile), { recursive: true });
+  await fs.writeFile(f.tidyFile, JSON.stringify({ version: 1, recentRuns }));
+  assert.deepEqual((await main.send<{ recentRuns: unknown }>(statusWithRuns)).recentRuns, recentRuns);
+  assert.deepEqual((await main.send<{ recentRuns: unknown }>(status)).recentRuns, recentRuns);
+  assert.equal('recentRuns' in await main.send<object>(cadence, ['monthly']), false);
+  f.state.legacyClient = true;
+  const legacy = (await f.connect())('secondary');
+  const legacyStatus = await legacy.send<{ cadence: string }>(status);
+  assert.equal(legacyStatus.cadence, 'monthly');
+  assert.equal('recentRuns' in legacyStatus, false);
+  assert.deepEqual(f.calls, [status, status, cadence, status]);
+  assert.deepEqual((await json<{ recentRuns: unknown }>(f.tidyFile)).recentRuns, recentRuns);
+});
+
 test('only the original registered document can use its own maintenance ticket', async t => {
   const f = await fixture(t);
   const a = f.openWindow('main');
@@ -481,7 +508,7 @@ test('only the original registered document can use its own maintenance ticket',
   await assert.rejects(fs.stat(f.tidyFile), { code: 'ENOENT' });
 });
 
-test('twelve maintenance contracts enforce native-only local rules and reject missing streams, device requests and a held writer', async t => {
+test('maintenance contracts enforce native-only local rules and reject missing streams, device requests and a held writer', async t => {
   const f = await fixture(t);
   const id = await f.seed();
   const a = f.openWindow('main');
@@ -491,7 +518,7 @@ test('twelve maintenance contracts enforce native-only local rules and reject mi
   ];
   const entries = HOST_IPC_FAMILIES['wave4-maintenance'];
   const allChannels = [
-    cadence, tidyRun, status, policy, setPolicy, apply,
+    cadence, tidyRun, status, statusWithRuns, policy, setPolicy, apply,
     recycleList, recycleControl, cleanupIdle, lastResult, migrationStatus, migrationCancel,
   ].sort();
   const writeChannels = new Set([cadence, tidyRun, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
@@ -506,7 +533,7 @@ test('twelve maintenance contracts enforce native-only local rules and reject mi
   }
   await a.send(status);
   for (const [key, args] of commands) {
-    f.state.dropStream = key;
+    f.state.dropStream = key === status ? statusWithRuns : key;
     f.state.deniedStatus = null;
     await assert.rejects(a.send(key, args), key);
     assert.equal(f.state.deniedStatus, 403, key);

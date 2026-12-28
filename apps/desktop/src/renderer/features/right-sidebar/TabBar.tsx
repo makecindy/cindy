@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, MessagesSquare, Bot, FolderTree, Globe, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
+import { Activity, MessagesSquare, Bot, FolderTree, Globe, ImagePlay, Terminal, GitPullRequestArrow, UsersRound, LayoutGrid, ListTodo, Pin, Plus, Puzzle, X, Maximize2, Minimize2, PictureInPicture2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { AddTabDropdown } from './AddTabDropdown';
+import { subscribeRevealSessionTab } from './globalTabs';
 import type { TabCreationMenu } from './lib/useTabCreationMenu';
 import { getTabKind, hydrateTabState, isTabKindDetachable } from './registry';
 import { TAB_GROUP_IDS, tabGroupLabelKey, type TabGroupId } from './tabGroups';
@@ -82,6 +83,7 @@ const KIND_ICON: Record<BuiltinTabKindId, LucideIcon> = {
   'file-browser': FolderTree,
   'web-browser': Globe,
   'mail-preview': Globe,
+  'media-preview': ImagePlay,
   'retired-feature': Puzzle,
   terminal: Terminal,
   review: GitPullRequestArrow,
@@ -103,6 +105,7 @@ const KIND_LABEL_KEY: Record<BuiltinTabKindId, string> = {
   'file-browser': 'rightSidebar.tabs.kinds.fileBrowser',
   'web-browser': 'rightSidebar.tabs.kinds.browser',
   'mail-preview': 'mailReader.title',
+  'media-preview': 'attachmentPreview.open',
   'retired-feature': 'settings.ghosts.retirement.status',
   terminal: 'rightSidebar.tabs.kinds.terminal',
   review: 'rightSidebar.tabs.kinds.review',
@@ -131,7 +134,11 @@ export function labelKeyForTabKind(kind: TabKindId): string {
   );
 }
 
-function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElement | null): void {
+function scrollTabIntoContainerView(
+  container: HTMLElement | null,
+  tab: HTMLElement | null,
+  behavior: ScrollBehavior = 'smooth',
+): void {
   if (!container || !tab) return;
   const containerRect = container.getBoundingClientRect();
   const tabRect = tab.getBoundingClientRect();
@@ -140,14 +147,14 @@ function scrollTabIntoContainerView(container: HTMLElement | null, tab: HTMLElem
   if (tabRect.left < containerRect.left + padding) {
     container.scrollTo({
       left: container.scrollLeft + tabRect.left - containerRect.left - padding,
-      behavior: 'smooth',
+      behavior,
     });
     return;
   }
   if (tabRect.right > containerRect.right - padding) {
     container.scrollTo({
       left: container.scrollLeft + tabRect.right - containerRect.right + padding,
-      behavior: 'smooth',
+      behavior,
     });
   }
 }
@@ -311,17 +318,41 @@ export function TabStrip({
   useEffect(() => {
     const el = tabsScrollRef.current;
     if (!el) return;
-    updateEdgeFade();
+    const frame = requestAnimationFrame(updateEdgeFade);
     el.addEventListener('scroll', updateEdgeFade, { passive: true });
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateEdgeFade) : null;
+    const reveal = (requestedId?: string) => {
+      if (!el.clientWidth || el.scrollWidth <= el.clientWidth) return;
+      const pill = el.querySelector('[data-keep-tab-visible]')?.closest<HTMLElement>('[data-tab-pill]');
+      if (!pill || (requestedId !== undefined && requestedId !== pill.dataset.tabPill)) return;
+      scrollTabIntoContainerView(el, pill, 'instant');
+    };
+    let width = el.clientWidth;
+    let contentWidth = el.scrollWidth;
+    const onResize = () => {
+      const next = el.clientWidth;
+      const nextContentWidth = el.scrollWidth;
+      if (next < width || !width || (next === width && nextContentWidth !== contentWidth)) reveal();
+      width = next;
+      contentWidth = nextContentWidth;
+      updateEdgeFade();
+    };
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
     ro?.observe(el);
+    const tabList = el.lastElementChild;
+    if (tabList) ro?.observe(tabList);
+    const unsubscribe = subscribeRevealSessionTab((target, id) => {
+      if (target === sessionId) reveal(id);
+    });
     return () => {
+      cancelAnimationFrame(frame);
       el.removeEventListener('scroll', updateEdgeFade);
       ro?.disconnect();
+      unsubscribe();
     };
-  }, [updateEdgeFade]);
+  }, [sessionId, updateEdgeFade]);
   useEffect(() => {
-    updateEdgeFade();
+    const frame = requestAnimationFrame(updateEdgeFade);
+    return () => cancelAnimationFrame(frame);
   }, [tabs, updateEdgeFade]);
   const fadeMaskImage =
     edgeFade.left || edgeFade.right

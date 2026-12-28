@@ -5,11 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildPlatformServiceSpec, WINDOWS_TASK_RETRY_EXIT_CODE } from '../service/platformService.js';
 import {
+  buildPlatformServiceSpec,
+  buildWindowsTaskConfig,
+  WINDOWS_TASK_LAUNCHER,
+  WINDOWS_TASK_RETRY_EXIT_CODE,
+} from '../service/platformService.js';
+import { buildRemoteDaemonPaths } from '../paths.js';
+import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
+import {
+  describeWindowsTaskMigrationFailure,
   installPlatformService,
   migrateWindowsDaemonTask,
   uninstallPlatformService,
+  wasWindowsTaskMigrationFailureLogged,
 } from '../service/serviceManager.js';
 import { NativeInputBridge } from '../platform/nativeInputBridge.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
@@ -311,6 +320,219 @@ describe('OS service manager & NativeInputBridge', () => {
     ], { windowsHide: true, env: { ...process.env, TEST_MIGRATION_SCRIPT: spec.unitPath } });
     if (code === 0) await expect(result).resolves.toMatchObject({ stderr: '' });
     else await expect(result).rejects.toMatchObject({ code });
+  });
+
+  it.runIf(process.platform === 'win32')('observes Windows task actions in PowerShell migration without updating mismatched tasks', async () => {
+    const brandSlug = path.basename(tmpRoot);
+    const spec = buildPlatformServiceSpec({
+      platform: 'win32', homeDir: tmpRoot, daemonRoot: tmpRoot,
+      nodeExecutable: process.execPath, brandSlug,
+    });
+    const task = buildWindowsTaskConfig({
+      daemonRoot: tmpRoot, nodeExecutable: process.execPath, brandSlug,
+    });
+    await fs.mkdir(path.dirname(spec.unitPath));
+    await fs.writeFile(spec.unitPath, spec.content);
+    const cases = [
+      { execute: task.nodeExecutable, arguments: task.taskArg, migrated: true },
+      { execute: task.nodeExecutable, arguments: `${task.taskArg} `, migrated: false },
+      { execute: task.previousLauncher, arguments: task.launcherArgs, migrated: true },
+      { execute: task.launcher, arguments: task.launcherArgs, migrated: false },
+      { execute: task.nodeExecutable, arguments: task.taskArg, migrated: true, denyEncoding: true },
+      { execute: task.previousLauncher, arguments: task.launcherArgs, migrated: true, denyEncoding: true },
+    ];
+    for (const item of cases) {
+      if (item.denyEncoding) {
+        await fs.writeFile(spec.unitPath, spec.content.replace(
+          /\[Console\]::OutputEncoding = [^\r\n]+/, "throw 'encoding denied'",
+        ));
+      }
+      const result = await promisify(execFile)('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
+          function New-ScheduledTaskAction { param($Execute, $Argument) [pscustomobject]@{ Execute = $Execute; Arguments = $Argument } }
+          function Get-ScheduledTask {
+            [CmdletBinding()]param($TaskName, $TaskPath)
+            [pscustomobject]@{ TaskName = $TaskName; TaskPath = $TaskPath; Actions = @([pscustomobject]@{ Execute = $env:TEST_ACTION_EXECUTE; Arguments = $env:TEST_ACTION_ARGUMENTS }) }
+          }
+          function Set-ScheduledTask { param($TaskName, $TaskPath, $Action) $global:updated = $true }
+          & $env:TEST_MIGRATION_SCRIPT -MigrateOnly
+          if ($global:updated) { Write-Output 'UPDATED' }
+          exit $LASTEXITCODE
+        `,
+      ], {
+        windowsHide: true,
+        env: {
+          ...process.env,
+          TEST_MIGRATION_SCRIPT: spec.unitPath,
+          TEST_ACTION_EXECUTE: item.execute,
+          TEST_ACTION_ARGUMENTS: item.arguments,
+        },
+      });
+      const lines = result.stdout.trim().split(/\r?\n/);
+      const expectedLines = item.denyEncoding
+        ? [{ state: 'encodingFailed' }]
+        : [{ state: 'single', execute: item.execute, arguments: item.arguments }];
+      const observations = lines.filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+      expect(observations).toEqual(expectedLines);
+      expect(lines.includes('UPDATED')).toBe(item.migrated);
+    }
+  });
+
+  function windowsTaskFor(daemonRoot: string) {
+    const store = new VersionedDaemonStore(daemonRoot);
+    const nodeExecutable = path.join(store.paths.stateDir, 'node.exe');
+    const paths = buildRemoteDaemonPaths(daemonRoot, 'win32');
+    const taskArg = `"${paths.supervisorFile}" supervise --root "${paths.root}"`;
+    return {
+      nodeExecutable,
+      taskArg,
+      previousLauncher: path.win32.join(paths.stateDir, 'cindy-remote-launcher.exe'),
+      launcher: path.win32.join(paths.stateDir, 'cindy-remote-launcher-v2.exe'),
+      launcherArgs: `"${nodeExecutable}" ${taskArg}`,
+    };
+  }
+
+  it('records the Windows task migration outcome from observed task actions', async () => {
+    const sourceDir = path.join(tmpRoot, 'bundle');
+    await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
+    await fs.writeFile(path.join(sourceDir, 'native', 'cindy-remote-launcher.exe'), 'launcher');
+    type Task = ReturnType<typeof windowsTaskFor>;
+    type Observation = { state: 'missing' } | { state: 'unexpected' } | { state: 'single'; execute: string; arguments: string };
+    const run = async (daemonRoot: string, stdout: string) => {
+      await fs.mkdir(path.join(daemonRoot, 'state'), { recursive: true });
+      const runCommand = vi.fn(async () => ({ stdout, stderr: '' }));
+      await migrateWindowsDaemonTask({
+        daemonRoot, release: { version: '0.2.0', sourceDir },
+        authorized: () => true, runCommand,
+      });
+      const log = await fs.readFile(path.join(daemonRoot, 'logs', 'task-migration.log'), 'utf8');
+      const lines = log.trim().split('\n');
+      expect(lines).toHaveLength(1);
+      const record = JSON.parse(lines[0]) as Record<string, unknown>;
+      expect(Object.keys(record)).toEqual(['stage', 'code']);
+      expect(log).not.toContain(daemonRoot);
+      return { log, record };
+    };
+    const actionCases: Array<{ observe: (task: Task) => Observation; code: string }> = [
+      { observe: task => ({ state: 'single', execute: task.nodeExecutable, arguments: task.taskArg }), code: 'MIGRATED_LEGACY_NODE' },
+      { observe: task => ({ state: 'single', execute: task.previousLauncher, arguments: task.launcherArgs }), code: 'MIGRATED_PREVIOUS_LAUNCHER' },
+      { observe: task => ({ state: 'single', execute: task.launcher, arguments: task.launcherArgs }), code: 'TASK_CURRENT' },
+      { observe: task => ({ state: 'single', execute: task.nodeExecutable, arguments: `${task.taskArg} ` }), code: 'TASK_UNEXPECTED' },
+      { observe: task => ({ state: 'single', execute: task.previousLauncher, arguments: task.taskArg }), code: 'TASK_UNEXPECTED' },
+      { observe: task => ({ state: 'single', execute: task.launcher, arguments: `${task.launcherArgs} ` }), code: 'TASK_UNEXPECTED' },
+      { observe: task => ({ state: 'single', execute: task.launcher.toUpperCase(), arguments: task.launcherArgs }), code: 'TASK_CURRENT' },
+      { observe: task => ({ state: 'single', execute: 'constructor', arguments: task.launcherArgs }), code: 'TASK_UNEXPECTED' },
+      { observe: () => ({ state: 'unexpected' }), code: 'TASK_UNEXPECTED' },
+      { observe: () => ({ state: 'missing' }), code: 'TASK_MISSING' },
+    ];
+    for (const [index, { observe, code }] of actionCases.entries()) {
+      const daemonRoot = path.join(tmpRoot, `action-${index}`);
+      const observation = observe(windowsTaskFor(daemonRoot));
+      const { log, record } = await run(daemonRoot, `${index === 0 ? 'banner\r\n' : ''}${JSON.stringify(observation)}\r\n`);
+      expect(record).toEqual({ stage: 'result', code });
+      if (observation.state === 'single') {
+        expect(log).not.toContain(observation.execute);
+        expect(log).not.toContain(observation.arguments);
+      }
+    }
+    const rawCases: Array<[string, string]> = [
+      ['', 'UNKNOWN'],
+      ['not json\n', 'UNKNOWN'],
+      ['{"state":"encodingFailed"}\n', 'OUTPUT_ENCODING_FAILED'],
+      ['constructor\n', 'UNKNOWN'],
+      ['__proto__\n', 'UNKNOWN'],
+      ['toString\n', 'UNKNOWN'],
+      ['MIGRATED_LEGACY_NODE\n', 'UNKNOWN'],
+      ['{"state":"constructor"}\n', 'UNKNOWN'],
+      ['{"state":"single","execute":1,"arguments":"x"}\n', 'UNKNOWN'],
+      ['[]\n', 'UNKNOWN'],
+    ];
+    for (const [index, [stdout, code]] of rawCases.entries()) {
+      const daemonRoot = path.join(tmpRoot, `raw-${index}`);
+      const { record } = await run(daemonRoot, stdout);
+      expect(record).toEqual({ stage: 'result', code });
+    }
+  });
+
+  it.each([
+    ['writeFile', 'script'],
+    ['rename', 'registration'],
+    ['rm', 'cleanup'],
+  ] as const)('identifies migration script %s failures without exposing paths', async (operation, stage) => {
+    const state = path.join(tmpRoot, 'state');
+    await fs.mkdir(state);
+    await fs.writeFile(path.join(state, WINDOWS_TASK_LAUNCHER), 'launcher');
+    const denied = Object.assign(new Error(tmpRoot), { code: 'EACCES' });
+    const runCommand = vi.fn(async () => ({ stdout: '', stderr: '' }));
+    const failure = vi.spyOn(fs, operation).mockRejectedValueOnce(denied);
+    try {
+      await expect(migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir: tmpRoot },
+        authorized: () => true, runCommand,
+      })).rejects.toBe(denied);
+    } finally {
+      failure.mockRestore();
+    }
+    expect(runCommand).toHaveBeenCalledTimes(operation === 'writeFile' ? 0 : 1);
+    const expected = { stage, code: 'IO_ERROR' };
+    expect(describeWindowsTaskMigrationFailure(denied)).toEqual(expected);
+    expect(wasWindowsTaskMigrationFailureLogged(denied)).toBe(true);
+    const log = await fs.readFile(path.join(tmpRoot, 'logs', 'task-migration.log'), 'utf8');
+    expect(log.trim().split('\n').map(line => JSON.parse(line))).toEqual(
+      operation === 'writeFile' ? [expected] : [{ stage: 'result', code: 'UNKNOWN' }, expected],
+    );
+  });
+
+  it('records fixed Windows task migration failure stages and reason codes', async () => {
+    const sourceDir = path.join(tmpRoot, 'bundle');
+    const state = path.join(tmpRoot, 'state');
+    const logFile = path.join(tmpRoot, 'logs', 'task-migration.log');
+    const readRecords = async () => (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => {
+      const record = JSON.parse(line) as Record<string, unknown>;
+      expect(Object.keys(record)).toEqual(['stage', 'code']);
+      return record;
+    });
+    await fs.mkdir(state);
+    await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
+    await fs.writeFile(path.join(sourceDir, 'native', 'cindy-remote-launcher.exe'), 'launcher');
+    const release = { version: '0.2.0', sourceDir };
+
+    await migrateWindowsDaemonTask({ daemonRoot: tmpRoot, release, authorized: () => false });
+    const digestFailure = await migrateWindowsDaemonTask({
+      daemonRoot: tmpRoot, release: { ...release, sha256: 'bad' }, authorized: () => true,
+    }).catch(error => error);
+    if (!(digestFailure instanceof Error)) throw new Error('expected digest failure');
+    expect(digestFailure.message).toBe('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+    expect(describeWindowsTaskMigrationFailure(digestFailure)).toEqual({ stage: 'launcher', code: 'DIGEST_MISMATCH' });
+    const failed = Object.assign(new Error('script failed'), { code: 1 });
+    await expect(migrateWindowsDaemonTask({
+      daemonRoot: tmpRoot, release, authorized: () => true, runCommand: vi.fn(async () => { throw failed; }),
+    })).rejects.toBe(failed);
+    expect(describeWindowsTaskMigrationFailure(failed)).toEqual({ stage: 'command', code: 'COMMAND_FAILED' });
+    const busy = Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const retry = migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release, authorized: () => true,
+        runCommand: vi.fn(async () => { throw busy; }),
+      }).catch(error => error);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      await vi.runAllTimersAsync();
+      await expect(retry).resolves.toBe(busy);
+      expect(describeWindowsTaskMigrationFailure(busy)).toEqual({ stage: 'command', code: 'RETRY_EXHAUSTED' });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await readRecords()).toEqual([
+      { stage: 'authorize', code: 'ABORTED' },
+      { stage: 'launcher', code: 'DIGEST_MISMATCH' },
+      { stage: 'command', code: 'COMMAND_FAILED' },
+      { stage: 'command', code: 'RETRY_EXHAUSTED' },
+    ]);
+    const content = await fs.readFile(logFile, 'utf8');
+    expect(content).not.toContain(tmpRoot);
+    expect(content).not.toContain('script failed');
+    expect(content).not.toContain('scheduler busy');
   });
 
   it('unregisters before the managed Windows process exits but stops the tree on an external uninstall', async () => {
@@ -975,6 +1197,111 @@ rl.on('line', (line) => {
       await expect(bridge.inject([{ kind: 'key', code: 'KeyA', down: true }], '1')).resolves.toBe(false);
     } finally {
       await fs.rm(holdFile, { force: true });
+      await bridge.release();
+    }
+  });
+
+  it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED with a sanitized log when the Windows input helper cannot open a locked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'locked-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('locked\\n'); process.exit(0); }
+process.stdout.write('error input_desktop 5\\n');
+process.exit(0);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      expect(warn).toHaveBeenCalledWith(
+        '[cindy-remote-daemon] Windows input helper failed to start',
+        {
+          path: 'helper',
+          lockState: 'locked',
+          code: 'input_desktop/5',
+          exitCode: 0,
+        },
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('error input_desktop 5');
+    } finally {
+      warn.mockRestore();
+      await bridge.release();
+    }
+  });
+
+  it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED when the Windows input helper exits before ready on a locked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'locked-exit-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('locked\\n'); process.exit(0); }
+process.exit(1);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+    } finally {
+      await bridge.release();
+    }
+  });
+
+  it('keeps DESKTOP_INPUT_UNAVAILABLE when the Windows input helper cannot open an unlocked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'unlocked-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('unlocked\\n'); process.exit(0); }
+process.stdout.write('error input_desktop 5\\n');
+process.exit(0);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    } finally {
+      await bridge.release();
+    }
+  });
+
+  it('keeps DESKTOP_INPUT_UNAVAILABLE when the Windows input helper times out on a locked desktop', async () => {
+    const helperBin = path.join(tmpRoot, 'locked-hang-input.fixture.cjs');
+    await fs.writeFile(
+      helperBin,
+      `#!${process.execPath}
+if (process.argv[2] === '--lock-state') { process.stdout.write('locked\\n'); process.exit(0); }
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
+    const bridge = new NativeInputBridge({
+      binaryPath: helperBin,
+      platform: 'win32',
+      startTimeoutMs: 150,
+      resolveDisplay: async (id) => ({ id, name: 'Main', x: 0, y: 0, width: 1920, height: 1080 }),
+    });
+    try {
+      await expect(bridge.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    } finally {
       await bridge.release();
     }
   });

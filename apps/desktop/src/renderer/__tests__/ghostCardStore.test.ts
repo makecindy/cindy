@@ -809,4 +809,19 @@ describe('PR popover presentation', () => {
     expect(panel.querySelector('[data-ghost-action="prset:scope:pr"]')).not.toBeNull();
     expect(panel.querySelector('[data-ghost-action="prset:autoMerge"]')).not.toBeNull();
   });
+
+  it('parses card HTML in an inert DOMParser document while keeping hoisted head styles', () => {
+    const createElementSpy = vi.spyOn(document, 'createElement');
+    const html = [
+      '<style>.card-style{color:red}</style>',
+      '<img src="x" onerror="window.__prCardXssTriggered = true">',
+      '<div data-ghost-pr-open-only="octo/repo#42" style="margin-left:auto"><button data-ghost-action="pr:follow">Follow</button></div>',
+    ].join('');
+    const projected = projectPrCard(html, 'Following');
+    expect(createElementSpy).not.toHaveBeenCalled();
+    expect((window as unknown as { __prCardXssTriggered?: boolean }).__prCardXssTriggered).toBeUndefined();
+    expect(projected.summaryHtml).toContain('<style>.card-style{color:red}</style>');
+    expect(projected.summaryHtml).toContain('data-ghost-action="pr:follow"');
+    createElementSpy.mockRestore();
+  });
 });

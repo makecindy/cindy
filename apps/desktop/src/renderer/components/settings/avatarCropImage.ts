@@ -1,4 +1,4 @@
-import { hasWebpAnimation } from '@/lib/webpAnimation';
+import { detectAvatarAnimation, isGif } from '@/lib/webpAnimation';
 import {
   avatarCropDrawRect,
   avatarOutputSize,
@@ -10,6 +10,7 @@ export interface AvatarSource {
   bitmap: ImageBitmap;
   size: AvatarImageSize;
   animatedWebp?: { dataUrl: string; byteLength: number };
+  animatedGif?: { dataUrl: string; byteLength: number };
 }
 
 export interface AvatarExport {
@@ -58,13 +59,19 @@ export async function loadAvatarSource(
   options?: { detectAnimation?: boolean; knownAnimated?: boolean },
 ): Promise<AvatarSource> {
   const { blob, bytes } = decodeAvatarDataUrl(dataUrl);
-  const animated = options?.knownAnimated
-    || (options?.detectAnimation && await hasWebpAnimation(bytes).catch(() => undefined));
-  const animatedWebp = animated
+  const kind = options?.knownAnimated
+    ? (isGif(bytes) ? 'gif' : 'webp')
+    : options?.detectAnimation
+      ? await detectAvatarAnimation(bytes).catch(() => undefined)
+      : undefined;
+  const animatedWebp = kind === 'webp'
     ? { dataUrl: dataUrl.replace(/^data:[^;,]+/, 'data:image/webp'), byteLength: bytes.byteLength }
     : undefined;
+  const animatedGif = kind === 'gif'
+    ? { dataUrl: dataUrl.replace(/^data:[^;,]+/, 'data:image/gif'), byteLength: bytes.byteLength }
+    : undefined;
   const bitmap = await decodeResizedImage(blob, AVATAR_SOURCE_MAX_EDGE);
-  return { bitmap, size: { width: bitmap.width, height: bitmap.height }, animatedWebp };
+  return { bitmap, size: { width: bitmap.width, height: bitmap.height }, animatedWebp, animatedGif };
 }
 
 export async function decodeResizedImage(blob: Blob, maxEdge: number): Promise<ImageBitmap> {

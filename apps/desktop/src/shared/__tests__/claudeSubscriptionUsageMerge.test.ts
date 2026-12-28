@@ -33,7 +33,8 @@ describe('Claude quota updates preserve valid window severity', () => {
     const updated = merge(endpoint, headers);
     expect(updated.sevenDay).toMatchObject({ utilization: 76, resetsAt: reset, severity: 'warning' });
     expect(updated.fiveHour).toMatchObject(endpoint.fiveHour!);
-    expect(updated.scoped).toEqual(endpoint.scoped);
+    expect(updated.scoped).toMatchObject(endpoint.scoped!);
+    expect(updated.scoped?.[0]?.updatedAt).toBe(now);
     const recovered = merge(updated, { ...endpoint, updatedAt: now + 2000, sevenDay: { utilization: 20, resetsAt: reset, severity: 'normal' } });
     expect(recovered.sevenDay?.severity).toBe('normal');
     expect(recovered.rateLimitStatus).toBeUndefined();
@@ -107,13 +108,108 @@ describe('Claude quota percentage authority', () => {
     const result = mergeClaudeSubscriptionUsageDuringRead(endpoint, read, latest);
     expect(result.sevenDay).toMatchObject(read.sevenDay);
     expect(result.rateLimitStatus).toBeUndefined();
-    expect(result.scoped).toEqual(read.scoped);
+    expect(result.scoped).toMatchObject(read.scoped!);
+    expect(result.scoped?.[0]?.updatedAt).toBe(now + 2000);
     expect(mergeClaudeSubscriptionUsageDuringRead(endpoint,
       { ...endpoint, sevenDay: { ...endpoint.sevenDay!, severity: 'normal' } }, latest).sevenDay?.severity).toBe('normal');
     expect(mergeClaudeSubscriptionUsageDuringRead(endpoint, { ...read, accountFingerprint: 'new-account' }, latest))
       .toEqual({ ...read, accountFingerprint: 'new-account' });
     const next = { ...headers, sevenDay: { utilization: 1, resetsAt: reset + 604800 } };
-    expect(mergeClaudeSubscriptionUsageDuringRead(endpoint, endpoint, next).sevenDay?.utilization).toBe(1);
+    const replacedDuringRead = mergeClaudeSubscriptionUsageDuringRead(endpoint, endpoint, next);
+    expect(replacedDuringRead.sevenDay?.utilization).toBe(1);
+    expect(replacedDuringRead.sevenDay?.updatedAt).toBeUndefined();
+    expect(replacedDuringRead.fiveHour?.updatedAt).toBe(now);
+  });
+
+  it('stamps oauth-endpoint observation timestamps on every parsed window shape', () => {
+    const modern = parseClaudeOAuthUsageResponse({
+      limits: [
+        { kind: 'session', percent: 25, resets_at: reset, severity: 'normal' },
+        { kind: 'weekly_all', percent: 76, resets_at: reset + 86_400, severity: 'warning' },
+        {
+          kind: 'weekly_scoped',
+          percent: 10,
+          resets_at: reset + 86_400,
+          scope: { model: { display_name: 'Sonnet', id: 'claude-sonnet-4-6' } },
+        },
+      ],
+    }, now);
+    expect(modern?.fiveHour).toMatchObject({ utilization: 25, utilizationSource: 'oauth-endpoint', updatedAt: now });
+    expect(modern?.sevenDay).toMatchObject({ utilization: 76, utilizationSource: 'oauth-endpoint', updatedAt: now });
+    expect(modern?.scoped?.[0]).toMatchObject({
+      modelDisplayName: 'Sonnet', utilization: 10, utilizationSource: 'oauth-endpoint', updatedAt: now,
+    });
+
+    const legacy = parseClaudeOAuthUsageResponse({
+      five_hour: { utilization: 15, resets_at: reset },
+      seven_day: { utilization: 40, resets_at: reset + 86_400 },
+      seven_day_sonnet: { utilization: 22, resets_at: reset + 86_400 },
+    }, now + 500);
+    expect(legacy?.fiveHour).toMatchObject({ utilization: 15, utilizationSource: 'oauth-endpoint', updatedAt: now + 500 });
+    expect(legacy?.sevenDay).toMatchObject({ utilization: 40, utilizationSource: 'oauth-endpoint', updatedAt: now + 500 });
+    expect(legacy?.scoped?.[0]).toMatchObject({
+      modelDisplayName: 'Sonnet', utilization: 22, utilizationSource: 'oauth-endpoint', updatedAt: now + 500,
+    });
+  });
+
+  it('preserves original oauth-endpoint window updatedAt across repeated partial unified-headers events without stamping event time', () => {
+    const afterFirst = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: reset,
+    }, now + 30_000)!);
+    const afterSecond = merge(afterFirst, parseClaudeSdkRateLimitInfo({
+      status: 'allowed_warning', rateLimitType: 'seven_day', utilization: 0.78, resetsAt: reset,
+    }, now + 90_000)!);
+
+    expect(afterSecond.source).toBe('unified-headers');
+    expect(afterSecond.updatedAt).toBe(now + 90_000);
+    expect(afterSecond.fiveHour).toMatchObject({ utilization: 25, utilizationSource: 'oauth-endpoint', updatedAt: now });
+    expect(afterSecond.sevenDay).toMatchObject({ utilization: 76, utilizationSource: 'oauth-endpoint', updatedAt: now });
+    expect(afterSecond.scoped?.[0]).toMatchObject({ modelDisplayName: 'Fable', utilization: 10, utilizationSource: 'oauth-endpoint', updatedAt: now });
+
+    const refreshed = merge(afterSecond, parseClaudeOAuthUsageResponse({
+      five_hour: { utilization: 35, resets_at: reset },
+      seven_day: { utilization: 80, resets_at: reset },
+      seven_day_sonnet: { utilization: 12, resets_at: reset },
+    }, now + 120_000)!);
+    expect(refreshed.source).toBe('oauth-endpoint');
+    expect(refreshed.fiveHour?.updatedAt).toBe(now + 120_000);
+    expect(refreshed.sevenDay?.updatedAt).toBe(now + 120_000);
+    expect(refreshed.scoped?.[0]?.updatedAt).toBe(now + 120_000);
+  });
+
+  it('never stamps updatedAt onto pure unified-headers, newly introduced header windows, or header-overridden windows', () => {
+    const headerOnly = parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 0.4, resetsAt: reset,
+    }, now + 10_000)!;
+    expect(headerOnly.fiveHour?.updatedAt).toBeUndefined();
+    const headerAgain = merge(headerOnly, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 0.45, resetsAt: reset,
+    }, now + 20_000)!);
+    expect(headerAgain.fiveHour?.updatedAt).toBeUndefined();
+
+    const fiveHourOnlyEndpoint: ClaudeSubscriptionUsageSnapshot = {
+      source: 'oauth-endpoint', updatedAt: now, accountFingerprint: 'account-a',
+      fiveHour: { utilization: 25, resetsAt: reset },
+    };
+    const withNewHeaderWindow = merge(fiveHourOnlyEndpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'seven_day', utilization: 0.5, resetsAt: reset + 86_400,
+    }, now + 30_000)!);
+    expect(withNewHeaderWindow.fiveHour).toMatchObject({ utilizationSource: 'oauth-endpoint', updatedAt: now });
+    expect(withNewHeaderWindow.sevenDay).toMatchObject({ utilization: 50, utilizationSource: 'unified-headers' });
+    expect(withNewHeaderWindow.sevenDay?.updatedAt).toBeUndefined();
+
+    const exhaustedOverride = merge(endpoint, parseClaudeSdkRateLimitInfo({
+      status: 'allowed', rateLimitType: 'five_hour', utilization: 1, resetsAt: reset,
+    }, now + 40_000)!);
+    expect(exhaustedOverride.fiveHour).toMatchObject({ utilization: 100, utilizationSource: 'unified-headers' });
+    expect(exhaustedOverride.fiveHour?.updatedAt).toBeUndefined();
+    expect(exhaustedOverride.sevenDay).toMatchObject({ utilizationSource: 'oauth-endpoint', updatedAt: now });
+    expect(exhaustedOverride.scoped?.[0]).toMatchObject({ utilizationSource: 'oauth-endpoint', updatedAt: now });
+
+    const resetOverride = merge(endpoint, { ...headers, fiveHour: { utilization: 2, resetsAt: reset + 18_000 } });
+    expect(resetOverride.fiveHour).toMatchObject({ utilization: 2, utilizationSource: 'unified-headers' });
+    expect(resetOverride.fiveHour?.updatedAt).toBeUndefined();
+    expect(resetOverride.sevenDay?.updatedAt).toBe(now);
   });
 });
 

@@ -27,7 +27,9 @@ import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import {
+  isChatFileRevealCandidate,
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
 } from '@/lib/chatAttachmentSave';
@@ -43,6 +45,18 @@ import {
 import { ImageLightbox } from './ImageLightbox';
 import { VideoLightbox } from './VideoLightbox';
 import { ModelLightbox } from './ModelLightbox';
+import {
+  FileSidebarAction,
+  openResolvedFileInSidebar,
+  resolveSidebarFileTarget,
+} from './FileSidebarAction';
+import {
+  DisableAutoSidebarPreviewProvider,
+  useAutoOpenInSidebar,
+  useAutoSidebarPreviewDisabled,
+} from './SidebarPreviewAction';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 
 export function FileLightbox({
   filePath,
@@ -53,6 +67,7 @@ export function FileLightbox({
   refreshToken = 0,
   onRefreshed,
   trackPresence,
+  forceModal,
 }: {
   trackPresence?: boolean;
   filePath: string;
@@ -62,6 +77,7 @@ export function FileLightbox({
   changedBadge?: ReactNode;
   refreshToken?: number;
   onRefreshed?: (fresh: boolean) => void;
+  forceModal?: boolean;
 }) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
@@ -78,6 +94,9 @@ export function FileLightbox({
   const kind = attachmentPreviewKind(filePath);
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
+  const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));
+  const revealPath = local === filePath && isChatFileRevealCandidate(ctx.origin, { name, path: filePath })
+    ? filePath : null;
   const rereadLocal = useRef<(() => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
@@ -169,6 +188,26 @@ export function FileLightbox({
     !isImagePath(content.stat.relPath) &&
     !isPdfPath(content.stat.relPath) &&
     !isXlsxPath(content.stat.relPath);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const sidebarTarget = useSidebarTargetSessionId(ctx.disableFileSidebar ? undefined : ctx.sessionId);
+  const autoFileTarget =
+    local &&
+    !['image', 'video', 'audio', 'model'].includes(kind) &&
+    !unrenderable &&
+    (content.kind === 'text' || content.kind === 'binary')
+      ? resolveSidebarFileTarget({ target: sidebarTarget, ctx, filePath, name, localPath: local })
+      : null;
+  const suppressAutoFile = useAutoOpenInSidebar({
+    enabled:
+      !forceModal &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      autoFileTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(autoFileTarget!, isCurrent),
+    onOpened: close,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
   if (local && kind === 'image')
     return (
       <ImageLightbox
@@ -177,6 +216,7 @@ export function FileLightbox({
         onClose={close}
         sessionId={ctx.sessionId}
         trackPresence={false}
+        forceModal={forceModal}
       />
     );
   if (local && (kind === 'video' || kind === 'audio'))
@@ -190,13 +230,21 @@ export function FileLightbox({
         filename={name}
         kind={kind}
         trackPresence={false}
+        forceModal={forceModal}
         onClose={close}
       />
     );
   if (local && kind === 'model')
     return (
-      <ModelLightbox filename={name} source={{ kind: 'local', absPath: local }} onClose={close} trackPresence={false} />
+      <ModelLightbox
+        filename={name}
+        source={{ kind: 'local', absPath: local }}
+        onClose={close}
+        trackPresence={false}
+        forceModal={forceModal}
+      />
     );
+  if (suppressAutoFile) return null;
   return createPortal(
     <>
     <PreviewScrim onClose={close} />
@@ -232,18 +280,20 @@ export function FileLightbox({
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
-              {local && !downloadOnly && (
+              {local && canOpen && (
                 <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
           ) : fileLocation ? (
-            <FileBodyView
-              workdir={fileLocation.workdir}
-              relPath={fileLocation.relPath}
-              content={content}
-              sessionId={ctx.sessionId}
-              allowEdit={false}
-            />
+            <DisableAutoSidebarPreviewProvider>
+              <FileBodyView
+                workdir={fileLocation.workdir}
+                relPath={fileLocation.relPath}
+                content={content}
+                sessionId={ctx.sessionId}
+                allowEdit={false}
+              />
+            </DisableAutoSidebarPreviewProvider>
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-4">
               {failed ? (
@@ -263,7 +313,14 @@ export function FileLightbox({
         <PreviewHeader
           name={name}
           onClose={close}
-          actions={changedBadge}
+          actions={
+            <>
+              {changedBadge}
+              {local && !unrenderable && (content.kind === 'text' || content.kind === 'binary') && (
+                <FileSidebarAction filePath={filePath} name={name} localPath={local} onOpened={close} />
+              )}
+            </>
+          }
           detail={copyStale && local ? t('chat.remoteFile.staleBadge') : null}
           onSave={
             local
@@ -282,7 +339,7 @@ export function FileLightbox({
             <>
               {!unrenderable && (
                 <DropdownMenuItem
-                  disabled={!local || downloadOnly}
+                  disabled={!local || !canOpen}
                   onClick={() => {
                     if (!local) return;
                     if (isCindyPackage) {
@@ -296,19 +353,12 @@ export function FileLightbox({
                   {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
                 </DropdownMenuItem>
               )}
-              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
+              {unrenderable && local && canOpen && !isCindyPackage && canOpenSystemPreview() && (
                 <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
                   {t('ccAgent.workdirBrowse.systemPreview')}
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem
-                disabled={!local || downloadOnly}
-                onClick={() => {
-                  if (local) void revealFileInFolder(local, t);
-                }}
-              >
-                {t('chat.lightbox.openInExplorer')}
-              </DropdownMenuItem>
+              <ChatFileRevealItem key={revealPath} filePath={revealPath} />
             </>
           }
         />
@@ -316,6 +366,29 @@ export function FileLightbox({
     </FocusScope>
     </>,
     document.body,
+  );
+}
+
+function ChatFileRevealItem({ filePath }: { filePath: string | null }) {
+  const { t } = useTranslation();
+  const [allowed, setAllowed] = useState(false);
+  useEffect(() => {
+    if (!filePath || !window.electronAPI.canRevealChatFile) return;
+    let cancelled = false;
+    void window.electronAPI.canRevealChatFile(filePath).catch(() => false).then((result) => {
+      if (!cancelled) setAllowed(result === true);
+    });
+    return () => { cancelled = true; };
+  }, [filePath]);
+  return (
+    <DropdownMenuItem
+      disabled={!allowed}
+      onClick={() => {
+        if (allowed && filePath) void revealFileInFolder({ filePath, chatFile: true }, t);
+      }}
+    >
+      {t('chat.lightbox.openInExplorer')}
+    </DropdownMenuItem>
   );
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { isDesktopOwnUserBubble } from '@/appearance/userBubblePreference';
@@ -7,14 +7,17 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isWindowShown } from '@/hooks/useWindowVisible';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
-import type { Message } from '@/lib/ccAgent.types';
 import { extractIpcError } from '@/utils/ipcError';
+import { isManualUnreadHeld } from '@/lib/sessionAttentionStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
+import type { Message } from '@/lib/ccAgent.types';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
@@ -24,7 +27,7 @@ import { botDmThreadReadKey, markBotRead } from './botReadState';
 
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId, rootSessionId, rootClientId]);
+  const key = JSON.stringify([owner.dataOwnerId, owner.generation, deviceId ?? null, rootSessionId, rootClientId]);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; status: 'missing' | 'failed' | 'pending' } | { key: string; status: 'ready'; message: ChatMessage }>();
   const snapshot = useSyncExternalStore(
@@ -51,7 +54,8 @@ function useRootMessage(rootSessionId: string, rootClientId: string, visible: bo
         setResult(message ? { key, status: 'ready', message } : { key, status: 'missing' });
       } catch (error) {
         if (!isCurrent()) return;
-        if ((error instanceof ApiError ? error.code : extractIpcError(error)?.code) === 'NOT_FOUND') {
+        const code = error instanceof ApiError ? error.code : extractIpcError(error)?.code;
+        if (code === 'NOT_FOUND') {
           setResult({ key, status: 'missing' });
         } else if (retry) {
           retryTimer = setTimeout(() => { if (isCurrent()) void read(false); }, 250);
@@ -73,58 +77,23 @@ export type BotDmThreadPanelState =
   | { kind: 'ready'; sessionId: string }
   | { kind: 'failed'; message: string };
 
-export interface BotDmThreadIndexRow {
-  sessionId: string;
-  rootSessionId: string;
-  rootClientId: string;
-  title: string;
-  updatedAt: number;
-}
-
-export function BotDmThreadIndexPanel({ rows, status, resize, onOpen, onClose }: {
-  rows: readonly BotDmThreadIndexRow[];
-  status: 'loading' | 'failed' | 'ready';
-  resize: ThreadPanelResize;
-  onOpen: (row: BotDmThreadIndexRow) => void;
-  onClose: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <ThreadPanel title={t('bots.groupChat.server.thread.indexTitle')} resize={resize} onClose={onClose}>
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {rows.map(row => (
-          <button key={row.sessionId} type="button"
-            className="block w-full rounded-lg px-3 py-2 text-left hover:bg-[var(--surface-hover)]"
-            onClick={() => onOpen(row)}>
-            <span className="block truncate text-13 text-[var(--text-primary)]">{row.title || t('bots.groupChat.server.topic')}</span>
-            <span className="text-12 text-[var(--text-secondary)]">{new Date(row.updatedAt).toLocaleDateString()}</span>
-          </button>
-        ))}
-        {rows.length === 0 && <p className="p-3 text-13 text-[var(--text-secondary)]">
-          {status === 'loading' ? t('bots.groupChat.server.thread.syncingHistory')
-            : status === 'failed' ? t('bots.dmThread.openFailed') : t('bots.groupChat.server.thread.indexEmptySearch')}
-        </p>}
-      </div>
-    </ThreadPanel>
-  );
-}
-
-export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, lastAssistantAt, replyCount, onRetry, onClose, resize, embedded = false, visible = true, deviceId, readOnly }: {
+export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionId, sidebarSessionId = rootSessionId, rootClientId, state, mentions, replyCount, lastAssistantAt, onRetry, onClose, resize, embedded = false, visible = true, deviceId }: {
   bot: BotChatIdentity;
   rootSessionId: string;
+  deviceId?: string;
   sidebarSessionId?: string;
   rootClientId: string;
   state: BotDmThreadPanelState;
   mentions: readonly ComposerBotMention[];
-  lastAssistantAt: number | null;
   replyCount?: number;
+  lastAssistantAt?: number | null;
   onRetry: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
   embedded?: boolean;
+  focusMessageId?: string;
+  focusNonce?: number;
   visible?: boolean;
-  deviceId?: string;
-  readOnly?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const viewerAccountId = useOptionalAuthUser()?.id ?? null;
@@ -132,21 +101,43 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
   const { root, status: rootStatus, retry: retryRoot } = useRootMessage(rootSessionId, rootClientId, visible, deviceId);
   const panelRef = useRef<HTMLElement>(null);
   const threadSessionId = state.kind === 'ready' ? state.sessionId : null;
+  const jump = useMemo(() => threadSessionId && focusMessageId ? {
+    kind: 'conversation-search' as const, sessionId: threadSessionId,
+    messageId: focusMessageId, messageIdKind: 'clientId' as const, messageClientId: focusMessageId,
+  } : null, [threadSessionId, focusMessageId, focusNonce]);
+  const [consumed, setConsumed] = useState<typeof jump>(null);
+  const consumeJump = useCallback(() => setConsumed(jump), [jump]);
+  const pendingJump = visible && jump !== consumed ? jump : null;
+  const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
+  const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
+  const readOwner = useRef(getDataOwnerGeneration());
+  const activeThread = useRef<{ sessionId: string; token?: string } | null>(null);
+  const token = completion?.attention ? completion.completionToken : undefined;
 
-  useEffect(() => {
-    if (!threadSessionId || !visible) return;
-    const markRead = () => {
-      if (document.visibilityState !== 'visible') return;
-      markBotRead(botDmThreadReadKey(threadSessionId), Math.max(Date.now(), lastAssistantAt ?? 0));
-    };
-    markRead();
-    document.addEventListener('visibilitychange', markRead);
-    window.addEventListener('focus', markRead);
-    return () => {
-      document.removeEventListener('visibilitychange', markRead);
-      window.removeEventListener('focus', markRead);
-    };
-  }, [lastAssistantAt, threadSessionId, visible]);
+  useLayoutEffect(() => {
+    activeThread.current = readableThreadId ? { sessionId: readableThreadId, token } : null;
+    return () => { activeThread.current = null; };
+  }, [readableThreadId, token]);
+
+  const onReadThrough = useCallback((at: number) => {
+    const active = activeThread.current;
+    if (!threadSessionId || active?.sessionId !== threadSessionId || !Number.isFinite(at)) return;
+    const canRead = () => activeThread.current === active && isDataOwnerGenerationCurrent(readOwner.current)
+      && isWindowShown() && document.hasFocus();
+    if (!canRead()) return;
+    markBotRead(botDmThreadReadKey(threadSessionId), at);
+    if (!completion || !token || active.token !== token || isManualUnreadHeld(threadSessionId)) return;
+    const restored = completion.startedAtMs === completion.lastActivityAtMs;
+    if (at < Math.max(lastAssistantAt ?? 0, restored ? 0 : completion.startedAtMs ?? 0)) return;
+    void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId })
+      .then(threads => {
+        if (!canRead() || isManualUnreadHeld(threadSessionId)) return;
+        const latest = threads.find(row => row.sessionId === threadSessionId && row.rootClientId === rootClientId)?.lastAssistantAt;
+        if (latest == null || !Number.isFinite(latest) || at < latest) return;
+        return window.electronAPI.notificationClearSessionAttention?.(threadSessionId, 'passive', token);
+      })
+      .catch(() => undefined);
+  }, [bot.id, rootClientId, rootSessionId, threadSessionId, lastAssistantAt, completion, token]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -218,17 +209,19 @@ export function BotDmThreadPanel({ bot, rootSessionId, sidebarSessionId = rootSe
           <CCAgentSessionView
             key={state.sessionId}
             sessionIdProp={state.sessionId}
+            searchJumpProp={pendingJump}
+            onSearchJumpConsumed={consumeJump}
             messageStreamHeader={threadRoot}
             compact
             compactToolbar
             hideRuntimeControls={isSidebarWindow()}
             focusComposerOnOpen={visible}
             viewVisible={visible}
+            onBotReadThrough={readableThreadId ? onReadThrough : undefined}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={sidebarSessionId}
             botIdentity={{ ...bot, sessionId: state.sessionId }}
             botMentions={mentions}
-            readOnly={readOnly}
           />
         ) : (
           <>

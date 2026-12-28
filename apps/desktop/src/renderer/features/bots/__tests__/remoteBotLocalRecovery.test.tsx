@@ -104,7 +104,6 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     captureSessionRead: () => Object.assign(() => h.readCurrent, { mergeActivity: <T,>(detail: T) => detail }),
   },
 }));
-vi.mock('../RemoteBotDmThreadHost', () => ({ RemoteBotDmThreadHost: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: (props: { botIdentity: import('../BotSessionContentHeader').BotChatIdentity }) => {
     h.view(props);
@@ -158,6 +157,9 @@ beforeEach(() => {
         display: { title: 'Writer' },
         links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-canonical' } }],
       };
+    }
+    if (channel === 'local-db:bots:get') {
+      return { id: 'writer', name: 'Writer', dmThreadsSupported: false, canonicalSessionId: 'new-canonical', sessions: [] };
     }
     if (!h.origin) expect(h.pin).toHaveBeenCalledWith('home', 'new-canonical');
     expect(args).toEqual(['new-canonical']);

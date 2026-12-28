@@ -422,6 +422,9 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
   if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
     && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
     const deviceId = typeof plugin.deviceId === 'string' && plugin.deviceId.trim() ? plugin.deviceId.trim() : undefined;
+    const modelGroup = cache.selectedModelGroup?.type === 'route' && !cache.selectedModelGroup.deviceId
+      ? cache.selectedModelGroup.id
+      : undefined;
     return {
       harness: 'acp',
       providerId: plugin.providerId,
@@ -429,6 +432,7 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
       effort: isPluginEngineEffort(plugin.effort) ? plugin.effort : '',
       fastMode: false,
       ...(deviceId ? { agentDeviceId: deviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
     };
   }
   return cache.selectedRoute;

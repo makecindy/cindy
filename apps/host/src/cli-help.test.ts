@@ -80,10 +80,11 @@ test('suggests by prefix or small typos and stays silent for unrelated words', (
   assert.equal(formatUnknownCommand('zzzzzzzz'), "Unknown command: zzzzzzzz\nRun 'cindy-host help' to see all commands.");
 });
 
-test('login help states that verification codes are unsupported and names the available ways to sign in', () => {
+test('login help distinguishes phone and email verification and names the available ways to sign in', () => {
   const { text, exitCode } = formatHostHelp('login');
   assert.equal(exitCode, 0);
-  assert.match(text, /email and phone verification codes are not supported/);
+  assert.match(text, /email verification codes are not supported/);
+  assert.match(text, /--method=phone.*interactive terminal/);
   assert.match(text, /social account/);
   assert.match(text, /organization \(--org=<domain-or-id>\)/);
 });
