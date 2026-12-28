@@ -138,16 +138,23 @@ describe('GitLab MR permission denials', () => {
   });
 
   it.each([
-    ['a rate limit', () => new Response('Retry later', { status: 429, headers: { 'retry-after': '60' } })],
-    ['a refusal with Retry-After', () => Response.json({ message: '403 Forbidden' }, { status: 403, headers: { 'retry-after': '60' } })],
-    ['an address ban', () => new Response('Forbidden\n', { status: 403, headers: { 'content-type': 'text/plain' } })],
-    ['a refusal for another reason', () => Response.json({ message: '403 Forbidden - Your account has been blocked' }, { status: 403 })],
-    ['a missing token scope', () => Response.json({ error: 'insufficient_scope' }, { status: 403 })],
-    ['an unreadable refusal', () => new Response('{', { status: 403, headers: { 'content-type': 'application/json' } })],
-  ])('keeps the existing cadence for %s', async (_name, respond) => {
-    const { poll, count } = setup(respond);
+    ['a rate limit', 1, () => new Response('Retry later', { status: 429, headers: { 'retry-after': '60' } })],
+    ['a refusal with Retry-After', 0, () => Response.json({ message: '403 Forbidden' }, { status: 403, headers: { 'retry-after': '60' } })],
+    ['an address ban', 0, () => new Response('Forbidden\n', { status: 403, headers: { 'content-type': 'text/plain' } })],
+    ['a refusal for another reason', 0, () => Response.json({ message: '403 Forbidden - Your account has been blocked' }, { status: 403 })],
+    ['a missing token scope', 0, () => Response.json({ error: 'insufficient_scope' }, { status: 403 })],
+    ['an unreadable refusal', 0, () => new Response('{', { status: 403, headers: { 'content-type': 'application/json' } })],
+  ])('keeps the existing cadence for %s', async (_name, requestsWithin30Seconds, respond) => {
+    const { state, service, poll, count } = setup(respond);
     await poll(HOUR);
     expect(count()).toBe(40);
+    await service.getStatuses([denied]);
+    state.now += 29_000;
+    await service.getStatuses([denied]);
+    expect(count()).toBe(41 + requestsWithin30Seconds);
+    state.now += 2_000;
+    await service.getStatuses([denied]);
+    expect(count()).toBe(42 + requestsWithin30Seconds);
   });
 
   it('keeps the GitHub cadence for a refused pull request', async () => {
