@@ -3532,6 +3532,70 @@ it('applies an explicit model window to Claude runtime and compression accountin
 });
 
 describe('completed Bash runtime retention', () => {
+  it.each([true, false])('keeps the next turn running when the stopped result arrives late (streamed=%s)', async streamed => {
+    const { agent, handle, stream } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'late-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: Array<{ generation?: number; result: unknown }> = [];
+    session.onEvent(e => {
+      if (e.type === 'done' || e.type === 'error') terminals.push({ generation: e.sessionTurnGeneration, result: (e.data as { result?: unknown }).result });
+    });
+    try {
+      await session.send('first');
+      if (streamed) stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      await session.abort();
+      expect(session.isTurnRunning()).toBe(false);
+      await session.send('second');
+      stream.emit(interruptedTurnResult());
+      await new Promise(resolve => setImmediate(resolve));
+      expect(session.isTurnRunning()).toBe(true);
+      expect(terminals.filter(terminal => terminal.generation === session.getTurnGeneration())).toEqual([]);
+      stream.emit(assistantText('second reply'));
+      stream.emit(turnResult('second reply'));
+      await waitFor(() => terminals.some(terminal => terminal.result === 'second reply'), 'second turn completed');
+      expect(terminals.at(-1)).toEqual({ generation: session.getTurnGeneration(), result: 'second reply' });
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('reports a rejected Stop until the next stop or turn', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'rejected-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'));
+    try {
+      await session.send('first');
+      expect(session.wasStopRejected()).toBe(false);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(false);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('delivers a completed result received with the interrupt receipt by the next tick', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'raced-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const done: unknown[] = [];
+    session.onEvent(e => { if (e.type === 'done') done.push(e.data); });
+    const interrupt = createDeferred<void>();
+    fakeQuery.interrupt.mockImplementationOnce(() => interrupt.promise);
+    try {
+      await session.send('first');
+      stream.emit(assistantText('whole reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      const stopped = session.abort();
+      stream.emit(turnResult('whole reply'));
+      interrupt.resolve();
+      await stopped;
+      await new Promise(resolve => setImmediate(resolve));
+      expect(done).toHaveLength(1);
+      expect(done[0]).toMatchObject({ result: 'whole reply' });
+      expect(done[0]).not.toHaveProperty('replyInterrupted');
+    } finally { stream.end(); await session.close(); }
+  });
+
   it('bounds Bash retention if rejected Stop leaves no provider terminal', async () => {
     const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream();
     const interrupt = createDeferred<void>();

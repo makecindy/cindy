@@ -1326,6 +1326,10 @@ export class Session {
     }
   }
 
+  wasStopRejected(): boolean {
+    return this.handle.wasStopRejected?.() ?? false;
+  }
+
   getTurnControlSnapshot(): SessionTurnControlSnapshot {
     const control = this.turnControlState;
     if (!control) {

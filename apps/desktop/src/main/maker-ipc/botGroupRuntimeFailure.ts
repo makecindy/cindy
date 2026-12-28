@@ -17,6 +17,7 @@ import {
 } from '@cindy/maker-shared/error-redaction';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits.js';
 import { PROVIDER_QUOTA_REASONS } from '../../shared/usageLimitRecovery.js';
+import type { AgentInputCoordinator } from './agent-input-coordinator.js';
 import type { BotGroupChatService } from './botGroupChatService.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
@@ -173,4 +174,23 @@ export async function settleClosedBotGroupTurn(
     failureCode: 'RUNTIME_ERROR',
     failureDiagnostic: buildBotGroupLocalFailureDiagnostic('Runtime closed before producing a terminal event', 'runtime-closed', sessionId),
   });
+}
+
+export function activeBotGroupInputId(
+  coordinator: Pick<AgentInputCoordinator, 'getActiveInputClientId' | 'getAcceptedInputProvenance'> | null,
+  sessionId: string,
+): string | null {
+  const inputId = coordinator?.getActiveInputClientId(sessionId) ?? null;
+  const provenance = coordinator?.getAcceptedInputProvenance(sessionId);
+  return inputId && provenance?.clientId === inputId && provenance.autoResume
+    ? provenance.retrySourceClientId ?? inputId : inputId;
+}
+
+export async function settleStoppedBotGroupTurn(
+  service: Pick<BotGroupChatService, 'settleLaneTurn'> | null,
+  sessionId: string,
+  activeInputClientId: string | null,
+): Promise<boolean> {
+  if (!service || !activeInputClientId) return false;
+  return service.settleLaneTurn({ sessionId, activeInputClientId, outcome: 'done', resultText: '', interrupted: true });
 }

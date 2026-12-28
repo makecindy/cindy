@@ -130,7 +130,7 @@ import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAG
 import { t } from '../../i18n.desktop.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
-import { botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { activeBotGroupInputId, botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleStoppedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { authorizeGroupTool, reportGroupTaskCreated } from '../botGroupToolAuthorization.js';
 import { createAutoPermissionReviewer, type AutoPermissionReviewerDeps } from '../../maker-host/auto-permission-reviewer.js';
 import { createAutoReviewIntentProjection, verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
@@ -2556,6 +2556,57 @@ describe('Chat Server result delivery and refresh', () => {
     expect(failures()).toHaveLength(1);
     release();
     await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it('cancels a task-page stop at once and starts the next message without waiting for the orphan grace', async () => {
+    const register = await realReplyFs.readFile(new URL('../register.ts', import.meta.url), 'utf8');
+    const handler = register.match(/onStoppedTurnRelease: (\(sessionId\) => \{[\s\S]*?\n    \}),\n/)?.[1];
+    if (!handler) throw new Error('Stop release handler not found');
+    let running = false;
+    const next = { ...execution, id: '40000000-0000-4000-8000-000000000002', source_message_id: '50000000-0000-4000-8000-000000000002' };
+    const queued = [execution, next];
+    fixture.handle.mockImplementation(route => route === '/executions/claim'
+      ? { body: { execution: queued.shift() ?? null } } : response(route));
+    const onStoppedTurnRelease = (sessionId: string) => new Function(
+      'settleStoppedBotGroupTurn', 'activeBotGroupInputId', 'botGroupChatServiceHolder', 'agentInputCoordinatorHolder', 'log',
+      `return ${handler}`,
+    )(settleStoppedBotGroupTurn, activeBotGroupInputId, service, coordinator, { warn: vi.fn() })(sessionId);
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, steerToAgent: vi.fn(), createUserMessage: vi.fn(),
+      sendToAgent: async (_id, _message, _createOpts, opts) => {
+        running = true;
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'claude-code', dispatched: true };
+      },
+      abortSession: async () => { running = false; }, reconcileTurnIdle: () => !running, onStoppedTurnRelease,
+      isTurnRunning: () => running, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+      getSdkSessionId: async () => 'native', touchUserSend: vi.fn(async () => {}), emitProjection: vi.fn(),
+    });
+    deps.isGroupInputLive = (sessionId, clientId) => coordinator.isInputLive(sessionId, clientId);
+    deps.dispatch = vi.fn(async input => {
+      coordinator.enqueue('lane', { clientId: input.clientId!, text: 'question', persistedContent: 'question', model: 'fixture', effort: '',
+        workingDir: '/unused', permissionMode: 'auto', createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused' },
+        chatMessage: { clientId: input.clientId!, role: 'user', content: 'question', createdAt: '2026-10-03T00:00:00Z' } });
+      await input.onAccepted?.();
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    const settled = () => fixture.handle.mock.calls.filter(([, , body]) => ['cancel', 'complete', 'fail'].includes(String(body?.action)))
+      .map(([route, , body]) => [String(route).split('/')[4], body.action, JSON.stringify(body.content ?? null)]);
+    await start();
+    const stoppedInput = vi.mocked(deps.dispatch).mock.calls[0][0].clientId!;
+    expect(coordinator.getActiveInputClientId('lane')).toBe(stoppedInput);
+    coordinator.stop('lane', { keepQueue: true, pauseQueue: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled()).toEqual([[execution.id, 'cancel', 'null']]);
+    await service.settleLaneTurn({ sessionId: 'lane', activeInputClientId: coordinator.getActiveInputClientId('lane'),
+      outcome: 'done', resultText: '', interrupted: true });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    const nextInput = vi.mocked(deps.dispatch).mock.calls[1][0].clientId!;
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: nextInput });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(settled()).toEqual([[execution.id, 'cancel', 'null'], [next.id, 'complete', expect.stringContaining('Finished reply')]]);
+    coordinator.onSessionClosed('lane');
   });
 
   it('resets the orphan grace when the original input becomes live again', async () => {

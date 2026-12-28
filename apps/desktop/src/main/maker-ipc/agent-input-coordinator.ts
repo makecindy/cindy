@@ -483,6 +483,7 @@ export interface AgentInputCoordinatorDeps {
   closeSessionForRebuild: (sessionId: string) => Promise<void>;
   retryCodexSharedAuthLink?: () => Promise<void>;
   reconcileTurnIdle?: (sessionId: string) => boolean;
+  onStoppedTurnRelease?: (sessionId: string) => void;
   hasPendingInteraction: (sessionId: string) => boolean;
   getAgentKind: (sessionId: string) => AgentInputCreateOpts['agentKind'] | null;
   getSdkSessionId: (sessionId: string) => Promise<string | undefined>;
@@ -725,6 +726,7 @@ interface ActiveTurn {
   schedulerAccepted?: boolean;
   stopped?: boolean;
   stoppedByUser?: boolean;
+  stopFailed?: boolean;
 }
 
 interface PendingCompactRequest {
@@ -3842,8 +3844,11 @@ export class AgentInputCoordinator {
     state.queueExpanded = false;
     this.emit(sessionId);
 
+    const stoppedTurn = state.activeTurn;
+    if (stoppedTurn) stoppedTurn.stopFailed = false;
     abortSession(sessionId)
       .catch((err) => {
+        if (stoppedTurn) stoppedTurn.stopFailed = true;
         log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
       })
       .finally(() => {
@@ -9558,6 +9563,7 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.getState(sessionId);
     if (opts?.clearActiveTurn) {
+      if (state.activeTurn?.stoppedByUser && !state.activeTurn.stopFailed) this.deps.onStoppedTurnRelease?.(sessionId);
       state.activeTurn = null;
     }
     if (!state.queueAbortPending && !opts?.clearActiveTurn) return;

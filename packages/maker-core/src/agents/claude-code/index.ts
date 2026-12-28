@@ -4699,6 +4699,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let activeContinuationId: number | null = null;
     let continuationCancellationGeneration: number | null = null;
     let stopTerminalEmittedGeneration: number | null = null;
+    let rejectedStopGeneration: number | null = null;
     let continuationCancellationRequiresQueryRebuild = false;
     let wakeContractReconcileTimer: NodeJS.Timeout | null = null;
     const clearWakeContractReconciliation = (): void => {
@@ -6888,6 +6889,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async abort() {
+        rejectedStopGeneration = null;
         turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
@@ -7099,10 +7101,15 @@ export class ClaudeCodeAgent extends BaseAgent {
           } else {
             stopRetiringQueries.delete(abortingQuery);
             turnState.interruptRequested = false;
+            if (foregroundWasInFlight) rejectedStopGeneration = turnState.generation;
             if (!sendInAcceptPhase) turnInFlight = false;
             log.warn('abort threw', { error: String(e) });
           }
         }
+      },
+
+      wasStopRejected() {
+        return rejectedStopGeneration === turnState.generation;
       },
 
       async stopBackgroundTask(taskId: string) {

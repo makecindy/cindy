@@ -50,6 +50,8 @@ import { ProductTurnWallClockTracker, ProductTurnUsageTargetTracker } from '../t
 import { ClaudeOutputLagTimingGuard } from '../../usage/modelUsageDelta.js';
 import { createWorkerTurnStartSequencer } from '../workerTurnStartSequencer.js';
 import type { BotGroupLaneTerminal } from '../botGroupChatService.js';
+import { activeBotGroupInputId, settleStoppedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { confirmSessionStop } from '../explicitStopDiagnostics.js';
 import { createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
 import { createChatExecutionSettlement } from '../chatExecutionSettlement.js';
 import { AutoResumeBookkeeping, type OrcaSuppressedTerminal } from '../autoResumeBookkeeping.js';
@@ -5496,8 +5498,8 @@ describe('Bot adapters in the shared event pipeline', () => {
     const codexInterrupted = event('done', { cancelled: true, raw: { id: 'turn-1', status: 'interrupted' } });
     const codexCompleted = event('done', { raw: { id: 'turn-1', status: 'completed' } });
 
-    function groupHarness(inputs = ['first-input']) {
-      const h = harness();
+    function groupHarness(inputs = ['first-input'], ...session: Parameters<typeof harness>) {
+      const h = harness(...session);
       const receipts: Array<{ input: string; action: string; text?: string }> = [];
       const running = new Map(inputs.map(clientId => [clientId, {
         execution: { id: clientId, epoch: 1, conversation_id: 'room', bot_id: 'bot', access_mode: 'chat' },
@@ -5520,20 +5522,23 @@ describe('Bot adapters in the shared event pipeline', () => {
         },
         forgetRun: (run: { clientId: string }) => { running.delete(run.clientId); },
       } as unknown as Settlement[1]);
-      (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = {
+      const terminals: BotGroupLaneTerminal[] = [];
+      const groupService = {
         settleLaneTurn: async (terminal: BotGroupLaneTerminal) => {
+          terminals.push(terminal);
           const run = running.get(terminal.activeInputClientId ?? '');
           if (!run) return false;
           await settlement.settleExecution(run as unknown as Parameters<typeof settlement.settleExecution>[0], terminal);
           return true;
         },
       };
+      (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = groupService;
       const finish = async (value: AgentEvent, options: { input?: string; row?: string } = {}) => {
         h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(options.input ?? 'first-input');
         effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce(options.row);
         h.emit(value);
       };
-      return { h, receipts, finish };
+      return { h, receipts, finish, groupService, terminals };
     }
 
     it('publishes the stored reply when a completed turn carries no result', async () => {
@@ -5581,6 +5586,161 @@ describe('Bot adapters in the shared event pipeline', () => {
       await microtasks();
       expect(receipts).toEqual([receipt]);
       await h.dispose();
+    });
+
+    describe('stopping from the task page', () => {
+      const claudeAborted = event('done', { subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }, { source: 'claude-code' });
+      const claudeCompleted = event('done', { result: 'Second reply', subtype: 'success', terminal_reason: 'completed' }, { source: 'claude-code' });
+
+      async function stoppableTurn(agentKind: 'claude-code' | 'codex', inputs = ['first-input']) {
+        const provider = createAsyncQueue<AgentEvent>();
+        let running = false;
+        let stopRejected = false;
+        let onAbort = () => {};
+        const { h, receipts, groupService, terminals } = groupHarness(inputs, {
+          id: 'provider', agentKind, model: 'fixture',
+          async send() { running = true; },
+          async abort() { onAbort(); },
+          wasStopRejected: () => stopRejected,
+          isTurnRunning: () => running, setInteractionResolver() {},
+          events: () => provider, async close() { provider.end(); },
+        } as unknown as AgentSessionHandle, agentKind);
+        effects.fn('consumeLastAssistantPersistId').mockReturnValue('assistant-row');
+        const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
+          sendToAgent: async (_id, message, _createOpts, opts) => {
+            await h.session.send(typeof message === 'string' ? message : 'fixture', {
+              onAccepted: async () => {
+                opts.onVendorTurnReserved?.(h.session.getTurnGeneration());
+                await opts.persistUserMessage?.onPersisted?.();
+              },
+            });
+            return { kind: 'session-dispatch', source: agentKind, dispatched: true };
+          },
+          steerToAgent: vi.fn(), abortSession: () => confirmSessionStop(h.session, () => h.session.abort()), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
+          emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
+          getAgentKind: () => agentKind, getSdkSessionId: async () => 'native',
+          getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
+          reconcileTurnIdle: () => !h.session.isTurnRunning(),
+          onStoppedTurnRelease: sessionId => {
+            void settleStoppedBotGroupTurn(groupService, sessionId, activeBotGroupInputId(coordinator, sessionId));
+          },
+        });
+        const deps = { ...h.dependencies, agentInputCoordinatorHolder: coordinator };
+        const unwire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+        const enqueue = async (clientId: string) => {
+          coordinator.enqueue(h.session.id, {
+            clientId, text: 'question', persistedContent: 'question', model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+            createOpts: { agentKind, model: 'fixture', workingDir: '/unused' },
+            chatMessage: { clientId, role: 'user', content: 'question', createdAt: '2026-12-04T00:00:00Z' },
+          });
+          await vi.waitFor(() => expect(coordinator.getActiveInputClientId(h.session.id)).toBe(clientId));
+          await vi.waitFor(() => expect(h.session.isTurnRunning()).toBe(true));
+          await microtasks();
+        };
+        await enqueue(inputs[0]);
+        provider.push(event('text', { text: 'Half a reply' }, { source: agentKind }));
+        await microtasks();
+        return {
+          receipts, terminals, enqueue,
+          finish: async (value: AgentEvent) => { running = false; provider.push({ ...value }); await microtasks(); },
+          stop: async (abort: () => void = () => {}) => {
+            onAbort = abort;
+            coordinator.stop(h.session.id, { keepQueue: true, pauseQueue: true });
+            await microtasks();
+            await vi.advanceTimersByTimeAsync(0);
+          },
+          goIdle: () => { running = false; },
+          rejectStop: () => { running = false; stopRejected = true; },
+          activeInput: () => coordinator.getActiveInputClientId(h.session.id),
+          pushLate: (value: AgentEvent) => { provider.push({ ...value }); },
+          pushTerminal: (value: AgentEvent) => { running = false; provider.push({ ...value }); },
+          dispose: async () => { unwire(); coordinator.onSessionClosed(h.session.id); await h.dispose(); },
+        };
+      }
+
+      it('cancels at once when Claude Code goes idle before its aborted result arrives', async () => {
+        const turn = await stoppableTurn('claude-code');
+        await turn.stop(turn.goIdle);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        await turn.finish(claudeAborted);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        await turn.dispose();
+      });
+
+      it.each(['claude-code', 'codex'] as const)('cancels once when the %s terminal arrives with the stop', async agentKind => {
+        const turn = await stoppableTurn(agentKind);
+        const terminal = agentKind === 'codex' ? codexInterrupted : claudeAborted;
+        await turn.stop(() => turn.pushTerminal(terminal));
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        await turn.dispose();
+      });
+
+      it('waits for the Codex terminal while its turn is still running', async () => {
+        const turn = await stoppableTurn('codex');
+        await turn.stop();
+        expect(turn.receipts).toEqual([]);
+        await turn.finish(codexInterrupted);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        await turn.dispose();
+      });
+
+      it('publishes a completed turn that was never stopped', async () => {
+        const turn = await stoppableTurn('claude-code');
+        await turn.finish(claudeCompleted);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'complete', text: 'Second reply' }]);
+        await turn.dispose();
+      });
+
+      it('keeps the next running turn intact when the stopped turn ends late', async () => {
+        const turn = await stoppableTurn('claude-code', ['first-input', 'next-input']);
+        await turn.stop(turn.goIdle);
+        await turn.enqueue('next-input');
+        turn.pushLate(claudeAborted);
+        await microtasks();
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        expect(turn.activeInput()).toBe('next-input');
+        expect(turn.terminals.map(terminal => terminal.activeInputClientId)).toEqual(['first-input']);
+        await turn.finish(claudeCompleted);
+        expect(turn.receipts).toEqual([
+          { input: 'first-input', action: 'cancel' },
+          { input: 'next-input', action: 'complete', text: 'Second reply' },
+        ]);
+        await turn.dispose();
+      });
+
+      it.each(['before', 'during'] as const)('publishes a reply that completed %s the stop', async order => {
+        const turn = await stoppableTurn('claude-code');
+        if (order === 'before') turn.pushTerminal(claudeCompleted);
+        await turn.stop(order === 'during' ? () => turn.pushTerminal(claudeCompleted) : undefined);
+        await turn.finish(claudeAborted);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'complete', text: 'Second reply' }]);
+        await turn.dispose();
+      });
+
+      it.each(['claude-code', 'codex'] as const)('does not cancel a %s turn whose stop request failed', async agentKind => {
+        const turn = await stoppableTurn(agentKind);
+        await turn.stop(() => { if (agentKind === 'claude-code') turn.rejectStop(); });
+        expect(turn.receipts).toEqual([]);
+        if (agentKind === 'codex') {
+          await turn.finish(codexCompleted);
+          expect(turn.receipts).toEqual([{ input: 'first-input', action: 'complete', text: draft }]);
+        }
+        await turn.dispose();
+      });
+
+      it('publishes the next turn after the late result of the stopped one', async () => {
+        const turn = await stoppableTurn('claude-code', ['first-input', 'next-input']);
+        await turn.stop(turn.goIdle);
+        await turn.finish(claudeAborted);
+        await turn.enqueue('next-input');
+        await turn.finish(claudeCompleted);
+        expect(turn.receipts).toEqual([
+          { input: 'first-input', action: 'cancel' },
+          { input: 'next-input', action: 'complete', text: 'Second reply' },
+        ]);
+        await turn.dispose();
+      });
     });
 
     it('still publishes the next message sent right after a stop', async () => {
