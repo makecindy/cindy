@@ -37,7 +37,12 @@ function deny(): never {
   throwIpcError('PERMISSION_DENIED', 'Original consent window unavailable');
 }
 
-function persist(root: string, channel: ConsentChannel, check: () => void) {
+function persist(
+  root: string,
+  channel: ConsentChannel,
+  check: () => void,
+  onSettingsCommitted?: (analyticsEnabled: boolean) => void,
+) {
   const file = join(root, 'analytics-settings.json');
   return withCrossProcessLock(file + '.lock', {
     label: 'analytics-settings', waitMs: 8_000, beforeAttempt: check,
@@ -52,6 +57,7 @@ function persist(root: string, channel: ConsentChannel, check: () => void) {
         const empty = !settings.isCustomized && existsSync(file);
         const patch = empty ? { privacyConsentAccepted: true, analyticsEnabled: false } : { privacyConsentAccepted: true };
         store.writePatch(patch, { preserveDefaults: true }, check);
+        onSettingsCommitted?.(patch.analyticsEnabled ?? settings.value.analyticsEnabled);
       }
     }
     check();
@@ -136,7 +142,9 @@ export function createConsentWriter(ports: PrivacyConsentServices) {
     };
     await internalAnalyticsWrite(signal, beforeCommit, async () => {
       beforeCommit();
-      await persist(root, channel, beforeCommit);
+      await persist(root, channel, beforeCommit, analyticsEnabled => {
+        ports.onAnalyticsPreferenceChanged?.(analyticsEnabled, undefined);
+      });
     });
     return { ticket, committed: true };
   };

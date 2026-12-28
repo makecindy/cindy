@@ -375,6 +375,7 @@ import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
+import { createHostAnalyticsPreferenceNotifier, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
@@ -2753,6 +2754,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   });
   if (!inputQueue.isHeldForDesktop()) await migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
   runtime.state = 'ready';
+  hostCompanyTokenReporting.refresh();
   hostLearn.recover();
   recoverNativeSkillUninstalls?.(getActiveDataOwnerPushStamp(), instanceId).catch(reportSkillRecoveryError);
   recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
@@ -4372,6 +4374,7 @@ const refreshMcpHarnesses = createHostMcpHarnessRefresher({
       && current.ownerGeneration === ingress.ownerGeneration;
   },
 });
+const analyticsPreferenceChanges = createHostAnalyticsPreferenceNotifier();
 const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiringServices = {
   ...liveRuntime.ports,
   broadcastMcpChanged, refreshMcpHarnesses, setupPluginLifecycle: wave4.setupMarketLifecycle,
@@ -4408,7 +4411,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   maintenanceBridge: maintenanceSupervision.bridge, databaseMaintenanceSupervision: maintenanceSupervision.databaseMaintenance,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   deviceLink: () => deviceLink,
-  messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
+  messageTurn, onAnalyticsPreferenceChanged: analyticsPreferenceChanges.notify, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
   profileHolds, profileWritableListeners, projectAuthState, publishCompanionProfileChanged,
   readSessionForRun, readSessionOwnerStamp, refreshByokOwner, runtime, runtimeCreatePorts, runtimeSelection, serverApi,
   sessionDraftPorts, skillhubMarketFetch, startupResume, taskWriteAdmission,
@@ -7106,6 +7109,9 @@ server.listen(PORT, '127.0.0.1', async () => {
       reconcileOwner: reconcileHostSkillProjectionOwner,
     });
     if (resolved.mode === 'signed-out') {
+      if (!shuttingDown && !(await checkHostProfileHeldForAuth())) {
+        hostCompanyTokenReporting.refresh();
+      }
       warnIfNoAgentBinaries(await (harnessBinaries.readStatus?.() ?? harnessBinaries.status()));
       runtime.detail = resolved.reason;
       return;
@@ -7162,6 +7168,12 @@ const stopMemoryLog = startMemoryLog({
   intervalMs: 10 * 60_000,
 });
 let shuttingDown = false;
+const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
+  profileDir, fetch: hostAuthFetch, projectAuthState, getAccessToken: () => currentSessionToken,
+  getRealm: () => account.realm, isAuthClosed: () => authClosed, isShuttingDown: () => shuttingDown,
+  isProfileHeld: () => Boolean(inputQueue.profileHoldReason()), refreshAuth: refreshAuthSession,
+  eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
+});
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;
 const runStop = (owner: HostStopOwner) => {
   if (shuttingDown) return;
@@ -7169,6 +7181,7 @@ const runStop = (owner: HostStopOwner) => {
     identityReady: remoteIdentityReady, boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
+  hostCompanyTokenReporting.dispose();
   cloudGuestCommands.stop();
   linuxInstallWatch?.dispose();
   maintenanceLifecycle.onBoundary();
