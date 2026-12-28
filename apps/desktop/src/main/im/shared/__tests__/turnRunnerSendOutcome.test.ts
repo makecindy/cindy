@@ -9892,7 +9892,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       close: vi.fn(),
     });
 
-    function groupQueueHarness() {
+    function groupQueueHarness(overrides: Parameters<typeof createTurnRunner>[3] = {}) {
       const primary = createSessionHarness(async () => ({ accepted: true }));
       const member = createSessionHarness(async () => ({ accepted: true }), 'member-session');
       const otherGroup = createSessionHarness(async () => ({ accepted: true }), 'other-group');
@@ -9926,7 +9926,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       const forMember = vi.fn(() => ({ ...fakeRepo, findActiveSession: findMember }));
       const local = createTurnRunner({
         ...fakeAdapter, im: groupIm, output: { kind: 'rich-card', im: groupIm }, queuedEmoji: 'OneSecond',
-      }, { ...fakeRepo, forFeishuGroupMember: forMember }, fakeCards, { personalGuests: { queueLimit: 5 } });
+      }, { ...fakeRepo, forFeishuGroupMember: forMember }, fakeCards, { personalGuests: { queueLimit: 5 }, ...overrides });
       runner = local;
       const send = (respondent: string, id: string, extra: Partial<ImRunAgentTurnArgs> = {}) =>
         local.runAgentTurn({
@@ -9997,7 +9997,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(primary)).toBeNull());
     });
 
-    it.each(['reset', 'closed', 'answered', 'all'])('keeps async member questions separate from the dispatch slot (%s)', async mode => {
+    it.each(['reset', 'closed', 'answered', 'stop', 'all'])('keeps async member questions separate from the dispatch slot (%s)', async mode => {
       const { primary, member, second, local, send, permission, decisions, scope, groupIm, findMember } = groupQueueHarness();
       await send('ou_a', 'om_a');
       const waiting = permission(primary, 'a');
@@ -10030,11 +10030,26 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await first.reply();
       expect(first.answer).toHaveBeenCalledOnce();
       const stop = vi.fn(async () => {});
-      if (mode === 'answered') {
+      if (mode === 'answered' || mode === 'stop') {
         await last.reply();
         questionAnswerOwner(member.send.mock.calls[0][1]?.origin)!.track({ live: () => true, stop });
       }
       await flushMicrotasks();
+      if (mode === 'stop') {
+        decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+        await waiting;
+        for (const h of [primary, second]) h.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect([scope(primary), scope(second)]).toEqual([null, null]));
+        const halt = (userId = 'g/oc_group') => local.stopActiveTurn({ botContextId: 'bot', userId });
+        expect((await halt('g/oc_other')).stopped).toBe(false);
+        expect((await halt()).stopped).toBe(true);
+        expect((await halt()).stopped).toBe(false);
+        expect(stop).toHaveBeenCalledOnce();
+        expect(questionAnswerOwner(member.send.mock.calls[0][1]?.origin)?.retired).toBe(false);
+        expect(member.abort).not.toHaveBeenCalled();
+        expect(member.session.close).not.toHaveBeenCalled();
+        return;
+      }
       if (mode === 'closed') {
         emitMakerEvent({ type: 'session:closed', sessionId: primary.session.id, session: primary.session, reason: 'requested' });
       } else if (mode === 'all') {
@@ -10169,6 +10184,43 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(member)).toBeNull());
       expect(await stop('g/oc_group')).toEqual({ stopped: false, droppedQueued: 0 });
       expect(primary.send).toHaveBeenCalledOnce();
+    });
+
+    it.each(['stop', 'dispose', 'continue'])('owns a transferred turn through startup refresh (%s)', async action => {
+      const refresh = deferred<void>();
+      const reading = vi.fn(async () => {
+        await refresh.promise;
+        return [{ id: 'member-session', status: 'active', agentKind: 'claude-code' }];
+      });
+      const { primary, member, local, send, permission, decisions, scope } = groupQueueHarness({
+        canUseModelGroupOverloadFallback: async () => true,
+        tryModelGroupOverloadFallback: async () => {
+          mocks.desktopSessionRows.mockImplementationOnce(reading);
+          return { outcome: 'switched', sourceSwitch: { from: 'first', to: 'second' } };
+        },
+      });
+      member.send.mockRejectedValueOnce(new Error('401: invalid api key'));
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(reading).toHaveBeenCalledOnce());
+      if (action === 'dispose') await local.disposeOneSession(primary.session.id);
+      if (action === 'stop') {
+        await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
+        primary.emit({ type: 'done', data: {} });
+      }
+      refresh.resolve();
+      if (action === 'continue') {
+        await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+        member.emit({ type: 'done', data: {} });
+        decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      }
+      await waiting;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(member.send).toHaveBeenCalledTimes(action === 'continue' ? 2 : 1);
+      expect(member.session.close).toHaveBeenCalledTimes(action === 'dispose' ? 1 : 0);
+      await waitForAssertion(() => expect(scope(member)).toBeNull());
     });
 
     it.each(['stop', 'dispose'])('drops a transferred input paused before claim (%s)', async action => {

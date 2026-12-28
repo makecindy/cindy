@@ -17,11 +17,16 @@ export class GuestQuestionOwner {
     this.inputs.add(input);
   }
 
-  async retire() {
-    this.retired = true;
+  stopLive() {
     const pending = [...this.inputs].filter(input => input.live());
     this.inputs.clear();
-    await Promise.all(pending.map(input => input.stop().catch(() => log.warn('Failed to stop retired IM answer'))));
+    if (!pending.length) return;
+    return Promise.all(pending.map(input => input.stop().catch(() => log.warn('Failed to stop IM answer'))));
+  }
+
+  retire() {
+    this.retired = true;
+    return this.stopLive();
   }
 }
 

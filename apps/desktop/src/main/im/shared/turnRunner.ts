@@ -2137,6 +2137,34 @@ export function createTurnRunner(
     let failureSource = 'session.prepare';
 
     let releaseAgentSwitchLock = (): void => {};
+    const retryAfterSwitch = async () => {
+      const { turn, groupParent } = item;
+      turn.overloadRetryCount += 1;
+      turn.sameSourceOverloadRetryCount = 0;
+      releaseTurnInteractionRoute(turn, 'overload_retry');
+      turn.releaseHeadlessSetupTurn?.();
+      turn.releaseHeadlessSetupTurn = null;
+      const dequeue = () => {
+        const index = state.queue.indexOf(turn);
+        if (index >= 0) state.queue.splice(index, 1);
+      };
+      const cancelled = () => groupParent && (groupParent.memberDispatch !== item || groupParent.disposalIntent
+        || turn.stopRequested || !turn.resolveTerminal);
+      if (!groupParent) dequeue();
+      try {
+        if (!cancelled()) await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+      } finally {
+        if (groupParent) dequeue();
+      }
+      if (cancelled()) {
+        if (turn.resolveTerminal) {
+          turn.terminalKind = 'aborted';
+          await completeTurnCallbackAfterAck(turn);
+        }
+        return { kind: 'rejected' as const, reason: 'aborted' };
+      }
+      return dispatchQueuedSend(state, userId, item);
+    };
     const switchBeforeDispatch = async (decision: {
       cause: ModelGroupSwitchCause;
       accountUnavailable: boolean;
@@ -2187,17 +2215,9 @@ export function createTurnRunner(
       ) {
         return false;
       }
-      item.turn.overloadRetryCount += 1;
-      item.turn.sameSourceOverloadRetryCount = 0;
-      releaseTurnInteractionRoute(item.turn, 'overload_retry');
-      item.turn.releaseHeadlessSetupTurn?.();
-      item.turn.releaseHeadlessSetupTurn = null;
       updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
-      const idx = state.queue.indexOf(item.turn);
-      if (idx >= 0) state.queue.splice(idx, 1);
-      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
       return true;
     };
     const permissionWait = new AbortController();
@@ -2702,7 +2722,7 @@ export function createTurnRunner(
           ...(rejected?.upstreamStatus !== undefined ? { errorStatus: rejected.upstreamStatus } : {}),
         };
         if (await tryStartupFallback(startupErrorData, outcome.reason)) {
-          return await dispatchQueuedSend(state, userId, item);
+          return await retryAfterSwitch();
         }
         if (item.claim && !acceptedAt) item.checkNew?.();
         item.queuedFor = undefined;
@@ -2770,7 +2790,7 @@ export function createTurnRunner(
           && await switchBeforeDispatch({
             cause: 'unavailable', accountUnavailable: false, allowBotFallback: false, turnPolicyUnsupported: true,
           })) {
-          return await dispatchQueuedSend(state, userId, item);
+          return await retryAfterSwitch();
         }
         await handleSendPreDispatchFailure(state, userId, {
           turn: item.turn,
@@ -2874,15 +2894,7 @@ export function createTurnRunner(
             !item.turn.stopRequested &&
             !state.disposalIntent
           ) {
-            item.turn.overloadRetryCount += 1;
-            item.turn.sameSourceOverloadRetryCount = 0;
-            releaseTurnInteractionRoute(item.turn, 'overload_retry');
-            item.turn.releaseHeadlessSetupTurn?.();
-            item.turn.releaseHeadlessSetupTurn = null;
-            const idx = state.queue.indexOf(item.turn);
-            if (idx >= 0) state.queue.splice(idx, 1);
-            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
-            return await dispatchQueuedSend(state, userId, item);
+            return await retryAfterSwitch();
           }
         }
         const decision = deps.tryModelGroupOverloadFallback
@@ -2903,7 +2915,7 @@ export function createTurnRunner(
             showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
           }
           if (await switchBeforeDispatch(decision)) {
-            return await dispatchQueuedSend(state, userId, item);
+            return await retryAfterSwitch();
           }
         }
       }
@@ -6924,11 +6936,21 @@ export function createTurnRunner(
     const running = state.queue.length > 0 || dropped > 0
       || getMaker().getSession(state.makerSession.id)?.isTurnRunning();
     if (running) clearPendingSends(state);
-    const member = cancelMemberDispatch(state, 'stop');
+    const member = cancelMemberWork(state, 'stop');
     await Promise.all([running ? stopRunningTurn(state) : undefined, member?.pending]);
     return {
       stopped: stoppedBeforeWiring || !!running || !!member,
       droppedQueued: dropped + (member?.droppedQueued ?? 0),
+    };
+  }
+
+  function cancelMemberWork(state: SessionState, action: 'stop' | 'dispose') {
+    const dispatch = cancelMemberDispatch(state, action);
+    const answers = action === 'stop' ? state.memberAnswers?.stopLive() : state.memberAnswers?.retire();
+    if (!dispatch && !answers) return;
+    return {
+      pending: Promise.all([dispatch?.pending, answers]).then(() => undefined),
+      droppedQueued: dispatch?.droppedQueued ?? 0,
     };
   }
 
@@ -7036,7 +7058,7 @@ export function createTurnRunner(
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }
-    const closes = [cancelMemberDispatch(state, 'dispose')?.pending, state.memberAnswers?.retire()];
+    const closes: Array<Promise<void> | undefined> = [cancelMemberWork(state, 'dispose')?.pending];
     for (const session of new Set(state.memberQuestions?.values())) {
       if (sessionStates.get(session.id)?.makerSession === session) {
         closes.push(disposeOneSession(session.id, session));
