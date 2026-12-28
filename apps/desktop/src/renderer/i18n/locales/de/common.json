@@ -1446,6 +1446,8 @@
     "permissionHint": "Erlaube auf dem Computer in den Systemeinstellungen die Bildschirmaufnahme und die Bedienungshilfen und stelle dann die Verbindung erneut her. Die Steuerungsberechtigung findest du ab macOS 27.3 unter „System & App Protection Override“, auf älteren Versionen unter „Bedienungshilfen“.",
     "inputUnsupported": "Die aktuelle Desktopumgebung dieses Computers unterstützt die Fernsteuerung von Tastatur und Maus in Cindy nicht.",
     "controlUnavailable": "Die Fernsteuerung von Tastatur und Maus ist vorübergehend nicht verfügbar. Verbinde dich erneut, um es noch einmal zu versuchen.",
+    "standbyHint": "Der Dienst kann nach dem Beenden von Cindy im Hintergrund auf Verbindungen warten. Nach dem Trennen können Geräte erneut eine Verbindung herstellen. Schalte diese Option aus, um die Bereitschaft zu beenden.",
+    "windowsStandbyHint": "Der Hintergrunddienst kann bei der Windows-Anmeldung starten und nach dem Beenden von Cindy auf Verbindungen warten. Nach dem Trennen können Geräte erneut eine Verbindung herstellen. Schalte diese Option aus, um die Bereitschaft zu beenden.",
     "backgroundService": "Der Remotedesktop läuft auch nach dem Beenden von Cindy im Hintergrund. Schalte diese Option aus, um den Dienst zu stoppen.",
     "beingControlled": "Dein Desktop wird gesteuert",
     "beingViewed": "Dein Desktop wird angesehen",

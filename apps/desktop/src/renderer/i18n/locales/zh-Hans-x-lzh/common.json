@@ -1434,6 +1434,8 @@
     "permissionHint": "请于此机之系统设置中许屏幕录制与辅助功能，而后重连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持此机目前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂不可用，请重连。",
+    "standbyHint": "启之，虽退 Cindy，仍可于后台待命。断连仅止此会，关此则罢待命。",
+    "windowsStandbyHint": "启之，登录 Windows 时服务可自启，虽退 Cindy，仍可于后台待命。断连仅止此会，关此则罢待命。",
     "backgroundService": "虽退 Cindy，远程桌面仍于后台运行。关此则止。",
     "beingControlled": "桌面方受远程控制",
     "beingViewed": "桌面方受远程查看",

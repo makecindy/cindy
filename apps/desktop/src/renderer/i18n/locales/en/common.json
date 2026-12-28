@@ -1446,6 +1446,8 @@
     "permissionHint": "On the computer, allow screen recording and accessibility in system settings, then reconnect. On macOS 27.3 or later, control access is in System & App Protection Override. On earlier versions, use Accessibility.",
     "inputUnsupported": "This computer’s current desktop environment does not support remote keyboard and mouse control in Cindy.",
     "controlUnavailable": "Remote keyboard and mouse control is temporarily unavailable. Reconnect to try again.",
+    "standbyHint": "When enabled, the service can wait for connections in the background after you quit Cindy. Devices can reconnect after you disconnect. Turn this off to stop standby.",
+    "windowsStandbyHint": "When enabled, the background service can start when you sign in to Windows and wait for connections after you quit Cindy. Devices can reconnect after you disconnect. Turn this off to stop standby.",
     "backgroundService": "Remote Desktop runs in the background, even after you quit Cindy. Turn this off to stop the service.",
     "beingControlled": "Your desktop is being controlled",
     "beingViewed": "Your desktop is being viewed",
