@@ -12338,6 +12338,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na conexão. Verifique a rede e a URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos salvos neste dispositivo. Edite para reinserir os cabeçalhos ou exclua este servidor.",
       "editAria": "Editar",
       "deleteAria": "Excluir",
       "addCustom": {
@@ -12363,6 +12364,7 @@
         "tokenSaved": "Salvo",
         "tokenHelp": "Usado para autenticação: Claude o envia como um cabeçalho Authorization: Bearer; Codex só oferece suporte à autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHint": "Não é possível ler os cabeçalhos salvos neste dispositivo. Insira novos cabeçalhos e salve para substituí-los, ou deixe em branco para manter os dados criptografados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",

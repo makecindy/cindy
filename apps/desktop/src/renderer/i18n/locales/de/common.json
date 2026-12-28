@@ -12229,6 +12229,7 @@
         "server": "Serverfehler. Später erneut versuchen.",
         "network": "Verbindung fehlgeschlagen. Netzwerk und URL prüfen."
       },
+      "headersUnreadable": "Gespeicherte Header können auf diesem Gerät nicht gelesen werden. Bearbeite den Eintrag, um Header neu einzugeben, oder lösche diesen Server.",
       "editAria": "Bearbeiten",
       "deleteAria": "Löschen",
       "addCustom": {
@@ -12254,6 +12255,7 @@
         "tokenSaved": "Gespeichert",
         "tokenHelp": "Zur Authentifizierung: Claude sendet es als Authorization: Bearer-Header; Codex unterstützt nur Bearer-Authentifizierung.",
         "headers": "Header (optional)",
+        "headersUnreadableHint": "Gespeicherte Header können auf diesem Gerät nicht gelesen werden. Gib neue Header ein und speichere, um sie zu ersetzen, oder lasse die Felder leer, um die vorhandenen verschlüsselten Daten zu behalten.",
         "headerNamePlaceholder": "Header-Name",
         "headerValuePlaceholder": "Wert",
         "addHeader": "Header hinzufügen",

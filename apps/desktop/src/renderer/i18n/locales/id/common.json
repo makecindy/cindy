@@ -12212,6 +12212,7 @@
         "server": "Kesalahan server. Coba lagi nanti.",
         "network": "Koneksi gagal. Periksa jaringan dan URL."
       },
+      "headersUnreadable": "Header tersimpan tidak dapat dibaca di perangkat ini. Edit untuk memasukkan ulang header, atau hapus server ini.",
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
@@ -12237,6 +12238,7 @@
         "tokenSaved": "Tersimpan",
         "tokenHelp": "Untuk autentikasi: Claude mengirimnya sebagai header Authorization: Bearer; Codex hanya mendukung autentikasi Bearer.",
         "headers": "Header (opsional)",
+        "headersUnreadableHint": "Header tersimpan tidak dapat dibaca di perangkat ini. Masukkan header baru lalu simpan untuk menggantinya, atau biarkan kosong untuk mempertahankan data terenkripsi yang ada.",
         "headerNamePlaceholder": "Nama header",
         "headerValuePlaceholder": "Nilai",
         "addHeader": "Tambah header",

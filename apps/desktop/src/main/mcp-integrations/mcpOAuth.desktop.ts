@@ -34,7 +34,7 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
     const raw = storage(id).read();
     const previous = sessions.get(owner)?.get(id)?.binding ?? storedBinding(raw);
     if (!previous || previous === JSON.stringify([next.url, next.transport])) {
-      if (hasAuthorizationHeader(next.headers) || readCustomMcpToken(id)) sessions.get(owner)?.delete(id);
+      if (next.headersUnreadable || hasAuthorizationHeader(next.headers) || readCustomMcpToken(id)) sessions.get(owner)?.delete(id);
       return;
     }
   }
@@ -44,7 +44,7 @@ export function forgetMcpOAuth(id: string, next?: CustomMcpConfig) {
 
 export function desktopMcpOAuth(config: CustomMcpConfig): DesktopMcpOAuth | undefined {
   const owner = getCurrentDbClientSnapshot();
-  if (!owner || hasAuthorizationHeader(config.headers) || readCustomMcpToken(config.id) ||
+  if (!owner || config.headersUnreadable || hasAuthorizationHeader(config.headers) || readCustomMcpToken(config.id) ||
       !oauthSecureStorageAvailable({ platform: process.platform, available: safeStorage.isEncryptionAvailable(),
         backend: safeStorage.getSelectedStorageBackend?.() })) return;
   const { id, url, transport } = config;

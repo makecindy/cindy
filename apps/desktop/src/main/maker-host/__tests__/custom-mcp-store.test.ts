@@ -34,6 +34,8 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import * as schema from '../../localDb/schema.js';
 import {
   createCustomMcpServer,
+  createCustomMcpStore,
+  customMcpServerExists,
   deleteCustomMcpServer,
   getCustomMcpServer,
   listCustomMcpServers,
@@ -298,12 +300,20 @@ describe('encrypted MCP headers', () => {
     expect((await getCustomMcpServer(valid.id))?.headers).toEqual(headers);
   });
 
-  it('keeps legacy data on failed conversion and does not return it as a successful read', async () => {
+  it('keeps legacy data on failed conversion and isolates it as unreadable instead of failing the list', async () => {
     mountDb();
+    await createCustomMcpServer({ ...valid, id: 'healthy_a', name: 'Healthy A' });
     await createCustomMcpServer(valid);
-    raw!.prepare('UPDATE custom_mcp_servers SET headers = ?').run(JSON.stringify(headers));
+    await createCustomMcpServer({ ...valid, id: 'healthy_b', name: 'Healthy B' });
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(JSON.stringify(headers), valid.id);
     vi.mocked(safeStorage.isEncryptionAvailable).mockReturnValue(false);
-    await expect(listCustomMcpServers()).rejects.toThrow();
+    const list = await listCustomMcpServers();
+    expect(list.map((entry) => ({ id: entry.id, headers: entry.headers, headersUnreadable: entry.headersUnreadable }))).toEqual([
+      { id: 'healthy_a', headers: {}, headersUnreadable: undefined },
+      { id: valid.id, headers: {}, headersUnreadable: true },
+      { id: 'healthy_b', headers: {}, headersUnreadable: undefined },
+    ]);
+    await expect(getCustomMcpServer(valid.id)).rejects.toThrow();
     expect(stored()).toBe(JSON.stringify(headers));
   });
 
@@ -314,6 +324,89 @@ describe('encrypted MCP headers', () => {
     vi.mocked(safeStorage.decryptString).mockImplementation(() => { throw new Error('decrypt failed'); });
     await expect(getCustomMcpServer(valid.id)).rejects.toThrow();
     expect(stored()).toBe(before);
+  });
+
+  it('isolates one undecryptable server while keeping healthy servers usable and preserving raw ciphertext across non-header edits', async () => {
+    mountDb();
+    const healthyHeaders = { 'X-Good': 'invalid-good-header' };
+    await createCustomMcpServer({ ...valid, id: 'healthy_plain', name: 'Healthy Plain' }, 100);
+    await createCustomMcpServer({ ...valid, id: 'healthy_auth', name: 'Healthy Auth', headers: healthyHeaders }, 101);
+    await createCustomMcpServer({ ...valid, id: 'broken_auth', name: 'Broken Auth', headers }, 102);
+    const brokenCipher = 'safe-storage:v1:corrupted-ciphertext';
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(brokenCipher, 'broken_auth');
+
+    const listed = await listCustomMcpServers();
+    expect(listed).toEqual([
+      { ...valid, id: 'healthy_plain', name: 'Healthy Plain', headers: {} },
+      { ...valid, id: 'healthy_auth', name: 'Healthy Auth', headers: healthyHeaders },
+      { ...valid, id: 'broken_auth', name: 'Broken Auth', headers: {}, headersUnreadable: true },
+    ]);
+    expect(await customMcpServerExists('broken_auth')).toBe(true);
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get('broken_auth'))
+      .toEqual({ headers: brokenCipher });
+
+    const renamedWithFlag = await updateCustomMcpServer('broken_auth', {
+      ...valid,
+      id: 'broken_auth',
+      name: 'Broken Renamed',
+      headers: {},
+      headersUnreadable: true,
+    }, 200);
+    expect(renamedWithFlag).toMatchObject({ id: 'broken_auth', name: 'Broken Renamed', headers: {}, headersUnreadable: true });
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get('broken_auth'))
+      .toEqual({ headers: brokenCipher });
+
+    const renamedWithoutFlag = await updateCustomMcpServer('broken_auth', {
+      ...valid,
+      id: 'broken_auth',
+      name: 'Broken Renamed Again',
+      headers: {},
+    }, 201);
+    expect(renamedWithoutFlag).toMatchObject({ id: 'broken_auth', name: 'Broken Renamed Again', headers: {}, headersUnreadable: true });
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get('broken_auth'))
+      .toEqual({ headers: brokenCipher });
+
+    const replacementHeaders = { Authorization: 'Bearer invalid-recovered-secret' };
+    const recovered = await updateCustomMcpServer('broken_auth', {
+      ...valid,
+      id: 'broken_auth',
+      name: 'Recovered Auth',
+      headers: replacementHeaders,
+    }, 202);
+    expect(recovered).toEqual({
+      ...valid,
+      id: 'broken_auth',
+      name: 'Recovered Auth',
+      headers: replacementHeaders,
+    });
+    expect((await getCustomMcpServer('broken_auth'))?.headers).toEqual(replacementHeaders);
+    expect((await listCustomMcpServers()).find((entry) => entry.id === 'broken_auth')?.headersUnreadable).toBeUndefined();
+
+    raw!.prepare('UPDATE custom_mcp_servers SET headers = ? WHERE id = ?').run(brokenCipher, 'broken_auth');
+    await deleteCustomMcpServer('broken_auth');
+    expect((await listCustomMcpServers()).map((entry) => entry.id)).toEqual(['healthy_plain', 'healthy_auth']);
+  });
+
+  it('rejects invalid headersUnreadable payloads and propagates owner boundary errors', async () => {
+    expect(validateCustomMcpConfig({ ...valid, headersUnreadable: 'yes' }).ok).toBe(false);
+    expect(validateCustomMcpConfig({ ...valid, headers: { 'X-A': '1' }, headersUnreadable: true }).ok).toBe(false);
+    expect(validateCustomMcpConfig({ ...valid, headers: {}, headersUnreadable: true })).toEqual({ ok: true });
+
+    mountDb();
+    await expect(createCustomMcpServer({ ...valid, headers: {}, headersUnreadable: true })).rejects.toThrow();
+
+    await createCustomMcpServer({ ...valid, headers });
+    const ownerStore = createCustomMcpStore({
+      getDbClient: () => client!,
+      credentials: {
+        assertAvailable() {
+          throw new Error('PLUGIN_OWNER_CHANGED');
+        },
+        encrypt: (value) => value,
+        decrypt: (value) => value,
+      },
+    });
+    await expect(ownerStore.listCustomMcpServers()).rejects.toThrow('PLUGIN_OWNER_CHANGED');
   });
 });
 

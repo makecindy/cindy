@@ -12338,6 +12338,7 @@
         "server": "Error del servidor. Inténtalo más tarde.",
         "network": "Error de conexión. Revisa la red y la URL."
       },
+      "headersUnreadable": "No se pueden leer los encabezados guardados en este dispositivo. Edita para volver a ingresar los encabezados o elimina este servidor.",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -12363,6 +12364,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "Se usa para la autenticación: Claude lo envía como un encabezado Authorization: Bearer; Codex solo admite autenticación Bearer.",
         "headers": "Encabezados (opcional)",
+        "headersUnreadableHint": "No se pueden leer los encabezados guardados en este dispositivo. Ingresa nuevos encabezados y guarda para reemplazarlos, o déjalo vacío para conservar los datos cifrados existentes.",
         "headerNamePlaceholder": "Nombre del encabezado",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Agregar encabezado",

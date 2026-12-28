@@ -384,6 +384,9 @@ export function makerMcpIpcBindings(
       const validation = validateCustomMcpConfig(input, customMcp.getBuiltinMcpServerNames());
       if (!validation.ok) throwIpcError(validation.code, validation.message);
       const config = input as CustomMcpConfig;
+      if (config.headersUnreadable) {
+        throwIpcError('INVALID_PARAMS', 'headersUnreadable cannot be true on create');
+      }
       if (await customMcp.customMcpServerExists(config.id)) {
         throwIpcError('ALREADY_EXISTS', `custom mcp '${config.id}' already exists`);
       }

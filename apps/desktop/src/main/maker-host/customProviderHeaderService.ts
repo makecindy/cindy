@@ -1,9 +1,23 @@
 import type { AgentKind, CustomProviderConfig } from '@cindy/model-providers';
+import { createLogger } from '../logger.js';
 import { UNRECOVERABLE_PROVIDER_CREDENTIAL } from '../secrets/providerCredentialState.js';
 
 export class CustomProviderMigrationHeldError extends Error {
   constructor() {
     super('custom provider header migration deferred while the profile is held');
+  }
+}
+
+type MigrationCredentialFailureCode =
+  | 'existing_headers_unreadable'
+  | 'encryption_failed'
+  | 'rollback_failed';
+
+class CustomProviderHeaderMigrationCredentialError extends Error {
+  readonly code: MigrationCredentialFailureCode;
+  constructor(code: MigrationCredentialFailureCode) {
+    super(`custom provider header migration failed (${code})`);
+    this.code = code;
   }
 }
 
@@ -17,6 +31,41 @@ export function createCustomProviderHeaderService(ports: {
   getCurrentDbClientUserId: typeof import('../localDb/client/current.js').getCurrentDbClientUserId;
 }) {
 const { readCustomProviderHeadersForMutation, removeCustomProviderHeaders, storeCustomProviderHeaders, listCustomProviders, listCustomProvidersWithRowIdentity, updateCustomProvider, getCurrentDbClientUserId } = ports;
+const log = createLogger('custom-provider-headers');
+const failedMigrationStates = new Map<string, MigrationCredentialFailureCode>();
+
+function recordFailedMigration(providerId: string, code: MigrationCredentialFailureCode): void {
+  if (failedMigrationStates.get(providerId) === code) return;
+  failedMigrationStates.set(providerId, code);
+  log.warn('custom provider legacy header migration failed; isolating provider', {
+    operation: 'listCustomProvidersWithSecureHeaders',
+    providerId,
+    code,
+  });
+}
+
+function clearFailedMigration(providerId: string): void {
+  if (!failedMigrationStates.delete(providerId)) return;
+  log.info('custom provider legacy header migration recovered', {
+    operation: 'listCustomProvidersWithSecureHeaders',
+    providerId,
+  });
+}
+
+function markLegacyAgentsUnknown(
+  config: CustomProviderConfig,
+  legacyAgents: readonly AgentKind[],
+): CustomProviderConfig {
+  const hydrated = hydrateCustomProviderHeaders(config);
+  const runtimes = { ...hydrated.runtimes };
+  for (const agent of legacyAgents) {
+    const runtime = runtimes[agent];
+    if (!runtime) continue;
+    const { headers: _dropped, ...rest } = runtime;
+    runtimes[agent] = { ...rest, headersState: 'unknown' };
+  }
+  return { ...hydrated, runtimes };
+}
 
 
 
@@ -173,13 +222,30 @@ async function listCustomProvidersWithSecureHeaders(
       hooks.assertSameOwner('header encryption');
       for (const agent of legacyAgents) {
         hooks.assertWritable?.();
-        const previous = readCustomProviderHeadersForMutation(loaded.id, agent);
+        let previous: ReturnType<typeof readCustomProviderHeadersForMutation>;
+        try {
+          previous = readCustomProviderHeadersForMutation(loaded.id, agent);
+        } catch (readErr) {
+          if (readErr instanceof CustomProviderMigrationHeldError || hooks.ownerChanged()) {
+            throw readErr;
+          }
+          throw new CustomProviderHeaderMigrationCredentialError('existing_headers_unreadable');
+        }
         if (previous === UNRECOVERABLE_PROVIDER_CREDENTIAL) {
-          throw new Error(`existing ${agent} custom provider headers are unreadable`);
+          throw new CustomProviderHeaderMigrationCredentialError('existing_headers_unreadable');
         }
         const value = split.headers[agent]!;
-        if (!storeCustomProviderHeaders(loaded.id, agent, value)) {
-          throw new Error(`failed to encrypt ${agent} custom provider headers`);
+        let stored: boolean;
+        try {
+          stored = storeCustomProviderHeaders(loaded.id, agent, value);
+        } catch (storeErr) {
+          if (storeErr instanceof CustomProviderMigrationHeldError || hooks.ownerChanged()) {
+            throw storeErr;
+          }
+          throw new CustomProviderHeaderMigrationCredentialError('encryption_failed');
+        }
+        if (!stored) {
+          throw new CustomProviderHeaderMigrationCredentialError('encryption_failed');
         }
         snapshots.push({ agent, previous });
         written[agent] = value;
@@ -204,10 +270,16 @@ async function listCustomProvidersWithSecureHeaders(
           if (rollbackErr instanceof CustomProviderMigrationHeldError) {
             return hydrateCustomProviderHeaders(split.config);
           }
+          if (err instanceof CustomProviderHeaderMigrationCredentialError && !hooks.ownerChanged()) {
+            throw new CustomProviderHeaderMigrationCredentialError('rollback_failed');
+          }
           throw rollbackErr;
         }
       }
       if (!restored) {
+        if (err instanceof CustomProviderHeaderMigrationCredentialError && !hooks.ownerChanged()) {
+          throw new CustomProviderHeaderMigrationCredentialError('rollback_failed');
+        }
         throw new Error(
           `custom provider '${loaded.id}' header migration failed and could not be rolled back`,
           { cause: err },
@@ -217,6 +289,11 @@ async function listCustomProvidersWithSecureHeaders(
     }
   }
 
+  const activeIds = new Set(entries.map(({ config }) => config.id));
+  for (const id of failedMigrationStates.keys()) {
+    if (!activeIds.has(id)) failedMigrationStates.delete(id);
+  }
+
   const result: CustomProviderConfig[] = [];
   for (const { config: original } of entries) {
     const split = splitCustomProviderHeaders(original);
@@ -224,12 +301,22 @@ async function listCustomProvidersWithSecureHeaders(
       (agent) => split.headers[agent] && Object.keys(split.headers[agent]!).length > 0,
     );
     if (!migrate || legacyAgents.length === 0) {
+      if (legacyAgents.length === 0) clearFailedMigration(original.id);
       result.push(hydrateCustomProviderHeaders(split.config));
       continue;
     }
-    const migrated = await runMigrationSerially(`${ownerAtStart ?? 'none'}:${original.id}`, () =>
-      migrateProviderHeaders(original, { assertWritable, assertSameOwner, ownerChanged }));
-    if (migrated) result.push(migrated);
+    try {
+      const migrated = await runMigrationSerially(`${ownerAtStart ?? 'none'}:${original.id}`, () =>
+        migrateProviderHeaders(original, { assertWritable, assertSameOwner, ownerChanged }));
+      clearFailedMigration(original.id);
+      if (migrated) result.push(migrated);
+    } catch (err) {
+      if (ownerChanged() || !(err instanceof CustomProviderHeaderMigrationCredentialError)) {
+        throw err;
+      }
+      recordFailedMigration(original.id, err.code);
+      result.push(markLegacyAgentsUnknown(split.config, legacyAgents));
+    }
   }
   return result;
 }

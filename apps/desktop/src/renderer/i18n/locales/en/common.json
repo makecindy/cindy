@@ -12228,6 +12228,7 @@
         "server": "Server error. Try again later.",
         "network": "Connection failed. Check the network and URL."
       },
+      "headersUnreadable": "Saved headers are unreadable on this device. Edit to re-enter headers, or delete this server.",
       "editAria": "Edit",
       "deleteAria": "Delete",
       "addCustom": {
@@ -12253,6 +12254,7 @@
         "tokenSaved": "Saved",
         "tokenHelp": "Used for auth: Claude sends it as an Authorization: Bearer header; Codex only supports Bearer auth.",
         "headers": "Headers (optional)",
+        "headersUnreadableHint": "Saved headers cannot be read on this device. Enter new headers and save to replace them, or leave blank to keep the existing encrypted data.",
         "headerNamePlaceholder": "Header name",
         "headerValuePlaceholder": "Value",
         "addHeader": "Add header",

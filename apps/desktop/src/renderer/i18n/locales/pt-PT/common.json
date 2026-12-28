@@ -12338,6 +12338,7 @@
         "server": "Erro do servidor. Tente novamente mais tarde.",
         "network": "Falha na ligação. Verifique a rede e o URL."
       },
+      "headersUnreadable": "Não é possível ler os cabeçalhos guardados neste dispositivo. Edite para voltar a introduzir os cabeçalhos ou elimine este servidor.",
       "editAria": "Editar",
       "deleteAria": "Eliminar",
       "addCustom": {
@@ -12363,6 +12364,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "Utilizado para autenticação: Claude envia-o como um cabeçalho Authorization: Bearer; Codex apenas suporta autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
+        "headersUnreadableHint": "Não é possível ler os cabeçalhos guardados neste dispositivo. Introduza novos cabeçalhos e guarde para os substituir, ou deixe em branco para manter os dados encriptados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",

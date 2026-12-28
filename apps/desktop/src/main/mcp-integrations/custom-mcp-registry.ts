@@ -54,7 +54,7 @@ function getBuiltinMcpServerNames(): string[] {
 async function listRegistrableCustomMcpServers() {
   const configs = await listCustomMcpServers();
   const reservedIds = getBuiltinMcpServerNames();
-  return configs.filter(config => validateCustomMcpConfig(config, reservedIds).ok);
+  return configs.filter(config => !config.headersUnreadable && validateCustomMcpConfig(config, reservedIds).ok);
 }
 
 const __resetCustomMcpRegistryForTest = resetCustomMcpRegistry;
@@ -92,6 +92,11 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
     if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
+      if (config.headersUnreadable) {
+        const serverName = typeof config.id === 'string' ? config.id : '<invalid>';
+        skippedNames.add(serverName);
+        return [];
+      }
       const validation = validateCustomMcpConfig(config, reservedIds);
       if (!validation.ok) {
         const serverName = typeof config.id === 'string' ? config.id : '<invalid>';

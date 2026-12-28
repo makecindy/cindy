@@ -238,3 +238,40 @@ it('offers OAuth with a non-authorization header', async () => {
   render(<McpServerDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
   expect(await screen.findByText('settings.mcp.oauthSave')).toBeTruthy();
 });
+
+it('shows unreadable-header guidance, preserves unreadable headers when left blank, and replaces them when re-entered', async () => {
+  const onSaved = vi.fn();
+  const unreadableInitial = { ...initial, headers: {}, headersUnreadable: true };
+  const { unmount } = render(
+    <McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />,
+  );
+  expect(screen.getByRole('status').textContent).toBe('settings.mcp.fields.headersUnreadableHint');
+  expect(screen.queryByText('settings.mcp.oauthSave')).toBeNull();
+
+  change('name', 'Renamed Unreadable');
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(api.update).toHaveBeenLastCalledWith(
+    { ...unreadableInitial, name: 'Renamed Unreadable', headers: {}, headersUnreadable: true },
+    '',
+    false,
+  );
+  unmount();
+
+  api.update.mockClear();
+  onSaved.mockClear();
+  render(<McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerNamePlaceholder'), {
+    target: { value: 'Authorization' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerValuePlaceholder'), {
+    target: { value: 'Bearer invalid-new-secret' },
+  });
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(api.update).toHaveBeenLastCalledWith(
+    { ...initial, headers: { Authorization: 'Bearer invalid-new-secret' } },
+    '',
+    false,
+  );
+});

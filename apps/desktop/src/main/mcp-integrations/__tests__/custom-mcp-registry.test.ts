@@ -49,6 +49,7 @@ import { createPiEnvironment } from '../piEnvironment.js';
 import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { createMakerLogger } from '../../maker-host/logger-adapter.js';
 import { createCustomMcpRegistry } from '../custom-mcp-registry.js';
+import { CustomMcpProvider } from '../custom-mcp-provider.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 function config(id: string): CustomMcpConfig {
@@ -307,6 +308,27 @@ describe('refreshCustomMcpProviders', () => {
     await refreshCustomMcpProviders();
 
     expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'safe_one']);
+  });
+
+  it('skips custom MCP servers with unreadable headers while registering healthy peers', async () => {
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registerCustomMcpArrays(arr);
+    const broken: CustomMcpConfig = { ...config('broken_headers'), headers: {}, headersUnreadable: true };
+    storeMock.listCustomMcpServers.mockResolvedValue([
+      config('healthy_one'),
+      broken,
+      config('healthy_two'),
+    ]);
+
+    await refreshCustomMcpProviders();
+    await expect(ensureCustomMcpProvidersReady()).resolves.toBeUndefined();
+
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one', 'healthy_two']);
+    expect((await listRegistrableCustomMcpServers()).map((entry) => entry.id)).toEqual([
+      'healthy_one',
+      'healthy_two',
+    ]);
+    expect(() => new CustomMcpProvider(broken, () => null)).toThrow('Custom MCP header credentials are unreadable');
   });
 
   it('still allows ids that merely resemble a builtin name', async () => {

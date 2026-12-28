@@ -12165,6 +12165,7 @@
         "server": "服务器有误，稍后再试。",
         "network": "连接未成，请核网络与地址。"
       },
+      "headersUnreadable": "所存请求头于此机不可读。请修而重填，或删此服务器。",
       "editAria": "修",
       "deleteAria": "删",
       "addCustom": {
@@ -12190,6 +12191,7 @@
         "tokenSaved": "已存",
         "tokenHelp": "用于鉴权：Claude 以 Authorization: Bearer 头遣之；Codex 仅支持 Bearer 型鉴权。",
         "headers": "请求头(可略)",
+        "headersUnreadableHint": "所存请求头于此机不可读。填新请求头存之可覆而复；留空存之则保原密文。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "增请求头",
