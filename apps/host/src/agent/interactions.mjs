@@ -1,11 +1,13 @@
 import { installDesktopInteractionHandler, requestHostInteraction, allowHostPagePermission } from '../../../desktop/src/main/maker-ipc/interactionRouter.ts';
 import { createSharedPermission, guardSharedPermissionAnswer } from '../../../desktop/src/main/maker-ipc/sharedPermission.ts';
 import { redactToolInputForUntrustedBoundary } from '../../../desktop/src/main/toolInputRedaction.ts';
+import { sanitizeAskUserDecisionForBroadcast } from '../../../desktop/src/main/maker-ipc/askUserQuestionAttachments.ts';
 import { defaultDecisionForPending } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
 
 export function createInteractionBroker(deps) {
   const pending = new Map();
   const bindings = new Map();
+  const isAsyncQuestion = request => request?.kind === 'ask_user_question' && request?.delivery === 'async';
 
   function isCurrent(entry) {
     return pending.get(entry.request.requestId) === entry
@@ -23,19 +25,24 @@ export function createInteractionBroker(deps) {
     return entry.sharedPermission?.decision ?? decision;
   }
 
-  function settle(entry, decision, reason) {
+  function settle(entry, decision, reason, replyClientId) {
     if (pending.get(entry.request.requestId) !== entry) return false;
     pending.delete(entry.request.requestId);
     const { binding, request, persistId } = entry;
     decision = finalDecision(entry, decision);
     if (binding.isCurrent()) {
       if (request.kind === 'ask_user_question' || request.kind === 'plan_review') {
-        binding.history?.onInteractionResolved(binding.sessionId, persistId, request.kind, request, decision);
+        binding.history?.onInteractionResolved(binding.sessionId, persistId, request.kind, request, decision, replyClientId);
       }
+      const broadcastDecision = request.kind === 'ask_user_question'
+        ? sanitizeAskUserDecisionForBroadcast(decision) : decision;
       deps.hub.publish({ type: 'interaction_dismissed', sessionId: binding.sessionId,
-        requestId: request.requestId, reason, decision });
+        requestId: request.requestId, reason, decision: broadcastDecision });
     }
     entry.resolve(decision);
+    if (binding.isCurrent() && !isAsyncQuestion(request)) {
+      deps.onBlockingInteractionResolved?.(binding.sessionId);
+    }
     return true;
   }
 
@@ -112,9 +119,22 @@ export function createInteractionBroker(deps) {
       return count;
     },
 
+    blockingPendingCount() {
+      let count = 0;
+      for (const entry of pending.values()) if (isCurrent(entry) && !isAsyncQuestion(entry.request)) count++;
+      return count;
+    },
+
     hasPending(sessionId) {
       for (const { binding } of pending.values()) {
         if (binding.sessionId === sessionId && binding.isCurrent()) return true;
+      }
+      return false;
+    },
+
+    hasPendingBlocking(sessionId) {
+      for (const entry of pending.values()) {
+        if (entry.binding.sessionId === sessionId && isCurrent(entry) && !isAsyncQuestion(entry.request)) return true;
       }
       return false;
     },
@@ -145,6 +165,7 @@ export function createInteractionBroker(deps) {
       const entries = [];
       for (const entry of pending.values()) {
         if (entry.binding.sessionId !== sessionId || !isCurrent(entry) || entry.sharedPermission || entry.migrated) continue;
+        if (isAsyncQuestion(entry.request)) continue;
         const request = entry.boundaryRequest;
         if (request.kind === 'permission') {
           const sharedPermission = createSharedPermission();
@@ -169,7 +190,9 @@ export function createInteractionBroker(deps) {
       }
     },
 
-    respond(sessionId, requestId, decision) {
+    respond(sessionId, requestId, decision, options) {
+      const replyClientId = typeof options === 'string' ? options : options?.replyClientId;
+      const allowPersistedAttachments = typeof options === 'object' && options?.allowPersistedAttachments === true;
       const entry = pending.get(String(requestId ?? ''));
       if (!entry || (sessionId && entry.binding.sessionId !== sessionId)) return false;
       if (!isCurrent(entry)) {
@@ -190,19 +213,41 @@ export function createInteractionBroker(deps) {
           || Object.values(decision.answers).some(answer => typeof answer !== 'string')) return false;
         if (decision.skippedKeys !== undefined && (!Array.isArray(decision.skippedKeys)
           || decision.skippedKeys.some(key => typeof key !== 'string'))) return false;
-        const { answeredBy: _ignoredClientResponder, skippedKeys: rawSkipped, ...sanitized } = decision;
+        const {
+          answeredBy: _ignoredClientResponder,
+          images: _ignoredImages,
+          attachments: rawAttachments,
+          skippedKeys: rawSkipped,
+          ...sanitized
+        } = decision;
+        const attachments = allowPersistedAttachments && Array.isArray(rawAttachments) ? rawAttachments : undefined;
         const skippedKeys = Array.isArray(rawSkipped)
           ? [...new Set(rawSkipped.map(key => key.trim()).filter(Boolean))]
           : undefined;
-        const emptyWithoutSkips = Object.keys(sanitized.answers).length === 0 && !skippedKeys?.length;
+        const emptyWithoutSkips = Object.keys(sanitized.answers).length === 0 && !skippedKeys?.length && !attachments?.length;
         return settle(entry, {
           ...sanitized,
           kind,
           ...(skippedKeys?.length ? { skippedKeys } : {}),
+          ...(attachments?.length ? { attachments } : {}),
           ...(emptyWithoutSkips ? { dismissed: true } : {}),
-        }, 'resolved');
+        }, 'resolved', replyClientId);
       } else if (decision.behavior !== 'allow' && decision.behavior !== 'deny') return false;
-      return settle(entry, { ...decision, kind }, 'resolved');
+      return settle(entry, { ...decision, kind }, 'resolved', replyClientId);
+    },
+
+    reconcilePendingAsyncQuestionNotPending(sessionId, requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || entry.binding.sessionId !== sessionId
+        || entry.request.kind !== 'ask_user_question' || entry.request.delivery !== 'async') return false;
+      return settle(entry, { kind: 'ask_user_question', answers: {}, dismissed: true }, 'withdrawn');
+    },
+
+    dismissAsyncQuestionsForSession(sessionId, reason = 'session_cleared') {
+      for (const entry of [...pending.values()]) {
+        if (entry.binding.sessionId !== sessionId || !isAsyncQuestion(entry.request)) continue;
+        settle(entry, defaultDecisionForPending('ask_user_question', reason), reason);
+      }
     },
 
     clearPending(requestId, sessionId) {
@@ -229,7 +274,8 @@ export function createInteractionBroker(deps) {
     settlePendingForBinding(binding, reason) {
       for (const entry of [...pending.values()]) {
         if (entry.binding !== binding) continue;
-        if (reason === 'session_aborted' && entry.request.kind === 'ask_user_question' && entry.request.delivery === 'async') continue;
+        if ((reason === 'session_aborted' || reason === 'turn_idle_reconcile')
+          && entry.request.kind === 'ask_user_question' && entry.request.delivery === 'async') continue;
         settle(entry, defaultDecisionForPending(entry.request.kind, reason), reason);
       }
     },

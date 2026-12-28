@@ -21,7 +21,7 @@ export interface HostPluginCompanionConfirmPrompt {
 export interface HostPluginCompanionAnswerPorts {
   view(guard: () => void): Promise<CompanionView>;
   pending(sessionId: string): ReadonlyArray<{ request: unknown }>;
-  respond(sessionId: string, requestId: string, decision: Record<string, unknown>): boolean;
+  respond(sessionId: string, requestId: string, decision: Record<string, unknown>): boolean | Promise<boolean>;
   pluginName(ghostId: string): string | undefined;
   confirm(ghostId: string, prompt: HostPluginCompanionConfirmPrompt, guard: () => void): Promise<boolean>;
   remote?: {
@@ -115,7 +115,7 @@ export function createHostPluginCompanionAnswers(ports: HostPluginCompanionAnswe
         await (ports.remote ?? fail('HOST_NOT_READY')).resolve(found, decision, guard);
         return { answered: true };
       }
-      if (!ports.respond(found.sessionId, found.requestId, decision)) return fail('TARGET_UNAVAILABLE');
+      if (!(await ports.respond(found.sessionId, found.requestId, decision))) return fail('TARGET_UNAVAILABLE');
       return { answered: true };
     },
   };

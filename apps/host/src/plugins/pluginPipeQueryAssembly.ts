@@ -692,7 +692,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
     view: guard => makeCompanionCore(guard).localView(guard),
     pending: sessionId => deps.interactions?.()?.pending(sessionId) ?? [],
-    respond: (sessionId, requestId, decision) => deps.interactions?.()?.respond(sessionId, requestId, decision) === true,
+    respond: async (sessionId, requestId, decision) => (await deps.interactions?.()?.respond(sessionId, requestId, decision)) === true,
     pluginName: id => deps.getGhost(id)?.manifest.name,
     confirm(id, prompt, guard) {
       if (!deps.confirmCompanionAllow) throw coded('HOST_NOT_READY');

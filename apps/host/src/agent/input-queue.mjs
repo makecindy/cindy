@@ -860,7 +860,9 @@ export function createInputQueue(deps) {
       coordinator,
       getMaker: () => { try { return deps.getMaker(); } catch { return null; } },
       isTurnPendingCompletion: executor.isRunning,
-      hasPendingInteraction: id => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+      hasPendingInteraction: id => deps.interactions?.hasPendingBlocking
+        ? deps.interactions.hasPendingBlocking(id)
+        : (deps.interactions?.pending(id)?.length ?? 0) > 0,
       hasPendingCredentialSwitch: id => deps.hasPendingCredentialSwitchEntry?.(id) === true,
       readClaudeMinutes: deps.readClaudeIdleMinutes,
       readOrcaWorkerIdleMinutes: () => profileHold || closing || ownerStopping || !deps.readOrcaWorkerIdleMinutes
@@ -1756,6 +1758,11 @@ export function createInputQueue(deps) {
       accountSelectionReplay: (id, clientId) => coordinator.accountSelectionReplay(id, clientId),
       scheduledQuotaOrigin: (id, clientId) => coordinator.scheduledQuotaOrigin(id, clientId),
       projection: id => project(coordinator.getProjection(id)),
+      isExecutionPaused: id => coordinator.isExecutionPaused(id),
+      isPausedForUncertainDelivery: id => coordinator.isPausedForUncertainDelivery(id),
+      isActiveInputGuestScoped: id => Boolean(coordinator.getActiveInputClientId(id)) && !coordinator.isActiveInputAccountScoped(id),
+      onInteractionResolved: id => coordinator.onInteractionResolved(id),
+      reconcileAsyncQuestionNotPending: (id, requestId) => executor.reconcileAsyncQuestionNotPending(id, requestId),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {
           assertCurrent();
@@ -2906,6 +2913,8 @@ export function createInputQueue(deps) {
             state.pendingEditSettlements.length = 0;
             state.admission++;
             coordinator.clearSession(id, boundary);
+            liveSessionOf(id)?.dismissAsyncQuestionsForUserInput?.();
+            deps.interactions?.dismissAsyncQuestionsForSession?.(id, 'session_cleared');
             deps.onSessionCleared?.(id, boundary);
             if (goalCleared) {
               deps.hub?.publish({
