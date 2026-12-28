@@ -445,7 +445,7 @@ export function recordPendingLocalDraftText(
     if (pendingDiskMerges.has(cKey)) return;
     const resetEpochAtStart = storeResetEpoch;
     const entryEpochAtStart = readEntryMutationEpoch(cKey);
-    const mergePromise = (async () => {
+    const mergePromise = Promise.resolve().then(async () => {
       try {
         const raw = await AsyncStorage.getItem(makeStorageKey(accountKey, deviceId, sessionKey));
         if (
@@ -483,7 +483,7 @@ export function recordPendingLocalDraftText(
         }
         pendingEvictedTextEdits.delete(cKey);
       }
-    })();
+    });
     pendingDiskMerges.set(cKey, mergePromise);
     return;
   }

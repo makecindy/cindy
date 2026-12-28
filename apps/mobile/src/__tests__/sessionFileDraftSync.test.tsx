@@ -35,6 +35,7 @@ import {
   clearComposerDrafts,
   composerDraftEditedAt,
   flushComposerDraftWrites,
+  isComposerDraftResidentSync,
   readComposerDocumentDraft,
   readComposerDocumentDraftSync,
   readComposerDraft,
@@ -326,6 +327,7 @@ async function mountSyncedSession(
     createComposerDraftSource,
     composerDraftEditedAt,
     flushComposerDraftWrites,
+    isComposerDraftResidentSync,
     readComposerDocumentDraft,
     readComposerDocumentDraftSync,
     readComposerDraft,
@@ -1100,5 +1102,42 @@ describe('session file send draft sync', () => {
       dirtyText: true,
       attachments: [attachment],
     });
+  });
+
+  it('does not overwrite desktop draft when sending a chat file chip on a still-mounted session whose local cache was evicted', async () => {
+    const sessionId = 'mounted-evicted-chat-chip-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'desktop important draft');
+
+    const session = await mountSyncedSession(sessionId, host);
+    expect(session.inputText()).toBe('desktop important draft');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+    await flushComposerDraftWrites(sessionId);
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `mounted-evict-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+    expect(isComposerDraftResidentSync(sessionId)).toBe(false);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(true);
+
+    host.calls.length = 0;
+    await session.longPressChatFile('src/a.ts');
+    await settleAsync(500);
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('desktop important draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    await session.longPressChatFile('src/b.ts');
+    await settleAsync(500);
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
   });
 });

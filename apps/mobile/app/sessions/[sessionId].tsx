@@ -607,6 +607,7 @@ import {
   persistWebComposerSendBeforeDetach,
   clearComposerDraft,
   flushComposerDraftWrites,
+  isComposerDraftResidentSync,
   readComposerDocumentDraft,
   readComposerDocumentDraftSync,
   readComposerDraft,
@@ -13003,7 +13004,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         return;
       case 'sendToSession': {
         const editingOtherMessage = Boolean(queueEditingRef.current || messageEditingRef.current);
-        const canSyncDraft = !editingOtherMessage && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
+        const canSyncDraft = !editingOtherMessage
+          && isComposerDraftResidentSync(sessionId)
+          && (!deviceId || isSyncedComposerDraftObserved(deviceId, sessionId));
         const persistOptions = canSyncDraft ? undefined : { persist: false };
         const merged = mergePathIntoComposerDraft(
           sessionId,
