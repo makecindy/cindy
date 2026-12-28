@@ -719,6 +719,27 @@ function replaceLatexStructures(source: string, depth: number): string {
     while (from < source.length && /\s/.test(source[from])) from += 1;
     return from;
   };
+  const skipModifiers = (from: number): number => {
+    let pos = skipSpace(from);
+    while (source[pos] === '\\') {
+      let cmdEnd = pos + 1;
+      while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
+      if (cmdEnd === pos + 1) break;
+      const cmdName = source.slice(pos + 1, cmdEnd);
+      if (LATEX_IGNORE_MODIFIERS.has(cmdName)) {
+        pos = skipSpace(cmdEnd);
+        continue;
+      }
+      if (cmdName === 'begin' || cmdName === 'end') {
+        const envStart = skipSpace(cmdEnd);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
+        continue;
+      }
+      break;
+    }
+    return pos;
+  };
   const readArg = (from: number, nesting: number): Argument | null => {
     const start = skipSpace(from);
     if (start === source.length || source[start] === '}') return null;
@@ -779,7 +800,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       const symbol = flattenLatex(body);
       text = Array.from(symbol).length === 1 ? symbol + accent! : `${name}(${body})`;
     }
-    const next = source[skipSpace(resultEnd)] ?? '';
+    const next = source[skipModifiers(resultEnd)] ?? '';
     if ((fraction && /[a-zA-Z0-9\\(^_]/.test(next)) || (name === 'sqrt' && /[\^_]/.test(next))) text = `(${text})`;
     return { text, end: resultEnd };
   };
@@ -811,9 +832,27 @@ const INLINE_SUPERSCRIPT_MAP: Record<string, string> = {
 };
 
 const LOWERCASE_GREEK_RE = /^[\u03b1-\u03c9\u03d1\u03d5\u03f1\u03f5]+$/;
-const LATEX_IGNORE_MODIFIERS = new Set(['left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr']);
+const LATEX_IGNORE_MODIFIER_NAMES = [
+  'left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr',
+  'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle', 'limits', 'nolimits',
+] as const;
+const LATEX_IGNORE_MODIFIERS = new Set<string>(LATEX_IGNORE_MODIFIER_NAMES);
+const LATEX_IGNORE_MODIFIER_RE = new RegExp(
+  `\\\\(?:${LATEX_IGNORE_MODIFIER_NAMES.join('|')})(?![a-zA-Z])\\s*`,
+  'g',
+);
 const LATEX_UPRIGHT_WRAPPERS = new Set(['text', 'mathrm', 'mathbf', 'mathsf', 'mathtt', 'operatorname', 'textbf']);
 const LATEX_SPACE_COMMANDS = new Set([',', ';', ':', ' ', 'quad', 'qquad']);
+const LATEX_ENVIRONMENT_DELIMITERS: Record<string, readonly [string, string]> = {
+  pmatrix: ['(', ')'],
+  bmatrix: ['[', ']'],
+  Bmatrix: ['{', '}'],
+  vmatrix: ['|', '|'],
+  Vmatrix: ['‖', '‖'],
+};
+function environmentDelimiters(name: string): readonly [string, string] | undefined {
+  return Object.hasOwn(LATEX_ENVIRONMENT_DELIMITERS, name) ? LATEX_ENVIRONMENT_DELIMITERS[name] : undefined;
+}
 
 function isAlreadyWrappedAtom(text: string): boolean {
   const t = text.trim();
@@ -963,6 +1002,28 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     return ch ? { text: ch, end: argStart + 1 } : null;
   };
 
+  const skipTransparent = (from: number): number => {
+    let pos = skipSpace(from);
+    while (source[pos] === '\\') {
+      let cmdEnd = pos + 1;
+      while (cmdEnd < source.length && /[a-zA-Z]/.test(source[cmdEnd])) cmdEnd += 1;
+      if (cmdEnd === pos + 1) break;
+      const cmdName = source.slice(pos + 1, cmdEnd);
+      if (LATEX_IGNORE_MODIFIERS.has(cmdName)) {
+        pos = skipSpace(cmdEnd);
+        continue;
+      }
+      if (cmdName === 'begin' || cmdName === 'end') {
+        const envStart = skipSpace(cmdEnd);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
+        continue;
+      }
+      break;
+    }
+    return pos;
+  };
+
   const out: InlineMathSegment[] = [];
   const wrapBody = (segs: InlineMathSegment[], allowDelimitedAtom: boolean): InlineMathSegment[] => {
     const plain = segmentsPlainText(segs);
@@ -972,11 +1033,19 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
   };
 
   let i = 0;
+  const environmentStack: string[] = [];
   while (i < source.length) {
     const ch = source[i];
 
     if (ch === '\\') {
       const nextCh = source[i + 1];
+      if (nextCh === '\\') {
+        let nextIndex = i + 2;
+        while (nextIndex < source.length && (source[nextIndex] === ' ' || source[nextIndex] === '\t')) nextIndex += 1;
+        pushCoalesced(out, { kind: 'text', text: '; ' });
+        i = nextIndex;
+        continue;
+      }
       if (nextCh && /[{}$%&#_^]/.test(nextCh)) {
         pushCoalesced(out, { kind: 'text', text: nextCh });
         i += 2;
@@ -1004,6 +1073,25 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       }
       const name = source.slice(i + 1, end);
 
+      if (name === 'begin' || name === 'end') {
+        const envStart = skipSpace(end);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
+        if (name === 'begin') {
+          environmentStack.push(envName);
+          const delimiters = environmentDelimiters(envName);
+          if (delimiters) pushCoalesced(out, { kind: 'text', text: delimiters[0] });
+        } else {
+          const openIndex = environmentStack.lastIndexOf(envName);
+          if (openIndex >= 0) {
+            environmentStack.splice(openIndex);
+            const delimiters = environmentDelimiters(envName);
+            if (delimiters) pushCoalesced(out, { kind: 'text', text: delimiters[1] });
+          }
+        }
+        i = envEnd != null ? envEnd + 1 : end;
+        continue;
+      }
       if (LATEX_IGNORE_MODIFIERS.has(name)) {
         i = skipSpace(end);
         continue;
@@ -1041,7 +1129,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const num = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const den = wrapBody(tokenizeInlineMathRange(second.text, upright, depth + 1), true);
             const combined: InlineMathSegment[] = [...num, { kind: 'text', text: '/' }, ...den];
-            const nextChar = source[skipSpace(resultEnd)] ?? '';
+            const nextChar = source[skipTransparent(resultEnd)] ?? '';
             const wrapped = /[a-zA-Z0-9\\(^_]/.test(nextChar)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
@@ -1053,7 +1141,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
             const root = rootIdx === undefined ? '√' : rootIdx === '3' ? '∛' : rootIdx === '4' ? '∜' : `√[${rootIdx}]`;
             const body = wrapBody(tokenizeInlineMathRange(first.text, upright, depth + 1), true);
             const combined: InlineMathSegment[] = [{ kind: 'text', text: root }, ...body];
-            const nextChar = source[skipSpace(resultEnd)] ?? '';
+            const nextChar = source[skipTransparent(resultEnd)] ?? '';
             const wrapped = /[\^_]/.test(nextChar)
               ? [{ kind: 'text' as const, text: '(' }, ...combined, { kind: 'text' as const, text: ')' }]
               : combined;
@@ -1154,6 +1242,19 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       continue;
     }
 
+    if (ch === '&') {
+      let nextIndex = i + 1;
+      while (nextIndex < source.length && (source[nextIndex] === ' ' || source[nextIndex] === '\t')) nextIndex += 1;
+      const prev = out[out.length - 1];
+      if (prev && prev.kind === 'text') {
+        prev.text = prev.text.replace(/[ \t]+$/, '');
+        if (!prev.text) out.pop();
+      }
+      if (out.length > 0) pushCoalesced(out, { kind: 'text', text: ' ' });
+      i = nextIndex;
+      continue;
+    }
+
     if (ch === ' ' || ch === '\t') {
       let end = i + 1;
       while (end < source.length && (source[end] === ' ' || source[end] === '\t')) end += 1;
@@ -1185,7 +1286,20 @@ export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
 function flattenLatex(latex: string): string {
   let s = latex;
 
-  s = s.replace(/\\(?:left|right|[bB]igg?[lr]?)\s*/g, '');
+  const environmentStack: string[] = [];
+  s = s.replace(/\\(begin|end)\s*\{([^{}]*)\}/g, (_match: string, kind: string, rawName: string) => {
+    const envName = rawName.trim();
+    if (kind === 'begin') {
+      environmentStack.push(envName);
+      return environmentDelimiters(envName)?.[0].replace(/[{}]/g, (c) => `\\${c}`) ?? '';
+    }
+    const openIndex = environmentStack.lastIndexOf(envName);
+    if (openIndex < 0) return '';
+    environmentStack.splice(openIndex);
+    return environmentDelimiters(envName)?.[1].replace(/[{}]/g, (c) => `\\${c}`) ?? '';
+  });
+  s = s.replace(LATEX_IGNORE_MODIFIER_RE, '');
+  s = s.replace(/\\\\\s*/g, '; ');
 
   s = s.replace(/\\!/g, '').replace(/\\(?:[,;: ]|quad\b|qquad\b)/g, ' ');
 
@@ -1226,6 +1340,8 @@ function flattenLatex(latex: string): string {
   };
   s = applyScripts(s, '^', SUPERSCRIPT_MAP);
   s = applyScripts(s, '_', SUBSCRIPT_MAP);
+
+  s = s.replace(/(?<!\\)&/g, ' ');
 
   s = stripLatexGrouping(s);
 
