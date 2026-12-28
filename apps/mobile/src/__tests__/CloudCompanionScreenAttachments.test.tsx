@@ -110,6 +110,7 @@ vi.mock('@/components/MobilePrimitives', () => ({
   }, action?.label),
 }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 402, barEdge: 'none', insets: { left: 0, right: 0 } }) }));
+vi.mock('@/session/SessionSidebarToggle', () => ({ SessionSidebarToggle: () => null }));
 vi.mock('@/session/BotGroupAvatars', () => ({ BOT_GROUP_MESSAGE_AVATAR_SIZE: 28 }));
 vi.mock('@/session/BotGroupMessageText', async () => {
   const { createElement: el } = await import('react');

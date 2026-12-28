@@ -12,6 +12,7 @@ import { MessageHistoryOverlay } from './RecentMessageHistories';
 import { sessionReturnsToTaskList } from './sessionDrawerNavigation';
 import { useSessionPaneLayout, useSessionSidebarWidthPreference } from './ResidentHomeList';
 import { SessionListDrawer } from './SessionListDrawer';
+import { PaneBody } from './sessionPaneMotion';
 import { useConversationTaskDrawer } from './useConversationTaskDrawer';
 import { usePendingOpenArrival } from './pendingOpen';
 import { buildWideSessionNavLayout } from './wideSessionNav';
@@ -74,12 +75,10 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
   return <View style={styles.root}>
     <WallpaperBackdrop />
     <ConversationTaskDrawerGesture options={drawer.drawerGestureOptions}>
-      <View style={[styles.root, persistent && {
-        marginLeft: detail.x, marginRight: Math.max(0, width - detail.x - detail.width),
-      }]} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
+      <PaneBody active={persistent} detail={detail} windowWidth={width} style={styles.root} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
         importantForAccessibility={drawer.sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}>
         <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
-      </View>
+      </PaneBody>
     </ConversationTaskDrawerGesture>
     {!threadRootId ? <Stack.Screen options={stackGestureOptions(drawer.stackGestureEnabled && nativeBackMatchesHome)} /> : null}
     <MessageHistoryOverlay enabled={false}>

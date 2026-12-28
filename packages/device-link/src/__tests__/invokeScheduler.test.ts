@@ -4,7 +4,7 @@ import { DeviceLinkError } from "../protocol.js";
 import { isBackgroundInvoke, bypassInvokeScheduling, isInteractiveInvoke, resolveInvokePriority } from "../invokePolicy.js";
 import { sharedTaskGuestPeer, sharedTaskHostPeer } from "../sharedTaskPeer.js";
 import { providerShareGuestPeer, providerShareHostPeer } from '../providerSharePeer.js';
-import { StallDiagnostics } from '../stallDiagnostics.js';
+import { diagnosticRequestRef, StallDiagnostics } from '../stallDiagnostics.js';
 
 function deferred() {
   let resolve!: () => void;
@@ -17,6 +17,29 @@ const flush = async () => {
   for (let n = 0; n < 8; n++) await Promise.resolve();
 };
 afterEach(() => vi.useRealTimers());
+
+it('keeps burst requests distinct and bounds private per-destination summaries', () => {
+  vi.useFakeTimers();
+  const lines: string[] = [];
+  const diagnostics = new StallDiagnostics(line => lines.push(line));
+  expect(diagnosticRequestRef('sabcdefgh-1')).not.toBe(diagnosticRequestRef('sabcdefgh-2'));
+  expect(diagnosticRequestRef('private/argument')).toBe('unknown');
+  diagnostics.countInteraction('11111111-private', 'direct', 'unknown', 'failed', 0, 1);
+  for (let i = 0; i < 20; i++) {
+    diagnostics.countInteraction(String(i).padStart(8, '0') + '-private', 'relay', 'local-db:messages:view', 'completed', 20, 980);
+  }
+  vi.advanceTimersByTime(30_000);
+  expect(lines).toHaveLength(9);
+  expect(lines.join('')).not.toContain('private');
+  const summaries = lines.map(line => JSON.parse(line.slice('device-link diagnostic '.length)));
+  expect(summaries[0]).toMatchObject({ dst: '00000000', path: 'relay' });
+  expect(summaries.at(-1)).toMatchObject({ dst: 'other', channels: {
+    'local-db:messages:view': { completed: 12, slowCompleted: 12, maxAdmissionMs: 20, maxRequestMs: 980 },
+  } });
+  diagnostics.flush();
+  expect(lines).toHaveLength(9);
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('removes only the cancelled guarded retry while waiting for admission', async () => {
   const scheduler = new InvokeScheduler();

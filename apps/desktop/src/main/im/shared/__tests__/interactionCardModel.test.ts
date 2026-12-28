@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
-import { buildWecomTemplateCard } from '@cindy/im';
+import { buildWecomTemplateCard, layoutTelegramCard, stripTelegramHtmlTags } from '@cindy/im';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
@@ -385,8 +385,7 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(imDecisions).toEqual(hookDecisions);
 
     expect(hook.card.body).toContain('Bash');
-    expect(hook.card.body).toContain('echo ');
-    expect(hook.card.body.length).toBeLessThan(800);
+    expect(hook.card.body).toContain(`\n\`\`\`\n${PERMISSION_RICH.input.command}\n\`\`\``);
     expect(im.body).toContain('echo ');
     expect(im.body).not.toContain('"command"');
     expect(im.body!.length).toBeLessThan(1000);
@@ -445,6 +444,28 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
 
   it('offers only one approval for a local executor fallback in IM and Hook', () => {
     const request: PermissionRequest = { ...PERMISSION_RICH, metadata: { permissionScope: 'once' } };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(hook?.decisions.has('perm:always')).toBe(false);
+    expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
+  it('hides always-allow on IM and Hook cards for one-time ACP permission requests', () => {
+    const request: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'acp-permission-once',
+      metadata: {
+        permissionScope: 'once',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow', kind: 'allow_always' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    };
     expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
       .toEqual(['permission:allow:once', 'permission:deny']);
     const hook = composeInteractionCard(request);
@@ -692,5 +713,17 @@ describe('企业微信授权卡片原样显示命令', () => {
   ])('卡片放不下时用%s给出完整命令', (_name, command) => {
     const built = build(command);
     expect(built.verbatimFileText ?? built.longBodyMarkdown).toContain(command);
+  });
+});
+
+describe('授权卡片完整、原样显示命令', () => {
+  it('点击后更新的卡片带着原来的命令, 并原样显示', () => {
+    const command = 'cat <<E\n```\n**a** `b`\n```\nE';
+    const card = cards.buildPermissionCard({ kind: 'permission', requestId: 'req-tg', toolName: 'Bash', input: { command } });
+    const resolved = cards.buildResolvedPermissionCard(card, 'Allowed');
+    expect(resolved.verbatim).toEqual({ text: command, full: command });
+    for (const spec of [card, resolved]) {
+      expect(stripTelegramHtmlTags(layoutTelegramCard(spec).html)).toContain(`\n${command}`);
+    }
   });
 });

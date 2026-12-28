@@ -8,6 +8,16 @@ export function releaseYieldingHome() {
   for (const release of [...yieldingHomes]) release();
 }
 
+export function releaseYieldingHomeWhen(ready: () => boolean) {
+  let frame = 0;
+  const check = () => {
+    if (ready()) releaseYieldingHome();
+    else if (yieldingHomes.size > 0) frame = requestAnimationFrame(check);
+  };
+  check();
+  return () => { cancelAnimationFrame(frame); };
+}
+
 export function trackShownBody() {
   const body = {};
   shownBodies.add(body);

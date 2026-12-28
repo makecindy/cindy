@@ -154,7 +154,8 @@ describe('reading position after real row measurements', () => {
     r.run(); r.flush();
     expect(r.releaseYieldingHome).not.toHaveBeenCalled();
     r.scrollMetricsRef.current.offsetY = 830;
-    r.run(); r.flush();
+    r.run();
+    for (let frame = 0; frame < 40; frame++) r.flush();
     expect(r.releaseYieldingHome).toHaveBeenCalledOnce();
     expect(r.scrollToOffset).not.toHaveBeenCalled();
   });

@@ -86,9 +86,15 @@ describe('message entry lifecycle', () => {
     ['waits for the first messages of a task that is still loading', true, false],
     ['lets the sidebar go at once in a task that has no messages', false, true],
   ])('%s', (_name, syncingWhileEmpty, releasedWhileEmpty) => {
-    const releaseYieldingHome = vi.fn(), hide = vi.fn(), trackShownBody = vi.fn(() => hide);
+    const releaseYieldingHome = vi.fn(), hide = vi.fn(), stop = vi.fn(), trackShownBody = vi.fn(() => hide);
+    let ready = () => false;
+    const releaseYieldingHomeWhen = (check: () => boolean) => {
+      ready = check;
+      if (check()) releaseYieldingHome();
+      return stop;
+    };
     const show = (listData: unknown[], opening: Record<string, unknown> = {}) => callback('trackShownBody()', {
-      historyActive: true, historyPositioning: true, listRevealed: true, reopeningAnchorRef: ref(null), releaseYieldingHome, trackShownBody,
+      historyActive: true, historyPositioning: true, listRevealed: true, reopeningAnchorRef: ref(null), releaseYieldingHomeWhen, trackShownBody,
       awaitingMessages: awaitingMessages(listData, syncingWhileEmpty), ...opening,
     })();
     show([]);
@@ -96,9 +102,18 @@ describe('message entry lifecycle', () => {
     expect(trackShownBody).toHaveBeenCalledTimes(releasedWhileEmpty ? 1 : 0);
     releaseYieldingHome.mockClear();
     for (const hidden of ['historyActive', 'historyPositioning', 'listRevealed']) expect(show([{ key: 'latest' }], { [hidden]: false })).toBeUndefined();
-    expect(show([{ key: 'latest' }], { reopeningAnchorRef: ref({ anchor: { key: 'latest' } }) })).toBe(hide);
+    const reopeningAnchorRef = ref<object | null>({ anchor: { key: 'latest' } });
+    const leave = show([{ key: 'latest' }], { reopeningAnchorRef });
     expect(releaseYieldingHome).not.toHaveBeenCalled();
-    expect(show([{ key: 'latest' }])).toBe(hide);
+    expect(ready()).toBe(false);
+    reopeningAnchorRef.current = null;
+    expect(ready()).toBe(true);
+    hide.mockClear();
+    stop.mockClear();
+    leave();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(hide).toHaveBeenCalledOnce();
+    show([{ key: 'latest' }]);
     expect(releaseYieldingHome).toHaveBeenCalledOnce();
   });
   it('does not consume initial bookmark positioning while the history is hidden', () => {

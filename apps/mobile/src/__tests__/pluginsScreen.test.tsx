@@ -1395,7 +1395,11 @@ it("keeps recovery navigation and reads available during pending management whil
 
 it("silently reads uncertain configuration once without clearing the detail or replacing its form identity", async () => {
   fixture.blocks = [{ id: "capabilities", primitive: "plugin-capabilities", data: { usage: { taskUsable: true, hasSettings: true, builtin: false, retired: false, approvalRequired: false, setup: { state: "unknown", missing: [], expired: [] } } } }];
-  await openDetail();
+  vi.useFakeTimers();
+  try {
+    await openDetail();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+  } finally { vi.useRealTimers(); }
   expect(fixture.read).toHaveBeenCalledTimes(2);
   expect(fixture.props.get("detail")).toMatchObject({ model: { status: "setupUnknown" }, busy: false });
   await act(async () => root.render(createElement(PluginsScreen)));

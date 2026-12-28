@@ -198,6 +198,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
         cwd,
         shell: true,
         windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
           PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',
@@ -266,6 +267,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
           child.kill('SIGKILL');
         } catch {
         }
+        finish(-1);
       }
     }, CMD_TIMEOUT_MS + CMD_KILL_GRACE_MS);
   });

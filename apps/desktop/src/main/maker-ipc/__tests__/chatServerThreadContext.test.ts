@@ -236,6 +236,8 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     await vi.advanceTimersByTimeAsync(30000);
     expect(inputs('nova')).toHaveLength(2);
     const state = payload(inputs('nova').at(-1)!.message).peerExecutionFailures;
+    expect(state.sourceMessageIds).toContain(assignment.id);
+    expect(inputs('nova').at(-1)!.message).toContain('peerExecutionFailures is the current failure snapshot');
     expect(state.failures).toEqual([expect.objectContaining({ sourceMessageId: assignment.id, botName: 'Pico', code: 'AUTH_REQUIRED', epoch: 1 })]);
     await settle('nova', 'Pico 本次失败');
     failed.epoch++;
@@ -243,8 +245,12 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(post('@Nova 再确认', { mentions: [bots[0].id], ...location }));
     await vi.advanceTimersByTimeAsync(30000);
     expect(inputs('nova')).toHaveLength(3);
-    expect(payload(inputs('nova').at(-1)!.message).peerExecutionFailures.failures).toEqual([]);
-    expect(inputs('nova').at(-1)!.message).not.toContain('AUTH_REQUIRED');
+    const recovered = inputs('nova').at(-1)!.message;
+    expect(payload(recovered).peerExecutionFailures).toMatchObject({
+      coverage: 'sources', sourceMessageIds: expect.arrayContaining([assignment.id]), failures: [],
+    });
+    expect(recovered).toContain('peerExecutionFailures is the current failure snapshot');
+    expect(recovered).not.toContain('AUTH_REQUIRED');
   });
 
   it('names a failed own companion as the participants do when a namesake shares the group', async () => {
@@ -307,6 +313,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     if (status === 403) expect(inputs()).toHaveLength(0);
     else {
       const data = payload(inputs('nova')[0].message).peerExecutionFailures;
+      expect(data.sourceMessageIds).toContain(source.id);
       expect(data.coverage).toBe(status === 404 ? 'recent-executions' : 'unavailable');
       expect(data.failures).toHaveLength(status === 404 ? 1 : 0);
     }
@@ -973,6 +980,65 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[0].message).not.toContain('release-plan.png');
   });
 
+  it.each([false, true])('budgets escaped history on first read and resume without losing the request or quote (Thread=%s)', async inThread => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const root = inThread ? post('原帖') : undefined;
+    const location = root ? { threadRootId: root.id } : {};
+    const quote = post('引用全文'.repeat(300), location);
+    for (let turn = 0; turn < 2; turn++) {
+      for (let i = 0; i < 98; i++) post('a&b'.repeat(180), location);
+      const latest = post('最新进展', location);
+      const request = quoting(post('当前请求'.repeat(300), { ...location, mentions: [bots[0].id] }), quote);
+      trigger(request);
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova')[turn];
+      for (const prompt of [input.message, input.persistedContent!]) {
+        const data = payload(prompt);
+        const history = inThread ? data.thread.replies : data.messages;
+        expect(JSON.stringify(history).length).toBeLessThanOrEqual(48_000);
+        expect(prompt.length).toBeLessThanOrEqual(60_000);
+        expect(inThread ? data.thread.earlierRepliesOmitted : data.earlierMessagesOmitted).toBe(true);
+        expect(prompt).toContain('Do not assume you have seen');
+        expect(history).toContainEqual(expect.objectContaining({ id: latest.id }));
+        expect(data.currentRequest.text).toBe('当前请求'.repeat(300));
+        expect(data.referencedMessages[0].text).toBe('引用全文'.repeat(300));
+        if (root) expect(data.thread.root.id).toBe(root.id);
+      }
+      await settle('nova', '收到');
+    }
+  });
+
+  it('prioritizes corrected and deleted messages over unchanged history during catch-up', async () => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    const edited = post('旧日期');
+    const deleted = post('已撤回内容');
+    trigger(post('问题', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle('nova', '收到');
+    edited.content = [{ type: 'text', text: '新日期' }];
+    deleted.deleted = true;
+    deleted.content = [];
+    for (let i = 0; i < 90; i++) post('长'.repeat(800));
+    trigger(post('继续', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    for (const prompt of [inputs('nova')[1].message, inputs('nova')[1].persistedContent!]) {
+      const data = payload(prompt);
+      expect(data.earlierMessagesOmitted).toBe(true);
+      expect(data.messages.slice(0, 2)).toMatchObject([{ id: edited.id, text: '新日期' }, { id: deleted.id, text: '（消息已删除）' }]);
+    }
+  });
+
+  it('does not let one oversized history item bypass the budget', async () => {
+    post('保留的短消息');
+    post('超长'.repeat(30_000));
+    trigger(post('继续', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    const prompt = inputs('nova')[0].message;
+    expect(prompt).toContain('保留的短消息');
+    expect(prompt).not.toContain('超长');
+    expect(payload(prompt).earlierMessagesOmitted).toBe(true);
+  });
+
   it('reads overlapping attachment and text pages once per companion while keeping separate cursors', async () => {
     deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
     trigger(post('先看背景'));
@@ -1319,6 +1385,9 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(post('@Nova 再确认下时间', { mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     const second = inputs('nova')[1]!.message;
+    for (const prompt of [first, second, inputs('nova')[1]!.persistedContent!]) {
+      expect(payload(prompt).peerExecutionFailures).toStrictEqual({ coverage: 'sources', failures: [] });
+    }
     expect(second).toContain('Group chat turn: reply to currentRequest.');
     expect(second).toContain('group history in this turn is incremental');
     expect(second).not.toContain('currentRequest was posted in the main group.');

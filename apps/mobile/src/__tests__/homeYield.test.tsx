@@ -13,7 +13,7 @@ import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from 
 import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import { RemoteSessionStoreSubscriptionGate, remoteSessionStore, useRemoteHomeSessions, useSessionRunning } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
-import { HOME_YIELD_MAX_MS, releaseYieldingHome, trackShownBody, useYieldToOpeningBody } from '@/session/homeYield';
+import { HOME_YIELD_MAX_MS, releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody, useYieldToOpeningBody } from '@/session/homeYield';
 
 const phone = vi.hoisted(() => ({ platform: 'android', width: 1000, late: null as (() => void)[] | null }));
 vi.mock('expo-router', () => ({ useSegments: () => ['sessions', '[sessionId]'] }));
@@ -127,6 +127,35 @@ it('does not wait when a body is already on screen, and waits again once it is g
   expect(seen).toEqual([false, true]);
   open(false);
   expect(seen.at(-1)).toBe(false);
+});
+
+it('holds on while the body is still finding its place, and lets go however that ends', () => {
+  open();
+  let placing = true;
+  releaseYieldingHomeWhen(() => !placing);
+  act(() => { vi.advanceTimersByTime(200); });
+  expect(seen).toEqual([true]);
+  placing = false;
+  act(() => { vi.advanceTimersByTime(20); });
+  expect(seen).toEqual([true, false]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('stops watching the body once it is left or nothing waits for it', () => {
+  releaseYieldingHomeWhen(() => false);
+  expect(vi.getTimerCount()).toBe(0);
+  open();
+  let placing = true;
+  const stop = releaseYieldingHomeWhen(() => !placing);
+  stop();
+  placing = false;
+  act(() => { vi.advanceTimersByTime(200); });
+  expect(seen).toEqual([true]);
+  releaseYieldingHomeWhen(() => false);
+  act(() => { vi.advanceTimersByTime(HOME_YIELD_MAX_MS); });
+  act(() => { vi.advanceTimersByTime(20); });
+  expect(seen).toEqual([true, false]);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 async function openColumn(props: MobileHomeProps = { width: 320, yieldsToBody: true }) {

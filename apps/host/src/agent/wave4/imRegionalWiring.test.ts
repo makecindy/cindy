@@ -26,7 +26,8 @@ import { createHostConfirmations } from '../../host-confirmations.js';
 import { createEventHub } from '../../events.mjs';
 import { IM_DEFAULT_SETTINGS } from '../../../../desktop/src/shared/imDefaultSettings.js';
 import { getImOrchestrator } from '../../../../desktop/src/main/im/shared/orchestrator.js';
-import { addBotImConnectionRecord, readBotImConnection, secretKeyPrefixFor, updateBotImConnectionRecord } from '../../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { addBotImConnectionRecord, readBotImConnection, removeBotImConnectionRecord, secretKeyPrefixFor, updateBotImConnectionRecord } from '../../../../desktop/src/main/im/shared/botImConnectionStore.js';
+import { withBotProfileLocks } from '../../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import { withCrossProcessLock } from '../../../../desktop/src/main/device-link/crossProcessLock.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
@@ -35,6 +36,7 @@ import { createHostServer } from '../../server.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { configureHostOwner } from '../claude-auth.mjs';
 import { admitHostProfile } from '../handover-admission.js';
+import { serializeTeammateChange } from '../im-teammate-sources.js';
 import { createWave4RuntimeOwners, type Wave4OwnerSources } from './runtimeOwners.js';
 import { holdImAccountBoundary } from './imAccountBoundaryOwners.js';
 import { createImRegionalRuntime, type RegionalOffer } from './imRegionalRuntimeCore.js';
@@ -481,6 +483,27 @@ test('regional live differentiates missing iMessage config from a missing transp
   await f.activate();
   await assert.rejects(f.b.call('get-imessage-config', empty), /BLUEBUBBLES_CONFIG_MISSING/);
   await assert.rejects(f.a.call('get-imessage-config', await add()), /IM_CONNECTION_NOT_LIVE/);
+});
+
+test('regional iMessage settings wait for a companion delete without blocking what that delete still has to do', async t => {
+  const f = await fixture(t);
+  const im = await addBotImConnectionRecord({ botId: 'bot', channel: 'imessage' });
+  const config = { serverUrl: 'http://127.0.0.1:5678', ownerAddress: 'owner@example.test', chatGuids: ['any;-;owner@example.test'], listenHost: '127.0.0.1', listenPort: 18747 };
+  assert.ok(f.secrets.write(secretKeyPrefixFor(im.id) + 'bluebubbles-config', JSON.stringify(config)));
+  t.mock.method(BlueBubblesIM.prototype, 'init', async () => {});
+  await f.activate();
+  let saving!: Promise<void>;
+  await withBotProfileLocks(['bot'], async () => {
+    saving = assert.rejects(f.a.call('update-imessage-config', { id: im.id, config }), /NOT_FOUND|IM_CONNECTION_CHANGED/);
+    await f.queued;
+    // real-wait: give the save time to reach the lock this delete is holding
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await Promise.race([serializeTeammateChange(() => removeBotImConnectionRecord(im.id)),
+      // real-wait: a blocked delete must fail here instead of hanging the whole file
+      new Promise((_, reject) => { setTimeout(reject, 5_000, new Error('the delete is stuck behind the settings change')).unref(); })]);
+  });
+  await saving;
+  assert.equal(readBotImConnection(im.id), null);
 });
 
 test('regional group activation accepts a second toggle queued behind a committing one', async t => {
