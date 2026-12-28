@@ -1850,6 +1850,8 @@ import { probeGlmFlash } from '../voice-conversation/glmFlashProbe.js';
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
   beginProviderRouteMutation,
+  getProviderRouteCredentialRevision,
+  isProviderRouteMutationInProgress,
   setPendingCredentialSwitchReader,
 } from '../maker-host/provider-route.js';
 import { refreshXaiModelsFromHttp } from '../maker-host/model-discovery/xai.js';
@@ -10012,11 +10014,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     refreshCustomProvider: createCustomProviderModelAutoRefresh({
       getCustomProvider,
-      updateCustomProviderIfUnchanged,
+      updateCustomProviderIfUnchanged: (id, expected, next, options) =>
+        updateCustomProviderIfUnchanged(id, expected, next, undefined, options),
       fetchProviderModels,
       readCustomProviderKey,
       readCustomProviderHeaders,
       probeGlmFlash,
+      getProviderRouteCredentialRevision,
+      isProviderRouteMutationInProgress,
       codexCustomProviderConfigSignature,
       listBusyLocalCodexSessionIds: () =>
         maker
@@ -10028,6 +10033,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               isLocalSessionBusy(session, isSessionInTurn),
           )
           .map((session) => session.id),
+      prepareCodexCustomProviderHostChange: prepareCodexForCustomProviderHostChange,
+      finalizeCodexCustomProviderHostChange: finalizeCodexAfterAuthModeChange,
+      cancelCodexCustomProviderHostChange: cancelCodexAuthModeChange,
       refreshCatalog: async () => {
         await refreshCustomProvidersIntoCatalog();
         broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {});

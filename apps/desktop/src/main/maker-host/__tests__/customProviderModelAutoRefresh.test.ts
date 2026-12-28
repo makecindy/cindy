@@ -167,6 +167,7 @@ describe('createCustomProviderModelAutoRefresh', () => {
           }),
         }),
       }),
+      expect.objectContaining({ assertWritable: expect.any(Function) }),
     );
     expect(deps.refreshCatalog).toHaveBeenCalledOnce();
   });
@@ -280,14 +281,79 @@ describe('createCustomProviderModelAutoRefresh', () => {
     expect(deps.refreshCatalog).not.toHaveBeenCalled();
   });
 
-  it('saves when the Codex config signature changes and no local Codex session is busy', async () => {
+  it('refreshes idle Codex hosts when the signature changes and no session is busy', async () => {
+    const prepare = vi.fn(async () => undefined);
+    const finalize = vi.fn(async () => undefined);
+    const cancel = vi.fn();
     const { deps, refresh } = setup({
       codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
       listBusyLocalCodexSessionIds: () => [],
+      prepareCodexCustomProviderHostChange: prepare,
+      finalizeCodexCustomProviderHostChange: finalize,
+      cancelCodexCustomProviderHostChange: cancel,
     });
     await expect(refresh('magpie', () => undefined)).resolves.toBe(true);
+    expect(prepare).toHaveBeenCalledOnce();
     expect(deps.updateCustomProviderIfUnchanged).toHaveBeenCalledOnce();
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
     expect(deps.refreshCatalog).toHaveBeenCalledOnce();
+  });
+
+  it('cancels the prepared Codex host change when the config CAS misses', async () => {
+    const prepare = vi.fn(async () => undefined);
+    const finalize = vi.fn(async () => undefined);
+    const cancel = vi.fn();
+    const { refresh } = setup({
+      codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
+      listBusyLocalCodexSessionIds: () => [],
+      prepareCodexCustomProviderHostChange: prepare,
+      finalizeCodexCustomProviderHostChange: finalize,
+      cancelCodexCustomProviderHostChange: cancel,
+      updateCustomProviderIfUnchanged: vi.fn(async () => false),
+    });
+    await expect(refresh('magpie', () => undefined)).resolves.toBe(true);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(finalize).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('rejects discovery when provider credentials change during the fetch', async () => {
+    let revision = 1;
+    const { deps, refresh } = setup({
+      getProviderRouteCredentialRevision: () => revision,
+      isProviderRouteMutationInProgress: () => false,
+      fetchProviderModels: vi.fn(async () => {
+        revision = 2;
+        return { ok: true, models: discovered(['old', 'new']), complete: true };
+      }),
+    });
+    await expect(refresh('magpie', () => undefined)).rejects.toThrow('Provider changed during model discovery');
+    expect(deps.updateCustomProviderIfUnchanged).not.toHaveBeenCalled();
+  });
+
+  it('skips discovery while a provider mutation is in progress', async () => {
+    const { deps, refresh } = setup({
+      getProviderRouteCredentialRevision: () => 1,
+      isProviderRouteMutationInProgress: () => true,
+    });
+    await expect(refresh('magpie', () => undefined)).resolves.toBe(false);
+    expect(deps.fetchProviderModels).not.toHaveBeenCalled();
+    expect(deps.updateCustomProviderIfUnchanged).not.toHaveBeenCalled();
+  });
+
+  it('rejects saving when a provider mutation starts during discovery', async () => {
+    let mutating = false;
+    const { deps, refresh } = setup({
+      getProviderRouteCredentialRevision: () => 1,
+      isProviderRouteMutationInProgress: () => mutating,
+      fetchProviderModels: vi.fn(async () => {
+        mutating = true;
+        return { ok: true, models: discovered(['old', 'new']), complete: true };
+      }),
+    });
+    await expect(refresh('magpie', () => undefined)).rejects.toThrow('Provider changed during model discovery');
+    expect(deps.updateCustomProviderIfUnchanged).not.toHaveBeenCalled();
   });
 
   it('skips OAuth and managed local providers', async () => {

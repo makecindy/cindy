@@ -91,13 +91,19 @@ export interface CustomProviderModelRefreshDeps {
     id: string,
     expected: CustomProviderConfig,
     next: CustomProviderConfig,
+    options?: { assertWritable?: () => void },
   ): Promise<boolean>;
   fetchProviderModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
   readCustomProviderKey(providerId: string, agent: AgentKind): string | null;
   readCustomProviderHeaders?(providerId: string, agent: AgentKind): Record<string, string> | null;
   probeGlmFlash?(headers: Record<string, string>, current: () => boolean): Promise<GlmFlashAccess>;
+  getProviderRouteCredentialRevision?(providerId: string): number;
+  isProviderRouteMutationInProgress?(providerId: string): boolean;
   codexCustomProviderConfigSignature?(config: CustomProviderConfig): string;
   listBusyLocalCodexSessionIds?(): string[];
+  prepareCodexCustomProviderHostChange?(): Promise<void>;
+  finalizeCodexCustomProviderHostChange?(): Promise<void>;
+  cancelCodexCustomProviderHostChange?(): void;
   refreshCatalog(): Promise<unknown>;
   log?: Pick<Logger, 'warn'>;
 }
@@ -108,22 +114,32 @@ export function createCustomProviderModelAutoRefresh(
   return async (providerId, assertCurrent) => {
     const storageProviderId = storedCustomProviderId(providerId);
     if (isManagedLocalProviderId(storageProviderId)) return true;
-    assertCurrent();
-    const config = await deps.getCustomProvider(storageProviderId);
-    if (!config) return true;
-    assertCurrent();
-    if (config.auth?.native) return true;
-    const authMethod = config.auth?.method ?? 'apiKey';
-    if (authMethod !== 'apiKey' && authMethod !== 'none') return true;
-
+    if (deps.isProviderRouteMutationInProgress?.(storageProviderId)) return false;
+    const credentialRevision = deps.getProviderRouteCredentialRevision?.(storageProviderId);
+    const providerChanged = (): boolean => {
+      if (deps.isProviderRouteMutationInProgress?.(storageProviderId)) return true;
+      return deps.getProviderRouteCredentialRevision !== undefined &&
+        deps.getProviderRouteCredentialRevision(storageProviderId) !== credentialRevision;
+    };
+    const assertRefreshCurrent = (): void => {
+      assertCurrent();
+      if (providerChanged()) throw new Error('Provider changed during model discovery');
+    };
     const isCurrent = (): boolean => {
       try {
-        assertCurrent();
+        assertRefreshCurrent();
         return true;
       } catch {
         return false;
       }
     };
+    assertRefreshCurrent();
+    const config = await deps.getCustomProvider(storageProviderId);
+    if (!config) return true;
+    assertRefreshCurrent();
+    if (config.auth?.native) return true;
+    const authMethod = config.auth?.method ?? 'apiKey';
+    if (authMethod !== 'apiKey' && authMethod !== 'none') return true;
     const discovered = new Map<AgentKind, CustomProviderAgentDiscovery>();
     let attempted = 0;
     let succeeded = 0;
@@ -131,7 +147,7 @@ export function createCustomProviderModelAutoRefresh(
       const runtime = config.runtimes[agent];
       if (!runtime?.baseUrl) continue;
       attempted += 1;
-      assertCurrent();
+      assertRefreshCurrent();
       const apiKey = authMethod === 'apiKey' ? deps.readCustomProviderKey(storageProviderId, agent) : null;
       const headers = deps.readCustomProviderHeaders?.(storageProviderId, agent) ?? undefined;
       const catalogPresetId = runtime.catalogPresetId;
@@ -158,7 +174,7 @@ export function createCustomProviderModelAutoRefresh(
         savedProviderId: storageProviderId,
         isCurrent,
       });
-      assertCurrent();
+      assertRefreshCurrent();
       if (!result.ok || !result.models) {
         deps.log?.warn('custom provider model auto-refresh fetch failed', {
           providerId: storageProviderId,
@@ -181,14 +197,41 @@ export function createCustomProviderModelAutoRefresh(
     if (!next) return true;
     const previousSignature = deps.codexCustomProviderConfigSignature?.(config) ?? '';
     const nextSignature = deps.codexCustomProviderConfigSignature?.(next) ?? '';
-    if (previousSignature !== nextSignature && (deps.listBusyLocalCodexSessionIds?.().length ?? 0) > 0) {
+    const signatureChanged = previousSignature !== nextSignature;
+    if (signatureChanged && (deps.listBusyLocalCodexSessionIds?.().length ?? 0) > 0) {
       deps.log?.warn('custom provider model auto-refresh skipped save while local Codex sessions are busy', {
         providerId: storageProviderId,
       });
       return true;
     }
-    assertCurrent();
-    const applied = await deps.updateCustomProviderIfUnchanged(storageProviderId, config, next);
+    assertRefreshCurrent();
+    let codexHostPrepared = false;
+    if (signatureChanged) {
+      if (!deps.prepareCodexCustomProviderHostChange || !deps.finalizeCodexCustomProviderHostChange) {
+        throw new Error('local Codex Host reload is unavailable');
+      }
+      await deps.prepareCodexCustomProviderHostChange();
+      assertRefreshCurrent();
+      codexHostPrepared = true;
+    }
+    let applied = false;
+    try {
+      applied = await deps.updateCustomProviderIfUnchanged(storageProviderId, config, next, {
+        assertWritable: assertRefreshCurrent,
+      });
+      if (applied && codexHostPrepared) {
+        if (!deps.finalizeCodexCustomProviderHostChange) throw new Error('local Codex Host reload is unavailable');
+        await deps.finalizeCodexCustomProviderHostChange();
+        codexHostPrepared = false;
+      }
+    } catch (error) {
+      if (codexHostPrepared) deps.cancelCodexCustomProviderHostChange?.();
+      throw error;
+    }
+    if (codexHostPrepared) {
+      deps.cancelCodexCustomProviderHostChange?.();
+      codexHostPrepared = false;
+    }
     if (!applied) return true;
     assertCurrent();
     await deps.refreshCatalog();
