@@ -10249,11 +10249,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       );
       queued.text = modelText;
       const shouldSteer = remoteSessionRunning && !inputProjection.queuePaused;
+      const restoredOpts = onAlreadyHandled ? { restoredQuestion: true } : {};
       const steered = shouldSteer
-        ? await maker.input.steer(sessionId, queued, { touchUserSend: true })
+        ? await maker.input.steer(sessionId, queued, { touchUserSend: true, ...restoredOpts })
         : false;
       if (!steered) {
-        let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now() });
+        let projection = await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now(), ...restoredOpts });
         if (projection.queuePaused && inputProjection.queuePaused && !isExecutionPausedLocks(projection.queueInteractionLocks)) {
           projection = await maker.input.resume(sessionId, { resumeExecution: false });
         }

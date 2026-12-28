@@ -245,6 +245,9 @@ describe('questions from before restart on the phone', () => {
     expect(screen).toContain("onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'), SESSION_TRANSIENT_NOTICE_READ_MS)}");
     expect(screen).toContain("settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')),");
     expect(screen).toContain("() => setError(t('interaction.panel.restoredSendUnconfirmed')));");
+    expect(screen).toContain("const restoredOpts = onAlreadyHandled ? { restoredQuestion: true } : {};");
+    expect(screen).toContain("await maker.input.steer(sessionId, queued, { touchUserSend: true, ...restoredOpts })");
+    expect(screen).toContain("await maker.input.enqueue(sessionId, queued, { sendAtMs: Date.now(), ...restoredOpts })");
     const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
     expect(transport).toContain('call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch])');
   });

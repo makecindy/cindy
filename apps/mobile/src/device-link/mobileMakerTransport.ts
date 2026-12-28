@@ -796,13 +796,13 @@ export interface MobileMakerTransport {
     enqueue(
       sessionId: string,
       item: QueuedRemoteMessage,
-      opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+      opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; restoredQuestion?: boolean },
     ): Promise<InputProjection>;
     compact(sessionId: string): Promise<InputProjection>;
     steer(
       sessionId: string,
       item: QueuedRemoteMessage,
-      opts?: { removeFromQueue?: boolean; touchUserSend?: boolean },
+      opts?: { removeFromQueue?: boolean; touchUserSend?: boolean; restoredQuestion?: boolean },
     ): Promise<boolean>;
     stop(
       sessionId: string,
