@@ -981,6 +981,47 @@ test('GitHub App authorization changes reset the remembered PR account', deadlin
   assert.ok(later.every(entry => entry.startsWith('Bearer fixture-active-2:')));
 });
 
+test('active gh account changes reset the remembered PR account', deadline, async t => {
+  const seen: string[] = [];
+  let activeToken = 'fixture-active';
+  const host = await fixture(t, { github: {
+    readGhToken: async () => ({ ok: true, token: activeToken }),
+    listGhLogins: async () => ({ logins: ['active', 'work'], complete: true, activeLogin: 'active' }),
+    readGhTokenForLogin: async login => login === 'work' ? 'fixture-work' : null,
+    outbound: {
+      ...emptyInstallations,
+      async outboundFetch(input, init, check) {
+        check?.();
+        const url = new URL(String(input));
+        const auth = new Headers(init?.headers).get('Authorization') ?? '';
+        seen.push(`${auth}:${url.pathname}`);
+        if (auth === 'Bearer fixture-work' && activeToken === 'fixture-active-2') return new Response('Forbidden', { status: 403 });
+        if (auth === 'Bearer fixture-work' || auth === 'Bearer fixture-active-2') {
+          if (url.pathname === '/repos/fixture/demo') return Response.json({ id: 1 });
+          if (url.pathname === '/graphql') return Response.json({ data: { repository: { pullRequest: {
+            state: 'OPEN', title: auth === 'Bearer fixture-work' ? 'Private PR' : 'Switched PR',
+            headRefName: 'feature', headRefOid: 'fixture-head',
+          } } } });
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    },
+  } });
+  const q = { owner: 'fixture', repo: 'demo', prNumber: 1 };
+  const first = await host.invoke('git-context:pr-status', [[q]]);
+  assert.equal(first.status, 200);
+  assert.equal(first.result[0].title, 'Private PR');
+  activeToken = 'fixture-active-2';
+  const before = seen.length;
+  const second = await host.invoke('git-context:pr-status', [[q], { refresh: true }]);
+  assert.equal(second.status, 200);
+  assert.equal(second.result[0].ok, true);
+  assert.equal(second.result[0].title, 'Switched PR');
+  const later = seen.slice(before);
+  assert.ok(later.length > 0);
+  assert.ok(later.every(entry => entry.startsWith('Bearer fixture-active-2:')));
+});
+
 test('MR status reads the configured GitLab host without forwarding GitHub credentials', deadline, async t => {
   const paths: string[] = [];
   const host = await fixture(t, { github: {

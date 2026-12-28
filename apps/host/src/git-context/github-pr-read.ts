@@ -103,6 +103,7 @@ export function createHostPullRequestReader(deps: {
   const requests = new AsyncLocalStorage<Request>();
   let credentialGeneration = 0;
   let scopeGeneration = 0;
+  let defaultGithubToken: string | null | undefined;
   const staleRequest = (request: Request) =>
     request.scopeGeneration !== scopeGeneration ||
     (request.needsGithub && request.credentialGeneration !== credentialGeneration);
@@ -184,6 +185,11 @@ export function createHostPullRequestReader(deps: {
     scope.checkGithub();
     if (scopeGenerationAtStart !== scopeGeneration || (github && credentialGenerationAtStart !== credentialGeneration))
       throw new HostIpcOwnerScopeChangedError();
+    if (github) {
+      const currentToken = token.ok ? token.token : null;
+      if (defaultGithubToken !== undefined && defaultGithubToken !== currentToken) repoAccounts.reset();
+      defaultGithubToken = currentToken;
+    }
     const cacheKey = digest([scope.key, scope.held, scope.holdGeneration, token.ok ? token.token : token.reason,
       gitlab.map(([host, read]) => [host, read.ok ? read.token : read.reason])]);
     const result = await requests.run(
