@@ -74,7 +74,7 @@ export interface MarketInstallRuntimePorts {
   readonly scope: (request: BindingContext) => (RequestDocumentScope & { assertBeforeCommit(): void }) | null;
   readonly emitInstallProgress: (registration: DocumentRegistration, event: PluginMarketInstallProgress) => void;
   readonly withWriteLock: <T>(task: () => Promise<T>) => Promise<T>;
-  readonly onInstallSettled?: (pluginId: string | null, runtimeId: string | null) => void;
+  readonly onInstallSettled?: (pluginId: string | null, runtimeId: string | null, deferred: boolean) => void;
 }
 
 export type SetupMarketLifecycle = Pick<ReturnType<typeof createHostPluginLifecycle>, 'addSource' | 'installMarket'>;
@@ -264,12 +264,17 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
     }),
   });
 
+  function onDeferredInstallCompleted(pluginId: string, runtimeId: string) {
+    assertOwnerLive();
+    ports.onInstallSettled?.(pluginId, runtimeId, false);
+  }
+
   function marketAccess(_runtime: FullRuntime, foregroundSignal: AbortSignal) {
     let deferredBackground = false;
     const access = createHostMarketAccess(market, readEndpoint(), () => deferredBackground
       ? ownerAbort.signal
       : AbortSignal.any([ownerAbort.signal, foregroundSignal]), assertOwnerLive, assertOwnerWritable);
-    return { ...access, enterDeferredBackground() { deferredBackground = true; } };
+    return { ...access, onDeferredInstallCompleted, enterDeferredBackground() { deferredBackground = true; } };
   }
 
   const activeAccess = new WeakMap<AbortSignal, () => void>();
@@ -392,9 +397,9 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
       return await ports.withWriteLock(async () => {
         guard.assertBeforeCommit();
         const result = await runTicketInstall(ctx, pluginId, selection);
-        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
-        if (result.deferred) activeAccess.get(guard.signal)?.();
         guard.assertCurrent();
+        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost), Boolean(result.deferred));
+        if (result.deferred) activeAccess.get(guard.signal)?.();
         return result;
       });
     } catch (error) {
@@ -413,7 +418,7 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
     try {
       return await ports.withWriteLock(async () => {
         const result = await bound([snapshotId, expected]);
-        ports.onInstallSettled?.(null, installedGhostStoragePart(result.ghost));
+        ports.onInstallSettled?.(null, installedGhostStoragePart(result.ghost), false);
         return result;
       });
     } catch (error) {
@@ -428,8 +433,10 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
     return {
       addSource: (input, peer) => lifecycle.addSource(input, peer),
       installMarket: (pluginId, selection, prompt, access) => ports.withWriteLock(async () => {
-        const result = await lifecycle.installMarket(pluginId, selection, prompt, access);
-        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
+        const result = await lifecycle.installMarket(pluginId, selection, prompt, {
+          ...access, onDeferredInstallCompleted,
+        });
+        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost), Boolean(result.deferred));
         return result;
       }),
     };

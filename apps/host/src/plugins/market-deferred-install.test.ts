@@ -62,6 +62,7 @@ async function fixture(t: TestContext) {
   const ledger = new PluginMarketLedger(runtime.root('plugin-market', 'ledger.v1.json'));
   const state = { busy: false, endpoint: "https://market.invalid", document: 1, releaseChanged: false, deferOffers: 0, marks: 0 };
   const progress: string[] = [];
+  const completedInstalls: { pluginId: string; runtimeId: string }[] = [];
   const prompt: GhostInstallConsentPrompt = Object.assign(async () => true, {
     requestOutcome: async (request: Parameters<GhostInstallConsentPrompt>[0]) => {
       assert.equal(request.allowDeferAfterEngineTurns, true);
@@ -83,6 +84,9 @@ async function fixture(t: TestContext) {
         download: async () => ({ url: 'https://objects.invalid/package', expiresAt: new Date(Date.now()+60_000).toISOString(),
           pluginId: id, ghostId, releaseId, namespace: null, sizeBytes: bytes.length, sha256 }) } as unknown as MarketInstallAccess['api'],
       fetch: async () => new Response(bytes), endpoint: () => state.endpoint,
+      onDeferredInstallCompleted(pluginId, runtimeId) {
+        completedInstalls.push({ pluginId, runtimeId });
+      },
       effects: { assertDocumentCurrent() { assert.equal(state.document, document); },
         progress(event) { progress.push(event.download.phase); },
         markInstalled() { state.marks++; throw new Error('recommendation unavailable'); } },
@@ -96,11 +100,11 @@ async function fixture(t: TestContext) {
   cleanup.after(trackPluginEngineSession(instance, { isTurnRunning: () => state.busy }));
   const version = () => ledger.installationForPlugin({ ghostId: first.ghost.manifest.id, namespace: null })?.version;
   const update = (version: string) => install(version, ghostInstallApprovalToken(first.ghost.approval));
-  return { manager, runtime, state, lease, update, version, progress, domain, prompt };
+  return { manager, runtime, state, lease, update, version, progress, domain, prompt, completedInstalls, id, instance };
 }
 
 test('only a running engine turn defers; later consent replaces the staged release and idle commits once', async t => {
-  const { state, runtime, manager, update, version } = await fixture(t);
+  const { state, runtime, manager, update, version, completedInstalls, id, instance } = await fixture(t);
   const writes = t.mock.method(manager, 'update');
   state.busy = true;
   assert.equal((await update('2.0.0')).deferred, true);
@@ -109,9 +113,11 @@ test('only a running engine turn defers; later consent replaces the staged relea
   assert.equal(state.deferOffers, 2);
   await runtime.marketInstalls.drain();
   assert.equal(version(), '1.0.0');
+  assert.deepEqual(completedInstalls, []);
   state.busy = false;
   await Promise.all([runtime.marketInstalls.drain(), runtime.marketInstalls.drain()]);
   assert.equal(version(), '3.0.0');
+  assert.deepEqual(completedInstalls, [{ pluginId: id, runtimeId: instance }]);
   assert.equal(writes.mock.callCount(), 1);
   assert.equal(state.marks, 1);
 });
@@ -137,7 +143,7 @@ test('a late turn before stop keeps the package until the next idle notification
 
 for (const reason of ['hold', 'owner', 'close', 'release', 'package'] as const) {
   test('a deferred install preserves the installed bytes after ' + reason, async t => {
-    const { manager, runtime, state, lease, update, version, progress } = await fixture(t);
+    const { manager, runtime, state, lease, update, version, progress, completedInstalls } = await fixture(t);
     state.busy = true;
     const result = await update('2.0.0');
     assert.equal(result.deferred, true);
@@ -165,6 +171,7 @@ for (const reason of ['hold', 'owner', 'close', 'release', 'package'] as const) 
     assert.equal(version(), '1.0.0');
     assert.equal(state.marks, 1);
     assert.equal(progress.length, sent);
+    assert.deepEqual(completedInstalls, []);
   });
 }
 

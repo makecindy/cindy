@@ -8,7 +8,7 @@ import { assembleFamilyPorts, type FamilyPortRegistration, type HostFamilyPorts,
 import { HOST_FAMILY_ASSEMBLY, type ManifestFamily } from './manifest.js';
 import { providerGroupPorts } from './provider-group-ports.js';
 import { canPublishSkillhubPorts } from './skillhub-ports.js';
-import { cachedServerIconPorts } from './plugin-market-icon-ports.js';
+import { pluginMarketPorts } from './plugin-market-ports.js';
 
 export type { HostOwnerIngressPorts } from './maker-agent-resource-settings.js';
 export type { HostProviderGroupReplyPorts } from './provider-group-ports.js';
@@ -43,7 +43,7 @@ export interface HostAssemblySources extends HostFamilySources {
   readonly getGhostsIpcService: () => HostGhostsIpcService | null;
 }
 
-const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts, cachedServerIconPorts] as const;
+const inlinePortFamilies = [canPublishSkillhubPorts, providerGroupPorts, pluginMarketPorts] as const;
 type PortKeys<F> = F extends { ports: infer P } ? keyof P : never;
 type RegisteredPort = PortKeys<ManifestFamily | (typeof inlinePortFamilies)[number]>;
 type RegisteredPorts<K extends RegisteredPort> = Pick<HostFamilyPorts, K>;

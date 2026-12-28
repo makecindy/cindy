@@ -23,6 +23,7 @@ import { PluginMarketBackgroundSyncScheduler, type PluginMarketRetryTrigger } fr
 import { downloadVerifiedPluginObject } from '../../../../desktop/src/main/plugin-market/downloadVerifiedPluginCore.js';
 import { PluginMarketLedger } from '../../../../desktop/src/main/plugin-market/ledger.js';
 import type { PluginMarketRateLimitEvent } from '../../../../desktop/src/main/plugin-market/rateLimit.js';
+import type { PluginUpdateAttentionHold } from '../../../../desktop/src/shared/pluginUpdateAttention.js';
 import { PluginMarketService, type PluginMarketSnapshotOptions } from '../../../../desktop/src/main/plugin-market/service.js';
 import type { PluginMarketServicePorts } from '../../../../desktop/src/main/plugin-market/servicePorts.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
@@ -73,6 +74,7 @@ type Runtime = Pick<FullRuntime,
   readonly readPluginLastActivityAt?: FullRuntime['readPluginLastActivityAt'];
   readonly readPluginLastAutonomousActivityAt?: FullRuntime['readPluginLastAutonomousActivityAt'];
   readonly reconcileAfterMarketChange?: FullRuntime['reconcileAfterMarketChange'];
+  readonly onPluginMarketRouteRemoved?: FullRuntime['onPluginMarketRouteRemoved'];
   readonly onResumeAfterDesktop?: FullRuntime['onResumeAfterDesktop'];
   readonly publish?: FullRuntime['publish'];
   readonly identity?: FullRuntime['identity'];
@@ -586,6 +588,9 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     },
   });
   service.configureIdleUpgradeGate(idleGate.config);
+  service.setConsentHoldsChangedListener(() => {
+    if (!closed) ports.onUpdateConsentHoldsChanged?.();
+  });
 
   function signalIfPending(): void {
     try {
@@ -695,6 +700,9 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     return running;
   }
 
+  const unsubscribeMarketRouteRemoval = runtime.onPluginMarketRouteRemoved?.(runtimeId => {
+    if (isOwnerCurrent()) service.clearUninstalledPluginAttention(runtimeId, getActiveAppSession());
+  });
   const unsubscribeResume = runtime.onResumeAfterDesktop?.(() => {
     void onWriteAuthorityResumed().catch(() => {});
   });
@@ -734,6 +742,16 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
       return service.hasPendingRemovalNotice();
     } catch {
       return false;
+    }
+  }
+
+  function listAutomaticUpdateAttention(): PluginUpdateAttentionHold[] {
+    if (closed) return [];
+    try {
+      assertLiveDelivery();
+      return service.listAutomaticUpdateAttention();
+    } catch {
+      return [];
     }
   }
 
@@ -777,9 +795,11 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     service.notifyPluginEngineIdle(runtimeId);
   }
 
-  function resolvePendingIdleUpgrade(pluginId: string): void {
-    if (closed) return;
-    service.resolvePendingIdleUpgrade(pluginId);
+  function settleManualMarketInstall(pluginId: string, deferred: boolean, runtimeId?: string, releaseId?: string): void {
+    if (closed || !isOwnerCurrent()) return;
+    const completedReleaseId = releaseId ?? Object.values(ledger.read().installations)
+      .find(record => record.pluginId === pluginId && record.installed)?.releaseId;
+    service.settleManualMarketInstall(pluginId, deferred, runtimeId, completedReleaseId, getActiveAppSession());
   }
 
   function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
@@ -794,6 +814,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     idleGate.dispose();
     service.notifyIdleOwnerChanged();
     service.disposeIdleUpgradeGate();
+    unsubscribeMarketRouteRemoval?.();
     unsubscribeResume?.();
     unsubscribeIdle();
     scheduler?.dispose();
@@ -810,6 +831,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     startBackgroundSync,
     onWriteAuthorityResumed,
     hasPendingRemovalNotice,
+    listAutomaticUpdateAttention,
     hasPendingResumeSync,
     pendingIdleUpgradeCount,
     runIdleUpgradeCheck,
@@ -818,7 +840,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     notifyIdleScreenLocked,
     recordSystemIdleSample,
     notifyPluginEngineIdle,
-    resolvePendingIdleUpgrade,
+    settleManualMarketInstall,
     resolvePendingIdleUpgradeByRuntimeId,
     close,
   };

@@ -18,6 +18,7 @@ import { RetiredFeatureDetail } from './RetiredFeatureDetail';
 import { Button } from '@/components/ui/button';
 import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBrowser';
 import { usePluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
+import { ignorePluginUpdateAttention, usePluginUpdateAttention } from './lib/pluginUpdateAttentionStore';
 import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from './lib/PluginRecommendationSlots';
 import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
 
@@ -1036,13 +1037,20 @@ function LocalPluginCatalogSource({
     () => updateRoundKey(marketItems, githubBannerUpdates),
     [marketItems, githubBannerUpdates],
   );
+  const hasUpdateAttention = usePluginUpdateAttention(active);
   const handleIgnoreRound = useCallback(() => {
     try {
       window.localStorage.setItem(ignoredRoundKey, currentRoundKey);
     } catch {
     }
     setIgnoredRound(currentRoundKey);
-  }, [currentRoundKey, ignoredRoundKey]);
+    ignorePluginUpdateAttention(mode, dataOwnerId, dataOwnerGeneration, marketItems.flatMap(item =>
+      item.installState === 'update-available' && item.automaticUpdateContentKey
+        ? [{ source: item.sourceType === 'server' ? 'server' as const : 'custom' as const,
+            pluginId: item.pluginId, releaseKey: item.releaseId, contentKey: item.automaticUpdateContentKey }]
+        : [],
+    ));
+  }, [currentRoundKey, dataOwnerGeneration, dataOwnerId, ignoredRoundKey, marketItems, mode]);
 
   const updateBatch = useSyncExternalStore(subscribeUpdateAllBatch, getUpdateAllBatchState);
   const updateRows = updateBatch.rows;
@@ -1055,7 +1063,7 @@ function LocalPluginCatalogSource({
   const bannerVisible =
     hasUnfinishedBatch ||
     (updatableInstalledItems.length > 0 &&
-      (currentRoundKey === '' || ignoredRound !== currentRoundKey));
+      (currentRoundKey === '' || ignoredRound !== currentRoundKey || hasUpdateAttention));
   const selectedGhost = selectedId
     ? (findInstalledGhostByInstanceId(ghosts, selectedId) ?? null)
     : null;

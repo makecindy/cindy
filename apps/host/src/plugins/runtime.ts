@@ -249,6 +249,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const suspended = new Set<string>();
   let installationStops = 0;
   const deferredRestarts = new Set<string>();
+  const marketRouteRemovalListeners = new Set<(runtimeId: string) => void>();
+  function publishMarketRouteRemoval(runtimeId: string): void {
+    for (const listener of marketRouteRemovalListeners) {
+      try { listener(runtimeId); } catch { log.warn('plugin market route removal listener failed'); }
+    }
+  }
+
   const resumeListeners = new Set<() => void>();
   const marketInstalls = createMarketDeferredInstalls(tick => {
     const gated = () => {
@@ -1865,6 +1872,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             committed = true;
             suspended.delete(id);
             commitMarketRemoval?.();
+            publishMarketRouteRemoval(id);
           };
           try {
             await options.manager.withInstallApprovalLock(installedGhostPhysicalRelId(target), async () => {
@@ -2040,6 +2048,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         throwHostPluginInstallError(result.rejection);
       }
       committed = true;
+      if (stage5 && !stage5.market && stage5.reviewed?.market?.installed) publishMarketRouteRemoval(id);
       if (updateOrigin !== 'agent-forge' || source?.sourceChanged) {
         try {
           const revokeCheck = stage5?.assertMutationCurrent ?? check;
@@ -2132,6 +2141,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     stopPluginEngineActivity();
     lastInteractiveActivityAt.clear();
     lastAutonomousActivityAt.clear();
+    marketRouteRemovalListeners.clear();
     resumeListeners.clear();
     cardDelivery.close();
     agentRequests.close();
@@ -2460,6 +2470,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return ready() ? { isCurrent: () => !signal.aborted && stops === installationStops && ready() } : null;
     },
     reconcileAfterMarketChange: () => reconcile(),
+    onPluginMarketRouteRemoved(listener: (runtimeId: string) => void) {
+      if (closed) return () => {};
+      marketRouteRemovalListeners.add(listener);
+      return () => { marketRouteRemovalListeners.delete(listener); };
+    },
     noteModelAccessChanged() {
       if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();
     },

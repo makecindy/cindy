@@ -110,6 +110,12 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
     () => '0.0.0-test',
     () => baseUrl,
   );
+  let attentionHolds = [{
+    source: 'server',
+    pluginId: PLUGIN_ID,
+    releaseKey: 'release-2',
+    contentKey: 'release-2',
+  }];
   const reads = createHostPluginMarketReads({
     api,
     endpoint: () => baseUrl,
@@ -123,7 +129,7 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   });
   const bindings = pluginMarketIpcBindings({ pluginMarket: {
     reads, owner: () => owner, isBoundaryPending: () => boundaryPending,
-  } });
+  } }, { listUpdateAttention: () => attentionHolds });
   const logs = [];
   const route = createHostIpcRoute({
     instanceId: 'fixture-host', readOwnerStamp: () => owner, isOwnerBoundaryPending: () => boundaryPending,
@@ -160,6 +166,14 @@ test('Plugin market reads keep the contract, the owner and the profile intact', 
   assert.deepEqual(usageResult.metrics, ['installs', 'updates']);
   const preflight = await call('git-preflight');
   assert.equal(typeof preflight.ok, 'boolean');
+  const attention = await call('list-update-attention');
+  assert.deepEqual(attention, attentionHolds);
+  attentionHolds = attentionHolds.map(hold => ({ ...hold, busy: true }));
+  assert.deepEqual(await call('list-update-attention'), attentionHolds);
+  attentionHolds = attentionHolds.map(hold => ({ ...hold, sourceUnavailable: true }));
+  assert.deepEqual(await call('list-update-attention'), attentionHolds);
+  attentionHolds = [];
+  assert.deepEqual(await call('list-update-attention'), []);
   assert.deepEqual(tree(profile), before, 'market reads must not write the profile');
   assert.deepEqual(before, [], 'the fixture profile has no state to begin with');
 

@@ -148,7 +148,7 @@ async function fixture(context: TestContext) {
       hostLog: { warn() {} }, ownerBoundary: {}, interactionBroker: {}, captureWave4: owners.capture } as never));
     const pluginMarket = { owner: () => { const stamp = getActiveDataOwnerPushStamp(); return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration }; },
       isBoundaryPending: isAppSessionBoundaryPending };
-    const family = pluginMarketIpcBindings({ pluginMarket, cachedServerIcon: assembly.captureCachedServerIconOperation } as never);
+    const family = pluginMarketIpcBindings({ pluginMarket } as never, assembly);
     const route = createHostIpcRoute({ entries: [entry], instanceId: 'host', readOwnerStamp: getActiveDataOwnerPushStamp,
       assertWritable: () => lease.assertCurrent(), bindings: { [channel]: family[channel]! } });
     const token = randomUUID(), connection = randomUUID();
