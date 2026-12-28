@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 const state = vi.hoisted(() => ({
   root: '',
@@ -12,6 +13,10 @@ const state = vi.hoisted(() => ({
   organization: false,
   official: false,
   disabled: [] as string[],
+  warn: vi.fn(),
+}));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ warn: state.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../skillhub/activationPreferences.js', () => ({
   readDisabledSkillPathsForListing: () => state.disabled,
@@ -77,6 +82,12 @@ import {
 import { codexManagedSkillLinkName } from '../codex-global-skills.js';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 
+const invalidHeaderWarning = ['managed skill degraded', {
+  operation: 'list-managed-skills',
+  stage: 'parse-frontmatter',
+  code: 'SKILL_FRONTMATTER_INVALID',
+}];
+
 async function writeSkill(root: string, slot: string, name: string) {
   const dir = path.join(root, 'skills', slot);
   await fs.mkdir(dir, { recursive: true });
@@ -97,6 +108,7 @@ beforeEach(async () => {
   state.organization = false;
   state.official = false;
   state.disabled = [];
+  state.warn.mockClear();
   await writeSkill(path.join(state.root, 'shared-system-skills'), 'learn', 'learn');
   await writeSkill(
     path.join(state.root, 'a', 'ghost-install-state', 'skill-snapshots', 'rev'),
@@ -146,6 +158,31 @@ describe('Cindy managed skill catalog', () => {
         ['demo', 'Approved description'],
       ]);
     }
+    expect(state.warn.mock.calls).toEqual([invalidHeaderWarning]);
+  });
+
+  it('reports an invalid skill header once per file until it is repaired', async () => {
+    const learn = path.join(state.root, 'shared-system-skills', 'skills', 'learn', 'SKILL.md');
+    const demo = path.join(state.root, 'a', 'ghost-install-state', 'skill-snapshots', 'rev', 'skills', 'demo', 'SKILL.md');
+    const malformed = '---\ndescription: [private-header-text\n---\nPrivate body';
+    expect(() => parseFrontmatterDocument(malformed)).toThrow();
+
+    await fs.writeFile(learn, malformed);
+    await listCindyManagedSkills();
+    await listCindyManagedSkills();
+    expect(state.warn.mock.calls).toEqual([invalidHeaderWarning]);
+
+    await fs.writeFile(demo, malformed);
+    await listCindyManagedSkills();
+    expect(state.warn.mock.calls).toEqual([invalidHeaderWarning, invalidHeaderWarning]);
+
+    await fs.writeFile(learn, '---\ndescription: Repaired\n---\nBody');
+    expect((await listCindyManagedSkills())[0]?.description).toBe('Repaired');
+    expect(state.warn).toHaveBeenCalledTimes(2);
+
+    await fs.writeFile(learn, malformed);
+    await listCindyManagedSkills();
+    expect(state.warn).toHaveBeenCalledTimes(3);
   });
 
   it('keeps same-name root and in-place organization skills distinct through Codex projection', async () => {

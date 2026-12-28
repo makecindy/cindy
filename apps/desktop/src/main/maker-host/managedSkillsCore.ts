@@ -14,9 +14,24 @@ import type { GhostFirstPartyFactsLoad, GhostFirstPartyFactsPurpose } from '../c
 import { installedGhostStoragePart, pluginInstallStoragePart } from '../../shared/pluginIdentity.js';
 import type { ApprovedPluginSkillSnapshot } from '../cindy-brain/ghostInstallReceipt.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
+import { createLogger } from '../logger.js';
 import { getAppDataDir, getUserDataDir } from '../userDataPath.js';
 
+const log = createLogger('managed-skills');
 const MANAGED_SKILL_IO_CONCURRENCY = 4;
+const MAX_REPORTED_INVALID_HEADERS = 256;
+let reportedInvalidHeaders = new Set<string>();
+
+function reportInvalidSkillHeader(file: string): void {
+  if (reportedInvalidHeaders.has(file)) return;
+  if (reportedInvalidHeaders.size >= MAX_REPORTED_INVALID_HEADERS) reportedInvalidHeaders = new Set();
+  reportedInvalidHeaders.add(file);
+  log.warn('managed skill degraded', {
+    operation: 'list-managed-skills',
+    stage: 'parse-frontmatter',
+    code: 'SKILL_FRONTMATTER_INVALID',
+  });
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -106,8 +121,11 @@ async function readManagedSkillCandidate(candidate: ManagedSkillCandidate): Prom
     const raw = await fsp.readFile(file, 'utf8');
     let data: Record<string, unknown> = {};
     try {
-      data = parseFrontmatterDocument(raw).data;
-    } catch {}
+      data = parseFrontmatterDocument(raw, {}).data;
+      reportedInvalidHeaders.delete(file);
+    } catch {
+      reportInvalidSkillHeader(file);
+    }
     return {
       kind: 'agent-skill',
       cindyOfficial: candidate.cindyOfficial,
