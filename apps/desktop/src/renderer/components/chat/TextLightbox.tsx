@@ -950,6 +950,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
                         workingDir={fileParentDir}
                         content={loadState.content}
                         emitSourceLines={initialLine != null}
+                        sourceLineAnchor={targetLine ?? undefined}
                         remoteMediaOrigin={previewRemoteMediaOrigin}
                         enableDocumentGallery
                         gallerySection={filePath}
