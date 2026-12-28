@@ -1,6 +1,6 @@
 import { getFontEmbedCSS, toBlob as domNodeToBlob } from 'html-to-image';
 
-import { inlineFlowchartColors } from '@/lib/mermaidDiagram';
+import { inlineFlowchartColors, PREVIEW_BACKGROUND_ATTR } from '@/lib/mermaidDiagram';
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('RasterizeToImage');
@@ -87,9 +87,16 @@ function prepareSvgForExport(svgText: string): SVGSVGElement {
   return svg;
 }
 
-export function svgToBlob(svgText: string): Blob {
+export function svgToBlob(svgText: string, preview: Element | null): Blob {
   const svg = prepareSvgForExport(svgText);
-  const content = svg.classList.contains('flowchart')
+  const usePreviewBackground = svg.hasAttribute(PREVIEW_BACKGROUND_ATTR);
+  if (usePreviewBackground) {
+    svg.removeAttribute(PREVIEW_BACKGROUND_ATTR);
+    if (!svg.style.backgroundColor && !svg.style.backgroundImage) {
+      svg.style.backgroundColor = resolveExportBackground(preview);
+    }
+  }
+  const content = usePreviewBackground || svg.classList.contains('flowchart')
     ? new XMLSerializer().serializeToString(svg)
     : svgText;
   return new Blob([content], { type: 'image/svg+xml' });

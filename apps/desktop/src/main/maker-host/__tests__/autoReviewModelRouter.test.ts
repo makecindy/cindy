@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutoReviewUnavailableNotice, getAutoReviewDelegateHardCeilingMs, resolveAutoReviewDecision } from '@cindy/maker-core';
 import { createAutoPermissionReviewer } from '../auto-permission-reviewer.js';
+import { createAutoReviewAskText } from '../autoReviewAskText.js';
 
 import type { UtilityTextResult } from '../../../shared/utilityTextResult.js';
 import { DEDICATED_AUTO_REVIEW_CANDIDATES, type AutoReviewAuxiliaryFallback } from '../../utility-model/oneShotCandidates.js';
@@ -12,6 +13,8 @@ import {
   AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   createAutoReviewModelRouter,
 } from '../auto-review-model-router.js';
+
+const hostAskText = createAutoReviewAskText((key) => key);
 
 const logger = () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() });
 
@@ -72,7 +75,7 @@ describe('dedicated Auto-review candidate policy', () => {
         model: candidate.model, transport: candidate.transport, status: 'skipped', reason: 'not_authenticated' }] } as UtilityTextResult);
     const route = createAutoReviewModelRouter({ logger: log, requestCandidate,
       createAuxiliaryFallback: () => phase === 'auxiliary' ? async () => quota : undefined });
-    const reviewer = createAutoPermissionReviewer({ logger: log, managesRetries: true,
+    const reviewer = createAutoPermissionReviewer({ hostAskText, logger: log, managesRetries: true,
       requestText: (_request, prompt, { signal }) => route(prompt, signal) });
     const decision = await resolveAutoReviewDecision({ agentKind: 'pi', model: 'task-model',
       providerId: 'task-provider', userIntent: 'Run the build', action: { kind: 'exec', command: 'npm run build' },
@@ -103,6 +106,7 @@ describe('dedicated Auto-review candidate policy', () => {
       createAuxiliaryFallback: () => undefined,
     });
     const reviewer = createAutoPermissionReviewer({
+      hostAskText,
       logger: log, managesRetries: true, requestText: (_request, prompt, { signal }) => route(prompt, signal),
     });
     const decision = await resolveAutoReviewDecision({
@@ -143,6 +147,7 @@ describe('dedicated Auto-review candidate policy', () => {
         },
       });
       const reviewer = createAutoPermissionReviewer({
+        hostAskText,
         logger: log, managesRetries: true, requestText: (_request, prompt, { signal }) => route(prompt, signal),
       });
       const decision = await resolveAutoReviewDecision({

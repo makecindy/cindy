@@ -473,6 +473,38 @@ test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destruc
   assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
 });
 
+test('noAdHocExecutionPolicyGates blocks permission modes chosen by requester identity outside the controller', () => {
+  const lines = (file, code) => scanFileSource(file, code)
+    .filter((h) => h.rule === 'noAdHocExecutionPolicyGates').map((h) => h.line);
+  const im = 'apps/desktop/src/main/im/custom/runner.ts';
+  for (const source of [
+    `const mode = item.guestCapped ? 'auto' : undefined;`,
+    `const mode = isOwner ? configured : ('ask' as const);`,
+    `const mode = limit ? limit.mode : 'auto';`,
+    `const optional = (mode: string) => mode === 'bypassPermissions' && isCompanion();`,
+    `const denied = !isOwnerLane && mode !== undefined && mode !== 'ask';`,
+  ]) {
+    assert.deepEqual(lines(im, source), [1], source);
+    assert.deepEqual(lines('apps/desktop/src/main/hook-control/custom.ts', source), [1], source);
+  }
+  for (const source of [
+    `const guest = context.requesterAuthority === 'guest';`,
+    `const guest = requesterAuthority !== 'unknown';`,
+  ]) {
+    assert.deepEqual(lines('packages/maker-core/src/agents/custom.ts', source), [1], source);
+    assert.deepEqual(lines('packages/maker-shared/src/executionPolicy.ts', source), [], source);
+  }
+  for (const source of [
+    `const cap = evaluateImBotTurn(input).permissionModeCap;`,
+    `const mode = requested === null ? 'bypassPermissions' : requested;`,
+    `const mode = isSupported(requested) ? requested : 'ask';`,
+    `const configured = mode === 'ask' || mode === 'auto' ? mode : undefined;`,
+    `const owner = context.requesterAuthority === 'owner';`,
+  ]) {
+    assert.deepEqual(lines(im, source), [], source);
+  }
+});
+
 test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package', (t) => {
   const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length;
   const forms = [

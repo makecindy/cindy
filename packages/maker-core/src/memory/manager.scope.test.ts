@@ -1075,6 +1075,21 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
     expect(await manager.getPromptIndex(BOT_SCOPE, { withholdUser: true })).toContain('[user_bot-habit.md]');
   });
 
+  it('projectOnly: 仅注入当前项目索引, 不读取账号级存储且不引导查询 user 记忆', async () => {
+    await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write(record('user', 'home-address'));
+    await (await manager.getStore(WORKDIR)).write(record('project', 'arch'));
+
+    const index = await manager.getPromptIndex(WORKDIR, { projectOnly: true });
+
+    expect(index).not.toContain('home-address');
+    expect(index).not.toContain('memory_list');
+    expect(index).toContain('shared provider');
+    expect(index).toContain('[project_arch.md]');
+    expect(await manager.getPromptIndex(DIALOGUE_DIR, { projectOnly: true })).toBe('');
+    const ctx = await loadMemoryContext({ manager, scopeKey: WORKDIR, projectOnly: true });
+    expect(ctx.index).toBe(index);
+  });
+
   it('伙伴的项目: 带账号级索引和读写说明, 不带项目索引; 别人也能说话时只留说明; 总开关关着时只剩自己那一份', async () => {
     const project = path.join(rootA, 'teammate', 'workspace');
     const directory = path.join(project, '.cindy', 'memory');

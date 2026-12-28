@@ -212,6 +212,9 @@ export function describeTaskActionBlock(params: {
       ? verdict.reason
       : 'This automatic turn is not covered by the task permission.',
   ];
+  if (params.tool === 'set_group_avatar' && subject.zone === 'external' && subject.surface === 'cloud-group') {
+    reasons.push('不能借用其他成员的账号权限，请改用群助手或自己的伙伴更换群头像。');
+  }
   if (subject.zone === 'self' && params.tool === 'send_to_session' && params.dispatcherSessionId) {
     reasons.push(`Replies to the task whose message started this turn (target_session_id "${params.dispatcherSessionId}", with only message, delivery, silent and receipt_status) are admitted without this check.`);
   }

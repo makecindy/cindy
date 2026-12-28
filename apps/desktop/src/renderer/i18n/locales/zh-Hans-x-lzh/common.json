@@ -900,7 +900,7 @@
       "detailNote": "Agent 于 {{name}} 之机，或 {{name}} 所排之他机上运行，所用乃彼之登录与限额。言谈内容与 Agent 所读之文件内容，将经 {{name}} 之机，并存于实际运行差事之机。新开差事时于模型列表中择之即可用。",
       "credentialConsent": {
         "label": "信 {{name}}",
-        "description": "启之，则用此分享之差事读密钥等敏感信息时，不再弹出确认，与用自家供方无异。仅及此机。",
+        "description": "启之，则用此分享之差事读密钥等敏感信息时，不再弹出确认，且许常项用本机项目记忆（不含个人及他项记忆）。仅及此机。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
         "writeFailed": "信任之设未能存"
       },
@@ -2723,6 +2723,11 @@
         "wide": "宽式",
         "width": "内容之宽",
         "hint": "以对谈两旁留白之外为准。栏狭则自调。"
+      },
+      "draftInputPosition": {
+        "label": "新谈输入框之位",
+        "center": "居中",
+        "bottom": "居下"
       },
       "selectionMenuPlacement": {
         "label": "选中文字时之菜单位置",
@@ -4944,6 +4949,7 @@
         "deleteConfirm": {
           "title": "删供方乎？",
           "description": "删之，则 Cindy 不复能用「{{name}}」。历史讯仍留，日后可重增。",
+          "sharedDescription": "删之，则 Cindy 不复能用「{{name}}」。历史讯仍留，日后可重增。所分享于人者亦随之而止，重增之后须再分享。",
           "confirm": "删",
           "cancel": "罢"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "自 Cindy 移除",
         "deleteConfirmTitle": "自 Cindy 移除 Ollama？",
         "deleteConfirmBody": "唯移除 Cindy 中之连接。Ollama 中已取下之模型仍存磁盘，服务亦不止。",
+        "deleteConfirmSharedBody": "唯移除 Cindy 中之连接。Ollama 中已取下之模型仍存磁盘，服务亦不止。所分享于人者亦随之而止，重增之后须再分享。",
         "deleteModel": "删此模型",
         "deleteModelConfirmTitle": "删 {{name}}？",
         "deleteModelConfirmBody": "将自此机删去已取下之模型卷帙，Cindy 中亦一并移除。如有所需，可再取下。",
@@ -11333,8 +11340,9 @@
         "includesHighRisk": "含高风险",
         "heroDownloads": "总下载",
         "heroUsage": "总用次",
-        "heroWeeklyUsage": "近七日用次",
-        "heroWeeklyUsageExplanation": "今所共享之各版本，近七日调用工具之次数。",
+        "heroWeeklyUsage": "近七日调用",
+        "heroWeeklyUsageExplanation": "近七日 Cindy 所记各版法器功能调用之数，含自动调用及执行未成者。",
+        "pendingUpdate": "新版 {{value}} 已备。法器方用，俟闲自更，以免中断。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",
@@ -11675,6 +11683,8 @@
         "managingDeviceCaption": "方遥理",
         "managingCloudCaption": "方理云端 Cindy",
         "managingDescription": "变更将存于此机。",
+        "accountReconnect": "账号或须于「{{device}}」重新连接",
+        "accountReconnectInSource": "账号或须重新连接，请于「{{device}}」供此账号之法器中为之",
         "viewingTarget": "「{{device}}」已纳之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支持远程管理。今可观其已纳之法器；若欲安装、升级、卸载、启用、禁用、设置或理案，请先于彼机更新 Cindy。",
         "refresh": "重整法器",
@@ -15696,6 +15706,7 @@
         "failed": "未遣出",
         "edit": "修",
         "editBlocked": "输入框中尚有内容，先遣出或清空，再修此讯",
+        "awaitingConfirmation": "尚未确知已达，勿重发。",
         "waitingForFailed": "前讯未能遣出，此讯方俟。"
       },
       "quote": {
@@ -16107,6 +16118,8 @@
         "readersFailed": "未能载入阅者",
         "readersHeading": "已阅",
         "readersOfTotal": "已阅 {{read}}/{{total}}",
+        "readersUnreadHeading": "未阅",
+        "readersRelevantNote": "仅示提及、与议及群司",
         "readerUnknown": "不明成员",
         "invite": "邀入群议",
         "groupCreated": "群议已立",
@@ -19603,7 +19616,7 @@
       "sessionApprovalHint": "此差事其后之凭证操作不再额外确认；切换权柄模式、计划模式或退出 Cindy 后须再确认。",
       "trustHint": "信 {{name}}，此后不复逐次弹出",
       "trustHintWithProvider": "信 {{name}}（{{provider}}），此后不复逐次弹出",
-      "trustScope": "仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
+      "trustScope": "并许常项用本机项目记忆（不含个人记忆）。仅及此机之此分享，随时可于「规制 → 模型供方」闭之。",
       "trustAction": "信任并准许"
     },
     "mediaDownload": {
@@ -19845,7 +19858,8 @@
       "unavailable": "暂不可用",
       "engineMissing": "供此引擎之法器已停用或卸除",
       "worktreeUnsupported": "法器引擎尚不能于 worktree 中新建差事，请先取消勾选 worktree 再发",
-      "modelChangeFailed": "未能易模型"
+      "modelChangeFailed": "未能易模型",
+      "speedChangeFailed": "未能易速"
     },
     "workspaceCapsule": {
       "popoverTitle": "役务工坊",
@@ -20080,6 +20094,7 @@
   "voiceInputOverlay": {
     "useOriginal": "用原文",
     "rateLimited": "声请过频，请稍候再试。",
+    "localModelUnavailable": "此机辨识模型不可用，请于声语设定中重取，或关却「恒以此机辨之」。",
     "status": {
       "listening": "方听声",
       "submitting": "方确认",
@@ -20490,6 +20505,7 @@
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
+      "acpSpeedUnavailable": "法器引擎不能以所选之速行此模型。另择其速，再试。",
       "targetModelWindowUnverified": "所易型号之窗口未能验。请复择原型号，或择窗口已验之型号，再试遣之。",
       "remoteModelCatalogStale": "远端模型目录已旧。请复择原型号，或俟目录更新，再试遣之。",
       "remoteModelCatalogUnchecked": "远端模型目录未能查验。请复择原型号，或择窗口已验之型号，再试遣之。",
@@ -20746,6 +20762,54 @@
       },
       "dismissTitle": "暂不复"
     },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "网络阻滞，未能取远端新基「{{target}}」，暂沿本地旧本。",
+        "auth": "Git 凭据失验，未能取远端新基「{{target}}」，暂沿本地旧本。",
+        "timeout": "取远端新基「{{target}}」逾时，暂沿本地旧本。",
+        "notOnRemote": "远端已无「{{target}}」分支，暂沿本地旧本。",
+        "localAhead": "本地分支已先于远端「{{target}}」，故依本地立树以存未推之提交。",
+        "noDefaultBranch": "未能辨远端默认分支，暂沿本地分支。",
+        "unknown": "未能取远端新基「{{target}}」，暂沿本地旧本。"
+      },
+      "hints": {
+        "network": "请查网络与 Proxy 后重试。",
+        "auth": "请核验或更新仓库凭据及 SSH 密钥后重试。",
+        "timeout": "远端应答迟缓，待网络稳妥后再试。",
+        "notOnRemote": "请核实远端分支是否已删改，或改择他支。",
+        "localAhead": "可径续当前工作，待远端追齐后再试快进。",
+        "noDefaultBranch": "请核查远端连通与默认分支后重试。",
+        "unknown": "可展视脱敏报错摘要，排障后重试。"
+      },
+      "fetchedNotFastForwardedTitle": "远端「{{target}}」已取新，未自动快进。",
+      "blocked": {
+        "dirty": "工作区尚有未提交之改动或未录文件，免覆旧物，仍存原貌。",
+        "unmerged": "工作区尚有未解合并冲突，仍存原貌。",
+        "gitOperationInProgress": "工作区正行合并或变基诸事，仍存原貌。",
+        "localCommits": "此支已有本地新提交，免改史迹，未自动快进。",
+        "diverged": "此支已与远端分途，未自动快进。",
+        "detachedHead": "工作区处游离 HEAD，未自动快进。",
+        "branchChanged": "工作区已易他支，未自动快进。",
+        "pendingCheckout": "此 worktree 尚待检出，请先检出再同步。",
+        "backgroundCheckout": "此 worktree 正于后台检出，候毕再试。",
+        "busy": "任务方行，候本轮毕再试。",
+        "noRemote": "未觅得此 worktree 所对远端基线。",
+        "notFastForward": "此支无以快进至远端新基。",
+        "noWorktree": "此差事现无受管 worktree 可更。",
+        "statusCheckFailed": "未能核验工作区洁净与否，为保无虞未自动快进。"
+      },
+      "retryAction": "重试",
+      "retrying": "重试中…",
+      "retryTitle": "复取远端新基；若工作区洁净且无新提交则自动快进",
+      "retryDisabledBusy": "任务方行，候毕再试",
+      "retryInvokeFailed": "复取基线未成。",
+      "updated": "已取并快进至最新「{{target}}」。",
+      "updatedWithCount": "已取并快进至最新「{{target}}」（进 {{count}} 提交）。",
+      "upToDate": "基线「{{target}}」本已最新。",
+      "showDetails": "视 Git 报错",
+      "hideDetails": "隐 Git 报错",
+      "dismissTitle": "掩此示"
+    },
     "media": {
       "clickToZoom": "点以放大",
       "audioProgress": "播之进度",
@@ -20891,6 +20955,7 @@
       "loading": "方载卷…",
       "oversizeTitle": "卷过大，不能先览",
       "oversizeBody": "此卷大小为 {{size}}，逾 {{limit}}MB 先览之限。请以系统预设应用开之。",
+      "oversizeDownloadBody": "此卷大小为 {{size}}，逾 {{limit}}MB 先览之限。请取下至此机而后观之。",
       "openInSystem": "以系统应用开",
       "closeHint": "或点背景以阖"
     },
@@ -23321,6 +23386,7 @@
         "remoteNotSupported": "远程差事之卷在远方之机，此类暂不支持先览",
         "remoteOversize": "卷过大，远程差事暂不支持先览",
         "cachedLocally": "已取回此机，可以系统应用启之",
+        "cachedProgram": "已取回此机。远程差事之程序与脚本，不径启之",
         "openInSystem": "于系统中启",
         "revealFolder": "示所在卷匣"
       },
@@ -23341,6 +23407,7 @@
         "menuSave": "存之",
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已为外部所改，自动保存已暂停。确认后可亲手存之以覆盖。",
+        "accessAcl": "无法保留原档案的存取权限。请复制草稿，检查档案权限和 ACL 工具后重试。",
         "targetChanged": "档案指向已变更，目前的草稿仍保留在编辑器中。请先复制草稿，再重新开启档案",
         "notUtf8": "档案并非 UTF-8 编码，保存将损坏原文，故未写入。请只复制新增之文，再用支持原编码的编辑器修改",
         "tableMenu": {
@@ -25056,6 +25123,7 @@
       "descriptionOutsideWorkdir": "下列路径在今差事之工作目录外。许之，今之工具可读写此处。",
       "descriptionOutsideRead": "下列路径在今差事之工作目录外。许之，今之工具可读此处。",
       "descriptionOutsideWrite": "下列路径在今差事之工作目录外。许之，今之工具可写此处。",
+      "sshLocalFiles": "此乃 SSH 差事。下列路径在运行 Cindy 之机，不在远程主机。",
       "dirMeta": "{{count}} 卷 · {{size}}",
       "directory": "目录",
       "allowDirs": "并许此诸卷所在之目录(本差事内同目录之媒体卷不复询问)",
@@ -25938,6 +26006,11 @@
     "noEvents": "尚无事件。新开差事并遣讯，以观其流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "未见君于此步之明命。",
+      "guestNoRequest": "发起者非君，其言亦未明所求。",
+      "guestMemory": "他人欲阅改君所存之记忆。"
+    },
     "toasts": {
       "googleConnected": "Google 已相通",
       "codexConnected": "ChatGPT 名籍已相通",
@@ -29696,6 +29769,16 @@
       "routeSettings": "路由之设",
       "customEffort": "自定",
       "restoreCustomEffort": "复归自定"
+    },
+    "recovery": {
+      "exhausted": "组中无可接续之模型。可易模型再试。",
+      "budget": "自复已达其限，遂止切换。可手动再试。",
+      "retryLimit": "此源重试已达其限",
+      "visited": "此轮已试",
+      "failed": "请求未成",
+      "auth": "须再登录",
+      "refused": "模型拒此请",
+      "location": "此务不可用此处"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

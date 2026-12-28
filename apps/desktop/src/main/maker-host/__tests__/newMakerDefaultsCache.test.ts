@@ -715,6 +715,7 @@ it('projects a remote ACP selection for Group Cindy and retains the local built-
     providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
     model: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: 'auto',
     agentDeviceId: 'imac-1',
   });
@@ -745,6 +746,7 @@ it('projects a remote ACP selection for Group Cindy and retains the local built-
     providerId: 'acp-plugin:agy:agy',
     model: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: undefined,
   });
 });
@@ -756,7 +758,7 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
   expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedAppDefaultRoute: route, permissionMode: 'plan',
     lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'C:2', false)).toBe(true);
   expect(getGroupAssistantPluginSelection('C:2')).toEqual({
-    providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
+    providerId: route.providerId, model: route.model, effort: route.effort, fastMode: false, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
   });
 });
 

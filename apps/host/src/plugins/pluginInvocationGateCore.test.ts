@@ -59,12 +59,14 @@ function invocationLedger() {
     revisions: new Map<string, string>([[ids.alpha, 'rev-a'], [ids.beta, 'rev-b']]),
     current: true,
     now: 1_000_000,
+    targetReads: 0,
   };
   const events: Array<[string, string, string, string]> = [];
   const observed: string[] = [];
   const ledger = createHostPluginInvocationLedger({
     stamp: () => state.stamp,
     target(pluginId) {
+      state.targetReads++;
       const revision = state.revisions.get(pluginId);
       return revision ? { revision, ghost: pluginId === ids.alpha ? alpha : beta } : null;
     },
@@ -110,6 +112,38 @@ test('an unparented send meters one execution once accepted and can itself be a 
   assert.equal(f.ledger.prepareInvocation(f.ids.alpha, 'note-1', 'run-1', 'targets.send'), 'run-1');
   assert.deepEqual(f.events, [[f.ids.alpha, 'run-1', 'execution', 'accepted']]);
   assert.deepEqual(f.observed, [`${f.ids.alpha}:tasks.send:rev-a`]);
+});
+
+test('keeps the authorization id and counts distinct accepted operation ids without granting a new parent', () => {
+  const f = invocationLedger();
+  f.ledger.prepareTool(f.alpha, 'root', 'echo')!.accepted(Date.now());
+  for (let i = 0; i < 100; i++) {
+    const run = 'run-' + i;
+    assert.equal(f.ledger.prepareInvocation(f.ids.alpha, run, 'root', 'tasks.send'), 'root');
+    f.ledger.acceptInvocation(f.ids.alpha, 'root', run);
+    f.ledger.acceptInvocation(f.ids.alpha, 'root', run);
+  }
+  assert.equal(f.events.length, 101);
+  assert.equal(new Set(f.events.map(event => event[1])).size, 101);
+  f.invalid(() => f.ledger.prepareInvocation(f.ids.alpha, 'new', 'run-0'), 'child is not a parent');
+});
+
+test('checks the approved target once per preparation and once per child acceptance', () => {
+  const f = invocationLedger();
+  f.ledger.prepareTool(f.alpha, 'root', 'echo')!.accepted(Date.now());
+  f.state.targetReads = 0;
+  for (let i = 0; i < 1000; i++) {
+    const run = 'child-' + i;
+    f.ledger.prepareInvocation(f.ids.alpha, run, 'root', 'tasks.send');
+    f.ledger.acceptInvocation(f.ids.alpha, 'root', run);
+    f.ledger.acceptInvocation(f.ids.alpha, 'root', run);
+  }
+  assert.equal(f.events.length, 1001);
+  assert.equal(f.state.targetReads, 2000);
+  f.ledger.prepareInvocation(f.ids.alpha, 'stale', 'root', 'tasks.send');
+  f.state.revisions.set(f.ids.alpha, 'replacement');
+  f.ledger.acceptInvocation(f.ids.alpha, 'root', 'stale');
+  assert.equal(f.events.length, 1001);
 });
 
 type LedgerFixture = ReturnType<typeof invocationLedger>;
