@@ -16225,7 +16225,7 @@
           "member": "Anggota",
           "guest": "Tamu",
           "companionOf": "Rekan milik {{name}}",
-          "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan.",
+          "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "ownerOnly": "Hanya pemilik Rekan ini yang bisa mengubah izin ini.",
           "authorizeTitle": "Izinkan grup ini memakai alat dan info milik {{name}}?",
           "makeAdmin": "Jadikan admin",
@@ -16336,12 +16336,12 @@
           "accessChatTitle": "Hanya obrolan grup",
           "accessChatHint": "Menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
           "accessToolsTitle": "Bisa memakai alat dan info",
-          "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "ownedMemberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
-          "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "memberAccessNoneHint": "Hanya pemiliknya yang bisa memintanya membalas di sini.",
           "memberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadi pemiliknya, dan tidak memanggil alat.",
-          "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku.",
+          "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "capabilitiesRow": "Alat dan izin {{name}}",
           "accessMenu": "Izin di grup ini",
           "botControls": {
@@ -16403,23 +16403,23 @@
               "chatTitle": "Hanya obrolan",
               "chatHint": "Membalas menggunakan persona rekan, aturan, dan prompt grup tanpa memanggil alat atau membaca file.",
               "readOnlyTitle": "Proyek terikat hanya baca",
-              "readOnlyHint": "Dapat membaca dan mencari file serta dokumen proyek terikat untuk menjawab dengan akurat. Menulis file, perintah pengubah, dan alat pribadi diblokir.",
+              "readOnlyHint": "Dapat membaca dan mencari file serta dokumen proyek terikat untuk menjawab dengan akurat. Menulis file, perintah pengubah, dan alat pribadi diblokir. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
               "readOnlyNoProjectHint": "Belum ada proyek terikat yang tersedia. Pilih proyek di atas atau tautkan proyek ke rekan ini; jika tidak, balasan hanya berupa obrolan saja.",
               "autoTitle": "Hingga Persetujuan otomatis",
-              "autoHint": "Dapat menggunakan alat {{name}} dalam batas Persetujuan otomatis; tindakan berisiko tetap terlindungi dan profil pribadimu tetap tersembunyi.",
+              "autoHint": "Dapat menggunakan alat {{name}} dalam batas Persetujuan otomatis; tindakan berisiko tetap terlindungi dan profil pribadimu tetap tersembunyi. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
               "sameAsOwnerTitle": "Akses sama seperti saya",
-              "sameAsOwnerHint": "Permintaan dari anggota grup yang diizinkan berjalan dengan tingkat izin milik {{name}} sendiri, sama seperti permintaanmu sendiri.",
+              "sameAsOwnerHint": "Permintaan dari anggota grup yang diizinkan berjalan dengan tingkat izin milik {{name}} sendiri. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
               "sameAsOwnerWarning": "Peringatan: anggota grup yang diizinkan dapat membuat {{name}} menjalankan perintah atau mengedit file di komputer ini sesuai tingkat izinnya sendiri."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Izinkan anggota grup menggunakan alat {{name}}?",
-                "description": "Anggota grup akan dapat memanggil alat {{name}} dalam batas Persetujuan otomatis, dan hasilnya terlihat oleh seluruh grup."
+                "description": "Anggota grup akan dapat memanggil alat {{name}} dalam batas Persetujuan otomatis, dan hasilnya terlihat oleh seluruh grup. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain."
               },
               "same-as-owner": {
                 "title": "Beri anggota grup tingkat izin milikmu sendiri?",
-                "description": "Permintaan dari anggota grup yang diizinkan akan berjalan dengan tingkat izin penuh {{name}} di komputer ini (termasuk membaca/menulis file atau menjalankan perintah tanpa bertanya lagi kepadamu jika {{name}} berada dalam Akses penuh)."
+                "description": "Permintaan dari anggota grup yang diizinkan akan berjalan dengan tingkat izin penuh {{name}} di komputer ini (termasuk membaca/menulis file atau menjalankan perintah tanpa bertanya lagi kepadamu jika {{name}} berada dalam Akses penuh). Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain."
               }
             },
             "idleLimit": {
@@ -16806,7 +16806,6 @@
       "permissionDenied": "Izin untuk membaca atau menyimpan item ini tidak ada. Perbaiki izin, lalu coba lagi.",
       "setupDeferred": "Login dan verifikasi bisa dilanjutkan di obrolan Rekan.",
       "automationInvalid": "Definisi otomasi tidak dapat dikonversi dan belum dibuat.",
-      "backgroundServiceUnsupported": "Belum tersedia dalam mode layanan latar belakang: impor Rekan dari aplikasi lain",
       "itemFailed": "Item ini belum selesai. Coba lagi atau lihat detail impor.",
       "chatPartial": "Rekan sudah dibuat, tetapi sebagian konten tidak tersimpan sepenuhnya. Item di bawah masih perlu ditangani; konten dan obrolan lain tetap bisa dipakai.",
       "imBotOwnerMissing": "User ID pemilik tidak ditemukan. Selesaikan koneksi bot ini di halaman “Platform pesan” milik Rekan.",
@@ -25076,6 +25075,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Kirim masalah atau saran ke tim {{appName}}. {{appName}} membantu merapikan detailnya, lalu mengirim ke GitHub issue setelah Anda mengonfirmasi.\n\nPenggunaan: /issue [deskripsi singkat]",
       "instruction": "Bantu kirim masukan untuk {{appName}} dan rapikan menjadi Issue GitHub yang jelas: tentukan dulu apakah ini bug atau saran, tanyakan hanya yang benar-benar kurang, jangan pakai kuesioner tetap. Saran biasa tidak perlu ditanya dengan daftar periksa bug; jika tidak berkaitan dengan lingkungan, jangan tanyakan Harness, model, atau Tingkat penalaran. Saat merapikan, secara default ringkas atau generalisasi kutipan dan contoh dari pengguna, jangan salin informasi yang bisa mengidentifikasi orang, obrolan, atau bisnis. Gambar dalam obrolan tidak terkirim ke GitHub, jangan tulis “tangkapan layar sudah dilampirkan”; jelaskan isinya dengan teks; setelah pengguna setuju baru sertakan ringkasan diagnostik yang sudah disamarkan, dan dilarang menyertakan kata sandi, token, email, path pribadi, atau isi berkas yang tidak relevan. Untuk saran fitur, tulis skenario dan kebutuhan yang terlihat pengguna, jangan tulis path repositori, rencana implementasi, atau daftar periksa penerimaan, kecuali diminta. Setelah informasi cukup, kirim lewat tool submit_github_issue di call_tool cindy_helper (category=feedback; jalankan list_tools dulu untuk melihat parameter; sebelum mengirim, sistem menampilkan kartu konfirmasi). Tidak perlu memasang atau mengonfigurasi Plugin GitHub: secara default dikirim oleh Bot resmi Cindy; jika ada akun GitHub yang bisa dipakai, kartu konfirmasi menawarkan opsi akun sendiri. Setelah berhasil, beri tahu nomor dan tautan Issue, jelaskan bahwa Cindy adalah perangkat lunak sumber terbuka, lalu tanyakan apakah perlu ikut mereproduksi, memperbaiki bug, mengembangkan fitur, atau menyiapkan Pull Request lewat kode sumber. Jika pengiriman gagal, beri tahu alasannya dengan jujur. {{details}}",
       "detailsPrefix": "\nDeskripsi awal: {{details}}"
     },

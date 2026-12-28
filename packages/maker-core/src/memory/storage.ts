@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
 import { DEFAULT_SCHEMA, load, Type } from 'js-yaml';
 
 import {
@@ -430,7 +430,7 @@ export class MemoryStorage {
           let existingData: Record<string, unknown> = {};
           try {
             const rawExisting = await fs.readFile(fullPath, 'utf8');
-            const parsedExisting = matter(rawExisting);
+            const parsedExisting = parseFrontmatterDocument(rawExisting);
             if (parsedExisting.data && typeof parsedExisting.data === 'object') {
               existingData = { ...(parsedExisting.data as Record<string, unknown>) };
             }
@@ -446,7 +446,7 @@ export class MemoryStorage {
             ...(filename !== INDEX_FILENAME ? { updatedAt: nextUpdatedAt } : {}),
             ...(existingData.bodyLength !== undefined ? { bodyLength: changes.body.length } : {}),
           };
-          fileText = matter.stringify({ content: changes.body }, nextFrontmatter);
+          fileText = stringifyFrontmatterDocument({ content: changes.body }, nextFrontmatter);
         }
         this.beforeFileWrite?.();
         await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
@@ -566,7 +566,7 @@ export class MemoryStorage {
     await this.assertIndexBudget(filename, nextFrontmatter, replacing);
 
     if (preserveBody) nextFrontmatter.bodyLength = nextBody.length;
-    const fileText = matter.stringify({ content: nextBody }, nextFrontmatter);
+    const fileText = stringifyFrontmatterDocument({ content: nextBody }, nextFrontmatter);
     this.beforeFileWrite?.();
     await writeFileNoFollow(fullPath, fileText, this.beforeFileWrite);
     const admission = (opts as WriteOptions & { [MemoryStorage.indexAdmission]?: () => boolean })[MemoryStorage.indexAdmission];
@@ -903,9 +903,9 @@ function readDateTitle(source: string, date: Date): string {
 }
 
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
-  let parsed: ReturnType<typeof matter>;
+  let parsed: ReturnType<typeof parseFrontmatterDocument>;
   try {
-    parsed = matter(raw, { language: 'yaml' });
+    parsed = parseFrontmatterDocument(raw, { language: 'yaml' });
   } catch {
     throw new MemoryError('invalid-frontmatter', `${filenameForErr} frontmatter YAML 格式非法`);
   }
@@ -985,7 +985,7 @@ function parseFreeformShard(
   let hasFrontmatter = false;
   if (/^---\r?\n/.test(raw)) {
     try {
-      const parsed = matter(raw);
+      const parsed = parseFrontmatterDocument(raw);
       if (parsed.data && typeof parsed.data === 'object' && Object.keys(parsed.data).length > 0) {
         hasFrontmatter = true;
         data = parsed.data as Partial<MemoryFrontmatter>;

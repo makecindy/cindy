@@ -645,6 +645,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
       pipeQueries.cancelMediaPreferences(id);
+      pipeQueries.invalidatePlugin(id);
       options.invalidateFileConfirmations(id);
       options.pluginWindowPrompts?.invalidatePlugin(id);
       agentRequests.invalidatePlugin(id);

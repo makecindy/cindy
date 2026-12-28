@@ -119,7 +119,8 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: opts.scheduledQuotaOrigin ?? (() => undefined), sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: opts.scheduledQuotaOrigin ?? (() => undefined),
+      sessionDbAgentKind: () => opts.dbAgentKind ?? 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -1887,6 +1888,35 @@ test('Host can recover an ACP companion task to a built-in engine without enabli
   assert.equal(row.providerId, 'prov-a');
   assert.equal(row.model, 'big');
   assert.equal(row.agentDeviceId, null);
+});
+
+test('a rejected Codex tool switch reports unknown usage once and leaves the original session available', async t => {
+  const id = 'codex-tool-switch';
+  const f = await fixture(t, { dbAgentKind: 'codex', providerViews: VIEWS.map(view => ({
+    ...view, agents: ['codex'], routing: { codex: {} }, models: { codex: [model('big'), model('small')] },
+  })) });
+  await f.task(id, { agentKind: 'codex' });
+  const live = f.runtime(id, { agentKind: 'codex', inTurn: true, usage: { contextTokens: 0, contextWindow: WINDOWS.big } });
+  await f.database.drizzle.update(sessions).set({
+    sdkSessionId: 'native-history', lastTurnEndedAt: Date.now(), contextWindow: WINDOWS.big,
+  }).where(eq(sessions.id, id));
+  const staged = await f.selection.setSessionRuntimeForControl({
+    targetSessionId: id, expectedGeneration: 0,
+    patch: { harness: 'codex', model: 'small', providerId: 'prov-b' },
+  }, () => {});
+  assert.equal(staged.ok, true, JSON.stringify(staged));
+  assert.equal(f.selection.pendingSwitches.get(id)?.runtimeSource, 'agent');
+  live.isTurnRunning = () => false;
+  await assert.rejects(f.selection.applyPendingAgentSwitch(id), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  assert.equal(f.selection.pendingSwitches.get(id), undefined);
+  assert.equal(intentOf(f), null);
+  await f.selection.applyPendingAgentSwitch(id);
+  const row = await f.row(id);
+  assert.equal(row.model, 'big');
+  assert.equal(row.providerId, 'prov-a');
+  assert.equal(row.sdkSessionId, 'native-history');
+  assert.equal(f.liveSession(id), live);
+  assert.deepEqual(live.setModelCalls, []);
 });
 
 test('Host Worker runtime writes cannot stage a switch from an ACP source observed after admission', { timeout: 30_000 }, async t => {
