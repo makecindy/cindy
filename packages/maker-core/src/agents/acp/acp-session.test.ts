@@ -3199,6 +3199,105 @@ describe('AcpSession permissions', () => {
     await session.close();
   });
 
+  it('downgrades session approval to allow_once when mode switches during async file capture and invalidates setPlanMode before config RPC settles', async () => {
+    const sessionScopedOptions = [
+      { optionId: 'yes', name: 'Allow once', kind: 'allow_once' },
+      { optionId: 'always-session', name: 'Allow for session', kind: 'allow_always', _meta: { cindy: { scope: 'session' } } },
+      { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+    ];
+    const modeOptions = [
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ];
+    let resolveCapture!: () => void;
+    const captureStarted = new Promise<void>((resolve) => {
+      resolveCapture = resolve;
+    });
+    let releaseCapture!: () => void;
+    const captureGate = new Promise<void>((resolve) => {
+      releaseCapture = resolve;
+    });
+    let releasePlanRpc!: () => void;
+    const planRpcGate = new Promise<void>((resolve) => {
+      releasePlanRpc = resolve;
+    });
+    let currentMode = 'default';
+    const agent = createFakeAgent({
+      configOptions: modeOptions,
+      handlers: {
+        'session/set_config_option': async ({ configId, value }) => {
+          if (configId === 'mode' && value === 'plan') {
+            await planRpcGate;
+            currentMode = 'plan';
+          }
+          return {
+            configOptions: modeOptions.map((opt) => (opt.id === 'mode' ? { ...opt, currentValue: currentMode } : opt)),
+          };
+        },
+      },
+    });
+    const { session } = await open(agent, {
+      permissionMode: 'ask',
+      captureSessionId: 'biz-session-capture-race',
+      turnChangeCapture: {
+        beforeKnownFileWrite: async () => {
+          resolveCapture();
+          await captureGate;
+        },
+        recordKnownFilePreimage: async () => {},
+        noteOpaqueWrite: () => {},
+      },
+    });
+    session.setInteractionResolver(async () => ({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: 'session' }],
+    }));
+
+    await session.send({ type: 'user', content: 'edit file' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const writePermission = agent.requestPermission({
+      toolCall: {
+        toolCallId: 't-write-capture',
+        title: 'Edit README.md',
+        kind: 'edit',
+        locations: [{ path: '/w/README.md' }],
+        rawInput: { path: '/w/README.md', content: 'updated' },
+      },
+      options: sessionScopedOptions,
+    });
+    await captureStarted;
+
+    const planSwitchPromise = session.setPlanMode(true);
+    await vi.waitFor(() => {
+      expect(agent.sent.filter((message) => message.method === ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD)).toEqual([{
+        jsonrpc: '2.0',
+        method: ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD,
+        params: {
+          sessionId: 'sess-1',
+          reason: 'plan_mode_changed',
+          permissionMode: 'ask',
+          planMode: true,
+          generation: 1,
+        },
+      }]);
+    });
+
+    releaseCapture();
+    expect(await writePermission).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+
+    releasePlanRpc();
+    await planSwitchPromise;
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
   it.each(['ask', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {
     const agent = createFakeAgent();
     const { session } = await open(agent, { permissionMode });

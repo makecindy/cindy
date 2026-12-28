@@ -1847,9 +1847,9 @@ export class AcpSession {
     if (enabled) {
       this.rememberNonPlanMode();
       if (option.currentValue !== planEntry.value) {
+        this.invalidateSessionPermissions('plan_mode_changed', true);
         await this.setConfigValue(option.id, planEntry.value);
         this.invalidateReviewContext();
-        this.invalidateSessionPermissions('plan_mode_changed');
       }
       return;
     }
@@ -1861,9 +1861,9 @@ export class AcpSession {
       ?? mapped.find((entry) => entry.mode === 'default')?.value
       ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
     if (targetValue && targetValue !== option.currentValue) {
+      this.invalidateSessionPermissions('plan_mode_changed', false);
       await this.setConfigValue(option.id, targetValue);
       this.invalidateReviewContext();
-      this.invalidateSessionPermissions('plan_mode_changed');
     }
   }
 
@@ -3286,10 +3286,13 @@ export class AcpSession {
     if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
   }
 
-  private invalidateSessionPermissions(reason: AcpSessionPermissionsInvalidationReason): void {
+  private invalidateSessionPermissions(
+    reason: AcpSessionPermissionsInvalidationReason,
+    planModeOverride?: boolean,
+  ): void {
     this.sessionPermissionGeneration += 1;
     if (this.connection.closed) return;
-    const planMode = this.getPlanMode();
+    const planMode = planModeOverride !== undefined ? planModeOverride : this.getPlanMode();
     this.connection.notify(ACP_INVALIDATE_SESSION_PERMISSIONS_METHOD, {
       sessionId: this.id,
       reason,
@@ -3691,11 +3694,15 @@ export class AcpSession {
       });
       return rejectDecision(formatPermissionDenial('system', 'Agent did not offer an allow option for this tool call.'));
     };
-    const allowDecision = async (option: AcpPermissionOption | undefined = allowOnce): Promise<AcpPermissionOutcome> => {
-      if (!option) return rejectMissingAllowOption();
+    const allowDecision = async (
+      resolveOption: () => AcpPermissionOption | undefined = () => allowOnce,
+    ): Promise<AcpPermissionOutcome> => {
+      if (!resolveOption()) return rejectMissingAllowOption();
       await this.captureBeforeAllowedToolCall(toolCall);
       if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
-      return selected(option);
+      const finalOption = resolveOption();
+      if (!finalOption) return rejectMissingAllowOption();
+      return selected(finalOption);
     };
     if (this.reviewMode) {
       const allowed = await isAcpReviewToolCallAllowed(toolCall, this.cwd, this.reviewReadGrants);
@@ -4026,12 +4033,13 @@ export class AcpSession {
         });
         return rejectDecision(formatPermissionDenial('user', denialReason));
       }
-      const chosenOption = canOfferSessionAllow
+      return await allowDecision(() => (
+        canOfferSessionAllow
         && this.sessionPermissionGeneration === permissionGenerationAtRequest
         && hasSessionPermissionUpdates(decision)
-        ? allowSessionAlways
-        : allowOnce;
-      return await allowDecision(chosenOption);
+          ? allowSessionAlways
+          : allowOnce
+      ));
     } catch {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
       if (autoReviewDecision?.unavailable) {
