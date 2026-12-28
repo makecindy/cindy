@@ -15377,7 +15377,16 @@
             "claude-code",
             "codex"
           ],
-          "referencePriceGroup": "cn"
+          "referencePriceGroup": "cn",
+          "defaults": {
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
         },
         {
           "providerId": "moonshot-kimi-global",
@@ -15385,7 +15394,16 @@
           "agents": [
             "claude-code",
             "codex"
-          ]
+          ],
+          "defaults": {
+            "efforts": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ]
+          }
         }
       ],
       "nativeApi": "openai-completions",
@@ -22629,9 +22647,7 @@
         "supportsImageInput": true,
         "efforts": [
           "low",
-          "medium",
           "high",
-          "xhigh",
           "max"
         ],
         "defaultEffort": "high",

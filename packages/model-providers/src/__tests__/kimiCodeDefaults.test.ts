@@ -106,6 +106,27 @@ describe("Kimi K3.2 Flash connection defaults", () => {
     expect(resolveModelReferencePrice(registry, "moonshot-kimi-code", "k3.2-flash", { at })).toBeUndefined();
   });
 
+  it.each(["manual", "explicit request path"] as const)(
+    "retains Kimi Code thinking levels with %s configuration",
+    (kind) => {
+      const config = connection("k3.2-flash");
+      for (const agent of agents) {
+        const runtime = config.runtimes[agent]!;
+        if (kind === "manual") delete runtime.catalogPresetId;
+        else runtime.requestPath = agent === "codex" ? "/v1/responses" : "/v1/messages";
+        runtime.models = [{ id: "k3.2-flash", name: "Kimi K3.2 Flash" }];
+      }
+
+      const provider = buildUserProvider(config, options);
+      for (const agent of agents) {
+        expect(provider.models[agent]![0], agent).toMatchObject({
+          efforts: ["low", "high", "max"],
+          defaultEffort: "high",
+        });
+      }
+    },
+  );
+
   it.each(["current", "id-only"] as const)(
     "Kimi K3.2 Flash %s connections expose official efforts, context, interfaces, and unknown prices in every engine",
     (version) => {
