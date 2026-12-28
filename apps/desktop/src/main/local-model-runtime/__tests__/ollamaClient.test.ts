@@ -25,6 +25,23 @@ it.each([
   expect(show.contextLength).toBe(4096);
 });
 
+it.each([
+  [24_576, 24_576],
+  [undefined, 65_536],
+  [0, 65_536],
+  [-1, 65_536],
+  [1.5, 65_536],
+  ['32768', 65_536],
+  [Number.MAX_SAFE_INTEGER + 1, 65_536],
+] as const)('resolves the serving window %j before legacy context metadata', async (serving, expected) => {
+  const show = await fetchOllamaShow(async () => new Response(JSON.stringify({
+    serving_context_length: serving,
+    details: { context_length: 65_536 },
+    model_info: { 'qwen35.context_length': 262_144 },
+  })), 'local');
+  expect(show.contextLength).toBe(expected);
+});
+
 describe('fetchOllamaVersion', () => {
   it('accepts a version JSON body', async () => {
     const fetchImpl = vi.fn(
