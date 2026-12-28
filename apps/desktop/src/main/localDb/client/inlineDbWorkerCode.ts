@@ -1704,7 +1704,7 @@ function compactSessionToolResults(readyDb, args) {
     'ELSE 1 END',
   ].join(' ');
   const selectArchivedBatch = readyDb.prepare(
-    "SELECT rowid, content FROM messages WHERE session_id = ? AND role = 'tool_result' AND rowid > ? AND (" + uncompactedContentPredicate + ') = 1 ORDER BY rowid ASC LIMIT 100',
+    "SELECT rowid, created_at AS createdAt, content FROM messages WHERE session_id = ? AND created_at >= ? AND (created_at > ? OR rowid > ?) AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1 ORDER BY created_at ASC, rowid ASC LIMIT 100',
   );
   const updateArchivedMessage = readyDb.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
   const summarizeCandidates = readyDb.prepare(
@@ -1722,11 +1722,13 @@ function compactSessionToolResults(readyDb, args) {
     if (session.status === 'archived') {
       let compactedRows = 0;
       let originalBytes = 0;
+      let afterCreatedAt = Number.MIN_SAFE_INTEGER;
       let afterRowid = 0;
       for (;;) {
-        const batch = selectArchivedBatch.all(session.id, afterRowid);
+        const batch = selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid);
         if (batch.length === 0) break;
         for (const row of batch) {
+          afterCreatedAt = row.createdAt;
           afterRowid = row.rowid;
           const rowBytes = Buffer.byteLength(row.content, 'utf8');
           const nextContent = compactStoredToolResult(

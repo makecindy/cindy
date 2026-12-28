@@ -25,6 +25,7 @@ import { tx as workerTx } from '../../worker/opHandlers/tx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
+import { getInlineDbWorkerCode } from '../inlineDbWorkerCode.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
 import * as currentDb from '../current.js';
 import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
@@ -1096,6 +1097,209 @@ describe('db worker tx handlers', () => {
             });
           }
         }
+      }, { useInlineWorker });
+    },
+  );
+
+  it.each(['worker', 'inline'] as const)(
+    'paginates archived tool results via idx_messages_session_created without temp B-tree sorting (%s)',
+    (mode) => {
+      const db = new Database(':memory:');
+      try {
+        db.exec(INIT_SQL);
+        db.exec('CREATE INDEX idx_messages_session_created ON messages (session_id, created_at)');
+        db.prepare(
+          `INSERT INTO sessions (id, title, status, model, effort, permission_mode, agent_kind, workspace_kind, source, created_at, updated_at)
+           VALUES ('arch-plan', 'Plan', 'archived', 'claude', 'high', 'ask', 'cc', 'project', 'desktop', 1, 1)`,
+        ).run();
+        db.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES ('p1', 'p1', 'arch-plan', 'tool_result', 'hello', 100)`,
+        ).run();
+
+        const originalPrepare = db.prepare.bind(db);
+        const batchSqls: string[] = [];
+        if (mode === 'worker') {
+          const spiedPrepare: typeof db.prepare = (source: string) => {
+            if (/SELECT[\s\S]*FROM\s+messages[\s\S]*LIMIT\s+100/i.test(source)) {
+              batchSqls.push(source);
+            }
+            return originalPrepare(source);
+          };
+          db.prepare = spiedPrepare;
+          try {
+            const outcome = workerTx(db, {
+              name: 'toolResults.compactSession',
+              args: { sessionId: 'arch-plan', now: 500 },
+            });
+            expect(outcome).toMatchObject({ compactedRows: 1 });
+          } finally {
+            db.prepare = originalPrepare;
+          }
+        } else {
+          const inlineCode = getInlineDbWorkerCode();
+          const fnStart = inlineCode.indexOf('function compactSessionToolResults(readyDb, args)');
+          const fnEnd = inlineCode.indexOf('\nfunction sessionImportShare(', fnStart);
+          expect(fnStart).toBeGreaterThan(0);
+          expect(fnEnd).toBeGreaterThan(fnStart);
+          const inlineFn = new Function(
+            'asRecord',
+            'expectString',
+            'expectNumber',
+            'extractToolResultDiagnostics',
+            `${inlineCode.slice(fnStart, fnEnd)}\nreturn compactSessionToolResults;`,
+          )(
+            (v: unknown) => v,
+            (v: unknown) => v,
+            (v: unknown) => v,
+            () => undefined,
+          ) as (readyDb: unknown, args: unknown) => unknown;
+
+          const stubDb = {
+            function() {},
+            prepare(source: string) {
+              if (/SELECT[\s\S]*FROM\s+messages[\s\S]*LIMIT\s+100/i.test(source)) {
+                batchSqls.push(source);
+              }
+              return {
+                get: () => undefined,
+                all: () => [],
+                run: () => ({ changes: 0 }),
+              };
+            },
+            transaction(fn: () => unknown) {
+              return fn;
+            },
+          };
+          inlineFn(stubDb, { sessionId: 'arch-plan', now: 500 });
+        }
+
+        expect(batchSqls).toHaveLength(1);
+        const plan = (
+          originalPrepare(`EXPLAIN QUERY PLAN ${batchSqls[0]}`).all(
+            ...Array((batchSqls[0].match(/\?/g) ?? []).length).fill(0),
+          ) as Array<{ detail: string }>
+        ).map((row) => row.detail).join('\n');
+        expect(plan).toMatch(/SEARCH messages USING INDEX idx_messages_session_created/i);
+        expect(plan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'paginates multi-page archived sessions across identical created_at timestamps and >100 rows without skipping or duplicating rows (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        await client.exec('CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages (session_id, created_at)');
+        await seedSession(client, 'arch-paginated');
+        const padding = '图'.repeat(3000);
+        const imageUrl = `cindy-media://blobs/${'1'.repeat(64)}.png`;
+        const videoUrl = `cindy-media://blobs/${'2'.repeat(64)}.mp4`;
+        const audioUrl = `cindy-media://blobs/${'3'.repeat(64)}.mp3`;
+        const trackUrl = `cindy-media://blobs/${'4'.repeat(64)}.mp3`;
+        const imagePayload = JSON.stringify({ ok: true, xdt_image_urls: [imageUrl], output: padding });
+        const videoPayload = JSON.stringify({ ok: true, xdt_video_urls: [videoUrl], output: padding });
+        const audioPayload = JSON.stringify({ ok: true, xdt_audio_urls: [audioUrl], output: padding });
+        const audioTrackPayload = JSON.stringify({
+          ok: true,
+          xdt_audio_tracks: [
+            {
+              kind: 'music',
+              xdt_audio_url: trackUrl,
+              title: 'Paginated Track',
+              tags: 'ambient',
+              lyrics: '',
+              duration_seconds: 15,
+            },
+          ],
+          output: padding,
+        });
+        const cardPayload = JSON.stringify({
+          ok: true,
+          xdt_card_id: 'paginated-card-1',
+          xdt_anchor_card_id: 'paginated-anchor-1',
+          xdt_card_turn_end: true,
+          output: padding,
+        });
+        const smallCardPayload = JSON.stringify({ ok: true, xdt_card_id: 'paginated-small-card' });
+        const ordinaryPayload = JSON.stringify({ ok: true, output: 'x'.repeat(2048) });
+
+        const specialByIndex = new Map<number, string>([
+          [1, smallCardPayload],
+          [2, imagePayload],
+          [100, videoPayload],
+          [101, audioPayload],
+          [102, cardPayload],
+          [103, audioTrackPayload],
+          [104, smallCardPayload],
+          [201, imagePayload],
+          [202, videoPayload],
+          [203, audioPayload],
+          [252, cardPayload],
+        ]);
+
+        const totalRows = 255;
+        for (let i = 0; i < totalRows; i += 1) {
+          const createdAt = i < 2 ? 0 : i < 122 ? 1000 : 1001 + (i - 122);
+          const content = specialByIndex.get(i) ?? ordinaryPayload;
+          await client.exec(
+            `INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, created_at)
+             VALUES (?, ?, 'arch-paginated', 'tool_result', ?, ?, ?)`,
+            [`pg-${i}`, `pg-${i}`, content, `tu-${i}`, createdAt],
+          );
+        }
+
+        await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'arch-paginated'");
+        const firstPass = await client.tx('toolResults.compactSession', {
+          sessionId: 'arch-paginated',
+          now: 5000,
+        });
+        expect(firstPass.compactedRows).toBe(totalRows - 2);
+
+        const rows = await client.query<{ id: string; content: string }>(
+          "SELECT id, content FROM messages WHERE session_id = 'arch-paginated' AND role = 'tool_result'",
+        );
+        expect(rows).toHaveLength(totalRows);
+        const byId = new Map(rows.map((row) => [row.id, row.content]));
+
+        for (let i = 0; i < totalRows; i += 1) {
+          const content = byId.get(`pg-${i}`)!;
+          const special = specialByIndex.get(i);
+          if (!special) {
+            expect(parseToolResultCompactionMarker(content)).toMatchObject({
+              type: 'tool_result_compacted',
+              version: 1,
+              originalBytes: Buffer.byteLength(ordinaryPayload, 'utf8'),
+              diagnostics: { ok: true },
+            });
+          } else if (special === smallCardPayload) {
+            expect(content).toBe(smallCardPayload);
+          } else if (special === imagePayload) {
+            expect(extractPayloadToolResultMedia(content)).toMatchObject([{ kind: 'image', url: imageUrl }]);
+            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(Buffer.byteLength(imagePayload, 'utf8'));
+          } else if (special === videoPayload) {
+            expect(extractPayloadToolResultMedia(content)).toMatchObject([{ kind: 'video', url: videoUrl }]);
+            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(Buffer.byteLength(videoPayload, 'utf8'));
+          } else if (special === audioPayload) {
+            expect(extractPayloadToolResultMedia(content)).toMatchObject([{ kind: 'audio', url: audioUrl }]);
+            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(Buffer.byteLength(audioPayload, 'utf8'));
+          } else if (special === audioTrackPayload) {
+            expect(extractPayloadToolResultMedia(content)).toMatchObject([
+              { kind: 'audio', url: trackUrl, title: 'Paginated Track' },
+            ]);
+            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(Buffer.byteLength(audioTrackPayload, 'utf8'));
+          } else if (special === cardPayload) {
+            expect(extractPayloadToolCardIds(content)).toEqual(['paginated-card-1', 'paginated-anchor-1']);
+            expect(extractPayloadTurnEndCardIds(content)).toEqual(['paginated-card-1']);
+            expect(Buffer.byteLength(content, 'utf8')).toBeLessThan(Buffer.byteLength(cardPayload, 'utf8'));
+          }
+        }
+
+        await expect(
+          client.tx('toolResults.compactSession', { sessionId: 'arch-paginated', now: 6000 }),
+        ).resolves.toEqual({ compactedRows: 0, originalBytes: 0 });
       }, { useInlineWorker });
     },
   );
