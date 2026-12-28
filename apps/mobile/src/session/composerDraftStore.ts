@@ -323,6 +323,14 @@ export function saveComposerDocumentDraft(
   scheduleDocumentPersist(normalizedSessionId, document);
 }
 
+export function isComposerDraftResidentSync(sessionId: string): boolean {
+  const normalizedSessionId = normalizeSessionId(sessionId);
+  if (!normalizedSessionId) return false;
+  const textResident = drafts.has(normalizedSessionId) || clearedDrafts.has(normalizedSessionId);
+  const documentResident = documentDrafts.has(normalizedSessionId) || clearedDocumentDrafts.has(normalizedSessionId);
+  return textResident && documentResident;
+}
+
 export function readComposerDocumentDraftSync(sessionId: string): ComposerDocument | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   if (!normalizedSessionId || clearedDocumentDrafts.has(normalizedSessionId)) return null;

@@ -383,6 +383,15 @@ export function markSyncedComposerDraftObserved(
   }
 }
 
+export function forgetObservedSyncedComposerDraft(
+  deviceId: string,
+  sessionKey: string,
+): void {
+  const accountKey = currentAccountKey();
+  if (!accountKey || !deviceId || !sessionKey) return;
+  observedRevisions.delete(makeCacheKey(accountKey, deviceId, sessionKey));
+}
+
 export function recordPendingLocalDraftText(
   deviceId: string,
   sessionKey: string,

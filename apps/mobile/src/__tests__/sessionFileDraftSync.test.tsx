@@ -737,4 +737,88 @@ describe('session file send draft sync', () => {
     expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
     expect(session.inputText()).toBe('desktop important draft');
   });
+
+  it('does not overwrite an existing desktop draft after the observed task draft is evicted from composerDraftStore LRU', async () => {
+    const sessionId = 'evicted-observed-task-preview-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'desktop important draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('desktop important draft');
+    await flushComposerDraftWrites(sessionId);
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `evict-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+    expect(readComposerDocumentDraftSync(sessionId)).toBeNull();
+
+    const firstMerged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(firstMerged).toBe('@src/a.ts ');
+    const secondMerged = mergePathIntoComposerDraft(sessionId, 'src/b.ts', 'file', deviceId);
+    expect(secondMerged).toBe('@src/a.ts @src/b.ts ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('desktop important draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    host.calls.length = 0;
+    const reopened = await mountSyncedSession(sessionId, host, {
+      draft: secondMerged,
+      focusComposerRequestKey: 'after-eviction',
+    });
+    await settleAsync(500);
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+    expect(reopened.inputText()).toBe('desktop important draft');
+  });
+
+  it('preserves an unsynced offline draft when its composerDraftStore entry was evicted before preview send', async () => {
+    const sessionId = 'evicted-offline-dirty-draft';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+
+    const session = await mountSyncedSession(sessionId, host);
+    await session.disconnect();
+    await session.typeDocument(textComposerDocument('offline important draft'));
+    await flushComposerDraftWrites(sessionId);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'offline important draft',
+      dirtyText: true,
+    });
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `evict-offline-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+
+    vi.advanceTimersByTime(1000);
+    const merged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(merged).toBe('@src/a.ts ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)).toMatchObject({
+      text: 'offline important draft',
+      dirtyText: true,
+    });
+
+    const reopened = await mountSyncedSession(sessionId, host, {
+      draft: merged,
+      focusComposerRequestKey: 'after-offline-eviction',
+    });
+    await settleAsync(500);
+
+    expect(host.drafts.get(sessionId)?.text).toBe('offline important draft');
+    expect(reopened.inputText()).toBe('offline important draft');
+  });
 });
