@@ -902,4 +902,199 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     expect(pending).toContain('最早期回答');
     expect(pending).not.toContain('切换前被回退的消息');
   });
+
+  it.each(['pi', 'codex'] as const)(
+    '$0: keeps native rollback when editing the first message after an intact native history relocation',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({
+        id: 'u1',
+        role: 'user',
+        createdAt: 1000,
+        content: JSON.stringify({ text: '迁移前含原图的消息', images: [{ path: '/tmp/a.png' }], files: [] }),
+      });
+      insertMessage({
+        id: 'a1',
+        role: 'assistant',
+        createdAt: 2000,
+        content: JSON.stringify('迁移前已查看原图'),
+        agentMeta: JSON.stringify({
+          turnCompleted: true,
+          nativeForkAnchor: {
+            agentKind: 'codex',
+            kind: 'turn',
+            sdkSessionId: 'codex-thread-live',
+            id: 'turn-before-move',
+          },
+        }),
+      });
+      insertMessage({
+        id: 'relocate-restored',
+        role: 'agent_switch',
+        createdAt: 3000,
+        content: JSON.stringify({
+          fromAgentKind: agent,
+          toAgentKind: agent,
+          fromSdkSessionId: 'codex-thread-live',
+          toSdkSessionId: 'codex-thread-live',
+          resumed: true,
+          nativeHistory: 'restored',
+          handoff: '[Session location changed] Your native conversation history was restored on another computer.',
+          consumed: true,
+        }),
+      });
+      insertMessage({
+        id: 'u2',
+        role: 'user',
+        createdAt: 4000,
+        content: JSON.stringify({ text: '迁移后首条消息', images: [], files: [] }),
+      });
+      insertMessage({
+        id: 'a2',
+        role: 'assistant',
+        createdAt: 5000,
+        content: JSON.stringify('迁移后首条回复'),
+      });
+
+      await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      expect(commitRewindFilesMock).toHaveBeenCalledWith(
+        '',
+        '',
+        expect.objectContaining({ tailTurnsToDrop: 1 }),
+      );
+      const sessionRow = await client.drizzle.select().from(sessions).get();
+      expect(sessionRow?.sdkSessionId).not.toBeNull();
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['pi', 'codex'] as const)(
+    '$0: rebuilds native context when editing the first message after a fallback device relocation',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '迁移失败前的对话' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('迁移失败前的回复') });
+      insertMessage({
+        id: 'relocate-fallback',
+        role: 'agent_switch',
+        createdAt: 3000,
+        content: JSON.stringify({
+          fromAgentKind: agent,
+          toAgentKind: agent,
+          fromSdkSessionId: 'old-native',
+          resumed: false,
+          nativeHistory: 'fallback',
+          handoff: 'fallback replay summary',
+          consumed: true,
+        }),
+      });
+      insertMessage({ id: 'u2', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '回退迁移后首条消息' }) });
+      insertMessage({ id: 'a2', role: 'assistant', createdAt: 5000, content: JSON.stringify('回退迁移后首条回复') });
+
+      await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+      const pending = await findPendingAgentHandoff('sess-1');
+      expect(pending).toContain('迁移失败前的对话');
+      expect(pending).toContain('迁移失败前的回复');
+      expect(pending).not.toContain('回退迁移后首条消息');
+    },
+  );
+
+  it('pi: still rebuilds when an engine switch precedes an intact relocation with no user turn in between', async () => {
+    fakeSession.agentKind = 'pi';
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切引擎前的历史背景' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切引擎前的历史回答') });
+    insertMessage({
+      id: 'switch-engine',
+      role: 'agent_switch',
+      createdAt: 2500,
+      content: JSON.stringify({
+        fromAgentKind: 'cc',
+        toAgentKind: 'pi',
+        fromSdkSessionId: 'claude-1',
+        resumed: false,
+        handoff: 'switch summary',
+        consumed: false,
+      }),
+    });
+    insertMessage({
+      id: 'relocate-restored',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({
+        fromAgentKind: 'pi',
+        toAgentKind: 'pi',
+        fromSdkSessionId: 'pi-1',
+        toSdkSessionId: 'pi-1',
+        resumed: true,
+        nativeHistory: 'restored',
+        handoff: '[Session location changed]\n\nswitch summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '切换并迁移后首条消息' }) });
+    insertMessage({ id: 'a2', role: 'assistant', createdAt: 5000, content: JSON.stringify('切换并迁移后回复') });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('切引擎前的历史背景');
+    expect(pending).toContain('切引擎前的历史回答');
+    expect(pending).not.toContain('切换并迁移后首条消息');
+  });
+
+  it('pi: keeps native rollback when an earlier switch already has a visible user turn before an intact relocation', async () => {
+    fakeSession.agentKind = 'pi';
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '旧引擎问题' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('旧引擎回复') });
+    insertMessage({
+      id: 'switch-engine',
+      role: 'agent_switch',
+      createdAt: 2500,
+      content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'pi', fromSdkSessionId: 'cc-1', resumed: false, handoff: 'h1', consumed: true }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 3000, content: JSON.stringify({ text: '新引擎首条消息' }) });
+    insertMessage({ id: 'a2', role: 'assistant', createdAt: 3500, content: JSON.stringify('新引擎首条回复') });
+    insertMessage({
+      id: 'relocate-restored',
+      role: 'agent_switch',
+      createdAt: 4000,
+      content: JSON.stringify({
+        fromAgentKind: 'pi',
+        toAgentKind: 'pi',
+        fromSdkSessionId: 'pi-1',
+        toSdkSessionId: 'pi-1',
+        resumed: true,
+        nativeHistory: 'restored',
+        handoff: '[Session location changed]',
+        consumed: true,
+      }),
+    });
+    insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '迁移后首条消息' }) });
+    insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('迁移后首条回复') });
+
+    await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
 });

@@ -78,6 +78,16 @@ function activeSdkSessionId(value: string | undefined): string | undefined {
   return value && value !== '<pending>' ? value : undefined;
 }
 
+export function isIntactNativeRelocationBoundary(row: { role: string; content: string }): boolean {
+  if (row.role !== 'agent_switch') return false;
+  try {
+    const parsed = JSON.parse(row.content) as { nativeHistory?: unknown; resumed?: unknown } | null;
+    return parsed?.nativeHistory === 'restored' && parsed.resumed === true;
+  } catch {
+    return false;
+  }
+}
+
 async function rewindsFirstVisibleUserAfterNativeBoundary(
   sessionId: string,
   target: { createdAt: number; rowid: number },
@@ -89,6 +99,11 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     return false;
   }
   const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const notIntactNativeRelocation = sql`CASE WHEN ${messages.role} = 'agent_switch'
+    AND json_valid(${messages.content})
+    AND COALESCE(json_extract(${messages.content}, '$.nativeHistory'), '') = 'restored'
+    AND COALESCE(json_type(${messages.content}, '$.resumed'), '') = 'true'
+    THEN 0 ELSE 1 END = 1`;
   const [latestBoundary] = await db
     .select({ rowid: messageRowid, createdAt: messages.createdAt })
     .from(messages)
@@ -96,6 +111,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
       and(
         eq(messages.sessionId, sessionId),
         boundaryRole,
+        notIntactNativeRelocation,
         afterClear,
         or(
           lt(messages.createdAt, target.createdAt),

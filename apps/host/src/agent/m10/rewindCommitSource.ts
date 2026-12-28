@@ -3,7 +3,12 @@ import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwner
 import { isDeepStrictEqual } from 'node:util';
 import type Database from 'better-sqlite3';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { buildNativeContextReset, loadRewindContext, type RewindOrchestrationPorts } from '../../../../desktop/src/main/maker-orchestration/rewind.js';
+import {
+  buildNativeContextReset,
+  isIntactNativeRelocationBoundary,
+  loadRewindContext,
+  type RewindOrchestrationPorts,
+} from '../../../../desktop/src/main/maker-orchestration/rewind.js';
 import {
   isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor, type CodexNativeBoundaryRow,
 } from '../../../../desktop/src/main/maker-orchestration/fork.js';
@@ -79,8 +84,11 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor): Na
   const before = rows.slice(0, index);
   let lastBoundaryIndex = -1;
   for (let i = before.length - 1; i >= 0; i -= 1) {
-    const role = before[i]!.role;
-    if (role === 'agent_switch' || role === 'context_rebuild') {
+    const row = before[i]!;
+    if (
+      row.role === 'context_rebuild' ||
+      (row.role === 'agent_switch' && !isIntactNativeRelocationBoundary(row))
+    ) {
       lastBoundaryIndex = i;
       break;
     }

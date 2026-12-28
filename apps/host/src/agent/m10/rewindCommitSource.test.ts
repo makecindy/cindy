@@ -501,7 +501,7 @@ async function codexOrPiBoundaryFixture(
   t: TestContext,
   agentKind: 'codex' | 'pi',
   boundaryRole: 'agent_switch' | 'context_rebuild',
-  opts: { withConversation: boolean; secondTurn?: boolean },
+  opts: { withConversation: boolean; secondTurn?: boolean; switchContent?: Record<string, unknown> },
 ) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
   const cleanup: Array<() => unknown> = [];
@@ -527,7 +527,15 @@ async function codexOrPiBoundaryFixture(
       'b1',
       'source',
       'agent_switch',
-      JSON.stringify({ fromAgentKind: 'cc', toAgentKind: agentKind, fromSdkSessionId: 'cc-old', handoff: 'old', consumed: true }),
+      JSON.stringify(
+        opts.switchContent ?? {
+          fromAgentKind: 'cc',
+          toAgentKind: agentKind,
+          fromSdkSessionId: 'cc-old',
+          handoff: 'old',
+          consumed: true,
+        },
+      ),
       3000,
       null,
       null,
@@ -632,6 +640,48 @@ for (const agentKind of ['codex', 'pi'] as const) {
 
   test(`${agentKind} host native-only rewind refuses first user message after agent_switch without conversation rebuild`, async t => {
     const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', { withConversation: false });
+    await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.sdk(), 'source-native');
+  });
+
+  for (const withConversation of [true, false] as const) {
+    test(`${agentKind} host rewind keeps native rollback after intact relocation (withConversation=${withConversation})`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+        withConversation,
+        switchContent: {
+          fromAgentKind: agentKind,
+          toAgentKind: agentKind,
+          fromSdkSessionId: 'source-native',
+          toSdkSessionId: 'source-native',
+          resumed: true,
+          nativeHistory: 'restored',
+          handoff: '[Session location changed]',
+          consumed: true,
+        },
+      });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 1);
+      assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 0);
+    });
+  }
+
+  test(`${agentKind} host native-only rewind refuses first user message after fallback relocation`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+      withConversation: false,
+      switchContent: {
+        fromAgentKind: agentKind,
+        toAgentKind: agentKind,
+        fromSdkSessionId: 'old-native',
+        resumed: false,
+        nativeHistory: 'fallback',
+        handoff: 'fallback summary',
+        consumed: true,
+      },
+    });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
     assert.equal(f.sdk(), 'source-native');
