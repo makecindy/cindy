@@ -1016,7 +1016,8 @@ describe('dispatch usage observation', () => {
     const queue = new PluginUsageBuckets({ scope: () => 'owner', send,
       resolveEncoding: async () => ({ format: 'usage-buckets-v3' }) });
     const target = { ownerId: 'owner', pluginId: 'p', serverRoot: 'https://market.example', scope: 'public' as const, organizationId: null };
-    const invocations = new PluginInvocations({ scope: () => 'owner', now: () => 100,
+    const dispatchedAt = Date.now();
+    const invocations = new PluginInvocations({ scope: () => 'owner', now: () => dispatchedAt,
       observe: (_, source) => {
         let settle: ReturnType<typeof queue.add>;
         return { isCurrent: () => true, accepted: (_call, kind, at) => {
