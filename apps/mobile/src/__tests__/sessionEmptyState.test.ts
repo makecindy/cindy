@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
+import { firstRemoteTaskPage } from '@/session/remoteTaskPages';
 import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
 import {
   resolveSessionMessageEmptyState,
@@ -89,7 +90,8 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
   const compile = (listQueryScope: typeof firstScope) => {
     const bindings = {
       deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef,
-      getMobileAuthOwner, isMobileAuthOwnerCurrent, readHomeSessionList, readTeammateTasks,
+      initialTaskPagesRef: { current: undefined },
+      getMobileAuthOwner, isMobileAuthOwnerCurrent, readHomeSessionList, readTeammateTasks, firstRemoteTaskPage,
       requestedListFilter: listQueryScope.filter, automationScopeKey: null, includeScheduleHistory: false, statusFilter: listQueryScope.filter,
       remoteListStatusFilter: (filter: string) => filter,
       LIST_LIMIT: 200, invoke, subscribe: async () => undefined, getSubscriptionIdentity: () => 1,
@@ -135,6 +137,42 @@ it.each(['resolve', 'reject'])('keeps a new filter pending when the old request 
   expect(shouldSuppressRemoteListEmptyState({
     itemCount: 0, hasSyncedThisOpen: syncedScope === listQueryScopeRef.current, loading,
   })).toBe(false);
+});
+
+it.each(['same', 'refreshed', 'filter'])('keeps the expanded project only on initial entry into the same live list (%s)', async mode => {
+  const pages = { filter: 'active', expandedAt: 42, cursors: [], legacy: false };
+  const listQueryScope = { deviceId: 'mac', filter: mode === 'filter' ? 'archived' : 'active' };
+  const subscribe = vi.fn(async () => undefined);
+  const invoke = vi.fn(async () => ({ sessions: [], nextCursor: null }));
+  const publish = vi.fn();
+  const synced = vi.fn();
+  const noop = () => undefined;
+  const bindings = {
+    deviceId: 'mac', deviceName: 'Mac', listQueryScope, listQueryScopeRef: { current: listQueryScope },
+    initialTaskPagesRef: { current: pages }, requestedListFilter: listQueryScope.filter, LIST_LIMIT: 200,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage, readHomeSessionList, invoke, subscribe,
+    getSubscriptionIdentity: () => 1,
+    readTeammateTasks: async () => [], withTransientRemoteRetry: (read: () => Promise<unknown>) => read(),
+    remoteSessionStore: {
+      getDeviceTaskPages: () => mode === 'refreshed' ? { ...pages } : pages,
+      getHomeSessions: () => [], setDeviceSessions: publish,
+      captureDeviceSessionListMutationEpoch: () => 0, isDeviceSessionListMutationEpochCurrent: () => true,
+    },
+    remoteScheduleEventStore: { clearDeviceMirrorInvalidation: noop }, invalidateOfflineScheduleIndexFailureFor: noop,
+    isCurrentSessionScheduleIndex: () => true, loadSharedSessionScheduleIndex: async () => new Map(),
+    includeScheduleHistory: false, canLoadScheduleIndex: () => true, maker: {}, setScheduleIndex: noop,
+    setLoading: noop, setError: noop, formatRemoteError: String, setLastSyncedAt: synced, setSyncedListQueryScope: noop,
+  };
+  const sync = new Function(...Object.keys(bindings), `${syncCode}\nreturn sync;`)(...Object.values(bindings));
+  await sync();
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  expect(invoke).toHaveBeenCalledTimes(mode === 'same' ? 0 : 1);
+  expect(publish).toHaveBeenCalledTimes(mode === 'same' ? 0 : 1);
+  if (mode === 'same') expect(synced).toHaveBeenCalledWith(42);
+  await sync();
+  expect(invoke).toHaveBeenCalledTimes(mode === 'same' ? 1 : 2);
+  expect(publish).toHaveBeenLastCalledWith('mac', 'Mac', [],
+    { status: listQueryScope.filter, subscription: 1 }, expect.objectContaining({ filter: listQueryScope.filter }));
 });
 
 const base = {

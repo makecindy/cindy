@@ -1,3 +1,4 @@
+import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-shared/tool-loop-error';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
@@ -18,6 +19,7 @@ import {
   sanitizeAnnotationRegions,
   type AnnotationRegion,
 } from '@cindy/maker-shared/image-annotation';
+import { sanitizeAnnotationCrop } from '@cindy/maker-shared/image-annotation-marks';
 import {
   agentInputMessageReferenceKey,
   collectInlineMessageReferenceKeys,
@@ -34,28 +36,12 @@ import {
 
 export type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 
-export type AgentInputToolLoopKind = 'consecutive' | 'pingpong' | 'rotation' | 'contract';
+export type AgentInputToolLoopKind = ToolLoopErrorDetails['kind'];
 
-export interface AgentInputToolLoopDetails {
-  kind: AgentInputToolLoopKind;
-  count: number;
-}
+export type AgentInputToolLoopDetails = ToolLoopErrorDetails;
 
 export function parseAgentInputToolLoopDetails(value: unknown): AgentInputToolLoopDetails | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = value as { kind?: unknown; count?: unknown };
-  if (
-    raw.kind !== 'consecutive' &&
-    raw.kind !== 'pingpong' &&
-    raw.kind !== 'rotation' &&
-    raw.kind !== 'contract'
-  ) {
-    return null;
-  }
-  if (!Number.isSafeInteger(raw.count) || typeof raw.count !== 'number' || raw.count < 1 || raw.count > 100_000) {
-    return null;
-  }
-  return { kind: raw.kind, count: raw.count };
+  return parseToolLoopErrorDetails(value) ?? null;
 }
 
 export type AgentInputFileCategory = 'image' | 'pdf' | 'text' | 'office' | 'file';
@@ -76,6 +62,9 @@ export interface AgentInputSerializedFile {
   truncated?: boolean;
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -317,6 +306,8 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
@@ -358,6 +349,12 @@ export type AgentInputRecovery =
 
 export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
 }
 
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
@@ -409,6 +406,8 @@ export interface AgentInputProjection extends InputDeliveryProjection {
 
 export type AgentInputMakerMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
+
+export const LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 
 export function getAgentInputAttachmentBlockType(
   category: AgentInputFileCategory,
@@ -629,6 +628,13 @@ export function updateQueuedMessageText(
   return updated;
 }
 
+export function rewriteQueuedMessageText(entry: AgentInputQueuedMessage, newText: string): AgentInputQueuedMessage {
+  const rewritten = updateQueuedMessageText({ ...entry, manualMergeSections: undefined }, newText);
+  const sections = resolveManualQueueEdit(entry, rewritten);
+  rewritten.manualMergeSections = Array.isArray(sections) ? sections : undefined;
+  return rewritten;
+}
+
 export function updateQueuedMessageContent(
   entry: AgentInputQueuedMessage,
   next: AgentInputQueuedMessage,
@@ -765,8 +771,8 @@ export function reconcileSessionRefsForText(
   deviceIdForSession?: (sessionId: string) => string | undefined,
 ): AgentInputSessionRef[] {
   const hints = new Map((previous ?? []).map((ref) => [ref.sessionId, ref.deviceId]));
-  const refs: AgentInputSessionRef[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, AgentInputSessionRef>();
+  const explicitOnly = new Set<string>();
   for (const match of text.matchAll(new RegExp(SESSION_REF_LINK_RE.source, 'g'))) {
     let sessionId: string;
     try {
@@ -796,25 +802,32 @@ export function reconcileSessionRefsForText(
     }
     if (!messageClientId && isSharedTaskPeer(linkDeviceId)) continue;
     const key = `${sessionId}\u0000${messageClientId ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (refs.has(key)) {
+      if (messageClientId || linkDeviceId || !explicitOnly.delete(key)) continue;
+    } else if (!messageClientId && linkDeviceId) {
+      explicitOnly.add(key);
+    }
     const deviceId = linkDeviceId ?? deviceIdForSession?.(sessionId) ?? hints.get(sessionId);
-    refs.push({
+    refs.set(key, {
       sessionId,
       ...(messageClientId ? { messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   }
-  return refs;
+  return Array.from(refs.values());
 }
 
 export const ANNOTATED_IMAGE_NOTE =
-  'Note: the red freehand marks on the attached image(s) are annotations drawn by the user ' +
-  'to highlight the region(s) they are referring to; they are not part of the original image.';
+  'Note: the outlined marks drawn on the attached image(s) (freehand strokes, shapes, arrows, ' +
+  'numbers or text) are annotations added by the user to point out what they are referring to; ' +
+  'they are not part of the original image.';
 
 export const ANNOTATED_IMAGE_REGIONS_PREFIX =
   'Marked regions (normalized image coordinates, origin top-left; ' +
   'images numbered in their order within this message): ';
+
+export const ANNOTATED_IMAGE_CROPS_PREFIX =
+  'Cropped by the user to the marked area, shown as normalized coordinates of the full original: ';
 
 function describeAnnotatedImageRegions(
   imageNumber: number,
@@ -980,17 +993,30 @@ function stripMentionTokens(text: string, queued: AgentInputQueuedMessage): stri
   return rest;
 }
 
+const INLINE_REFERENCE_LABEL_MAX_CHARS = 16;
+
+function inlineReferenceLabel(reference: AgentInputReference): string | null {
+  if (reference.kind === 'bot') return null;
+  const label = describeAgentInputReference(reference);
+  if (!label) return null;
+  const chars = Array.from(label);
+  if (chars.length <= INLINE_REFERENCE_LABEL_MAX_CHARS) return label;
+  return `${chars.slice(0, INLINE_REFERENCE_LABEL_MAX_CHARS).join('').trimEnd()}…`;
+}
+
 export function deriveAutoTitleSeed(
   queued: AgentInputQueuedMessage,
   labels: AutoTitleFallbackLabels,
 ): AutoTitleSeed | null {
-  const literal = projectLiteralUserText({
+  const source = {
     text: queued.text,
     quotesEncoded: queued.chatMessage.quotesEncoded === true,
     agentReferences: queued.agentReferences,
-  });
-  const prose = stripMentionTokens(literal, queued);
-  if (prose) return { text: prose, isUserText: true };
+  };
+  if (stripMentionTokens(projectLiteralUserText(source), queued)) {
+    const labeled = projectLiteralUserText(source, inlineReferenceLabel);
+    return { text: stripMentionTokens(labeled, queued), isUserText: true };
+  }
 
   const described =
     describeFileName(queued) ??
@@ -1062,6 +1088,7 @@ export function buildMakerUserMessage(
   let hasAnnotatedImage = false;
   let imageBlockCount = 0;
   const regionDescriptions: string[] = [];
+  const cropDescriptions: string[] = [];
   for (const f of [...(queued.files ?? []), ...(queued.contextFiles ?? [])]) {
     const type = getAgentInputAttachmentBlockType(f.category, f.ext);
     const pathOrigin = type === 'image' && f.pathOrigin === 'desktop-host'
@@ -1085,14 +1112,21 @@ export function buildMakerUserMessage(
     hasAnnotatedImage = true;
     const regions = sanitizeAnnotationRegions(f.annotationRegions);
     if (regions) regionDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, regions));
+    const crop = sanitizeAnnotationCrop(f.annotationCrop);
+    if (crop) cropDescriptions.push(describeAnnotatedImageRegions(imageBlockCount, [crop]));
   }
   if (hasAnnotatedImage) {
     blocks.push({
       type: 'text',
-      text:
-        regionDescriptions.length > 0
-          ? `${ANNOTATED_IMAGE_NOTE}\n${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`
-          : ANNOTATED_IMAGE_NOTE,
+      text: [
+        ANNOTATED_IMAGE_NOTE,
+        ...(cropDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_CROPS_PREFIX}${cropDescriptions.join('; ')}.`]
+          : []),
+        ...(regionDescriptions.length > 0
+          ? [`${ANNOTATED_IMAGE_REGIONS_PREFIX}${regionDescriptions.join('; ')}.`]
+          : []),
+      ].join('\n'),
     });
   }
   if (sessionReferenceContexts.length > 0) {

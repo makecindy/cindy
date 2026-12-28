@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { fork } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import sync from 'node:fs';
 import fs from 'node:fs/promises';
@@ -9,7 +8,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   buildPeerAttachmentRef, DeviceLinkError, parsePeerAttachmentRef, TASK_MIGRATION_CHANNEL, TASK_MIGRATION_LOCAL_CHANNEL,
-  type MigrationFile, type TaskMigrationRequest,
+  type MigrationFile, type TaskMigrationRequest, type TaskMigrationView,
 } from '@cindy/device-link';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
@@ -26,13 +25,21 @@ import { addTaskImage, taskImage, taskImageContent, taskImageHash, taskImagePath
 import { checkTaskGit, prepareIndexRefresh, refreshTaskIndex, replaceStagedEntry, setupLocalTaskGit } from '../test-support/taskGitFixture.js';
 import { taskCopyHost, type TaskCopyHostOptions } from '../test-support/taskCopyHost.js';
 import { captureLinkLogs, copyMaintenance, startCopyLink, startCopyRelay, until } from '../test-support/taskCopyLive.js';
+import { createTaskCopyPeerPool } from '../test-support/taskCopyPeerBundle.js';
 
 let linkLogs = '';
+const peerPool = createTaskCopyPeerPool();
 test.before(async () => {
   linkLogs = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-task-copy-link-log-'));
   captureLinkLogs(linkLogs);
 });
-test.after(() => fs.rm(linkLogs, { recursive: true, force: true }));
+test.after(async () => {
+  try {
+    await peerPool.dispose();
+  } finally {
+    await fs.rm(linkLogs, { recursive: true, force: true });
+  }
+});
 
 type Receive = Extract<TaskMigrationRequest, { action: 'receive' }>;
 
@@ -41,9 +48,9 @@ function fakePeer() {
   const stored = new Map<string, Buffer>();
   const state = {
     refusal: undefined as { action: 'caps' | 'preflight' | 'receive' | 'receipt' | 'cancel-receive'; error: object; stage?: 'receiving' | 'active' | 'unavailable' } | undefined,
-    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[],
-    onUpload: undefined as ((signal: AbortSignal) => void | Promise<void>) | undefined,
-    onInvoke: undefined as ((action: TaskMigrationRequest['action']) => void) | undefined,
+    calls: [] as string[], uploads: 0, revoked: false, loseReceive: false, dropReceive: false, failAfterFinish: 0, providers: [providerId], plan: {}, projects: [] as string[], taskMove: true as unknown, peerMove: 1 as unknown,
+    onUpload: undefined as ((signal: AbortSignal, size: number, progress: (bytes: number) => void) => void | Promise<void>) | undefined,
+    onInvoke: undefined as ((action: TaskMigrationRequest['action']) => void | Promise<void>) | undefined,
     onReceive: undefined as (() => Promise<void>) | undefined, received: undefined as Receive | undefined,
     bytes: undefined as Record<'session' | 'workspace' | 'manifest', Buffer> | undefined, cancelled: false, digest: '', verifiedDiscard: true, discardBlocked: false,
     capsError: undefined as Error | undefined, linkClosed: false,
@@ -66,12 +73,14 @@ function fakePeer() {
       assert.equal(channel, TASK_MIGRATION_CHANNEL);
       options.preSend();
       state.calls.push(request.action);
-      state.onInvoke?.(request.action);
+      await state.onInvoke?.(request.action);
       const refusal = state.refusal;
       if (refusal?.action === request.action && refusal.stage !== 'active') return { ok: false as const, error: refusal.error };
       if (request.action === 'caps') {
         if (state.capsError) throw state.capsError;
-        return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects, taskMove: true });
+        return ok({ copyEstimate: true, agents: ['acp'], acpProviders: state.providers, projects: state.projects,
+          ...(state.taskMove !== undefined && { taskMove: state.taskMove }),
+          ...(state.peerMove !== undefined && { peerMove: state.peerMove }) });
       }
       if (request.action === 'preflight') return ok(state.plan);
       if (request.action === 'receive') {
@@ -97,11 +106,12 @@ function fakePeer() {
       }
       return assert.fail('unexpected ' + request.action);
     },
-    async uploadTaskMigrationFile(device: string, body: Buffer, options: { preSend(): void; signal: AbortSignal; beforeFinish?(ref: string): void }) {
+    async uploadTaskMigrationFile(device: string, body: Buffer,
+      options: { preSend(): void; signal: AbortSignal; beforeFinish?(ref: string): void; onProgress?(bytes: number): void }) {
       assert.equal(device, 'peer');
       options.preSend();
       state.uploads++;
-      await state.onUpload?.(options.signal);
+      await state.onUpload?.(options.signal, body.length, bytes => options.onProgress?.(bytes));
       options.signal.throwIfAborted();
       const ticket = randomUUID();
       const ref = buildPeerAttachmentRef({ ticket, size: body.length, sha256: createHash('sha256').update(body).digest('hex') });
@@ -199,15 +209,7 @@ async function liveCopy(context: TestContext, mode = 'copy') {
   const holder: { link?: Awaited<ReturnType<typeof startCopyLink>> } = {};
   const f = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => holder.link, bindings: mode.split('+').includes('bound') }));
   const relay = await startCopyRelay(step => t.after(step));
-  const child = fork(new URL('../test-support/task-copy-peer.ts', import.meta.url), [relay.url, mode], {
-    cwd: new URL('../../', import.meta.url),
-    execArgv: [
-      ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import', './src/loaders/test-slow-fs.ts'] : []),
-      '--import', './src/loaders/test-region.mjs', '--import', 'tsx', '--import', './src/loaders/register-raw.mjs',
-    ],
-    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-  });
-  const exit = once(child, 'exit');
+  const { child, exit } = await peerPool.acquire(relay.url, mode);
   t.after(async () => {
     if (child.connected) child.disconnect();
     // real-wait: bound the forked peer Host's shutdown so a stuck child is killed instead of orphaned
@@ -238,6 +240,7 @@ test('Host copies a plain ACP task into a real peer Host over Device Link and se
   assert.deepEqual((await call(null, { action: 'estimate', sessionId: 'task' })).estimate, { fileCount: 1, bytes: 7 });
   const caps = await call('peer', { action: 'caps' });
   assert.equal(caps.deviceId, 'peer');
+  assert.equal(caps.taskMove, true);
   assert.deepEqual(caps.acpProviders, [f.providerId]);
   const result = await call(null, f.start);
   const id = result.targetSessionId as string;
@@ -479,15 +482,25 @@ for (const move of [false, true]) {
     const { f, signal, sending, resume } = await pauseUpload(t, move, stopAt);
     const call = f.open();
     try {
-      const status = await call(null, { action: 'status', sessionId: 'task' });
+      const status = await call(null, { action: 'status', sessionId: 'task' }) as LiveStatus;
       assert.equal(status.cancellable, true);
+      assert.equal(status.running, true);
+      assert.equal(status.progress?.phase, 'sending');
       await assert.rejects(f.open()(null, { action: 'cancel', sessionId: 'task' }), /MIGRATION_ACCESS_REVOKED/);
       assert.equal(signal.aborted, false);
+      const cleanup: unknown[] = [];
+      f.remote.onInvoke = async action => {
+        if (action !== 'receipt') return;
+        const view = await call(null, { action: 'status', sessionId: 'task' });
+        cleanup.push([view.running, view.cancelling, view.cancellable, view.progress]);
+      };
       const cancel = call(null, { action: 'cancel', sessionId: 'task' });
       const [sent, cancelled] = await Promise.all([sending, cancel]);
       assert.equal(signal.aborted, true);
       assert.deepEqual([sent.stage, cancelled.stage, f.record()?.stage], ['cancelled', 'cancelled', 'cancelled']);
       assert.equal(cancelled.targetSessionId, status.targetSessionId);
+      assert.deepEqual(cleanup, move ? [[true, true, undefined, undefined]] : []);
+      assert.deepEqual(await call(null, { action: 'status', sessionId: 'task' }), cancelled);
       assert.deepEqual([f.remote.uploads, f.remote.received, f.stored.size], [stopAt, undefined, 0]);
       assert.equal(f.record()?.finalized, undefined);
       if (move) assert.deepEqual(f.remote.calls.slice(-3), ['receipt', 'cancel-receive', 'discard']);
@@ -578,6 +591,81 @@ test('Host cancels an interrupted upload by tombstoning the peer and discarding 
   assert.equal(f.remote.cancelled, true);
   assert.equal(f.stored.size, 0);
   assert.equal(f.record()!.stage, 'cancelled');
+});
+
+type LiveStatus = Partial<TaskMigrationView>;
+
+test('Host reports live phase, bytes and speed across every uploaded part, then drops them once the copy settles', async t => {
+  const f = await copyFixture(t);
+  await fs.writeFile(path.join(f.project, 'large.bin'), randomBytes(5 * 1024 ** 2));
+  const watch = f.open();
+  const status = () => watch(null, { action: 'status', sessionId: 'task' }) as Promise<LiveStatus>;
+  let sent = 0;
+  const totals = new Set<number>();
+  const sending = async (bytes: number) => {
+    const view = await status();
+    assert.deepEqual([view.stage, view.running, view.cancellable, view.progress?.phase], ['transferring', true, true, 'sending']);
+    assert.equal(view.progress!.sentBytes, bytes);
+    assert.equal(view.progress!.bytesPerSecond > 0, bytes > 0);
+    totals.add(view.progress!.totalBytes);
+  };
+  f.remote.onUpload = async (_signal, size, progress) => {
+    await sending(sent);
+    progress(Math.floor(size / 2));
+    await sending(sent + Math.floor(size / 2));
+    progress(1);
+    await sending(sent + Math.floor(size / 2));
+    progress(size * 2);
+    sent += size;
+    await sending(sent);
+  };
+  const finishing: LiveStatus[] = [];
+  f.remote.onInvoke = async action => { if (action === 'receive' || action === 'receipt') finishing.push(await status()); };
+  const result = await f.open()(null, f.start);
+  assert.equal(result.stage, 'complete');
+  assert.equal(f.remote.uploads, 4);
+  assert.deepEqual([...totals], [sent]);
+  assert.deepEqual(finishing.map(view => [view.running, view.cancellable, view.progress]), Array(2).fill(
+    [true, undefined, { phase: 'finishing', sentBytes: sent, totalBytes: sent, bytesPerSecond: 0 }]));
+  assert.deepEqual(await status(), result);
+});
+
+test('Host reports a new copy instead of the finished one it replaces, and drops live progress when it fails', async t => {
+  const f = await copyFixture(t);
+  const first = await f.open()(null, f.start);
+  const watch = f.open();
+  const status = () => watch(null, { action: 'status', sessionId: 'task' }) as Promise<LiveStatus>;
+  let during: Awaited<ReturnType<typeof status>> | undefined;
+  f.remote.onUpload = async () => { during = await status(); throw new Error('MIGRATION_TRANSFER_FAILED'); };
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TRANSFER_FAILED/);
+  assert.deepEqual([during?.stage, during?.running, during?.progress?.sentBytes], ['transferring', true, 0]);
+  assert.notEqual(during?.targetSessionId, first.targetSessionId);
+  assert.deepEqual(await status(), first);
+});
+
+test('Host offers a cancel between settlement attempts and hides it during retry and cancellation', async t => {
+  const f = await copyFixture(t);
+  f.remote.dropReceive = true;
+  await assert.rejects(f.open()(null, f.start), /MIGRATION_TARGET_UNREACHABLE/);
+  const watch = f.open();
+  const seen: unknown[] = [];
+  const see = async () => {
+    const { stage, running, cancelling, cancellable, progress } = await watch(null, { action: 'status', sessionId: 'task' });
+    seen.push([stage, running, cancelling, cancellable, progress]);
+  };
+  const idle = ['transferring', undefined, undefined, true, undefined];
+  f.remote.onInvoke = action => action === 'receipt' ? see() : undefined;
+  const call = f.open();
+  for (const action of ['retry', 'cancel']) {
+    await see();
+    await call(null, { action: 'status', sessionId: 'task' });
+    const settled = call(null, { action, sessionId: 'task' });
+    if (action === 'retry') await assert.rejects(settled, /MIGRATION_TARGET_UNREACHABLE/);
+    else assert.equal((await settled).stage, 'cancelled');
+  }
+  assert.deepEqual(seen, [
+    idle, ['transferring', true, undefined, undefined, undefined], idle, ['transferring', undefined, true, undefined, undefined],
+  ]);
 });
 
 test('Host cancels a copy locally once its peer cannot be reached, but never while the profile is held', async t => {
@@ -845,6 +933,40 @@ test('Host moves a task with its schedules and Goal into a real peer Host and re
   assert.equal((await f.peer()).schedules.length, 3);
 });
 
+test('Host prepares a move of a running task with an active Goal after stopping its turn so the Goal continues on the peer', async t => {
+  let beforeGoalStop: ((id: string) => Promise<unknown> | undefined) | undefined;
+  let running!: ReturnType<typeof createArrivalQueue>;
+  const peer = fakePeer();
+  const host = await taskCopyHost(t, peer.link, { bindings: true, queue: (raw, lease) => {
+    running = createArrivalQueue(raw, [], { profile: lease.profile, current: () => lease }, {
+      beforeGoalStop: id => beforeGoalStop?.(id),
+    });
+    t.after(() => running.dispose());
+    return running;
+  } });
+  host.maker.getSession = id => running.maker.getSession(id);
+  const f = { ...await sourceHost(t, host), ...peer };
+  f.remote.plan = { peerCopy: 1, peerMove: 1, peerArrival: 1, peerBindings: 1 };
+  const owners = f.bindings ?? assert.fail('source has no binding owners');
+  await owners.seed('task');
+  beforeGoalStop = id => owners.goals.settle(id, () => 'pause', 'paused: stopped by user', () => {});
+  await running.send('task', 'work', { agentKind: 'acp', workingDir: f.project }, {});
+  assert.equal(running.isTurnRunning('task'), true);
+  const call = f.open();
+  const info = await call(null, { action: 'move-info', sessionId: 'task' });
+  assert.deepEqual([shown((info.moveInfo as { bindings: unknown }).bindings), (info.moveInfo as { blocked?: string }).blocked],
+    [['Idle', 'Once', 'Weekly', 'goal'], undefined]);
+  const started = await call(null, { ...f.start, move: { autoContinue: true, whenRunning: 'stop' } });
+  assert.equal(started.waitingForTurn, true);
+  await until(() => f.remote.received !== undefined, 'move reaches the peer');
+  await until(() => f.remote.calls.includes('receipt'), 'move settles with the peer');
+  const manifest = JSON.parse(f.remote.bytes!.manifest.toString()) as {
+    move?: { bindings?: { goals?: Array<{ status: string }> } };
+  };
+  assert.deepEqual(manifest.move?.bindings?.goals?.map(goal => goal.status), ['active']);
+  assert.ok(f.bindingLog.includes('goal-pause:task'));
+});
+
 test('Host keeps a moved Goal waiting when the peer Host fails to resume it once, and finishes only after a later receipt resumes it without resending the task input', { timeout: 120000 }, async t => {
   const f = await boundMove(t, 'bound+arrival');
   f.maker.getSession = id => id === 'task' ? { id, isTurnRunning: () => false } : undefined;
@@ -1053,8 +1175,23 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   const f = await copyFixture(t);
   const call = f.open();
   const caps = await call(null, { action: 'caps' });
-  assert.equal('taskMove' in caps, false);
+  assert.equal(caps.taskMove, true);
+  assert.equal((await call('peer', { action: 'caps' })).taskMove, true);
+  assert.equal('peerMove' in await call('peer', { action: 'caps' }), false);
+  f.remote.peerMove = undefined;
   assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  for (const invalidPeerMove of [false, true, '1', 2]) {
+    f.remote.peerMove = invalidPeerMove;
+    assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  }
+  f.remote.peerMove = 1;
+  f.remote.taskMove = undefined;
+  assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  for (const nonTrue of [false, 1, 'true']) {
+    f.remote.taskMove = nonTrue;
+    assert.equal('taskMove' in await call('peer', { action: 'caps' }), false);
+  }
+  f.remote.taskMove = true;
   const move = (extra: object = {}, autoContinue = true) => ({ ...f.start, move: { autoContinue }, ...extra });
   const refused = async (request: object, pattern = /MIGRATION_UNSUPPORTED/) => assert.rejects(f.open()(null, request), pattern);
   for (const plan of [{}, { peerCopy: 1 }, { peerCopy: 1, peerMove: 1 }, { peerMove: 1, peerArrival: 1 }, { peerCopy: '1', peerMove: 1, peerArrival: 1 }]) {
@@ -1096,6 +1233,12 @@ test('Host refuses moves to peers that do not negotiate them and moves outside t
   f.busy.delete('task');
   assert.deepEqual([f.remote.uploads, f.remote.calls.includes('preflight'), f.record()], [0, false, null]);
   assert.deepEqual((await f.open()(null, { action: 'move-info', sessionId: 'task' })).moveInfo, { running: false, bindings: [] });
+});
+
+test('Host omits taskMove from local caps while task link is unavailable', async t => {
+  const unready = await sourceHost(t, await taskCopyHost(t, {}, { taskLink: () => null }));
+  const caps = await unready.open()(null, { action: 'caps' });
+  assert.deepEqual(caps, { supported: true, deviceId: 'self', copyEstimate: true });
 });
 
 async function interruptedMove(t: TestContext) {
@@ -1218,6 +1361,22 @@ for (const whenRunning of ['wait', 'stop'] as const) {
   });
 }
 
+test('Host turns a cancellable waiting move into a running one with progress once its turn ends', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  const waiting = await f.status() as LiveStatus;
+  assert.deepEqual([waiting.waitingForTurn, waiting.running, waiting.cancellable, waiting.progress], [true, undefined, true, undefined]);
+  const seen: LiveStatus[] = [];
+  f.remote.onUpload = async () => { seen.push(await f.status()); };
+  f.end();
+  await until(() => f.record()?.stage === 'complete', 'move after the turn');
+  assert.equal(seen.length, 3);
+  for (const view of seen) {
+    assert.deepEqual([view.stage, view.moving, view.running, view.waitingForTurn, view.cancellable, view.progress?.phase],
+      ['transferring', true, true, undefined, true, 'sending']);
+  }
+});
+
 test('Host cancels a move waiting for a running turn without contacting the peer, and keeps it here when new input arrives', async t => {
   const f = await runningTask(t);
   await f.offer('wait');
@@ -1271,7 +1430,7 @@ async function waitedOut(f: Awaited<ReturnType<typeof runningTask>>) {
   await until(() => !f.queue.isTurnRunning('task'), 'turn end');
   for (let i = 0; i < 200; i++) {
     const status = await f.status();
-    if (!status.waitingForTurn) return status;
+    if (!status.waitingForTurn && !status.running) return status;
     // real-wait: the watcher hands off to the move on its own after the turn; only its record shows when it has finished
     await new Promise(resolve => setTimeout(resolve, 25));
   }
@@ -1291,6 +1450,26 @@ test('Host sends nothing for a waiting move that gained a binding while it waite
   await call(null, { action: 'status', sessionId: 'task' });
   assert.equal((await call(null, { action: 'retry', sessionId: 'task' })).stage, 'complete');
   assert.deepEqual([f.remote.calls.filter(action => action === 'receive').length, f.record()!.finalized], [1, true]);
+});
+
+test('Host stops a waiting move with the dedicated remote-agent reason when the task switches to another computer’s agent', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  f.raw.prepare("UPDATE sessions SET agent_device_id = 'elsewhere' WHERE id = 'task'").run();
+  f.end();
+  await until(() => {
+    const record = f.record();
+    return !!record && (record.stage === 'cancelled' || 'peerWaitError' in record);
+  }, 'waiting move failure');
+  f.raw.prepare("UPDATE sessions SET agent_device_id = NULL WHERE id = 'task'").run();
+  let status = await f.status();
+  for (let i = 0; i < 200 && status.waitingForTurn; i++) {
+    // real-wait: the watcher removes its in-memory wait marker right after saving the failure
+    await new Promise(resolve => setTimeout(resolve, 10));
+    status = await f.status();
+  }
+  assert.deepEqual([status.stage, status.error], ['cancelled', 'MIGRATION_REMOTE_AGENT_UNSUPPORTED']);
+  assert.deepEqual([f.remote.uploads, f.remote.calls.includes('receive')], [0, false]);
 });
 
 test('Host checks bindings after scanning a waiting move once its turn ends, so a binding added during that scan uploads nothing', async t => {

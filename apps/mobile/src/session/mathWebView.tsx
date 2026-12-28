@@ -64,6 +64,9 @@ export function MathFormulaWebView({
   }
   const renderGeneration = renderGenerationRef.current;
   const renderer = useWebViewLifetime(renderGeneration, recoveryCount);
+  const recoverRenderer = () => {
+    if (renderer.finish()) setRecoveryCount(recoveryCount + 1);
+  };
   const [height, setHeight] = useState(
     () => measuredHeightCache.get(heightCacheKey) ?? MATH_WEBVIEW_DEFAULT_HEIGHT,
   );
@@ -136,9 +139,8 @@ export function MathFormulaWebView({
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={onMessage}
-        onRenderProcessGone={() => {
-          if (renderer.finish()) setRecoveryCount(recoveryCount + 1);
-        }}
+        onContentProcessDidTerminate={recoverRenderer}
+        onRenderProcessGone={recoverRenderer}
         originWhitelist={['*']}
         scrollEnabled
         setSupportMultipleWindows={false}

@@ -5,6 +5,7 @@ import { isKnownModelBrand, modelBrand } from '../modelBrand.js';
 import {
   hasProviderLogo,
   isProviderLogoKind,
+  mediaProtocolLogoKind,
   PROVIDER_LOGO_PATHS,
   resolveProviderLogoKind,
 } from '../providerBranding.js';
@@ -57,6 +58,30 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('openhubs')).toBe('openhubs');
     expect(resolveProviderLogoKind('my-account', { pi: { upstream: 'https://openhubs.zhidemai.com/v1' } })).toBe('openhubs');
     expect(resolveProviderLogoKind('my-account', { pi: { upstream: 'https://openhubs.zhidemai.com.evil.example/v1' } })).toBeNull();
+  });
+
+  it('only infers Ainestra Cloud branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.ainestracloud.com/v1' },
+    })).toBe('ainestra-cloud');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.ainestracloud.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.ainestracloud.com/v1' },
+    })).toBeNull();
+  });
+
+  it('only infers TrustedRouter branding from the official API host', () => {
+    expect(resolveProviderLogoKind('renamed', {
+      pi: { upstream: 'https://api.trustedrouter.com/v1' },
+    })).toBe('trustedrouter');
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://api.trustedrouter.com.example.org/v1' },
+    })).toBeNull();
+    expect(resolveProviderLogoKind('custom', {
+      pi: { upstream: 'https://tenant.api.trustedrouter.com/v1' },
+    })).toBeNull();
   });
 
   it.each([
@@ -158,6 +183,12 @@ describe('provider branding', () => {
     expect(modelBrand({ id: 'minimaximal-m4' })).toBeUndefined();
   });
 
+  it('keeps bare Seedream and Seedance media IDs under the ByteDance brand', () => {
+    for (const id of ['seedream-5', 'seedance-2.0', 'doubao-seed-2.1-lite']) {
+      expect(modelBrand({ id }), id).toEqual({ key: 'bytedance', label: 'ByteDance', logoKind: 'volcengine' });
+    }
+  });
+
   it('resolves Xiaomi, Meta, and StepFun model brands with official SVG logo marks', () => {
     const cases = [
       ['xiaomi/mimo-v2.6-pro', 'xiaomi', 'Xiaomi', 'xiaomimimo'],
@@ -177,5 +208,13 @@ describe('provider branding', () => {
     expect(resolveProviderLogoKind('meta')).toBe('meta');
     expect(resolveProviderLogoKind('stepfun')).toBe('stepfun');
     expect(resolveProviderLogoKind('renamed-stepfun', { pi: { upstream: 'https://api.stepfun.com/v1' } })).toBe('stepfun');
+  });
+
+  it('maps TokenHub media protocols to the same marks as a personal TokenHub connection and leaves unknown protocols unbranded', () => {
+    expect(['gn-image', 'og-image', 'minimax-image', 'minimax-video-v2', 'minimax-tts', 'si-image', 'vega-videos', 'vega-videos-rtc', 'future']
+      .map(family => mediaProtocolLogoKind(`tokenhub-${family}`)))
+      .toEqual(['tencentcloud', 'tencentcloud', 'minimax', 'minimax', 'minimax', 'volcengine', 'tencentcloud', 'tencentcloud', 'tencentcloud']);
+    expect(mediaProtocolLogoKind('other-image')).toBeUndefined();
+    expect(mediaProtocolLogoKind(undefined)).toBeUndefined();
   });
 });

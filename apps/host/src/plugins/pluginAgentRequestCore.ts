@@ -31,6 +31,7 @@ import {
   type HostPluginWorkspaceExecution,
 } from '../agent/wave4/pluginWorkspaceRequestsCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 
 const MAX_ASSOCIATED_SESSIONS = 128;
 const ERRAND_START_TIMEOUT_MS = 60_000;
@@ -437,7 +438,7 @@ export function createHostPluginAgentRequests(ports: HostPluginAgentRequestPorts
   function errandDeps(ctx: Context, turn: { recorded?: ReturnType<typeof recordTurn>; done: boolean }): GhostErrandRunnerDeps {
     const onSilentStopSettled = ctx.tasks.onSilentStopSettled;
     return {
-      readConfig: id => store.readConfig(id),
+      readConfig: id => pluginTaskDefaultsOf(ports.getGhost(id), store.readConfig(id)) ?? {},
       readSessionId: (id, key) => store.readSessionId(id, key),
       writeSessionId(id, sessionId, key) {
         writable(ctx);

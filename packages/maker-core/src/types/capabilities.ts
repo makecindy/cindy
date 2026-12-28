@@ -18,6 +18,7 @@ export interface MultimodalCapability {
 export interface Capabilities {
   switchModel: CapabilityStatus;
   availableModels: ModelDescriptor[];
+  availableModelsOmitted?: true;
 
   hasFastMode: boolean;
 
@@ -58,6 +59,11 @@ export interface ManualCompactResult {
   tokensBefore?: number;
   estimatedTokensAfter?: number;
   noop?: boolean;
+}
+
+export interface ManualCompactReading {
+  contextTokens?: number;
+  contextWindow?: number;
 }
 
 export type SessionTreeEntryKind =
@@ -132,6 +138,7 @@ export interface ModelDescriptor {
   effortDisplayNames?: Partial<Record<Effort, string>>;
   defaultEffort: Effort | null;
   effortsUnknown?: boolean;
+  defaultEffortUnknown?: boolean;
   supportsFastMode?: boolean;
   supportsUltrafastMode?: boolean;
   group?: string;

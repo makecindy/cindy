@@ -3,6 +3,12 @@ import type { PluginMessageAttachment } from './pluginAttachments.js';
 
 export type PluginTargetKind = 'project' | 'task' | 'bot';
 export type PluginTargetDelivery = 'queue' | 'steer';
+export interface PluginTargetWorktreeStatus {
+  worktreeBaseStaleReason?: 'not-on-remote' | 'fetch-failed';
+}
+export function pluginTargetWorktreeStatus(reason: unknown): PluginTargetWorktreeStatus {
+  return reason === 'not-on-remote' || reason === 'fetch-failed' ? { worktreeBaseStaleReason: reason } : {};
+}
 export interface PluginTargetRef {
   kind: PluginTargetKind;
   id: string;
@@ -36,6 +42,8 @@ export type PluginTargetRequest =
       delivery?: PluginTargetDelivery;
       delegation?: { task: string };
       invocationId?: string;
+      useWorktree?: boolean;
+      baseRef?: string;
     }
   | { kind: 'get'; requestKey: string }
   | { kind: 'cancel'; requestKey: string };

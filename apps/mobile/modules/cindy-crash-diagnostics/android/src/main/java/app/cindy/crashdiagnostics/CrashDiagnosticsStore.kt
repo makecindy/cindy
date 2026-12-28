@@ -105,8 +105,9 @@ object CrashDiagnosticsStore {
     val pending = pendingFiles(dir)
     val previous = readHistoryState(historyFile)
     val crashes = pending.take(CrashDiagnosticsLogic.MAX_STORED_RECORDS).mapNotNull(::readPendingJavaCrash)
+    val nowMs = System.currentTimeMillis()
     val exitSnapshots = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      Api30ExitReasonReader.readSnapshots(context, previous)
+      Api30ExitReasonReader.readSnapshots(context, previous, nowMs)
     } else {
       emptyList()
     }
@@ -114,7 +115,7 @@ object CrashDiagnosticsStore {
       previous = previous,
       pendingJava = crashes,
       exitSnapshots = exitSnapshots,
-      nowMs = System.currentTimeMillis(),
+      nowMs = nowMs,
     )
     val historyWritten = (merged == previous && pending.isEmpty()) || writeFileAtomically(
       historyFile,
@@ -128,7 +129,7 @@ object CrashDiagnosticsStore {
         Log.w(TAG, "stage=pending-delete error=${error.javaClass.simpleName}")
       }
     }
-    CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records)
+    CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records, nowMs)
   }
 
   fun acknowledgeAutoReported(context: Context, ids: List<String>) {
@@ -138,6 +139,7 @@ object CrashDiagnosticsStore {
       val historyFile = File(dir, HISTORY_FILE)
       val previous = readHistoryState(historyFile)
       val updated = CrashDiagnosticsLogic.acknowledgeRecords(previous, ids.toSet())
+      if (updated == previous) return
       writeFileAtomically(
         historyFile,
         CrashDiagnosticsLogic.encodeCrashHistory(updated).toByteArray(Charsets.UTF_8),

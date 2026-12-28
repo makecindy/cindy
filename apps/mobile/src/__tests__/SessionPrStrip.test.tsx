@@ -154,6 +154,11 @@ vi.mock('@/platform/OutsideTap', () => ({
 vi.mock('@/hooks/useReduceMotion', () => ({
   useReduceMotionEnabled: () => h.reduceMotion,
 }));
+vi.mock('@/components/LoopMotion', async () => {
+  const { View } = await import('react-native');
+  return { LoopMotion: ({ playing: _playing, duration: _duration, tracks: _tracks, restStyle: _restStyle, ...view }: Record<string, unknown>) =>
+    el(View as never, view) };
+});
 vi.mock('react-native', () => {
   const flatten = (style: unknown): Record<string, unknown> => {
     if (!style) return {};
@@ -490,6 +495,57 @@ describe('ComposerPrButton', () => {
     expect(beadIds()).toEqual(['pr-4', 'pr-1', 'pr-2']);
     expect(node.querySelector('[data-glyph="cross"]')).toBeNull();
     expect(node.querySelector('[data-testid="session.composerPr"]')?.textContent).toBe('+1');
+  });
+
+  it('closes the details sheet if the selected PR is removed while it is open', async () => {
+    const onSheetActiveChange = vi.fn();
+    const pr1 = { ref: ref(1), status: makeOkStatus(1) };
+    const pr2 = { ref: ref(2), status: makeOkStatus(2) };
+    const render = (rows: typeof pr1[]) => act(async () => {
+      root.render(el(ComposerPrButton, {
+        deviceId: 'dev-1',
+        rows,
+        summary: prCapsuleSummary(rows),
+        onSheetActiveChange,
+      }));
+    });
+    await render([pr1, pr2]);
+    await act(async () => { node.querySelector<HTMLElement>('[data-testid="session.composerPr"]')!.click(); });
+    await act(async () => { card('pr-1').click(); });
+    expect(h.companionSheetVisible).toBe(true);
+    expect(node.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(true);
+
+    await render([pr2]);
+    expect(h.companionSheetVisible).toBe(false);
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(true);
+    await act(async () => { h.companionSheetOnClosed?.(); });
+    expect(node.querySelector('[role="dialog"]')).toBeNull();
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('closes the list sheet if all linked PRs are removed while it is open', async () => {
+    const onSheetActiveChange = vi.fn();
+    const pr1 = { ref: ref(1), status: makeOkStatus(1) };
+    const render = (rows: typeof pr1[]) => act(async () => {
+      root.render(el(ComposerPrButton, {
+        deviceId: 'dev-1',
+        rows,
+        summary: prCapsuleSummary(rows),
+        triggerHidden: rows.length === 0,
+        onSheetActiveChange,
+      }));
+    });
+    await render([pr1]);
+    await act(async () => { node.querySelector<HTMLElement>('[data-testid="session.composerPr"]')!.click(); });
+    expect(h.companionSheetVisible).toBe(true);
+
+    await render([]);
+    expect(h.companionSheetVisible).toBe(false);
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(true);
+    await act(async () => { h.companionSheetOnClosed?.(); });
+    expect(node.querySelector('[role="dialog"]')).toBeNull();
+    expect(onSheetActiveChange).toHaveBeenLastCalledWith(false);
   });
 });
 
@@ -1196,6 +1252,34 @@ describe('SessionPrStrip with a computer that does not offer PR reads', () => {
     expect(h.companionSheetVisible).toBe(false);
     await act(async () => { h.companionSheetOnClosed?.(); });
     expect(node.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('collapses and releases the back handler when hidden while expanded', async () => {
+    h.refs = [ref(136)];
+    h.statuses.set(136, { status: 'open' });
+    const render = async (hidden: boolean) => {
+      await act(async () => {
+        root.render(el(SessionPrStrip, {
+          deviceId: 'dev-1',
+          sessionId: 's-1',
+          enabled: true,
+          hidden,
+          horizontalInset: 16,
+        }));
+      });
+    };
+    await render(false);
+    await expandStrip();
+    expect(node.querySelector('[data-testid="session.prStrip"]')).not.toBeNull();
+    expect(h.backHandler).not.toBeNull();
+
+    await render(true);
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(h.backHandler).toBeNull();
+
+    await render(false);
+    expect(node.querySelector('[data-testid="session.prStrip"]')).toBeNull();
+    expect(capsule()?.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('keeps ComposerPrButton sheet active across triggerHidden changes until onClosed settles', async () => {

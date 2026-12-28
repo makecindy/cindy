@@ -304,7 +304,7 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(confirmPath)).toContain('return targetContextWindow ?? true;');
   });
 
-  it('lets a moved Codex account, disconnected session or unavailable draft reselect the highlighted provider', () => {
+  it('lets a moved Codex account, disconnected session, unavailable draft or Pi session reselect the highlighted provider', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     expect(selectorStart).toBeGreaterThanOrEqual(0);
 
@@ -314,7 +314,7 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    expect(selectorBlock).toContain("reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
+    expect(selectorBlock).toContain("reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed' || runtimeAgentKind === 'pi'}");
     expect(chatInputSource).toContain('isMovedCodexSubscriptionAccount(activeProviderId, taskAccount)');
   });
 

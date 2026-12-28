@@ -1,6 +1,15 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
+import {
+  FileSidebarAction,
+  isDirectSidebarFileCandidate,
+  openResolvedFileInSidebar,
+  resolveSidebarFileTarget,
+} from './FileSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { openHtmlFileByPreference } from './messageLinkActions';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
 import { DocSearchBar } from '@/features/cc-agent/workdir-browse/DocSearchBar';
 import {
   AttachmentCollectionPreview,
@@ -30,6 +39,8 @@ import {
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { toWorkdirRel } from '../../../shared/workdirPath';
+import type { DocumentGitTarget } from './DocumentGitChanges';
 import {
   lazy,
   Suspense,
@@ -39,7 +50,7 @@ import { createPortal } from 'react-dom';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
-import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, Copy, GitCompareArrows, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn, basename } from '@/lib/utils';
@@ -77,8 +88,10 @@ interface TextLightboxProps {
   changedBadge?: ReactNode;
   refreshToken?: number;
   onRefreshed?: (fresh: boolean) => void;
+  forceModal?: boolean;
 }
 
+const DocumentGitChanges = lazy(() => import('./DocumentGitChanges'));
 const OVERSIZE_LIMIT_MB = 10;
 const OVERSIZE_LIMIT = OVERSIZE_LIMIT_MB * 1024 * 1024;
 const TEXT_LIGHTBOX_OVERLAY_Z_INDEX = Z_INDEX_LAYERS.fullscreen;
@@ -101,9 +114,54 @@ type LoadState =
   | { phase: 'oversize'; size: number; limitMb: number }
   | { phase: 'error'; message: string };
 
+function hasInitialLineTarget(initialLine?: number): boolean {
+  return initialLine != null && Number.isFinite(initialLine) && initialLine >= 1;
+}
+
+function isMermaidDocumentPath(filePath: string): boolean {
+  return /\.(mmd|mermaid)$/i.test(filePath);
+}
+
 export function TextLightbox(props: TextLightboxProps) {
-  const items = useOpeningCollection(props.filePath);
-  useLightboxLayerPresence(!items && props.trackPresence !== false);
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const ctx = useChatSessionFile();
+  const target = useSidebarTargetSessionId(ctx.disableFileSidebar ? undefined : ctx.sessionId);
+  const kind = attachmentPreviewKind(props.filePath);
+  const isMediaKind = kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'model';
+  const wantSidebar =
+    !props.forceModal &&
+    !disabled &&
+    !collection &&
+    !hasInitialLineTarget(props.initialLine) &&
+    getMediaPreviewOpenPreference() === 'sidebar';
+  const isMermaid = isMermaidDocumentPath(props.filePath);
+  const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
+    ? resolveSidebarFileTarget({
+        target,
+        ctx,
+        filePath: props.filePath,
+        name: props.fileName ?? basename(props.filePath),
+        localPath: isRemoteFileOrigin(ctx.origin) ? null : props.filePath,
+      })
+    : null;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled: wantSidebar && directTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(directTarget!, isCurrent),
+    onOpened: props.onClose,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
+  const openingItems = useOpeningCollection(props.filePath);
+  const items = wantSidebar && target && isMermaid ? null : openingItems;
+  const directMediaRedirect = wantSidebar && isMediaKind && Boolean(target);
+  useLightboxLayerPresence(!suppressModal && !directMediaRedirect && !items && props.trackPresence !== false);
+  if (suppressModal) return null;
+  if (directMediaRedirect)
+    return (
+      <Suspense fallback={null}>
+        <FileLightbox {...props} trackPresence={false} />
+      </Suspense>
+    );
   if (items)
     return (
       <AttachmentCollectionPreview
@@ -114,11 +172,10 @@ export function TextLightbox(props: TextLightboxProps) {
         onClose={props.onClose}
       />
     );
-  const kind = attachmentPreviewKind(props.filePath);
   return kind === 'text' ||
     kind === 'markdown' ||
     kind === 'html' ||
-    /\.(mmd|mermaid)$/i.test(props.filePath) ? (
+    isMermaid ? (
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
@@ -129,14 +186,34 @@ export function TextLightbox(props: TextLightboxProps) {
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed }: TextLightboxProps) {
+function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
   const [isVisible, setIsVisible] = useState(false);
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'loading' });
   const sessionFileCtx = useChatSessionFile();
+  const sidebarTarget = useSidebarTargetSessionId(
+    sessionFileCtx.disableFileSidebar ? undefined : sessionFileCtx.sessionId,
+  );
   const remoteOrigin = isRemoteFileOrigin(sessionFileCtx.origin) ? sessionFileCtx.origin : null;
+  const { sessionId, workingDir, localConfirmed } = sessionFileCtx;
+  const currentRelPath = useMemo(() => {
+    if (!localConfirmed || remoteOrigin || !sessionId) return null;
+    return toWorkdirRel(workingDir, filePath);
+  }, [localConfirmed, remoteOrigin, sessionId, workingDir, filePath]);
+  const gitTarget = useMemo<DocumentGitTarget | null>(() => {
+    if (!currentRelPath || !sessionId) return null;
+    return { sessionId, workingDir, relPath: currentRelPath };
+  }, [currentRelPath, sessionId, workingDir]);
+  const [review, setReview] = useState<DocumentGitTarget | null>(null);
+  useEffect(() => {
+    setReview(null);
+  }, [filePath, sessionId, workingDir, localConfirmed, remoteOrigin]);
+  const showingChanges = review !== null && review.sessionId === sessionId
+    && review.workingDir === workingDir && review.relPath === currentRelPath;
+  const changesTarget = showingChanges ? review : null;
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
@@ -162,6 +239,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [showSpinner, setShowSpinner] = useState(false);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
+  const seenRefreshTokenRef = useRef(refreshToken);
+  const pendingRefreshTokenRef = useRef<number | null>(null);
 
   const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
     ? Math.floor(initialLine)
@@ -213,6 +292,28 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     loadState.phase === 'error' ||
     loadState.phase === 'ready';
   const localActionsReady = !remoteOrigin || remoteCopy !== null;
+  const deferredSidebarTarget =
+    !isMermaidDocumentPath(filePath) && loadState.phase === 'ready' && localActionsReady
+      ? resolveSidebarFileTarget({
+          target: sidebarTarget,
+          ctx: sessionFileCtx,
+          filePath,
+          name: displayName,
+          localPath: remoteCopy?.cachePath ?? filePath,
+        })
+      : null;
+  useAutoOpenInSidebar({
+    enabled:
+      !forceModal &&
+      !disabled &&
+      !collection &&
+      targetLine === null &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      deferredSidebarTarget !== null,
+    open: (isCurrent) => openResolvedFileInSidebar(deferredSidebarTarget!, isCurrent),
+    onOpened: onClose,
+    errorKey: 'chat.markdownRenderer.openInSidebarFileBrowserFailed',
+  });
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
@@ -243,7 +344,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const isCovered = useCallback(() => !overlayRef.current || isLightboxCovered(overlayRef.current) ||
     overlayRef.current.contains(document.fullscreenElement), []);
   useAppShortcut('find-in-page', (event) => {
-    if (event.defaultPrevented || event.keyCode === 229 || isCovered() ||
+    if (event.defaultPrevented || event.keyCode === 229 || isCovered() || showingChanges ||
         (renderable.kind === 'markdown' && !showSource)) return false;
     setShowSource(true);
     setSearch(true);
@@ -315,11 +416,22 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   useEffect(() => {
     let cancelled = false;
+    if (refreshToken > 0 && refreshToken !== seenRefreshTokenRef.current) {
+      pendingRefreshTokenRef.current = refreshToken;
+    } else if (refreshToken <= 0) {
+      pendingRefreshTokenRef.current = null;
+    }
+    seenRefreshTokenRef.current = refreshToken;
     setLoadState({ phase: 'loading' });
     setFetchProgressText(null);
     const progress = remoteOrigin ? observeFileTransferProgressText(setFetchProgressText) : null;
     const reportRefresh = (fresh: boolean) => {
-      if (refreshToken > 0) onRefreshedRef.current?.(fresh);
+      if (refreshToken <= 0) return;
+      if (pendingRefreshTokenRef.current === refreshToken) {
+        pendingRefreshTokenRef.current = null;
+        setReview((current) => (current ? { ...current } : current));
+      }
+      onRefreshedRef.current?.(fresh);
     };
     (async () => {
       try {
@@ -504,6 +616,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return out;
   }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
 
+  const changesMenu = gitTarget && loadState.phase === 'ready' ? (
+    <DropdownMenuItem onClick={() => { setSearch(false); setReview(gitTarget); }}>
+      <GitCompareArrows className="mr-2 h-4 w-4" />
+      {t('chat.agentActionRow.verb.gitDiff')}
+    </DropdownMenuItem>
+  ) : null;
   const overlay = (
     <div
       data-text-lightbox-overlay
@@ -525,7 +643,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       <PreviewScrim onClose={handleClose} zIndex={0} />
       <div
         data-text-lightbox-card
-        data-text-lightbox-search-host={renderable.kind === 'markdown' && !showSource ? '' : undefined}
+        data-text-lightbox-search-host={!showingChanges && renderable.kind === 'markdown' && !showSource ? '' : undefined}
         className={cn(
           'cursor-auto flex flex-col pt-16',
           collection && 'pb-16',
@@ -533,6 +651,26 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         )}
         style={{ ...PREVIEW_PANEL_STYLE, zIndex: 1 }}
       >
+        {changesTarget ? (
+          <>
+            <PreviewHeader
+              name={displayName}
+              detail={t('chat.agentActionRow.verb.gitDiff')}
+              onClose={handleClose}
+              actions={
+                <>
+                  {changedBadge}
+                  <PreviewButton label={t('chat.ghostHook.viewOriginal')} onClick={() => setReview(null)}>
+                    <ArrowLeft className="h-4 w-4" />
+                  </PreviewButton>
+                </>
+              }
+            />
+            <Suspense fallback={null}>
+              <DocumentGitChanges target={changesTarget} />
+            </Suspense>
+          </>
+        ) : <>
         <PreviewHeader
           name={displayName}
           detail={[displaySize, remoteCopy?.stale ? t('chat.remoteFile.staleBadge') : null]
@@ -551,6 +689,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           actions={
             <>
               {changedBadge}
+              {loadState.phase === 'ready' && localActionsReady && (
+                <FileSidebarAction filePath={filePath} name={displayName}
+                  localPath={remoteCopy?.cachePath ?? filePath} onOpened={handleClose} />
+              )}
               <PreviewButton
                 label={t('attachmentPreview.find')}
                 onClick={openSearch}
@@ -569,6 +711,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           }
           menu={
             <>
+              {changesMenu}
               {attachmentPreviewKind(filePath) === 'html' ? (
                 <DropdownMenuItem
                   onClick={() => {
@@ -798,6 +941,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
             </div>
           )}
 
+        </>}
         {collection ? <PreviewFooter /> : null}
       </div>
     </div>
@@ -807,8 +951,17 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     <FocusScope onUnmountAutoFocus={restorePreviewFocus} trapped loop asChild>
       {overlay}
     </FocusScope>, document.body);
-  if (/\.(mmd|mermaid)$/i.test(filePath) && loadState.phase === 'ready' && !showSource)
-    return <MarkdownMermaidBlock raw={loadState.content} fullscreen fullscreenFallback={documentView} onClose={handleClose} />;
+  if (isMermaidDocumentPath(filePath) && loadState.phase === 'ready' && !showSource && !showingChanges)
+    return (
+      <MarkdownMermaidBlock
+        raw={loadState.content}
+        fullscreen
+        fullscreenFallback={documentView}
+        fullscreenMenu={changesMenu}
+        forceModal={forceModal || targetLine !== null}
+        onClose={handleClose}
+      />
+    );
   return documentView;
 }
 

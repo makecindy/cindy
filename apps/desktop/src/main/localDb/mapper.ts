@@ -118,6 +118,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 }
 
 export type SessionRowWithCount = SessionRow & {
+  preparedPreview?: string | null;
   archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
@@ -300,8 +301,9 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     _count: { messages: row.messageCount },
-    preview:
-      row.listPreview
+    preview: row.preparedPreview !== undefined
+      ? row.preparedPreview
+      : row.listPreview
         ? finalizePlainPreview(row.listPreview, row.listPreviewRole)
         : row.latestMessageExtract != null
           ? finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole)
@@ -339,18 +341,32 @@ function parseRawAgentMeta(raw: string | null | undefined): AgentMeta | null {
   }
 }
 
+function parseJsonOrText(rawContent: string): unknown {
+  try {
+    return JSON.parse(rawContent);
+  } catch {
+    return rawContent;
+  }
+}
+
+function parseStoredContent(role: string, rawContent: string): unknown {
+  const content = parseJsonOrText(rawContent);
+  if (role !== 'tool_result' || (typeof content === 'object' && content !== null)) return content;
+  return typeof content === 'string' && rawContent === rawContent.trim() ? content : rawContent;
+}
+
+export function projectContentForRecoveryOverwriteCheck(row: MessageRow): unknown {
+  return projectStoredMessageContent(row.role, row.content, row.clientId, row.agentMeta, (_role, raw) => parseJsonOrText(raw));
+}
+
 export function projectStoredMessageContent(
   role: string,
   rawContent: string,
   clientId?: string | null,
   agentMeta?: AgentMeta | string | null,
+  parse = parseStoredContent,
 ): unknown {
-  let content: unknown = rawContent;
-  try {
-    content = JSON.parse(rawContent);
-  } catch {
-    content = rawContent;
-  }
+  let content = parse(role, rawContent);
   if (role === 'assistant' && clientId?.startsWith('cloud-history:')) {
     content = importedReplyText(content);
   }
@@ -527,7 +543,11 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled !== undefined) out.inboxHandledAt = patch.inboxHandled && typeof patch.inboxHandled === 'object' ? null : Date.now();
+  if (patch.inboxHandled !== undefined) {
+    const reopening = Boolean(patch.inboxHandled && typeof patch.inboxHandled === 'object');
+    out.inboxHandledAt = reopening ? null : Date.now();
+    if (reopening) out.lastTurnInboxPolicy = null;
+  }
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;

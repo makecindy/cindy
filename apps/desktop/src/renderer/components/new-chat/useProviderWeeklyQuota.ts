@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { isCommandCodeProviderView, type CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
@@ -99,6 +100,13 @@ export type ProviderGroupUsageOf = (
   providerId: string,
 ) => ProviderGroupUsage | null;
 
+export function providerGroupUsageNote(group: ProviderGroupUsage, t: TFunction) {
+  if (group.kind === 'unassigned') return t('newChat.modelSelector.unified.providerGroupUnassigned');
+  return group.deviceName === null
+    ? t('newChat.modelSelector.unified.providerGroupRunningHere')
+    : t('newChat.modelSelector.unified.providerGroupRunningOn', { device: group.deviceName });
+}
+
 type CodexBucket = MobileCodexRateLimitsResult['rateLimits'];
 
 export interface CodexQuotaView {
@@ -154,6 +162,34 @@ export function weeklyQuota(
   if (typeof used !== 'number' || !Number.isFinite(used)) return null;
   if (typeof resetsAt === 'number' && resetsAt > 0 && resetsAt * 1000 <= nowMs) return null;
   return { usedPercent: Math.max(0, Math.min(100, used)), resetsAt };
+}
+
+function tightestCycleQuota(
+  windows: readonly { usedPercent: number; resetsAt: number | null; labelKey?: string; monthly?: boolean }[],
+  nowMs: number,
+): ProviderWeeklyQuota | null {
+  let tightest: ProviderWeeklyQuota | null = null;
+  for (const window of windows) {
+    const candidate = weeklyQuota(
+      window.usedPercent,
+      window.resetsAt !== null ? window.resetsAt / 1000 : null,
+      nowMs,
+    );
+    if (!candidate) continue;
+    const isTighter = !tightest
+      || candidate.usedPercent > tightest.usedPercent
+      || (candidate.usedPercent === tightest.usedPercent
+        && candidate.usedPercent >= 100
+        && (candidate.resetsAt ?? Number.POSITIVE_INFINITY) > (tightest.resetsAt ?? Number.POSITIVE_INFINITY));
+    if (isTighter) {
+      tightest = {
+        ...candidate,
+        ...(window.labelKey ? { labelKey: window.labelKey } : {}),
+        ...(window.monthly ? { monthly: true } : {}),
+      };
+    }
+  }
+  return tightest;
 }
 
 export function combineWeeklyWithShortWindow(
@@ -399,11 +435,19 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     return () => clearInterval(timer);
   }, [source]);
   if (source === 'kimi') {
-    const weeklyWindow = kimi?.windows.find(w => w.id === 'limit_7d');
+    const cycle = tightestCycleQuota(
+      (kimi?.windows ?? [])
+        .filter(w => w.id !== 'limit_5h')
+        .map(w => ({
+          usedPercent: w.usedPercent,
+          resetsAt: w.resetsAt,
+          ...(w.id !== 'limit_7d' ? { labelKey: `providerAccountUsage.kimi.${w.id}`, monthly: true } : {}),
+        })),
+      nowMs,
+    );
     const shortWindow = kimi?.windows.find(w => w.id === 'limit_5h');
-    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
     return combineWeeklyWithShortWindow(
-      weekly,
+      cycle,
       shortWindow?.usedPercent,
       shortWindow?.resetsAt ? shortWindow.resetsAt / 1000 : null,
       nowMs,
@@ -471,11 +515,19 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     return quota;
   }
   if (source === 'opencode-go') {
-    const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');
+    const cycle = tightestCycleQuota(
+      (opencodeGo?.windows ?? [])
+        .filter(w => w.id !== 'rolling')
+        .map(w => ({
+          usedPercent: w.usedPercent,
+          resetsAt: w.resetsAt,
+          ...(w.id === 'monthly' ? { labelKey: 'providerAccountUsage.kimi.limit_month_total', monthly: true } : {}),
+        })),
+      nowMs,
+    );
     const rollingWindow = opencodeGo?.windows.find(w => w.id === 'rolling');
-    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
     return combineWeeklyWithShortWindow(
-      weekly,
+      cycle,
       rollingWindow?.usedPercent,
       rollingWindow?.resetsAt ? rollingWindow.resetsAt / 1000 : null,
       nowMs,

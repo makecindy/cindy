@@ -25,6 +25,7 @@ vi.mock('@/components/chat/PreviewChrome', () => ({
 }));
 
 const warn = vi.hoisted(() => vi.fn());
+const renderTextLayer = vi.hoisted(() => vi.fn(async (_container: HTMLElement) => {}));
 vi.mock('@/lib/logger', () => ({
   createLogger: () => ({ warn }),
 }));
@@ -37,8 +38,9 @@ vi.mock('pdfjs-dist', () => ({
   GlobalWorkerOptions: {},
   getDocument: vi.fn(),
   TextLayer: class {
+    constructor(private readonly options: { container: HTMLElement }) {}
     render() {
-      return Promise.resolve();
+      return renderTextLayer(this.options.container);
     }
     cancel() {}
   },
@@ -113,6 +115,7 @@ function installElectronApi() {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  renderTextLayer.mockReset().mockResolvedValue(undefined);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   FakeIntersectionObserver.instances = [];
@@ -640,6 +643,42 @@ describe('PdfPreview lazy page rendering', () => {
       FakeIntersectionObserver.instances.find((observer) => observer.targets.has(secondPage)),
     ).toBeDefined();
     expect(container.querySelector<HTMLCanvasElement>('[data-pdf-page="2"] canvas')).toBeNull();
+  });
+
+  it('builds the text layer outside the document and attaches it only once complete', async () => {
+    const building = makeDeferred<void>();
+    const connectedWhileBuilding: boolean[] = [];
+    renderTextLayer.mockImplementation(async (container) => {
+      container.append(document.createElement('span'));
+      connectedWhileBuilding.push(container.isConnected);
+      await building.promise;
+      connectedWhileBuilding.push(container.isConnected);
+    });
+    const page = {
+      getTextContent: vi.fn(async () => ({ items: [] })),
+      getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 800 * scale, scale }),
+      render: vi.fn(() => ({ cancel: vi.fn(), promise: Promise.resolve() })),
+    };
+    vi.mocked(pdfjs.getDocument).mockReturnValue({
+      promise: Promise.resolve({ numPages: 1, getPage: async () => page }),
+      destroy: vi.fn(),
+    } as never);
+    const view = render(<PdfPreview workdir="/docs" relPath="text.pdf" size={100} mtimeMs={1} />);
+    await waitFor(() => expect(view.container.querySelector('[data-pdf-page]')).not.toBeNull());
+    const node = view.container.querySelector<HTMLElement>('[data-pdf-page]')!;
+    let observer: FakeIntersectionObserver | undefined;
+    await waitFor(() => {
+      observer = FakeIntersectionObserver.instances.find((item) => item.targets.has(node));
+      expect(observer).toBeDefined();
+    });
+    await act(async () => observer!.emit(node, true));
+    await waitFor(() => expect(connectedWhileBuilding).toEqual([false]));
+    expect(node.querySelector('.textLayer')).toBeNull();
+    await act(async () => building.resolve());
+    expect(connectedWhileBuilding).toEqual([false, false]);
+    expect(node.querySelectorAll('.textLayer > span')).toHaveLength(1);
+    await act(async () => observer!.emit(node, false));
+    expect(node.querySelector('.textLayer')).toBeNull();
   });
 
   it('cancels an in-flight RenderTask when a page leaves the viewport', async () => {

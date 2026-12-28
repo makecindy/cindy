@@ -5,6 +5,7 @@
   "git-context:pr-refs:list": "b6454c820dc514e6",
   "git-context:pr-refs:list-all": "852e88dca5f3bba3",
   "worktree:branch-sync-status": "79d9ae541aff9460",
+  "worktree:candidate-size:v1": "197d7df38d5e4b36",
   "worktree:cleanup-candidates": "eeb640f8306c4481",
   "worktree:cleanup-candidates:v2": "d7b9da15e2a55578",
   "worktree:cleanup-candidates:v3": "bb293817e22650fb",

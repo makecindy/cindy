@@ -161,7 +161,8 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
     ...write, channel: 'maker:chat-server:reply',
     params: [object({ ...topic, text: { ...text, maxLength: 8000 }, clientId: { ...text, nonBlank: true, maxLength: 160 },
       mentions: object({ all: flag, allBots: optional(flag), botIds: { ...array(text), maxItems: 100 } }),
-      quote: optional(object({ messageId: id })), attachments: optional({ ...array(attachment), maxItems: BOT_GROUP_ATTACHMENTS_MAX }) })],
+      quote: optional(object({ messageId: id })), attachments: optional({ ...array(attachment), maxItems: BOT_GROUP_ATTACHMENTS_MAX }),
+      skipRootAuthorInference: optional(flag) })],
     result: result({ messageId: id }),
   },
   {

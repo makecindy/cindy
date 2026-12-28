@@ -209,6 +209,83 @@ static void testFilteredCaptureTransitions(void) {
   puts("PASS filtered capture: idle, blank, suspend and resumed screen samples");
 }
 
+API_AVAILABLE(macos(12.3))
+static void testUserStoppedStreamHandling(void) {
+  NSError *userStopped = [NSError errorWithDomain:SCStreamErrorDomain
+                                             code:SCStreamErrorUserStopped
+                                         userInfo:nil];
+  NSError *wrapped = [NSError errorWithDomain:@"test.wrapper"
+                                         code:1
+                                     userInfo:@{NSUnderlyingErrorKey: userStopped}];
+  NSError *internal = [NSError errorWithDomain:SCStreamErrorDomain
+                                          code:SCStreamErrorInternalError
+                                      userInfo:nil];
+  assert(isUserStoppedStreamError(userStopped));
+  assert(isUserStoppedStreamError(wrapped));
+  assert(!isUserStoppedStreamError(internal));
+  assert(!isUserStoppedStreamError(nil));
+
+  TestCaptureStream *upgradeStream = [TestCaptureStream new];
+  __block int upgradedCode = -1;
+  CaptureLifetime *upgradeLifetime = [[CaptureLifetime alloc]
+      initWithShutdownTimeout:200 * NSEC_PER_MSEC
+                  exitHandler:^(int code) { upgradedCode = code; }];
+  dispatch_sync(upgradeLifetime.queue, ^{ [upgradeLifetime startStream:(SCStream *)upgradeStream]; });
+  upgradeStream.startReply(nil);
+  [upgradeLifetime requestExit:5];
+  [upgradeLifetime requestExit:6];
+  dispatch_sync(upgradeLifetime.queue, ^{});
+  assert(upgradeStream.stopReply != nil);
+  upgradeStream.stopReply(nil);
+  dispatch_sync(upgradeLifetime.queue, ^{});
+  assert(upgradedCode == 6);
+
+  TestCaptureStream *cleanStream = [TestCaptureStream new];
+  __block int cleanCode = -1;
+  CaptureLifetime *cleanLifetime = [[CaptureLifetime alloc]
+      initWithShutdownTimeout:200 * NSEC_PER_MSEC
+                  exitHandler:^(int code) { cleanCode = code; }];
+  dispatch_sync(cleanLifetime.queue, ^{ [cleanLifetime startStream:(SCStream *)cleanStream]; });
+  cleanStream.startReply(nil);
+  [cleanLifetime requestExit:0];
+  [cleanLifetime requestExit:6];
+  dispatch_sync(cleanLifetime.queue, ^{});
+  cleanStream.stopReply(nil);
+  dispatch_sync(cleanLifetime.queue, ^{});
+  assert(cleanCode == 0);
+
+  CVPixelBufferRef buffer = NULL;
+  NSDictionary *attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  assert(CVPixelBufferCreate(NULL, 8, 8, kCVPixelFormatType_32BGRA,
+    (__bridge CFDictionaryRef)attributes, &buffer) == kCVReturnSuccess);
+  CMVideoFormatDescriptionRef format = NULL;
+  assert(CMVideoFormatDescriptionCreateForImageBuffer(NULL, buffer, &format) == noErr);
+  CMSampleBufferRef sample = NULL;
+  CMSampleTimingInfo timing = { CMTimeMake(1, 30), kCMTimeZero, kCMTimeInvalid };
+  assert(CMSampleBufferCreateReadyWithImageBuffer(NULL, buffer, format, &timing, &sample) == noErr);
+  CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, YES);
+  NSMutableDictionary *info = (__bridge NSMutableDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+  info[SCStreamFrameInfoStatus] = @(SCFrameStatusStopped);
+
+  TestCaptureStream *raceStream = [TestCaptureStream new];
+  __block int raceCode = -1;
+  CaptureLifetime *raceLifetime = [[CaptureLifetime alloc]
+      initWithShutdownTimeout:200 * NSEC_PER_MSEC
+                  exitHandler:^(int code) { raceCode = code; }];
+  dispatch_sync(raceLifetime.queue, ^{ [raceLifetime startStream:(SCStream *)raceStream]; });
+  raceStream.startReply(nil);
+  PrivacyCaptureOutput *output = [PrivacyCaptureOutput new];
+  output.lifetime = raceLifetime;
+  [output stream:(SCStream *)raceStream didOutputSampleBuffer:sample ofType:SCStreamOutputTypeScreen];
+  [output stream:(SCStream *)raceStream didStopWithError:userStopped];
+  dispatch_sync(raceLifetime.queue, ^{});
+  raceStream.stopReply(nil);
+  dispatch_sync(raceLifetime.queue, ^{});
+  assert(raceCode == 6);
+  CFRelease(sample); CFRelease(format); CFRelease(buffer);
+  puts("PASS user-stopped stream: error detection, exit code upgrade, stopped-frame race");
+}
+
 @interface TestExcludedWindow : NSObject <ExcludedWindowIdentity>
 @property(nonatomic, readonly) CGWindowID windowID;
 - (instancetype)initWithWindowID:(CGWindowID)windowID;
@@ -565,7 +642,10 @@ int main(int argc, const char *argv[]) {
     testCaptureModeParsing();
     testExcludedWindowSelection();
     testWindowPhotoProtocol();
-    if (@available(macOS 12.3, *)) testFilteredCaptureTransitions();
+    if (@available(macOS 12.3, *)) {
+      testFilteredCaptureTransitions();
+      testUserStoppedStreamHandling();
+    }
     testCursorImageCache();
     testHand = [[NSCursor alloc] initWithImage:[[NSImage alloc] initWithSize:NSMakeSize(16, 16)]
                                      hotSpot:NSZeroPoint];

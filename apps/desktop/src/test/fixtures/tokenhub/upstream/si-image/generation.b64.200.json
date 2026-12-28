@@ -1,0 +1,16 @@
+{
+  "created": 1797833127,
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mM4IScHAAK2AQUKW6YGAAAAAElFTkSuQmCC",
+      "background": "opaque",
+      "output_format": "png",
+      "size": "1024x1024"
+    }
+  ],
+  "model": "doubao-seedream-5-5-261028",
+  "tokenhub_usage": {
+    "total_tokens": 13000
+  },
+  "request_id": "00000000-0000-4000-8000-000000000001"
+}
