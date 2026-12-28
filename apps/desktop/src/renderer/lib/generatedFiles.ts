@@ -285,23 +285,6 @@ export function collectGeneratedFiles(
     return explicit !== undefined ? explicit : isExplicitFailedToolResult(content);
   };
   const editedKeys = new Set<string>();
-  for (const msg of messages) {
-    if (msg.role !== 'tool_use' || !msg.toolName) continue;
-    const resultContent = msg.toolUseId ? resultByToolUseId.get(msg.toolUseId) : undefined;
-    if (msg.toolUseId && resultContent === undefined) continue;
-    if (resultFailed(resultContent, msg.toolUseId)) continue;
-    const d = descriptorFor(msg);
-    if (d.kind === 'file' && d.action === 'edit' && d.filePath) {
-      editedKeys.add(dedupeKeyForPath(resolveToolFilePath(d.filePath, workingDir)));
-    } else if (d.kind === 'fileChange') {
-      for (const c of d.changes) {
-        if (c.action !== 'add' && c.path) {
-          editedKeys.add(dedupeKeyForPath(resolveToolFilePath(c.path, workingDir)));
-        }
-      }
-    }
-  }
-
   const byKey = new Map<string, GeneratedFileRef>();
   for (const msg of messages) {
     if (msg.role !== 'tool_use') continue;
@@ -311,6 +294,18 @@ export function collectGeneratedFiles(
     const resultContent = msg.toolUseId ? resultByToolUseId.get(msg.toolUseId) : undefined;
     const toolFailed = resultFailed(resultContent, msg.toolUseId);
     const toolReady = !msg.toolUseId || resultByToolUseId.has(msg.toolUseId);
+    const descriptor = descriptorFor(msg);
+    if (toolReady && !toolFailed) {
+      if (descriptor.kind === 'file' && descriptor.action === 'edit' && descriptor.filePath) {
+        editedKeys.add(dedupeKeyForPath(resolveToolFilePath(descriptor.filePath, workingDir)));
+      } else if (descriptor.kind === 'fileChange') {
+        for (const c of descriptor.changes) {
+          if (c.action !== 'add' && c.path) {
+            editedKeys.add(dedupeKeyForPath(resolveToolFilePath(c.path, workingDir)));
+          }
+        }
+      }
+    }
     const addPath = (rawPath: string, source: GeneratedFileRef['source']): void => {
       if (toolFailed) return;
       const abs = canonicalizeWindowsShape(resolveToolFilePath(rawPath, workingDir));
@@ -330,7 +325,7 @@ export function collectGeneratedFiles(
       });
     };
 
-    for (const rawPath of createdPathsFromDescriptor(descriptorFor(msg))) {
+    for (const rawPath of createdPathsFromDescriptor(descriptor)) {
       addPath(rawPath, 'tool');
     }
     if (/^(?:mcp(?:__|:)(?:cindy|cindy_ghosts)(?:__|:))?ghost_forge_pack$/.test(toolName)) {
@@ -376,7 +371,6 @@ export function collectGeneratedFiles(
         }
       }
     }
-    const descriptor = descriptorFor(msg);
     if (descriptor.kind === 'command' && descriptor.command) {
       for (const rawPath of extractCommandOutputPathCandidates(descriptor.command)) {
         addPath(rawPath, 'command');

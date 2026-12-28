@@ -543,7 +543,7 @@ class BufferJsonMediaScanner {
       const keyRange = this.readStringRange();
       this.ws();
       if (this.offset >= this.len || this.buf[this.offset++] !== 0x3a) throw new Error('invalid JSON object');
-      const key = this.decodeKeyIfShort(keyRange, 9);
+      const key = this.decodeKeyIfShort(keyRange, 11);
 
       if (key === 'type') {
         objectType = this.readShortStringOrSkip(32);
@@ -574,10 +574,10 @@ class BufferJsonMediaScanner {
         if (!range) this.skipValue();
         if (key === 'file_data') fileDataStr = range;
         else audioUrlStr = range;
-      } else if (key === 'source' && format === 'anthropic') {
+      } else if ((key === 'source' && format === 'anthropic') || (key === 'input_audio' && format === 'responses')) {
         this.ws();
         if (this.offset < this.len && this.buf[this.offset] === 0x7b) {
-          const src = this.readAnthropicSourceObject();
+          const src = this.readMediaSourceObject(key);
           sourceType = src.type;
           sourceDataStr = src.data;
           sourceMediaType = src.mediaType;
@@ -633,6 +633,10 @@ class BufferJsonMediaScanner {
     } else if (format === 'responses' && objectType === 'input_audio'
       && pathStack.length === 4 && (pathStack[2] === 'output' || pathStack[2] === 'content') && typeof pathStack[3] === 'number') {
       sourceRange = audioUrlStr;
+      if (!audioUrlStr && sourceType === 'wav') {
+        sourceRange = sourceDataStr;
+        defaultMimeType = 'audio/wav';
+      }
     } else if (format === 'chat' && objectType === 'image_url') {
       sourceRange = imageUrlNestedUrlStr ?? imageUrlStr;
     } else if (format === 'anthropic' && (objectType === 'image' || objectType === 'document')) {
@@ -698,7 +702,7 @@ class BufferJsonMediaScanner {
     return urlRange;
   }
 
-  private readAnthropicSourceObject(): { type?: string; data?: StringRange; mediaType?: string } {
+  private readMediaSourceObject(source: 'source' | 'input_audio'): { type?: string; data?: StringRange; mediaType?: string } {
     this.offset++;
     this.ws();
     if (this.offset < this.len && this.buf[this.offset] === 0x7d) {
@@ -714,7 +718,7 @@ class BufferJsonMediaScanner {
       this.ws();
       if (this.offset >= this.len || this.buf[this.offset++] !== 0x3a) throw new Error('invalid JSON object');
       const key = this.decodeKeyIfShort(keyRange, 10);
-      if (key === 'type') {
+      if (key === (source === 'input_audio' ? 'format' : 'type')) {
         type = this.readShortStringOrSkip(32);
       } else if (key === 'data') {
         this.ws();
