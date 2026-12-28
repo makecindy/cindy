@@ -1812,9 +1812,7 @@ function programName(token: string): string {
   return executableName(token.slice(start, end));
 }
 
-function runsNestedShell(tokens: readonly string[]): boolean {
-  const program = programName(tokens[0] ?? '');
-  if (SAFE_READONLY_BINS.has(program) && program !== 'find') return false;
+function mentionsShellCommand(tokens: readonly string[]): boolean {
   let readsShellOptions = false;
   for (const token of tokens) {
     if (token === '--') readsShellOptions = false;
@@ -1822,6 +1820,47 @@ function runsNestedShell(tokens: readonly string[]): boolean {
     else if (SHELL_EXECUTORS.has(programName(token))) readsShellOptions = true;
   }
   return false;
+}
+
+function wrapperOperandsAreClear(tokens: readonly string[], command: readonly string[]): boolean {
+  const skipped = tokens.slice(0, tokens.length - command.length);
+  if (command.length === 0 || command[0].startsWith('-')
+    || command.some((token, index) => token !== tokens[skipped.length + index])) return false;
+  const names = skipped.map(programName);
+  if (names.some((name, index) => /^(?:watch|script|sg)$/.test(name)
+    || (/^(?:flock|taskset)$/.test(name) && skipped[index + 1]?.startsWith('-')))) return false;
+  const wrapper = names.findLast((name) => COMMAND_WRAPPERS.has(name)) ?? '';
+  return !/^-[^-=\d][^=\d]*$|^--[^=\d]+$/.test(skipped.at(-1) ?? '') || /^(?:env|command|exec)$/.test(wrapper);
+}
+
+function executedCommand(tokens: string[]): string[] | null {
+  let current = stripShellControlTokens(tokens);
+  for (let depth = 0; depth < MAX_WRAPPER_UNWRAP_DEPTH; depth += 1) {
+    const command = stripPrivilegeWrappers(unwrapCommand(current).tokens);
+    if (!wrapperOperandsAreClear(current, command)) return null;
+    if (programName(command[0]) === 'xargs') {
+      const nested = xargsReplacementDrivesCommand(command) ? null : xargsCommandTokens(command);
+      if (!nested?.length) return null;
+      current = nested;
+    } else if (command.length === current.length) {
+      return command;
+    } else {
+      current = command;
+    }
+  }
+  return null;
+}
+
+function runsNestedShell(tokens: string[]): boolean {
+  if (!mentionsShellCommand(tokens)) return false;
+  const command = executedCommand(tokens);
+  if (!command) return true;
+  const program = programName(command[0]);
+  if (program === 'find') {
+    const action = command.findIndex((token) => /^-(?:exec|ok)(?:dir)?$/i.test(token));
+    return action >= 0 && mentionsShellCommand(command.slice(action + 1));
+  }
+  return program !== 'printf' && !SAFE_READONLY_BINS.has(program) && mentionsShellCommand(command);
 }
 
 function onlyPrintsOrReads(command: string): boolean {

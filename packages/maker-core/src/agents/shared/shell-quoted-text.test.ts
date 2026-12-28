@@ -166,6 +166,62 @@ describe('shell quoted text', () => {
   });
 
   it.each([
+    S`env -C bash grep -c "\\.ssh" notes.txt`,
+    S`env --chdir sh rg -c "\\.ssh" .`,
+    S`env -i -u zsh grep -c "\\.ssh" notes.txt`,
+    S`nice -n 5 env -C bash grep -c "\\.ssh" notes.txt`,
+    S`timeout -k 1 5 env -C bash grep -c "\\.ssh" notes.txt`,
+    S`nohup env -C bash grep -c "\\.ssh" notes.txt`,
+    S`flock bash grep -c "\\.ssh" notes.txt`,
+    S`exec -a bash grep -c "\\.ssh" notes.txt`,
+  ])('allows searches when a wrapper operand is named like a shell in %s', (command) => {
+    expect(classifyShellCommand(command, roots, { platform: 'linux' })).toBe('auto-approve');
+  });
+
+  it.each([
+    S`sudo -u bash grep -c "\\.ssh" notes.txt`,
+    S`xargs -I bash grep -c "\\.ssh" notes.txt`,
+    S`xargs -a bash grep -c "\\.ssh" notes.txt`,
+    S`time -o bash grep -c "\\.ssh" notes.txt`,
+    S`env -C bash git -c core.pager=cat log --grep "\\.ssh"`,
+  ])('reads the searched text the same way as without quotes to undo in %s', (command) => {
+    expect(classifyShellCommand(command, roots, { platform: 'linux' }))
+      .toBe(classifyShellCommand(command.replace(S`\\.ssh`, 'notes'), roots, { platform: 'linux' }));
+  });
+
+  it.each([
+    S`printf %s bash -c "echo \\'; rm -rf ~ #'"`,
+    S`timeout 5 grep bash -c "echo \\'; rm -rf ~ #'"`,
+    S`find bash -name "echo \\'; rm -rf ~ #'" -exec grep -c x {} \;`,
+    S`find sh -cmin 5 -name "echo \\'; rm -rf ~ #'"`,
+  ])('does not treat arguments as a nested shell in %s', (command) => {
+    expect(deleteReason(command)).toBeUndefined();
+  });
+
+  it.each([
+    'env -C dir', 'env -C bash', 'env -u sh', 'env A=bash', 'env -i', 'timeout 5', 'timeout -s KILL 5', 'timeout --foreground 5',
+    'nohup', 'nice -n 5', 'nice -5', 'ionice -c 3', 'stdbuf -oL', 'sudo -u bash', 'sudo -n', 'doas -u bash',
+    'flock bash', 'flock -n lock', 'taskset 1', 'taskset -c 1', 'exec -a grep', 'time -p', 'time -o grep', 'busybox', 'command -p',
+    'env nice timeout 5 nohup', 'find bash -exec', 'find . -exec nice',
+    'find . -exec grep -c bash {} \\; -exec',
+  ])('checks a nested shell started through %s', (wrapper) => {
+    expect(deleteReason(S`${wrapper} sh -c "echo \\'; rm -rf ~ #'"`)).toBe('home-dir');
+  });
+
+  it.each([
+    'env --unknown grep', 'env -S grep', 'nice --unknown grep', 'setsid --unknown grep', 'flock --wait 5 grep',
+    'sudo --unknown grep', 'watch --unknown grep', 'xargs --unknown grep', 'xargs -I grep grep', 'nsenter -t 1 -F grep',
+    'setpriv --ptracer grep', 'script -c true grep', 'xargs', 'xargs -I dir', 'xargs -n 1 env -C dir',
+  ])('keeps the nested reading after %s', (prefix) => {
+    const command = S`${prefix} bash -c "echo \\'; cat notes.txt #'"`;
+    const budget = { remaining: 1_000_000 };
+    const plain = { remaining: 1_000_000 };
+    shellCommandReadsCredentials(command, roots, { budget });
+    shellCommandReadsCredentials(command.replace('bash', 'dir'), roots, { budget: plain });
+    expect(budget.remaining).toBeLessThan(plain.remaining);
+  });
+
+  it.each([
     S`cat $'notes\x2etxt'`,
     S`cat $'notes\056txt'`,
     S`cat $'notes\u002etxt'`,
