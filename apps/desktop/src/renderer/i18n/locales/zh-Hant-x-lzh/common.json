@@ -1418,7 +1418,7 @@
     "screenRecording": "螢幕錄製",
     "accessibility": "鍵鼠操控",
     "screenRecordingHelp": "於「螢幕錄製」或「螢幕與系統音訊錄製」許今所用之 {{app}} 錄屏。若 macOS 有請，再啟 {{app}}。",
-    "accessibilityHelp": "於「隱私權與安全性」選系統所示之應用。若見「System & App Protection Override」，選可控之應用；舊版於「輔助使用」開啟。",
+    "accessibilityHelp": "於「隱私權與安全性」選系統所示之應用。若見「覆蓋系統與App防護」，選可控之應用；舊版於「輔助使用」開啟。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
     "permissionUnknown": "未明",
@@ -1434,7 +1434,7 @@
     "title": "遠端桌面",
     "allow": "許遠端桌面",
     "allowHint": "許已登門之同名籍裝置，覽並操作此機之一切應用程式。須並啟上方之裝置控制。",
-    "permissionHint": "請於此機之系統設定中許螢幕錄製與輔助使用，而後重連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "permissionHint": "請於此機之系統設定中許螢幕錄製與輔助使用，而後重連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。",
     "inputUnsupported": "Cindy 暫不支援此機目前桌面環境的遠端鍵鼠控制。",
     "controlUnavailable": "遠端鍵鼠控制暫不可用，請重連。",
     "standbyHint": "啟之，雖退 Cindy，仍可於背景待命。斷連僅止此會，關此則罷待命。",
@@ -1664,7 +1664,7 @@
     "credentialSigningRequired": "Mac 上之開發版缺簽名設定。請於 Mac 上設簽名並重啟 Cindy，而後再試。",
     "credentialPasswordRejected": "Mac 登入密碼驗證未成，請重新輸入。",
     "credentialIdentityChanged": "不能確認此機之身分，不向未經驗證之裝置傳送密碼。",
-    "credentialAccessibilityRequired": "於受控 Mac 上，驗遠端桌面指引所示之應用可否控鍵鼠，再連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。",
+    "credentialAccessibilityRequired": "於受控 Mac 上，驗遠端桌面指引所示之應用可否控鍵鼠，再連。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。",
     "credentialUnlockUnavailable": "今不能安全解鎖此 Mac。請於鎖定畫面選君之帳號而後重連；若仍未成，請於機上手動解鎖。",
     "disconnecting": "方斷…",
     "loadingDisplayModes": "方讀解析度…",
@@ -3995,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自書",
-          "tooltip": "許 Cindy 於所選應用錄入語音所得、讀游標近文、辨其改動。視 Mac 所示，於「輔助使用」或「System & App Protection Override」授權。"
+          "tooltip": "許 Cindy 於所選應用錄入語音所得、讀游標近文、辨其改動。視 Mac 所示，於「輔助使用」或「覆蓋系統與App防護」授權。"
         }
       },
       "interactionSound": {
@@ -7390,7 +7390,7 @@
         "permissionIntro": {
           "title": "啟代操此機",
           "description": "{{appName}} 將於此機安裝或啟動 Cua Driver，用以讀螢幕並行點選、輸入等操作。請僅於君親自發起代操此機之差事時啟用。",
-          "macosDescription": "{{appName}} 將於此機安裝或啟動 Cua Driver，用以讀螢幕並行點選、輸入等操作。請僅於君親自發起代操此機之差事時啟用。為 CuaDriver 開錄屏。若見「System & App Protection Override」，選其可控之應用；macOS 舊版於「輔助使用」開啟。",
+          "macosDescription": "{{appName}} 將於此機安裝或啟動 Cua Driver，用以讀螢幕並行點選、輸入等操作。請僅於君親自發起代操此機之差事時啟用。為 CuaDriver 開錄屏。若見「覆蓋系統與App防護」，選其可控之應用；macOS 舊版於「輔助使用」開啟。",
           "confirm": "續",
           "cancel": "容後"
         },
@@ -7411,7 +7411,7 @@
         },
         "permissions": {
           "title": "系統權柄",
-          "macosHint": "為 CuaDriver 開錄屏。若見「System & App Protection Override」，選其可控之應用；舊版於「輔助使用」開啟。",
+          "macosHint": "為 CuaDriver 開錄屏。若見「覆蓋系統與App防護」，選其可控之應用；舊版於「輔助使用」開啟。",
           "accessibilityLabel": "鍵鼠操控",
           "screenRecordingLabel": "螢幕錄製",
           "grant": "往授",
@@ -15709,6 +15709,16 @@
         "addTopicTitle": "增題名",
         "removeTopicTitle": "去題名",
         "topicPostManagersOnly": "唯群長與管事可啟新題，可入既有之題與議。",
+        "sendPlugin": "發送法器",
+        "searchPlugins": "搜公開法器",
+        "noPlugins": "未得相符法器",
+        "morePlugins": "更多法器",
+        "publicPlugins": "公開法器",
+        "organizationPlugins": "企業法器",
+        "searchOrganizationPlugins": "搜企業法器",
+        "organizationPluginDenied": "企業法器，無權閱之",
+        "pluginDetails": "閱詳情",
+        "removePlugin": "移除法器",
         "newTopic": "新啟一題",
         "closeNewTopic": "斂此撰框",
         "slowmodeActive": "緩發：每 {{duration}} 發一言",
@@ -20129,7 +20139,7 @@
       "unavailable": "此應用不能自動輸入。君可錄其文，再手自輸入。",
       "unconfirmed": "未能確知是否已自動輸入。君可錄其文，再手自輸入。",
       "permission": "須開輔助使用權柄，方能將聲文自動輸入此應用。授權後可再試。",
-      "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「System & App Protection Override」為 {{app}} 添此應用，或複製文字後手動貼上。",
+      "appNotAllowed": "{{app}} 未獲准控制此應用，未能自動輸入。可於「覆蓋系統與App防護」為 {{app}} 添此應用，或複製文字後手動貼上。",
       "failed": "未能自動輸入。君可錄其文，再手自輸入。",
       "copiedToClipboard": "請按 Ctrl+V 貼上於當前應用。",
       "clipboardUnconfirmed": "未能確知系統剪貼簿是否已新。請點複製鈕手自錄而貼之。"
@@ -25188,7 +25198,7 @@
       "expired": "候時過久，代書已終。"
     },
     "failure": {
-      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「System & App Protection Override」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
+      "permission": "Cindy 無法讀取這台 Mac 的介面。請檢查執行中的這份 Cindy 是否有控制權限。在 Mac 上，控制權限位於「系統設定 → 隱私權與安全性」。macOS 27.3 起選「覆蓋系統與App防護」，舊版選「輔助使用」。若只允許 Cindy 控制部分 App，請把這個 App 也加進去。",
       "target_gone": "目標視窗已闔。",
       "unreadable": "此界面不可讀。可於主機之機上徑自完成，而後交還 Agent。",
       "action_failed": "方才之操作未生效，請察界面後再試。",
@@ -30333,11 +30343,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "在「System & App Protection Override」找到 {{app}}，按右側的 ⓘ。若清單中沒有，可按「＋」依路徑加入。",
+    "pane": "覆蓋系統與App防護",
+    "selectApp": "在「覆蓋系統與App防護」找到 {{app}}，按右側的 ⓘ。若清單中沒有，可按「＋」依路徑加入。",
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
-    "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「覆蓋系統防護」；已在清單中的，在 ⓘ 裡打開「控制整部Mac和所有App」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
+    "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「覆蓋系統與App防護」按 {{app}} 右側的 ⓘ，打開「控制整部Mac和所有App」。"
   },
   "shortcuts": {
     "palette": {
