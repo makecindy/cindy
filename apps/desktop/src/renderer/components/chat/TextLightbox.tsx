@@ -603,7 +603,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const mediaOrigin = isFileUrlHostHref(target, fileParentDir)
         ? undefined
         : previewRemoteMediaOrigin;
-      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true, mediaOrigin);
+      const normalized = normalizeMarkdownImageSrc(target, fileParentDir, true,
+        mediaOrigin ?? (previewRemoteMediaOrigin ? null : undefined));
       if (!normalized) continue;
       const src = rewriteToRemoteMediaOrigin(normalized, mediaOrigin);
       out.push({

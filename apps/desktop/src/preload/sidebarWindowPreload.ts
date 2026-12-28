@@ -141,6 +141,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
+  networkFileKey: process.platform === 'win32' ? ipcRenderer.sendSync('get-network-file-key') as string : '',
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
       onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),

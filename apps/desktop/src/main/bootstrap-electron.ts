@@ -547,6 +547,7 @@ import {
   registerRemoteMediaProtocolHandler,
 } from './device-link/remoteMediaProtocol';
 import { registerLocalFileProtocolHandler } from './localFileProtocol';
+import { networkFileKey } from './networkFileKey';
 import { registerAudioFileProtocolHandler } from './audioFileProtocol';
 import {
   buildSystemPathBlocklist,
@@ -7426,6 +7427,10 @@ const registerIpcHandlers = () => {
 
   ipcMain.on('get-app-version', (event) => {
     event.returnValue = app.getVersion();
+  });
+
+  ipcMain.on('get-network-file-key', (event) => {
+    event.returnValue = guardTrustedAppRendererIpcOnEvent(event, 'get-network-file-key') ? networkFileKey : '';
   });
 
   ipcMain.on('get-os-release', (event) => {

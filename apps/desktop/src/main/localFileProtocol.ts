@@ -11,6 +11,7 @@ import { videoCoverResponse } from './cindy-media/videoCover';
 import { loadVideoCover } from './cindy-media/videoCover.desktop';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
+import { isUnkeyedNetworkFile } from './networkFileKey';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 const log = createLogger('localFileProtocol');
@@ -104,7 +105,7 @@ export function registerLocalFileProtocolHandler(svgPreviews = svgPreviewRespond
 
       const isAbsolute =
         decoded.startsWith('/') || WIN_ABS_RE.test(decoded);
-      if (!isAbsolute) return new Response(null, { status: 403 });
+      if (!isAbsolute || isUnkeyedNetworkFile(url, decoded)) return new Response(null, { status: 403 });
 
       const resolved = path.resolve(decoded);
       const normalizedInput = path.normalize(decoded);

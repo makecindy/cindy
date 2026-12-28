@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { MANAGED_WORKTREE_DIR_NAMES } from '../shared/managedWorktreePaths';
+import { isOutsideWorkingShare } from '../shared/networkPath';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
 import { isWindowsPathLike } from '../shared/workingDir';
 
@@ -567,12 +568,13 @@ export async function resolveWorkspacePath(
   if (isUnreachableUncPath(probe)) return { status: 'none', candidates: [] };
 
   if (path.isAbsolute(probe)) {
+    if (!isPathAllowed(probe)) return { status: 'none', candidates: [] };
     try {
       const s = await fs.promises.stat(probe);
-      if (s.isFile() && isPathAllowed(probe)) {
+      if (s.isFile()) {
         return { status: 'unique', candidates: [probe], kind: 'file' };
       }
-      if (s.isDirectory() && isPathAllowed(probe)) {
+      if (s.isDirectory()) {
         return { status: 'unique', candidates: [probe], kind: 'directory' };
       }
     } catch {
@@ -669,7 +671,10 @@ async function resolveWorkspacePathBatchInternal(
       continue;
     }
     const decodedHref = safeDecodeHrefForLookup(href);
-    if (decodedHref === null) {
+    if (
+      decodedHref === null ||
+      (process.platform === 'win32' && isOutsideWorkingShare(decodedHref, workingDir))
+    ) {
       out[href] = { status: 'none', candidates: [] };
       continue;
     }
@@ -681,12 +686,12 @@ async function resolveWorkspacePathBatchInternal(
     }
     if (path.isAbsolute(probe)) {
       try {
-        const s = await fs.promises.stat(probe);
-        if (s.isFile() && isPathAllowed(probe)) {
+        const s = isPathAllowed(probe) ? await fs.promises.stat(probe) : null;
+        if (s?.isFile()) {
           out[href] = { status: 'unique', candidates: [probe], kind: 'file' };
           continue;
         }
-        if (s.isDirectory() && isPathAllowed(probe)) {
+        if (s?.isDirectory()) {
           out[href] = { status: 'unique', candidates: [probe], kind: 'directory' };
           continue;
         }

@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "get-network-file-key",
+  "row": "| `get-network-file-key` | event | B（本窗口主动打开网络共享文件时附带的读取标记，由桌面主进程每次启动随机生成，只在内存中） | 两次快照都未注册（按需注册或未走到） | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

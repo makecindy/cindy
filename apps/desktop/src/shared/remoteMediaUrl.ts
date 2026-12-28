@@ -1,3 +1,5 @@
+import { NETWORK_FILE_KEY_PARAM } from './networkPath';
+
 export const REMOTE_MEDIA_SCHEME = 'cindy-remote-media';
 export const REMOTE_MEDIA_HOST = 'm';
 
@@ -149,12 +151,17 @@ export function parseRemoteMediaUrl(
   }
 }
 
+function withoutNetworkFileKey(url: string): string {
+  return url.replace(new RegExp(`&${NETWORK_FILE_KEY_PARAM}=[^&#]*`), '');
+}
+
 export function rewriteToRemoteMediaOrigin(
-  url: string,
+  localUrl: string,
   origin: RemoteMediaOrigin | undefined,
 ): string {
-  if (!origin) return url;
-  if (isRemoteMediaUrl(url)) return url;
+  if (!origin) return localUrl;
+  if (isRemoteMediaUrl(localUrl)) return localUrl;
+  const url = withoutNetworkFileKey(localUrl);
   if (origin.kind === 'device') {
     if (!isRewritableMediaUrl(url)) return url;
     const targetUrl = origin.ssh ? appendDeviceSshContext(url, origin.ssh) : url;

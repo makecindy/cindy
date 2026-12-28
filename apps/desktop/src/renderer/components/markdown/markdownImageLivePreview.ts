@@ -19,6 +19,8 @@ import {
   normalizeResolvedPathSegments,
   resolveLocalPath,
   toLocalFileUrl,
+  unrequestedSharePath,
+  withWorkingShareKey,
 } from '@/lib/localPathResolver';
 import {
   isSshRewritableMediaUrl,
@@ -302,6 +304,9 @@ export function resolveImageSrcToUrl(
   remoteOrigin: RemoteMediaOrigin | null = null,
 ): string | null {
   if (!src) return null;
+  if ([src, safeDecodePath(src)].some((path) => unrequestedSharePath(path, baseDir || '/', remoteOrigin ?? undefined))) {
+    return null;
+  }
   if (
     src.startsWith('data:') ||
     src.startsWith('http://') ||
@@ -315,7 +320,7 @@ export function resolveImageSrcToUrl(
     src.startsWith('cindy-media://') ||
     src.startsWith('xdt-file://')
   ) {
-    return applyRemoteOriginToLocalMediaUrl(src, remoteOrigin);
+    return applyRemoteOriginToLocalMediaUrl(withWorkingShareKey(src, baseDir), remoteOrigin);
   }
   if (src.startsWith('file://')) {
     if (remoteOrigin && isFileUrlHostHref(src, baseDir || '/')) return null;

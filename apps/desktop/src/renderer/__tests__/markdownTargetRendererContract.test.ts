@@ -41,7 +41,7 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).not.toContain('interactive: boolean');
     expect(markdownRenderer).not.toContain('interactive={interactive}');
     expect(markdownRenderer).toContain(
-      "if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && fromBarePath))",
+      "if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && uncheckedBarePath))",
     );
     expect(markdownRenderer).toContain("if (target.kind !== 'resolved-local')");
     expect(markdownRenderer).not.toContain('function MarkdownCodeReference');

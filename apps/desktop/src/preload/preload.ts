@@ -1231,6 +1231,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     importGrokBotExportText: (text: string) => ipcRenderer.invoke('companion-import', 'import-grok-bot-text', text),
   } satisfies CompanionImportApi,
   platform: process.platform,
+  networkFileKey: process.platform === 'win32' ? ipcRenderer.sendSync('get-network-file-key') as string : '',
   accessibilitySupport: createAccessibilitySupportBridge(),
   composerClipboard: createComposerClipboardBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),

@@ -186,6 +186,11 @@ export const OWNERSHIP_RULES = [
     channel: /^get-device-id$/,
   },
   {
+    owner: 'B', kind: 'sync',
+    reason: '本窗口主动打开网络共享文件时附带的读取标记，由桌面主进程每次启动随机生成，只在内存中',
+    channel: /^get-network-file-key$/,
+  },
+  {
     owner: 'C', sub: 'two-phase',
     reason: '远程设置导航的设备请求来自后台，实际跳转在窗口',
     channel: /^maker:settings:navigate$/,

@@ -75,6 +75,7 @@ import { useTranslation } from 'react-i18next';
 import { cn, basename } from '@/lib/utils';
 import {
   isFileUrlHostHref,
+  isUnrequestedShareHref,
   looksLikeFilePath,
   MODEL_EXT_RE,
   normalizeMarkdownImageSrc,
@@ -83,6 +84,7 @@ import {
   resolveLocalPathSmartCached,
   peekResolveLocalPathSmart,
   toLocalFileUrl,
+  unrequestedSharePath,
   type KnownLocalFileRef,
   type SmartResolveResult,
 } from '@/lib/localPathResolver';
@@ -678,15 +680,12 @@ export interface MarkdownImageAddressOptions {
 export function markdownImageAddress(
   localSrc: string | undefined,
   options: MarkdownImageAddressOptions,
-): { normalized: string | undefined; mediaOrigin: RemoteMediaOrigin | undefined } {
+): { normalized: string | undefined; mediaOrigin: RemoteMediaOrigin | undefined; sharePath: string | null } {
   const mediaOrigin = markdownMediaOrigin(localSrc, options.remoteMediaOrigin, options.workingDir);
-  const normalized = normalizeMarkdownImageSrc(
-    localSrc,
-    options.workingDir,
-    options.allowPrivilegedLinks,
-    mediaOrigin ?? (options.ownershipPending ? null : undefined),
-  );
-  return { normalized, mediaOrigin };
+  const owner = mediaOrigin ?? (options.ownershipPending || options.remoteMediaOrigin ? null : undefined);
+  const normalized = normalizeMarkdownImageSrc(localSrc, options.workingDir, options.allowPrivilegedLinks, owner);
+  const sharePath = options.allowPrivilegedLinks ? unrequestedSharePath(localSrc, options.workingDir, owner) : null;
+  return { normalized, mediaOrigin, sharePath };
 }
 
 function imageFallbackName(src: string | undefined): string {
@@ -1238,6 +1237,10 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
   </>;
 }
 
+function UnloadedShareMedia({ path }: { path: string }) {
+  return <QuestionReferenceText text={`\`${path}\``} />;
+}
+
 function readableBareLink(href: string, children: ReactNode): { label: string; github: GithubLinkInfo | null } | null {
   const text = nodeToText(children).trim();
   if (text !== href && `http://${text}` !== href && `https://${text}` !== href) return null;
@@ -1289,6 +1292,8 @@ function MarkdownTargetLink({
     return allowPrivilegedLinks ? target : stripPrivilegedMarkdownTarget(target);
   }, [href, localFileRefs, allowPrivilegedLinks]);
   const target = useResolvedMarkdownTarget(initialTarget, workingDir, isStreaming);
+  const uncheckedBarePath = fromBarePath && (isStreaming || target.kind !== 'local-candidate' ||
+    isRemoteFileOrigin(fileCtx.origin) || !isUnrequestedShareHref(target.href, workingDir));
   const openInlineTarget = async (browserTarget?: 'external') => {
     if (target.kind === 'anchor') {
       if (!target.id) return;
@@ -1297,7 +1302,7 @@ function MarkdownTargetLink({
       else toast.error(t('chat.markdownRenderer.anchorNotFound'));
     } else if (target.kind === 'local-image-url') {
       setLightboxSrc(rewriteToRemoteMediaOrigin(target.href, remoteMediaOrigin));
-    } else if (target.kind === 'local-candidate' && !fromBarePath) {
+    } else if (target.kind === 'local-candidate' && !uncheckedBarePath) {
       try {
         let result: SmartResolveResult;
         if (isRemoteFileOrigin(fileCtx.origin)) {
@@ -1368,8 +1373,10 @@ function MarkdownTargetLink({
   }]);
 
   if (target.kind === 'audio') {
-    const normalized = normalizeMarkdownImageSrc(target.href, workingDir, allowPrivilegedLinks,
-      remoteMediaOrigin ?? (sessionId && fileCtx.localConfirmed !== true ? null : undefined));
+    const { normalized, sharePath } = markdownImageAddress(target.href, {
+      workingDir, allowPrivilegedLinks, remoteMediaOrigin, ownershipPending: Boolean(sessionId) && fileCtx.localConfirmed !== true,
+    });
+    if (sharePath) return <UnloadedShareMedia path={sharePath} />;
     return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} sessionId={sessionId} /> : null;
   }
 
@@ -1418,7 +1425,7 @@ function MarkdownTargetLink({
     );
   }
 
-  if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && fromBarePath)) {
+  if (target.kind === 'code-reference' || (target.kind === 'local-candidate' && uncheckedBarePath)) {
     return <span>{children}</span>;
   }
 
@@ -1517,9 +1524,25 @@ function InlineCodeWithTarget({
   );
 
   if (target.kind !== 'resolved-local') {
+    const opensOnClick = target.kind === 'local-candidate' && !isStreaming &&
+      !isRemoteFileOrigin(fileCtx.origin) && isUnrequestedShareHref(target.href, workingDir);
     return (
       <code className={cn(INLINE_CODE_CLASS, INLINE_CODE_WRAP_CLASS)} {...props}>
-        {children}
+        {opensOnClick ? (
+          <MarkdownTargetLink
+            href={text}
+            workingDir={workingDir}
+            isStreaming={isStreaming}
+            setLightboxSrc={setLightboxSrc}
+            setTextLightboxFile={setTextLightboxFile}
+            setModelLightboxPath={setModelLightboxPath}
+            anchorProps={{}}
+            allowPrivilegedLinks
+            sessionId={sessionId}
+          >
+            {children}
+          </MarkdownTargetLink>
+        ) : children}
       </code>
     );
   }
@@ -1897,13 +1920,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             streaming={embeddedMediaStreaming}
           >
             {(localSrc) => {
-              const { normalized, mediaOrigin } = markdownImageAddress(localSrc, {
+              const { normalized, mediaOrigin, sharePath } = markdownImageAddress(localSrc, {
                 workingDir,
                 allowPrivilegedLinks,
                 remoteMediaOrigin,
                 ownershipPending: Boolean(currentSessionId) && sessionFileCtx.localConfirmed !== true,
               });
               if (!allowPrivilegedLinks && !normalized) return alt || null;
+              if (sharePath) return <UnloadedShareMedia path={sharePath} />;
               if (isManagedMarkdownVideoUrl(normalized)) {
                 return (
                   <ChatVideoView
@@ -2224,9 +2248,13 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     return (
       <WorkspaceMediaSrc src={raw} workingDir={props.workingDir} enabled={resolveInWorkspace} streaming={props.isStreaming ?? false}>
         {(localSrc = raw) => {
-          const mediaOrigin = markdownMediaOrigin(localSrc, props.currentSessionId ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined, props.workingDir);
-          const normalized = normalizeMarkdownImageSrc(localSrc, props.workingDir, allowPrivilegedLinks,
-            mediaOrigin ?? (props.currentSessionId && sessionFileCtx.localConfirmed !== true ? null : undefined));
+          const { normalized, mediaOrigin, sharePath } = markdownImageAddress(localSrc, {
+            workingDir: props.workingDir,
+            allowPrivilegedLinks,
+            remoteMediaOrigin: props.currentSessionId ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined,
+            ownershipPending: Boolean(props.currentSessionId) && sessionFileCtx.localConfirmed !== true,
+          });
+          if (sharePath) return <UnloadedShareMedia path={sharePath} />;
           if (!normalized) return null;
           const playable = kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
           return render(rewriteToRemoteMediaOrigin(playable, mediaOrigin), Boolean(mediaOrigin));

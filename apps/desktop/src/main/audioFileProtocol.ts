@@ -7,6 +7,7 @@ import * as path from 'node:path';
 
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
+import { isUnkeyedNetworkFile } from './networkFileKey';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 const log = createLogger('audioFileProtocol');
@@ -56,7 +57,9 @@ export function registerAudioFileProtocolHandler(): void {
 
       const isAbsolute =
         decodedPath.startsWith('/') || WIN_ABS_RE.test(decodedPath);
-      if (!isAbsolute) return new Response(null, { status: 403 });
+      if (!isAbsolute || isUnkeyedNetworkFile(url, decodedPath)) {
+        return new Response(null, { status: 403 });
+      }
 
       const resolved = path.resolve(decodedPath);
       let ext = path.extname(resolved).toLowerCase();

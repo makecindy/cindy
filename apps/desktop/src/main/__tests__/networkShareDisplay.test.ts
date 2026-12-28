@@ -1,0 +1,156 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const touched = vi.hoisted(() => [] as string[]);
+
+vi.mock('node:path', async (importOriginal) => {
+  const { win32 } = await importOriginal<typeof import('node:path')>();
+  return { ...win32, default: win32 };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  const record = (name: string) => (target: unknown) => {
+    touched.push(`${name} ${String(target)}`);
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  };
+  const recordAsync = (name: string) => async (target: unknown) => record(name)(target);
+  const promises = {
+    ...original.promises,
+    stat: recordAsync('stat'),
+    lstat: recordAsync('lstat'),
+    open: recordAsync('open'),
+    access: recordAsync('access'),
+    readdir: recordAsync('readdir'),
+    readFile: recordAsync('readFile'),
+    realpath: recordAsync('realpath'),
+  };
+  const fs = {
+    ...original,
+    promises,
+    statSync: record('statSync'),
+    existsSync: (target: unknown) => {
+      touched.push(`existsSync ${String(target)}`);
+      return false;
+    },
+    readdirSync: record('readdirSync'),
+    createReadStream: record('createReadStream'),
+  };
+  return { ...fs, default: fs };
+});
+vi.mock('node:fs/promises', async () => {
+  const { promises } = await import('node:fs');
+  return { ...promises, default: promises };
+});
+
+vi.mock('electron', () => ({
+  app: { getPath: () => 'C:\\Users\\me\\AppData', isPackaged: false, on: vi.fn() },
+  protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
+}));
+vi.mock('../filePathPolicy', () => ({
+  getSensitiveMediaBlocklist: () => [],
+  isPathAllowedAgainst: () => true,
+}));
+
+vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+const { protocol } = await import('electron');
+const { resolveWorkspacePath, resolveWorkspacePathBatch, _clearResolveCache } = await import('../pathResolver');
+const { registerAudioFileProtocolHandler } = await import('../audioFileProtocol');
+const { registerLocalFileProtocolHandler } = await import('../localFileProtocol');
+const { registerImageProtocolHandler } = await import('../imageProtocol');
+const { registerVideoProtocolHandler } = await import('../videoProtocol');
+const { NETWORK_FILE_KEY_PARAM } = await import('../../shared/networkPath');
+const { networkFileKey } = await import('../networkFileKey');
+
+registerAudioFileProtocolHandler();
+registerLocalFileProtocolHandler();
+registerImageProtocolHandler();
+registerVideoProtocolHandler();
+const handlers = new Map(
+  vi.mocked(protocol.handle).mock.calls.map(([scheme, handler]) => [scheme, handler]),
+);
+const load = (url: string) => handlers.get(new URL(url).protocol.slice(0, -1))!(new Request(url)) as Promise<Response>;
+
+const SHARE_SPELLINGS = [
+  '//nas/share/a.EXT',
+  '\\\\nas\\share\\a.EXT',
+  '/\\nas/share\\a.EXT',
+  '\\/nas\\share/a.EXT',
+  '//?/UNC/nas/share/a.EXT',
+  '\\\\?\\UNC\\nas\\share\\a.EXT',
+  '//./UNC/nas/share/a.EXT',
+  '\\\\.\\unc\\nas\\share\\a.EXT',
+  '\\??\\UNC\\nas\\share\\a.EXT',
+  '/??/UNC/nas/share/a.EXT',
+  '//?/GLOBALROOT/Device/Mup/nas/share/a.EXT',
+  '//na%73/share/a.EXT',
+];
+
+beforeEach(() => {
+  touched.length = 0;
+  _clearResolveCache();
+});
+
+describe('Windows network shares while a message is displayed', () => {
+  it.each(SHARE_SPELLINGS)('never touches %s for a media URL', async (spelling) => {
+    for (const [scheme, ext] of [['xdt-file', 'png'], ['xdt-file', 'mp4'], ['xdt-audio', 'mp3'], ['xdt-image', 'png'], ['xdt-video', 'mp4']]) {
+      const target = spelling.replace('EXT', ext!);
+      for (const url of [
+        `${scheme}://local/?path=${encodeURIComponent(target)}`,
+        `${scheme}://local/?path=${encodeURIComponent(target)}&${NETWORK_FILE_KEY_PARAM}=guess`,
+        `${scheme}:///${encodeURIComponent(target)}`,
+      ]) {
+        expect((await load(url)).ok).toBe(false);
+      }
+    }
+    expect(touched).toEqual([]);
+  });
+
+  it.each([
+    ...SHARE_SPELLINGS,
+    '%5C%5Cnas%5Cshare%5Ca.EXT',
+    '%2F%2Fnas%2Fshare%2Fa.EXT',
+    '/%5Cnas/share/a.EXT',
+  ])('never touches %s when message links are checked', async (spelling) => {
+    const href = spelling.replace('EXT', 'txt');
+    await expect(resolveWorkspacePathBatch([href], 'C:\\proj')).resolves.toEqual({
+      [href]: { status: 'none', candidates: [] },
+    });
+    expect(touched).toEqual([]);
+  });
+
+  it.each([
+    ['//nas/share/task', '//NAS/Share/a.txt', true],
+    ['\\\\nas\\share\\task', '//nas/share/other/a.txt', true],
+    ['//nas/share/task', '\\\\?\\UNC\\nas\\share\\a.txt', true],
+    ['//nas/share/task', '//nas/share2/a.txt', false],
+    ['//nas/share/task', '//nas/other/a.txt', false],
+    ['//nas/share/task', '//nas2/share/a.txt', false],
+    ['//nas/share/task', '//?/UNC/nas/share/../../nas2/share/a.txt', false],
+  ])('with the task in %s, checking %s reads the share: %s', async (workingDir, href, reads) => {
+    await resolveWorkspacePathBatch([href], workingDir);
+    expect(touched.length > 0).toBe(reads);
+  });
+
+  it('still reads a share when the user opens the link', async () => {
+    await resolveWorkspacePath('//nas/share/a.txt', 'C:\\proj');
+    expect(touched).toEqual(['stat //nas/share/a.txt']);
+  });
+
+  it('checks the path policy before reading any file status', async () => {
+    const options = { isPathAllowed: () => false };
+    await resolveWorkspacePath('C:\\blocked\\a.txt', 'C:\\proj', options);
+    await resolveWorkspacePathBatch(['C:\\blocked\\a.txt'], 'C:\\proj', options);
+    expect(touched).toEqual([]);
+  });
+
+  it.each([['xdt-file', 'a.png'], ['xdt-audio', 'a.mp3']])('loads a share through %s only with the key issued to the app', async (scheme, name) => {
+    await load(`${scheme}://local/?path=${encodeURIComponent(`//nas/share/${name}`)}&${NETWORK_FILE_KEY_PARAM}=${networkFileKey}`);
+    expect(touched).toEqual([`realpath \\\\nas\\share\\${name}`]);
+  });
+
+  it.each(['C:\\pics\\a.png', '//?/C:/pics/a.png'])('keeps loading the local file %s', async (target) => {
+    await load(`xdt-file://local/?path=${encodeURIComponent(target)}`);
+    expect(touched).toHaveLength(1);
+  });
+});
