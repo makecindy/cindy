@@ -18,6 +18,7 @@ import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { createSessionRewindStop } from '../../../desktop/src/main/maker-ipc/sessionRewindStop.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/interruptedTurn.ts';
 import { isAcpToolFreeTurnUnsupportedError } from '../../../desktop/src/shared/inputError.ts';
@@ -1260,18 +1261,29 @@ export function createInputQueue(deps) {
       }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
     const withInputAttempt = action => deps.maintenance ? deps.maintenance.withInputAttempt(action) : action();
+    const rewindStop = createSessionRewindStop({
+      coordinator: () => coordinator,
+      stop,
+      onReleaseError: (id, error) => log.warn('rewind input lock release failed', { sessionId: id, error: String(error) }),
+    });
     const historyExecutor = Object.freeze({
       restoreSession(id, options, check, observer) { assertCurrent(); return executor.restoreSession(id, options, check, observer); },
-      closeRuntime(id, expected) {
+      closeRuntime(id, expected, opts) {
         assertCurrent();
         if (!expected) throw new Error('History runtime close requires the original session');
-        return executor.closeRuntime(id, expected);
+        return executor.closeRuntime(id, expected, opts);
       },
+      async withInputStopped(id, assertAuthority, action) {
+        assertAuthority();
+        return rewindStop.run(id, action, key => stop(key, { keepQueue: true, pauseQueue: true }, undefined, assertAuthority));
+      },
+      noteRewound: id => executor.noteRewound(id),
       autoResumeHistory: id => executor.autoResumeHistory(id),
       readSession: id => deps.readSession(id),
     });
     const api = {
       historyExecutor: () => historyExecutor,
+      isRewindActive: rewindStop.isActive,
       sessionControls(request = undefined) {
         captureSessionControlLease(writerAdmission);
         request?.assertWritable();
@@ -2135,6 +2147,10 @@ export function createInputQueue(deps) {
                 steerControlInput: (steerItem, expectedTurn) => {
                   steerTurn = expectedTurn;
                   return coordinator.steerControlInput(id, { item: steerItem }, expectedTurn);
+                },
+                steerControlInputWithOutcome: (steerItem, expectedTurn) => {
+                  steerTurn = expectedTurn;
+                  return coordinator.steerControlInputWithOutcome(id, { item: steerItem }, expectedTurn);
                 },
               });
               if (steerOutcome.kind === 'steered') {
@@ -3007,7 +3023,7 @@ export function createInputQueue(deps) {
       },
       maintenanceWrites() {
         for (const [id, state] of states) {
-          if (state.persistenceError || (coordinator.hasPendingQueuedWork(id)
+          if (state.persistenceError || ((coordinator.hasPendingQueuedWork(id) || coordinator.getUncertainPeerSteerClientIds(id).length > 0)
               && (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot))) return null;
         }
         return maintenanceWork.size;

@@ -379,6 +379,7 @@ export function createHostServer(input) {
   let stopFlight;
   const ownerRequests = new Set();
   const documentStreams = new Map();
+  let nativeEventStreams = 0;
   const retireStreams = () => { for (const stream of documentStreams.values()) stream.retire(); };
   let logoutFlight;
   let logoutGeneration = 0;
@@ -1349,6 +1350,14 @@ export function createHostServer(input) {
           documentStreams.set(streamId, stream);
           response.once('close', disconnectStream);
         }
+        let countedNativeStream = native;
+        if (countedNativeStream) nativeEventStreams += 1;
+        const releaseNativeStream = () => {
+          if (!countedNativeStream) return;
+          countedNativeStream = false;
+          nativeEventStreams -= 1;
+        };
+        response.once('close', releaseNativeStream);
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
@@ -1356,6 +1365,7 @@ export function createHostServer(input) {
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => { onRevokeStream?.(); response.end(); });
         request.on('close', () => {
+          releaseNativeStream();
           onDisconnectStream?.();
           disconnectSearch?.();
           disconnectGitWatch?.();
@@ -1513,7 +1523,8 @@ export function createHostServer(input) {
     unsubscribeSessions?.();
     unsubscribeWindowKey?.();
   });
-  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
+  const hasNativeClient = () => nativeEventStreams > 0 || documentStreams.size > 0 || platformSockets.clients.size > 0;
+  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests, hasNativeClient });
 }
 
 async function readJson(request, limit = 1024 * 1024) {

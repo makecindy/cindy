@@ -3,7 +3,6 @@ import { CHAT_LOAD_MAX_BACKFILL_PAGES } from '@/chat/chatServerClient';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 
 export const COMPANION_FIRST_UNREAD_CONTEXT_PX = 64;
-export const COMPANION_UNREAD_SETTLE_FRAMES = 90;
 export const COMPANION_UNREAD_BACKFILL_PAGES = CHAT_LOAD_MAX_BACKFILL_PAGES;
 
 let companionEntryVisits = 0;

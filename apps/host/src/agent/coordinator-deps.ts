@@ -29,6 +29,7 @@ import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotifica
 import { explicitPorts } from './explicit-ports.ts';
 import { isDeviceAgentTask } from './send-preflight.ts';
 import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
+import { isOrcaPeerCollabEnabled } from '../../../desktop/src/main/maker-ipc/orcaPeerCollabMode.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -71,6 +72,7 @@ export interface HostPluginTaskLifecycleHooks {
 
 export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
+  isOrcaPeerCollabEnabled?: () => boolean;
   getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): {
@@ -104,6 +106,7 @@ export interface HostCoordinatorQueueDeps {
   loadQueueSnapshot?: Deps['loadQueueSnapshot'];
   loadClearBoundary?: Deps['loadClearBoundary'];
   getPersistedClientIds?: Deps['getPersistedClientIds'];
+  readPersistedInputReceipts?: Deps['readPersistedInputReceipts'];
   resolveSessionReferences?: Deps['resolveSessionReferences'];
   supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
   touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
@@ -326,6 +329,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }),
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
+    readPersistedInputReceipts: deps.readPersistedInputReceipts,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
     onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
     onUserMessagePersistenceFailed: (id, item, options) => {
@@ -518,6 +522,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserMessageRewritten: (...args) => deps.getTaskRuntimePlugins?.()?.onUserMessageRewritten?.(...args),
 
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
+    isOrcaPeerCollabEnabled: deps.isOrcaPeerCollabEnabled ?? isOrcaPeerCollabEnabled,
     sendToSessionHint: undefined,
     sessionReadHint: id => {
       const live = deps.getMaker()?.getSession(id);
