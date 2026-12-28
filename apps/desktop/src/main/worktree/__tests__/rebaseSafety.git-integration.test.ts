@@ -330,6 +330,59 @@ it.skipIf(process.platform !== 'linux')('stops rebase for a non-UTF-8 skip-workt
   }
 });
 
+it.for([
+  { name: 'an undecodable incoming name', reported: 'incoming-\uFFFD.txt', allowed: false },
+  { name: 'a decodable Chinese incoming name', reported: '配置说明.txt', allowed: true },
+])('decides automatic rebase for $name', async ({ reported, allowed }) => {
+  const { cwd, git, file, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    add('base.txt', 'base\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('配置说明.txt', 'upstream\n');
+    git('commit', '-qm', 'upstream addition');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local change');
+    const result = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => {
+      const output = git(...args);
+      return args.includes('--diff-filter=AT') ? output.replaceAll('配置说明.txt', reported) : output;
+    });
+    expect(result).toBe(allowed);
+    expect(fs.existsSync(file('配置说明.txt'))).toBe(false);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== 'linux')('stops rebase when upstream adds the non-UTF-8 name of an ignored local file', async () => {
+  const { cwd, git, file, add } = repository();
+  try {
+    const name = Buffer.concat([Buffer.from('private-'), Buffer.from([0xff]), Buffer.from('.conf')]);
+    const location = Buffer.concat([Buffer.from(file('') + path.sep), name]);
+    git('init', '-q', '-b', 'local');
+    add('.gitignore', 'private-*\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    fs.writeFileSync(location, 'upstream\n');
+    git('add', '-f', '--', 'private-*');
+    git('commit', '-qm', 'upstream addition');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local change');
+    expect(fs.existsSync(location)).toBe(false);
+    fs.writeFileSync(location, 'private\n');
+
+    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+
+    expect(allowed).toBe(false);
+    expect(fs.readFileSync(location, 'utf8')).toBe('private\n');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 async function syncAndCheck(repo: ReturnType<typeof repository>, kept: string, blocked = true) {
   const { cwd, git, file } = repo;
   const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
@@ -611,7 +664,7 @@ it('keeps rebasing hundreds of ordinary local commits with one extra history rea
       return git(...args);
     })).toBe(true);
     expect(calls.filter(call => call === 'log')).toHaveLength(1);
-    expect(calls.length).toBeLessThanOrEqual(8);
+    expect(calls.length).toBeLessThanOrEqual(9);
   } finally {
     fs.rmSync(cwd, { recursive: true, force: true });
   }
@@ -629,6 +682,202 @@ it('blocks automatic rebase when the local history cannot be read', async () => 
       return git(...args);
     })).toBe(false);
   } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.for([
+  { name: 'local commits rewrite a filtered file', attribute: 'filter=private', incoming: false, history: true, safe: false },
+  { name: 'upstream changes the filtered file', attribute: 'filter=private', incoming: true, history: false, safe: false },
+  { name: 'neither side touches the filtered file', attribute: 'filter=private', incoming: false, history: false, safe: true },
+  { name: 'the filter attribute is unset', attribute: '-filter', incoming: true, history: false, safe: true },
+])('automatic rebase when $name', async ({ attribute, incoming, history, safe }) => {
+  const { cwd, git, file, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'filter.private.clean', "sed '/^secret=/d'");
+    add('.gitattributes', `private.conf ${attribute}\n`);
+    add('private.conf', 'earlier\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    if (incoming) add('private.conf', 'canonical\n');
+    else add('upstream.txt', 'upstream\n');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-q', 'local');
+    if (history) {
+      add('private.conf', 'temporary\n');
+      git('commit', '-qm', 'temporary');
+      add('private.conf', 'earlier\n');
+      git('commit', '-qm', 'restore');
+    }
+    const content = attribute === 'filter=private' ? 'earlier\nsecret=local-only\n' : 'earlier\n';
+    add('private.conf', content);
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local');
+    expect(git('status', '--porcelain')).toBe('');
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args))).toBe(safe);
+    expect(fs.readFileSync(file('private.conf'), 'utf8')).toBe(content);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.for(['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'])(
+  'finds an ignored linked directory when %s is inherited', async (variable, { skip }) => {
+    const { cwd, git, file, add } = repository();
+    const inherited = process.env[variable];
+    try {
+      git('init', '-q', '-b', 'local');
+      add('.gitignore', '/config\n/private\n');
+      git('commit', '-qm', 'base');
+      git('switch', '-qc', 'upstream');
+      fs.mkdirSync(file('config'));
+      add('config/app.json', 'upstream');
+      git('commit', '-qm', 'upstream');
+      git('switch', '-q', 'local');
+      add('local.txt', 'local');
+      git('commit', '-qm', 'local');
+      fs.mkdirSync(file('private'));
+      fs.writeFileSync(file('private/app.json'), 'private');
+      try {
+        fs.symlinkSync(file('private'), file('config'), 'junction');
+      } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') skip('requires permission to create links');
+        throw error;
+      }
+      process.env[variable] = '1';
+      expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args))).toBe(false);
+      expect(fs.lstatSync(file('config')).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(file('config/app.json'), 'utf8')).toBe('private');
+    } finally {
+      if (inherited === undefined) delete process.env[variable];
+      else process.env[variable] = inherited;
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+const standardLfs = { clean: 'git-lfs clean -- %f', process: 'git-lfs filter-process' };
+
+it.for([
+  { name: 'standard Git LFS', config: standardLfs, safe: true },
+  { name: 'standard Git LFS without a process filter', config: { clean: standardLfs.clean }, safe: true },
+  { name: 'another clean command', config: { ...standardLfs, clean: "sed '/^secret=/d'" }, safe: false },
+  { name: 'another process command', config: { ...standardLfs, process: 'other-tool filter-process' }, safe: false },
+  { name: 'the skip-smudge process command', config: { ...standardLfs, process: 'git-lfs filter-process --skip' }, safe: false },
+  { name: 'only a process command', config: { process: standardLfs.process }, safe: false },
+  { name: 'an LFS extension', config: standardLfs, extension: 'lfs.extension.strip.clean', safe: false },
+  { name: 'no LFS configuration', config: {}, safe: false },
+  { name: 'a failing configuration query', config: standardLfs, queryFails: true, safe: false },
+])('automatic rebase of an LFS file with $name', async ({ config, extension, queryFails, safe }) => {
+  const { cwd, git, file, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    git('config', 'core.autocrlf', 'false');
+    add('.gitattributes', 'private.conf filter=lfs\n');
+    add('private.conf', 'original\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('private.conf', 'upstream\n');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local');
+    for (const [key, value] of Object.entries(config)) git('config', `filter.lfs.${key}`, value);
+    if (extension) git('config', extension, 'other-tool clean');
+    const queries: string[][] = [];
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => {
+      if (args[0] === 'config') {
+        queries.push(args);
+        if (queryFails) throw new Error('config failed');
+      }
+      return git(...args);
+    })).toBe(safe);
+    expect(queries).toHaveLength(1);
+    expect(fs.readFileSync(file('private.conf'), 'utf8')).toBe('original\n');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('does not read the LFS configuration when no LFS file is rewritten', async () => {
+  const { cwd, git, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    add('.gitattributes', 'private.conf filter=lfs\n');
+    add('private.conf', 'original\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('upstream.txt', 'upstream\n');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local');
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => {
+      expect(args[0]).not.toBe('config');
+      return git(...args);
+    })).toBe(true);
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it('keeps local lines that a redefined LFS clean filter hides from status', async () => {
+  const { cwd, git, file, add } = repository();
+  try {
+    git('init', '-q', '-b', 'local');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'filter.lfs.clean', "sed '/^secret=/d'");
+    add('.gitattributes', 'private.conf filter=lfs\n');
+    add('private.conf', 'original\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('private.conf', 'upstream\n');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local');
+    add('private.conf', 'original\nsecret=keep\n');
+    expect(git('status', '--porcelain')).toBe('');
+    expect(await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args))).toBe(false);
+    expect(fs.readFileSync(file('private.conf'), 'utf8')).toBe('original\nsecret=keep\n');
+  } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.for([
+  { name: 'GIT_CONFIG', variable: 'GIT_CONFIG' },
+  { name: 'a mixed-case GIT_CONFIG name', variable: 'Git_Config' },
+  { name: 'an empty GIT_CONFIG', variable: 'GIT_CONFIG', empty: true },
+])('keeps local lines when $name redirects only the configuration query', async ({ variable, empty }) => {
+  const { cwd, git, file, add } = repository();
+  const inherited = process.env[variable];
+  try {
+    git('init', '-q', '-b', 'local');
+    git('config', 'core.autocrlf', 'false');
+    git('config', 'filter.lfs.clean', "sed '/^secret=/d'");
+    add('.gitattributes', 'private.conf filter=lfs\n');
+    add('private.conf', 'original\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    add('private.conf', 'upstream\n');
+    git('commit', '-qm', 'upstream');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local\n');
+    git('commit', '-qm', 'local');
+    const alternate = file('.git/alternate.cfg');
+    git('config', '--file', alternate, 'filter.lfs.clean', 'git-lfs clean -- %f');
+    process.env[variable] = empty ? '' : alternate;
+    add('private.conf', 'original\nsecret=keep\n');
+    expect(git('status', '--porcelain')).toBe('');
+    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+    if (allowed) git('rebase', 'upstream');
+    expect(fs.readFileSync(file('private.conf'), 'utf8')).toBe('original\nsecret=keep\n');
+    expect(allowed).toBe(false);
+  } finally {
+    if (inherited === undefined) delete process.env[variable];
+    else process.env[variable] = inherited;
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });

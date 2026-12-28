@@ -5,6 +5,7 @@ import { lstat, opendir } from 'node:fs/promises';
 type GitRead = (...args: string[]) => Promise<string>;
 
 const MAX_CANDIDATE_PATHS = 200;
+const KEEP_PATHSPEC_MAGIC = '--no-literal-pathspecs';
 
 function checkRebaseNode(node: BigIntStats | Dirent): void {
   if (!node.isFile() && !node.isDirectory() && !node.isSymbolicLink()) throw new Error('Unsafe rebase path');
@@ -54,6 +55,21 @@ function replayedPaths(rawLog: string, hidden: Set<string>): string[] | null {
   return [...replayed];
 }
 
+async function isStandardGitLfs(git: GitRead, files: string[]): Promise<boolean> {
+  if (Object.keys(process.env).some(key => key.toUpperCase() === 'GIT_CONFIG')) return false;
+  const lfs = new Set((await git(KEEP_PATHSPEC_MAGIC, 'ls-files', '-z', '--', ':(attr:filter=lfs)')).split('\0'));
+  if (!files.every(file => lfs.has(file))) return false;
+  const config = new Map((await git('config', '-z', '--get-regexp', '^(filter\\.lfs|lfs)\\.'))
+    .split('\0').filter(Boolean).map(entry => {
+      const [key, ...value] = entry.split('\n');
+      return [key, value.join('\n')];
+    }));
+  const longRunning = config.get('filter.lfs.process');
+  return config.get('filter.lfs.clean') === 'git-lfs clean -- %f'
+    && (longRunning === undefined || longRunning === 'git-lfs filter-process')
+    && ![...config.keys()].some(key => key.toLowerCase().startsWith('lfs.extension.'));
+}
+
 export async function isSafeAutomaticRebase(
   checkoutPath: string,
   localRef: string,
@@ -66,12 +82,14 @@ export async function isSafeAutomaticRebase(
     if ((await git('rev-list', '--min-parents=2', `${base}..${localRef}`)).trim()) return false;
     const addedSince = (ref: string) =>
       git('diff', '--no-renames', '--diff-filter=AT', '--name-only', '-z', ref, remoteRef);
-    const [remoteAdditions, absentLocally, indexFlags, localLog] = await Promise.all([
+    const [remoteAdditions, absentLocally, indexFlags, localLog, filtered] = await Promise.all([
       addedSince(base),
       addedSince(localRef),
       git('ls-files', '-v', '-z'),
       git('log', '-z', '--format=', '--raw', '--no-abbrev', '--no-renames', '--no-show-signature',
         '--ignore-submodules=none', `${base}..${localRef}`),
+      git(KEEP_PATHSPEC_MAGIC, 'ls-files', '-z', '--',
+        ':(exclude,attr:!filter)', ':(exclude,attr:-filter)'),
     ]);
     if (/(?:^|\0)[a-rt-z] /.test(indexFlags)) return false;
     const split = (paths: string) => paths.split('\0').filter(Boolean);
@@ -79,10 +97,13 @@ export async function isSafeAutomaticRebase(
     const hidden = new Set(index.filter(entry => /^s /i.test(entry)).map(entry => entry.slice(2)));
     const replayed = replayedPaths(localLog, hidden);
     if (!replayed) return false;
-    if (hidden.size > 0) {
-      const upstream = await git('diff', '--no-renames', '--name-only', '-z', base, remoteRef);
-      const affected = split(upstream).filter(file => hidden.has(file));
-      for (const file of affected) {
+    const filteredFiles = split(filtered).filter(file => !hidden.has(file));
+    if (hidden.size > 0 || filteredFiles.length > 0) {
+      const upstream = split(await git('diff', '--no-renames', '--name-only', '-z', base, remoteRef));
+      const rewritten = new Set([...upstream, ...split(localLog).filter((_, i) => i % 2)]);
+      const rewrittenFiltered = filteredFiles.filter(file => rewritten.has(file));
+      if (rewrittenFiltered.length > 0 && !(await isStandardGitLfs(git, rewrittenFiltered))) return false;
+      for (const file of upstream.filter(file => hidden.has(file))) {
         if (file.includes('\uFFFD')) return false;
         try {
           await lstat(path.join(checkoutPath, file), { bigint: true });
@@ -95,18 +116,19 @@ export async function isSafeAutomaticRebase(
     const added = split(remoteAdditions);
     if (added.length > MAX_CANDIDATE_PATHS) return false;
     const candidates = [...new Set([...added, ...split(absentLocally), ...replayed])];
+    if (candidates.some(file => file.includes('\uFFFD'))) return false;
     const contents: string[] = [];
     const occupied = await Promise.all(candidates.map(file => occupiedPath(checkoutPath, file, contents)));
     const existing = [...new Set(occupied.filter((file): file is string => file !== null))];
     if (existing.length > MAX_CANDIDATE_PATHS) return false;
     if (existing.length === 0) return true;
     const ignored = await git(
-      'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--',
+      KEEP_PATHSPEC_MAGIC, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--',
       ...existing.map(file => `:(literal,icase)${file}`),
     );
     if (ignored.length > 0) return false;
     const untracked = await git(
-      '-c', 'core.ignorecase=false', 'ls-files', '--others', '-z', '--',
+      KEEP_PATHSPEC_MAGIC, '-c', 'core.ignorecase=false', 'ls-files', '--others', '-z', '--',
       ...existing.map(file => `:(literal)${file}`),
     );
     if (untracked.length > 0) return false;
