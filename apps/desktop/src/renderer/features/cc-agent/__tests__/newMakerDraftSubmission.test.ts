@@ -35,8 +35,10 @@ import { resolveDeviceLinkSubmission } from '../deviceLinkCreateArgs';
 import {
   classifyRemoteWorktreeDiscardFailure,
   getRemoteWorktreeCleanupPendingMessage,
+  markActiveRemotePrecreatedWorktree,
   parseRemoteWorktreeCreateResult,
   precreateRemoteDraftWorktree,
+  releaseActiveRemotePrecreatedWorktree,
   RemotePrecreatedWorktreeOwnerChangedError,
   isRemotePrecreatedWorktreeOwnerChangedError,
   __testing as precreatedWorktreeTesting,
@@ -590,6 +592,7 @@ async function submit(options: {
     leaveGoalPage('worktree');
     return { ok: true as const, meta: { path: worktreePath, branch: 'cindy/creator' } };
   });
+  precreatedWorktreeTesting.resetActiveWorktreeCreations();
   precreatedWorktreeTesting.setLedgerApi({
     list: async () => ({ records: [], storageReadable: true }),
     register: async () => ({ persisted: true }),
@@ -911,7 +914,7 @@ async function submit(options: {
     isRemotePrecreatedWorktreeCleanupPendingError: () => false,
     classifyRemoteWorktreeDiscardFailure,
     getRemoteWorktreeCleanupPendingMessage,
-    onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
+    onDemandWorktreeRequest, precreateRemoteDraftWorktree, markActiveRemotePrecreatedWorktree, releaseActiveRemotePrecreatedWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
     isDraftRemoteAccessDenied, hostRemoteTargetErrorI18nKey, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
@@ -1597,7 +1600,7 @@ describe('new-task team submission', () => {
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
       worktreeCreationStore, restoreRecoverableHandoff: vi.fn(),
-      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      setRemoteHandoffPreparing: (id: string, preparing: boolean) => { if (id === sessionId && !preparing) finished.resolve(); },
       startNewTaskTeam: startTeam, orcaTeamEnableRuns: {
         captureLeadInputAcceptance: () => noteLeadInputSent,
         captureLeadInputRejection: () => releaseLeadInput,
@@ -2987,6 +2990,102 @@ describe('homepage submission to Main admission and first-message handoff', () =
     expect(result.errors).toEqual([]);
     expect(result.createSession.mock.calls[0][0]).toMatchObject({ model, providerId: id, effort: 'high' });
     expect(result.sendMessage.mock.calls[0][3]).toBe('high');
+  });
+  it('keeps the recommended effort when toggling fast mode on an untouched local draft without baking a model preset', () => {
+    const id = 'custom:claude-api';
+    const model = 'claude-sonnet-5-5';
+    const source = provider(id, ['low', 'medium', 'high']);
+    source.agents = ['claude-code'];
+    source.models = {
+      'claude-code': [{ ...source.models.pi![0], id: model, defaultEffort: 'high', supportsFastMode: true }],
+    };
+    const runFastToggle = (presetEffort?: Effort) => {
+      draftStore.__resetForTest();
+      draftStore.patchDraft({
+        vendor: 'cc',
+        defaultTupleCustomized: false,
+        defaultTupleSelectionCustomized: false,
+        modelChosenByVendor: {},
+        lastByVendor: {
+          ...draftStore.getDraft().lastByVendor,
+          cc: { ...draftStore.getDraft().lastByVendor.cc, model, providerId: id, effort: 'medium' },
+        },
+      });
+      const currentEffort = () => {
+        const savedDraft = draftStore.getDraft();
+        const chatPrefs = savedDraft.lastByVendor.cc;
+        return runInNewContext(executable('localDraftEffort'), {
+          ...draftEffort,
+          getModel,
+          getProviderModelEffort: () => presetEffort,
+          providers: [source],
+          capabilityAgentKind: 'claude-code',
+          calibratedDraftModel: model,
+          effectiveSourceId: id,
+          effectiveRemoteHostId: null,
+          sshCodexDraftHostId: null,
+          sshDraftSelection: null,
+          usesDeviceCatalog: false,
+          localAlternate: null,
+          activeRestoredWorkdir: null,
+          draftModelChosenByUser: false,
+          savedDraft,
+          chatPrefs,
+        })();
+      };
+      const before = currentEffort();
+      const savedDraft = draftStore.getDraft();
+      runInNewContext(executable('handleFastModeChange'), {
+        sshCodexDraftHostId: null,
+        usesDeviceCatalog: false,
+        supportsFastMode: true,
+        localAlternate: null,
+        activeRestoredWorkdir: null,
+        activePluginEngine: null,
+        activePluginModel: null,
+        activeModelGroup: null,
+        effectiveRemoteHostId: null,
+        effectiveSourceId: id,
+        capabilityAgentKind: 'claude-code',
+        calibratedDraftModel: model,
+        chatInitialProviderId: id,
+        selectedFavoriteUid: null,
+        draftInitialEffort: before,
+        localDraftEffort: before,
+        draft: savedDraft,
+        savedDraft,
+        chatPrefs: savedDraft.lastByVendor.cc,
+        draftModelChosenByUser: false,
+        getProviderModelEffort: () => presetEffort,
+        markDefaultTupleCustomized: draftStore.markDefaultTupleCustomized,
+        patchVendorPrefs: draftStore.patchVendorPrefs,
+        switchVendor: draftStore.switchVendor,
+        setProviderModelFast: vi.fn(),
+        setFastModeForModel: draftStore.setFastModeForModel,
+        rememberLocalWorkdirModelChoice: vi.fn(),
+        buildBuiltinWorkdirModelChoice: vi.fn((value) => value),
+      })(true);
+      return { before, after: currentEffort(), draft: draftStore.getDraft() };
+    };
+    try {
+      const recommended = runFastToggle(undefined);
+      expect(recommended.before).toBe('high');
+      expect(recommended.after).toBe('high');
+      expect(recommended.draft).toMatchObject({
+        defaultTupleCustomized: true,
+        defaultTupleSelectionCustomized: false,
+        fastModeByModel: { [model]: true },
+      });
+      expect(recommended.draft.modelChosenByVendor.cc).not.toBe(true);
+      expect(recommended.draft.lastByVendor.cc.effort).toBe('high');
+
+      const withPreset = runFastToggle('low');
+      expect(withPreset.before).toBe('low');
+      expect(withPreset.after).toBe('low');
+      expect(withPreset.draft.lastByVendor.cc.effort).toBe('medium');
+    } finally {
+      draftStore.__resetForTest();
+    }
   });
   it.each([
     { localAlternate: 'effort-only', expected: 'medium' },
@@ -5146,7 +5245,7 @@ describe('plugin engine draft collaboration', () => {
       awaitingCreation: false, creationPreview: null, historyLoaded: true,
       pendingConsumedRef: { current: false }, consumePending: () => pending,
       getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true,
-      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      setRemoteHandoffPreparing: (id: string, preparing: boolean) => { if (id === sessionId && !preparing) finished.resolve(); },
       consumePendingRemoteCollab: enable, sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined, log: { warn: vi.fn(), error: errors },
       deliverRecoverableHandoff: async (_id: string, deliver: () => Promise<boolean>) => deliver(),
@@ -5226,7 +5325,7 @@ describe('plugin engine draft collaboration', () => {
       isDataOwnerGenerationCurrent: () => true,
       worktreeCreationStore,
       restoreRecoverableHandoff,
-      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      setRemoteHandoffPreparing: (id: string, preparing: boolean) => { if (id === sessionId && !preparing) finished.resolve(); },
       startNewTaskTeam: vi.fn(async () => ({ workerSessionId: 'worker-1' })),
       orcaTeamEnableRuns: {
         captureLeadInputAcceptance: () => vi.fn(),
@@ -5321,7 +5420,7 @@ describe('plugin engine draft collaboration', () => {
       consumePending: () => pending,
       getDataOwnerGeneration: () => 1,
       isDataOwnerGenerationCurrent: () => true,
-      setRemoteHandoffPreparing: (preparing: boolean) => { if (!preparing) finished.resolve(); },
+      setRemoteHandoffPreparing: (id: string, preparing: boolean) => { if (id === sessionId && !preparing) finished.resolve(); },
       consumePendingRemoteCollab: vi.fn(async () => ({ ok: true, deferredUiAssignment })),
       sessionsStore: { refreshInBackground: vi.fn() },
       revealOrcaWorkersTab: async () => undefined,

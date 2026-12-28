@@ -607,7 +607,7 @@ it.each(['light', 'dark'] as const)('keeps group activity and task waits quiet w
     item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team', teammateActivity: { phase: 'needs-interaction' } } } };
   groups.items = [group];
   const taskSummary = {
-    inbox: [], working: [], snoozed: [], archived: [], allTasks: [], sidebarTasks: [],
+    inbox: [], working: [], snoozed: [], archived: [], channelTasks: [], allTasks: [], sidebarTasks: [],
     inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 1, unreadDoneKeys: [],
   };
   const renderGroup = (overrides = {}) => render(0, {

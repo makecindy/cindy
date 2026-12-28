@@ -25,6 +25,8 @@ import { createPluginAppRegistry } from '../../../desktop/src/main/mcp-integrati
 import { createPluginAppPublisher, pluginAppResult, pluginModelResult } from '../../../desktop/src/main/mcp-apps/pluginCardsCore.js';
 import { createMcpAppsService, type McpAppsServicePorts } from '../../../desktop/src/main/mcp-apps/service.js';
 import { createNodeMcpAppInvoker } from '../../../desktop/src/main/mcp-apps/operations.js';
+import { createHostPluginWindowApps } from './pluginWindowAppsCore.js';
+import { mcpAppRetentionV2Enabled } from '../../../desktop/src/main/mcp-apps/retentionV2Flag.js';
 import { createAnswerPluginCall, type AnswerPluginCallPorts } from '../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { extractIpcError } from '../../../desktop/src/shared/ipcError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -213,14 +215,26 @@ export function createHostPluginGateway(options: GatewayOptions) {
     read: () => { runtime.assertCurrent(); return options.credentials.read(key); },
     encrypt: value => { runtime.assertCurrent(); return options.credentials.encrypt(value); },
   });
-  const { host, assertSession, authorizeCall } = createMcpAppsService({
+  const windowApps = createHostPluginWindowApps({
+    service: () => service,
+    readHostUi: id => registry.readPluginHostUi(id) ?? undefined,
+    openSession: id => pageViews.bind(id),
+    assertCurrent: () => runtime.assertCurrent(),
+    assertAccepting: () => { options.maintenance?.assertAccepting(); },
+    track: trackGatewayOp,
+  });
+  const service: ReturnType<typeof createMcpAppsService> = createMcpAppsService({
     ...options.cards,
-    localPluginEnvironment: () => undefined,
+    localPluginEnvironment: windowApps.environment,
+    downloadFile: windowApps.downloadFile,
+    retentionV2: mcpAppRetentionV2Enabled,
+    paused: () => options.isProfileHeld?.() === true,
     currentOwner: () => runtime.current() ? getCurrentDbClientSnapshot() ?? undefined : undefined,
     readAppServer: apps.readAppServer,
     getMcpAppRevisionKey: revisionKey.get,
     pluginFiles: runtime.files,
   });
+  const { host, assertSession, authorizeCall } = service;
   apps.setMcpAppsHost(host);
   const { contributionSource, contributionOwnerKey, assertContributionOwner, contributionAccountAllowed } =
     createContributionSessionGatewayPorts(options.contribution ?? liveSessionContribution,
@@ -414,6 +428,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
       });
     },
     releaseCaller: (caller: string) => host.releaseCaller(caller),
+    windowApps: { invoke: windowApps.invoke },
     async close() {
       closed = true;
       unbindPageViews();

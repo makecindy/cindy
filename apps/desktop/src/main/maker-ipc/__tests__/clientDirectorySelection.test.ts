@@ -447,3 +447,53 @@ it('logs controlled diagnostics without full paths when recent project capture f
   expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(missing);
   expect(JSON.stringify(recentGrantWarn.mock.calls)).not.toContain(baseDir);
 });
+
+it.each([true, undefined])('forwards matching session import picks only with relocationSelections=%s', async relocationSelections => {
+  const dir = await directory();
+  const other = await directory();
+  const registered = findHostIpcEntry('local-db:session-import:relocate');
+  expect(registered?.documentScope).toBe('connection');
+  const calls: { writableSelections?: { sessionId: string; root: { path: string } }[] }[] = [];
+  const stream = { id: 'stream', instance: 'host', owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
+    signal: new AbortController().signal };
+  const proxy = createHostIpcProxy({ instanceId: 'host', baseUrl: 'http://localhost', token: 'test', readOwner: () => owner,
+    applyAuthState() {}, modelConnection: () => stream,
+    async fetch(url, options) {
+      const pathname = decodeURIComponent(new URL(String(url)).pathname);
+      const body = JSON.parse(String(options?.body));
+      if (pathname.endsWith('ipc-manifest')) return Response.json({ relocationSelections, protocol: 1, instanceId: 'host',
+        entries: [{ channel: registered!.channel, fingerprint: hostIpcFingerprint(registered!) }] });
+      if (pathname.endsWith(DOCUMENT_LIFETIME_CONTROL)) return Response.json({ ok: true, result: body.operation === 'open' ? 'ticket' : true });
+      calls.push(body);
+      return Response.json({ ok: true, result: { ok: true } });
+    },
+  });
+  const emitter = new EventEmitter();
+  const sender = emitter as unknown as IpcMainInvokeEvent['sender'];
+  const event = { sender } as IpcMainInvokeEvent;
+  type Register = Parameters<typeof registerHostIpcProxies>[0];
+  let track!: Parameters<NonNullable<Register['trackWebContents']>>[0];
+  let invoke!: Parameters<Register['ipcMain']['handle']>[1];
+  registerHostIpcProxies({ proxy, entries: [registered!], trackWebContents: fn => { track = fn; },
+    ipcMain: { removeHandler() {}, handle(_, fn) { invoke = fn; } },
+    admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {}, 'trusted-main-window-main-frame'() {} } });
+  onTestFinished(() => { emitter.emit('destroyed'); });
+  const view = { owner: { ...owner }, instance: 'host' as string | undefined, boundaryPending: false };
+  const window = () => ({ ...view, document: track(sender) });
+  const sessionId = 'session-import';
+  expect(await recordClientWritablePick(captureClientWritablePick(window(), sessionId), dir, window)).toBe(dir);
+  await invoke(event, { sessionId, workingDir: dir });
+  await invoke(event, { sessionId, workingDir: dir });
+  await recordClientWritablePick(captureClientWritablePick(window(), 'other-session'), dir, window);
+  await invoke(event, { sessionId, workingDir: dir });
+  await recordClientWritablePick(captureClientWritablePick(window(), sessionId), other, window);
+  await invoke(event, { sessionId, workingDir: dir });
+  await invoke(event, { sessionId, workingDir: other });
+  if (!relocationSelections) {
+    expect(calls).toHaveLength(5);
+    for (const call of calls) expect(call).not.toHaveProperty('writableSelections');
+    return;
+  }
+  expect(calls.map(call => call.writableSelections?.map(item => [item.sessionId, item.root.path])))
+    .toEqual([[['session-import', dir]], [], [], [], [['session-import', other]]]);
+});
