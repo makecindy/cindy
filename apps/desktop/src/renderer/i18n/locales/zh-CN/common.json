@@ -25065,6 +25065,7 @@
       "descriptionOutsideWorkdir": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取或写入该位置。",
       "descriptionOutsideRead": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取该位置。",
       "descriptionOutsideWrite": "以下路径在当前任务的工作目录之外。允许后，当前工具可以写入该位置。",
+      "sshLocalFiles": "这是 SSH 任务。以下路径在运行 Cindy 的电脑上，不在远程主机上。",
       "dirMeta": "{{count}} 个文件 · {{size}}",
       "directory": "目录",
       "allowDirs": "同时允许这些文件所在目录（本任务内同目录的媒体文件不再询问）",

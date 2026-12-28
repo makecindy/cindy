@@ -25167,6 +25167,7 @@
       "descriptionOutsideWorkdir": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa membaca atau menulis di sana.",
       "descriptionOutsideRead": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa membaca di sana.",
       "descriptionOutsideWrite": "Path berikut berada di luar direktori kerja tugas ini. Jika diizinkan, alat saat ini bisa menulis di sana.",
+      "sshLocalFiles": "Ini tugas SSH. Path berikut ada di komputer yang menjalankan Cindy, bukan di host jarak jauh.",
       "dirMeta": "{{count}} berkas · {{size}}",
       "directory": "Direktori",
       "allowDirs": "Sekaligus izinkan folder berkas tersebut (berkas media di folder yang sama tidak akan ditanya lagi dalam tugas ini)",

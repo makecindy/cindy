@@ -25550,6 +25550,7 @@
       "descriptionOutsideWorkdir": "Le chemin ci-dessous se trouve en dehors du répertoire de travail de cette tâche. Si vous l'autorisez, l'outil actuel pourra y lire et y écrire.",
       "descriptionOutsideRead": "Le chemin ci-dessous se trouve en dehors du répertoire de travail de cette tâche. Si vous l'autorisez, l'outil actuel pourra y lire.",
       "descriptionOutsideWrite": "Le chemin ci-dessous se trouve en dehors du répertoire de travail de cette tâche. Si vous l'autorisez, l'outil actuel pourra y écrire.",
+      "sshLocalFiles": "Il s'agit d'une tâche SSH. Ces chemins se trouvent sur l'ordinateur qui exécute Cindy, et non sur l'hôte distant.",
       "dirMeta": "{{count}} fichiers · {{size}}",
       "directory": "Répertoire",
       "allowDirs": "Autoriser aussi leurs dossiers (les fichiers multimédias de ces dossiers ne demanderont plus de confirmation pendant cette tâche)",

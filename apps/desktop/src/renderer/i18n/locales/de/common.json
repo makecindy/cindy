@@ -25244,6 +25244,7 @@
       "descriptionOutsideWorkdir": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen oder schreiben.",
       "descriptionOutsideRead": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort lesen.",
       "descriptionOutsideWrite": "Der folgende Pfad liegt außerhalb des Arbeitsverzeichnisses dieser Aufgabe. Wenn du zustimmst, kann das aktuelle Tool dort schreiben.",
+      "sshLocalFiles": "Dies ist eine SSH-Aufgabe. Diese Pfade liegen auf dem Computer, auf dem Cindy läuft, nicht auf dem entfernten Computer.",
       "dirMeta": "{{count}} Dateien · {{size}}",
       "directory": "Verzeichnis",
       "allowDirs": "Auch ihre Ordner zulassen (bei Mediendateien in denselben Ordnern wird in dieser Aufgabe nicht erneut nachgefragt)",

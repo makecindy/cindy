@@ -25550,6 +25550,7 @@
       "descriptionOutsideWorkdir": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá leer o escribir allí.",
       "descriptionOutsideRead": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá leer allí.",
       "descriptionOutsideWrite": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá escribir allí.",
+      "sshLocalFiles": "Esta es una tarea SSH. Estas rutas están en la computadora donde se ejecuta Cindy, no en el host remoto.",
       "dirMeta": "{{count}} archivos · {{size}}",
       "directory": "Directorio",
       "allowDirs": "Permitir también sus carpetas (no se volverá a pedir autorización para archivos multimedia de las mismas carpetas durante esta tarea)",

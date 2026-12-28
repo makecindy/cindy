@@ -25065,6 +25065,7 @@
       "descriptionOutsideWorkdir": "아래 경로는 현재 작업의 작업 디렉터리 밖에 있습니다. 허용하면 현재 도구가 해당 위치를 읽거나 쓸 수 있습니다.",
       "descriptionOutsideRead": "아래 경로는 현재 작업의 작업 디렉터리 밖에 있습니다. 허용하면 현재 도구가 해당 위치를 읽을 수 있습니다.",
       "descriptionOutsideWrite": "아래 경로는 현재 작업의 작업 디렉터리 밖에 있습니다. 허용하면 현재 도구가 해당 위치를 쓸 수 있습니다.",
+      "sshLocalFiles": "SSH 작업입니다. 아래 경로는 원격 호스트가 아니라 Cindy를 실행 중인 컴퓨터에 있습니다.",
       "dirMeta": "파일 {{count}}개 · {{size}}",
       "directory": "디렉터리",
       "allowDirs": "이 파일들의 폴더도 허용(이 작업에서 같은 폴더의 미디어 파일은 다시 묻지 않습니다)",
