@@ -158,7 +158,7 @@ async function classifyRecordedUpstreamWorkingTree(
   const recordedTree = (await git(['rev-parse', recorded + '^{tree}'], source)).trim();
   const headTree = (await git(['rev-parse', head + '^{tree}'], source)).trim();
   if (![baseTree, recordedTree, headTree].every((value) => HASH.test(value))) return 'ambiguous';
-  if (baseTree === recordedTree || diskTree === headTree) return 'rewind';
+  if (baseTree === recordedTree) return 'rewind';
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-history-diff-'));
   try {
     const official = await diffTreeEntries(
@@ -175,13 +175,16 @@ async function classifyRecordedUpstreamWorkingTree(
       headTree,
       path.join(temporary, 'personal.diff'),
     );
-    const working = await diffTreeEntries(
-      git,
-      source,
-      headTree,
-      diskTree,
-      path.join(temporary, 'working.diff'),
-    );
+    const working =
+      diskTree === headTree
+        ? new Map<string, { before: string; after: string }>()
+        : await diffTreeEntries(
+            git,
+            source,
+            headTree,
+            diskTree,
+            path.join(temporary, 'working.diff'),
+          );
     if (!official || !personal || !working || official.size === 0) return 'ambiguous';
     let matchedOfficial = 0;
     let divergedOfficial = 0;
@@ -190,7 +193,7 @@ async function classifyRecordedUpstreamWorkingTree(
       const diskChange = working.get(filePath);
       const headEntry = headChange ? headChange.after : officialChange.before;
       const diskEntry = diskChange ? diskChange.after : headEntry;
-      if (diskEntry === officialChange.after && headEntry !== officialChange.after) {
+      if (diskEntry === officialChange.after) {
         matchedOfficial += 1;
       } else if (diskEntry !== headEntry) {
         divergedOfficial += 1;

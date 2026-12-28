@@ -247,6 +247,13 @@ async function restorePersonalUpstreamBaseline(
     }
   };
   if (await isAncestor(written, 'HEAD')) return;
+  if (!state.baselineCommit || !COMMIT.test(state.baselineCommit) || !state.baselineTree) return;
+  const head = (await git(['rev-parse', 'HEAD'], source)).trim();
+  if (head !== state.baselineCommit) return;
+  const indexTree = (await git(['write-tree'], source)).trim();
+  if (indexTree !== state.baselineTree) return;
+  const diskTree = await snapshotContent(git, source);
+  if (diskTree !== state.baselineTree) return;
   const previous =
     !state.remote &&
     state.rebaseBase &&
