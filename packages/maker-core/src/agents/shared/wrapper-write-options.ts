@@ -1,4 +1,4 @@
-type OptionKind = 'flag' | 'value' | 'write' | 'optional' | 'optional-write';
+type OptionKind = 'flag' | 'value' | 'write' | 'optional' | 'optional-write' | 'shell-text';
 
 type WrapperOptionSpec = {
   kinds: Readonly<Record<string, OptionKind>>;
@@ -8,11 +8,12 @@ type WrapperOptionSpec = {
 type ScannedToken = {
   ids: string[];
   writes: string[];
+  shellText: string | null;
   consumesNext: boolean;
   unresolved: boolean;
 };
 
-export type WrapperWrites = { targets: string[]; unresolved: boolean };
+export type WrapperWrites = { targets: string[]; unresolved: boolean; shellText: string | null };
 
 function optionKinds(letters: Partial<Record<OptionKind, string>>): Record<string, OptionKind> {
   return Object.fromEntries((Object.entries(letters) as [OptionKind, string][])
@@ -29,8 +30,9 @@ const TIME_OPTIONS: WrapperOptionSpec = {
 const SCRIPT_OPTIONS: WrapperOptionSpec = {
   kinds: optionKinds({
     flag: 'a d e f F h k p q r V w force',
-    value: 'c E m o',
+    value: 'E m o',
     write: 'B I O T',
+    'shell-text': 'c',
     'optional-write': 't',
   }),
   long: {
@@ -67,6 +69,16 @@ const UNSHARE_OPTIONS: WrapperOptionSpec = {
   },
 };
 
+const FLOCK_OPTIONS: WrapperOptionSpec = {
+  kinds: optionKinds({ flag: 'e F h n o s u V x fcntl verbose', value: 'E w' }),
+  long: {
+    close: 'o', 'conflict-exit-code': 'E', exclusive: 'x', fcntl: 'fcntl', help: 'h', nb: 'n', 'no-fork': 'F',
+    nonblocking: 'n', shared: 's', timeout: 'w', unlock: 'u', verbose: 'verbose', version: 'V', wait: 'w',
+  },
+};
+
+const SG_OPTIONS: WrapperOptionSpec = { kinds: optionKinds({ flag: 'l' }), long: {} };
+
 const DISCARDING_DEVICE = /^\/dev\/(?:null|zero|full|random|urandom|tty)$/;
 const HARMLESS_REDIRECTION = /^(?:\d*|&)>{1,2}(?:\/dev\/(?:null|zero|full|random|urandom|tty)|&(?:\d+|-))$/;
 const REDIRECTION_OPERATOR = /^(?:\d*|&)>{1,2}$/;
@@ -83,7 +95,7 @@ function resolveLongOption(name: string, spec: WrapperOptionSpec): string | null
 }
 
 function scanOptionToken(token: string, next: string | undefined, spec: WrapperOptionSpec): ScannedToken {
-  const scanned: ScannedToken = { ids: [], writes: [], consumesNext: false, unresolved: false };
+  const scanned: ScannedToken = { ids: [], writes: [], shellText: null, consumesNext: false, unresolved: false };
   const apply = (id: string | null, attached: string | undefined): boolean => {
     const kind = id !== null && Object.hasOwn(spec.kinds, id) ? spec.kinds[id] : undefined;
     if (id === null || kind === undefined) {
@@ -96,6 +108,7 @@ function scanOptionToken(token: string, next: string | undefined, spec: WrapperO
     if (attached === undefined && !optional) scanned.consumesNext = true;
     const value = attached ?? (optional ? undefined : next);
     if (kind === 'write' && !value) scanned.unresolved = true;
+    if (kind === 'shell-text') scanned.shellText = value ?? null;
     if ((kind === 'write' || kind === 'optional-write') && value) scanned.writes.push(value);
     return true;
   };
@@ -114,21 +127,56 @@ function scanOptionToken(token: string, next: string | undefined, spec: WrapperO
   return scanned;
 }
 
-function leadingOptionWrites(args: readonly string[], spec: WrapperOptionSpec): WrapperWrites {
-  const writes: WrapperWrites = { targets: [], unresolved: false };
-  for (let index = 0; index < args.length; index += 1) {
+function noWrites(): WrapperWrites {
+  return { targets: [], unresolved: false, shellText: null };
+}
+
+function scanLeadingOptions(
+  args: readonly string[],
+  spec: WrapperOptionSpec,
+): { writes: WrapperWrites; ids: string[]; operands: readonly string[] } {
+  const writes = noWrites();
+  const ids: string[] = [];
+  let index = 0;
+  for (; index < args.length; index += 1) {
     const token = args[index]!;
-    if (token === '--' || !isOptionToken(token)) break;
+    if (token === '--') {
+      index += 1;
+      break;
+    }
+    if (!isOptionToken(token)) break;
     const scanned = scanOptionToken(token, args[index + 1], spec);
+    ids.push(...scanned.ids);
     writes.targets.push(...scanned.writes);
     writes.unresolved ||= scanned.unresolved;
     if (scanned.consumesNext) index += 1;
   }
-  return writes;
+  return { writes, ids, operands: args.slice(index) };
+}
+
+function leadingOptionWrites(args: readonly string[], spec: WrapperOptionSpec): WrapperWrites {
+  return scanLeadingOptions(args, spec).writes;
+}
+
+function watchWrites(args: readonly string[]): WrapperWrites {
+  const { writes, ids, operands } = scanLeadingOptions(args, WATCH_OPTIONS);
+  return { ...writes, shellText: ids.includes('x') ? null : operands.join(' ') };
+}
+
+function flockWrites(args: readonly string[]): WrapperWrites {
+  const { writes, operands: [, option, ...text] } = scanLeadingOptions(args, FLOCK_OPTIONS);
+  if (option === '-c' || option === '--command') return { ...writes, shellText: text.join(' ') };
+  return { ...writes, unresolved: writes.unresolved || option?.startsWith('-') === true };
+}
+
+function sgWrites(args: readonly string[]): WrapperWrites {
+  const { writes, operands: [, ...command] } = scanLeadingOptions(args.filter((arg) => arg !== '-'), SG_OPTIONS);
+  const text = command.join(' ').replace(/^(?:-c|--command(?=[\s=]))[\s=]?/, '');
+  return { ...writes, shellText: text };
 }
 
 function scriptWrites(args: readonly string[]): WrapperWrites {
-  const writes: WrapperWrites = { targets: [], unresolved: false };
+  const writes = noWrites();
   let operands = 0;
   let fileSlots = 1;
   let commandGiven = false;
@@ -141,6 +189,7 @@ function scriptWrites(args: readonly string[]): WrapperWrites {
         writes.targets.push(next);
         if (commandGiven) operands += 1;
       }
+      if (!commandGiven) writes.shellText = args.slice(index + 1).join(' ');
       break;
     }
     if (isOptionToken(token)) {
@@ -148,6 +197,7 @@ function scriptWrites(args: readonly string[]): WrapperWrites {
       writes.targets.push(...scanned.writes);
       writes.unresolved ||= scanned.unresolved;
       commandGiven ||= scanned.ids.includes('c');
+      writes.shellText = scanned.shellText ?? writes.shellText;
       logGiven ||= scanned.ids.some((id) => id === 'B' || id === 'I' || id === 'O');
       if (token === '-F' || (/^-[^-]*t$/.test(token) && scanned.ids.at(-1) === 't')) fileSlots += 1;
       if (scanned.consumesNext) index += 1;
@@ -176,9 +226,11 @@ export function wrapperWrites(wrapper: string, args: readonly string[]): Wrapper
   switch (wrapper) {
     case 'time': return leadingOptionWrites(args, TIME_OPTIONS);
     case 'script': return scriptWrites(args);
-    case 'watch': return leadingOptionWrites(args, WATCH_OPTIONS);
+    case 'watch': return watchWrites(args);
+    case 'flock': return flockWrites(args);
+    case 'sg': return sgWrites(args);
     case 'unshare': return leadingOptionWrites(args, UNSHARE_OPTIONS);
-    default: return { targets: [], unresolved: false };
+    default: return noWrites();
   }
 }
 

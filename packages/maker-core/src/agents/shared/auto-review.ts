@@ -1102,8 +1102,11 @@ function stripShellControlTokens(tokens: string[]): string[] {
   return out;
 }
 
+type WrapperShellText = { text: string; cwd?: string; cwdUnknown: boolean };
+
 type UnwrappedCommand = {
   tokens: string[];
+  shell: WrapperShellText | null;
   cwd?: string;
   cwdUnknown: boolean;
   inspectionOnly: boolean;
@@ -1142,6 +1145,7 @@ function unwrapCommand(
   let cwd = initialCwd;
   let cwdUnknown = initialCwdUnknown;
   let inspectionOnly = false;
+  let shell: WrapperShellText | null = null;
   const writes: WrapperWriteTarget[] = [];
   let writesUnresolved = false;
   const applyCwd = (target: string | undefined): void => {
@@ -1158,6 +1162,9 @@ function unwrapCommand(
     const head = executableName(toks[0]);
     if (!COMMAND_WRAPPERS.has(head)) break;
     const ownWrites = wrapperWrites(head, toks.slice(1));
+    if (ownWrites.shellText !== null && !(shell && shellTextNeedsReview(shell.text))) {
+      shell = { text: ownWrites.shellText, cwd, cwdUnknown };
+    }
     for (const target of ownWrites.targets) writes.push({ target, cwd, cwdUnknown });
     writesUnresolved ||= ownWrites.unresolved;
     if (head === 'env') {
@@ -1389,13 +1396,26 @@ function unwrapCommand(
   }
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
-  return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
+  return { tokens: toks, shell, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
 }
 
 function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: readonly string[]): boolean {
   return rawTokens
     .slice(0, Math.max(0, rawTokens.length - commandTokens.length))
     .some((token) => ENV_EXECUTION_ASSIGNMENT.test(token));
+}
+
+function shellTextNeedsReview(text: string): boolean {
+  if (COMMAND_SUBSTITUTION.test(text) || text.includes("$'")) return true;
+  const exact = !text.includes('\\');
+  const unquoted = exact ? stripSafeOutputRedirections(text).replace(/'[^']*'|"[^"]*"/g, '') : text;
+  return /[;&|<>\n#]/.test(unquoted);
+}
+
+function shellPayloads(unwrapped: UnwrappedCommand): WrapperShellText[] {
+  const { tokens, shell, cwd, cwdUnknown } = unwrapped;
+  const text = shellCommandPayload(tokens);
+  return [...(text ? [{ text, cwd, cwdUnknown }] : []), ...(shell?.text ? [shell] : [])];
 }
 
 function unwrapWrappers(tokens: string[]): string[] {
@@ -1796,11 +1816,11 @@ function commandRunsRemoteFetch(command: string, depth = 0): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
   if (alternateDollarQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
-    const tokens = unwrapWrappers(tokenize(text));
+    const unwrapped = unwrapCommand(tokenize(text));
+    const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
     if (bin === 'curl' || bin === 'wget') return true;
-    const shellPayload = shellCommandPayload(tokens);
-    if (shellPayload && commandRunsRemoteFetch(shellPayload, depth + 1)) return true;
+    if (shellPayloads(unwrapped).some((payload) => commandRunsRemoteFetch(payload.text, depth + 1))) return true;
     if (bin === 'xargs') {
       const nested = xargsCommandTokens(tokens);
       if (nested === null) {
@@ -1953,7 +1973,8 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     const tokens = unwrapped.tokens;
     if (unwrapped.wrapperUnresolved) return true;
     const bin = executableName(tokens[0] ?? '');
-    const rawTokens = unwrapCommand(tokenize(text)).tokens;
+    const rawUnwrapped = unwrapCommand(tokenize(text));
+    const rawTokens = rawUnwrapped.tokens;
     const literalTokens = tokenize(text);
     if (executableName(literalTokens[0] ?? '') === 'xargs'
       && (xargsReplacementDrivesCommand(literalTokens)
@@ -1973,10 +1994,11 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
       (body) => depth + 1 >= MAX_EXEC_REVIEW_DEPTH
         || highImpactExecutionNeedsConsent(body, depth + 1))) return true;
     if (powerShellNeedsConsent(rawTokens)) return true;
-    const payload = shellCommandPayload(rawTokens);
-    if (payload && (substitutionRunsRemoteFetch(payload, 'command')
+    if (rawUnwrapped.shell && text.includes(rawUnwrapped.shell.text)
+      && matchesAnyVariant(ALWAYS_ASK_PATTERNS, deterministicScanVariants(rawUnwrapped.shell.text))) return true;
+    if (shellPayloads(rawUnwrapped).some((payload) => substitutionRunsRemoteFetch(payload.text, 'command')
       || depth >= MAX_EXEC_REVIEW_DEPTH
-      || highImpactExecutionNeedsConsent(payload, depth + 1))) return true;
+      || highImpactExecutionNeedsConsent(payload.text, depth + 1))) return true;
     const cmdInner = cmdCommandPayload(rawTokens);
     if (cmdInner && (depth >= MAX_EXEC_REVIEW_DEPTH
       || highImpactExecutionNeedsConsent(cmdInner, depth + 1))) return true;
@@ -2779,9 +2801,9 @@ function scopedDestructionReadingNeedsConsent(
     const winRmTargets = windowsDestructiveRmTargets(tokens);
     if (winRmTargets?.some((target) =>
       destructiveTargetNeedsConsent(target, workspaceRoots, segmentOpts))) return true;
-    const shellPayload = shellCommandPayload(tokens);
-    if (shellPayload && (depth >= MAX_EXEC_REVIEW_DEPTH || scopedDestructionNeedsConsent(
-      shellPayload, workspaceRoots, segmentOpts, depth + 1, scanPowerShellDotNet))) {
+    if (shellPayloads(unwrapped).some(({ text, cwd, cwdUnknown }) => depth >= MAX_EXEC_REVIEW_DEPTH
+      || scopedDestructionNeedsConsent(
+        text, workspaceRoots, { ...opts, cwd, cwdUnknown }, depth + 1, scanPowerShellDotNet))) {
       return true;
     }
     const cmdPayload = cmdCommandPayload(tokens);
@@ -3522,6 +3544,7 @@ function classifyShellSegment(
   const bin = executableName(tokens[0]);
   const deQuoted = stripExpansions(segment.replace(/['"\\]/g, ''));
   if (segmentHasSideEffectRedirectOrSubstitution(segment)) return 'prompt';
+  if (unwrapped.shell && shellTextNeedsReview(unwrapped.shell.text)) return 'prompt';
   if (SUBSTITUTION_EXPANSION.test(segment)) return 'prompt';
   if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) return 'prompt';
   const cmd0Raw = tokens[0].replace(/\\/g, '');
@@ -4869,6 +4892,7 @@ function shellReadingReadsDotenv(
     addNestedPayload(shellCommandPayload(tokens));
     addNestedPayload(interpreterInlineCodePayload(tokens));
     addNestedPayload(shellSourceSelectorPayload(tokens));
+    if (unwrapped.shell && shellTextNeedsReview(unwrapped.shell.text)) addNestedPayload(unwrapped.shell.text);
     for (const body of substitutionBodies(segment)) addNestedPayload(body);
     if (executableName(rawTokens[0] ?? '') === 'eval') addNestedPayload(rawTokens.slice(1).join(' '));
     if (executableName(rawTokens[0] ?? '') === 'awk'
@@ -6425,6 +6449,13 @@ function scanCatastrophicDeleteReading(
         cwd: nestedUnwrapped.cwd,
         cwdUnknown: nestedUnwrapped.cwdUnknown,
       };
+      const nestedPayloads = shellPayloads(nestedUnwrapped);
+      if (bin === 'parallel') nestedPayloads.push({ ...segmentOpts, text: parsed.command.join(' ') });
+      for (const { text, cwd, cwdUnknown } of nestedPayloads) {
+        const hit = scanCatastrophicDeleteCommand(
+          text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth + 1);
+        if (hit) return hit;
+      }
       const nestedDelete = recursiveDeleteInvocation(nestedUnwrapped.tokens);
       if (nestedDelete.recursive) {
         const placeholder = parsed.replaceStr;
@@ -6458,9 +6489,10 @@ function scanCatastrophicDeleteReading(
         }
       }
     }
-    const shellPayload = shellCommandPayload(tokens);
-    if (shellPayload) {
-      const hit = scanCatastrophicDeleteCommand(shellPayload, workspaceRoots, { ...segmentOpts, shellKind: 'posix' }, depth + 1);
+    const textRunners = stripped === rawUnwrapped.tokens ? [unwrapped] : [rawUnwrapped, unwrapped];
+    for (const { text, cwd, cwdUnknown } of textRunners.flatMap(shellPayloads)) {
+      const hit = scanCatastrophicDeleteCommand(
+        text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth + 1);
       if (hit) return hit;
     }
     const cmdPayload = cmdCommandPayload(tokens);
