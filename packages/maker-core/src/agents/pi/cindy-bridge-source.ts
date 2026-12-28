@@ -4900,9 +4900,10 @@ function registerCindyQuestionTool(pi: any): void {
       for (const q of questions) {
         if (signal?.aborted) { cancelled = true; break; }
         if (q.options) ctx.ui.setStatus?.(${JSON.stringify(CINDY_PI_QUESTION_SELECT_STATUS)}, toolCallId);
+        const dialogTitle = q.question.startsWith('cindy:') ? ' ' + q.question : q.question;
         const answer = q.options
-          ? await ctx.ui.select(q.question, q.options)
-          : await ctx.ui.input(q.question);
+          ? await ctx.ui.select(dialogTitle, q.options)
+          : await ctx.ui.input(dialogTitle);
         if (signal?.aborted || typeof answer !== 'string' || !answer.trim()) {
           cancelled = true;
           break;

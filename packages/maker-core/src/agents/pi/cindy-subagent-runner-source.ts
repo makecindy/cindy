@@ -668,7 +668,7 @@ function main() {
     if (
       control.action === 'approval'
       && typeof control.approvalId === 'string'
-      && (typeof control.confirmed === 'boolean' || typeof control.value === 'string')
+      && (typeof control.confirmed === 'boolean' || typeof control.value === 'string' || control.cancelled === true)
     ) {
       // Fail closed on a stop that landed after this batch was read. The
       // control is consumed either way; it is simply never forwarded, and the
@@ -689,12 +689,13 @@ function main() {
           return pending.id === control.approvalId;
         });
         if (pendingIndex < 0) continue;
+        const value = typeof control.value === 'string'
+          ? inputResponse(task.pendingApprovals[pendingIndex].title, control.value) : undefined;
         const delivered = send(task, {
           type: 'extension_ui_response',
           id: control.approvalId,
-          ...(typeof control.value === 'string'
-            ? { value: inputResponse(task.pendingApprovals[pendingIndex].title, control.value) }
-            : { confirmed: control.confirmed }),
+          ...(control.cancelled === true || value === null ? { cancelled: true }
+            : typeof value === 'string' ? { value } : { confirmed: control.confirmed }),
         });
         if (delivered) {
           accepted = true;

@@ -1604,7 +1604,7 @@ async function writeRunControl(
     childId?: string;
     approvalId?: string;
     confirmed?: boolean;
-    value?: string;
+    value?: string | null;
   } = {},
 ): Promise<{ requestId: string; receiptFile: string }> {
   const requestId = randomUUID();
@@ -1622,7 +1622,7 @@ async function writeRunControl(
     ...(options.childId ? { childId: options.childId } : {}),
     ...(options.approvalId ? { approvalId: options.approvalId } : {}),
     ...(typeof options.confirmed === 'boolean' ? { confirmed: options.confirmed } : {}),
-    ...(typeof options.value === 'string' ? { value: options.value } : {}),
+    ...(options.value === null ? { cancelled: true } : typeof options.value === 'string' ? { value: options.value } : {}),
     acknowledge: true,
     requestedAt,
   });

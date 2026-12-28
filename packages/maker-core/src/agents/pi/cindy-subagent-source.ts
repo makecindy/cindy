@@ -737,7 +737,8 @@ function writeApprovalControl(runDir, childId, approvalId, response) {
     childId: childId,
     approvalId: approvalId,
   };
-  if (typeof response === 'string') control.value = response;
+  if (response === null) control.cancelled = true;
+  else if (typeof response === 'string') control.value = response;
   else control.confirmed = response === true;
   writeControlRequest(runDir, control);
 }

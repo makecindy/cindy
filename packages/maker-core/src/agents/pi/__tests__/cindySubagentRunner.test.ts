@@ -1583,13 +1583,27 @@ describe('Cindy durable PI Subagent runner', () => {
     });
   });
 
+  it('cancels oversized ordinary answers through the host mailbox', async () => {
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle: '请描述需求' });
+    const pending = await waitFor(async () => (await listPiSubagentRuns(fixture.root))[0]?.tasks[0]?.pendingApproval ?? null);
+    expect(await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+      approvalId: pending.id, value: 'x'.repeat(1024 * 1024 + 1),
+    })).toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+    expect(await readCommandsIfPresent(fixture.commandsFile)).toContainEqual({
+      type: 'extension_ui_response', id: pending.id, cancelled: true,
+    });
+  });
+
   it.each([
     ['cindy:permission', 'user-deny:' + '拒'.repeat(240), true],
     ['cindy:permission', 'allow:invalid', false],
+    ['cindy:permission', '任意文本'.repeat(1000), false],
+    ['请描述需求', '中文回答\n'.repeat(100), true],
     ['cindy:tool-lifecycle', JSON.stringify({ input: { path: 'x'.repeat(40000) } }), true],
     ['cindy:tool-lifecycle', 'x'.repeat(1048577), false],
   ] as const)('finishes a bounded mailbox reply for %s (#%#)', async (approvalTitle, value, valid) => {
-    const approvalPayload = { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
+    const approvalPayload = approvalTitle === '请描述需求' ? {} : { phase: 'call', toolName: 'read', toolCallId: 'read', input: { path: 'p'.repeat(40000) } };
     const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalTitle, approvalPayload });
     const pending = await waitFor(async () => {
       const task = (await listPiSubagentRuns(fixture.root))[0]?.tasks[0];

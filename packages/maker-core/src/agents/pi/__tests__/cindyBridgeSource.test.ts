@@ -898,6 +898,16 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+it('keeps reserved question titles out of internal dispatch', async () => {
+  const question = 'cindy:tool-lifecycle';
+  const input = vi.fn().mockResolvedValueOnce('allow').mockResolvedValueOnce('回答');
+  const result = await loadQuestionTool().execute('id', { questions: [{ question }] }, undefined, undefined, { ui: { input } });
+  const title = input.mock.calls[1]![0] as string;
+  expect(title.startsWith('cindy:')).toBe(false);
+  expect(title.trim()).toBe(question);
+  expect(result.details.answers).toEqual({ [question]: '回答' });
+});
+
 function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const projectionStart = source.indexOf('const projectPiPackageCommandDiagnostic =');
