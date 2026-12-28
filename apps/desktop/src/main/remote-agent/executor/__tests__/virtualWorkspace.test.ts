@@ -144,6 +144,16 @@ describe('virtual workspace', () => {
     )).toBe('Copy /runs/task/fs/home/note.txt to /runs/task/fs/share/other.txt');
   });
 
+  it('keeps relative Markdown links outside a Windows path projection', () => {
+    expect(projectPathText(
+      'See C:\\agent\\project\\note.txt and [usage](docs/usage.md)',
+      [{ from: 'C:\\agent\\project', to: 'D:\\work\\project' }],
+      'text',
+      undefined,
+      { separators: 'source' },
+    )).toBe('See D:\\work\\project\\note.txt and [usage](docs/usage.md)');
+  });
+
   it('keeps closing quotes outside mapped command paths', async () => {
     const { workspace, project, executor } = setup('/Users/agent/workspace');
     const real = project.replace(/\\/g, '/');

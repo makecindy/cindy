@@ -651,7 +651,7 @@ function pathSuffixAt(text: string, start: number, windowsPath: boolean): string
     const nextSeparator = text.slice(end).search(/[\\/]/);
     if (nextSeparator < 0) break;
     const spacedSegment = text.slice(end, end + nextSeparator);
-    if (/\s$/.test(spacedSegment) || /[\r\n\x60'";:|&)<>}]/.test(spacedSegment)) break;
+    if (/\s$/.test(spacedSegment) || /[\r\n\x60'";:|&()<>{}\[\]]/.test(spacedSegment)) break;
     end += nextSeparator;
     PATH_SUFFIX.lastIndex = end;
     const next = PATH_SUFFIX.exec(text)?.[0] ?? '';

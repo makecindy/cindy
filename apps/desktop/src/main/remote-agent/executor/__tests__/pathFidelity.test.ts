@@ -131,6 +131,38 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('keeps parent-relative tool paths based on the physical shell cwd behind a workspace symlink', async () => {
+    const physicalParent = path.join(root, 'repos');
+    const physicalWorkspace = path.join(physicalParent, 'project');
+    const workspaceLink = path.join(root, 'project-link');
+    fs.mkdirSync(physicalWorkspace, { recursive: true });
+    fs.symlinkSync(physicalWorkspace, workspaceLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const workspace = new ExecutorWorkspace({
+      workingDir: workspaceLink,
+      aliases: [{ from: SHADOW, to: workspaceLink }, { from: SHADOW, to: physicalWorkspace }],
+    });
+    workspace.setVirtualRoot(VIRTUAL_ROOT);
+    expect(workspace.contains(physicalWorkspace)).toBe(true);
+    const targets: string[] = [];
+    const executor = new RemoteExecutor({
+      workspace,
+      gate: new ExecutorGate(workspace, 'full'),
+      rgPath: 'unused',
+      capture: { beforeWrite: async (target) => { targets.push(target); }, noteOpaqueWrite() {} },
+    });
+    try {
+      expect(workspace.resolve('../shared.txt', physicalWorkspace)).toBe(path.join(physicalParent, 'shared.txt'));
+      await executor.callTool('Bash', { command: 'pwd' });
+      const write = await executor.callTool('Write', { file_path: '../shared.txt', content: 'physical parent' });
+      expect(write.isError).toBeFalsy();
+      expect(targets).toEqual([path.join(physicalParent, 'shared.txt')]);
+      expect(fs.readFileSync(path.join(physicalParent, 'shared.txt'), 'utf8')).toBe('physical parent');
+      expect(fs.existsSync(path.join(root, 'shared.txt'))).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it('does not retarget project paths through personal skill overlays', async () => {
     const home = path.join(root, 'home');
     const workingDir = path.join(home, 'project');
