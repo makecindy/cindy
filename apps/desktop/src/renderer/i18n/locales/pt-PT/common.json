@@ -673,7 +673,17 @@
       "loadFailed": "Não foi possível carregar o acesso aos modelos. Volte a abrir estas definições.",
       "saveFailed": "Não foi possível guardar o acesso aos modelos. Tente novamente.",
       "needsUpdate": "Atualize o Cindy no computador do fornecedor para gerir o acesso aos modelos.",
-      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui."
+      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui.",
+      "shareReserve": {
+        "title": "Reserva mínima de quota para uso remoto e partilhado",
+        "followRouting": "Seguir Roteamento inteligente",
+        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). O uso local direto não é afetado.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). O uso local direto não é afetado.",
+        "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). O uso local direto não é afetado.",
+        "presetsAria": "Predefinições de reserva mínima de quota partilhada"
+      }
     },
     "entry": {
       "label": "Acesso remoto e partilha",
@@ -2770,6 +2780,11 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Relatórios dos Workers",
+        "preview": "Pré-visualização",
+        "oneLine": "Uma linha"
+      },
       "userBubble": {
         "title": "Cor do meu balão de mensagem",
         "presets": "Cor",
@@ -8096,7 +8111,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projetos e modelos",
-          "workspacesCardDescription": "Partilhado por todos os bots oficiais. Os projetos vêm da barra lateral: crie, mude o nome ou remova aí. As alterações feitas com /model numa conversa também aparecem aqui.",
+          "workspacesCardDescription": "Partilhado por todos os bots oficiais. Os projetos vêm da barra lateral: crie ou mude o nome aí. Remover um projeto aqui não altera a barra lateral. As alterações feitas com /model numa conversa também aparecem aqui.",
           "workspacesBoundCount_one": "{{count}} projeto",
           "workspacesBoundCount_other": "{{count}} projetos",
           "aliasPlaceholder": "Alias, por exemplo, my-server",
@@ -8110,7 +8125,27 @@
           "sharedSettingsPointer": "Os projetos, modelos e permissões são partilhados por todos os bots oficiais.",
           "sharedSettingsPointerAction": "Abrir definições",
           "workspacesBoundCount_many": "{{count}} projetos",
-          "workspacesCardDescriptionWithPlugins": "Partilhado por todos os bots oficiais e plugins de mensagens. Os projetos vêm da barra lateral: crie, mude o nome ou remova aí. As alterações feitas com /model numa conversa também aparecem aqui. Os modelos e permissões alterados para uma única conversa num plugin não são afetados."
+          "workspacesCardDescriptionWithPlugins": "Partilhado por todos os bots oficiais e plugins de mensagens. Os projetos vêm da barra lateral: crie ou mude o nome aí. Remover um projeto aqui não altera a barra lateral. As alterações feitas com /model numa conversa também aparecem aqui. Os modelos e permissões alterados para uma única conversa num plugin não são afetados."
+        },
+        "removeProject": {
+          "confirm": "Remover",
+          "cancel": "Cancelar",
+          "aria": "Remover {{name}} das mensagens",
+          "title": "Remover «{{name}}» das mensagens?",
+          "description": "Deixa de ser possível escolhê-lo para novas tarefas nas aplicações de mensagens. Os ficheiros, as tarefas e o projeto na barra lateral mantêm-se, e pode voltar a adicioná-lo quando quiser.",
+          "descriptionBuddy": "Deixa de ser possível escolhê-lo para novas tarefas nas aplicações de mensagens. As tarefas e automatizações do próprio amigo continuam a funcionar, os ficheiros mantêm-se e pode voltar a adicioná-lo quando quiser.",
+          "effectDefault": "Este é o projeto predefinido. Depois de removido, a predefinição passa a ser «{{chat}}».",
+          "effectChosen": "Selecionado em: {{places}}. As novas tarefas deixam de o usar até o voltar a adicionar.",
+          "effectChosenMore": "Selecionado em: {{places}} e mais {{count}}. As novas tarefas deixam de o usar até o voltar a adicionar.",
+          "effectTasks_one": "Há {{count}} tarefa de bots oficiais neste projeto. Mantém-se, mas as novas mensagens não a vão continuar.",
+          "effectTasks_other": "Há {{count}} tarefas de bots oficiais neste projeto. Mantêm-se, mas as novas mensagens não as vão continuar.",
+          "effectTasks_many": "Há {{count}} tarefas de bots oficiais neste projeto. Mantêm-se, mas as novas mensagens não as vão continuar.",
+          "effectChats": "As conversas que o escolheram num bot oficial ou plugin de mensagens terão de escolher outro projeto.",
+          "ownBot": "o seu bot do {{app}}",
+          "unnamedChat": "Conversa sem nome",
+          "removedTitle": "Projetos removidos",
+          "restore": "Voltar a adicionar",
+          "restoreAria": "Voltar a adicionar {{name}}"
         },
         "binding": {
           "copyLink": "Copiar ligação",
@@ -8129,7 +8164,8 @@
           "saveFailed": "Falha ao guardar",
           "toggleFailed": "Falha ao alternar",
           "actionFailed": "Falha na operação",
-          "addProjectFailed": "Falha ao adicionar o projeto"
+          "addProjectFailed": "Falha ao adicionar o projeto",
+          "removeProjectFailed": "Falha ao remover o projeto"
         },
         "loginRequired": "Inicie primeiro sessão na sua conta {{appName}}; a ligação é retomada automaticamente após iniciar sessão.",
         "standbyHint": "Outra instância do Cindy neste computador está a usar a ligação ao Slack. Feche-a e volte a ativar este interruptor para assumir a ligação.",
@@ -15468,6 +15504,7 @@
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15593,6 +15630,7 @@
       "keepMine": "Manter as minhas alterações",
       "saveFailed": "Não guardado",
       "unsavedTitle": "Alterações não guardadas",
+      "draftRestored": "Alterações não guardadas restauradas",
       "unsavedDescription": "Sair irá descartar estas alterações à memória.",
       "discard": "Descartar alterações",
       "continueEditing": "Continuar a editar"
@@ -16992,6 +17030,7 @@
       "permissionDenied": "Falta permissão para ler ou guardar este item. Corrija as permissões e tente novamente.",
       "setupDeferred": "Continue o início de sessão e a verificação na conversa com o amigo.",
       "automationInvalid": "Não foi possível converter a definição da automatização; esta não foi criada.",
+      "backgroundServiceUnsupported": "Ainda indisponível no modo de serviço em segundo plano: importar amigos de outras apps",
       "itemFailed": "Este item está incompleto. Tente novamente ou consulte os detalhes da importação.",
       "chatPartial": "O seu amigo foi criado, mas algum conteúdo não foi totalmente guardado. Os itens abaixo ainda precisam de atenção; o restante conteúdo e a conversa continuam disponíveis.",
       "imBotOwnerMissing": "Não foi encontrado nenhum ID de utilizador proprietário. Termine de ligar este bot na página Plataformas de mensagens do amigo.",
@@ -20219,7 +20258,7 @@
       "setAsDefault": "Definir predefinição",
       "isolateOnDemand": "A pedido",
       "isolateNow": "De imediato",
-      "onDemandHint": "Comece já a conversar. Será criado um espaço separado quando a tarefa precisar do projeto.",
+      "onDemandHint": "Comece em modo só de leitura. Edições, compilações, testes, algumas consultas e ações no ambiente de trabalho podem exigir um espaço de trabalho.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora a ficar pronto. Recomendamos a criação a pedido.",
       "globalDefault": "Predefinição global",
@@ -21025,7 +21064,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
-    "worktreeCheckoutPending": "Checkout pendente. O ramo reservado {{branch}} será criado quando for feito o checkout do espaço de trabalho da tarefa. Até lá, as chamadas a extensões e o acesso externo são limitados. A ausência de uma ferramenta neste estado não permite diagnosticar a instalação da extensão, a autorização ou o estado do gateway.",
+    "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O ramo {{branch}} só será criado no checkout. O instantâneo só de leitura limita as chamadas a extensões e o acesso externo e bloqueia ações no ambiente de trabalho. Peça à Cindy para fazer o checkout e continuar aqui. A ausência de uma ferramenta não indica se a extensão está instalada e autorizada ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
