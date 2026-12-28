@@ -327,14 +327,19 @@ export function TabStrip({
       scrollTabIntoContainerView(el, pill, 'instant');
     };
     let width = el.clientWidth;
+    let contentWidth = el.scrollWidth;
     const onResize = () => {
       const next = el.clientWidth;
-      if (next < width || !width) reveal();
+      const nextContentWidth = el.scrollWidth;
+      if (next < width || !width || (next === width && nextContentWidth !== contentWidth)) reveal();
       width = next;
+      contentWidth = nextContentWidth;
       updateEdgeFade();
     };
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null;
     ro?.observe(el);
+    const tabList = el.lastElementChild;
+    if (tabList) ro?.observe(tabList);
     const unsubscribe = subscribeRevealSessionTab((target, id) => {
       if (target === sessionId) reveal(id);
     });

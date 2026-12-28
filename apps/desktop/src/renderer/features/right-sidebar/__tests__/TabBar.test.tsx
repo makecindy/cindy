@@ -235,7 +235,7 @@ describe('TabStrip 本机项目 PDF', () => {
     expect(screen.queryByTitle('A.pdf')).toBeNull();
   });
 
-  it('缩窄或再次打开时显示当前标签，不干扰手动滚动、其他任务或远程文件', () => {
+  function trackResizes() {
     const resize = new Map<Element, () => void>();
     vi.stubGlobal('ResizeObserver', class {
       constructor(private readonly notify: () => void) {}
@@ -245,6 +245,52 @@ describe('TabStrip 本机项目 PDF', () => {
         for (const [element, notify] of resize) if (notify === this.notify) resize.delete(element);
       }
     });
+    return resize;
+  }
+
+  it('目录展开时即使栏宽和当前签不变也重新定位，手动滚动不回拉', () => {
+    const resize = trackResizes();
+    const strip = (path: string, activeTabId: string | null) => {
+      const tabs = [pdfTab('east', '东段/A.pdf'), pdfTab('west', path)];
+      importTabSnapshot({ sessionId: host.sessionId, tabs, activeTabId, persistable: false });
+      return pdfStrip(tabs, activeTabId);
+    };
+    try {
+      const view = render(strip('西段/B.pdf', null));
+      const container = screen.getByTestId('right-sidebar-tab-strip').firstElementChild as HTMLElement;
+      const list = container.lastElementChild!;
+      const scrollTo = vi.fn();
+      let contentWidth = 400;
+      Object.defineProperties(container, {
+        clientWidth: { value: 300 },
+        scrollWidth: { get: () => contentWidth },
+        scrollTo: { value: scrollTo },
+      });
+      vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 30));
+      const bounds = vi.spyOn(pillFor('B.pdf'), 'getBoundingClientRect');
+      bounds.mockReturnValue(new DOMRect(160, 0, 120, 30));
+      act(() => resize.get(container)!());
+      view.rerender(strip('西段/B.pdf', 'west'));
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      view.rerender(strip('西段/A.pdf', 'west'));
+      expect(pillFor('西段').dataset.tabPill).toBe('west');
+      contentWidth = 480;
+      bounds.mockReturnValue(new DOMRect(200, 0, 160, 30));
+      act(() => resize.get(list)?.());
+      expect(scrollTo).toHaveBeenCalledWith({ left: 76, behavior: 'instant' });
+      fireEvent.scroll(container);
+      act(() => resize.get(list)?.());
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(resize.has(list)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('缩窄或再次打开时显示当前标签，不干扰手动滚动、其他任务或远程文件', () => {
+    const resize = trackResizes();
     const strip = (active: string | null, path = 'A.pdf', remoteHostId: string | null = null) =>
       pdfStrip([pdfTab('a', path)], active, remoteHostId);
     try {
