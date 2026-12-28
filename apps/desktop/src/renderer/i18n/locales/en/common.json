@@ -20406,7 +20406,11 @@
       "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",
       "restoredPage": "{{index}}/{{total}}",
       "restoredPrevious": "Previous",
-      "restoredNext": "Next"
+      "restoredNext": "Next",
+      "restoredExpand": "Show questions from before restart",
+      "restoredCollapse": "Hide questions from before restart",
+      "restoredLoadFailed": "Couldn't load this question right now",
+      "restoredRetry": "Retry"
     },
     "planReviewBubble": {
       "title": "Plan review",

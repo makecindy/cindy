@@ -8,7 +8,7 @@ import { release as getOsRelease } from 'node:os';
 import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
-import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { getCurrentDbClientSnapshot, onCurrentDbClientInstalled } from '../localDb/client/current.js';
 import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../localDb/sessionInboxFacts.js';
 import { verifyRestoredAsyncQuestions } from '../localDb/restoredAsyncQuestions.js';
 import { notifyRestoredQuestionsChanged } from './restoredQuestionEvents.js';
@@ -515,6 +515,7 @@ export class AgentIslandService {
   private readonly restoredAwaitingQuestions = new Map<string, { batch: string; cards: AwaitingQuestionCard[] }>();
   private readonly restoredAwaitingInputs = new Map<string, Set<string>>();
   private readonly restoredQuestionChecks = new Map<string, number>();
+  private readonly restoredQuestionDbWaits = new Map<string, () => void>();
   private readonly restoredQuestionClaims = new Map<string, { clientId: string; at: number; committed: boolean }>();
   private restoredQuestionCheckSeq = 0;
   private readonly orcaWorkerLeads = new Map<string, string | null>();
@@ -701,9 +702,10 @@ export class AgentIslandService {
       assertTrustedAppRendererEvent(event);
       return this.listRestoredAwaitingQuestions();
     });
-    ipcMain.handle(AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL, (event, sessionId: unknown) => {
+    ipcMain.handle(AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL, async (event, sessionId: unknown, options?: unknown) => {
       assertTrustedAppRendererEvent(event);
       if (typeof sessionId !== 'string' || !sessionId) throwIpcError('INVALID_PARAMS', 'Invalid session');
+      if ((options as { verify?: unknown } | undefined)?.verify === true) await this.refreshRestoredQuestions(sessionId);
       return this.listRestoredQuestions(sessionId);
     });
     ipcMain.handle(TASK_ACTIVITY_SNAPSHOT, event => {
@@ -1216,6 +1218,7 @@ export class AgentIslandService {
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
     this.restoredQuestionChecks.clear();
+    this.stopRestoredQuestionDbWaits();
     this.restoredQuestionClaims.clear();
     clearTimeout(this.restoredAwaitingTimer);
     this.orcaWorkerLeads.clear();
@@ -1913,6 +1916,7 @@ export class AgentIslandService {
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
     this.restoredQuestionChecks.clear();
+    this.stopRestoredQuestionDbWaits();
     for (const { sessionId, questions } of handoff.awaitingQuestions) {
       if (this.archivedSessionIds.has(sessionId) || !questions?.length) continue;
       this.checkRestoredQuestions(sessionId, questions);
@@ -1976,20 +1980,35 @@ export class AgentIslandService {
     void verifyRestoredAsyncQuestions(sessionId, cards).then((valid) => {
       if (this.restoredQuestionChecks.get(sessionId) !== seq) return;
       this.restoredQuestionChecks.delete(sessionId);
+      this.stopRestoredQuestionDbWait(sessionId);
       if (!valid.length || this.archivedSessionIds.has(sessionId)) return;
       this.restoredAwaitingQuestions.set(sessionId, { batch: randomUUID(), cards: valid });
       this.restoredQuestionsChanged(sessionId);
     }, (error) => {
       if (this.restoredQuestionChecks.get(sessionId) !== seq) return;
       log.warn('restored question check failed', { sessionId, attempt, error: String(error) });
-      if (attempt >= 2) {
-        this.restoredQuestionChecks.delete(sessionId);
-        return;
-      }
+      this.stopRestoredQuestionDbWait(sessionId);
+      const stop = onCurrentDbClientInstalled(() => {
+        stop();
+        if (this.restoredQuestionDbWaits.get(sessionId) === stop) this.restoredQuestionDbWaits.delete(sessionId);
+        if (this.restoredQuestionChecks.get(sessionId) === seq) this.checkRestoredQuestions(sessionId, cards);
+      });
+      this.restoredQuestionDbWaits.set(sessionId, stop);
+      if (attempt >= 2) return;
       setTimeout(() => {
         if (this.restoredQuestionChecks.get(sessionId) === seq) this.checkRestoredQuestions(sessionId, cards, attempt + 1);
       }, 2_000 * 4 ** attempt).unref?.();
     });
+  }
+
+  private stopRestoredQuestionDbWait(sessionId: string): void {
+    this.restoredQuestionDbWaits.get(sessionId)?.();
+    this.restoredQuestionDbWaits.delete(sessionId);
+  }
+
+  private stopRestoredQuestionDbWaits(): void {
+    for (const stop of this.restoredQuestionDbWaits.values()) stop();
+    this.restoredQuestionDbWaits.clear();
   }
 
   private restoredQuestionsChanged(sessionId: string): void {
@@ -2003,6 +2022,7 @@ export class AgentIslandService {
 
   forgetRestoredAwaitingQuestion(sessionId: string): void {
     this.restoredQuestionChecks.delete(sessionId);
+    this.stopRestoredQuestionDbWait(sessionId);
     this.restoredAwaitingInputs.delete(sessionId);
     this.handoffPendingQuestions?.delete(sessionId);
     if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
@@ -2052,12 +2072,16 @@ export class AgentIslandService {
     const requestId = parseAskUserFollowUpClientId(clientId);
     if (!requestId) return;
     const key = `${sessionId}\u0000${requestId}`;
+    if (!this.restoredFollowUpCard(sessionId, clientId)) {
+      this.restoredQuestionClaims.delete(key);
+      return;
+    }
     const claimed = this.restoredQuestionClaims.get(key);
     if (claimed && claimed.clientId !== clientId
       && (claimed.committed || isQueued(claimed.clientId) || Date.now() - claimed.at < 15_000)) {
       throwIpcError('PRECONDITION_FAILED', 'Restored question was already answered');
     }
-    if (claimed?.clientId === clientId || !this.restoredFollowUpCard(sessionId, clientId)) return;
+    if (claimed?.clientId === clientId) return;
     this.restoredQuestionClaims.set(key, { clientId, at: Date.now(), committed: false });
   }
 

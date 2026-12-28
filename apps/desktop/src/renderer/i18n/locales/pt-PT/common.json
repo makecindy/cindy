@@ -20591,7 +20591,11 @@
       "restoredFollowUpDisclaimer": "Pergunta de antes do reinício. A tarefa vai verificar se a tua resposta ainda se aplica.",
       "restoredPage": "{{index}}/{{total}}",
       "restoredPrevious": "Anterior",
-      "restoredNext": "Seguinte"
+      "restoredNext": "Seguinte",
+      "restoredExpand": "Mostrar perguntas de antes do reinício",
+      "restoredCollapse": "Ocultar perguntas de antes do reinício",
+      "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+      "restoredRetry": "Tentar novamente"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",

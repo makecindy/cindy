@@ -20262,7 +20262,11 @@
       "restoredFollowUpDisclaimer": "重啟前之問，既呈則由任務自斷其可否。",
       "restoredPage": "{{index}}/{{total}}",
       "restoredPrevious": "前一",
-      "restoredNext": "後一"
+      "restoredNext": "後一",
+      "restoredExpand": "展重啟前之問",
+      "restoredCollapse": "收重啟前之問",
+      "restoredLoadFailed": "此問暫不可讀",
+      "restoredRetry": "再試"
     },
     "planReviewBubble": {
       "title": "審方略",

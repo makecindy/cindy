@@ -6,8 +6,8 @@ import { mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 export interface RestoredQuestionCard {
   clientId: string;
   requestId: string;
-  askedAt: number;
-  message: ChatMessage;
+  askedAt: number | null;
+  message: ChatMessage | null;
 }
 
 export interface RestoredQuestionCards {
@@ -24,23 +24,24 @@ async function loadCard(sessionId: string, clientId: string, requestId: string):
   return { clientId, requestId, askedAt: new Date(row.createdAt).getTime(), message: { ...message, askUserStatus: 'expired' } };
 }
 
-export async function readRestoredQuestionCards(sessionId: string): Promise<RestoredQuestionCards | null> {
-  const restored = await window.electronAPI?.agentIsland?.listRestoredQuestionCards?.(sessionId);
+export async function readRestoredQuestionCards(sessionId: string, verify = false): Promise<RestoredQuestionCards | null> {
+  const restored = await window.electronAPI?.agentIsland?.listRestoredQuestionCards?.(sessionId, verify ? { verify } : undefined);
   if (!restored?.cards.length) return null;
-  const cards = await Promise.all(restored.cards.map((card) => loadCard(sessionId, card.clientId, card.requestId).catch(() => null)));
+  const cards = await Promise.all(restored.cards.map((card) => loadCard(sessionId, card.clientId, card.requestId)
+    .catch(() => ({ clientId: card.clientId, requestId: card.requestId, askedAt: null, message: null }))));
   const loaded = cards.filter((card): card is RestoredQuestionCard => card !== null);
   return loaded.length ? { batch: restored.batch, cards: loaded } : null;
 }
 
 export function useRestoredQuestionCards(sessionId: string | null | undefined): {
   restored: RestoredQuestionCards | null;
-  refresh: () => Promise<RestoredQuestionCards | null>;
+  refresh: (verify?: boolean) => Promise<RestoredQuestionCards | null>;
 } {
   const [state, setState] = useState<{ sessionId: string | null | undefined; restored: RestoredQuestionCards | null }>({ sessionId, restored: null });
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (verify = false) => {
     if (!sessionId) return null;
     const owner = getDataOwnerGeneration();
-    const restored = await readRestoredQuestionCards(sessionId).catch(() => null);
+    const restored = await readRestoredQuestionCards(sessionId, verify).catch(() => null);
     if (isDataOwnerGenerationCurrent(owner)) setState({ sessionId, restored });
     return restored;
   }, [sessionId]);

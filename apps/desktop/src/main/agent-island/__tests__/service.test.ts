@@ -10841,6 +10841,27 @@ describe('async questions handed off across a restart', () => {
     expect(mocks.verifyRestoredAsyncQuestions).toHaveBeenCalledTimes(2);
   });
 
+  it('checks the cards again once the database is ready instead of giving up after the retries', async () => {
+    const dir = await quitAsking();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    mocks.verifyRestoredAsyncQuestions.mockRejectedValueOnce(new Error('DbClient not ready'))
+      .mockRejectedValueOnce(new Error('DbClient not ready')).mockRejectedValueOnce(new Error('DbClient not ready'));
+    const service = await launch(dir);
+    service.getForegroundTaskActivity();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.verifyRestoredAsyncQuestions).toHaveBeenCalledTimes(3);
+    expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    const client = {} as Parameters<typeof setCurrentDbClient>[0];
+    setCurrentDbClient(client, 'test-owner');
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+    } finally {
+      clearCurrentDbClient(client);
+    }
+  });
+
   it('ignores an old handoff entry without card ids', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'island-question-'));
     storageDirs.push(dir);
@@ -10880,7 +10901,7 @@ describe('async questions handed off across a restart', () => {
     expect(view(closed)).toMatchObject({ waitingCount: 0, restored: [] });
   });
 
-  it('accepts only one answer per restored card across devices, and releases a failed one', async () => {
+  it('accepts only one answer per restored card across devices, releases a failed one, and lets the timeline add more once the card is gone', async () => {
     const service = await restart(await quitAsking({ source: twoCards }));
     service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false);
     expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false)).toThrow(/already answered/);
@@ -10888,7 +10909,7 @@ describe('async questions handed off across a restart', () => {
     service.releaseRestoredQuestionFollowUp('s1', followUp('q1', 'phone'));
     service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'desktop'), () => false);
     service.noteInputAccepted('s1', followUp('q1', 'desktop'));
-    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false)).toThrow(/already answered/);
+    expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'phone'), () => false)).not.toThrow();
     expect(cardIds(service)).toEqual(['card-q2']);
     expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('other'), () => false)).not.toThrow();
   });
@@ -10906,6 +10927,18 @@ describe('async questions handed off across a restart', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('looks the cards up in the database again only when asked to verify before sending', async () => {
+    const service = await restart(await quitAsking({ source: twoCards }));
+    service.registerDeviceSessionIpc();
+    const handler = mocks.ipcHandle.mock.calls.findLast(([channel]) => channel === 'agent-island:restored-question-cards')![1] as
+      (event: unknown, sessionId: string, options?: unknown) => Promise<{ cards: { clientId: string }[] } | null>;
+    mocks.verifyRestoredAsyncQuestions.mockClear();
+    expect((await handler({}, 's1'))?.cards.map((item) => item.clientId)).toEqual(['card-q1', 'card-q2']);
+    expect(mocks.verifyRestoredAsyncQuestions).not.toHaveBeenCalled();
+    mocks.verifyRestoredAsyncQuestions.mockResolvedValueOnce([{ clientId: 'card-q2', requestId: 'q2', until: until(service)! }]);
+    expect((await handler({}, 's1', { verify: true }))?.cards.map((item) => item.clientId)).toEqual(['card-q2']);
   });
 
   it('drops a card that no longer checks out when the list is refreshed', async () => {

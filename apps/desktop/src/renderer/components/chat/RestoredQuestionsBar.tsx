@@ -23,7 +23,7 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
   const step = (delta: number) => setSelected(restored.cards[(index + delta + total) % total]!.clientId);
 
   const submit = async (card: RestoredQuestionCard, questions: AskUserQuestionItem[], answers: Record<string, string>) => {
-    const latest = await refresh();
+    const latest = await refresh(true);
     if (!latest?.cards.some((item) => item.clientId === card.clientId)) {
       toast.info(t('chat.askUserQuestion.restoredStale'));
       return false;
@@ -57,7 +57,7 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
           type="button"
           data-testid="restored-questions-toggle"
           aria-expanded={expanded}
-          aria-label={expanded ? t('chat.askUserQuestion.minimizeAriaLabel') : t('chat.askUserQuestion.restoreAriaLabel')}
+          aria-label={t(expanded ? 'chat.askUserQuestion.restoredCollapse' : 'chat.askUserQuestion.restoredExpand')}
           onClick={() => setCollapsed(expanded)}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-13 text-[var(--text-primary)]"
         >
@@ -92,7 +92,7 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
         <div className="flex max-h-[50vh] min-w-0 flex-col gap-2 overflow-y-auto border-t border-[var(--border-default)] px-3 py-2.5">
           <div className="flex min-w-0 items-center justify-between gap-2 text-12 text-[var(--text-secondary)]">
             <span className="min-w-0 flex-1">
-              {t('chat.askUserQuestion.restoredAskedAt', { time: timeFormat.format(current.askedAt) })}
+              {current.askedAt === null ? null : t('chat.askUserQuestion.restoredAskedAt', { time: timeFormat.format(current.askedAt) })}
             </span>
             {total > 1 ? (
               <span className="flex shrink-0 items-center gap-1" data-testid="restored-questions-pager">
@@ -109,13 +109,22 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
             ) : null}
           </div>
           <div data-testid="restored-question-card" className="min-w-0">
-            <AskUserQuestionBubble
-              key={current.clientId}
-              message={current.message}
-              sessionId={sessionId}
-              restored
-              onFollowUp={(questions, answers) => submit(current, questions, answers)}
-            />
+            {current.message ? (
+              <AskUserQuestionBubble
+                key={current.clientId}
+                message={current.message}
+                sessionId={sessionId}
+                restored
+                onFollowUp={(questions, answers) => submit(current, questions, answers)}
+              />
+            ) : (
+              <div data-testid="restored-question-unavailable" className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-13 text-[var(--text-secondary)]">
+                <span className="min-w-0 flex-1">{t('chat.askUserQuestion.restoredLoadFailed')}</span>
+                <Button type="button" variant="secondary" size="xs" onClick={() => { void refresh(); }}>
+                  {t('chat.askUserQuestion.restoredRetry')}
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       ) : null}

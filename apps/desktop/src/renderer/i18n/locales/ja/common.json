@@ -20271,7 +20271,11 @@
       "restoredFollowUpDisclaimer": "再起動前の質問です。送信後、まだ有効かはタスクが判断します。",
       "restoredPage": "{{index}}/{{total}}",
       "restoredPrevious": "前へ",
-      "restoredNext": "次へ"
+      "restoredNext": "次へ",
+      "restoredExpand": "再起動前の質問を表示",
+      "restoredCollapse": "再起動前の質問を隠す",
+      "restoredLoadFailed": "この質問を今は読み込めません",
+      "restoredRetry": "再試行"
     },
     "planReviewBubble": {
       "title": "計画レビュー",

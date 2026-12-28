@@ -25,6 +25,7 @@ const row = (index: number) => ({
   content: { requestId: `q${index}`, questions: [{ question: `Question ${index}?`, options: [{ label: `Answer ${index}` }] }] },
 });
 let cards = [0, 1, 2];
+let unreadable = new Set<string>();
 let changed: () => void = () => undefined;
 const dismiss = vi.fn(async (_sessionId: string, batch: string) => batch === 'batch-1');
 const original = window.electronAPI;
@@ -40,13 +41,17 @@ window.electronAPI = {
   },
   localDb: {
     ...original?.localDb,
-    messages: { ...original?.localDb?.messages, aroundClientId: vi.fn(async (_sessionId: string, clientId: string) => [0, 1, 2].map(row).filter((item) => item.clientId === clientId)) },
+    messages: { ...original?.localDb?.messages, aroundClientId: vi.fn(async (_sessionId: string, clientId: string) => {
+      if (unreadable.has(clientId)) throw new Error('database busy');
+      return [0, 1, 2].map(row).filter((item) => item.clientId === clientId);
+    }) },
   },
 } as unknown as typeof window.electronAPI;
 afterAll(() => { window.electronAPI = original; });
 
 beforeEach(async () => {
   cards = [0, 1, 2];
+  unreadable = new Set();
   store.followUp.mockClear();
   dismiss.mockClear();
   setDataOwnerGeneration('owner-a', 1);
@@ -121,5 +126,33 @@ describe('questions from before restart', () => {
     expect(dismiss).toHaveBeenCalledWith('s1', 'batch-1');
     expect(store.followUp).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByTestId('restored-questions-bar')).toBeNull());
+  });
+
+  it('reads the original card again from the database right before sending', async () => {
+    mount();
+    await screen.findByText('Question 0?');
+    const list = vi.mocked(window.electronAPI.agentIsland.listRestoredQuestionCards!);
+    list.mockClear();
+    fireEvent.click(screen.getByText('Answer 0'));
+    await act(async () => { fireEvent.click(screen.getByTestId('ask-user-followup-submit')); });
+    expect(list).toHaveBeenCalledWith('s1', { verify: true });
+  });
+
+  it('keeps a card it could not read in the bar, says so and can retry', async () => {
+    unreadable = new Set(['card-0']);
+    mount();
+    expect(await screen.findByText(i18n.t('chat.askUserQuestion.restoredLoadFailed'))).toBeTruthy();
+    expect(pager()).toContain('1/3');
+    unreadable = new Set();
+    await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.askUserQuestion.restoredRetry'))); });
+    expect(await screen.findByText('Question 0?')).toBeTruthy();
+  });
+
+  it('names the expand button for screen readers by what it opens', async () => {
+    mount();
+    await screen.findByText('Question 0?');
+    expect(screen.getByTestId('restored-questions-toggle').getAttribute('aria-label')).toBe(i18n.t('chat.askUserQuestion.restoredCollapse'));
+    fireEvent.click(screen.getByTestId('restored-questions-toggle'));
+    expect(screen.getByTestId('restored-questions-toggle').getAttribute('aria-label')).toBe(i18n.t('chat.askUserQuestion.restoredExpand'));
   });
 });

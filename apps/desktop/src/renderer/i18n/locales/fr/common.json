@@ -20591,7 +20591,11 @@
       "restoredFollowUpDisclaimer": "Question d’avant le redémarrage. La tâche vérifiera si ta réponse s’applique encore.",
       "restoredPage": "{{index}}/{{total}}",
       "restoredPrevious": "Précédente",
-      "restoredNext": "Suivante"
+      "restoredNext": "Suivante",
+      "restoredExpand": "Afficher les questions d’avant le redémarrage",
+      "restoredCollapse": "Masquer les questions d’avant le redémarrage",
+      "restoredLoadFailed": "Impossible de charger cette question pour le moment",
+      "restoredRetry": "Réessayer"
     },
     "planReviewBubble": {
       "title": "Revue du plan",

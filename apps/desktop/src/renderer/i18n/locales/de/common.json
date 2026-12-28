@@ -20371,7 +20371,11 @@
       "restoredFollowUpDisclaimer": "Vor dem Neustart gefragt. Die Aufgabe prüft, ob deine Antwort noch passt.",
       "restoredPage": "{{index}}/{{total}}",
       "restoredPrevious": "Zurück",
-      "restoredNext": "Weiter"
+      "restoredNext": "Weiter",
+      "restoredExpand": "Fragen vor dem Neustart anzeigen",
+      "restoredCollapse": "Fragen vor dem Neustart ausblenden",
+      "restoredLoadFailed": "Diese Frage kann gerade nicht geladen werden",
+      "restoredRetry": "Erneut versuchen"
     },
     "planReviewBubble": {
       "title": "Planprüfung",

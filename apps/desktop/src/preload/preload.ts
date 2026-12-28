@@ -2328,8 +2328,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () => ipcRenderer.removeListener(AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, handler);
     },
     listRestoredAwaitingQuestions: (): Promise<string[]> => ipcRenderer.invoke(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL),
-    listRestoredQuestionCards: (sessionId: string): Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null> =>
-      ipcRenderer.invoke(AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL, sessionId),
+    listRestoredQuestionCards: (sessionId: string, options?: { verify?: boolean }): Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null> =>
+      ipcRenderer.invoke(AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL, sessionId, options),
     dismissRestoredQuestions: (sessionId: string, batch: string): Promise<boolean> =>
       ipcRenderer.invoke('agent-island:completion-action', sessionId, 'dismiss-restored-questions', batch),
     onRestoredAwaitingQuestionsChanged: (cb: () => void): (() => void) => {
