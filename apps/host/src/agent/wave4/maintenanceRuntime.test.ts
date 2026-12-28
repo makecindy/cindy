@@ -27,7 +27,7 @@ import {
   noteTurnDiffEvent,
   waitForTurnChangeSetPersistence,
 } from '../../../../desktop/src/main/turn-change-set/store.js';
-import { configureAppDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { resolveHostRegion } from '../../profile-path.mjs';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
@@ -444,6 +444,55 @@ test('idle worktree cleanup removes the idle checkout and keeps a queued or held
   assert.equal(done.removedCount, 1, JSON.stringify(done.results));
   assert.equal(fs.existsSync(idle), false);
   assert.ok(fs.existsSync(queued));
+});
+
+test('idle worktree cleanup accepts a symlinked userDataDir pointing to the active profile', async t => {
+  const f = await fixture(t);
+  const profileLink = path.join(path.dirname(f.profile), 'profile-link');
+  fs.symlinkSync(f.profile, profileLink, 'junction');
+  configureUserDataDir(profileLink);
+  t.after(() => configureUserDataDir(f.profile));
+  const { maintenance, call, replies } = dbMaintenance(f);
+  const repo = path.resolve(f.profile, '../../repo');
+  const idle = path.join(repo, '.cindy-worktrees', 'idle');
+  const kept = path.join(repo, '.cindy-worktrees', 'kept');
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(path.join(f.profile, '.dev-instances'), { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'commit', '--allow-empty', '-qm', 'start');
+  for (const tree of [idle, kept]) git(repo, 'worktree', 'add', '--detach', tree);
+  const insert = f.db.prepare(`INSERT INTO sessions (id, title, source, status, workspace_kind, working_dir, project_dir,
+    remote_host_id, created_at, updated_at) VALUES (?, 'tree', 'desktop', 'archived', 'project', ?, ?, NULL, 1, 1)`);
+  insert.run('idle', idle, repo);
+  insert.run('kept', kept, repo);
+  const done = await maintenance.cleanupIdle(call(), {
+    baseRepo: repo, paths: [idle], force: true, allowUnpushed: true, deleteMergedBranches: false,
+  });
+  assert.equal(done.removedCount, 1, JSON.stringify(done.results));
+  assert.equal(fs.existsSync(idle), false);
+  const checkReply = replies.at(-1)!;
+  assert.equal(checkReply(), true);
+  const warn = t.mock.method(console, 'warn', () => {});
+  const lookup = t.mock.method(fs.realpathSync, 'native', () => {
+    throw Object.assign(new Error(profileLink), { code: 'EACCES' });
+  });
+  assert.equal(checkReply(), false);
+  assert.equal(checkReply(), false);
+  lookup.mock.restore();
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[worktree] Failed to resolve cleanup profile', { code: 'EACCES' }],
+  ]);
+  warn.mock.restore();
+  const otherProfile = path.join(path.dirname(f.profile), 'other-profile');
+  fs.mkdirSync(otherProfile, { recursive: true });
+  configureUserDataDir(otherProfile);
+  await assert.rejects(
+    maintenance.cleanupIdle(call(), {
+      baseRepo: repo, paths: [kept], force: true, allowUnpushed: true, deleteMergedBranches: false,
+    }),
+    /Worktree service changed/,
+  );
+  assert.ok(fs.existsSync(kept));
 });
 
 test('cancel marks the move cancelled through the local buddy check and keeps the original files', async t => {
