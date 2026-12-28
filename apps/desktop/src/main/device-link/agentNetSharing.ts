@@ -965,30 +965,70 @@ export function agentNetSharingMediaClient(slot: string, networkId: string, call
     || provider && (route.kind !== 'provider-share' || route.resourceId !== provider.shareId)) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');
   return state.sockets.get(connectionKey(route))?.api ?? hostClient(route);
 }
-export function selectedAgentNetSharingRoute(kind: Kind): AgentNetSharingRoute | null {
+type SelectedSharingRoute = {
+  route: AgentNetSharingRoute;
+  persistable: boolean;
+};
+function isLoopbackSharingServer(server: string): boolean {
+  try {
+    const { hostname } = new URL(server);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+function savedOwnHostServer(version: RouteVersion, networkId: string, rootPublicKey: string): string | null {
+  let state: Session;
+  try { state = owner(); }
+  catch { return null; }
+  const match = (r: AgentNetSharingRoute) => r.v === version && !r.memberId && !r.guest
+    && r.networkId === networkId && r.rootPublicKey === rootPublicKey && !isLoopbackSharingServer(r.server);
+  return state.vault.routes.find(match)?.server ?? state.vault.services?.find(match)?.server ?? null;
+}
+function selectAgentNetSharingRoute(kind: Kind, requirePublicUrl: boolean): SelectedSharingRoute | null {
   if (!isAgentNetActive()) return null;
   const api = currentAgentNetClient(); if (!api) return null;
-  let server = api.base;
+  let server = api.base.replace(/\/+$/, '');
+  let persistable = true;
   const relay = activeSelfHostedRelay();
+  const v: RouteVersion = relay && api.certificate.networkId.startsWith('private:') && supportsPrivateAgentNetSharing(api.base, api.rootPublicKey) ? 3 : 2;
   if (relay?.relayId && api.certificate.networkId === 'private:' + relay.relayId) {
     const config = readRelayConfig();
     if (config.active?.origin === 'host') {
-      const address = hostJoinBaseUrl(config); if (!address) throw new Error('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
-      server = address.replace(/\/+$/, '');
-      const state = owner();
-      for (const version of [2, 3] as const) {
-        const ownRoot = (r: AgentNetSharingRoute) => r.v === version && !r.memberId && !r.guest
-          && r.networkId === api.certificate.networkId && r.rootPublicKey === api.rootPublicKey && r.server !== server;
-        if (state.vault.routes.some(ownRoot) || state.vault.services?.some(ownRoot)) {
-          const update = (r: AgentNetSharingRoute) => ownRoot(r) ? { ...r, server } : r;
-          save(state, { ...state.vault, routes: state.vault.routes.map(update), services: state.vault.services?.map(update) }, version);
+      const address = hostJoinBaseUrl(config);
+      if (!address) {
+        if (requirePublicUrl) throw new Error('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+        const saved = savedOwnHostServer(v, api.certificate.networkId, api.rootPublicKey);
+        if (saved) {
+          server = saved;
+        } else {
+          persistable = false;
+        }
+      } else {
+        server = address.replace(/\/+$/, '');
+        const state = owner();
+        for (const version of [2, 3] as const) {
+          const ownRoot = (r: AgentNetSharingRoute) => r.v === version && !r.memberId && !r.guest
+            && r.networkId === api.certificate.networkId && r.rootPublicKey === api.rootPublicKey && r.server !== server;
+          if (state.vault.routes.some(ownRoot) || state.vault.services?.some(ownRoot)) {
+            const update = (r: AgentNetSharingRoute) => ownRoot(r) ? { ...r, server } : r;
+            save(state, { ...state.vault, routes: state.vault.routes.map(update), services: state.vault.services?.map(update) }, version);
+          }
         }
       }
     }
   }
-  return { v: relay && api.certificate.networkId.startsWith('private:') && supportsPrivateAgentNetSharing(api.base, api.rootPublicKey) ? 3 : 2, kind, resourceId: 'pending-resource', server, networkId: api.certificate.networkId,
-    rootPublicKey: api.rootPublicKey, hostDeviceId: api.identity.deviceId,
-    region: getActiveAuthRealm() };
+  return {
+    route: {
+      v, kind, resourceId: 'pending-resource', server, networkId: api.certificate.networkId,
+      rootPublicKey: api.rootPublicKey, hostDeviceId: api.identity.deviceId,
+      region: getActiveAuthRealm(),
+    },
+    persistable,
+  };
+}
+export function selectedAgentNetSharingRoute(kind: Kind): AgentNetSharingRoute | null {
+  return selectAgentNetSharingRoute(kind, true)?.route ?? null;
 }
 export function rememberAgentNetSharingHost(kind: Kind, resourceId: string, selected: AgentNetSharingRoute): void {
   remember(owner(), { ...selected, kind, resourceId, guest: undefined });
@@ -1332,7 +1372,9 @@ export async function checkAgentNetProviderExecutor(
     }
     return { active: false as const };
   }
-  const selected = selectedAgentNetSharingRoute('provider-share');
+  const selectedInfo = selectAgentNetSharingRoute('provider-share', false);
+  const selected = selectedInfo?.route ?? null;
+  const nonPersistableOrigin = selectedInfo && !selectedInfo.persistable ? originKey(selectedInfo.route) : null;
   const candidates = pinned ? [pinned] : [...(selected ? [selected] : []), ...state.vault.routes,
     ...(state.vault.services ?? [])].map(r => ({ ...r, kind: 'provider-share' as const, memberId: undefined, seed: undefined }));
   const roots = new Map(candidates.map(r => [originKey(r), r]));
@@ -1390,7 +1432,9 @@ export async function checkAgentNetProviderExecutor(
       if (!result.active) continue;
       if (expectedGeneration !== undefined && result.generation !== expectedGeneration) continue;
       if (!route.networkId.startsWith('account:')) {
-        rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
+        if (nonPersistableOrigin === null || originKey(route) !== nonPersistableOrigin) {
+          rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
+        }
       } else if (expectedGeneration !== undefined) {
         const candidate = { ...route, resourceId: input.shareId, hostDeviceId: result.ownerDeviceId };
         if (await verifyExecutorAccountRouteNative(state, candidate, signal) === 'native') {
@@ -1453,13 +1497,16 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
   if (!executor || executor.expiresAt <= Date.now() || executor.certificate.subject !== api.certificate.subject
     || executor.certificate.signingKey !== api.identity.signingKey || executor.certificate.transportKey !== api.identity.transportKey) return null;
   if (!route && pinGeneration === executor.generation) {
-    const selected = selectedAgentNetSharingRoute('provider-share');
+    const selectedInfo = selectAgentNetSharingRoute('provider-share', false);
+    const selected = selectedInfo?.route ?? null;
     if (!selected || selected.networkId !== proof.networkId || selected.rootPublicKey !== api.rootPublicKey) return null;
     if (selected.networkId.startsWith('account:')
       && !isKnownNativeAccountProviderShare(owner(), selected, input.shareId)) {
       return null;
     }
-    rememberAgentNetSharingHost('provider-share', input.shareId, { ...selected, hostDeviceId: proof.hostDeviceId });
+    if (selectedInfo?.persistable) {
+      rememberAgentNetSharingHost('provider-share', input.shareId, { ...selected, hostDeviceId: proof.hostDeviceId });
+    }
   }
   return { delegation: proof, generation: executor.generation, expiresAt: executor.expiresAt,
     ownerDeviceId: proof.hostDeviceId, active: true as const };
@@ -1515,7 +1562,7 @@ export function waitAgentNetProviderExecutorProof(
   const unconfirmedExecutorAccountRoute = isExecutorAccountProviderRoute(route ?? undefined)
     && !isKnownNativeAccountProviderShare(capturedOwner, route!, input.shareId);
   const confirmedRoute = !!route && !unconfirmedExecutorAccountRoute;
-  const selected = selectedAgentNetSharingRoute('provider-share');
+  const selected = selectAgentNetSharingRoute('provider-share', false)?.route ?? null;
   const knownNonNative = !confirmedRoute && (
     (hasLegacyProviderShareInOwnedList(capturedOwner, input.shareId) && !hasAgentNetProviderShareInLists(input.shareId))
     || (!!selected && selected.networkId.startsWith('account:')
@@ -1865,13 +1912,13 @@ export function ownedProviderShareSource(shareId: string): string {
   return providerShareSource(agentNetSharingRoute('provider-share', shareId));
 }
 export function newProviderShareSource(): string {
-  return providerShareSource(selectedAgentNetSharingRoute('provider-share'));
+  return providerShareSource(selectAgentNetSharingRoute('provider-share', false)?.route ?? null);
 }
 export function legacyProviderShareSource(): string {
   return providerShareSource(null);
 }
 function reachableProviderShareLists(): { source: string; key: string }[] {
-  const selected = selectedAgentNetSharingRoute('provider-share');
+  const selected = selectAgentNetSharingRoute('provider-share', false)?.route ?? null;
   const routes = [...providerListOrigins(owner(), false, selected).values(), ...(agentNetAllowsLegacy() ? [null] : [])];
   return routes.map(route => ({ source: providerShareSource(route), key: providerListKey(false, route) }));
 }
@@ -1893,7 +1940,9 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     }
     throw error;
   }
-  const selected = selectedAgentNetSharingRoute('provider-share');
+  const selectedInfo = selectAgentNetSharingRoute('provider-share', false);
+  const selected = selectedInfo?.route ?? null;
+  const nonPersistableOriginKey = selectedInfo && !selectedInfo.persistable ? listIdentityKey(selectedInfo.route) : null;
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const directoryScope = JSON.stringify([selection, endpoint]);
   const discoveryPending = received && !selected && isAgentNetActive();
@@ -1982,16 +2031,21 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         }
         ids.add(row.shareId);
         if (!source.route) continue;
+        const canPersistSource = nonPersistableOriginKey === null || listIdentityKey(source.route) !== nonPersistableOriginKey;
         let route = known.find(r => r.resourceId === row.shareId);
         let previousGuestStatus: string | undefined;
         if (!received && row.hostDeviceId === getDeviceId()) {
-          rememberAgentNetSharingHost('provider-share', row.shareId, resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId));
-          route = agentNetSharingRoute('provider-share', row.shareId)!;
+          if (canPersistSource) {
+            rememberAgentNetSharingHost('provider-share', row.shareId, resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId));
+            route = agentNetSharingRoute('provider-share', row.shareId)!;
+          }
         } else if (received && row.memberId) {
           const shareKey = keyOf('provider-share', row.shareId);
           previousGuestStatus = state.guestStatus.get(shareKey);
           if (typeof row.status === 'string') state.guestStatus.set(shareKey, row.status);
-          route = rememberAgentNetSharingGuest(resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId), row.memberId);
+          if (canPersistSource) {
+            route = rememberAgentNetSharingGuest(resourceRoute(source.route, 'provider-share', row.shareId, row.hostDeviceId), row.memberId);
+          }
         }
         if (route) rememberAgentNetSharingAliases(route, { members: row.memberId ? [row.memberId] : row.members?.map(m => m.memberId) ?? [],
           requests: row.requests?.map(r => r.requestId) ?? route.aliases?.requests ?? [],
@@ -2008,11 +2062,13 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
           state.hostOnline.set(shareKey, online);
           if (typeof row.status === 'string') state.guestStatus.set(shareKey, row.status);
           if (row.status === 'active') {
-            const currentRoute = agentNetSharingRoute('provider-share', row.shareId)!;
-            const statusChanged = prevStatus !== undefined && prevStatus !== 'active';
-            const hostCameOnline = wasOnline === false && online;
-            const signature = JSON.stringify([currentRoute.memberId ?? null, row.status, currentRoute.hostDeviceId]);
-            reconcileParkedProviderShare(state, currentRoute, signature, statusChanged, hostCameOnline, providerListSeq);
+            const currentRoute = agentNetSharingRoute('provider-share', row.shareId);
+            if (currentRoute) {
+              const statusChanged = prevStatus !== undefined && prevStatus !== 'active';
+              const hostCameOnline = wasOnline === false && online;
+              const signature = JSON.stringify([currentRoute.memberId ?? null, row.status, currentRoute.hostDeviceId]);
+              reconcileParkedProviderShare(state, currentRoute, signature, statusChanged, hostCameOnline, providerListSeq);
+            }
           }
         }
       }
@@ -2239,7 +2295,9 @@ export async function joinAgentNetSharedTask(input: string, displayName: string)
   return value;
 }
 export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): Promise<unknown | null> {
-  const selected = selectedAgentNetSharingRoute('shared-task');
+  const selectedInfo = selectAgentNetSharingRoute('shared-task', false);
+  const selected = selectedInfo?.route ?? null;
+  const nonPersistableOriginKey = selectedInfo && !selectedInfo.persistable ? listIdentityKey(selectedInfo.route) : null;
   const state = owner(); await syncOrigins(state);
   const db = getCurrentDbClientSnapshot();
   const journal = db ? await createSharedTaskJournal(db.client).latest() : [];
@@ -2324,10 +2382,11 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
       }
       items.set(row.sharedTaskId, owned ? { ...row, ownerAccountId: getCurrentUserId() } : item);
       if (origin?.v === 3) privateRows.set(row.sharedTaskId, { route: origin, subject: row.ownerAccountId, device: row.hostDeviceId, owned });
-      if (origin && row.ownerAccountId === subject && row.hostDeviceId === getDeviceId()) {
-        remember(state, resourceRoute(origin, 'shared-task', row.sharedTaskId, row.hostDeviceId));
-      } else if (origin && row.ownerAccountId !== subject && typeof row.hostDeviceId === 'string' && !known.some(r => r.resourceId === row.sharedTaskId && !r.retired)) {
-        const route = resourceRoute(origin, 'shared-task', row.sharedTaskId, row.hostDeviceId);
+      const persistableOrigin = origin && (nonPersistableOriginKey === null || listIdentityKey(origin) !== nonPersistableOriginKey) ? origin : null;
+      if (persistableOrigin && row.ownerAccountId === subject && row.hostDeviceId === getDeviceId()) {
+        remember(state, resourceRoute(persistableOrigin, 'shared-task', row.sharedTaskId, row.hostDeviceId));
+      } else if (persistableOrigin && row.ownerAccountId !== subject && typeof row.hostDeviceId === 'string' && !known.some(r => r.resourceId === row.sharedTaskId && !r.retired)) {
+        const route = resourceRoute(persistableOrigin, 'shared-task', row.sharedTaskId, row.hostDeviceId);
         rememberAgentNetSharingGuest(route);
         try {
           const detail = await business(state, route).request<{ status: string; guests: { accountId: string; memberId: string }[] }>(

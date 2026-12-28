@@ -79,8 +79,8 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
-  listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
-  waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
+  listAgentNetSharedTasks, rememberAgentNetSharingHost, rememberAgentNetSharingGuest, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
+  agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
   agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
   legacyProviderShareSource, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed, reachableProviderShareSources } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
@@ -2244,6 +2244,223 @@ it('publishes the local relay external address while the owner uses its loopback
   expect(state.http.mock.calls[0][0]).toBe('http://127.0.0.1:3348/api/agent-net/sharing/provider-shares');
   state.config.host.externalUrl = null;
   expect(() => selectedAgentNetSharingRoute('shared-task')).toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+});
+it('reads friend and official shares when the local self-hosted relay uses default loopback-only settings without persisting loopback URLs', async () => {
+  const peerOwner = generateIdentity('other-owner-device');
+  const localNet = createPrivateNetwork('Local self-hosted relay', peerOwner);
+  const selfIdentity = generateIdentity('self-device');
+  const selfCert = issueCertificate(localNet.root, {
+    networkId: localNet.bootstrap.networkId,
+    subject: localNet.bootstrap.ownerCertificate.subject,
+    identity: selfIdentity,
+    role: 'member',
+  });
+  state.api = new AgentNetClient('http://127.0.0.1:3348', selfIdentity, selfCert, localNet.bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: localNet.bootstrap.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: null } };
+  state.allowLegacy = true;
+
+  const friendOwner = generateIdentity('friend-host');
+  const friendNet = createPrivateNetwork('Friend relay', friendOwner).bootstrap;
+  rememberAgentNetSharingGuest({
+    v: 2, kind: 'provider-share', resourceId: 'friend-provider-share',
+    server: 'https://friend.example.test', networkId: friendNet.networkId,
+    rootPublicKey: friendNet.rootPublicKey, hostDeviceId: friendOwner.deviceId, region: 'global',
+  }, 'friend-member-1');
+  rememberAgentNetSharingGuest({
+    v: 2, kind: 'shared-task', resourceId: 'friend-shared-task',
+    server: 'https://friend.example.test', networkId: friendNet.networkId,
+    rootPublicKey: friendNet.rootPublicKey, hostDeviceId: friendOwner.deviceId, region: 'global',
+  }, 'friend-task-member-1');
+
+  const friendProviderRow = {
+    shareId: 'friend-provider-share', memberId: 'friend-member-1', providerId: 'claude', providerLabel: 'Friend Claude',
+    hostDeviceId: friendOwner.deviceId, deviceName: 'Friend Mac',
+    owner: { displayName: 'Friend', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true,
+  };
+  const legacyProviderRow = {
+    shareId: 'official-provider-share', memberId: 'official-member-1', providerId: 'openai', providerLabel: 'Official OpenAI',
+    hostDeviceId: 'official-host', deviceName: 'Official Mac',
+    owner: { displayName: 'Colleague', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: true, hostCapable: true,
+  };
+  const localOwnedProviderRow = {
+    shareId: 'local-relay-owned-share', providerId: 'claude', providerLabel: 'Local Claude', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], links: [], members: [],
+  };
+  const friendTaskRow = {
+    sharedTaskId: 'friend-shared-task', sessionId: 'sess-friend-1', title: 'Friend Task', hostDeviceId: friendOwner.deviceId,
+    ownerAccountId: 'account-friend', role: 'guest', status: 'active', revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const legacyTaskRow = {
+    sharedTaskId: 'official-shared-task', sessionId: 'sess-official-1', title: 'Official Task', hostDeviceId: 'official-host',
+    ownerAccountId: 'account-colleague', role: 'guest', status: 'active', revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  const localOwnedTaskRow = {
+    sharedTaskId: 'local-relay-owned-task', sessionId: 'sess-local-1', title: 'Local Task', hostDeviceId: 'self-device',
+    ownerAccountId: agentNetSharingSubject('account-owner-a', 'global', 'global'), role: 'host', status: 'active', revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  const guestIdentity = generateIdentity('guest-device');
+  const execExpiresAt = Date.now() + 60_000;
+  const checkGeneration = '11111111-1111-4111-8111-111111111111';
+  const checkBase = createDelegation(peerOwner, localNet.bootstrap.ownerCertificate, {
+    kind: 'provider-share',
+    resourceId: 'local-relay-unpinned-exec',
+    guest: guestIdentity,
+    scope: { memberId: 'exec-member', guestSubject: 'guest:subject', memberVersion: 1 },
+  });
+  const checkPlain = { ...checkBase, executors: [{ generation: checkGeneration, expiresAt: execExpiresAt, certificate: selfCert }] };
+  const checkSigned: Delegation = { ...checkPlain, signature: signature(peerOwner.signingPrivateKey, delegationPayload(checkPlain)) };
+  const execGeneration = '22222222-2222-4222-8222-222222222222';
+  const proofBase = createDelegation(peerOwner, localNet.bootstrap.ownerCertificate, {
+    kind: 'provider-share',
+    resourceId: 'local-relay-proof-share',
+    guest: guestIdentity,
+    scope: { memberId: 'proof-member', guestSubject: 'guest:subject', memberVersion: 1 },
+  });
+  const proofPlain = { ...proofBase, executors: [{ generation: execGeneration, expiresAt: execExpiresAt, certificate: selfCert }] };
+  const execProof: Delegation = { ...proofPlain, signature: signature(peerOwner.signingPrivateKey, delegationPayload(proofPlain)) };
+
+  state.card.mockImplementation(async (path: string) => {
+    if (path === '/api/device-link/provider-shares/received') return { shares: [legacyProviderRow] };
+    if (path === '/api/device-link/provider-shares') return { shares: [] };
+    if (path === '/api/device-link/shared-tasks') return { sharedTasks: [legacyTaskRow] };
+    return unitIdentityCard();
+  });
+  state.http.mockImplementation(async (url: string) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === 'friend.example.test') {
+      if (parsed.pathname.endsWith('/provider-shares/received')) return Response.json({ shares: [friendProviderRow] });
+      if (parsed.pathname.endsWith('/shared-tasks')) return Response.json({ sharedTasks: [friendTaskRow] });
+    }
+    if (parsed.hostname === '127.0.0.1') {
+      if (parsed.pathname.endsWith('/provider-shares/received')) return Response.json({ shares: [] });
+      if (parsed.pathname.endsWith('/provider-shares')) return Response.json({ shares: [localOwnedProviderRow] });
+      if (parsed.pathname.endsWith('/shared-tasks')) return Response.json({ sharedTasks: [localOwnedTaskRow] });
+      if (parsed.pathname.endsWith('/provider-shares/delegations/check')) {
+        return Response.json({
+          active: true,
+          ownerDeviceId: peerOwner.deviceId,
+          generation: checkGeneration,
+          expiresAt: execExpiresAt,
+          delegation: checkSigned,
+          executorCertificate: selfCert,
+        });
+      }
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+
+  const received = await providerShareApi.listReceived();
+  expect(received.map(row => row.shareId)).toEqual(expect.arrayContaining(['friend-provider-share', 'official-provider-share']));
+
+  const owned = await providerShareApi.listOwned();
+  expect(owned.map(row => row.shareId)).toContain('local-relay-owned-share');
+  expect(agentNetSharingRoute('provider-share', 'local-relay-owned-share')).toBeNull();
+
+  forgetSharedTaskList();
+  const tasks = await sharedTaskApi.list();
+  expect(tasks.map(row => row.sharedTaskId)).toEqual(expect.arrayContaining([
+    'friend-shared-task', 'official-shared-task', 'local-relay-owned-task',
+  ]));
+  expect(agentNetSharingRoute('shared-task', 'local-relay-owned-task')).toBeNull();
+
+  const source = newProviderShareSource();
+  expect(reachableProviderShareSources()).toContain(source);
+  expect(providerShareSourceConfirmed(source, key => owned.authorityConfirmed?.(key) === true)).toBe(true);
+
+  const executorInput = {
+    shareId: 'local-relay-unpinned-exec',
+    memberId: 'exec-member',
+    guestDeviceId: 'guest-device',
+    executorDeviceId: 'self-device',
+  };
+  const checked = await checkAgentNetProviderExecutor(executorInput);
+  expect(checked?.active).toBe(true);
+  expect(agentNetSharingRoute('provider-share', executorInput.shareId)).toBeNull();
+
+  state.scopedTarget.mockReturnValue({ delegation: execProof });
+  const proofInput = {
+    shareId: 'local-relay-proof-share',
+    memberId: 'proof-member',
+    guestDeviceId: 'guest-device',
+    executorDeviceId: 'self-device',
+  };
+  expect(agentNetProviderExecutorProof(proofInput, execGeneration)?.active).toBe(true);
+  expect(agentNetSharingRoute('provider-share', proofInput.shareId)).toBeNull();
+  state.scopedTarget.mockReturnValue(undefined);
+  expect(waitAgentNetProviderExecutorProof(proofInput, execGeneration)).toBeNull();
+
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
+    expect(cipher).not.toContain('localhost');
+  }
+
+  await expect(providerShareApi.createLink({
+    providerId: 'claude', providerLabel: 'Claude', deviceName: 'Cindy',
+  })).rejects.toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+  await expect(sharedTaskApi.create('sess-local-only', 'Local Task'))
+    .rejects.toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+  expect(() => selectedAgentNetSharingRoute('provider-share')).toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+  expect(() => selectedAgentNetSharingRoute('shared-task')).toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
+});
+it('avoids duplicate origin conflicts when a previously published local relay clears its external address', async () => {
+  const old = state.api;
+  state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: old.certificate.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: 'https://home.example.test' } };
+
+  const publishedProviderRoute = selectedAgentNetSharingRoute('provider-share')!;
+  rememberAgentNetSharingService(publishedProviderRoute);
+  rememberAgentNetSharingHost('provider-share', 'published-local-share', publishedProviderRoute);
+  const publishedTaskRoute = selectedAgentNetSharingRoute('shared-task')!;
+  rememberAgentNetSharingHost('shared-task', 'published-local-task', publishedTaskRoute);
+
+  state.config.host.externalUrl = null;
+  const ownedRow = {
+    shareId: 'published-local-share', providerId: 'claude', providerLabel: 'Claude', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], links: [], members: [],
+  };
+  const taskRow = {
+    sharedTaskId: 'published-local-task', sessionId: 'sess-published-1', title: 'Published Local Task', hostDeviceId: 'self-device',
+    ownerAccountId: agentNetSharingSubject('account-owner-a', 'global', 'global'), role: 'host', status: 'active', revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+  };
+  let providerListHits = 0;
+  let taskListHits = 0;
+  state.http.mockImplementation(async (url: string) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1' && parsed.pathname.endsWith('/provider-shares')) {
+      providerListHits++;
+      return Response.json({ shares: [ownedRow] });
+    }
+    if (parsed.hostname === '127.0.0.1' && parsed.pathname.endsWith('/shared-tasks')) {
+      taskListHits++;
+      return Response.json({ sharedTasks: [taskRow] });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+
+  const owned = await providerShareApi.listOwned();
+  expect(owned.map(row => row.shareId)).toEqual(['published-local-share']);
+  expect(providerListHits).toBe(1);
+
+  forgetSharedTaskList();
+  const tasks = await sharedTaskApi.list();
+  expect(tasks.map(row => row.sharedTaskId)).toEqual(['published-local-task']);
+  expect(taskListHits).toBe(1);
+  expect(agentNetSharingRoute('provider-share', 'published-local-share')?.server).toBe('https://home.example.test');
+  expect(agentNetSharingRoute('shared-task', 'published-local-task')?.server).toBe('https://home.example.test');
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
+  }
 });
 it('keeps a provider application, approval, transport identity and leave on its invited private root', async () => {
   const receipt = { v: 2 as const, kind: 'provider-share' as const, resourceId: 'private-provider', invitation: 'Q'.repeat(43),
