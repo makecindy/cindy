@@ -103,13 +103,12 @@ export function clipboardWriteDigests(
 ) {
   const content = remotePlatform === "darwin" ? parseClipboardContent(json) : undefined;
   const text = content && clipboardPlainText(content);
-  const remoteDigest = text && (!content.text || Object.keys(content).length > 1)
-    ? digest(JSON.stringify({ text }))
-    : localDigest;
   return {
     localDigest,
-    remoteDigest,
-    remoteEchoDigest: remoteDigest === localDigest ? undefined : localDigest,
+    remoteDigest: localDigest,
+    remoteEchoDigest: text && (!content.text || Object.keys(content).length > 1)
+      ? digest(JSON.stringify({ text }))
+      : undefined,
   };
 }
 
@@ -465,8 +464,7 @@ export class ClipboardSync {
         localChanged = false;
       if (!remoteContent || (!cleared && isRemoteUnchanged(remoteContent)))
         remoteChanged = false;
-      const keepLocalWrite = !cleared && !localDenied && !localChanged;
-      const keepRemoteWrite = !cleared && !remoteChanged;
+      const keepWrite = !cleared && !localChanged && !remoteChanged;
       if (localDigest && localDigest === remoteDigest) {
         localChanged = false;
         remoteChanged = false;
@@ -534,13 +532,13 @@ export class ClipboardSync {
           remote,
           localDigest: cleared || localDenied ? undefined : localDigest,
           remoteDigest: cleared ? undefined : remoteDigest,
-          remoteEchoDigest: !keepRemoteWrite
+          remoteEchoDigest: !keepWrite
             ? undefined
             : remoteDigest && remoteDigest === this.baseline.remoteEchoDigest
               ? this.baseline.remoteDigest
               : this.baseline.remoteEchoDigest,
-          localWritten: keepLocalWrite ? this.baseline.localWritten : undefined,
-          remoteWritten: keepRemoteWrite ? this.baseline.remoteWritten : undefined,
+          localWritten: keepWrite && !localDenied ? this.baseline.localWritten : undefined,
+          remoteWritten: keepWrite ? this.baseline.remoteWritten : undefined,
           localDenied: localDenied
             ? true
             : localContent || cleared

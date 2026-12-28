@@ -334,7 +334,7 @@ describe('standalone remote viewer authority', () => {
     first.connection.deactivate();
     second.connection.deactivate();
   });
-  it.each(['inline', 'chunked', 'large', 'during write', 'reverse', 'failed', 'other device'])(
+  it.each(['inline', 'chunked', 'large', 'remove formatting', 'during write', 'reverse', 'failed', 'other device'])(
     'keeps an automatic Mac sync distinct from a new copy across monitor windows: %s',
     async scenario => {
       const viewers: RemoteViewerConnection[] = [];
@@ -343,6 +343,7 @@ describe('standalone remote viewer authority', () => {
       const text = scenario === 'large' ? 'a'.repeat(40 * 1024) : 'one';
       const rich = JSON.stringify({ text, html: '<b>' + text + '</b>', rtf: 'one' });
       const plain = JSON.stringify({ text });
+      let local = scenario === 'reverse' ? plain : rich;
       let localVersion = '1', remoteVersion = '1', remote = scenario === 'reverse' ? rich : plain;
       const write = vi.fn(async () => (localVersion = '3'));
       const send = vi.fn(async () => {
@@ -353,7 +354,7 @@ describe('standalone remote viewer authority', () => {
       });
       for (const viewer of [first, second]) {
         viewer.clipboard.version = async () => localVersion;
-        viewer.clipboard.read = async () => scenario === 'reverse' ? plain : rich;
+        viewer.clipboard.read = async () => local;
         viewer.clipboard.write = write;
         const original = viewer.request.getMockImplementation()!;
         viewer.request.mockImplementation(async (target, message, check) => {
@@ -386,7 +387,16 @@ describe('standalone remote viewer authority', () => {
         expect(write).toHaveBeenCalledTimes(writes);
       };
       await expectNoExtraWrite(second.connection);
-      if (scenario !== 'failed' && scenario !== 'other device') {
+      if (scenario === 'remove formatting') {
+        local = plain;
+        localVersion = '4';
+        await second.connection.focusChanged();
+        await first.connection.focusChanged();
+        expect(second.request.mock.calls.map(([, m]) => m).filter(m => m.action === 'paste'))
+          .toMatchObject([{ sync: true, version: '3', data: plain }]);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(write).not.toHaveBeenCalled();
+      } else if (scenario !== 'failed' && scenario !== 'other device') {
         if (scenario === 'reverse') localVersion = '4';
         else remoteVersion = '4';
         await expectNoExtraWrite(second.connection);
