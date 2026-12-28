@@ -12364,7 +12364,7 @@
         "tokenSaved": "Enregistré",
         "tokenHelp": "Utilisé pour l'authentification : Claude l'envoie dans un en-tête Authorization: Bearer ; Codex ne prend en charge que l'authentification Bearer.",
         "headers": "En-têtes (facultatif)",
-        "headersUnreadableHint": "Les en-têtes enregistrés sont illisibles sur cet appareil. Saisissez de nouveaux en-têtes et enregistrez pour les remplacer, ou laissez vide pour conserver les données chiffrées existantes.",
+        "headersUnreadableHelp": "Les en-têtes enregistrés sont illisibles sur cet appareil. Saisissez de nouveaux en-têtes et enregistrez pour les remplacer, ou laissez vide pour conserver les données chiffrées existantes.",
         "headerNamePlaceholder": "Nom de l'en-tête",
         "headerValuePlaceholder": "Valeur",
         "addHeader": "Ajouter un en-tête",

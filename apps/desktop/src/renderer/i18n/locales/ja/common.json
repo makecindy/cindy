@@ -12191,7 +12191,7 @@
         "tokenSaved": "保存済み",
         "tokenHelp": "認証に使用:Claude は Authorization: Bearer ヘッダーとして送信します。Codex は Bearer 認証のみ対応します。",
         "headers": "リクエストヘッダー(任意)",
-        "headersUnreadableHint": "保存されたヘッダーをこのデバイスで読み取れません。新しいヘッダーを入力して保存すると上書き復元され、空のまま保存すると元の暗号化データが保持されます。",
+        "headersUnreadableHelp": "保存されたヘッダーをこのデバイスで読み取れません。新しいヘッダーを入力して保存すると上書き復元され、空のまま保存すると元の暗号化データが保持されます。",
         "headerNamePlaceholder": "ヘッダー名",
         "headerValuePlaceholder": "値",
         "addHeader": "ヘッダーを追加",

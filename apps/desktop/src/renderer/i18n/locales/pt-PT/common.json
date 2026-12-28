@@ -12364,7 +12364,7 @@
         "tokenSaved": "Guardado",
         "tokenHelp": "Utilizado para autenticação: Claude envia-o como um cabeçalho Authorization: Bearer; Codex apenas suporta autenticação Bearer.",
         "headers": "Cabeçalhos (opcional)",
-        "headersUnreadableHint": "Não é possível ler os cabeçalhos guardados neste dispositivo. Introduza novos cabeçalhos e guarde para os substituir, ou deixe em branco para manter os dados encriptados existentes.",
+        "headersUnreadableHelp": "Não é possível ler os cabeçalhos guardados neste dispositivo. Introduza novos cabeçalhos e guarde para os substituir, ou deixe em branco para manter os dados encriptados existentes.",
         "headerNamePlaceholder": "Nome do cabeçalho",
         "headerValuePlaceholder": "Valor",
         "addHeader": "Adicionar cabeçalho",

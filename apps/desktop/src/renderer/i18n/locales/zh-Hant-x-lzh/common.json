@@ -12191,7 +12191,7 @@
         "tokenSaved": "已存",
         "tokenHelp": "用於鑑權：Claude 以 Authorization: Bearer 頭遣之；Codex 僅支援 Bearer 型鑑權。",
         "headers": "請求頭(可略)",
-        "headersUnreadableHint": "所存標頭於此機不可讀。填新標頭存之可覆而復；留空存之則保原密文。",
+        "headersUnreadableHelp": "所存標頭於此機不可讀。填新標頭存之可覆而復；留空存之則保原密文。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "增請求頭",

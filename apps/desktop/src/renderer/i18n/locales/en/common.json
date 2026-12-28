@@ -12254,7 +12254,7 @@
         "tokenSaved": "Saved",
         "tokenHelp": "Used for auth: Claude sends it as an Authorization: Bearer header; Codex only supports Bearer auth.",
         "headers": "Headers (optional)",
-        "headersUnreadableHint": "Saved headers cannot be read on this device. Enter new headers and save to replace them, or leave blank to keep the existing encrypted data.",
+        "headersUnreadableHelp": "Saved headers cannot be read on this device. Enter new headers and save to replace them, or leave blank to keep the existing encrypted data.",
         "headerNamePlaceholder": "Header name",
         "headerValuePlaceholder": "Value",
         "addHeader": "Add header",

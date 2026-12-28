@@ -295,7 +295,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 </legend>
                 {initial?.headersUnreadable && (
                   <p role="status" className="text-13 leading-relaxed text-[var(--text-danger)]">
-                    {t('settings.mcp.fields.headersUnreadableHint')}
+                    {t('settings.mcp.fields.headersUnreadableHelp')}
                   </p>
                 )}
                 {headers.map((h, i) => (

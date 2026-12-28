@@ -12191,7 +12191,7 @@
         "tokenSaved": "已保存",
         "tokenHelp": "用于鉴权：Claude 会作为 Authorization: Bearer 头发送；Codex 仅支持 Bearer 型鉴权。",
         "headers": "请求头（可选）",
-        "headersUnreadableHint": "已保存的请求头无法在此设备上读取。填写新请求头并保存可覆盖恢复；留空保存将保留原加密数据。",
+        "headersUnreadableHelp": "已保存的请求头无法在此设备上读取。填写新请求头并保存可覆盖恢复；留空保存将保留原加密数据。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "添加请求头",

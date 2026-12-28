@@ -12191,7 +12191,7 @@
         "tokenSaved": "저장됨",
         "tokenHelp": "인증에 사용됩니다. Claude는 Authorization: Bearer 헤더로 전송하며, Codex는 Bearer 인증만 지원합니다.",
         "headers": "요청 헤더(선택)",
-        "headersUnreadableHint": "저장된 헤더를 이 기기에서 읽을 수 없습니다. 새 헤더를 입력하고 저장하면 덮어써서 복구되며, 비워 두고 저장하면 기존 암호화 데이터가 유지됩니다.",
+        "headersUnreadableHelp": "저장된 헤더를 이 기기에서 읽을 수 없습니다. 새 헤더를 입력하고 저장하면 덮어써서 복구되며, 비워 두고 저장하면 기존 암호화 데이터가 유지됩니다.",
         "headerNamePlaceholder": "헤더 이름",
         "headerValuePlaceholder": "값",
         "addHeader": "헤더 추가",

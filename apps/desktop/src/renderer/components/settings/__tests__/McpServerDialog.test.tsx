@@ -245,7 +245,7 @@ it('shows unreadable-header guidance, preserves unreadable headers when left bla
   const { unmount } = render(
     <McpServerDialog initial={unreadableInitial} onSaved={onSaved} onClose={vi.fn()} />,
   );
-  expect(screen.getByRole('status').textContent).toBe('settings.mcp.fields.headersUnreadableHint');
+  expect(screen.getByRole('status').textContent).toBe('settings.mcp.fields.headersUnreadableHelp');
   expect(screen.queryByText('settings.mcp.oauthSave')).toBeNull();
 
   change('name', 'Renamed Unreadable');

@@ -12191,7 +12191,7 @@
         "tokenSaved": "已儲存",
         "tokenHelp": "用於鑑權：Claude 會以 Authorization: Bearer 標頭傳送；Codex 僅支援 Bearer 型鑑權。",
         "headers": "請求標頭（選填）",
-        "headersUnreadableHint": "已儲存的標頭無法在此裝置上讀取。填寫新標頭並儲存可覆蓋恢復；留空儲存將保留原加密資料。",
+        "headersUnreadableHelp": "已儲存的標頭無法在此裝置上讀取。填寫新標頭並儲存可覆蓋恢復；留空儲存將保留原加密資料。",
         "headerNamePlaceholder": "Header 名",
         "headerValuePlaceholder": "值",
         "addHeader": "新增請求標頭",
