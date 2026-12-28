@@ -514,6 +514,7 @@ export class AgentIslandService {
   private readonly orcaWorkerLeadsLoading = new Set<string>();
   private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
   private unreadHandoffWritten = false;
+  private handoffPendingQuestions: Map<string, number> | null = null;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
     sessionId: string;
@@ -1925,13 +1926,17 @@ export class AgentIslandService {
       }
       const now = Date.now();
       const awaiting = new Map(this.restoredAwaitingQuestions);
-      let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
-      try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
-      for (const { sessionId, minutes } of pending) {
-        const session = this.state.sessions.get(sessionId);
-        const from = session?.running ? now : session?.lastActivityAt;
-        if (from !== undefined && !isOrcaWorkerForActivity(sessionId)) awaiting.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+      if (!this.handoffPendingQuestions) {
+        this.handoffPendingQuestions = new Map();
+        let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
+        try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
+        for (const { sessionId, minutes } of pending) {
+          const session = this.state.sessions.get(sessionId);
+          const from = session?.running ? now : session?.lastActivityAt;
+          if (from !== undefined && !isOrcaWorkerForActivity(sessionId)) this.handoffPendingQuestions.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+        }
       }
+      for (const [sessionId, until] of this.handoffPendingQuestions) awaiting.set(sessionId, until);
       writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting]
         .flatMap(([sessionId, until]) => until > now && !this.archivedSessionIds.has(sessionId) ? [{ sessionId, until }] : []));
       this.unreadHandoffWritten = true;
@@ -1942,16 +1947,18 @@ export class AgentIslandService {
 
   forgetRestoredAwaitingQuestion(sessionId: string): void {
     this.restoredAwaitingInputs.delete(sessionId);
+    this.handoffPendingQuestions?.delete(sessionId);
     if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
     this.scheduleRestoredAwaitingExpiry();
     this.notifyTaskOverview();
+    this.replaySessionActivity(undefined, sessionId);
     for (const win of BrowserWindow.getAllWindows()) {
       if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
     }
   }
 
   noteUserInput(sessionId: string, clientId: string): void {
-    if (!this.restoredAwaitingQuestions.has(sessionId)) return;
+    if (!this.restoredAwaitingQuestions.has(sessionId) && !this.handoffPendingQuestions?.has(sessionId)) return;
     const inputs = this.restoredAwaitingInputs.get(sessionId) ?? new Set<string>();
     inputs.add(clientId);
     this.restoredAwaitingInputs.set(sessionId, inputs);
