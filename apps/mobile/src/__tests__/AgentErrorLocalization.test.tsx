@@ -2,6 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,26 @@ beforeEach(() => {
   host = document.createElement('div'); root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
+
+it('preserves explicit Codex model access denial in live and saved errors', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const message = CODEX_MODEL_ACCESS_DENIED_MESSAGE;
+  const expected = i18n.t('session.tail.modelAccessDenied');
+  const error = message + ' (HTTP 403)';
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'model_unavailable' } as InputProjection}
+    readOnlyReason={null} onResume={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} />));
+  expect(host.textContent).toContain(expected);
+  expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
+  expect(localizeUnclassifiedAgentError(message)).toBe(expected);
+  expect(remoteActionErrorI18nKey(message)).toBe('session.tail.modelAccessDenied');
+  expect(describeRemoteError(error)).toBe(expected);
+  expect(humanizeRemoteError(message)).toBe(expected);
+  expect(humanizeOutboxFailureError(error)).toBe(expected);
+  expect(localizeUnclassifiedAgentError('[MODEL_SELECTION_UNAVAILABLE] HTTP 403: Forbidden'))
+    .toBe(i18n.t('session.remoteError.MODEL_SELECTION_UNAVAILABLE'));
+});
+
 const row = (text: string): RemoteMessage => ({ id: 'error', clientId: 'error', sessionId: 's', role: 'error', content: JSON.stringify({ message: text }), toolUseId: null, agentMeta: null, createdAt: '2026-09-23T04:13:00Z' });
 const clickText = (text: string) => {
   const button = [...host.querySelectorAll('button')].find(b => b.textContent === text);

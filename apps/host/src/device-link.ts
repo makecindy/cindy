@@ -108,6 +108,7 @@ import {
   type ReceivedCatalogOutboundOptions,
   type ReceivedShareReadKind,
 } from './device-link/receivedCatalogTransportCore.ts';
+import { companionImportResource } from './assembly/companion-imports.js';
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
@@ -1552,8 +1553,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
   });
-  if (deps.piKernel) {
-    const provider = deps.piKernel;
+  for (const provider of [deps.piKernel, companionImportResource]) {
+    if (!provider) continue;
     resources.register({
       collection: provider.collection,
       async list(context, request) {

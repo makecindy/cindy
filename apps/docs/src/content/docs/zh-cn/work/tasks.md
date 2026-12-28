@@ -54,6 +54,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/ProgressDisclosure.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
@@ -226,6 +228,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ## 合并排队消息
 
 在桌面端本地任务中，打开排队消息的菜单，选择**合并到上一条**。只有相邻消息可以一起发送时才会显示这个选项。对异步提问的补答会单独排队，连续合并也不会跨过补答。
+
+## 收起任务中的长段说明
+
+在桌面端，助手写完一段较长的说明并继续调用工具或回复时，可以点这段文字上方的「收起」，再点「展开全文」原处查看。说明默认展开，最终答复始终可见。如果任务停止时这段文字是唯一的答复，它会恢复显示。
+
+切换任务再回来时，Cindy 会记住收起状态。跳转到这条消息会展开原文。重启应用后，文字默认展开。
 
 ## 回到之前的一轮提问
 

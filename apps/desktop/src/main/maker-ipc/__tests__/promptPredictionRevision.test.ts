@@ -194,6 +194,17 @@ describe('prompt prediction completion revision guard', () => {
     expect(h.requestUtilityText).toHaveBeenCalledTimes(2);
   });
 
+  it('候选链返回不合格输出时不重跑整条链', async () => {
+    h.requestUtilityText.mockResolvedValueOnce({
+      ok: false, reason: 'all_candidates_failed',
+      attempts: [{ status: 'failed', reason: 'request_failed', outputRejected: true }],
+    });
+    const pending = predict();
+    await vi.runAllTimersAsync();
+    expect(h.requestUtilityText).toHaveBeenCalledTimes(1);
+    await expect(pending).resolves.toBeNull();
+  });
+
   it.each([
     { ok: false, reason: 'no_candidate', attempts: [] },
     { ok: false, reason: 'all_candidates_failed', attempts: [{ status: 'failed', reason: 'http_error', httpStatus: 401 }] },

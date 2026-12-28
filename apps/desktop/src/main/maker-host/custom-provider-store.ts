@@ -13,7 +13,6 @@ import type {
   CustomProviderConfig,
   CustomProviderRuntimeConfig,
   OAuthProviderDescriptor,
-  PiReasoningEffort,
   PiModelApi,
   ProviderWireProtocol,
   ProviderRuntimeModelConfig,
@@ -23,7 +22,6 @@ import {
   findReservedOAuthExtraParam,
   isLoopbackProviderUrl,
   isProviderRequestPath,
-  PI_REASONING_EFFORTS,
   PI_MODEL_APIS,
   preservesPiCatalogModels,
 } from '@cindy/model-providers';
@@ -31,6 +29,7 @@ import {
 import { getDbClient } from '../localDb/client/current.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
+import { isReasoningEffortForAgent } from '../../shared/piRuntimeInitialization.js';
 
 export const CUSTOM_PROVIDER_ID_RE = /^[a-z0-9_-]+$/;
 const RESERVED_IDS = new Set(['anthropic', 'openai', 'xai', 'xd', 'cindy']);
@@ -58,20 +57,6 @@ function invalid(message: string): ValidationResult {
   return { ok: false, code: 'INVALID_PARAMS', message };
 }
 
-const CINDY_RUNTIME_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-
-function isPiReasoningEffort(value: unknown): value is PiReasoningEffort {
-  return typeof value === 'string' && (PI_REASONING_EFFORTS as readonly string[]).includes(value);
-}
-
-function isReasoningEffortForAgent(agent: string, value: unknown): boolean {
-  if (agent === 'pi') return isPiReasoningEffort(value);
-  return (
-    typeof value === 'string' &&
-    (CINDY_RUNTIME_REASONING_EFFORTS as readonly string[]).includes(value)
-  );
-}
-
 function isPiModelApi(value: unknown): value is PiModelApi {
   return typeof value === 'string' && (PI_MODEL_APIS as readonly string[]).includes(value);
 }
@@ -94,12 +79,12 @@ function parseStoredReasoningCapability(
   }
   const defaultEffort =
     isReasoningEffortForAgent(agent, model.reasoningDefaultEffort) &&
-    efforts.includes(model.reasoningDefaultEffort as string)
-      ? (model.reasoningDefaultEffort as ProviderRuntimeModelConfig['reasoningDefaultEffort'])
+    efforts.includes(model.reasoningDefaultEffort)
+      ? model.reasoningDefaultEffort
       : undefined;
   return {
     reasoning: true,
-    reasoningEfforts: efforts as NonNullable<ProviderRuntimeModelConfig['reasoningEfforts']>,
+    reasoningEfforts: efforts,
     ...(defaultEffort ? { reasoningDefaultEffort: defaultEffort } : {}),
   };
 }

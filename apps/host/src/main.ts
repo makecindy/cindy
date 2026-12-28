@@ -98,10 +98,10 @@ import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newM
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
-import { resumeHostCompanions } from './ipc-bindings/companion-packages.js';
+import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { restoreServicePath } from './service-path.js';
-import { companionConnectionsProvider, resolveCompanionRuntimeEnvironment } from './agent/companion-connections.js';
+import { resolveCompanionRuntimeEnvironment } from './agent/companion-connections.js';
 import { createHostCompanionStart } from './agent/companion-start.js';
 import { closeImportedConnections } from '../../desktop/src/main/bot-import/connections.js';
 import { disposeBotSkillRuntimeCache } from '../../desktop/src/main/maker-ipc/botSkillRuntimeCache.js';
@@ -2417,7 +2417,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       searchProviders: taskPlugins.searchGhostRuntimeMemories,
       beginWrite: memoryReceipts.beginWrite,
       beginRead: memoryReceipts.beginRead,
-    }), orcaMcp.bridge, companionConnectionsProvider, pluginGateway.provider]);
+    }), orcaMcp.bridge, ...companionMcpProviders, pluginGateway.provider]);
     currentMcpProviders = mcpProviders;
     ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
       assertWritable: () => assertHostIpcWritable(),
@@ -4333,7 +4333,8 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   llamaCppOwner: localModels.current,
   registerWave4OwnerPorts: wave4.registerOwnerPorts,
   registerWave4Window: wave4.registerSessionWindow, bindWave4SignedOutRequest: wave4.bindSignedOutRequest,
-  captureOfficialIm, captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
+  captureOfficialIm, importedImBot: wave4.importedImBot, resumeCompanionImports: () => resumeCompanionInvitations(),
+  captureWave4: wave4.capture, registerWave4Media: wave4.registerMedia,
   captureMaintenance: wiredMaintenance.capture,
   get pluginSkillProjection() {
     const captured = wiredMaintenance.capture();
@@ -4395,12 +4396,8 @@ const hostLearn = learnRuntimeFor(hostAssemblyContext);
 const hostPrFollow = createHostPrFollow(hostAssemblyContext, { scheduler: hostScheduler, isSessionBusy: inputQueue.isTurnRunning, log: hostLog });
 const hostSettingsObservation = settingsObservationRuntimeFor(hostWiringServices, instanceId);
 const hostRegionalIm = imRegionalProductionFor(hostAssemblyContext);
-
-function resumeCompanionInvitations(): void {
-  if (runtime.state !== 'ready' || !account.authenticated || authClosed || hostWriteRefusal()) return;
-  void resumeHostCompanions(profileDir, hostAssemblyContext.companionProfile).catch(error =>
-    companionLog.warn('companion invitation recovery postponed', { error: error instanceof Error ? error.name : typeof error }));
-}
+const resumeCompanionInvitations = createHostCompanionRecovery({ profileDir, profile: () => hostAssemblyContext.companionProfile, servicePath,
+  im: hostRegionalIm, isReady: () => runtime.state === 'ready' && account.authenticated && !authClosed && !hostWriteRefusal() });
 const ipcRoute = createSkillhubHostIpcRoute({
   deletionReplies: true,
   instanceId,
@@ -6572,6 +6569,7 @@ function startDeviceLink(): void {
       agent: await createHostWebSocketAgent(url.href) }),
     local: ({ snapshot }, current) => ({
       ...companionProfilePorts,
+      servicePath,
       listMcpServers: async () => await pluginGateway?.customMcp.listRegistrableCustomMcpServers() ?? [],
       projectIo: createCompanionProjectIo({
         async prepareProject(botId, assertCurrent) {

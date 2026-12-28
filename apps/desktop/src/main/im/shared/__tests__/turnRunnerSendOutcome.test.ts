@@ -10119,6 +10119,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       mocks.buildPermissionCard.mockReturnValue({
         title: 'Approve Bash',
         body: 'Allow Bash?',
+        verbatim: { text: 'ls', full: 'ls' },
         buttons: [{ id: 'allow', label: '允许' }],
       });
       const decideByRequestId = new Map<string, (decision: InteractionDecision) => void>();
@@ -10161,6 +10162,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(stream1.finalize).toHaveBeenCalledWith('');
         decideByRequestId.get('dm-perm-1')!({ kind: 'permission', behavior: 'allow' });
         await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => expect(fakeCards.buildResolvedPermissionCard).toHaveBeenLastCalledWith(
+          expect.objectContaining({ verbatim: { text: 'ls', full: 'ls' } }), expect.any(String),
+        ));
 
         const generatedImage = '/media/generated.png';
         mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
