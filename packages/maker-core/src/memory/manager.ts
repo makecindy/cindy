@@ -123,6 +123,7 @@ export interface SetEnabledResult {
 }
 
 interface PooledEntry {
+  retireMergedSource: () => void;
   scopeKey: string;
   storageDir: string;
   localProject: boolean;
@@ -639,6 +640,7 @@ export class MakerMemoryManager {
 
     const db = this.deps.sqliteFactory(dbPath);
     this.openingStores.set(db, independentScope);
+    let mergedSource = false;
     const store = new MakerMemoryStore({
       storageDir,
       absWorkdir: scopePath,
@@ -650,12 +652,16 @@ export class MakerMemoryManager {
         : this.deps.config ? { config: this.deps.config } : {}),
       scopeCheck: () => {
         checkDirectory();
+        if (mergedSource) throw unknownMemoryScope(storageDir);
         if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
       },
     });
     try {
       await store.init();
       checkDirectory();
+      if (localProject && fs.existsSync(path.join(storageDir, SUBSCOPE_MERGE_RECEIPT))) {
+        throw unknownMemoryScope(storageDir);
+      }
     } catch (e) {
       try {
         db.close();
@@ -665,6 +671,7 @@ export class MakerMemoryManager {
       throw e;
     }
     this.openingStores.delete(db);
+    if (db.open === false) throw new MemoryError('not-ready', 'memory store was closed while opening; retry');
     if (this.deps.ownerScopeKey && this.deps.ownerScopeKey() !== scopeAtEntry) {
       try {
         db.close();
@@ -715,6 +722,7 @@ export class MakerMemoryManager {
     }
     this.stores.delete(storeKey);
     this.stores.set(storeKey, {
+      retireMergedSource: () => { mergedSource = true; },
       scopeKey: scopePath,
       storageDir,
       localProject,
@@ -1032,6 +1040,13 @@ export class MakerMemoryManager {
           `${JSON.stringify({ schemaVersion: 1, mergedInto, mergedAt: new Date().toISOString() })}\n`,
           'utf8',
         );
+        const source = localMemoryPathIdentity(dir);
+        for (const [key, entry] of this.stores) {
+          if (!entry.localProject || localMemoryPathIdentity(entry.storageDir) !== source) continue;
+          entry.retireMergedSource();
+          this.stores.delete(key);
+          entry.db.close();
+        }
         this.logger.info('memory scope merged', { merged });
       } catch (e) {
         this.logger.warn('memory scope merge failed (source kept, will retry next launch)', {
@@ -1039,6 +1054,23 @@ export class MakerMemoryManager {
         });
       }
     }
+  }
+
+  closeStoresUnder(directory: string): void {
+    const locate = (dir: string) => {
+      try { return localMemoryPathIdentity(fsSync.realpathSync.native(dir)); } catch { return localMemoryPathIdentity(path.resolve(dir)); }
+    };
+    const root = locate(directory);
+    const inside = (storageDir: string) => {
+      const relative = path.relative(root, locate(storageDir));
+      return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    };
+    for (const [key, { storageDir, db }] of this.stores) {
+      if (!inside(storageDir)) continue;
+      db.close();
+      this.stores.delete(key);
+    }
+    for (const db of this.openingStores.keys()) if (inside(path.dirname(db.name))) db.close();
   }
 
   hasStore(absWorkdir: string): boolean {

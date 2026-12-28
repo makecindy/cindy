@@ -58,6 +58,29 @@ function trackingSqlite() {
   };
 }
 
+it('closes only the stores inside a folder that is about to be removed', async () => {
+  const opened: Database.Database[] = [];
+  let whileOpening = () => {};
+  const manager = new MakerMemoryManager({
+    basePath: rootA, agents: {}, logger: noopLogger, initialEnabled: true,
+    sqliteFactory: file => { const db = new DatabaseCtor(file); opened.push(db); whileOpening(); return db; },
+    resolveStorageDir: scope => path.join(scope, '.cindy', 'memory'),
+  });
+  const [removed, sibling] = ['companion', 'companion-2'].map(name => path.join(rootB, name, 'workspace'));
+  await manager.getStore(removed!);
+  await manager.getStore(sibling!);
+  manager.closeStoresUnder(path.join(rootB, 'companion'));
+  expect(opened.map(db => db.open)).toEqual([false, true]);
+  expect([manager.hasStore(removed!), manager.hasStore(sibling!)]).toEqual([false, true]);
+
+  whileOpening = () => queueMicrotask(() => manager.closeStoresUnder(path.join(rootB, 'companion')));
+  await expect(manager.getStore(removed!)).rejects.toThrow();
+  expect(opened.map(db => db.open)).toEqual([false, true, false]);
+  whileOpening = () => {};
+  await (await manager.getStore(removed!)).write({ type: 'user', name: 'kept', title: 'Kept', description: 'Kept', body: 'Kept' });
+  manager.dispose();
+});
+
 describe('MakerMemoryManager · owner scope guard (#2341)', () => {
   it.each(['write', 'update', 'delete', 'consolidate', 'resetAll'] as const)(
     'finds an unchanged file restored after %s without reopening the store', async (operation) => {
