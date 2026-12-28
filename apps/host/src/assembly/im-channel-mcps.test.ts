@@ -897,7 +897,7 @@ test('bindHostProfileServices.tools wires live profileHold into imChannels and b
     owner: () => ({ dataOwnerId: 'owner-1', ownerGeneration: 1 }),
     current: () => true,
     getGhost: () => null,
-    getSession: h.ports.getSession,
+    getSession: h.ports.getSession as never,
     confirmations: {} as never,
     t: (k) => k,
     imChannels: {
