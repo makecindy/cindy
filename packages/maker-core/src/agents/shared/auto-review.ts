@@ -1861,7 +1861,7 @@ function runsNestedShell(tokens: string[], depth = 0): boolean {
     const actions = findExecCommands(command);
     if (actions.length === 0) return false;
     return actions.some(({ argv, terminated }) => {
-      if (!terminated) return true;
+      if (!terminated || argv.some((token) => FIND_EXEC_FLAG.test(token))) return true;
       return runsNestedShell(argv, depth + 1);
     });
   }
@@ -2568,27 +2568,22 @@ function directoryChangeTarget(tokens: string[]): { changesDirectory: boolean; t
   return { changesDirectory: true };
 }
 
+const FIND_EXEC_FLAG = /^-(?:exec|ok)(?:dir)?$/i;
+
 function findExecCommands(tokens: string[]): { argv: string[]; dirRelative: boolean; terminated: boolean }[] {
   const out: { argv: string[]; dirRelative: boolean; terminated: boolean }[] = [];
-  const execFlags = new Set(['-exec', '-execdir', '-ok', '-okdir']);
   for (let i = 0; i < tokens.length; i++) {
-    const flag = tokens[i].toLowerCase();
-    if (!execFlags.has(flag)) continue;
-    const rest: string[] = [];
-    let terminated = false;
-    let j = i + 1;
-    for (; j < tokens.length; j++) {
-      const tok = tokens[j];
-      if (tok === ';' || tok === '\\;' || tok === '+') {
-        terminated = true;
-        break;
-      }
-      rest.push(tok);
-    }
-    if (rest.length > 0) {
-      out.push({ argv: rest, dirRelative: flag === '-execdir' || flag === '-okdir', terminated });
-    }
-    i = j;
+    if (!FIND_EXEC_FLAG.test(tokens[i])) continue;
+    let end = i + 1;
+    while (end < tokens.length && !/^(?:\\?;|\+)$/.test(tokens[end])) end++;
+    const terminated = end < tokens.length;
+    const starts = [i];
+    for (let j = i + 1; j < end; j++) if (FIND_EXEC_FLAG.test(tokens[j])) starts.push(j);
+    starts.forEach((start, index) => {
+      const argv = tokens.slice(start + 1, index === 0 ? end : starts[index + 1] ?? end);
+      if (argv.length > 0) out.push({ argv, dirRelative: /dir$/i.test(tokens[start]), terminated });
+    });
+    i = end;
   }
   return out;
 }

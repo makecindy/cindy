@@ -224,6 +224,15 @@ describe('shell quoted text', () => {
     expect(classifyShellCommand(command, roots)).not.toBe('auto-approve');
   });
 
+  it.each([
+    S`find . -exec echo hi "$S" -exec rm -rf ~ \;`,
+    S`find . -exec echo hi "$S" -exec grep x {} "$S" -okdir rm -rf ~ \;`,
+    S`find . -exec echo hi -exec rm -rf ~ \;`,
+  ])('checks every action when an earlier find action has no clear end in %s', (command) => {
+    expect(deleteReason(command)).toBeDefined();
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
+
   it('scans a long sequence of find actions in one pass', () => {
     const command = `find . ${Array.from({ length: 40_000 }, () => '-exec grep -e x {} \\;').join(' ')}`;
     const check = () => classifyShellCommand(command, roots);
