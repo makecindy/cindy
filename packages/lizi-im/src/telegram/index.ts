@@ -1029,8 +1029,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         throw err;
       }
 
-      assertLive();
-      this.recordOwnEcho(userId, chunk, sent);
+      let canEcho = true;
+      try {
+        assertLive();
+      } catch {
+        canEcho = false;
+      }
+      if (canEcho) this.recordOwnEcho(userId, chunk, sent);
       messageIds.push(encodeMessageId(String(sent.chat.id), String(sent.message_id)));
       modes.push(chunkMode);
     }
@@ -1182,8 +1187,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         : {}),
       ...(opts.isAnonymous !== undefined ? { is_anonymous: opts.isAnonymous } : {}),
     }, assertLive);
-    assertLive();
-    this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
+    let canEcho = true;
+    try {
+      assertLive();
+    } catch {
+      canEcho = false;
+    }
+    if (canEcho) this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
     return {
       messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)),
       ...(sent.poll?.id ? { pollId: String(sent.poll.id) } : {}),
@@ -1504,6 +1514,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const spec = TELEGRAM_OUTBOUND_MEDIA[input.kind];
     if (!spec) throw new Error(`unsupported telegram media kind: ${String(input.kind)}`);
     const api = this.requireApi();
+    const assertLive = this.captureOutboundGuard(input.assertCurrent);
     const target = this.targetOf(userId);
     const caption = input.caption?.trim() ?? '';
     const captionAllowed = input.kind !== 'sticker' && input.kind !== 'video_note';
@@ -1535,28 +1546,25 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         input.absPath,
         path.basename(input.absPath),
         input.kind,
-        input.assertCurrent,
+        assertLive,
         input.expectedFileIdentity,
       );
     } else {
       const source = input.url?.trim() || input.fileId?.trim();
       if (!source) throw new Error('NO_SOURCE');
-      input.assertCurrent?.();
       sent = await this.callSend<TgMessage>(spec.method, {
         ...target,
         ...reply,
         ...(input.disableNotification ? { disable_notification: true } : {}),
         [spec.field]: source,
         ...(caption && captionAllowed ? { caption } : {}),
-      });
+      }, assertLive);
     }
     let canEcho = true;
-    if (input.assertCurrent) {
-      try {
-        input.assertCurrent();
-      } catch {
-        canEcho = false;
-      }
+    try {
+      assertLive();
+    } catch {
+      canEcho = false;
     }
     if (canEcho) this.recordOwnEcho(userId, caption, sent, [echoName]);
     return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };

@@ -4335,6 +4335,62 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     });
     expect(delivered.messageId).toBeTruthy();
     expect(api.calls.length).toBe(callsBeforePostHold + 1);
+
+    let revokedDuringBackoff = false;
+    let photoRetryAttempts = 0;
+    const originalCall = api.call.bind(api);
+    api.call = (async (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => {
+      if (method === 'sendPhoto') {
+        photoRetryAttempts += 1;
+        if (photoRetryAttempts === 1) {
+          throw new TelegramApiError('sendPhoto', 429, 'Too Many Requests: retry after 5', 5);
+        }
+      }
+      return originalCall(method, params, signal);
+    }) as FakeApi['call'];
+    vi.useFakeTimers();
+    try {
+      const pending = im.sendMedia('111', {
+        kind: 'photo',
+        url: 'https://example.com/pic.png',
+        assertCurrent: () => {
+          if (revokedDuringBackoff) throw new Error('HOST_HOLD');
+        },
+      });
+      const rejected = expect(pending).rejects.toThrow('HOST_HOLD');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(photoRetryAttempts).toBe(1);
+      revokedDuringBackoff = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      expect(photoRetryAttempts).toBe(1);
+    } finally {
+      api.call = originalCall;
+      vi.useRealTimers();
+    }
+
+    const callsBeforeTextHold = api.calls.length;
+    const assertAfterText = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error('HOST_HOLD');
+    });
+    const deliveredText = await im.sendOutboundMarkdown('111', 'hello after hold', {
+      format: 'plain',
+      assertCurrent: assertAfterText,
+    });
+    expect(deliveredText.messageId).toBeTruthy();
+    expect(api.calls.length).toBe(callsBeforeTextHold + 1);
+
+    const callsBeforePollHold = api.calls.length;
+    const assertAfterPoll = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error('HOST_HOLD');
+    });
+    const deliveredPoll = await im.sendOutboundPoll('111', {
+      question: 'Lunch?',
+      options: ['A', 'B'],
+      assertCurrent: assertAfterPoll,
+    });
+    expect(deliveredPoll.messageId).toBeTruthy();
+    expect(api.calls.length).toBe(callsBeforePollHold + 1);
   });
 
   it('downloadFile: getFile + 直链下载落盘, 同名自动加序号, 超限拒绝', async () => {
