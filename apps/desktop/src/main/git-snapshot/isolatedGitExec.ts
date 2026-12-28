@@ -14,6 +14,7 @@ import {
 } from '../worktree/gitExec';
 
 const FILTER_DRIVER_CONFIG_KEY = /^filter\.(.*)\.(clean|smudge|process|required)$/is;
+const COMMAND_ONLY_GIT_CONFIG_ENV = ['GIT_CONFIG'] as const;
 let emptyHooksDirPath: string | null = null;
 let emptyHooksDirPending: Promise<string> | null = null;
 let emptyHooksDirExitRegistered = false;
@@ -140,6 +141,13 @@ function withDisabledExternalDiffHelpers(args: readonly string[]): string[] {
   return ['diff', ...extra, ...args.slice(1)];
 }
 
+function withoutCommandOnlyGitConfigEnv(opts?: GitExecOpts): GitExecOpts {
+  const unsetEnv = opts?.unsetEnv
+    ? [...new Set([...opts.unsetEnv, ...COMMAND_ONLY_GIT_CONFIG_ENV])]
+    : [...COMMAND_ONLY_GIT_CONFIG_ENV];
+  return { ...opts, unsetEnv };
+}
+
 async function discoveredDriverIsolationArgs(
   isolation: readonly string[],
   cwd: string,
@@ -150,7 +158,7 @@ async function discoveredDriverIsolationArgs(
     ({ stdout } = await gitExec(
       [...isolation, 'config', '--null', '--name-only', '--list'],
       cwd,
-      opts,
+      withoutCommandOnlyGitConfigEnv(opts),
     ));
   } catch (cause) {
     operationCheckpoint();
@@ -238,7 +246,11 @@ export async function readConfiguredFilterDrivers(
   ];
   let stdout: string;
   try {
-    ({ stdout } = await gitExec([...baseArgs, 'config', '--null', '--list'], cwd, opts));
+    ({ stdout } = await gitExec(
+      [...baseArgs, 'config', '--null', '--list'],
+      cwd,
+      withoutCommandOnlyGitConfigEnv(opts),
+    ));
   } catch (cause) {
     operationCheckpoint();
     if (isBudgetOrAbortCause(cause, opts?.signal)) {
@@ -262,7 +274,7 @@ export async function isolatedGitExec(
   const isolation = snapshotGitIsolationArgs(hooksPath);
   const command = withDisabledExternalDiffHelpers(args);
   if (command[0] === 'config') {
-    return gitExec([...isolation, ...command], cwd, opts);
+    return gitExec([...isolation, ...command], cwd, withoutCommandOnlyGitConfigEnv(opts));
   }
   if (!cwd) {
     throw new SnapshotGitIsolationError(

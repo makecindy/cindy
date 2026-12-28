@@ -315,6 +315,22 @@ describe('isolatedGitExec', () => {
     expect(args.slice(-3)).toEqual(['config', '--null', '--list']);
     expect(args).not.toContain('filter.lfs.clean=');
     expect(args).not.toContain('filter.lfs.smudge=');
+    expect(gitExecMock.mock.calls[0][2]).toMatchObject({ unsetEnv: ['GIT_CONFIG'] });
+  });
+
+  it('strips command-only GIT_CONFIG for driver discovery, filter reads, and direct config queries', async () => {
+    await isolatedGitExec(['status', '--porcelain=v1'], '/repo', { unsetEnv: ['CUSTOM_VAR'] });
+    expect(gitExecMock.mock.calls[0][2]).toMatchObject({ unsetEnv: ['CUSTOM_VAR', 'GIT_CONFIG'] });
+    expect(gitExecMock.mock.calls[1][2]).toEqual({ unsetEnv: ['CUSTOM_VAR'] });
+
+    gitExecMock.mockClear();
+    await isolatedGitExec(['config', '--includes', '--null', '--get', 'core.attributesFile'], '/repo');
+    expect(gitExecMock).toHaveBeenCalledTimes(1);
+    expect(gitExecMock.mock.calls[0][2]).toMatchObject({ unsetEnv: ['GIT_CONFIG'] });
+
+    gitExecMock.mockClear();
+    await readConfiguredFilterDrivers('/repo', { unsetEnv: ['GIT_CONFIG', 'OTHER_VAR'] });
+    expect(gitExecMock.mock.calls[0][2]).toMatchObject({ unsetEnv: ['GIT_CONFIG', 'OTHER_VAR'] });
   });
 
   it('cleans up the empty hooks temp directory and recreates it if removed', async () => {

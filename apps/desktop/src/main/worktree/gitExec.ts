@@ -116,6 +116,7 @@ export interface GitExecOpts {
   repairSafeDirectory?: boolean;
   avoidMacGitInstallPrompt?: boolean;
   extraEnv?: Record<string, string>;
+  unsetEnv?: readonly string[];
   timeoutMs?: number;
   idleTimeoutMs?: number;
   deadlineAtMs?: number;
@@ -308,13 +309,34 @@ function execDetachedGit(
   return child;
 }
 
+function buildGitEnv(
+  extraEnv?: Record<string, string>,
+  unsetEnv?: readonly string[],
+): NodeJS.ProcessEnv | undefined {
+  if (!extraEnv && (!unsetEnv || unsetEnv.length === 0)) return undefined;
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extraEnv };
+  if (unsetEnv && unsetEnv.length > 0) {
+    if (process.platform === 'win32') {
+      const removed = new Set(unsetEnv.map((key) => key.toLowerCase()));
+      for (const key of Object.keys(env)) {
+        if (removed.has(key.toLowerCase())) delete env[key];
+      }
+    } else {
+      for (const key of unsetEnv) {
+        delete env[key];
+      }
+    }
+  }
+  return env;
+}
+
 async function execFileOnce(
   args: readonly string[],
   cwd?: string,
   opts?: GitExecOpts,
   isVersionProbe = false,
 ): Promise<GitExecResult> {
-  const env = opts?.extraEnv ? { ...process.env, ...opts.extraEnv } : undefined;
+  const env = buildGitEnv(opts?.extraEnv, opts?.unsetEnv);
   if (process.platform !== 'darwin' || !opts?.avoidMacGitInstallPrompt) {
     return execSelectedGit('git', args, cwd, env, opts, isVersionProbe);
   }

@@ -864,6 +864,86 @@ describe('executeCodexFileRestorePlan', () => {
     expect(await head()).toBe(currentHead);
   }, REAL_GIT_TEST_TIMEOUT_MS);
 
+  it('ignores inherited GIT_CONFIG when discovering active filters and drivers during restore', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-git-config-env-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write("ENC:" + fs.readFileSync(0, "utf8"));\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0, "utf8").replace(/^ENC:/, ""));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', 'filter.enc.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', 'filter.enc.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+
+      await writeFile('.gitattributes', '*.dat filter=enc\n');
+      await writeFile('secret.dat', 'original asset\n');
+      await writeFile('plain.txt', 'plain base\n');
+      await commitAll('seed filtered asset');
+      expect(await gitStdout(['show', 'HEAD:secret.dat'])).toBe('ENC:original asset\n');
+      expect(await readFile('secret.dat')).toBe('original asset\n');
+
+      const baselineCommit = await shadowSavepoint('turn-start');
+      await writeFile('secret.dat', 'edited asset\n');
+      const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+      const currentHead = await head();
+      const indexBefore = await gitStdout(['ls-files', '--stage', '-z']);
+      const commitThreadRollback = vi.fn();
+
+      const altConfig = path.join(probeDir, 'override.gitconfig');
+      await fs.writeFile(altConfig, '[filter "enc"]\n\tclean =\n\tsmudge =\n', 'utf8');
+      vi.stubEnv('GIT_CONFIG', altConfig);
+      try {
+        await expect(executeCodexFileRestorePlanWithThreadRollback(
+          buildPlan([{ commit: afterEdit, baselineCommit }], currentHead), SESSION,
+          { commitThreadRollback },
+        )).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED', message: expect.stringContaining('filter=enc') });
+
+        expect(commitThreadRollback).not.toHaveBeenCalled();
+        expect(await readFile('secret.dat')).toBe('edited asset\n');
+        expect(await gitStdout(['ls-files', '--stage', '-z'])).toBe(indexBefore);
+        expect(await head()).toBe(currentHead);
+
+        const pwnMarker = path.join(probeDir, 'hostile-driver.flag');
+        const probeScript = path.join(probeDir, 'probe.cjs');
+        await fs.writeFile(
+          probeScript,
+          `require('node:fs').writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned');\nprocess.exit(99);\n`,
+          'utf8',
+        );
+        const pwnCmd = `"${nodeBin}" "${probeScript.replace(/\\/g, '/')}"`;
+        await gitExec(['config', 'filter.evil.process', pwnCmd], repoPath, { unsetEnv: ['GIT_CONFIG'] });
+        await gitExec(['config', 'filter.evil.clean', pwnCmd], repoPath, { unsetEnv: ['GIT_CONFIG'] });
+        await gitExec(['config', 'filter.evil.smudge', pwnCmd], repoPath, { unsetEnv: ['GIT_CONFIG'] });
+        await gitExec(['config', 'filter.evil.required', 'true'], repoPath, { unsetEnv: ['GIT_CONFIG'] });
+        await fs.writeFile(await gitInternalPath('info/attributes'), '*.bin filter=evil\n', 'utf8');
+        await writeFile('other.bin', 'hostile filter input\n');
+
+        const plainBaseline = await shadowSavepoint('plain-turn-start');
+        await writeFile('plain.txt', 'plain edited\n');
+        const plainAfterEdit = await shadowSavepoint('plain-after-edit', { baselineCommit: plainBaseline });
+        const plainResult = await executeCodexFileRestorePlan(
+          buildPlan([{ commit: plainAfterEdit, baselineCommit: plainBaseline }], currentHead),
+          { createRollbackId: () => 'rb-git-config-env-plain' },
+        );
+        expect(plainResult?.restoredFiles).toEqual(['plain.txt']);
+        expect(await readFile('plain.txt')).toBe('plain base\n');
+        await expect(fs.access(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
   it('isolates hostile smudge/process filters and diff drivers during file restore and compensation', async () => {
     await writeFile('other.bin', 'tracked unrelated\n');
     const { plan } = await seedTurnFixture();

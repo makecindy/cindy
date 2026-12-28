@@ -177,7 +177,7 @@ async function assertStableConfigIncludes(
   try {
     ({ stdout } = await gitExec([
       'config', '--includes', '--null', '--show-origin', '--type=path', '--get-regexp', '^include(if\\..*)?\\.path$',
-    ], repoRoot));
+    ], repoRoot, { unsetEnv: ['GIT_CONFIG'] }));
   } catch (error) {
     if (isMissingGitConfig(error)) return;
     throw error;
@@ -222,7 +222,7 @@ async function assertStableFilterAttributes(
   try {
     ({ stdout } = await gitExec([
       'config', '--includes', '--null', '--type=path', '--get', 'core.attributesFile',
-    ], repoRoot));
+    ], repoRoot, { unsetEnv: ['GIT_CONFIG'] }));
   } catch (error) {
     if (!isMissingGitConfig(error)) throw error;
   }
