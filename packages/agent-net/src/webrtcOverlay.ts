@@ -687,7 +687,7 @@ export class AgentNetWebRtcOverlay {
         clearTimeout(peer.retryTimer);
         peer.retryTimer = null;
       }
-      if (peer.failures === 0 && peer.slowerFailures === 0 && peer.runtimeFailures === 0) {
+      if (peer.failures === 0 && peer.slowerFailures === 0) {
         peer.retryAt = null;
       }
       if (peer.attempt) {
@@ -709,22 +709,16 @@ export class AgentNetWebRtcOverlay {
       !peer.relayPreferred &&
       !peer.port.isRelayPreferred?.() &&
       !peer.port.isDirectUdp?.() &&
-      !peer.attempt &&
-      !peer.retryTimer
+      !peer.attempt
     ) {
       const graceRemaining = peer.directUdpGraceUntil === null
         ? 0
         : Math.max(0, Math.ceil(peer.directUdpGraceUntil - this.now()));
       if (graceRemaining > 0) {
-        const remaining = peer.retryAt !== null
-          ? Math.max(0, Math.ceil(peer.retryAt - this.now()))
-          : peer.failures > 0
-            ? this.computeFailureRetryDelayMs(peer.failures, '')
-            : 0;
-        this.scheduleRetry(peer, Math.max(graceRemaining, remaining));
+        this.resumeOffer(peer, this.waitsOnRuntimeOnly(peer) ? 'runtime-recovery' : 'control');
         return;
       }
-      this.resumeOffer(peer);
+      if (!peer.retryTimer) this.resumeOffer(peer);
     }
   }
 
@@ -909,6 +903,10 @@ export class AgentNetWebRtcOverlay {
       : Math.max(0, Math.ceil(peer.directUdpGraceUntil - this.now()));
     const remaining = Math.max(retryRemaining, graceRemaining);
     if (remaining > 0) {
+      if (source === 'runtime-recovery' && this.waitsOnRuntimeOnly(peer) && peer.retryTimer) {
+        clearTimeout(peer.retryTimer);
+        peer.retryTimer = null;
+      }
       this.scheduleRetry(peer, remaining);
       return;
     }
