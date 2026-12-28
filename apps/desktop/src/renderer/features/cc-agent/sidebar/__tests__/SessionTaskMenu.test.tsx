@@ -1004,7 +1004,10 @@ it('opens a new side chat for local and remote tasks and suppresses duplicate cl
   render(<Harness />);
   openMenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
-  await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith(session.id, { deviceId: null }));
+  await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith(session.id, {
+    deviceId: null,
+    parentSession: session,
+  }));
 
   openMenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
@@ -1022,7 +1025,10 @@ it('opens a new side chat for local and remote tasks and suppresses duplicate cl
   render(<Harness target={remoteTask} />);
   openMenu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'sideChat' }));
-  await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith('remote-task', { deviceId: 'device-b' }));
+  await waitFor(() => expect(state.openSideChatTab).toHaveBeenCalledWith('remote-task', {
+    deviceId: 'device-b',
+    parentSession: remoteTask,
+  }));
 });
 
 it('hides sideChat when unsupported and disables it when writes are blocked', () => {

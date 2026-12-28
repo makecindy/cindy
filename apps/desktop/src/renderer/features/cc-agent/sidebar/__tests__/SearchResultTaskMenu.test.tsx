@@ -52,6 +52,11 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
   toastError: vi.fn(),
+  openSideChatTab: vi.fn(async () => true),
+}));
+
+vi.mock('@/features/right-sidebar/lib/openSideChatTab', () => ({
+  openSideChatTab: mocks.openSideChatTab,
 }));
 
 vi.mock('@/lib/conversationSearchService', () => ({
@@ -196,6 +201,7 @@ beforeEach(() => {
   mocks.deviceLinkInvoke.mockResolvedValue(null);
   mocks.deviceLinkOpenLink.mockResolvedValue(undefined);
   mocks.deviceLinkCloseLink.mockResolvedValue(undefined);
+  mocks.openSideChatTab.mockResolvedValue(true);
   mocks.openSessionInNewWindow.mockResolvedValue(undefined);
   mocks.openSessionInNewWindowIfDroppedOutside.mockResolvedValue(false);
   mocks.beginSessionDragPreview.mockResolvedValue(undefined);
@@ -295,6 +301,41 @@ describe('SearchResultTaskMenu', () => {
     ]);
     expect(onSelect).not.toHaveBeenCalled();
     expect(mocks.worktreeRemovalPreview).toHaveBeenCalledWith('task-1');
+  });
+
+  it('passes hydrated remote parent metadata to side chat for an uncached remote search hit', async () => {
+    const item = makeResult({
+      id: 'same-id',
+      title: 'Deploy remote search task',
+      deviceLinkDeviceId: 'dev-remote',
+      deviceLinkDeviceName: 'Studio',
+    });
+    const remoteParent = {
+      ...buildFallbackSessionFromSearchSummary(item.session, 'connected'),
+      id: item.session.id,
+      source: 'desktop',
+      status: 'active',
+    } as Session;
+    mocks.deviceLinkInvoke.mockResolvedValue(remoteParent);
+    renderSearchResults({ results: [item], remoteStatuses: { 'dev-remote': 'connected' } });
+
+    const row = document.querySelector('[data-session-id="same-id"]') as HTMLElement;
+    fireEvent.contextMenu(row, { clientX: 45, clientY: 75 });
+    await waitFor(() => expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith(
+      'dev-remote', 'local-db:sessions:get', ['same-id'],
+    ));
+    const sideChat = await screen.findByRole('menuitem', { name: 'sideChat' });
+    await waitFor(() => expect(sideChat.getAttribute('data-disabled')).not.toBe('true'));
+    fireEvent.click(sideChat);
+
+    await waitFor(() => expect(mocks.openSideChatTab).toHaveBeenCalledWith('same-id', {
+      deviceId: 'dev-remote',
+      parentSession: expect.objectContaining({
+        id: 'same-id',
+        status: 'active',
+        deviceLinkDeviceId: 'dev-remote',
+      }),
+    }));
   });
 
   it('excludes companion canonical and history private chats while allowing companion channel tasks', async () => {

@@ -75,8 +75,7 @@ function makerApiForSideChatOrigin(deviceId: string | null) {
 
 function resolveLocalParentSession(sessionId: string, deviceId: string | null): Session | null {
   if (deviceId) {
-    const remote = remoteProjectsStore.getDeviceSessions?.(deviceId)?.find(row => row.id === sessionId);
-    if (remote) return remote;
+    return remoteProjectsStore.getDeviceSessions?.(deviceId)?.find(row => row.id === sessionId) ?? null;
   }
   return sessionsStore.findById?.(sessionId) ?? null;
 }
@@ -399,6 +398,7 @@ export async function openSideChatTab(
     quote?: string;
     placement?: SideChatTabPlacement;
     deviceId?: string | null;
+    parentSession?: Session;
   } = {},
 ): Promise<boolean> {
   const deviceId = options.deviceId !== undefined
@@ -408,10 +408,18 @@ export async function openSideChatTab(
     toast.info(i18n.t('chat.sideChat.sharedTaskUnavailable'));
     return false;
   }
+  const knownDeviceId = getStickySessionDeviceId(sessionId);
+  if (options.deviceId !== undefined && knownDeviceId !== undefined && knownDeviceId !== deviceId) {
+    toast.info(i18n.t('chat.sideChat.failed'));
+    return false;
+  }
   if (deviceId) {
     remoteProjectsStore.pinSessionOrigin(deviceId, sessionId);
   }
-  const parentSession = resolveLocalParentSession(sessionId, deviceId);
+  const parentSession = options.parentSession?.id === sessionId
+    && (options.parentSession.deviceLinkDeviceId ?? null) === deviceId
+    ? options.parentSession
+    : resolveLocalParentSession(sessionId, deviceId);
   if (parentSession) {
     const unavailableKey = sideChatUnavailableKey(parentSession, deviceId);
     if (unavailableKey) {

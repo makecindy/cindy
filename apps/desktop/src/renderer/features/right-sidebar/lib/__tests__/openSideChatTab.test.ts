@@ -33,7 +33,7 @@ vi.mock('@/lib/makerTransport', () => ({
   makerApiForSticky: () => ({ createSideChat: mocks.untrackedCreate ?? mocks.create, listSideChats: mocks.list }),
   makerApiForDevice: () => ({ createSideChat: mocks.createRemote, listSideChats: mocks.list }),
 }));
-vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device }));
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device ?? undefined }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: mocks.patch, getDeviceName: () => 'Host' } }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: (id: string) => mocks.findSession(id) } }));
 vi.mock('@/features/bots/botStore', () => ({ getBotProfiles: () => mocks.botProfiles }));
@@ -1021,19 +1021,40 @@ describe('side chat task entry', () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it('creates and retries on the explicitly selected local origin when a remote task has the same ID', async () => {
+  it('rejects an explicit local parent when the same ID is already assigned to a remote origin', async () => {
     mocks.device = 'dev-remote';
+    const localParent = { id: 'same-id', status: 'active', source: 'desktop' } as unknown as Session;
+    expect(await openSideChatTab('same-id', { deviceId: null, parentSession: localParent })).toBe(false);
+    expect(mocks.info).toHaveBeenCalledWith('chat.sideChat.failed');
+    expect(mocks.add).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.createRemote).not.toHaveBeenCalled();
+  });
+
+  it('validates an uncached remote parent from the selected device instead of a same-ID local task', async () => {
+    const localParent = { id: 'same-id', status: 'archived', source: 'desktop' } as unknown as Session;
+    const remoteParent = {
+      id: 'same-id', status: 'active', source: 'desktop', deviceLinkDeviceId: 'dev-remote',
+    } as unknown as Session;
+    mocks.findSession.mockReturnValue(localParent);
+
+    expect(await openSideChatTab('same-id', { deviceId: 'dev-remote', parentSession: remoteParent })).toBe(true);
+    expect(mocks.info).not.toHaveBeenCalled();
+    expect(mocks.pin).toHaveBeenCalledWith('dev-remote', 'same-id');
+    expect(mocks.createRemote).toHaveBeenCalledWith('same-id');
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('creates and retries on the explicitly selected local origin when there is no origin conflict', async () => {
     let failLocalCreation!: (error: Error) => void;
     mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failLocalCreation = reject; }));
-
-    expect(await openSideChatTab('same-id', { deviceId: null, prompt: 'keep for retry' })).toBe(true);
+    expect(await openSideChatTab('local-parent', { deviceId: null, prompt: 'keep for retry' })).toBe(true);
     mocks.draftHasContent.mockReturnValue(true);
-    expect(mocks.create).toHaveBeenCalledWith('same-id');
-    expect(mocks.createRemote).not.toHaveBeenCalled();
-    failLocalCreation(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    expect(mocks.create).toHaveBeenCalledWith('local-parent');
 
+    failLocalCreation(new Error('[NO_PRIOR_ASSISTANT] wait'));
     await vi.waitFor(() => expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'failed', deviceId: null }));
-    expect(retryPendingSideChatCreation('same-id', 'tab-0')).toBe(true);
+    expect(retryPendingSideChatCreation('local-parent', 'tab-0')).toBe(true);
     await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
     expect(mocks.createRemote).not.toHaveBeenCalled();
   });
