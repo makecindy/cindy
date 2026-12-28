@@ -45,6 +45,7 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../de
 import { captureRegionalLive, regionalLiveOperations } from '../im-teammate-sources.js';
 import type { ImportedImBotPorts } from '../../../../desktop/src/main/bot-import/imBotConnectionsCore.js';
 import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
+import type { HostLiveTeammateCleanup } from '../companionImCleanupCore.js';
 import { createHostImSources } from '../im-host-sources.js';
 import { captureImOwnerDatabase } from '../im-personal-sources.js';
 import { createOfficialHookSettingsAdapter } from '../official-hook-settings.js';
@@ -223,6 +224,7 @@ interface OwnerPorts extends DeviceInputs {
   admission(): Lease | null;
   signedOut?: () => Promise<AccountInputs>;
   captureDocument(req: Request, lease: { assertCurrent(): void }): RequestDocumentScope | null;
+  sweepDeletedConnections?: (assertCurrent: () => void) => Promise<ReadonlySet<string>>;
 }
 
 const IMPORT_TURN_MS = 30_000;
@@ -1153,6 +1155,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   const publishing = new WeakMap<Wave4Scope, () => () => void>();
   const rollbackable = new WeakMap<Wave4Scope, () => void>();
   let teammate: Team | undefined;
+  let skippedDeleted: ReadonlySet<string> = new Set();
   const registrations = new Map<string, { runId: number; grant: Wave4Scope; term: RegionalTerm }>();
   let bound: RegionalTerm | undefined, draining: Promise<void> | undefined;
   function drainRegional(): Promise<void> {
@@ -1164,6 +1167,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       await old?.stopBotImConnections();
       for (const result of results) if (result.status === 'rejected') throw result.reason;
       teammate = started = im = bound = undefined;
+      skippedDeleted = new Set();
     }).finally(() => { draining = undefined; });
   }
   function captureTerm(term = native.regional?.captureTerm?.()) {
@@ -1228,11 +1232,16 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   async function startTeam(term: RegionalTerm, input: RegionalTeamInputs) {
     const startup = { term, input, failure: undefined as Error | undefined };
     const instance = ensureTeam(startup);
-    started ??= instance.startBotImConnections();
+    started ??= (async () => {
+      const skipped = await ports.sweepDeletedConnections?.(() => { writer(); term.assertCurrent(); }) ?? new Set<string>();
+      skippedDeleted = skipped;
+      await instance.startBotImConnections(skipped);
+    })().catch(error => { started = undefined; throw error; });
     await started;
     term.assertCurrent();
     if (startup.failure) throw startup.failure;
     for (const row of listBotImConnections()) {
+      if (skippedDeleted.has(row.id)) continue;
       if (instance.live(row.id)?.kind !== row.channel) throw Error('IM_CONNECTION_MISSING ' + row.channel + ' ' + row.id);
     }
   }
@@ -1605,7 +1614,21 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
     return null;
   }
-  return { bind, teammateView, importedImBot, startTeam, retireDocument: collaboration.retireDocument, async close() {
+  function teammateCleanup(): HostLiveTeammateCleanup | null {
+    const instance = teammate;
+    if (!instance) return null;
+    return {
+      live: id => instance.live(id),
+      release: (id, transport, bestEffort) => instance.release(id, transport, bestEffort),
+      broadcast: () => instance.broadcast(),
+      removeWechatCompanionBinding: (update, isCurrent) => instance.removeWechatCompanionBinding(update, isCurrent),
+      ...(native.regional ? {
+        switchPersonalReplyTarget: (channel, commit, options) =>
+          native.regional!.personal.channel.switchReplyTarget(channel, commit, options),
+      } : {}),
+    };
+  }
+  return { bind, teammateView, importedImBot, teammateCleanup, startTeam, retireDocument: collaboration.retireDocument, async close() {
     collaboration.close();
     android?.retire();
     team?.retire();
@@ -2621,6 +2644,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       capture,
       registerOwnerPorts,
       importedImBot: (check: () => void) => (mounted() ?? retired()).importedImBot(check),
+      teammateCleanup: () => mounted()?.teammateCleanup() ?? null,
       publication: () => (third ? third.publication : null),
       contribution: () => (third ? third.contribution : null),
       reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
@@ -2769,6 +2793,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
     importedImBot(check: () => void) { return (active ?? retired()).importedImBot(check); },
+    teammateCleanup() { return active?.teammateCleanup() ?? null; },
     reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
       if (!active) retired();
       return active.reconcileMarketRemovals(options);
