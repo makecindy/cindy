@@ -1,4 +1,4 @@
-import { ACCEPTED_ATTACHMENT_REPLAY } from '../../desktop/src/main/maker-ipc/attachmentReplay.js';
+import { ACCEPTED_ATTACHMENT_REPLAY, acceptedAttachmentReplay } from '../../desktop/src/main/maker-ipc/attachmentReplay.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { describeSafeWin32Error } from '../../desktop/src/main/utils/win32NativeProbe.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -6,7 +6,9 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { isAttachmentOssRef, isPeerAttachmentRef } from '@cindy/device-link';
+import { isAttachmentOssRef, isPeerAttachmentRef, type AttachmentIntegrity } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
+import type { RemoteAttachment } from '../../desktop/src/main/device-link/remoteAttachmentCore.js';
 import { createAttachmentNormalizer, type AttachmentNormalizerIO } from '../../desktop/src/main/maker-ipc/normalizeAttachments.js';
 import { buildMakerUserMessage, type AgentInputQueuedMessage } from '../../desktop/src/shared/agentInputQueue.js';
 import { createImageCacheStore } from '../../desktop/src/main/imageCacheStore.js';
@@ -14,11 +16,18 @@ import * as ledger from '../../desktop/src/main/cindy-media/ledger.js';
 import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { createIpcError } from '../../desktop/src/shared/ipc-errors.js';
+import {
+  assertRemoteAttachmentWithinLimit, authorizeRemoteAttachmentCaller, createRemoteAttachmentDestinationGuard,
+  isPreservedHostAttachmentIpcError, parseHostRemoteAttachmentRef, resolveAttachmentTransfer,
+  throwRemoteAttachmentTransferError, type HostRemoteAttachmentBinding, type HostRemoteAttachmentPort,
+  type HostRemoteAttachmentTransfer,
+} from './agent/remoteAttachmentsCore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 
 const log = createLogger('host-attachments');
 const processOwner = { instanceId: randomUUID(), processId: process.pid };
-const unsupportedRemote = () => throwIpcError('UNSUPPORTED_CAPABILITY',
+const unsupportedRemote = (): never => throwIpcError('UNSUPPORTED_CAPABILITY',
   'Remote attachments require the shared relay transfer service, which Host has not connected yet');
 
 export function createHostAttachments(deps: {
@@ -29,18 +38,72 @@ export function createHostAttachments(deps: {
   blobStore?: typeof hostBlobStore;
   ingest?: typeof hostMediaIngest;
   journal?: typeof hostMediaJournal;
+  mediaTransfer?: HostRemoteAttachmentTransfer;
+  remoteAttachments?: HostRemoteAttachmentPort;
 }) {
   const blobs = deps.blobStore ?? hostBlobStore;
   const images = deps.imageCacheStore ?? createImageCacheStore(getUserDataDir);
   const ingest = deps.ingest ?? hostMediaIngest;
   const journal = deps.journal ?? hostMediaJournal;
-  const operations = new AsyncLocalStorage<{ owner: CurrentDbClientSnapshot; check(): void; error?: unknown }>();
+  const remotePort: HostRemoteAttachmentPort | undefined = deps.remoteAttachments
+    ?? (deps.mediaTransfer ? { transfer: deps.mediaTransfer } : undefined);
+  const isRemoteRef = (value: string): boolean => isAttachmentOssRef(value) || isPeerAttachmentRef(value);
+  const operations = new AsyncLocalStorage<{
+    owner: CurrentDbClientSnapshot;
+    caller: DeviceLinkInvokeContext | null;
+    signal?: AbortSignal;
+    check(): void;
+    checkCaller?: () => void;
+    remoteTransferAttempted?: boolean;
+    error?: unknown;
+  }>();
+
+  const ensureCallerAuthorized = (operation: NonNullable<ReturnType<typeof operations.getStore>>) => {
+    if (!operation.checkCaller) {
+      operation.checkCaller = authorizeRemoteAttachmentCaller(operation.caller, remotePort?.captureRemoteControllerAccess);
+    } else operation.checkCaller();
+  };
+
+  const downloadRemote = async (
+    binding: HostRemoteAttachmentBinding | null, ref: RemoteAttachment, destination: string,
+    integrity?: AttachmentIntegrity, signal?: AbortSignal, check?: () => void,
+  ) => {
+    if (ref.peer) throwIpcError('UNSUPPORTED_CAPABILITY', 'Direct peer attachments are not supported on this Host; retry to send via relay');
+    if (!binding) return unsupportedRemote();
+    const guardCheck = check ?? (() => {});
+    const accessAbort = new AbortController();
+    const unsubAccess = remotePort?.subscribeAccessChange?.(() => {
+      try { guardCheck(); }
+      catch (error) { if (!accessAbort.signal.aborted) accessAbort.abort(error); }
+    });
+    const combinedSignal = AbortSignal.any([binding.signal, accessAbort.signal, ...(signal ? [signal] : [])]);
+    const guard = createRemoteAttachmentDestinationGuard(destination, guardCheck, combinedSignal);
+    try {
+      await binding.downloadToFile(ref.ossKey, destination, integrity, bytes => {
+        assertRemoteAttachmentWithinLimit(bytes);
+        guardCheck();
+      }, combinedSignal, guard);
+    } finally { unsubAccess?.(); }
+  };
+
+  const parseRemote = (value: string): RemoteAttachment | null => {
+    const operation = operations.getStore();
+    const parsed = parseHostRemoteAttachmentRef(value, operation?.caller ?? getDeviceLinkInvokeContext());
+    if (parsed && operation) ensureCallerAuthorized(operation);
+    return parsed;
+  };
+
   const captureIO = (): AttachmentNormalizerIO => {
     const operation = operations.getStore();
     if (!operation) throw new Error('Attachment operation is not bound to an account');
     const { owner, check } = operation;
     check();
     const scope = journal.captureMediaRefCompensationScope(`${owner.userId}:${owner.clientEpoch}`);
+    const binding = resolveAttachmentTransfer(remotePort);
+    const assertRemovalOwnerCurrent = () => {
+      deps.assertCurrent();
+      if (deps.getOwner() !== owner) throw new Error('Attachment owner changed');
+    };
     return {
       imageCacheStore: images,
       cindyMediaBlobStore: blobs,
@@ -56,8 +119,38 @@ export function createHostAttachments(deps: {
           throw error;
         }
       },
-      materializeRemoteAttachment: async () => unsupportedRemote(),
-      removeRemote: async () => unsupportedRemote(),
+      materializeRemoteAttachment: async (ref, destination, integrity) => {
+        const checkOrRecord = () => {
+          try {
+            ensureCallerAuthorized(operation);
+            operation.check();
+            if (!binding) throw unsupportedRemote();
+            if (!binding.isCurrent()) {
+              throw createIpcError('PRECONDITION_FAILED', 'Host remote attachment transfer retired');
+            }
+          } catch (cancelled) {
+            operation.error = cancelled;
+            throw cancelled;
+          }
+          if (operation.signal?.aborted && operation.signal.reason !== undefined) {
+            operation.error = operation.signal.reason;
+            throw operation.signal.reason;
+          }
+        };
+        checkOrRecord();
+        operation.remoteTransferAttempted = true;
+        try {
+          await downloadRemote(binding, ref, destination, integrity, operation.signal, checkOrRecord);
+        } catch (error) {
+          checkOrRecord();
+          throw error;
+        }
+        checkOrRecord();
+      },
+      removeRemote: async key => {
+        if (!binding) return;
+        await binding.removeRemote(key, assertRemovalOwnerCurrent);
+      },
     };
   };
   const normalizer = createAttachmentNormalizer({
@@ -67,29 +160,53 @@ export function createHostAttachments(deps: {
     cindyMediaLedger: ledger,
     ingestMedia: ingest.ingestMedia,
     isRemoteAttachmentRef: (value): value is string => isAttachmentOssRef(value) || isPeerAttachmentRef(value),
-    parseRemoteAttachmentRef: () => unsupportedRemote(),
-    materializeRemoteAttachment: async () => unsupportedRemote(),
-    removeRemote: async () => unsupportedRemote(),
+    parseRemoteAttachmentRef: parseRemote,
+    materializeRemoteAttachment: async (ref, destination, integrity) =>
+      downloadRemote(resolveAttachmentTransfer(remotePort), ref, destination, integrity),
+    removeRemote: async key => {
+      const binding = resolveAttachmentTransfer(remotePort);
+      if (binding) await binding.removeRemote(key);
+    },
     captureIO,
-    rejectAttachment: cause => {
-      const failedIngest = operations.getStore()?.error;
-      if (failedIngest) throw failedIngest;
-      if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'UNSUPPORTED_CAPABILITY') throw cause;
+    rejectAttachment: (cause, reason) => {
+      const store = operations.getStore();
+      if (store?.error) throw store.error;
+      if (isPreservedHostAttachmentIpcError(cause)) throw cause;
+      if (store?.remoteTransferAttempted) throwRemoteAttachmentTransferError(cause, reason);
       throwIpcError('INTERNAL', 'Attachment preparation failed');
     },
   });
   normalizer.configureTempAttachmentOwner(processOwner);
   let ready: Promise<unknown> | undefined;
 
-  async function run<T>(checkAdmission: () => void, fn: (check: () => void) => Promise<T>): Promise<T> {
+  async function run<T>(
+    checkAdmission: () => void,
+    fn: (check: () => void) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     deps.assertCurrent();
     const owner = deps.getOwner();
     if (!owner) throw new Error('DbClient not ready');
-    const operation = { owner, check() {
-      deps.assertCurrent();
-      if (deps.getOwner() !== owner) throw new Error('Attachment owner changed');
-      checkAdmission();
-    }, error: undefined as unknown };
+    const operation: {
+      owner: CurrentDbClientSnapshot;
+      caller: DeviceLinkInvokeContext | null;
+      signal?: AbortSignal;
+      check(): void;
+      checkCaller?: () => void;
+      remoteTransferAttempted?: boolean;
+      error?: unknown;
+    } = {
+      owner,
+      caller: getDeviceLinkInvokeContext(),
+      signal,
+      check() {
+        deps.assertCurrent();
+        if (deps.getOwner() !== owner) throw new Error('Attachment owner changed');
+        operation.checkCaller?.();
+        checkAdmission();
+      },
+      error: undefined,
+    };
     return operations.run(operation, async () => {
       operation.check();
       await (ready ??= normalizer.cleanupOrphanedTempAttachments({ currentOwner: processOwner }).catch(error => {
@@ -105,7 +222,12 @@ export function createHostAttachments(deps: {
   async function validateRef(ref: string, allowCleanedImage = false): Promise<boolean> {
     const operation = operations.getStore()!;
     operation.check();
-    if (isAttachmentOssRef(ref) || isPeerAttachmentRef(ref)) unsupportedRemote();
+    if (isRemoteRef(ref)) {
+      parseHostRemoteAttachmentRef(ref, operation.caller);
+      ensureCallerAuthorized(operation);
+      operation.check();
+      return true;
+    }
     let file = ref;
     let cachedImage = false;
     if (ref.startsWith('cindy-media://')) {
@@ -158,9 +280,10 @@ export function createHostAttachments(deps: {
         deps.assertCurrent();
         if (deps.getOwner() !== owner) throw new Error('Attachment owner changed');
       };
-      return operations.run({ owner, check }, () => normalizer.restoreQueuedAttachmentParts(id, receipts, check));
+      return operations.run({ owner, caller: getDeviceLinkInvokeContext(), check }, () =>
+        normalizer.restoreQueuedAttachmentParts(id, receipts, check));
     },
-    async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void) {
+    async materialize(id: string, item: AgentInputQueuedMessage, checkAdmission: () => void, signal?: AbortSignal) {
       return run(checkAdmission, async check => {
         await validateMessage(buildMakerUserMessage(item));
         for (const ref of normalizer.collectQueuedAttachmentRefs({ persistedContent: item.persistedContent })) {
@@ -170,16 +293,33 @@ export function createHostAttachments(deps: {
         const result = await normalizer.materializeQueuedOssAttachmentsDeferred(id, item);
         try { check(); return result; }
         catch (error) { await result.cleanupBeforeAcceptance?.(); throw error; }
-      });
+      }, signal);
     },
-    async prepareUserMessage(id: string, message: UserMessage, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY) {
+    async materializeDirectSend(id: string, message: UserMessage, sendOpts: unknown, checkAdmission: () => void, signal?: AbortSignal) {
+      return run(checkAdmission, async check => {
+        const replaySessionId = acceptedAttachmentReplay(sendOpts) === ACCEPTED_ATTACHMENT_REPLAY ? id : undefined;
+        const validated = await validateMessage(message, replaySessionId);
+        const persist = sendOpts && typeof sendOpts === 'object' && !Array.isArray(sendOpts)
+          ? (sendOpts as { persistUserMessage?: unknown }).persistUserMessage : undefined;
+        const persistedContent = persist && typeof persist === 'object' && !Array.isArray(persist)
+          ? (persist as { content?: unknown }).content : undefined;
+        if (typeof persistedContent === 'string') {
+          for (const ref of normalizer.collectQueuedAttachmentRefs({ persistedContent })) await validateRef(ref, !!replaySessionId);
+        }
+        check();
+        const result = await normalizer.materializeDirectSendOssAttachments(id, validated, sendOpts);
+        try { check(); return result; }
+        catch (error) { await result.cleanupBeforeAcceptance?.(); throw error; }
+      }, signal);
+    },
+    async prepareUserMessage(id: string, message: UserMessage, replay?: typeof ACCEPTED_ATTACHMENT_REPLAY, signal?: AbortSignal) {
       return run(() => {}, async check => {
         const validated = await validateMessage(message, replay === ACCEPTED_ATTACHMENT_REPLAY ? id : undefined);
         check();
         const normalized = await normalizer.normalizeUserMessage(id, validated);
         check();
         return normalized;
-      });
+      }, signal);
     },
     closeSession: normalizer.cleanupSessionTempAttachments,
   };
