@@ -31,7 +31,7 @@ describe('shared IM context persistence', () => {
       role: 'assistant', content: 'Delivery could not be confirmed.',
       agentMeta: { imDelivery: { channel: 'feishu', state: 'unconfirmed' } },
     }));
-    expect(enqueueDurableWrite).toHaveBeenCalledWith('im-delivery-unconfirmed', expect.any(Function));
+    expect(enqueueDurableWrite).toHaveBeenCalledWith('im-delivery-unconfirmed', expect.any(Function), undefined, 'original-task');
   });
   it.each(['telegram', 'feishu', 'slack', 'discord', 'wechat', 'wecom', 'dingtalk', 'future'])(
     'persists %s through the same source shape',

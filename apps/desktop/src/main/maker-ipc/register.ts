@@ -789,7 +789,6 @@ import {
   commitMessageDeletion,
   createMessage as createDbMessage,
   findLatestContextRebuildMeta,
-  rewindPersistedUserMessageAfterClear,
   findParkedEngineSession,
   getMessageDeletionTarget,
   listMessagesForAgentHandoff,
@@ -1229,6 +1228,7 @@ import {
   consumeLastTopLevelAssistantPersistId,
   drainPersistQueue,
   enqueueDurableWrite,
+  enqueueUserMessageRewind,
   flushAssistantBlock,
   flushOrphanToolResults,
   getLastAssistantTranscriptUuid,
@@ -25109,10 +25109,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       },
       reject: () => throwIpcError('PRECONDITION_FAILED', 'Scheduled continuation is no longer active'),
     }),
-    rewindPersistedUserMessageAfterClear: (sessionId, clientId) =>
-      enqueueDurableWrite(`user-rewind:${sessionId}:${clientId}`, () =>
-        rewindPersistedUserMessageAfterClear(sessionId, clientId),
-      ),
+    rewindPersistedUserMessageAfterClear: enqueueUserMessageRewind,
     isClearBoundaryCurrent: (sessionId, expected, expectedGeneration) => {
       const coordinator = agentInputCoordinatorHolder;
       if (!coordinator) return true;
@@ -26893,10 +26890,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return meta?.sdkSessionId;
     },
     createUserMessage: createUserMessageDurably,
-    rewindPersistedUserMessageAfterClear: (sessionId, clientId, options) =>
-      enqueueDurableWrite(`user-rewind:${sessionId}:${clientId}`, () =>
-        rewindPersistedUserMessageAfterClear(sessionId, clientId, options),
-      ),
+    rewindPersistedUserMessageAfterClear: enqueueUserMessageRewind,
     resolveSessionReferences,
     refreshAgentReferencesBeforeDispatch: async (item) => {
       const refreshed = await hydrateQueuedAgentReferences(item, {
