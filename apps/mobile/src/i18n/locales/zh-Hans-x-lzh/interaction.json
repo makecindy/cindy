@@ -178,6 +178,7 @@
     "restoredStale": "此问已处置或已失效",
     "restoredVerifyFailed": "暂未核得，请再试",
     "restoredSendFailed": "补答未发，请再试",
+    "restoredSendUnconfirmed": "未得回音，可再试",
     "restoredExpand": "展重启前之问",
     "restoredCollapse": "收重启前之问",
     "restoredDismiss": "勿复提醒",

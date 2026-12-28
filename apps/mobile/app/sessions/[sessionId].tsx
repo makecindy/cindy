@@ -1073,7 +1073,7 @@ import { showActionMenu, usesSystemActionMenu } from '@/platform/chrome';
 import { ChatFileChipMenuSheet } from '@/session/ChatFileChipMenuSheet';
 import { MessageDeleteMenu } from '@/session/MessageDeleteMenu';
 import { ModelSwitchFailure } from '@/session/ModelSwitchFailure';
-import { SessionTransientNotice, type SessionTransientNoticeValue } from '@/session/SessionTransientNotice';
+import { SESSION_TRANSIENT_NOTICE_READ_MS, SessionTransientNotice, type SessionTransientNoticeValue } from '@/session/SessionTransientNotice';
 import { formatLocalizedSeconds } from '@/session/sessionDurationFormat';
 import {
   chatFileChipMenuRows,
@@ -9575,9 +9575,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const [transientNotice, setTransientNotice] = useState<SessionTransientNoticeValue | null>(null);
   const transientNoticeSeqRef = useRef(0);
-  const showTransientNotice = useCallback((message: string) => {
+  const showTransientNotice = useCallback((message: string, durationMs?: number) => {
     transientNoticeSeqRef.current += 1;
-    setTransientNotice({ id: transientNoticeSeqRef.current, message });
+    setTransientNotice({ id: transientNoticeSeqRef.current, message, ...(durationMs ? { durationMs } : {}) });
   }, []);
   const replyReadAloud = useMobileReplyReadAloud({
     deviceId, sessionId, botId: companionChat ? companionDisplay?.ref.id : undefined,
@@ -10261,7 +10261,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return true;
     } catch (err) {
-      if (onAlreadyHandled) settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')));
+      if (onAlreadyHandled) {
+        settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')),
+          () => setError(t('interaction.panel.restoredSendUnconfirmed')));
+      }
       else setError(formatRemoteError(err));
       return false;
     }
@@ -15412,7 +15415,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}
               onStale={() => setError(t('interaction.panel.restoredStale'))}
               onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}
-              onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'))}
+              onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'), SESSION_TRANSIENT_NOTICE_READ_MS)}
             />
           ) : null}
           {!shareSelectionActive && !companionInlineInteraction && sessionOperationLayout.pendingInteractionPlacement === 'above-composer' ? (

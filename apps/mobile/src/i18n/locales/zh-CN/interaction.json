@@ -178,6 +178,7 @@
     "restoredStale": "这个问题已处理或已失效",
     "restoredVerifyFailed": "暂时没核对成功，请重试",
     "restoredSendFailed": "补答没有发出去，请重试",
+    "restoredSendUnconfirmed": "没收到确认，可以再试一次",
     "restoredExpand": "展开重启前的问题",
     "restoredCollapse": "收起重启前的问题",
     "restoredDismiss": "不再提醒",

@@ -178,6 +178,7 @@
     "restoredStale": "Esta pergunta já foi tratada ou já não está disponível",
     "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
     "restoredSendFailed": "A resposta não foi enviada. Tente novamente.",
+    "restoredSendUnconfirmed": "Não foi recebida confirmação. Pode tentar novamente.",
     "restoredExpand": "Mostrar perguntas de antes do reinício",
     "restoredCollapse": "Ocultar perguntas de antes do reinício",
     "restoredDismiss": "Deixar de lembrar",

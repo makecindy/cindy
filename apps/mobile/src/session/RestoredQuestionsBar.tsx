@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isRestoredQuestionAlreadyAnswered } from '@cindy/maker-shared/interaction';
+import { classifySyncErrorCode, type SyncErrorCode } from '@/debug/syncErrorCode';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -15,9 +16,21 @@ type LoadedCard = {
   card: NonNullable<ReturnType<typeof restoredAskUserCard>> | null;
 };
 
-export function settleRestoredFollowUpFailure(error: unknown, onAlreadyHandled: () => void, onNotSent: () => void): void {
+const REFUSED_FOLLOW_UP_CODES = new Set<SyncErrorCode>([
+  'SYNC_PRECONDITION_FAILED', 'SYNC_PERMISSION_DENIED', 'SYNC_ACCESS_REVOKED', 'SYNC_INVALID_PARAMS', 'SYNC_BAD_REQUEST',
+  'SYNC_NOT_FOUND', 'SYNC_CHANNEL_NOT_ALLOWED', 'SYNC_VERSION_MISMATCH', 'SYNC_PAYLOAD_TOO_LARGE', 'SYNC_RATE_LIMITED',
+  'SYNC_AUTH_EXPIRED', 'SYNC_REMOTE_DISABLED',
+]);
+
+export function settleRestoredFollowUpFailure(
+  error: unknown,
+  onAlreadyHandled: () => void,
+  onRefused: () => void,
+  onUnconfirmed: () => void,
+): void {
   if (isRestoredQuestionAlreadyAnswered(error)) onAlreadyHandled();
-  else onNotSent();
+  else if (REFUSED_FOLLOW_UP_CODES.has(classifySyncErrorCode(error))) onRefused();
+  else onUnconfirmed();
 }
 
 export async function readRestoredQuestionRow({ sessionId, clientId, around, hasLocalRow, merge }: {
