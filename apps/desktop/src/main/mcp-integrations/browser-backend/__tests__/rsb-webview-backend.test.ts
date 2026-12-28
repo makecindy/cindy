@@ -3601,6 +3601,32 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
       }),
     );
 
+    let suspensionReleased = false;
+    wc2.capturePage = vi.fn(() => new Promise(() => undefined)) as unknown as typeof wc2.capturePage;
+    const timeoutBackend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      captureTimeoutMs: 20,
+      withNativePopupFeedbackSuspended: async (_webContentsId, body) => {
+        try {
+          return await body();
+        } finally {
+          suspensionReleased = true;
+        }
+      },
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+    const timedOut = await timeoutBackend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+    } as never);
+    expect(timedOut.ok).toBe(false);
+    expect(suspensionReleased).toBe(true);
+
+    await timeoutBackend.dispose();
     await backend.dispose();
   });
 });

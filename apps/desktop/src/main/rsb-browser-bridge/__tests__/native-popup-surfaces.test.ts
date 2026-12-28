@@ -537,4 +537,59 @@ describe('main-owned RSB native popup surfaces', () => {
     expect(popup.executeJavaScript.mock.calls.at(-1)?.[0]).toContain('__cindy-rsb-agent-cursor-layer__');
     expect(popup.removeInsertedCSS).not.toHaveBeenCalled();
   });
+
+  it('awaits the shared pending hide promise across overlapping captures before running body', async () => {
+    const feedbackListeners = new Set<(event: unknown) => void>();
+    const feedbackRegistry = {
+      ...registry,
+      isAutomationControlled: vi.fn(() => true),
+      onAutomationFeedback: vi.fn((listener: (event: unknown) => void) => {
+        feedbackListeners.add(listener);
+        return () => feedbackListeners.delete(listener);
+      }),
+    };
+    registerRsbNativePopupSurfaceIpc(feedbackRegistry as never);
+
+    const host = makeContents(1);
+    const popup = makeContents(44) as ReturnType<typeof makeContents> & {
+      insertCSS: ReturnType<typeof vi.fn>;
+      removeInsertedCSS: ReturnType<typeof vi.fn>;
+      executeJavaScript: ReturnType<typeof vi.fn>;
+    };
+    popup.insertCSS = vi.fn(async () => 'css-overlap');
+    popup.removeInsertedCSS = vi.fn(async () => undefined);
+    let resolveHide: (() => void) | null = null;
+    popup.executeJavaScript = vi.fn((code: string) => {
+      if (code.includes("setProperty('display', 'none', 'important')")) {
+        return new Promise<void>((resolve) => {
+          resolveHide = resolve;
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+
+    electronMocks.windows.set(host, makeWindow());
+    const surfaceId = createRsbNativePopupSurface(host as never, popup as never)!;
+    const claim = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!;
+    await claim({ sender: host }, { surfaceId, sessionId: 'session-a', tabId: 'tab-overlap' });
+
+    for (const listener of feedbackListeners) {
+      listener({ kind: 'control-state', tabId: 'tab-overlap', active: true });
+    }
+
+    const order: string[] = [];
+    const first = withRsbNativePopupFeedbackSuspended(44, async () => {
+      order.push('first-body');
+    });
+    const second = withRsbNativePopupFeedbackSuspended(44, async () => {
+      order.push('second-body');
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual([]);
+
+    resolveHide!();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first-body', 'second-body']);
+  });
 });

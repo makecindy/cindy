@@ -186,19 +186,19 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
 
     let image: Electron.NativeImage;
     try {
-      const capture = () => target.capturePage();
-      image = await runWebContentsOpWithGuard(
-        target,
-        () =>
-          withNativePopupFeedbackSuspended
-            ? withNativePopupFeedbackSuspended(target.id, capture)
-            : capture(),
-        {
-          label: 'capturePage',
-          timeoutMs: opts.captureTimeoutMs ?? RSB_CAPTURE_PAGE_TIMEOUT_MS,
-          additionalDestroyedTargets: [event.sender],
-        },
-      );
+      const runGuardedCapture = () =>
+        runWebContentsOpWithGuard(
+          target,
+          () => target.capturePage(),
+          {
+            label: 'capturePage',
+            timeoutMs: opts.captureTimeoutMs ?? RSB_CAPTURE_PAGE_TIMEOUT_MS,
+            additionalDestroyedTargets: [event.sender],
+          },
+        );
+      image = await (withNativePopupFeedbackSuspended
+        ? withNativePopupFeedbackSuspended(target.id, runGuardedCapture)
+        : runGuardedCapture());
     } catch (err) {
       logger.warn('RSB browser screenshot capture failed', { tabId, err });
       const msg =

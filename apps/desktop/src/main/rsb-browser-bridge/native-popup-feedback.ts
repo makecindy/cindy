@@ -359,6 +359,7 @@ function safeRemoveCss(wc: WebContents, key: string): void {
 
 const cssInsertInFlight = new WeakMap<NativePopupFeedbackTarget, number>();
 const cursorIdleTimers = new WeakMap<NativePopupFeedbackTarget, ReturnType<typeof setTimeout>>();
+const pendingHidePromises = new WeakMap<NativePopupFeedbackTarget, Promise<void>>();
 
 function clearCursorIdleTimer(record: NativePopupFeedbackTarget): void {
   const existing = cursorIdleTimers.get(record);
@@ -456,6 +457,7 @@ export function clearNativePopupFeedbackCursor(record: NativePopupFeedbackTarget
 
 export function clearNativePopupFeedback(record: NativePopupFeedbackTarget): void {
   clearCursorIdleTimer(record);
+  pendingHidePromises.delete(record);
   record.feedbackGeneration += 1;
   record.feedbackControlled = false;
   record.feedbackCursor = null;
@@ -471,19 +473,25 @@ export function clearNativePopupFeedback(record: NativePopupFeedbackTarget): voi
 
 export async function suspendNativePopupFeedback(record: NativePopupFeedbackTarget): Promise<void> {
   record.feedbackSuspendCount += 1;
-  if (
-    record.feedbackSuspendCount === 1
-    && record.feedbackControlled
-    && record.crash === null
-    && !record.webContents.isDestroyed()
-  ) {
-    await safeExecuteScriptBounded(record.webContents, buildHideScript());
+  if (!record.feedbackControlled || record.crash !== null || record.webContents.isDestroyed()) {
+    return;
   }
+  let pending = pendingHidePromises.get(record);
+  if (!pending) {
+    pending = safeExecuteScriptBounded(record.webContents, buildHideScript()).finally(() => {
+      if (pendingHidePromises.get(record) === pending) {
+        pendingHidePromises.delete(record);
+      }
+    });
+    pendingHidePromises.set(record, pending);
+  }
+  await pending;
 }
 
 export function resumeNativePopupFeedback(record: NativePopupFeedbackTarget): void {
   record.feedbackSuspendCount = Math.max(0, record.feedbackSuspendCount - 1);
   if (record.feedbackSuspendCount === 0) {
+    pendingHidePromises.delete(record);
     applyNativePopupFeedback(record);
   }
 }

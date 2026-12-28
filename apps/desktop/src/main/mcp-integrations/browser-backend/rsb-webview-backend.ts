@@ -806,14 +806,16 @@ export class RsbWebviewBackend implements BrowserBackend {
         ? req.timeoutMs
         : (this.opts.captureTimeoutMs ?? DEFAULT_CAPTURE_PAGE_TIMEOUT_MS);
     return this.withControlledTabPin(req, tabId, async () => {
-      const image = await runWebContentsOpWithGuard(
-        resolved.wc,
-        () => this.withFeedbackSuspended(resolved.wc.id, () => resolved.wc.capturePage()),
-        {
-          label: 'capturePage',
-          timeoutMs,
-          signal: this.lifecycleAbort.signal,
-        },
+      const image = await this.withFeedbackSuspended(resolved.wc.id, () =>
+        runWebContentsOpWithGuard(
+          resolved.wc,
+          () => resolved.wc.capturePage(),
+          {
+            label: 'capturePage',
+            timeoutMs,
+            signal: this.lifecycleAbort.signal,
+          },
+        ),
       );
       this.assertActive();
       const type = req.type === 'jpeg' ? 'jpeg' : 'png';
@@ -837,14 +839,16 @@ export class RsbWebviewBackend implements BrowserBackend {
         ? req.timeoutMs
         : (this.opts.pdfTimeoutMs ?? DEFAULT_PRINT_TO_PDF_TIMEOUT_MS);
     return this.withControlledTabPin(req, tabId, async () => {
-      const pdf = await runWebContentsOpWithGuard(
-        resolved.wc,
-        () => this.withFeedbackSuspended(resolved.wc.id, () => resolved.wc.printToPDF({})),
-        {
-          label: 'printToPDF',
-          timeoutMs,
-          signal: this.lifecycleAbort.signal,
-        },
+      const pdf = await this.withFeedbackSuspended(resolved.wc.id, () =>
+        runWebContentsOpWithGuard(
+          resolved.wc,
+          () => resolved.wc.printToPDF({}),
+          {
+            label: 'printToPDF',
+            timeoutMs,
+            signal: this.lifecycleAbort.signal,
+          },
+        ),
       );
       this.assertActive();
       return actionOk(req.action, {
