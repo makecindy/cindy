@@ -165,7 +165,12 @@ const HIDDEN_ELEMENTS = new Set(['script', 'style', 'noscript', 'template', 'svg
 const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'iframe', 'noscript', 'title', 'textarea', 'xmp', 'noembed', 'noframes']);
 const HIDDEN_WHEN_UNCLOSED = new Set(['script', 'style', 'template']);
 
-function commentEnd(html: string, start: number, lastClose: number): number {
+function commentEnd(html: string, start: number, lastClose: number, xhtml: boolean): number {
+  if (xhtml) {
+    if (start + 4 > lastClose) return -1;
+    const close = html.indexOf('-->', start + 4);
+    return close < 0 ? -1 : close + 3;
+  }
   const empty = /-?>/y;
   empty.lastIndex = start + 4;
   if (empty.test(html)) return empty.lastIndex;
@@ -446,7 +451,9 @@ function dropHidden(html: string, xhtml: boolean): string {
   const marker = /<!--|<!\[CDATA\[|<\?|<!|<\/(?![a-zA-Z])|<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g;
   const output: string[] = [];
   const latest = new Map<string, Opening>();
-  const lastCommentClose = Math.max(html.lastIndexOf('-->'), html.lastIndexOf('--!>'));
+  const lastCommentClose = xhtml
+    ? html.lastIndexOf('-->')
+    : Math.max(html.lastIndexOf('-->'), html.lastIndexOf('--!>'));
   const lastDoubleQuote = html.lastIndexOf('"');
   const lastSingleQuote = html.lastIndexOf("'");
   let top: Opening | undefined;
@@ -454,7 +461,7 @@ function dropHidden(html: string, xhtml: boolean): string {
   for (let match = marker.exec(html); match; match = marker.exec(html)) {
     output.push(html.slice(kept, match.index));
     if (match[0] === '<!--') {
-      let end = commentEnd(html, match.index, lastCommentClose);
+      let end = commentEnd(html, match.index, lastCommentClose, xhtml);
       if (end < 0 && !xhtml && top?.name === 'script') {
         const close = /<\/script(?=[\t\n\f\r />])/gi;
         close.lastIndex = marker.lastIndex;

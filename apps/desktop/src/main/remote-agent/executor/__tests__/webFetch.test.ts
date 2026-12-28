@@ -164,6 +164,18 @@ describe('htmlToText', () => {
     expect(htmlToText(`${nested}Article<script/>Tail<script>hidden</script>`, undefined, true).text).toBe('ArticleTail');
   });
 
+  it('uses XML comment endings only in XHTML pages', () => {
+    for (const comment of ['<!--> <script> -->', '<!---> <script> -->', '<!-- --!> <script> -->']) {
+      expect(htmlToText(`${comment}<p>Article</p>`, undefined, true).text).toBe('Article');
+    }
+    for (const tail of ['<!--> secret', '<!---> secret', '<!-- secret --!> tail']) {
+      expect(htmlToText(`Before${tail}`, undefined, true).text).toBe('Before');
+    }
+    expect(htmlToText('Before<!--> secret').text).toBe('Before secret');
+    expect(htmlToText('Before<!---> secret').text).toBe('Before secret');
+    expect(htmlToText('Before<!-- secret --!> tail').text).toBe('Before tail');
+  });
+
   it('uses HTML text rules at SVG and MathML integration points', () => {
     const script = '<script>const s = "<!--";</script>';
     for (const [root, child] of [
@@ -464,6 +476,8 @@ describe('htmlToText', () => {
       for (const page of pages) htmlToText(page);
       htmlToText(fill('<?'), undefined, true);
       htmlToText(fill('<?') + '?>', undefined, true);
+      htmlToText(fill('<!-->'), undefined, true);
+      htmlToText(fill('<!--> <script> -->'), undefined, true);
       return htmlToText(fill('<a href=x>x</a>'), longBase).text.length;
     };
     expect(vm.runInNewContext('run()', { run }, { timeout: 15_000 })).toBeLessThan(40 * 1024 * 1024);
