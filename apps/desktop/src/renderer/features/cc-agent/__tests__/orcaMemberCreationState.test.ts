@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
+import { createOrcaEnableRequest } from '../orcaMemberCreation';
 import { createOrcaMemberCreationQueue } from '../orcaMemberCreationQueue';
 import { readOrcaActiveTeamCreationState, readOrcaCreationRoster } from '../orcaMemberCreationState';
 
@@ -17,6 +18,7 @@ const activeWorker = {
 };
 
 function stubIpc() {
+  const enableOrca = vi.fn();
   const listWorkersByLead = vi.fn().mockResolvedValue([activeWorker]);
   const getCollaborationSettings = vi.fn().mockResolvedValue({ workerHardLimit: 1 });
   const getByLeadSession = vi.fn().mockResolvedValue(finished);
@@ -26,13 +28,14 @@ function stubIpc() {
     setTimeout,
     clearTimeout,
     electronAPI: {
+      maker: { enableOrca },
       localDb: {
         sessions: { get: getSession },
         orcaWorkflows: { listWorkersByLead, getCollaborationSettings, getByLeadSession, getByWorkerSession },
       },
     },
   });
-  return { listWorkersByLead, getCollaborationSettings, getByLeadSession, getByWorkerSession, getSession };
+  return { enableOrca, listWorkersByLead, getCollaborationSettings, getByLeadSession, getByWorkerSession, getSession };
 }
 
 async function readState() {
@@ -47,6 +50,101 @@ afterEach(() => {
   clearWorkerProjectionStore();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe('reconciling a failed local team enable', () => {
+  function setup(remoteWorker = false) {
+    const ipc = stubIpc();
+    const failed = {
+      id: 'failed-attempt', leadSessionId, status: 'failed', localWorkerCleanupConfirmed: true,
+      createdAt: new Date().toISOString(), completedAt: new Date().toISOString(),
+    };
+    ipc.listWorkersByLead.mockResolvedValue([]);
+    ipc.getCollaborationSettings.mockResolvedValue({ workerHardLimit: 3 });
+    ipc.getByLeadSession.mockResolvedValueOnce(null).mockResolvedValue(failed);
+    ipc.enableOrca.mockRejectedValue(new Error('[INTERNAL] first member failed'));
+    const append = vi.fn();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, enableFirst: createOrcaEnableRequest(), append,
+      members: ['tester', 'reviewer'].map(role => ({
+        id: role,
+        form: {
+          role, agent: 'codex' as const, model: 'gpt-5.4', providerId: null, initialTask: '',
+          ...(remoteWorker ? { executionDeviceId: 'remote' } : {}),
+        },
+      })),
+    });
+    return { ipc, failed, append, queue };
+  }
+
+  it('allows editing and explicit retry of the whole draft only after a confirmed rollback', async () => {
+    const { ipc, queue, append } = setup();
+    const pending = queue.start();
+    await vi.runAllTimersAsync();
+    expect((await pending).members.map(row => row.progress)).toMatchObject([
+      { status: 'not-created', error: { ipcCode: 'INTERNAL' } },
+      { status: 'not-started', reason: 'first-member-failed' },
+    ]);
+    expect(queue.canEditFailedEnable()).toBe(true);
+    expect(queue.canRetry('tester')).toBe(true);
+    expect(ipc.enableOrca).toHaveBeenCalledTimes(1);
+    expect(append).not.toHaveBeenCalled();
+
+    ipc.enableOrca.mockImplementationOnce(async () => {
+      ipc.listWorkersByLead.mockResolvedValue([activeWorker]);
+      return { workerId: activeWorker.id, workerSessionId: activeWorker.sessionId, dispatched: false };
+    });
+    append.mockResolvedValue({ status: 'created', leadSessionId, workerId: 'second', label: 'reviewer' });
+    const retry = queue.retry(['tester']);
+    await vi.runAllTimersAsync();
+    expect((await retry).members.map(row => row.progress.status)).toEqual(['created', 'created']);
+    expect(ipc.enableOrca).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an empty active roster locked until the failed team itself has no workers', async () => {
+    const { ipc, queue, failed, append } = setup();
+    ipc.getByLeadSession.mockResolvedValueOnce({ ...failed, localWorkerCleanupConfirmed: undefined });
+    const pending = queue.start();
+    await vi.runAllTimersAsync();
+    expect((await pending).members[0].progress.status).toBe('uncertain');
+    expect(queue.canEditFailedEnable()).toBe(false);
+    expect(queue.canRetry('tester')).toBe(false);
+    const checked = queue.reconcileUncertain();
+    await vi.runAllTimersAsync();
+    await checked;
+    expect(queue.canRetry('tester')).toBe(true);
+    expect(ipc.enableOrca).toHaveBeenCalledTimes(1);
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it.each(['unchanged', 'old', 'later', 'missing', 'active', 'role', 'worker', 'timeout', 'offline', 'remote', 'host'])(
+    'keeps the attempt uncertain with %s evidence', async (scenario) => {
+      const { ipc, queue, failed } = setup(scenario === 'remote');
+      if (scenario === 'host') Object.assign(window.electronAPI, { hostClientMode: true });
+      if (scenario === 'unchanged') ipc.getByLeadSession.mockReset().mockResolvedValue(failed);
+      if (scenario === 'old') ipc.getByLeadSession.mockResolvedValue({ ...failed, createdAt: new Date(0).toISOString() });
+      if (scenario === 'later') ipc.getByLeadSession.mockResolvedValue({ ...failed, completedAt: new Date(Date.now() + 1).toISOString() });
+      if (scenario === 'missing') ipc.getByLeadSession.mockResolvedValue(null);
+      if (scenario === 'active') ipc.getByLeadSession.mockResolvedValue(active);
+      if (scenario === 'role') ipc.getSession.mockResolvedValue({ id: leadSessionId, status: 'active', orcaRole: 'lead' });
+      if (scenario === 'worker') ipc.listWorkersByLead.mockResolvedValueOnce([]).mockResolvedValue([activeWorker]);
+      if (scenario === 'timeout') ipc.enableOrca.mockRejectedValue(new Error('timeout'));
+      if (scenario === 'offline') ipc.getByLeadSession.mockRejectedValueOnce(new Error('offline'));
+      const pending = queue.start();
+      await vi.runAllTimersAsync();
+      expect((await pending).members[0].progress.status).toBe('uncertain');
+      expect(queue.canEditFailedEnable()).toBe(false);
+      expect(queue.canRetry('tester')).toBe(false);
+      if (scenario === 'offline') {
+        const checked = queue.reconcileUncertain();
+        await vi.runAllTimersAsync();
+        await checked;
+        expect(queue.canEditFailedEnable()).toBe(true);
+      }
+      expect(ipc.enableOrca).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe('reading the current Lead state for Orca creation', () => {
