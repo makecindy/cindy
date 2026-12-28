@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="754" viewBox="0 0 1200 754">
+<title>Orca 横向协同架构</title><desc>编排管理和 Lead 共用连线接口。消息中心保存双向关系和消息记录，按收件人投递到各自的会话队列。协作动态只读，Host 按派工和明确引用向 Lead 回传变化。</desc>
+<marker id="a" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#4376c8"/></marker>
+<marker id="b" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#8196b0"/></marker>
+<rect x="0" y="0" width="1200" height="754" rx="0" fill="#f8fafc" stroke="none" stroke-width="1.5"/>
+<text x="36" y="55" font-size="34" font-weight="700" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Orca 横向协同</text>
+<text x="1162" y="52" font-size="19" font-weight="500" fill="#5b708e" text-anchor="end" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">架构设计  /  首版同机协作</text>
+<text x="36" y="94" font-size="22" font-weight="500" fill="#435d7e" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">消息中心核对通信关系并记录往来，每个收件会话独立处理消息。</text>
+<rect x="328" y="126" width="490" height="478" rx="22" fill="#ebf3ff" stroke="#c4d8f8" stroke-width="1.5"/>
+<text x="354" y="169" font-size="25" font-weight="700" fill="#224f9a" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">协同消息中心</text>
+<text x="793" y="168" font-size="17" font-weight="500" fill="#42699c" text-anchor="end" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Lead 所在的 Host</text>
+<text x="36" y="168" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">使用入口</text>
+<text x="892" y="168" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">各自的收件队列</text>
+<rect x="35" y="202" width="236" height="94" rx="16" fill="#fff" stroke="#d9e2ef" stroke-width="1.5"/>
+<text x="53" y="240" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">编排管理与 Lead</text>
+<text x="53" y="272" font-size="17" font-weight="450" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">用户拉线或 Lead 调整</text>
+<rect x="35" y="343" width="236" height="94" rx="16" fill="#fff" stroke="#d9e2ef" stroke-width="1.5"/>
+<text x="53" y="381" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Worker</text>
+<text x="53" y="413" font-size="17" font-weight="450" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">发消息、答复或更正</text>
+<rect x="35" y="484" width="236" height="94" rx="16" fill="#fff" stroke="#d9e2ef" stroke-width="1.5"/>
+<text x="53" y="522" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">协作动态</text>
+<text x="53" y="554" font-size="17" font-weight="450" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">查看往来与投递状态</text>
+<rect x="353" y="202" width="171" height="94" rx="13" fill="#fff" stroke="#c8daf2" stroke-width="1.5"/>
+<text x="438" y="240" font-size="21" font-weight="650" fill="#1e4b8a" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">连线接口</text>
+<text x="438" y="271" font-size="17" font-weight="450" fill="#486690" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">增量连断</text>
+<rect x="353" y="343" width="171" height="94" rx="13" fill="#fff" stroke="#c8daf2" stroke-width="1.5"/>
+<text x="438" y="381" font-size="21" font-weight="650" fill="#1e4b8a" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">收发接口</text>
+<text x="438" y="412" font-size="17" font-weight="450" fill="#486690" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">身份与权限核对</text>
+<rect x="353" y="484" width="171" height="94" rx="13" fill="#fff" stroke="#c8daf2" stroke-width="1.5"/>
+<text x="438" y="522" font-size="21" font-weight="650" fill="#1e4b8a" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">查询接口</text>
+<text x="438" y="553" font-size="17" font-weight="450" fill="#486690" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">按范围读取</text>
+<rect x="572" y="202" width="219" height="94" rx="13" fill="#dae8ff" stroke="#c3d8f9" stroke-width="1.5"/>
+<text x="681" y="240" font-size="21" font-weight="650" fill="#1e4b8a" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">双向通信关系</text>
+<text x="681" y="271" font-size="17" font-weight="450" fill="#486690" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">用户的设置优先</text>
+<rect x="572" y="484" width="219" height="94" rx="13" fill="#dae8ff" stroke="#c3d8f9" stroke-width="1.5"/>
+<text x="681" y="522" font-size="21" font-weight="650" fill="#1e4b8a" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">消息记录</text>
+<text x="681" y="553" font-size="17" font-weight="450" fill="#486690" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">投递结果与显式引用</text>
+<path d="M271 249H348" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<path d="M271 390H348" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<path d="M353 531H276" stroke="#8196b0" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#b)"/>
+<path d="M524 249H567" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<path d="M572 531H529" stroke="#8196b0" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#b)"/>
+<path d="M681 296V345Q681 356 669 356H530" stroke="#8196b0" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#b)"/>
+<text x="593" y="339" font-size="16" font-weight="500" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">核对</text>
+<path d="M524 424H669Q681 424 681 437V478" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<text x="593" y="453" font-size="16" font-weight="500" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">记录</text>
+<path d="M524 390H887" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<text x="735" y="377" font-size="17" font-weight="600" fill="#2c5eb1" text-anchor="middle" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">按收件人投递</text>
+<path d="M851 390V263Q851 249 865 249H887" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<path d="M851 390V517Q851 531 865 531H887" stroke="#4376c8" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round" fill="none" marker-end="url(#a)"/>
+<rect x="892" y="202" width="273" height="94" rx="16" fill="#fff" stroke="#d9e2ef" stroke-width="1.5"/>
+<text x="912" y="240" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Worker A</text>
+<text x="912" y="272" font-size="17" font-weight="450" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">忙时在本会话排队</text>
+<rect x="1098" y="224" width="10" height="18" rx="3" fill="#4d80d1" stroke="none" stroke-width="1.5"/>
+<rect x="1113" y="224" width="10" height="18" rx="3" fill="#d7e6fa" stroke="none" stroke-width="1.5"/>
+<rect x="1128" y="224" width="10" height="18" rx="3" fill="#d7e6fa" stroke="none" stroke-width="1.5"/>
+<rect x="892" y="343" width="273" height="94" rx="16" fill="#fff" stroke="#d9e2ef" stroke-width="1.5"/>
+<text x="912" y="381" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Worker B</text>
+<text x="912" y="413" font-size="17" font-weight="450" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">可同时处理其他消息</text>
+<rect x="1098" y="365" width="10" height="18" rx="3" fill="#4d80d1" stroke="none" stroke-width="1.5"/>
+<rect x="1113" y="365" width="10" height="18" rx="3" fill="#d7e6fa" stroke="none" stroke-width="1.5"/>
+<rect x="1128" y="365" width="10" height="18" rx="3" fill="#d7e6fa" stroke="none" stroke-width="1.5"/>
+<rect x="892" y="484" width="273" height="94" rx="16" fill="#fff" stroke="#d9e2ef" stroke-width="1.5"/>
+<text x="912" y="522" font-size="21" font-weight="650" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Lead</text>
+<text x="912" y="554" font-size="17" font-weight="450" fill="#526a88" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">接收汇报与复核提醒</text>
+<rect x="1098" y="506" width="10" height="18" rx="3" fill="#4d80d1" stroke="none" stroke-width="1.5"/>
+<rect x="1113" y="506" width="10" height="18" rx="3" fill="#d7e6fa" stroke="none" stroke-width="1.5"/>
+<rect x="1128" y="506" width="10" height="18" rx="3" fill="#d7e6fa" stroke="none" stroke-width="1.5"/>
+<rect x="35" y="630" width="1130" height="99" rx="17" fill="#f0f4fa" stroke="#dde6f1" stroke-width="1.5"/>
+<text x="58" y="669" font-size="21" font-weight="700" fill="#192c49" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">Host 如何让 Lead 知情</text>
+<text x="58" y="704" font-size="19" font-weight="450" fill="#375270" text-anchor="start" font-family="PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">按原派工自动回传遗漏的结果（AutoBridge）。已采用的答复被明确更正时，提醒原汇报人和 Lead 复核。</text>
+</svg>
