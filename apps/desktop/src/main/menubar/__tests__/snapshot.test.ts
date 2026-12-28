@@ -3741,4 +3741,67 @@ describe('route quota pool account identity', () => {
     });
     expect(view.routing!.nodes['r:pool']!.cell).toMatchObject({ value: '50' });
   });
+
+  const providerView = (id: string): ProviderView => ({
+    id, name: 'OpenAI', source: 'builtin', agents: [], auth: { method: 'oauth' }, routing: {}, models: {}, connected: true,
+    openAiAccount: { source: 'oauth', identity: 'same@example.test' },
+  });
+  const codexReading = (
+    id: string,
+    workspace: string | undefined,
+    remainingPercent: number,
+    updatedAt = NOW - 60_000,
+  ): MenubarSubscriptionInput => codexSource(providerView(id), {
+    planType: 'pro',
+    ...(workspace ? { accountId: workspace } : {}),
+    primary: { usedPercent: 100 - remainingPercent, windowMinutes: 10_080, resetsAt: (NOW + 3 * DAY) / 1000 },
+    updatedAt,
+  }, NOW);
+  const codexRoute = (routeId: string, sources: readonly MenubarSubscriptionInput[]): MenubarRouteInput[] => [{
+    kind: 'custom', id: routeId, name: 'Route',
+    sources: [{
+      model: { id: 'gpt-5.5', name: 'GPT-5.5' }, name: 'OpenAI', logoSvg: '',
+      members: sources.map((source) => ({ providerId: source.providerId, name: 'OpenAI', logoSvg: '' })),
+    }],
+  }];
+
+  it.each([
+    ['A', 'B', 'C'], ['A', 'C', 'B'], ['B', 'A', 'C'], ['B', 'C', 'A'], ['C', 'A', 'B'], ['C', 'B', 'A'],
+  ] as const)('selects one shared account reading independent of source order (%s%s%s)', (first, second, third) => {
+    const readings = {
+      A: codexReading('codex-a', 'workspace-a', 80),
+      B: codexReading('codex-b', undefined, 20),
+      C: codexReading('codex-c', 'workspace-z', 20),
+    };
+    const ordered = [readings[first], readings[second], readings[third]];
+    const view = buildMenubarView({ ...input(ordered), routes: codexRoute('abc', ordered) });
+    expect(view.routing!.nodes['r:abc']!.cell).toMatchObject({ value: '50', accountCount: 2 });
+    const row = view.routing!.nodes[view.routing!.nodes['r:abc']!.childIds[0]!]!;
+    expect(row.childIds.map((id) => view.routing!.nodes[id]!.detailId)).toEqual(ordered.map((source) => source.id));
+  });
+
+  it('chooses the same expiring reading for a shared account regardless of source order', () => {
+    const expiringReading = (id: string, workspace: string | undefined, remainingPercent: number) => codexSource(providerView(id), {
+      planType: 'pro',
+      ...(workspace ? { accountId: workspace } : {}),
+      primary: { usedPercent: 100 - remainingPercent, windowMinutes: 10_080, resetsAt: (NOW + 18 * HOUR) / 1000 },
+      updatedAt: NOW - 60_000,
+    }, NOW);
+    const complete = expiringReading('codex-a', 'workspace-a', 80);
+    const emailOnly = expiringReading('codex-b', undefined, 60);
+    for (const ordered of [[complete, emailOnly], [emailOnly, complete]]) {
+      const view = buildMenubarView({ ...input(ordered), routes: codexRoute('expiring', ordered) });
+      expect(view.routing!.nodes['r:expiring']!.expiringItems?.[0]?.detailId).toBe('codex-a');
+      expect(view.expiringItems?.[0]?.detailId).toBe('codex-a');
+    }
+  });
+
+  it('picks the newer reading when identity completeness ties, regardless of order', () => {
+    const older = codexReading('codex-older', 'workspace-same', 80, NOW - 2 * HOUR);
+    const newer = codexReading('codex-newer', 'workspace-same', 20, NOW - HOUR);
+    for (const ordered of [[older, newer], [newer, older]]) {
+      const view = buildMenubarView({ ...input(ordered), routes: codexRoute('latest', ordered) });
+      expect(view.routing!.nodes['r:latest']!.cell).toMatchObject({ value: '20' });
+    }
+  });
 });

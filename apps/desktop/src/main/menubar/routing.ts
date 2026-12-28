@@ -3,7 +3,7 @@ import {
   isAntigravityProviderId,
   normalizeAntigravityProviderName,
 } from '@cindy/maker-shared/branding';
-import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
+import { averageRemainingPercent } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   computeWeightedQuotaPool,
@@ -35,6 +35,13 @@ import {
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
 import { countSubscriptionAccounts, unifiedSubscriptionAccountKeys } from './subscriptionIdentity.js';
+import {
+  compareQuotaReadingPriority,
+  earliestExpiringPerAccountDeterministic,
+  orderQuotaPoolMembers,
+  quotaPoolReadingPriority,
+  type QuotaReadingPriority,
+} from './quotaPoolSelection.js';
 import { knownLogoForKind, monogramLogo, providerLogo } from './logos.js';
 import type { MenubarSourceInput, MenubarSubscriptionInput, MenubarTranslate } from './snapshot.js';
 
@@ -326,6 +333,7 @@ interface ExpiringLeaf {
   name: string;
   remaining: number;
   resetsAt: number;
+  priority: QuotaReadingPriority;
   item: MenubarExpiringItem;
 }
 
@@ -376,7 +384,9 @@ function locationOf(source: MenubarSourceInput): string | undefined {
 }
 
 function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
-  return earliestExpiringPerAccount(leaves).sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+  return earliestExpiringPerAccountDeterministic(leaves)
+    .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining
+      || compareQuotaReadingPriority(a.priority, b.priority));
 }
 
 function routeAgentKind(agentKind: ModelGroupAgentKind | undefined): AgentKind | null {
@@ -450,6 +460,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     if (source.kind !== 'subscription') return source.id;
     return accountIdentityKeys.get(source) ?? source.accountKeys?.[0] ?? source.id;
   };
+  const subscriptionById = new Map<string, MenubarSubscriptionInput>();
+  for (const source of [...host.visible, ...host.routable]) {
+    if (source.kind === 'subscription') subscriptionById.set(source.id, source);
+  }
+  const sourceOfPoolMember = (member: QuotaPoolMemberInput) => subscriptionById.get(member.id);
   const routable = new Set(host.routable);
   const visibleRoutable = host.visible.filter(source => routable.has(source));
   const liveAntigravityGeminiModels = new Map(host.visible.flatMap((source) => {
@@ -517,6 +532,11 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
           name: cell.name,
           remaining: expiringInfo.remaining,
           resetsAt: expiringInfo.resetsAtMs,
+          priority: quotaPoolReadingPriority(
+            poolMember ?? { id: source.id, name: source.id },
+            source.kind === 'subscription' ? source : undefined,
+            host.nowMs,
+          ),
           item: {
             id: source.id,
             cell: {
@@ -578,7 +598,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   ): Built => {
     const groupPoolMembers = children.flatMap((child) => child.poolMembers);
     const ownPoolMembers = children.flatMap((child) => child.ownPoolMembers);
-    const pool = groupPoolMembers.length > 0 ? computeWeightedQuotaPool(groupPoolMembers, host.nowMs) : null;
+    const pool = groupPoolMembers.length > 0
+      ? computeWeightedQuotaPool(orderQuotaPoolMembers(groupPoolMembers, host.nowMs, sourceOfPoolMember), host.nowMs)
+      : null;
     const value = pool?.usableNowPercent ?? averageRemainingPercent(children.map((child) => child.value));
     const shortThrottled = pool?.shortThrottled === true;
     const backed = children.some((child) => child.backed);
@@ -936,7 +958,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         return { ...(canonical ?? member), dedupeKey: key };
       });
     });
-    const scopePool = scopeMembers.length > 0 ? computeWeightedQuotaPool(scopeMembers, host.nowMs) : null;
+    const scopePool = scopeMembers.length > 0
+      ? computeWeightedQuotaPool(orderQuotaPoolMembers(scopeMembers, host.nowMs, sourceOfPoolMember), host.nowMs)
+      : null;
     const scopeExpiring = id === 'routes'
       ? uniqueExpiring
       : uniqueExpiring.map(({ key, name, remaining }) => ({ key, name, remaining }));

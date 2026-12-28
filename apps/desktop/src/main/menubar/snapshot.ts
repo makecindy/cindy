@@ -5,7 +5,7 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { codexScopedQuotaGroupKey, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
-import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   parsePluginQuotaWindowLabel,
   pluginQuotaWindowKind,
@@ -16,6 +16,12 @@ import {
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
 import { antigravityGeminiModels, buildMenubarRouting, quotaOverview, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
 import { sameReportedSubscriptionIdentity, unifiedSubscriptionAccountKeys } from './subscriptionIdentity.js';
+import {
+  compareQuotaReadingPriority,
+  earliestExpiringPerAccountDeterministic,
+  orderQuotaPoolMembers,
+  quotaPoolReadingPriority,
+} from './quotaPoolSelection.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -1282,7 +1288,7 @@ class Builder {
       const member = this.poolMemberOf(account, models);
       return member ? [member] : [];
     });
-    const pool = computeWeightedQuotaPool(members, now);
+    const pool = computeWeightedQuotaPool(orderQuotaPoolMembers(members, now, () => source), now);
     const { usableNowPercent, cycleRemainingPercent, shortThrottled, recovery } = pool;
     if (usableNowPercent === null || cycleRemainingPercent === null) {
       return { windows: [], counted: [], limit: null, remaining: null, cycleLimit: null, cycleRemaining: null,
@@ -2834,10 +2840,13 @@ class Builder {
   } | null {
     const byId = new Map(this.visible.map((source) => [source.id, source]));
     const ownPoolMembers: QuotaPoolMemberInput[] = [];
+    const ownPoolMemberById = new Map<string, QuotaPoolMemberInput>();
     for (const source of this.visible) {
       if (source.kind !== 'subscription' || source.shared) continue;
       const member = this.poolMemberOf(source);
-      if (member) ownPoolMembers.push(member);
+      if (!member) continue;
+      ownPoolMembers.push(member);
+      ownPoolMemberById.set(source.id, member);
     }
     const memberKeyById = new Map(ownPoolMembers.map((member) => [member.id, member.dedupeKey]));
     const items = sources.flatMap((cell) => {
@@ -2872,6 +2881,11 @@ class Builder {
         name: cell.name,
         remaining,
         resetsAt: resetsAtMs,
+        priority: quotaPoolReadingPriority(
+          ownPoolMemberById.get(cell.id) ?? { id: cell.id, name: cell.id },
+          source?.kind === 'subscription' ? source : undefined,
+          this.input.nowMs,
+        ),
         item: {
           id: cell.id,
           cell: itemCell,
@@ -2883,10 +2897,20 @@ class Builder {
         },
       }];
     });
-    const unique = earliestExpiringPerAccount(items)
-      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+    const unique = earliestExpiringPerAccountDeterministic(items)
+      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining
+        || compareQuotaReadingPriority(a.priority, b.priority));
     if (unique.length === 0) return null;
-    const ownPool = ownPoolMembers.length > 0 ? computeWeightedQuotaPool(ownPoolMembers, this.input.nowMs) : null;
+    const ownPool = ownPoolMembers.length > 0
+      ? computeWeightedQuotaPool(orderQuotaPoolMembers(
+        ownPoolMembers,
+        this.input.nowMs,
+        (member) => {
+          const memberSource = byId.get(member.id);
+          return memberSource?.kind === 'subscription' ? memberSource : undefined;
+        },
+      ), this.input.nowMs)
+      : null;
     const summary = summarizePoolExpiring(unique, ownPool);
     if (!summary) return null;
     const count = unique.length;
