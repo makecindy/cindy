@@ -342,8 +342,14 @@ export function assembleGitReviewWrites(
       const { sessionId, diff, hunkIndex, options } = parseHunkPayload(payload);
       return commands.runReviewHunkStageOperation(sessionId, action, diff, hunkIndex, options);
     }
-    const { sessionId, targets } = parseTargets(payload);
-    return commands.runReviewFileStageOperation(sessionId, action, match[2] === 'file' ? targets.slice(0, 1) : targets);
+    const { sessionId, targets, expectedRepoRoot, ignoreWhitespace } = parseTargets(payload);
+    return commands.runReviewFileStageOperation(
+      sessionId,
+      action,
+      match[2] === 'file' ? targets.slice(0, 1) : targets,
+      undefined,
+      action === 'discard' ? { expectedRepoRoot, ignoreWhitespace } : undefined,
+    );
   }
   return {
     write,

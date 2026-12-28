@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
+import { discardTargetFromDiff } from '../../../shared/gitReviewDiscardSnapshot';
 import { readDiffs, readFileDiff } from '../diffReader';
 import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend } from '../gitRunner';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from '../stageOps';
@@ -975,6 +976,92 @@ describe('git-review stageOps', () => {
       const newText = '    first = 10;\n    second = 2;\n    third = 3;\n';
       const result = await seedAndApply('full-diff.ts', oldText, newText, 'stage', selectHunk, false);
       expect(result).toBe(newText);
+    });
+  });
+
+  describe('whole-file discard snapshot and repository verification', () => {
+    it('rejects tracked and untracked discard when disk content changes after snapshot', async () => {
+      await fs.writeFile(path.join(repoPath, 'file.txt'), 'one\ntwo-seen\nthree\n');
+      await fs.writeFile(path.join(repoPath, 'loose.txt'), 'seen-untracked\n');
+      const seenDiffs = (await diffs()).unstaged;
+      const trackedTarget = discardTargetFromDiff(seenDiffs.find((item) => item.path === 'file.txt')!);
+      const untrackedTarget = discardTargetFromDiff(seenDiffs.find((item) => item.path === 'loose.txt')!);
+
+      await fs.writeFile(path.join(repoPath, 'file.txt'), 'one\ntwo-seen\nthree\nexternal\n');
+      await fs.writeFile(path.join(repoPath, 'loose.txt'), 'seen-untracked\nexternal\n');
+
+      const current = await status();
+      const summary = await applyFileBatch(scope(), current, 'discard', [trackedTarget, untrackedTarget]);
+      expect(summary.succeeded).toEqual([]);
+      expect(summary.partial).toBe(false);
+      expect(summary.failed.map((item) => item.path)).toEqual(['file.txt', 'loose.txt']);
+      expect(summary.failed.every((item) => item.error.includes('diff is stale'))).toBe(true);
+      expect(await fs.readFile(path.join(repoPath, 'file.txt'), 'utf8')).toBe('one\ntwo-seen\nthree\nexternal\n');
+      expect(await fs.readFile(path.join(repoPath, 'loose.txt'), 'utf8')).toBe('seen-untracked\nexternal\n');
+    });
+
+    it('reports partial completion even when the stale target appears before the unchanged target', async () => {
+      await fs.writeFile(path.join(repoPath, 'file.txt'), 'one\ntwo-seen\nthree\n');
+      await fs.writeFile(path.join(repoPath, 'clean-discard.txt'), 'unchanged-untracked\n');
+      const seenDiffs = (await diffs()).unstaged;
+      const trackedTarget = discardTargetFromDiff(seenDiffs.find((item) => item.path === 'file.txt')!);
+      const untrackedTarget = discardTargetFromDiff(seenDiffs.find((item) => item.path === 'clean-discard.txt')!);
+
+      await fs.writeFile(path.join(repoPath, 'file.txt'), 'one\ntwo-seen\nthree\nmore\n');
+
+      const current = await status();
+      const summary = await applyFileBatch(scope(), current, 'discard', [trackedTarget, untrackedTarget]);
+      expect(summary.succeeded).toEqual(['clean-discard.txt']);
+      expect(summary.failed).toMatchObject([{ path: 'file.txt', error: expect.stringContaining('diff is stale') }]);
+      expect(summary.partial).toBe(true);
+      expect(await fs.readFile(path.join(repoPath, 'file.txt'), 'utf8')).toBe('one\ntwo-seen\nthree\nmore\n');
+      await expect(fs.access(path.join(repoPath, 'clean-discard.txt'))).rejects.toThrow();
+    });
+
+    it('blocks discarding modified binary files with identical size via content hash', async () => {
+      const baseBytes = Buffer.from([0x00, 0x01, 0x02, 0x03, 0x04]);
+      const seenBytes = Buffer.from([0x00, 0x01, 0x02, 0x03, 0x05]);
+      const unseenBytes = Buffer.from([0x00, 0x01, 0x02, 0x03, 0x06]);
+      await fs.writeFile(path.join(repoPath, 'asset.bin'), baseBytes);
+      await runGit(['add', 'asset.bin'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed bin'], { cwd: repoPath });
+      await fs.writeFile(path.join(repoPath, 'asset.bin'), seenBytes);
+
+      const seen = (await diffs()).unstaged.find((item) => item.path === 'asset.bin')!;
+      expect(seen.kind).toBe('binary');
+      expect(seen.index.newOid).toMatch(/^[0-9a-f]{64}$/);
+      const seenTarget = discardTargetFromDiff(seen);
+
+      await fs.writeFile(path.join(repoPath, 'asset.bin'), unseenBytes);
+      const staleSummary = await applyFileBatch(scope(), await status(), 'discard', [seenTarget]);
+      expect(staleSummary.succeeded).toEqual([]);
+      expect(staleSummary.failed[0]?.error).toContain('diff is stale');
+      expect(Buffer.compare(await fs.readFile(path.join(repoPath, 'asset.bin')), unseenBytes)).toBe(0);
+
+      const fresh = (await diffs()).unstaged.find((item) => item.path === 'asset.bin')!;
+      const okSummary = await applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(fresh)]);
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['asset.bin']);
+      expect(Buffer.compare(await fs.readFile(path.join(repoPath, 'asset.bin')), baseBytes)).toBe(0);
+    });
+
+    it('throws stale error without touching files when expectedRepoRoot mismatches', async () => {
+      await fs.writeFile(path.join(repoPath, 'file.txt'), 'one\nchanged\nthree\n');
+      const seen = (await diffs()).unstaged.find((item) => item.path === 'file.txt')!;
+      const otherRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'git-review-other-repo-'));
+      try {
+        await expect(
+          applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(seen)], {
+            expectedRepoRoot: otherRepo,
+          }),
+        ).rejects.toMatchObject({
+          name: 'GitReviewStageError',
+          kind: 'stale',
+        });
+        expect(await fs.readFile(path.join(repoPath, 'file.txt'), 'utf8')).toBe('one\nchanged\nthree\n');
+      } finally {
+        await fs.rm(otherRepo, { recursive: true, force: true });
+      }
     });
   });
 });

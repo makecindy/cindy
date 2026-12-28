@@ -7,13 +7,17 @@ import { checkGitReviewDispatch, GitRunError, runGit, runGitBuffer } from './git
 import { parseGitDiff } from './diffParser.js';
 import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
-import { readStatus } from './statusReader.js';
+import { getPorcelainObjectOids, readStatus } from './statusReader.js';
+import { computeWorktreeContentOid, sameRepoRoot } from './worktreeFingerprint.js';
+import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
 import type {
   DiffSelection,
   DiffLine,
   FileDiff,
   FileStatus,
   ReviewDiffReadOptions,
+  ReviewFileDiscardSnapshot,
+  ReviewFileOperationOptions,
   ReviewFileTarget,
   ReviewScope,
   ReviewStageAction,
@@ -296,9 +300,112 @@ export async function unstageFile(scope: ReviewScope, status: ReviewStatus, targ
   await restoreStaged(repoRoot, targetFromStatus(file, 'staged'));
 }
 
-export async function discardFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
+function normalizeOid(oid: string | null | undefined): string | null {
+  if (!oid || /^0+$/u.test(oid)) return null;
+  return oid.toLowerCase();
+}
+
+function sameOid(expected: string | null | undefined, actual: string | null | undefined): boolean {
+  const a = normalizeOid(expected);
+  const b = normalizeOid(actual);
+  if (a === null || b === null) return a === b;
+  if (a === b) return true;
+  if (a.length !== b.length && Math.min(a.length, b.length) < 40) {
+    return a.length < b.length ? b.startsWith(a) : a.startsWith(b);
+  }
+  return false;
+}
+
+async function assertFreshDiscardTarget(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  file: FileStatus,
+  expected: ReviewFileDiscardSnapshot,
+  options: ReviewFileOperationOptions,
+): Promise<void> {
+  const repoRoot = scope.repoRoot;
+  if (!repoRoot) throw new GitReviewStageError('No git repository');
+  const currentDiff = await readFileDiff(scope, 'unstaged', file, {
+    ignoreWhitespace: options.ignoreWhitespace === true,
+  });
+  const porcelainOids = getPorcelainObjectOids(status);
+  const currentOldOid =
+    normalizeOid(currentDiff.index.oldOid) ??
+    (file.isUntracked ? null : normalizeOid(porcelainOids?.get(file.path)?.indexOid ?? null));
+
+  if (expected.status !== currentDiff.status) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if ((expected.status === 'untracked') !== file.isUntracked) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (!sameOid(expected.oldOid, currentOldOid)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (expected.size !== currentDiff.size) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+
+  if (expected.kind === 'text' && expected.rawPatchSha256) {
+    if (currentDiff.kind !== 'text') {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (expected.modeOld !== undefined && expected.modeOld !== currentDiff.mode.old) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (expected.modeNew !== undefined && expected.modeNew !== currentDiff.mode.new) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const currentNewOid = normalizeOid(currentDiff.index.newOid);
+    if (!sameOid(expected.newOid, currentNewOid)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+
+  if (expected.kind !== 'too-large' && expected.kind !== currentDiff.kind) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (expected.status === 'deleted') {
+    const liveWorktreeOid = await computeWorktreeContentOid(repoRoot, file.path);
+    if (liveWorktreeOid !== null) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  if (file.isSubmodule) {
+    if (expected.rawPatchSha256 && sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  const expectedNewOid = normalizeOid(expected.newOid);
+  const currentNewOid =
+    currentDiff.kind !== 'text' && normalizeOid(currentDiff.index.newOid)
+      ? normalizeOid(currentDiff.index.newOid)
+      : await computeWorktreeContentOid(repoRoot, file.path);
+  if (!expectedNewOid || !currentNewOid || expectedNewOid !== currentNewOid) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+}
+
+export async function discardFile(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  target: ReviewFileTarget,
+  options: ReviewFileOperationOptions = {},
+): Promise<void> {
   const repoRoot = assertWritable(scope, status);
+  if (options.expectedRepoRoot && !(await sameRepoRoot(repoRoot, options.expectedRepoRoot))) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
   const file = assertFreshFileTarget(status, 'unstaged', target);
+  if (target.expected) {
+    await assertFreshDiscardTarget(scope, status, file, target.expected, options);
+  }
 
   if (file.isUntracked) {
     await discardUntracked(repoRoot, file.path);
@@ -611,10 +718,11 @@ async function runFileAction(
   status: ReviewStatus,
   action: ReviewStageAction,
   target: ReviewFileTarget,
+  options: ReviewFileOperationOptions = {},
 ): Promise<void> {
   if (action === 'stage') await stageFile(scope, status, target);
   else if (action === 'unstage') await unstageFile(scope, status, target);
-  else await discardFile(scope, status, target);
+  else await discardFile(scope, status, target, options);
 }
 
 export async function applyFileBatch(
@@ -622,8 +730,12 @@ export async function applyFileBatch(
   status: ReviewStatus,
   action: ReviewStageAction,
   targets: ReviewFileTarget[],
+  options: ReviewFileOperationOptions = {},
 ): Promise<ReviewStageOperationSummary> {
-  assertWritable(scope, status);
+  const repoRoot = assertWritable(scope, status);
+  if (action === 'discard' && options.expectedRepoRoot && !(await sameRepoRoot(repoRoot, options.expectedRepoRoot))) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
   const summary: ReviewStageOperationSummary = {
     action,
     succeeded: [],
@@ -632,7 +744,7 @@ export async function applyFileBatch(
   };
   for (const target of targets) {
     try {
-      await runFileAction(scope, status, action, target);
+      await runFileAction(scope, status, action, target, options);
       summary.succeeded.push(targetLabel(target));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -641,9 +753,9 @@ export async function applyFileBatch(
         error: message,
         stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
       });
-      summary.partial = summary.succeeded.length > 0;
       if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
     }
   }
+  summary.partial = summary.succeeded.length > 0 && summary.failed.length > 0;
   return summary;
 }
