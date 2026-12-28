@@ -291,7 +291,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
   const member = memberFor(members, share.authorBotId);
   const available = share.status === 'available';
   const { quotes, body: source } = share.authorKind === 'user' ? parseBotGroupSelectionQuotes(share.content) : { quotes: [], body: share.content };
-  const preview = useGroupPluginPreview(source, !!pluginShares && available && share.authorKind === 'user');
+  const preview = useGroupPluginPreview(source, !!pluginShares && available && (share.authorKind === 'user' || share.authorKind === 'bot'));
   const body = preview?.caption ?? source;
   return (
     <figure className={cn('relative flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5',

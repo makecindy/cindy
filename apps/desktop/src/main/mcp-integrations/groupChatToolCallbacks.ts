@@ -4,7 +4,7 @@ import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, orcaTeams, orcaWorkers } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
-import type { GroupChatAgentService } from '../maker-ipc/chatServerAgentTools.js';
+import type { GroupChatAgentService, GroupPluginMarket } from '../maker-ipc/chatServerAgentTools.js';
 import type { GroupReplyFollowPort } from '../maker-ipc/groupReplyFollows.js';
 import { assertTaskActionCurrent, TaskActionAuthorizationError } from '../maker-ipc/taskActionAuthorization.js';
 
@@ -22,6 +22,7 @@ export interface GroupChatToolCallbackDeps {
   authorizeGroupLane?(sessionId: string, botId: string): Promise<GroupLaneGrant>;
   readLiveGroupSource?(sessionId: string): MessageSourceGroup | undefined;
   replyFollows?: GroupReplyFollowPort;
+  pluginMarket?: GroupPluginMarket;
 }
 
 function mapAccessError(error: unknown): GroupToolOutcome {
@@ -251,6 +252,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         const sent = await service.sendMessage({
           ...rest,
+          ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,
@@ -270,6 +272,7 @@ export function createGroupChatToolCallbacks(deps: GroupChatToolCallbackDeps): G
         }
         return service.replyThread({
           ...rest,
+          ...(rest.pluginId ? { pluginMarket: deps.pluginMarket } : {}),
           ...(defaultGroupId ? { defaultGroupId } : {}),
           ...(asTeammate && callerBotId ? { asBotId: callerBotId } : {}),
           beforeWrite,

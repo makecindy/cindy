@@ -157,7 +157,7 @@ function BotGroupMessageText({ pluginShares, authorName, content: source, mentio
   const [textPreview, setTextPreview] = useState(false);
   const { quotes, body } = useMemo(() => authorKind === 'user'
     ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
-  const preview = useGroupPluginPreview(body, !!pluginShares && authorKind === 'user' && !sharing);
+  const preview = useGroupPluginPreview(body, !!pluginShares && (authorKind === 'user' || authorKind === 'bot') && !sharing);
   const content = preview?.caption ?? body;
   const folded = !sharing && authorKind !== 'bot' && isLongPasteText(content);
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);

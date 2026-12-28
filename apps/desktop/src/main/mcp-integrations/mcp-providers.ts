@@ -96,6 +96,7 @@ import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { executeTaskTags } from '../localDb/ipc/taskTags.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
+import { preparePluginShare } from '../plugin-market/sharing.js';
 import { resolveHelperSurface } from './helperSurface.js';
 import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { createProject } from './createProject.js';
@@ -1572,6 +1573,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       hibernateTaskWorktree: createHibernateTaskWorktreeHost(),
       groupChat: createGroupChatToolCallbacks({
         getService: () => tryGetBotGroupChatService()?.agentTools,
+        pluginMarket: {
+          async lookup(id) {
+            const item = await getPluginMarketService().detail(id, { usage: 'none' });
+            return item.pluginId === id && item.sourceType === 'server' ? item.scope : null;
+          },
+          share: async id => (await preparePluginShare(id, { includeAttribution: false })).url,
+        },
         withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
         authorizeGroupLane: (sessionId, botId) => authorizeGroupTool(sessionId, botId, 'owner-action'),
         readLiveGroupSource: sessionId => readGroupToolSource(sessionId),

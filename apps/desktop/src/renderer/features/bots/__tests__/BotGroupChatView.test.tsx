@@ -5398,6 +5398,60 @@ describe('BotGroupChatView', () => {
     expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'organization' }));
   });
 
+  it.each(['', 'Take a look'])('restores the selected plugin with a group draft on remount (%s)', async caption => {
+    const item = { pluginId: 'c' + '2'.repeat(24), name: 'Org Calendar', scope: 'organization', sourceType: 'server', icon: null };
+    const market = { query: vi.fn().mockResolvedValue({ items: [item], nextCursor: null }), detail: vi.fn().mockResolvedValue(item) };
+    Object.assign(window.electronAPI, { pluginMarket: market });
+    const view = renderView();
+    const input = await screen.findByRole('textbox');
+    if (caption) fireEvent.change(input, { target: { value: caption } });
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'bots.groupChat.composer.more' }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.groupChat.composer.sendPlugin' }));
+    fireEvent.click(await screen.findByText('bots.groupChat.composer.organizationPlugins'));
+    fireEvent.click(await screen.findByText(item.name));
+    view.unmount();
+    const restored = renderView();
+    expect((await screen.findByRole('textbox') as HTMLTextAreaElement).value).toBe(caption);
+    expect(screen.getByText(item.name)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
+    expect(market.detail).toHaveBeenCalledWith(item.pluginId);
+    expect(lastSend().text).toBe([caption, '[[cindy:org-plugin:' + item.pluginId + ']]'].filter(Boolean).join('\n'));
+    restored.unmount();
+    expect(getDraft(botGroupAttachmentScope('g1'))?.botGroupPlugin).toBeUndefined();
+  });
+
+  it.each(['unchanged', 'edited'])('settles an earlier plugin send after navigation with the draft %s', async mode => {
+    let release!: () => void;
+    window.electronAPI.maker.botGroupOutbox = async () => [];
+    window.electronAPI.maker.botGroupOutboxCommand = async request => {
+      if (request.action === 'enqueue') await new Promise<void>(resolve => { release = resolve; });
+      return { ...localResult(request, []), accepted: true };
+    };
+    const key = botGroupAttachmentScope('g1');
+    saveDraft(key, { text: botGroupDraftDoc('Try this'), attachments: [], botGroupPlugin: {
+      pluginId: 'c' + '2'.repeat(24), name: 'Calendar', organization: false, reference: 'https://share.cindy.app/s/' + 't'.repeat(32),
+    } });
+    const first = renderView();
+    await screen.findByText('Calendar');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+    first.unmount();
+    const second = renderView();
+    const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
+    if (mode === 'edited') {
+      fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.composer.removePlugin' }));
+      fireEvent.change(input, { target: { value: 'new draft' } });
+      await waitFor(() => expect(getDraft(key)?.text).toEqual(botGroupDraftDoc('new draft')));
+    }
+    await act(async () => release());
+    expect(screen.queryByText('Calendar')).toBeNull();
+    expect(input.value).toBe(mode === 'edited' ? 'new draft' : '');
+    second.unmount();
+    expect(getDraft(key)?.botGroupPlugin).toBeUndefined();
+    expect(getDraft(key)?.text).toEqual(mode === 'edited' ? botGroupDraftDoc('new draft') : null);
+  });
+
   it('sends an organization plugin by ID only, rechecking membership before sending', async () => {
     const item = { pluginId: 'c' + '2'.repeat(24), name: 'Org Calendar', scope: 'organization', sourceType: 'server', icon: null };
     const market = { query: vi.fn().mockResolvedValue({ items: [item, { ...item, scope: 'personal', name: 'Personal' }], nextCursor: null }),
@@ -5461,6 +5515,18 @@ describe('BotGroupChatView', () => {
     await act(async () => finish([plugin]));
     expect(screen.queryAllByText(plugin.name)).toHaveLength(0);
     expect(screen.getAllByText('bots.groupChat.composer.organizationPluginDenied')).toHaveLength(2);
+  });
+
+  it('renders a public plugin card from a teammate reply', async () => {
+    const url = 'https://share.example/s/' + 'y'.repeat(32);
+    const publicSharePreview = vi.fn().mockResolvedValue({ pluginId: 'c' + 'y'.repeat(24), name: 'Team tools', description: null });
+    Object.assign(window.electronAPI, { pluginMarket: { publicSharePreview } });
+    const group = detail({ messages: [msg({ authorKind: 'bot', authorBotId: 'nova', content: '推荐\n' + url })] });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    expect(await screen.findByText('Team tools')).toBeTruthy();
+    expect(publicSharePreview).toHaveBeenCalledWith(url);
+    expect(document.body.textContent).not.toContain(url);
   });
 
   it('renders an organization plugin only for authorized readers and hides it after access is lost', async () => {
@@ -7357,12 +7423,12 @@ describe('thread previews and posting to the main chat', () => {
     });
   });
 
-  it('renders a plugin card on the original reply posted back to the group', async () => {
+  it.each(['bot', 'user'] as const)('renders a plugin card on the original %s reply posted back to the group', async authorKind => {
     const pluginId = 'c' + '5'.repeat(24);
     const plugin = { pluginId, name: 'Shared calendar', description: null };
     Object.assign(window.electronAPI, { pluginMarket: { organizationPreviews: async () => [plugin] } });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([msg({ id: 'copy', threadShare: share({
-      authorKind: 'user', content: 'Rooms\n[[cindy:org-plugin:' + pluginId + ']]',
+      authorKind, content: 'Rooms\n[[cindy:org-plugin:' + pluginId + ']]',
     }) })]) });
     renderView();
     expect(await screen.findByText(plugin.name)).toBeTruthy();

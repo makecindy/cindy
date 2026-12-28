@@ -143,7 +143,8 @@ import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { ChatMediaTintColor } from './ChatMediaTint';
 import { MessageListVisibilityContext, useMessageListItemVisible, useScrollViewMessageVisibility } from './messageListVisibility';
 import { BotGroupMessageTasks, BotGroupTaskCard } from './BotGroupTaskCard';
-import { GroupPluginCard, useGroupPluginPreview, useGroupPluginSummary } from './GroupPluginShare';
+import { GroupPluginCard } from './GroupPluginShare';
+import { useGroupPluginPreview, useGroupPluginSummary } from './useGroupPluginPreview';
 import { groupPluginSummary } from '@cindy/maker-shared/botGroupChat';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { SessionQuickSendProvider } from './SessionQuickSendContext';
@@ -3365,7 +3366,8 @@ const BotGroupTimelineItem = memo(function BotGroupTimelineItem({
   const authoredShareForHooks = sourceShareForHooks?.sharedByAuthor ? sourceShareForHooks : undefined;
   const pluginSource = authoredShareForHooks ?? message;
   const preview = useGroupPluginPreview(pluginSource.content, !!pluginShares && message.kind === 'message'
-    && pluginSource.authorKind === 'user' && (!message.threadShare || !!authoredShareForHooks) && !message.deleted, richContentActive);
+    && (pluginSource.authorKind === 'user' || pluginSource.authorKind === 'bot')
+    && (!message.threadShare || !!authoredShareForHooks) && !message.deleted, richContentActive);
   const pluginCard = preview ? <GroupPluginCard {...preview} active={richContentActive} interactive={interactive} /> : null;
   const inlineAttachmentIds = useMemo(() => {
     const items = authoredShareForHooks?.attachments ?? message.attachments ?? [];

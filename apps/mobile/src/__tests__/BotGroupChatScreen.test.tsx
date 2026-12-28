@@ -3081,12 +3081,12 @@ describe('group attachments', () => {
     expect(byId('botGroup.composer.more')?.disabled).toBe(true);
   });
 
-  it.each([true, false])('renders the original enterprise plugin after posting a reply to the group (authored=%s)', async sharedByAuthor => {
+  it.each([['bot', true], ['bot', false], ['user', true], ['user', false]] as const)('renders the original enterprise plugin after posting a %s reply to the group (authored=%s)', async (authorKind, sharedByAuthor) => {
     const api = await import('@/plugins/groupPluginShare');
     const pluginId = 'c' + '6'.repeat(24);
     const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{ pluginId, name: 'Meeting rooms', description: null, icon: undefined }]);
     onTestFinished(() => read.mockRestore());
-    const share = { messageId: 'source', threadRootId: 'root', status: 'available' as const, authorKind: 'user' as const,
+    const share = { messageId: 'source', threadRootId: 'root', status: 'available' as const, authorKind,
       authorBotId: null, authorName: 'Ann', sharedByAuthor, content: 'Check\n[[cindy:org-plugin:' + pluginId + ']]',
       attachments: [], createdAt: 1000, edited: false };
     const data = group({ openPlan: null, messages: [message('posted', 1, { authorKind: 'user', isSelf: true, content: '', threadShare: share })] });
@@ -3110,7 +3110,7 @@ describe('group attachments', () => {
     expect(node.textContent).not.toContain(pluginId);
   });
 
-  it('opens an authorized organization card and redacts the content on a later denied read', async () => {
+  it.each(['user', 'bot'] as const)('opens an authorized organization card from a %s and redacts the content on a later denied read', async authorKind => {
     const api = await import('@/plugins/groupPluginShare');
     const id = 'c' + '4'.repeat(24);
     const read = vi.spyOn(api, 'readOrganizationGroupPreviews').mockResolvedValue([{
@@ -3118,7 +3118,7 @@ describe('group attachments', () => {
     }]);
     const publicRead = vi.spyOn(api, 'readGroupPluginPreview').mockResolvedValue(null);
     onTestFinished(() => { read.mockRestore(); publicRead.mockRestore(); });
-    await render(group({ openPlan: null, messages: [message('org', 1, { isSelf: false, authorKind: 'user',
+    await render(group({ openPlan: null, messages: [message('org', 1, { isSelf: false, authorKind,
       content: 'Hello\n[[cindy:org-plugin:' + id + ']]' })] }));
     await act(async () => {
       h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });

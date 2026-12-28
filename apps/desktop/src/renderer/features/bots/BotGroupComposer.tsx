@@ -286,7 +286,10 @@ export function BotGroupComposer({
   const [groupSending, setSending] = useState(false);
   const sending = groupSending || (thread && threadAttempt?.sending === true);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [plugin, setPlugin] = useState<BotGroupThreadReplyAttempt['plugin']>(() => threadAttempt?.errorKey ? threadAttempt.plugin : undefined);
+  const [plugin, setPlugin] = useState<BotGroupThreadReplyAttempt['plugin']>(() =>
+    threadAttempt?.errorKey ? threadAttempt.plugin : savedDraft?.botGroupPlugin);
+  const pluginRef = useRef(plugin);
+  pluginRef.current = plugin;
   const activeDraft = useRef<string | null>(null);
   useLayoutEffect(() => {
     activeDraft.current = draftKey;
@@ -464,11 +467,12 @@ export function BotGroupComposer({
   const persistDraft = useRef((value: string, tracked = trackedRef.current) => {
     if (!isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
     const existing = getDraft(draftKey);
-    if (!existing && !value && !topicTitleRef.current) return;
+    if (!existing && !value && !topicTitleRef.current && !pluginRef.current) return;
     saveDraft(
       draftKey,
       { ...existing, attachments: existing?.attachments ?? [], text: value ? botGroupDraftDoc(value) : null,
         botGroupTopicTitle: thread ? undefined : topicTitleRef.current || undefined,
+        botGroupPlugin: pluginRef.current,
         botGroupMentions: value && tracked.length ? tracked : undefined,
         botGroupEdit: groupAttemptRef.current?.editSource
           ? { source: groupAttemptRef.current.editSource, signature: groupAttemptRef.current.signature,
@@ -479,15 +483,28 @@ export function BotGroupComposer({
   useEffect(() => {
     if (thread) return;
     const owner = getDataOwnerGeneration();
+    const restored = getDraft(draftKey);
     return subscribeDraftContent(draftKey, () => {
-      if (isDataOwnerGenerationCurrent(owner) && groupAttemptRef.current?.editSource
-        && !getDraft(draftKey)?.botGroupEdit) groupAttemptRef.current = null;
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      const saved = getDraft(draftKey);
+      if (groupAttemptRef.current?.editSource && !saved?.botGroupEdit) groupAttemptRef.current = null;
+      // An enqueue started before navigation can finish after this composer remounts.
+      if (restored?.botGroupPlugin && pluginRef.current === restored.botGroupPlugin && !saved?.botGroupPlugin
+        && !saved?.text && !saved?.botGroupTopicTitle && textRef.current === botGroupDraftText(restored.text)
+        && topicTitleRef.current === (restored.botGroupTopicTitle ?? '')) {
+        pluginRef.current = undefined;
+        textRef.current = topicTitleRef.current = '';
+        setPlugin(undefined);
+        setText('');
+        setTopicTitle('');
+        mention.reset();
+      }
     });
   }, [draftKey, thread]);
   useEffect(() => {
     const timer = window.setTimeout(() => persistDraft(text), DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [persistDraft, text, mention.tracked, topicTitle]);
+  }, [persistDraft, text, mention.tracked, topicTitle, plugin]);
   useEffect(() => () => persistDraft(textRef.current), [persistDraft]);
 
   useLayoutEffect(() => {
@@ -565,6 +582,7 @@ export function BotGroupComposer({
         fail(chatErrorKey(result.errorCode));
         return;
       }
+      pluginRef.current = undefined;
       setPlugin(undefined);
       recordBotGroupSlowmodeSent(groupId, 'message');
       const sentFiles = new Map(files.map(file => [file.id, file]));
@@ -578,6 +596,7 @@ export function BotGroupComposer({
       const saved = getDraft(draftKey);
       if (saved && isDraftDiscardTokenCurrent(discardTokenRef.current)) {
         saveDraft(draftKey, { ...saved,
+          ...(saved.botGroupPlugin?.pluginId === plugin?.pluginId ? { botGroupPlugin: undefined } : {}),
           ...(botGroupDraftText(saved.text) === draft ? { text: null, botGroupMentions: undefined } : {}),
           attachments: saved.attachments.filter(keepFile) });
       }
@@ -727,7 +746,6 @@ export function BotGroupComposer({
       toast.error(t('bots.groupChat.composer.sendFailed'));
       return;
     } finally { sendingRef.current = false; setSending(false); }
-    setPlugin(undefined);
     if (sentQuote) {
       if (quoteRef.current === sentQuote) quoteRef.current = null;
       onQuoteAccepted?.(sentQuote);
@@ -745,6 +763,13 @@ export function BotGroupComposer({
     }
     if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)
       || inputVersion.current.revision !== revision) return;
+    if (plugin && activeDraft.current !== draftKey) {
+      const saved = getDraft(draftKey);
+      if (!saved || saved.botGroupPlugin !== pluginRef.current || botGroupDraftText(saved.text) !== text
+        || (saved.botGroupTopicTitle ?? '') !== topicTitle) return;
+    }
+    pluginRef.current = undefined;
+    setPlugin(undefined);
     if (!fields.division) explainPeopleOnlyBroadcast(mentions);
     textRef.current = '';
     setText('');
@@ -754,6 +779,7 @@ export function BotGroupComposer({
     setTopicTitle('');
     setTopicComposerOpen(false);
     topicTitleRef.current = '';
+    if (plugin) persistDraft('', []);
     if (sentQuote && !onQuoteAccepted) onQuoteChange?.(null);
     if (files.length > 0) {
       attachmentState.clearFiles();

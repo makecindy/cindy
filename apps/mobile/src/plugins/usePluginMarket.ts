@@ -568,23 +568,39 @@ export function usePluginMarket(options: UsePluginMarketOptions) {
   useEffect(() => {
     if (active && detail?.interrupted && detail.target.deviceId === deviceId) void readDetail(detail.item, detail.target, detail.installSource);
   }, [active, detail?.interrupted, deviceId, readDetail]);
-  useEffect(() => { detailRead.current += 1; setDetail(null); }, [cacheScope]);
+  const initialPluginRead = useRef<number | "settled" | null>(null);
+  useEffect(() => {
+    detailRead.current += 1;
+    initialPluginRead.current = null;
+    setDetail(null);
+  }, [cacheScope, options.initialPlugin, options.organizationShare]);
+  useEffect(() => {
+    // Invalidate only a pending share lookup, never a detail chosen by the user.
+    if (initialPluginRead.current === detailRead.current) {
+      detailRead.current += 1;
+      initialPluginRead.current = null;
+    }
+  }, [active, scope]);
 
-  const initialPluginOpened = useRef(false);
   useEffect(() => {
     const id = options.initialPlugin;
-    if (!id || initialPluginOpened.current || !active || !client || !target || probeStatus !== "supported") return;
-    initialPluginOpened.current = true;
+    if (!id || initialPluginRead.current !== null || !active || !client || !target || probeStatus !== "supported") return;
     const generation = ++detailRead.current;
+    initialPluginRead.current = generation;
     const current = () => readsOpen() && liveScope.current === scope && detailRead.current === generation;
     const organization = options.organizationShare;
     void (organization ? Promise.resolve(id) : groupPluginMarketId(id)).then(async marketId => {
       if (!current()) return;
       const value = await client.detail(marketId, current);
       if (!current()) return;
+      initialPluginRead.current = "settled";
       if (value.sourceType !== "server" || value.scope !== (organization ? "organization" : "public")) { options.onInitialPluginError?.(); return; }
       setDetail({ item: value, detail: value, target, loading: false, failed: false, installSource: "market_detail" });
-    }).catch(() => { if (current()) options.onInitialPluginError?.(); });
+    }).catch(() => {
+      if (!current()) return;
+      initialPluginRead.current = "settled";
+      options.onInitialPluginError?.();
+    });
   }, [active, client, target, probeStatus, scope, options.initialPlugin, options.organizationShare, options.onInitialPluginError]);
 
   const management = usePluginManagement(install?.target.deviceId, install ? isOnline(install.target) : false,

@@ -1941,6 +1941,34 @@ it("filters the phone market by purpose within the chosen source", async () => {
   expect(shownMarket().items.map((item: any) => item.name)).toEqual(["New plugin"]);
 });
 
+it.each(["focus", "computer"])("recovers a shared plugin after changing %s during the lookup", async change => {
+  const pluginId = "c" + "1".repeat(24);
+  fixture.sharedPlugin = pluginId;
+  fixture.extraDevices = [{ deviceId: "pc", name: "PC", platform: "win32", remoteControlEnabled: true }];
+  let finish!: (id: string) => void;
+  vi.mocked(groupPluginMarketId).mockReset().mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; })).mockResolvedValueOnce(pluginId);
+  const item = { ...marketItem("demo", "Shared tool"), pluginId };
+  const requests = marketWire(request => {
+    if (request.actionId === "management:market-detail") return {
+      ...item, manifest: { schemaVersion: 3, id: "demo", name: item.name, version: "1" },
+    };
+    return request.input?.read === "capabilities" ? { catalogPaging: true } : marketPage([]);
+  });
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await settle();
+  if (change === "computer") await act(async () => shownMarket().selectDevice("pc"));
+  else {
+    fixture.focused = false;
+    await act(async () => root.render(createElement(PluginsScreen)));
+  }
+  await act(async () => finish(pluginId));
+  fixture.focused = true;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  await settle();
+  expect(requests.filter(r => r.actionId === "management:market-detail").map(r => r.device)).toEqual([change === "computer" ? "pc" : "mac"]);
+  expect(element.textContent).toContain("Shared tool");
+});
+
 it("opens the shared organization plugin only through the authorized device market", async () => {
   const pluginId = "c" + "5".repeat(24);
   fixture.sharedOrganizationPlugin = pluginId;

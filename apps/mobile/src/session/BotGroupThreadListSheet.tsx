@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { BellRing, CircleDot, GitPullRequest, Lock, MessagesSquare, Search, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import { useGroupPluginSummary } from './GroupPluginShare';
+import { useGroupPluginSummary } from './useGroupPluginPreview';
 import {
   botGroupDeletedThreadRootIds,
   botGroupFollowedRootIds,

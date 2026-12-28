@@ -3,40 +3,19 @@ import { ActivityIndicator, AppState, Image, Linking, Pressable, StyleSheet, Vie
 import { ChevronRight, Puzzle } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'expo-router';
-import { groupPluginLink, groupPluginSummary, groupPluginSummaryReference, organizationPluginPreviews, type GroupPluginPreview } from '@cindy/maker-shared/botGroupChat';
+import { organizationPluginPreviews, type GroupPluginPreview } from '@cindy/maker-shared/botGroupChat';
 import type { VisiblePluginSummary } from '@cindy/plugin-protocol';
 import { Text } from '@/components/AppText';
 import { useDeviceLinkStatus } from '@/device-link/deviceLinkStateStore';
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { groupPluginPage, readGroupPluginPreview, readOrganizationGroupPreviews } from '@/plugins/groupPluginShare';
+import { groupPluginPage, readOrganizationGroupPreviews } from '@/plugins/groupPluginShare';
 import { pluginMarketIconUri } from '@/plugins/pluginMarketCatalog';
-import { fontWeight, iconSize, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { ContextSheetChoiceRow, ContextSheetGroup, ContextSheetRow, ContextSheetTextField } from './ContextSheet';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 
 const readOrganizationPreview = organizationPluginPreviews();
-
-export function useGroupPluginSummary(text: string) {
-  const { t } = useTranslation();
-  const ref = groupPluginSummaryReference(text);
-  const preview = useGroupPluginPreview(ref ?? '', !!ref);
-  return groupPluginSummary(text, t('plugins.title'), preview?.plugin ? preview.url : undefined);
-}
-
-export function useGroupPluginPreview(body: string, enabled: boolean, active = true) {
-  const link = enabled ? groupPluginLink(body) : null;
-  const url = link?.organizationPluginId ? undefined : link?.url;
-  const [result, setResult] = useState<{ url: string; plugin: GroupPluginPreview }>();
-  useEffect(() => {
-    if (!active || !url) return;
-    let live = true;
-    void readGroupPluginPreview(url).then(plugin => { if (live) setResult(plugin ? { url, plugin } : undefined); });
-    return () => { live = false; };
-  }, [url, active]);
-  if (link?.organizationPluginId) return { ...link, plugin: null };
-  return link && result && result.url === url ? { ...link, plugin: result.plugin } : null;
-}
 
 function OrganizationPluginCard({ id, interactive, active }: { id: string; interactive: boolean; active: boolean }) {
   const { t } = useTranslation();
@@ -164,8 +143,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   image: { width: 44, height: 44 },
   thumb: { width: 26, height: 26, borderRadius: radius.control },
   copy: { flex: 1, gap: spacing.xs, minWidth: 0 },
-  name: { color: colors.textPrimary, fontSize: typeScale.body, fontWeight: fontWeight.medium },
-  secondary: { color: colors.textSecondary, fontSize: typeScale.caption },
+  name: { color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
+  secondary: { color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   footer: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
 });

@@ -2803,6 +2803,11 @@ describe('cindy_helper groups progressive tools', () => {
       expect(followed).toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, text: '选 A 还是 B？', followReplies: true } });
       const plain = await call('send_group_message', { group_id: SAMPLE_GROUP_ID, text: '普通消息', follow_replies: false });
       expect((plain as { echoed: Record<string, unknown> }).echoed).not.toHaveProperty('followReplies');
+      const pluginId = 'c' + 'a'.repeat(24);
+      expect(await call('send_group_message', { group_id: SAMPLE_GROUP_ID, plugin_id: pluginId, as_teammate: true }))
+        .toMatchObject({ ok: true, echoed: { groupId: SAMPLE_GROUP_ID, pluginId, text: '', asTeammate: true } });
+      expect(await call('reply_group_thread', { target_message_id: SAMPLE_MSG_ID, plugin_id: pluginId, text: '试试这个', as_teammate: true }))
+        .toMatchObject({ ok: true, echoed: { targetMessageId: SAMPLE_MSG_ID, pluginId, text: '试试这个', asTeammate: true } });
       expect(
         await call('reply_group_thread', {
           target_message_id: SAMPLE_MSG_ID,

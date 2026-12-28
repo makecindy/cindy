@@ -15,7 +15,8 @@ import type { BotGroupIdentityLookup } from './BotGroupPlan';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { useTriggerMessageLongPress } from './botGroupMessageGestureContext';
 import { BotGroupMarkdownText } from './BotGroupMessageText';
-import { GroupPluginCard, useGroupPluginPreview, useGroupPluginSummary } from './GroupPluginShare';
+import { GroupPluginCard } from './GroupPluginShare';
+import { useGroupPluginPreview, useGroupPluginSummary } from './useGroupPluginPreview';
 import { groupPluginSummary } from '@cindy/maker-shared/botGroupChat';
 import type { BotGroupMentionContext } from './botGroupMentions';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
@@ -178,7 +179,8 @@ export function BotGroupThreadShare({ groupId, historyRevision, share, mentionCo
 }) {
   const { t } = useTranslation(); const styles = useThemedStyles(makeStyles); const { colors } = useTheme();
   const [attachmentOpenRequest, setAttachmentOpenRequest] = useState<{ id: string; nonce: number } | null>(null);
-  const preview = useGroupPluginPreview(share.content, !!pluginShares && share.status === 'available' && share.authorKind === 'user', active);
+  const preview = useGroupPluginPreview(share.content, !!pluginShares && share.status === 'available'
+    && (share.authorKind === 'user' || share.authorKind === 'bot'), active);
   const content = preview?.caption ?? share.content;
   const inlineAttachmentIds = useMemo(
     () => (share.status === 'available' && share.attachments.length ? new Set(share.attachments.map(item => item.id)) : undefined),

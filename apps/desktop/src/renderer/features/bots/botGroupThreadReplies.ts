@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import {
   captureDraftDiscardToken, getDraft, isDraftDiscardTokenCurrent, setBotGroupThreadAttachmentUrls,
-  subscribeDraftContent, type ComposerDraftDiscardToken,
+  subscribeDraftContent, type ComposerDraft, type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BotGroupMemberView, BotGroupMention } from '../../../shared/botGroupChat';
@@ -12,7 +12,7 @@ import { botGroupAttachmentSignature } from './botGroupAttachments';
 export interface BotGroupThreadReplyAttempt {
   text: string;
   draft: string;
-  plugin?: { pluginId: string; name: string; organization: boolean; reference?: string };
+  plugin?: ComposerDraft['botGroupPlugin'];
   clientId: string;
   quoteMessageId?: string;
   attachmentSignature: string;
