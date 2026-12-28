@@ -20,6 +20,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSnapshot';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { registerPendingUpdateReader } from '../../plugin-market/pendingUpdateCore.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
 import type { startPluginPublish } from '../../plugin-publisher/host.js';
@@ -2502,7 +2503,17 @@ describe('Manual-only Ghost discovery and read gates', () => {
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
         setup: { state: 'ready', revision: 0, groups: [] },
       });
-      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: ghosts[0] });
+      const unregister = registerPendingUpdateReader((id, approval) =>
+        id === 'workflow-guide' && approval === 'approved:00000000-0000-4000-8000-000000000001'
+          ? { update: { pluginId: 'private-id', releaseId: 'private-release', version: '1.1.0' }, busy: true } : undefined);
+      try {
+        await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({
+          ok: true, ghost: { ...ghosts[0], version: '1.0.0', pendingUpdate: { version: '1.1.0', reason: 'plugin-busy' } },
+        });
+      } finally {
+        unregister();
+      }
+      await expect(deps.getAwakeGhost('workflow-guide')).resolves.toEqual({ ok: true, ghost: { ...ghosts[0], version: '1.0.0' } });
       const prompt = getGhostRosterPrompt({ workingDir: WORKDIR });
       const server = createCindyGhostsMcpServer(deps) as unknown as {
         _registeredTools: Record<string, { description?: string }>;

@@ -21,6 +21,7 @@ interface CommitRecord {
   firstKey: string | null;
   mvcp: MvcpProp;
   hasLoadEarlierHeader: boolean;
+  contentWidth?: number;
 }
 
 const platformState = vi.hoisted(() => ({ os: 'android' as 'android' | 'ios' }));
@@ -64,20 +65,30 @@ const listHarness = vi.hoisted(() => {
     const idx = data.findIndex((item) => item.key === key);
     return idx === -1 ? undefined : positionAtIndex(idx);
   };
-  const makeScrollEvent = (offsetY = scrollOffset) => ({
-    nativeEvent: {
+  let run = { top: 0, height: 0, width: 0 };
+  const runHeights = new Map<number, number>();
+  let rewrapped: typeof run | null = null;
+  let rowGrowth: Record<number, number> = {};
+  let recycledRow: number | undefined;
+  let recycleOnLayout: number | undefined;
+  let unreported = 0;
+  let anchorOffset = 0;
+  const rowTop = (index: number) => headerHeight + (positionAtIndex(index) ?? 0) - scrollOffset;
+  const makeScrollEvent = (offsetY = scrollOffset) => {
+    unreported = 0;
+    return { nativeEvent: {
       contentOffset: { x: 0, y: offsetY },
       contentSize: { width: 402, height: contentHeight() },
       layoutMeasurement: { width: 402, height: viewportHeight },
-    },
-  });
+    } };
+  };
   const getState = () => {
     const total = contentHeight();
     let start = -1;
     let cursor = 0;
     for (let i = 0; i < data.length; i += 1) {
       const next = cursor + sizeOf(data[i]);
-      if (next > scrollOffset) {
+      if (next > scrollOffset - unreported) {
         start = i;
         break;
       }
@@ -91,7 +102,10 @@ const listHarness = vi.hoisted(() => {
       isNearStart: scrollOffset <= viewportHeight * 2,
       positionAtIndex,
       positionByKey,
-      scroll: scrollOffset,
+      elementAtIndex: (index: number) => index === recycledRow ? null : ({
+        getBoundingClientRect: () => ({ top: rowTop(index), height: sizeOf(data[index]), width: 402 }),
+      }),
+      scroll: scrollOffset - unreported,
       scrollLength: viewportHeight,
       sizeAtIndex: (index: number) => (index >= 0 && index < data.length ? sizeOf(data[index]) : undefined),
       start,
@@ -139,6 +153,9 @@ const listHarness = vi.hoisted(() => {
   return {
     reset() {
       textRuns.clear();
+      runHeights.clear();
+      rewrapped = null;
+      anchorOffset = 0;
       sizes.clear();
       commits.length = 0;
       scrollToOffsetCalls.length = 0;
@@ -152,11 +169,14 @@ const listHarness = vi.hoisted(() => {
       viewportHeight = 800;
       headerHeight = 0;
       scrollOffset = 0;
+      unreported = 0;
+      recycledRow = undefined;
       ignoreScrollFromMVCP = false;
       if (ignoreMvcpTimer !== null) {
         clearTimeout(ignoreMvcpTimer);
         ignoreMvcpTimer = null;
       }
+      listHarness.probeReady = true;
       imperativeScrollToken = 0;
       pendingScrollResolve = null;
       autoEchoNativeScroll = true;
@@ -183,14 +203,48 @@ const listHarness = vi.hoisted(() => {
         firstKey: data[0]?.key ?? null,
         mvcp,
         hasLoadEarlierHeader,
+        contentWidth: props.extraData?.contentWidth,
       });
     },
     emitMetrics() {
       latestProps?.onMetricsChange?.({ headerSize: headerHeight, footerSize: 0 });
     },
+    sizes,
     textRuns,
-    measureRun(index: number, y: number, height: number, width: number, currentTarget?: unknown) {
-      [...textRuns][index]({ nativeEvent: { layout: { x: 0, y, height, width } }, currentTarget });
+    measureRun(index: number, geometry: { top: number; height: number; width: number }) {
+      run = geometry;
+      runHeights.set(geometry.width, geometry.height);
+      [...textRuns][index]({ nativeEvent: { layout: {} }, currentTarget: {
+        getBoundingClientRect: () => ({ ...run, top: rowTop(1) + run.top }),
+      } });
+    },
+    rewrapOnLayout(geometry: { top: number; height: number; width: number }, growth: Record<number, number>, recycled?: number) {
+      recycledRow = undefined;
+      recycleOnLayout = recycled;
+      rewrapped = geometry;
+      runHeights.set(geometry.width, geometry.height);
+      rowGrowth = growth;
+    },
+    probeReady: true,
+    prefixHeight: (width: number, characters: number) => !listHarness.probeReady ? 0 : (runHeights.get(width) ?? 0) * characters / 1600,
+    syncLayout() {
+      if (!rewrapped) return;
+      run = rewrapped;
+      rewrapped = null;
+      recycledRow = recycleOnLayout;
+      const tops = data.map((_, index) => positionAtIndex(index)!);
+      const listScroll = scrollOffset - unreported;
+      const visible = tops.findIndex((top, index) => top >= listScroll && top + sizeOf(data[index]) <= listScroll + viewportHeight);
+      const held = visible >= 0 ? visible : tops.findIndex((top, index) => top + sizeOf(data[index]) > listScroll);
+      for (const [index, delta] of Object.entries(rowGrowth)) {
+        const item = data[Number(index)]!;
+        sizes.set(item.key, sizeOf(item) + delta);
+      }
+      const clamped = Math.max(0, scrollOffset - Math.max(0, contentHeight() - viewportHeight));
+      scrollOffset -= clamped;
+      unreported -= clamped;
+      scrollOffset += positionAtIndex(held)! - tops[held]!;
+      armIgnoreScrollFromMvcp();
     },
     createHandle() {
       return {
@@ -204,6 +258,12 @@ const listHarness = vi.hoisted(() => {
           scrollToIndexCount += 1;
           const pos = positionAtIndex(index) ?? 0;
           return queueOrRunScroll(pos);
+        },
+        setVisibleContentAnchorOffset: (value: (offset: number) => number) => {
+          const next = value(anchorOffset);
+          scrollOffset += next - anchorOffset;
+          unreported += next - anchorOffset;
+          anchorOffset = next;
         },
         scrollToOffset: ({ offset }: { offset: number }) => queueOrRunScroll(offset),
         scrollItemIntoView: ({ item }: { item: unknown }) => {
@@ -265,6 +325,9 @@ const listHarness = vi.hoisted(() => {
     stationaryTouchEnd() {
       frameHandlers?.onTouchEnd?.({ nativeEvent: { pageY: 400 } });
     },
+    reportItemSize(key: string) {
+      latestProps?.onItemSizeChanged?.({ itemKey: key });
+    },
     resizeItemAboveViewport(key: string, delta: number) {
       const top = positionByKey(key);
       if (top === undefined) throw new Error(`Missing item key ${key}`);
@@ -297,6 +360,7 @@ const listHarness = vi.hoisted(() => {
       return headerHeight + top - scrollOffset;
     },
     get offsetY() { return scrollOffset; },
+    get endOffset() { return Math.max(0, contentHeight() - viewportHeight); },
     get mvcp() { return mvcp; },
     get data() { return data; },
     get commits() { return commits; },
@@ -340,11 +404,16 @@ vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null
 vi.mock('react-native', async () => {
   const React = await import('react');
   const window = { width: 402, height: 800, scale: 3, fontScale: 1 };
-  const View = ({ children, onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, testID }: any) => {
+  const View = ({ children, onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, testID, style, ref }: any) => {
+    const { width } = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
     if (onTouchStart || onTouchEnd) {
       listHarness.onFrameMount({ onTouchStart, onTouchMove, onTouchEnd, onTouchCancel });
     }
-    return React.createElement('div', { 'data-testid': testID }, children);
+    return React.createElement('div', { 'data-testid': testID, ref: (node: any) => {
+      if (node && typeof width === 'number') node.getBoundingClientRect = () => (
+        { top: 0, width, height: listHarness.prefixHeight(width, node.textContent.length) });
+      if (typeof ref === 'function') ref(node); else if (ref) ref.current = node;
+    } }, children);
   };
   const Simple = ({ children, testID, onLayout, onPress }: any) => {
     React.useLayoutEffect(() => {
@@ -391,6 +460,7 @@ vi.mock('@legendapp/list/react-native', () => ({
     );
   },
   useRecyclingState: (initial: any) => useState(initial),
+  useSyncLayout: () => listHarness.syncLayout,
   useViewability: () => {},
   useViewabilityAmount: () => {},
 }));
@@ -428,7 +498,7 @@ vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
 vi.mock('@/session/mediaPlayerWebView', () => ({ RemoteMediaPlayerWebView: () => null }));
-vi.mock('@/session/MarkdownBlockContent', () => ({ MarkdownBlockContent: () => null }));
+vi.mock('@/session/MarkdownBlockContent', () => ({ MarkdownBlockContent: ({ block }: any) => block.inlines.map((inline: any) => inline.text).join('') }));
 vi.mock('@/session/MessageActionSheet', () => ({ MessageActionSheet: () => null }));
 vi.mock('@/session/AuthorizationMessageCard', () => ({ AuthorizationMessageCard: () => null }));
 vi.mock('@/session/CompanionMessageActions', () => ({ CompanionMessageActions: () => null }));
@@ -437,6 +507,8 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
+import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { i18n } from '@/i18n';
 
 function makeItems(startIndex: number, count: number, reply?: string): MobileMessageRenderItem[] {
@@ -469,9 +541,9 @@ async function mountRenderer(
     if (nextProps) currentProps = { ...currentProps, ...nextProps };
     act(() => {
       const renderer = createElement(Component as any, currentProps);
-      root.render(currentProps.sidebarCollapsed === undefined ? renderer : createElement(PaneViewportProvider, {
-        value: { width: currentProps.sidebarCollapsed ? 800 : 402, height: 800 },
-      }, renderer));
+      root.render(currentProps.sidebarWidth === undefined ? renderer : createElement(PaneViewportProvider, {
+        value: { width: 800 - Number(currentProps.sidebarWidth), height: 800 },
+      }, createElement(SettledPaneEdgeProvider, { value: Number(currentProps.sidebarWidth) }, renderer)));
     });
   };
   render();
@@ -507,7 +579,7 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     const items = makeItems(0, 6, '阅读位置'.repeat(400));
     const key = items[1].key;
     const view = await mountRenderer(MessageRenderer, {
-      items, scrollResetKey: 'session-1', sidebarCollapsed: false,
+      items, scrollResetKey: 'session-1', sidebarWidth: 398,
     });
     try {
       act(() => {
@@ -518,7 +590,7 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       });
       for (const collapsed of [true, false, true, false]) {
         const calls = listHarness.scrollToOffsetCalls.length;
-        view.render({ sidebarCollapsed: collapsed });
+        view.render({ sidebarWidth: collapsed ? 0 : 398 });
         act(() => {
           const layout = () => listHarness.emitLayout(800, collapsed ? 800 : 402);
           if (order === 'layout-first') layout();
@@ -528,57 +600,237 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
           vi.advanceTimersByTime(350);
         });
         expect(listHarness.rowScreenY(key) + (collapsed ? 1350 : 2100)).toBeCloseTo(400);
-        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls + 1);
+        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls);
       }
     } finally {
       view.unmount();
     }
   });
 
-  it.each(['text-first', 'row-first', 'synchronous', 'late-mvcp'])('anchors the visible text run when paragraphs reflow unevenly (%s)', async order => {
-    const synchronous = order === 'synchronous' || order === 'late-mvcp';
-    const items = makeItems(0, 6, Array.from({ length: 30 }, (_, i) => `Section ${i} ${'正文'.repeat(45)}`).join('\n\n'));
+  it.each([
+    ['collapses in the middle', { sidebar: 398, offset: 1800, run: [1800, 1200, 360], next: [900, 900, 700], growth: { 1: -1500 } }],
+    ['expands below a short message that also wraps', { sidebar: 0, offset: 60, run: [0, 900, 700], next: [0, 1200, 360], growth: { 0: 26, 1: 300 } }],
+    ['expands past the old end of the list', { sidebar: 0, offset: 3700, run: [3200, 1000, 700], next: [3200, 2000, 360], growth: { 1: 1000 } }],
+    ['collapses from below the new end of the list', { sidebar: 398, offset: 3500, run: [2200, 2000, 360], next: [2200, 1000, 700], growth: { 1: -1000 } }],
+  ].flatMap(([name, layout]) => [true, false].map(probeReady => [name, probeReady, layout] as [string, boolean, typeof layout & { sidebar: number; offset: number; run: number[]; next: number[]; growth: Record<number, number> }]))
+  )('keeps the reading line still in one step when the sidebar %s (text already measured: %s)', async (_name, probeReady, { sidebar, offset, run, next, growth }) => {
+    listHarness.probeReady = probeReady;
+    const items = makeItems(0, 6, '阅读位置'.repeat(400));
     const key = items[1].key;
-    const view = await mountRenderer(MessageRenderer, {
-      items, scrollResetKey: 'session-1', sidebarCollapsed: false,
-    });
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: sidebar });
     try {
       act(() => {
         listHarness.resizeItemAboveViewport(key, 4100);
         vi.advanceTimersByTime(300);
-        listHarness.scrollTo(1800);
+        listHarness.scrollTo(offset);
         vi.advanceTimersByTime(300);
-        const node = synchronous ? { offsetTop: 900, offsetHeight: 900, offsetWidth: 700 } : undefined;
-        listHarness.measureRun(1, 1800, 1200, 360, node);
+        listHarness.measureRun(0, { top: run[0], height: run[1], width: run[2] });
       });
       const calls = listHarness.scrollToOffsetCalls.length;
-      view.render({ sidebarCollapsed: true });
-      if (synchronous) expect(listHarness.rowScreenY(key) + 900 + 900 / 4).toBeCloseTo(400);
-      act(() => {
-        const text = () => listHarness.measureRun(1, 900, 900, 700);
-        const row = () => listHarness.resizeItemAboveViewport(key, -1500);
-        if (order === 'text-first') text();
-        else row();
-        vi.advanceTimersByTime(64);
-        expect(listHarness.scrollToOffsetCalls).toHaveLength(calls + (synchronous ? 1 : 0));
-        if (order === 'synchronous') listHarness.emitNativeScroll(825);
-        if (order === 'text-first') row();
-        else text();
-        vi.advanceTimersByTime(350);
-      });
-      expect(listHarness.rowScreenY(key) + 900 + 900 / 4).toBeCloseTo(400);
-      expect(listHarness.scrollToOffsetCalls.slice(calls)).toEqual(order === 'late-mvcp' ? [825, 825] : [825]);
+      const fraction = (400 - listHarness.rowScreenY(key) - run[0]) / run[1];
+      const line = () => listHarness.rowScreenY(key) + next[0] + next[1] * fraction;
+      listHarness.rewrapOnLayout({ top: next[0], height: next[1], width: next[2] }, growth);
+      view.render({ sidebarWidth: 398 - sidebar });
+      expect(Math.abs(line() - 400)).toBeLessThan(probeReady ? 30 : 40);
+      const settled = line();
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(line()).toBe(settled);
+      expect(listHarness.scrollToOffsetCalls).toHaveLength(calls);
     } finally {
       view.unmount();
     }
   });
 
-  it.each(['gesture', 'session', 'tail', 'expired', 'already-adjusted', 'short', 'ios'])('does not override %s during sidebar reflow', async mode => {
-    if (mode === 'ios') platformState.os = 'ios';
+  it.each([
+    ['inside it far from the end', 40, 1200, 100 + 1500 / 1700 * 1362 - 400],
+    ['inside it near the end', 6, 1200, 100 + 1500 / 1700 * 1362 - 400],
+    ['on a short message below it near the end', 8, 1450, 1112],
+    ['inside it past the new end', 4, 950, 100 + 1250 / 1700 * 1362 - 400],
+  ].flatMap(([name, count, start, collapsed]) => ['at the very moment', 'before the correction', 'before the native scroll report', 'after the native scroll report',
+    'after a native scroll report that meets another row resize'].map((reopens) => (
+    { name, count, start, collapsed, reopens } as { name: string; count: number; start: number; collapsed: number; reopens: string }
+  ))))('keeps the reading line when the sidebar reopens $reopens of a table reply that got shorter: $name', async ({ count, start, collapsed, reopens }) => {
+    const items = makeItems(0, count, '阅读位置'.repeat(400));
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: 398 });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(items[1].key, 1600);
+        vi.advanceTimersByTime(300);
+        listHarness.scrollTo(start);
+        vi.advanceTimersByTime(300);
+      });
+      view.render({ sidebarWidth: 0 });
+      act(() => {
+        listHarness.reportItemSize(items[1].key);
+        listHarness.rewrapOnLayout({ top: 0, height: 0, width: 0 }, { 1: -338 });
+        listHarness.syncLayout();
+      });
+      if (reopens !== 'at the very moment') await act(async () => {});
+      if (!['at the very moment', 'before the correction'].includes(reopens)) {
+        if (reopens === 'after the native scroll report') act(() => { listHarness.scrollTo(listHarness.offsetY, false); });
+        act(() => { vi.advanceTimersByTime(48); });
+        if (reopens === 'after a native scroll report that meets another row resize') await act(async () => {
+          listHarness.reportItemSize(items[3].key);
+          listHarness.scrollTo(listHarness.offsetY, false);
+        });
+        act(() => { vi.advanceTimersByTime(48); });
+        expect(Math.abs(listHarness.offsetY - collapsed)).toBeLessThan(2);
+      }
+      listHarness.rewrapOnLayout({ top: 0, height: 0, width: 0 }, { 1: 338 });
+      view.render({ sidebarWidth: 398 });
+      await act(async () => { vi.advanceTimersByTime(600); });
+      expect(Math.abs(listHarness.offsetY - start)).toBeLessThan(2);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    { name: 'a short reply is still being written', count: 10, tall: [9, 600], start: 700, late: [9, 400], collapsed: 700, change: 'grow' },
+    { name: 'a reply taller than the screen is still being written', count: 10, tall: [9, 900], start: 850, late: [9, 420], collapsed: 850, change: 'grow' },
+    { name: 'a finished table reply is wrapped again before it shrinks', count: 40, tall: [1, 1900], start: 700, late: [1, -338], collapsed: 531, change: 'rewrap' },
+    { name: 'its own table shrinks and the list follows the next message', count: 14, tall: [5, 600], start: 550, late: [5, -150], collapsed: 550 },
+    { name: 'a table above measured text shrinks near the end', count: 7, tall: [0, 1600], start: 1350, late: [0, -338], collapsed: 1012, measured: true },
+  ])('keeps the reading line when $name long after the sidebar collapses', async ({ count, tall, start, late, collapsed, measured, change }) => {
+    const items = makeItems(0, count, '阅读位置'.repeat(400));
+    const text = { top: 0, height: 100, width: 402 };
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: 398 });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(items[tall[0]].key, tall[1]);
+        vi.advanceTimersByTime(300);
+        listHarness.scrollTo(start);
+        if (measured) listHarness.measureRun(0, text);
+        vi.advanceTimersByTime(300);
+      });
+      view.render({ sidebarWidth: 0 });
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(listHarness.offsetY).toBe(start);
+      if (change) view.render({ items: items.map((item, index) => {
+        const { message } = item as { message: { body: string } };
+        const body = change === 'grow' && index === late[0] ? `${message.body}继续` : message.body;
+        return { ...item, message: { ...message, body } } as typeof item;
+      }) });
+      await act(async () => {
+        listHarness.reportItemSize(items[late[0]].key);
+        listHarness.rewrapOnLayout(text, { [late[0]]: late[1] });
+        listHarness.syncLayout();
+      });
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(listHarness.offsetY).toBe(collapsed);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ['lays rows out at the new width at once when the pane becomes compact', 452, 348],
+    ['defers the row update between two regular widths', 398, 640],
+  ])('%s', async (_name, sidebarWidth, firstWidth) => {
+    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', sidebarWidth: 160 });
+    try {
+      const before = listHarness.commits.length;
+      view.render({ sidebarWidth });
+      const widths = listHarness.commits.slice(before).map(commit => commit.contentWidth);
+      expect(widths[0]).toBe(firstWidth);
+      expect(widths.at(-1)).toBe(800 - sidebarWidth);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('stays inside a long reply when collapsing the sidebar hands its row to later messages', async () => {
+    const items = makeItems(0, 40, '阅读位置'.repeat(400));
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: 398 });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(items[1].key, 4900);
+        vi.advanceTimersByTime(300);
+        listHarness.scrollTo(3500);
+        vi.advanceTimersByTime(300);
+        listHarness.measureRun(0, { top: 0, height: 5000, width: 360 });
+      });
+      listHarness.rewrapOnLayout({ top: 0, height: 2500, width: 700 }, { 1: -2500 }, 1);
+      view.render({ sidebarWidth: 0 });
+      expect(listHarness.offsetY).toBe(1600);
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(listHarness.offsetY).toBe(1600);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the middle of a long reply after jumping to a located message', async () => {
     const items = makeItems(0, 6, '阅读位置'.repeat(400));
     const key = items[1].key;
     const view = await mountRenderer(MessageRenderer, {
-      items, scrollResetKey: 'session-1', sidebarCollapsed: false,
+      items, scrollResetKey: 'session-1', sidebarWidth: 398, focusedItemKey: key, focusedRequestKey: 'search',
+    });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(key, 4100);
+        vi.advanceTimersByTime(2500);
+        listHarness.scrollTo(1800);
+        vi.advanceTimersByTime(300);
+      });
+      const before = listHarness.rowScreenY(key);
+      const size = 4200;
+      view.render({ sidebarWidth: 0 });
+      act(() => {
+        listHarness.resizeItemAboveViewport(key, -1500);
+        vi.advanceTimersByTime(350);
+      });
+      const fraction = (400 - before) / size;
+      expect(listHarness.rowScreenY(key) + (size - 1500) * fraction).toBeCloseTo(400);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps the middle of a long reply restored from its bookmark before any touch', async () => {
+    const items = makeItems(0, 6, '阅读位置'.repeat(400));
+    const key = items[1].key;
+    messageReadingPosition('mac', 'restored').write({ anchor: { key, viewportOffset: -1700 }, atEnd: false });
+    listHarness.sizes.set(key, 4200);
+    const view = await mountRenderer(MessageRenderer, {
+      items, scrollResetKey: 'restored', remoteDeviceId: 'mac', sidebarWidth: 398,
+    });
+    try {
+      act(() => { vi.advanceTimersByTime(2500); });
+      const before = listHarness.rowScreenY(key);
+      expect(before).toBeLessThan(-1000);
+      view.render({ sidebarWidth: 0 });
+      act(() => {
+        listHarness.resizeItemAboveViewport(key, -1500);
+        vi.advanceTimersByTime(350);
+      });
+      expect(listHarness.rowScreenY(key) + 2700 * (400 - before) / 4200).toBeCloseTo(400);
+    } finally {
+      view.unmount();
+      clearMessageReadingPositions('mac', 'restored');
+    }
+  });
+
+  it('keeps long histories scrollable and short ones at the bottom in the unclipped Android list', async () => {
+    const onRender = vi.spyOn(listHarness, 'onRender');
+    const view = await mountRenderer(MessageRenderer, { items: makeItems(0, 6), scrollResetKey: 'session-1', sidebarWidth: 398 });
+    try {
+      const props = onRender.mock.calls.at(-1)?.[0] as any;
+      const merge = (value: any): any => Array.isArray(value) ? Object.assign({}, ...value.map(merge)) : value || {};
+      expect(merge(props.style).overflow).toBe('visible');
+      expect(merge(props.contentContainerStyle).justifyContent).toBe('flex-start');
+      expect(merge(props.ListHeaderComponentStyle).marginTop).toBe('auto');
+    } finally {
+      view.unmount();
+      onRender.mockRestore();
+    }
+  });
+
+  it.each(['gesture', 'session', 'tail', 'expired', 'already-adjusted', 'short'])('does not override %s during sidebar reflow', async mode => {
+    const items = makeItems(0, 6, '阅读位置'.repeat(400));
+    const key = items[1].key;
+    const view = await mountRenderer(MessageRenderer, {
+      items, scrollResetKey: 'session-1', sidebarWidth: 398,
     });
     try {
       act(() => {
@@ -587,7 +839,7 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
         if (mode !== 'tail') listHarness.scrollTo(mode === 'short' ? 180 : 1800);
         vi.advanceTimersByTime(300);
       });
-      view.render({ sidebarCollapsed: true });
+      view.render({ sidebarWidth: 0 });
       if (mode === 'session') view.render({ scrollResetKey: 'session-2' });
       const calls = listHarness.scrollToOffsetCalls.length;
       act(() => {
@@ -599,6 +851,78 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       });
       if (mode === 'tail') expect(listHarness.offsetY).toBe(2400);
       else expect(listHarness.scrollToOffsetCalls).toHaveLength(calls);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ['collapses', { sidebar: 398, growth: { 1: -1500, 5: -40 } }],
+    ['expands', { sidebar: 0, growth: { 1: 1500, 5: 40 } }],
+    ['collapses to less than one screen', { sidebar: 398, growth: { 1: -4100 } }],
+  ])('keeps the latest reply at the bottom in the same commit when the sidebar %s', async (_name, { sidebar, growth }) => {
+    const items = makeItems(0, 6, '阅读位置'.repeat(400));
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: sidebar });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(items[1].key, 4100);
+        vi.advanceTimersByTime(1000);
+      });
+      expect(listHarness.offsetY).toBe(listHarness.endOffset);
+      const scrolls = listHarness.executedScrollOffsets.length;
+      listHarness.rewrapOnLayout({ top: 0, height: 0, width: 0 }, growth);
+      view.render({ sidebarWidth: 398 - sidebar });
+      expect(listHarness.offsetY).toBe(listHarness.endOffset);
+      expect(listHarness.executedScrollOffsets).toHaveLength(scrolls);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ['bottom under a growing earlier reply', 'bottom', 1],
+    ['bottom of a growing last reply', 'bottom', 11],
+    ['middle', 'middle', 1],
+  ] as const)('keeps the %s in place when the sidebar reverses before the native scroll event arrives', async (_name, place, row) => {
+    const items = makeItems(0, 12, '阅读位置'.repeat(400));
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: 0 });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(items[row].key, 900);
+        vi.advanceTimersByTime(1000);
+        if (place === 'middle') listHarness.scrollTo(900);
+        vi.advanceTimersByTime(300);
+      });
+      const line = listHarness.rowScreenY(items[4].key);
+      for (const [sidebarWidth, growth] of [[398, 338], [0, -338], [398, 338]]) {
+        listHarness.rewrapOnLayout({ top: 0, height: 0, width: 0 }, { [row]: growth });
+        view.render({ sidebarWidth });
+        if (place === 'bottom') expect(listHarness.offsetY).toBe(listHarness.endOffset);
+        else expect(listHarness.rowScreenY(items[4].key)).toBe(line);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ['expands first', 1900, 700, 0, [[398, 2000, 1700], [0, -2000, 700], [398, 2000, 1700], [0, -2000, 700]]],
+    ['collapses first', 3900, 2150, 398, [[0, -2000, 925], [398, 2000, 2150], [0, -2000, 925], [398, 2000, 2150]]],
+  ] as const)('keeps the line inside a screen-crossing reply when the sidebar %s and reverses before the native scroll event arrives', async (_name, extra, start, initialWidth, steps) => {
+    const items = makeItems(0, 12, '阅读位置'.repeat(400));
+    const view = await mountRenderer(MessageRenderer, { items, scrollResetKey: 'session-1', sidebarWidth: initialWidth });
+    try {
+      act(() => {
+        listHarness.resizeItemAboveViewport(items[1].key, extra);
+        vi.advanceTimersByTime(1000);
+        listHarness.scrollTo(start);
+        vi.advanceTimersByTime(300);
+      });
+      for (const [sidebarWidth, growth, offset] of steps) {
+        listHarness.rewrapOnLayout({ top: 0, height: 0, width: 0 }, { 1: growth });
+        view.render({ sidebarWidth });
+        expect(listHarness.offsetY).toBe(offset);
+      }
     } finally {
       view.unmount();
     }
@@ -1396,6 +1720,7 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     const page1And2 = makeItems(0, 50);
     let resolveLoadEarlier!: () => void;
     const onLoadEarlier = vi.fn(() => new Promise<void>((resolve) => { resolveLoadEarlier = resolve; }));
+    const onRender = vi.spyOn(listHarness, 'onRender');
 
     const view = await mountRenderer(IosMessageRenderer, {
       items: page2,
@@ -1407,6 +1732,8 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
     });
 
     try {
+      const { style } = onRender.mock.calls.at(-1)![0] as any;
+      expect([style].flat(Infinity).some(value => value && 'overflow' in value)).toBe(false);
       act(() => {
         listHarness.scrollTo(900, true);
         vi.advanceTimersByTime(100);
@@ -1437,6 +1764,7 @@ describe('Android history wait MVCP and staged prepend lifecycle', () => {
       expect(listHarness.data.length).toBe(page1And2.length);
       expect(listHarness.scrollToOffsetCalls.length).toBe(callsBefore);
     } finally {
+      onRender.mockRestore();
       view.unmount();
     }
   });

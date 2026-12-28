@@ -36,6 +36,7 @@ export interface LocalFileOpPorts {
   rgPath(): string;
   logger: SearcherLogger;
   assertWritable?(): void;
+  preserveAccessAcl?: boolean;
   searchExclude?: readonly string[];
   accepts?(relPath: string): boolean;
   projectRootOnly?: boolean;
@@ -322,6 +323,7 @@ export async function runLocalFileOp(
           writeContent ?? '',
           args.expectedResolvedPath,
           ports.assertWritable,
+          { preserveAccessAcl: ports.preserveAccessAcl },
         );
         return { ok: true as const, ...r };
       } catch (err) {

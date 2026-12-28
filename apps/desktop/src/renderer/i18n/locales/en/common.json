@@ -904,7 +904,7 @@
       "detailNote": "The agent runs on {{name}}’s computer or another computer {{name}} arranges, using their sign-in and quota. Chat content and files the agent reads pass through {{name}}’s computer and are saved on the computer that runs the session. To use it, choose it in the model list when you start a session.",
       "credentialConsent": {
         "label": "Trust {{name}}",
-        "description": "When on, sessions that use this share no longer ask before reading keys or other sensitive information, just like your own providers. Applies to this computer only.",
+        "description": "When on, sessions using this share no longer ask before reading keys or other sensitive information, and regular projects can use local project memory (excluding personal and cross-project memories). Applies to this computer only.",
         "ariaLabel": "Trust {{name}} ({{provider}})",
         "writeFailed": "Could not save the trust setting"
       },
@@ -11419,6 +11419,7 @@
         "heroUsage": "Total uses",
         "heroWeeklyUsage": "Calls in the last 7 days",
         "heroWeeklyUsageExplanation": "Plugin function calls recorded by Cindy across all versions in the last 7 days, including automated and failed calls.",
+        "pendingUpdate": "Version {{value}} has downloaded. This plugin is in use and will update automatically when idle to avoid interruptions.",
         "heroInstalledVersion": "Installed version",
         "heroListedVersion": "Published version",
         "heroLatestUpdate": "Last updated",
@@ -11759,6 +11760,8 @@
         "managingDeviceCaption": "Managing remotely",
         "managingCloudCaption": "Managing Cloud Cindy",
         "managingDescription": "Changes are saved on this computer.",
+        "accountReconnect": "Account may need to be reconnected on {{device}}",
+        "accountReconnectInSource": "Account may need to be reconnected in the plugin that provides it on {{device}}",
         "viewingTarget": "Installed on {{device}}",
         "unsupported": "The Cindy version on {{device}} does not support remote management yet. You can view its installed plugins here. To install, update, uninstall, enable, disable or configure plugins and manage project settings, update Cindy on that computer.",
         "refresh": "Refresh Plugins",
@@ -16220,6 +16223,8 @@
         "readersFailed": "Couldn't load who has read this",
         "readersHeading": "Read",
         "readersOfTotal": "Read {{read}}/{{total}}",
+        "readersUnreadHeading": "Unread",
+        "readersRelevantNote": "Showing mentioned, participants, and admins",
         "readerUnknown": "Unknown member",
         "invite": "Invite to group",
         "groupCreated": "Group Chat Created",
@@ -19734,7 +19739,7 @@
       "sessionApprovalHint": "Skips further credential confirmations in this session. Changing permission mode or Plan mode, or quitting Cindy, requires confirmation again.",
       "trustHint": "Trust {{name}} to skip future prompts",
       "trustHintWithProvider": "Trust {{name}} ({{provider}}) to skip future prompts",
-      "trustScope": "Applies to this share on this computer only. You can turn it off anytime in Settings → Providers.",
+      "trustScope": "Also allows local project memory for regular projects (personal memories stay private). Applies to this share on this computer only; turn off anytime in Settings → Providers.",
       "trustAction": "Trust & allow"
     },
     "mediaDownload": {
@@ -20222,6 +20227,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Use Original Text",
     "rateLimited": "Too many voice requests. Wait a moment, then try again.",
+    "localModelUnavailable": "The on-device recognition model is unavailable. Download it again in Voice settings, or turn off “Always recognize on this computer”.",
     "status": {
       "listening": "Voice input",
       "submitting": "Finalizing",
@@ -20902,6 +20908,54 @@
         "unknown": "Unknown error"
       },
       "dismissTitle": "Not now"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Couldn’t fetch the latest base “{{target}}” due to a network error; using the local copy.",
+        "auth": "Couldn’t fetch the latest base “{{target}}” because Git authentication failed; using the local copy.",
+        "timeout": "Fetching the latest base “{{target}}” timed out; using the local copy.",
+        "notOnRemote": "Base branch “{{target}}” no longer exists on the remote; using the local copy.",
+        "localAhead": "This worktree started from a local branch ahead of “{{target}}” so unpushed commits stay intact.",
+        "noDefaultBranch": "Couldn’t resolve the remote default branch; using the local branch.",
+        "unknown": "Couldn’t fetch the latest base “{{target}}”; using the local copy."
+      },
+      "hints": {
+        "network": "Check network, proxy, or VPN access to the remote, then retry.",
+        "auth": "Refresh Git credentials or SSH keys for this repository, then retry.",
+        "timeout": "The remote didn’t respond in time. Retry when the connection is stable.",
+        "notOnRemote": "Confirm whether the remote branch was deleted or renamed, or switch the base branch.",
+        "localAhead": "Push local commits or keep working from this branch; retry to fast-forward once the remote catches up.",
+        "noDefaultBranch": "Verify the remote HEAD and connection, then retry.",
+        "unknown": "Check remote repository access and error details, then retry."
+      },
+      "fetchedNotFastForwardedTitle": "Fetched “{{target}}”, but didn’t fast-forward this worktree.",
+      "blocked": {
+        "dirty": "The workspace has uncommitted changes or untracked files, so it was left untouched to avoid overwriting anything.",
+        "unmerged": "The workspace has unresolved merge conflicts, so it was left untouched.",
+        "gitOperationInProgress": "A Git merge, rebase, or cherry-pick is in progress in this worktree, so it was left untouched.",
+        "localCommits": "This worktree branch already has local commits, so it wasn’t fast-forwarded automatically.",
+        "diverged": "This worktree branch has diverged from the remote base, so it wasn’t fast-forwarded automatically.",
+        "detachedHead": "This worktree is on a detached HEAD, so it wasn’t fast-forwarded automatically.",
+        "branchChanged": "This worktree is no longer on its original branch, so it wasn’t fast-forwarded automatically.",
+        "pendingCheckout": "This worktree is still pending checkout; check it out first before fast-forwarding.",
+        "backgroundCheckout": "This worktree is still finishing checkout; wait until checkout finishes and retry.",
+        "busy": "A turn is currently running in this worktree; wait until it finishes and retry.",
+        "noRemote": "No remote tracking branch was found for this worktree.",
+        "notFastForward": "The current branch cannot be fast-forwarded to the remote base.",
+        "noWorktree": "This session no longer has a managed worktree.",
+        "statusCheckFailed": "Couldn’t verify the workspace status, so it was left untouched."
+      },
+      "retryAction": "Retry",
+      "retrying": "Retrying…",
+      "retryTitle": "Fetch the remote base again and fast-forward if this worktree is clean and has no local commits",
+      "retryDisabledBusy": "Wait for the current turn to finish before retrying",
+      "retryInvokeFailed": "Failed to retry fetching the worktree base.",
+      "updated": "Worktree fast-forwarded to latest “{{target}}”.",
+      "updatedWithCount": "Worktree fast-forwarded to latest “{{target}}” (+{{count}} commits).",
+      "upToDate": "Worktree base “{{target}}” is already up to date.",
+      "showDetails": "Show Git error",
+      "hideDetails": "Hide Git error",
+      "dismissTitle": "Dismiss notice"
     },
     "media": {
       "clickToZoom": "Click to zoom",
@@ -23527,6 +23581,7 @@
         "menuSave": "Save",
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
+        "accessAcl": "Cannot preserve file permissions. Copy your draft, check the file permissions and ACL tools, then retry.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
         "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
         "tableMenu": {
@@ -26127,6 +26182,11 @@
     "noEvents": "No events yet. Create a session and send a message to see the stream."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No request from you covers this step.",
+      "guestNoRequest": "Someone else started this, and their message doesn't say what to do.",
+      "guestMemory": "Someone else wants to read or change your saved memory."
+    },
     "toasts": {
       "googleConnected": "Google connected",
       "codexConnected": "ChatGPT account connected",

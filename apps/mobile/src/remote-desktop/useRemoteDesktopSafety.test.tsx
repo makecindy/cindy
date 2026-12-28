@@ -9,8 +9,11 @@ const h = vi.hoisted(() => ({
   privacy: false,
   hostMute: false,
   trace: (_stage: string, _code?: string) => {},
+  engine: {} as ClipboardSyncDeps,
+  platform: { OS: "ios" },
 }));
 vi.mock("react-native", () => ({
+  Platform: h.platform,
   AppState: {
     currentState: "active",
     addEventListener: () => ({ remove() {} }),
@@ -32,12 +35,14 @@ vi.mock("../../modules/cindy-remote-presentation/src", () => ({
 }));
 vi.mock("./clipboardSync", () => ({
   ClipboardSync: class {
-    constructor(options: { trace: (stage: string, code?: string) => void }) {
-      h.trace = options.trace;
+    constructor(options: ClipboardSyncDeps) {
+      h.engine = options;
+      h.trace = options.trace!;
     }
     tick = h.tick;
   },
 }));
+import type { ClipboardSyncDeps } from "./clipboardSync";
 import { useRemoteDesktopSafety } from "./useRemoteDesktopSafety";
 let root: Root;
 let latest: ReturnType<typeof useRemoteDesktopSafety>;
@@ -384,3 +389,16 @@ it("keeps clipboardSyncPermission across idle polls and remote writes until a lo
   });
   expect(latest.safetyNotice).toBeNull();
 });
+
+it.each(["ios", "android"])(
+  "never clears the phone itself, and trusts an empty read only on iOS: %s",
+  async (os) => {
+    h.platform.OS = os;
+    await act(async () => root.render(createElement(Probe)));
+    expect(h.engine).toMatchObject({
+      localEmptyIsCleared: os === "ios",
+      remoteClear: false,
+    });
+    expect(h.engine.clearLocal).toBeUndefined();
+  },
+);

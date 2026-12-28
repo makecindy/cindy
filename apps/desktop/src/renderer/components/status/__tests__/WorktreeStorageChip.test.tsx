@@ -1859,6 +1859,34 @@ describe('WorktreeStorageChip', () => {
     expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ forceRefresh: true }));
   });
 
+  it('marks only unfinished subtotals and clears the lower bound after the last measurement', async () => {
+    const snapshot = makeCandidatesResponse({ candidateCount: 5, measuredCount: 4 });
+    snapshot.items[4].sizeBytes = undefined;
+    const pending = Promise.withResolvers<{ bytes: number; approximate: boolean; measuredAt: number }>();
+    Object.assign(window.electronAPI, {
+      worktreeCleanupCandidatesV3: vi.fn(async () => snapshot),
+      worktreeCandidateSize: vi.fn(() => pending.promise),
+    });
+    await act(async () => {
+      await renderCached(<WorktreeStorageChip baseRepo={snapshot.baseRepo} isWorktreeSession={false}
+        currentWorktreePath={null} currentSessionId="session" isRunning={false} onArchiveSession={vi.fn()} />, snapshot);
+    });
+    const trigger = screen.getByTestId('worktree-storage-trigger');
+    await act(async () => { fireEvent.click(trigger); });
+    const total = screen.getByTestId('worktree-storage-total');
+    const inUse = screen.getByTestId('worktree-storage-tab-inuse');
+    const reclaimable = screen.getByTestId('worktree-storage-tab-reclaimable');
+    expect.soft(total.textContent).toBe('≥ 18.0 GB');
+    expect.soft(inUse.textContent).toContain('9.4 GB');
+    expect.soft(inUse.textContent).not.toContain('≥');
+    expect.soft(reclaimable.textContent).toContain('≥ 8.6 GB');
+    expect.soft(trigger.textContent).toContain('≥ 8.6 GB');
+    await act(async () => { pending.resolve({ bytes: 0, approximate: false, measuredAt: Date.now() }); });
+    expect(total.textContent).toBe('18.0 GB');
+    expect(reclaimable.textContent).not.toContain('≥');
+    expect(trigger.textContent).not.toContain('≥');
+  });
+
   it('fills in missing sizes one at a time while the panel is open and stops when it closes', async () => {
     const base = makeCandidatesResponse();
     const paths = ['/projects/ext-a', '/projects/ext-b', '/projects/ext-c'];
@@ -1868,9 +1896,10 @@ describe('WorktreeStorageChip', () => {
         dirtyFiles: 0, unpushedCommits: 0, sizeBytes: undefined, sizeMeasuredAt: undefined, sizeApproximate: undefined,
       })) });
     const listing = vi.fn(async ({ cacheOnly }: { cacheOnly?: boolean }) => cacheOnly ? null : snapshot);
-    const replies: Array<(size: { bytes: number; approximate: boolean; measuredAt: number } | null) => void> = [];
-    const measure = vi.fn((_request: { viewId: string; path: string }) =>
-      new Promise<{ bytes: number; approximate: boolean; measuredAt: number } | null>(resolve => { replies.push(resolve); }));
+    type Measurement = { bytes: number; approximate: boolean; measuredAt: number } | null;
+    const replies: Array<(size: Measurement) => void> = [];
+    const measure = vi.fn<(request: { viewId: string; path: string }) => Promise<Measurement>>(() =>
+      new Promise<Measurement>(resolve => { replies.push(resolve); }));
     Object.assign(window.electronAPI, { worktreeCleanupCandidatesV3: listing, worktreeCandidateSize: measure });
     render(<WorktreeStorageChip baseRepo={base.baseRepo} isWorktreeSession={false} currentWorktreePath={null}
       currentSessionId="session" isRunning={false} onArchiveSession={vi.fn()} />);
@@ -1882,7 +1911,9 @@ describe('WorktreeStorageChip', () => {
 
     await act(async () => { replies[0]({ bytes: 2 * 1024 ** 3, approximate: false, measuredAt: Date.now() }); });
     expect(screen.getByText('本批已统计 1/3')).toBeTruthy();
-    expect(screen.getByTestId('worktree-storage-total').textContent).toBe('2.0 GB');
+    expect(screen.getByTestId('worktree-storage-total').textContent).toBe('≥ 2.0 GB');
+    expect(screen.getByTestId('worktree-storage-tab-inuse').textContent).toContain('≥ 2.0 GB');
+    expect(screen.getByTestId('worktree-storage-trigger').textContent).toContain('≥ 2.0 GB');
     expect(measure.mock.calls.map(([request]) => request.path)).toEqual(paths.slice(0, 2));
 
     await act(async () => { fireEvent.click(screen.getByTestId('worktree-storage-trigger')); });
