@@ -37,7 +37,7 @@ class TestAudioContext {
   close = vi.fn(async () => {
     this.state = 'closed';
   });
-  createBuffer = vi.fn(() => ({ copyToChannel: vi.fn() }));
+  createBuffer = vi.fn(() => ({ copyToChannel: vi.fn<(samples: Float32Array, channel: number) => void>() }));
   decodeAudioData = vi.fn<(data: ArrayBuffer) => Promise<AudioBuffer>>();
   createBufferSource() {
     const source = createTestSource();
@@ -52,6 +52,33 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  [20, 35],
+  [25, 35],
+  [35, 35],
+  [36, 51],
+])('schedules PCM arriving at %i ms at %i ms, buffering only on startup or underrun', async (arrivalMs, startMs) => {
+  const player = new PcmSpeechPlayer(vi.fn());
+  const pcm = Int16Array.from({ length: 960 }, (_, i) => i - 500);
+  const split = 480 * pcm.BYTES_PER_ELEMENT + 1;
+  const read = vi.fn(async () => {
+    await new Promise(resolve => setTimeout(resolve, arrivalMs));
+    return { pcm: pcm.buffer.slice(split), done: true };
+  }).mockResolvedValueOnce({ pcm: pcm.buffer.slice(0, split), done: false });
+  const playing = player.play(read, 24_000);
+  await vi.advanceTimersByTimeAsync(100);
+  await playing;
+  const context = TestAudioContext.latest;
+  expect(context.sources).toHaveLength(2);
+  expect(context.sources[0].start).toHaveBeenCalledWith(0.015);
+  expect(context.sources[1].start).toHaveBeenCalledWith(startMs / 1000);
+  const samples = context.createBuffer.mock.results.flatMap(({ value }) =>
+    Array.from(value.copyToChannel.mock.calls[0][0]),
+  );
+  expect(samples).toEqual(Array.from(pcm, sample => sample / 32768));
+  player.close();
 });
 
 it('bounds scheduled playback and immediately stops every source when the user interrupts', async () => {
