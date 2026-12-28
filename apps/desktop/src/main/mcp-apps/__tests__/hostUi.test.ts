@@ -17,7 +17,7 @@ vi.mock('../../mcp-integrations/plugin-app-registry.js', () => ({ readPluginHost
 vi.mock('../../appearance-settings-store.js', () => ({ readAppearanceSettings: () => ({}) }));
 vi.mock('../../appearance-settings-ipc.js', () => ({ updateAppearanceFromSettings: boundary.setAppearance }));
 import { bindPluginUiResource, finishPluginUiAction } from '../hostUi';
-import { createPluginUiResourceResolver } from '../hostUiCore';
+import { createPluginUiResourceResolver, type PluginHostUiEntry } from '../hostUiCore';
 import { releasePluginUiRegions } from '../visibility';
 import { markRsbWindowWebContentsId } from '../../right-sidebar-window/registry';
 import { pagePermissionSessionChanged } from '../pagePermissions';
@@ -64,6 +64,34 @@ it('never treats a task on another computer as a local one when remote access is
   await expect(resolve('renderer:1', 'task-a', { instanceId: 'plugin', viewId: 'task' }, undefined, 'device-b'))
     .rejects.toThrow('MCP_APP_REMOTE_DEVICE_UNSUPPORTED');
   expect(assertSession).not.toHaveBeenCalled();
+});
+
+it('counts only successful appearance writes from a local plugin viewing a remote task', async () => {
+  const entry = boundary.entry as PluginHostUiEntry;
+  entry.host.capabilities = ['appearance'];
+  entry.host.appearance = { fields: ['uiFont'] };
+  entry.host.contributions = [{ id: 'size', title: 'Size', kind: 'button', position: 'statusbar',
+    view: 'task', presentation: 'popover', remoteSessions: true }];
+  entry.ghost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'rev' },
+    manifest: { schemaVersion: 3, id: 'plugin', name: 'Plugin', kind: 'chip', version: '1', entry: 'main.js',
+      tools: [], agent: { hostTools: ['history'] }, mcpApps: { ui: { resources: [], tools: {} }, host: entry.host } } };
+  const appearance = await import('../appearance.js');
+  vi.spyOn(appearance, 'getPluginAppearanceService');
+  vi.mocked(appearance.getPluginAppearanceService, { partial: true }).mockResolvedValue({
+    read: () => ({ revision: 'one', values: {} }),
+  });
+  const record = vi.fn();
+  const resolve = createPluginUiResourceResolver({ assertSession: vi.fn(), revision: () => 'rev',
+    bind: bindPluginUiResource, onPluginInteraction: record,
+    remote: { readHostUi: () => entry, assertTarget: vi.fn(), assertSession: vi.fn() } });
+  const binding = await resolve('renderer:1', 'remote-task', { instanceId: 'plugin', viewId: 'task' }, undefined, 'device-b');
+  const signal = new AbortController().signal;
+  await binding.callHostTool!('cindy.ui.appearance', {}, signal);
+  await expect(binding.callHostTool!('cindy.ui.appearance', { patch: { codeSize: 18 } }, signal)).rejects.toThrow('FIELD_NOT_DECLARED');
+  expect(record).not.toHaveBeenCalled();
+  await binding.callHostTool!('cindy.ui.appearance', { patch: { uiSize: 18 } }, signal);
+  expect(boundary.setAppearance).toHaveBeenCalledTimes(1);
+  expect(record).toHaveBeenCalledExactlyOnceWith('plugin');
 });
 
 it('keeps legacy appearance writes within the newly approved field list', async () => {

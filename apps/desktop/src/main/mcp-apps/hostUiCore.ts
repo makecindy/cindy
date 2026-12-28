@@ -322,7 +322,7 @@ export function createPluginUiResourceResolver<S extends PageSession>(ports: {
       await assertScope();
       if (remote.readHostUi(source.instanceId) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
       return ports.bind(caller, sessionId, source.instanceId, source.viewId, ports.revision, assertScope,
-        undefined, undefined, undefined, { deviceId, assertCurrent: () => remote.assertTarget(deviceId) });
+        undefined, undefined, undefined, { deviceId, assertCurrent: () => remote.assertTarget(deviceId) }, ports.onPluginInteraction);
     }
     const scope = sessionId === null ? undefined : await ports.assertSession(sessionId);
     if (scope?.session.remoteHostId)
