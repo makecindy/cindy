@@ -14,7 +14,6 @@ import {
 
 import {
   MIN_SPLIT_CHILD_FRACTION,
-  tabGroupIdFromPanelKind,
   transferSplitFraction,
   transferSplitFractionRelay,
   type Layout,
@@ -47,6 +46,7 @@ import {
   PaneAtWindowLeftProvider,
   PaneAtWindowTopProvider,
   PaneFillProvider,
+  PaneVisibleProvider,
 } from './panePlacement';
 import { PaneWidthProvider, useContentAvailableWidth } from './paneWidths';
 
@@ -74,6 +74,7 @@ const PanelHost = memo(function PanelHost({
   node,
   definition,
   visible,
+  paneVisible = true,
   fill = false,
   atWindowTop = true,
   atWindowLeft = true,
@@ -81,6 +82,7 @@ const PanelHost = memo(function PanelHost({
   node: PaneNode;
   definition: PanelDefinition | null;
   visible: boolean;
+  paneVisible?: boolean;
   fill?: boolean;
   atWindowTop?: boolean;
   atWindowLeft?: boolean;
@@ -91,7 +93,9 @@ const PanelHost = memo(function PanelHost({
     <PaneAtWindowTopProvider value={atWindowTop}>
       <PaneAtWindowLeftProvider value={atWindowLeft}>
         <PaneFillProvider value={fill}>
-          <Component paneId={node.id} />
+          <PaneVisibleProvider value={paneVisible}>
+            <Component paneId={node.id} />
+          </PaneVisibleProvider>
         </PaneFillProvider>
       </PaneAtWindowLeftProvider>
     </PaneAtWindowTopProvider>
@@ -299,12 +303,6 @@ function StaticDivider({ direction, id }: { direction: 'row' | 'column'; id: str
   );
 }
 
-function isParkablePaneNode(node: LayoutNode): boolean {
-  if (node.type !== 'pane') return false;
-  const groupId = tabGroupIdFromPanelKind(node.panelKind);
-  return groupId !== null && groupId !== 'right';
-}
-
 function containsPanelKind(node: LayoutNode, kind: string): boolean {
   if (node.type === 'pane') return node.panelKind === kind;
   return node.children.some((child) => containsPanelKind(child.node, kind));
@@ -312,6 +310,7 @@ function containsPanelKind(node: LayoutNode, kind: string): boolean {
 
 interface NodeViewProps {
   node: LayoutNode;
+  paneVisible?: boolean;
   fillPane?: boolean;
   atWindowTop?: boolean;
   atWindowLeft?: boolean;
@@ -324,6 +323,7 @@ interface NodeViewProps {
 
 function NodeView({
   node,
+  paneVisible = true,
   fillPane = false,
   atWindowTop = true,
   atWindowLeft = true,
@@ -340,6 +340,7 @@ function NodeView({
         node={node}
         definition={getPanelKind(node.panelKind)}
         visible={isPanelKindMounted(node.panelKind)}
+        paneVisible={paneVisible && isPanelKindVisible(node.panelKind)}
         fill={fillPane}
         atWindowTop={atWindowTop}
         atWindowLeft={atWindowLeft}
@@ -396,8 +397,8 @@ function NodeView({
       <div
         key={entry.node.id}
         data-layout-node-id={entry.node.id}
-        aria-hidden={entry.parked || undefined}
-        inert={entry.parked || undefined}
+        aria-hidden={collapsed || undefined}
+        inert={collapsed || undefined}
         className={`flex min-h-0 min-w-0 overflow-hidden ${
           node.direction === 'column' ? 'w-full flex-col' : 'h-full flex-row'
         } ${fillsColumn ? 'flex-1' : 'flex-none'}`}
@@ -413,6 +414,7 @@ function NodeView({
       >
         <NodeView
           node={entry.node}
+          paneVisible={paneVisible && !collapsed}
           fillPane
           atWindowTop={childAtWindowTop}
           atWindowLeft={childAtWindowLeft}
@@ -1082,6 +1084,7 @@ interface LayoutRootProps {
   rightTabsCollapsed?: boolean;
   rightTabsWidthScope?: RightTabsWidthScope;
   sidebarExpansionReady?: boolean;
+  rightTabsMaximized?: boolean;
   onRightTabsAutoCollapse?: () => void;
 }
 
@@ -1091,6 +1094,7 @@ export function LayoutRoot({
   rightTabsCollapsed = false,
   rightTabsWidthScope = 'default',
   sidebarExpansionReady = true,
+  rightTabsMaximized = false,
   onRightTabsAutoCollapse,
 }: LayoutRootProps = {}): ReactNode {
   registerBuiltinPanels();
@@ -1145,6 +1149,16 @@ export function LayoutRoot({
     [],
   );
   const layoutRootRef = useRef<HTMLDivElement>(null);
+
+  const [localMaximizedKind, setMaximizedKind] = useState<string | null>(null);
+  const maximizedKind = rightTabsMaximized ? 'right-tabs' : localMaximizedKind;
+  const maximizeCtx = useMemo<PanelMaximizeState>(
+    () => ({
+      maximizedKind,
+      toggle: (kind) => setMaximizedKind((cur) => (cur === kind ? null : kind)),
+    }),
+    [maximizedKind],
+  );
 
   const expansionEntries = layout.content.type === 'split' && layout.content.direction === 'row'
     ? activeSplitLedger(layout.content.children).entries : [];
@@ -1204,7 +1218,7 @@ export function LayoutRoot({
   };
 
   captureSidebarResizeSnapshot.current = () => {
-    if (!sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels) return null;
+    if (maximizedKind !== null || !sidebarExpansionReady || !expandsRight || rightTabsCollapsed || suppressNonChatPanels) return null;
     const root = layoutRootRef.current;
     const width = root?.querySelector<HTMLElement>('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0;
     const chat = root?.querySelector<HTMLElement>('[data-panel-drag-root="chat-main"]');
@@ -1282,7 +1296,7 @@ export function LayoutRoot({
 
   useEffect(() => {
     const root = layoutRootRef.current;
-    if (!root || suppressNonChatPanels || sidebarPresentation.expandedWidth !== undefined) return;
+    if (!root || maximizedKind !== null || suppressNonChatPanels || sidebarPresentation.expandedWidth !== undefined) return;
     let timer: number | null = null;
     const heal = () => {
       timer = null;
@@ -1311,9 +1325,7 @@ export function LayoutRoot({
       if (observer === null) window.removeEventListener('resize', schedule);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [ghostSyncVersion, layout, suppressNonChatPanels, sidebarPresentation.expandedWidth]);
-
-  const [maximizedKind, setMaximizedKind] = useState<string | null>(null);
+  }, [ghostSyncVersion, layout, maximizedKind, suppressNonChatPanels, sidebarPresentation.expandedWidth]);
 
   const autoCollapseCbRef = useRef(onRightTabsAutoCollapse);
   autoCollapseCbRef.current = onRightTabsAutoCollapse;
@@ -1363,13 +1375,6 @@ export function LayoutRoot({
     rightTabsCollapsed,
     suppressNonChatPanels,
   ]);
-  const maximizeCtx = useMemo<PanelMaximizeState>(
-    () => ({
-      maximizedKind,
-      toggle: (kind) => setMaximizedKind((cur) => (cur === kind ? null : kind)),
-    }),
-    [maximizedKind],
-  );
 
   const [liveFractions, setLiveFractions] = useState<Record<string, number> | null>(null);
   const lastHorizontalCommitRef = useRef<Layout | null>(null);
@@ -1670,80 +1675,13 @@ export function LayoutRoot({
       maximizedKind === null
         ? undefined
         : visible.find((entry) => containsPanelKind(entry.node, maximizedKind));
-    if (maximizedEntry) {
-      body = (
-        <>
-          {rendered.map((entry) =>
-            entry === maximizedEntry ? (
-              <div key={entry.node.id} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={handleColumnDividerCommitted}
-                />
-              </div>
-            ) : (
-              <div key={entry.node.id} aria-hidden className="flex w-0 flex-none overflow-hidden">
-                <NodeView
-                  node={entry.node}
-                  atWindowLeft={false}
-                  liveFractions={liveFractions}
-                  maximizedKind={maximizedKind}
-                  onLive={setLiveFractions}
-                  onCommitted={handleColumnDividerCommitted}
-                />
-              </div>
-            ),
-          )}
-        </>
-      );
-      return (
-        <PanelMaximizeContext.Provider value={maximizeCtx}>
-          <PaneWidthProvider value={rootWidths.panelWidths}>
-            <div
-              ref={layoutRootRef}
-              data-testid="layout-root-content"
-              className="flex min-w-0 flex-1 overflow-hidden"
-              style={rootStyle}
-            >
-              <SidebarPresentationContext.Provider value={expandsRight ? sidebarPresentation : null}>
-                {body}
-              </SidebarPresentationContext.Provider>
-            </div>
-          </PaneWidthProvider>
-        </PanelMaximizeContext.Provider>
-      );
-    }
     const items: ReactNode[] = [];
     let prev: SplitChildEntry | null = null;
     let activeIndex = -1;
     rendered.forEach((entry) => {
       if (!entry.parked) activeIndex += 1;
       const i = entry.parked ? -1 : activeIndex;
-      if (entry.parked) {
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            aria-hidden
-            inert
-            className="flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden"
-          >
-            <NodeView
-              node={entry.node}
-              atWindowLeft={false}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-        return;
-      }
-      if (prev !== null) {
+      if (prev !== null && !entry.parked && !maximizedEntry) {
         if (content.direction === 'row') {
           items.push(
             <RootDivider
@@ -1782,58 +1720,42 @@ export function LayoutRoot({
           );
         }
       }
-      if (entry.node.type === 'split' && content.direction === 'row') {
-        const elastic = containsChat(entry.node);
-        items.push(
-          <div
-            key={entry.node.id}
-            data-layout-root-child-id={entry.node.id}
-            className={
-              elastic
-                ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
-                : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden'
-            }
-            style={elastic ? undefined : { width: rootWidths.splitWidths[entry.node.id] }}
-          >
-            <NodeView
-              node={entry.node}
-              fillPane
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              chatOnly={suppressNonChatPanels}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-      } else if (isParkablePaneNode(entry.node)) {
-        items.push(
-          <div key={entry.node.id} data-layout-root-child-id={entry.node.id} className="contents">
-            <NodeView
-              node={entry.node}
-              atWindowLeft={i === leftmostIndex}
-              liveFractions={liveFractions}
-              maximizedKind={null}
-              onLive={setLiveFractions}
-              onCommitted={handleColumnDividerCommitted}
-            />
-          </div>,
-        );
-      } else {
-        items.push(
+      const isMaximized = entry === maximizedEntry;
+      const collapsed = entry.parked || (maximizedEntry !== undefined && !isMaximized);
+      const rootSplit = entry.node.type === 'split' && content.direction === 'row';
+      const elastic = rootSplit && containsChat(entry.node);
+      items.push(
+        <div
+          key={entry.node.id}
+          data-layout-root-child-id={entry.node.id}
+          aria-hidden={collapsed || undefined}
+          inert={collapsed || undefined}
+          className={collapsed
+            ? 'flex h-full min-h-0 w-0 min-w-0 flex-none overflow-hidden'
+            : isMaximized
+              ? 'flex h-full min-h-0 min-w-0 flex-1 overflow-hidden'
+              : rootSplit
+                ? elastic
+                  ? 'flex h-full min-h-0 min-w-[var(--layout-chat-min,min(400px,100%))] flex-1 overflow-hidden'
+                  : 'flex h-full min-h-0 min-w-0 shrink overflow-hidden'
+                : 'contents'}
+          style={!collapsed && !isMaximized && rootSplit && !elastic
+            ? { width: rootWidths.splitWidths[entry.node.id] } : undefined}
+        >
           <NodeView
-            key={entry.node.id}
             node={entry.node}
-            atWindowLeft={i === leftmostIndex}
+            paneVisible={!collapsed}
+            fillPane={rootSplit}
+            atWindowLeft={!collapsed && (isMaximized || i === leftmostIndex)}
             liveFractions={liveFractions}
-            maximizedKind={null}
+            maximizedKind={maximizedEntry ? maximizedKind : null}
+            chatOnly={suppressNonChatPanels}
             onLive={setLiveFractions}
             onCommitted={handleColumnDividerCommitted}
-          />,
-        );
-      }
-      prev = entry;
+          />
+        </div>,
+      );
+      if (!entry.parked) prev = entry;
     });
     body = <>{items}</>;
   } else {

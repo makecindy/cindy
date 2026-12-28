@@ -163,7 +163,8 @@ vi.mock('../../../hooks/useBrowserWebviewSwipe', () => ({
   useBrowserWebviewSwipe: () => null,
 }));
 
-vi.mock('../../../lib/rsbBrowserBridge', () => ({
+vi.mock('../../../lib/rsbBrowserBridge', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../lib/rsbBrowserBridge')>(),
   forceKillBrowserTab: vi.fn(),
   setForegroundBrowserTab: vi.fn(),
 }));
