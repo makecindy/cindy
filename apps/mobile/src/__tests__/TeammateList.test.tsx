@@ -6,6 +6,7 @@ const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
   listeners: new Set<() => void>(), rowRenders: [] as string[], query: vi.fn() }));
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: h.query }));
+vi.mock('@/session/TopicRenameMenu', () => ({ TopicRenameMenu: ({ session, children }: any) => children({ title: session?.title?.trim() }) }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },

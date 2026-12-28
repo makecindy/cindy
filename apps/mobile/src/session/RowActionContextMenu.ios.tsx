@@ -1,36 +1,22 @@
-import { useCallback, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { Button, ContextMenu, Host, RNHostView } from '@expo/ui/swift-ui';
-import { tint } from '@expo/ui/swift-ui/modifiers';
-import { useTranslation } from 'react-i18next';
+import { disabled, tint } from '@expo/ui/swift-ui/modifiers';
 import { useTheme } from '@/theme';
-import { useDisclosurePrepare } from './listDisclosureTransition';
-import type { CompanionPinContextMenuProps } from './CompanionPinContextMenu';
+import type { RowActionContextMenuProps } from './RowActionContextMenu';
 
-export function CompanionPinContextMenu({
-  pinned,
-  enabled,
-  onTogglePin,
-  onBeforeOpen,
+export function RowActionContextMenu({
+  action,
   layout = 'row',
   style,
   children,
-}: CompanionPinContextMenuProps): ReactNode {
-  const { t } = useTranslation();
+}: RowActionContextMenuProps): ReactNode {
   const { colors, mode } = useTheme();
-  const prepareDisclosure = useDisclosurePrepare();
 
-  const handlePress = useCallback(() => {
-    onBeforeOpen?.();
-    prepareDisclosure();
-    onTogglePin?.();
-  }, [onBeforeOpen, onTogglePin, prepareDisclosure]);
-
-  if (!enabled || !onTogglePin) {
+  if (!action) {
     return <>{children({})}</>;
   }
 
-  const label = t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin');
   const matchContents = layout === 'row' ? ({ vertical: true } as const) : true;
   const hostStyle: StyleProp<ViewStyle> = layout === 'row' ? [{ width: '100%' }, style] : style;
 
@@ -52,10 +38,10 @@ export function CompanionPinContextMenu({
         </ContextMenu.Trigger>
         <ContextMenu.Items>
           <Button
-            label={label}
-            systemImage={pinned ? 'pin.slash' : 'pin'}
-            modifiers={[tint(colors.textPrimary)]}
-            onPress={handlePress}
+            label={action.label}
+            systemImage={action.image}
+            modifiers={[tint(colors.textPrimary), disabled(action.disabled === true)]}
+            onPress={action.onPress}
           />
         </ContextMenu.Items>
       </ContextMenu>

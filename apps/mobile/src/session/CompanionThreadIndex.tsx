@@ -9,6 +9,7 @@ import { CompanionSheet } from './CompanionSheet';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import { companionThreadRoute } from './companionThreadRoute';
 import { remoteSessionStore } from './remoteSessionStore';
+import { TopicRenameMenu } from './TopicRenameMenu';
 import type { RemoteSession } from './types';
 
 export interface ProfileSession {
@@ -26,11 +27,13 @@ function TopicRow({ deviceId, thread, onSelect }: {
   const task = useRemoteCompanionQuery<RemoteSession>(deviceId, 'local-db:sessions:get', [thread.id]);
   const session = task.value;
   const available = task.online && !task.error && session?.id === thread.id && session.source === 'bot' && session.status === 'active';
-  return <Pressable accessibilityRole="button" disabled={!available} style={styles.row}
-    onPress={() => { if (available) onSelect(session); }}>
-    <Text numberOfLines={2} style={styles.title}>{session?.title || t('groupChat.thread.title')}</Text>
-    {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
-  </Pressable>;
+  return <TopicRenameMenu deviceId={deviceId} session={session} writable={available} testID={`companion.topic.menu.${thread.id}`}>
+    {({ title, onLongPress }) => <Pressable accessibilityRole="button" disabled={!available} style={styles.row}
+      onPress={() => { if (available) onSelect(session); }} onLongPress={onLongPress}>
+      <Text numberOfLines={2} style={styles.title}>{title || t('groupChat.thread.title')}</Text>
+      {session?.updatedAt && <Text style={styles.meta}>{new Date(session.updatedAt).toLocaleDateString()}</Text>}
+    </Pressable>}
+  </TopicRenameMenu>;
 }
 
 export function CompanionThreadIndex({ deviceId, deviceName, botId, sessions, online, visible, onClose }: {

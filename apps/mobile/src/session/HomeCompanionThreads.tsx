@@ -8,6 +8,7 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { isRemoteResourcesUnsupported } from '@/device-link/remoteResourcesUnsupported';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 import { TaskRowAge, useTeammateTaskStyles, animateExpandToggle } from './HomeTeammateTasks';
+import { TopicRenameMenu } from './TopicRenameMenu';
 import type { RemoteSession } from './types';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 
@@ -31,25 +32,33 @@ function CompanionTopicRow({ deviceId, thread, active, refreshKey, onOpen }: Com
     [thread.sessionId], { active, refreshKey });
   const session = query.value;
   if (session && (session.id !== thread.sessionId || session.source !== 'bot' || session.status !== 'active')) return null;
-  const title = session?.title?.trim() || t('groupChat.thread.title');
   const pending = !session && !query.error && !query.missing;
-  const label = pending ? t('devices.resources.loading')
-    : query.error || !session ? t('devices.resources.retry') : title;
+  const ready = session !== null && !query.error;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={session && !query.error ? `${t('groupChat.thread.title')}, ${title}` : label}
-      disabled={!active || !query.online || pending}
-      onPress={() => session && !query.error ? onOpen(session, thread) : query.refresh()}
-      style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
-      testID={`home.teammateThread.${thread.sessionId}`}
-    >
-      <MessageSquare size={iconSize.md} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
-      <Text numberOfLines={1} style={styles.taskTitle}>
-        {label}
-      </Text>
-      <TaskRowAge timestampMs={thread.lastReplyAt ?? thread.createdAt} />
-    </Pressable>
+    <TopicRenameMenu deviceId={deviceId} session={session} writable={ready && active && query.online}
+      testID={`home.teammateThread.menu.${thread.sessionId}`}>
+      {({ title: topicTitle, onLongPress }) => {
+        const title = topicTitle || t('groupChat.thread.title');
+        const label = pending ? t('devices.resources.loading') : ready ? title : t('devices.resources.retry');
+        return (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={ready ? `${t('groupChat.thread.title')}, ${title}` : label}
+            disabled={!active || !query.online || pending}
+            onPress={() => ready ? onOpen(session, thread) : query.refresh()}
+            onLongPress={onLongPress}
+            style={({ pressed }) => [styles.nestedRow, pressed && mobileInteractionStyles.pressed]}
+            testID={`home.teammateThread.${thread.sessionId}`}
+          >
+            <MessageSquare size={iconSize.md} color={colors.textTertiary} strokeWidth={iconStroke.regular} />
+            <Text numberOfLines={1} style={styles.taskTitle}>
+              {label}
+            </Text>
+            <TaskRowAge timestampMs={thread.lastReplyAt ?? thread.createdAt} />
+          </Pressable>
+        );
+      }}
+    </TopicRenameMenu>
   );
 }
 

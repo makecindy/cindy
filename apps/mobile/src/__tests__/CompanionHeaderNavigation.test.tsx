@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useHostManagedSession } from '@/session/hostManagedSession';
 import type { RemoteResource } from '@cindy/device-link';
+import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 
 const h = vi.hoisted(() => ({
   desktopTopics: [] as string[],
@@ -54,6 +55,7 @@ vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visibl
   h.sheetClosed = onClosed;
   return visible ? children : null;
 } }));
+vi.mock('@/session/TopicRenameMenu', () => ({ TopicRenameMenu: ({ session, children }: any) => children({ title: session?.title?.trim() }) }));
 vi.mock('@/session/CompanionGlanceSheet', () => ({ CompanionGlanceSheet: (props: unknown) => { h.glance = props; return null; } }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: h.push }), Stack: {
   Screen: ({ options }: any) => { h.screenOptions.push(options); return typeof options.headerTitle === 'function'
@@ -218,7 +220,8 @@ const compiled = ts.transpileModule(`${moduleConstant('COMPANION_NATIVE_HEADER_O
 function PageHost({ bindings }) {
   const { auth, deviceId, sessionId, companionResource, companionEntry, shareSelectionActive, setSearchOpen, deferredGoBackToHome, companionWorkingLabel, sidebarToggle } = bindings;
   const companionThreadOptions = { enabled: true };
-  const currentSession = null;
+  const currentSession = bindings.currentSession ?? null;
+  const t = (key) => key, companionPortrait = () => null, companionName = 'Cindy';
   const isSideChatSheet = false;
   const adaptiveWindow = { barEdge: bindings.barEdge ?? 'none' };
   const horizontalSystemHeader = bindings.nativeHeader ?? false;
@@ -230,13 +233,32 @@ function PageHost({ bindings }) {
   return <div data-testid="page-route">{headerNode}</div>;
 }`, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
 function StackScreen({ options }: { options: Record<string, unknown> }) { h.screenOptions.push(options); return null; }
-const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'CompanionHeader', 'StackScreen', 'stackGestureOptions',
-  `${compiled}; return PageHost;`)({ createElement, Fragment }, useState, useHostManagedSession, CompanionHeader, StackScreen, stackGestureOptions);
+const PageHost = new Function('React', 'useState', 'useHostManagedSession', 'CompanionHeader', 'StackScreen', 'stackGestureOptions', 'ChatIdentityHeader', 'projectDraftSessionTitle',
+  `${compiled}; return PageHost;`)({ createElement, Fragment }, useState, useHostManagedSession, CompanionHeader, StackScreen, stackGestureOptions,
+  ({ title }: { title: string }) => <h1>{title}</h1>, projectDraftSessionTitle);
 const pageBindings = () => ({ auth: h.auth, deviceId: 'pc', sessionId: 'session-a', shareSelectionActive: false, nativeHeader: false,
-  companionEntry: { ready: true },
+  companionEntry: { ready: true } as { ready: boolean; threadRootSessionId?: string },
+  currentSession: null as { title: string } | null,
   companionResource: { ref: { kind: 'bot', collectionId: 'bots', id: 'bot-a' }, display: { title: 'Cindy' } } as RemoteResource | null,
   setSearchOpen: vi.fn(), deferredGoBackToHome: vi.fn(), companionWorkingLabel: null as string | null });
 const showPage = (bindings: ReturnType<typeof pageBindings>) => act(async () => { root.render(<PageHost bindings={bindings} />); });
+
+it('titles an opened topic with its current name', async () => {
+  const bindings = pageBindings();
+  bindings.companionEntry.threadRootSessionId = 'main';
+  const title = () => host.querySelector('h1')?.textContent;
+  await showPage(bindings);
+  expect(title()).toBe('groupChat.thread.title');
+  bindings.currentSession = { title: 'New Maker' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('groupChat.thread.title');
+  bindings.currentSession = { title: 'Travel budget' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('Travel budget');
+  bindings.currentSession = { title: 'Travel plan' };
+  await showPage({ ...bindings });
+  expect(title()).toBe('Travel plan');
+});
 
 it.each([false, true])('keeps profile controls stable across entry validation, with Back and working breath (native=%s)', async nativeHeader => {
   const bindings = pageBindings(); bindings.nativeHeader = nativeHeader; bindings.companionEntry.ready = false;
