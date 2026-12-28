@@ -2231,6 +2231,51 @@ describe('Auto-review wiring: confirmation answers last for the whole user reque
     await handle.close();
   });
 
+  it.each([
+    ['ask', 'linked', 'real'],
+    ['ask', 'real', 'linked'],
+    ['auto', 'linked', 'real'],
+    ['auto', 'real', 'linked'],
+  ] as const)('matches a file by its real location (%s, %s then %s)', async (mode, first, second) => {
+    const base = await makeTempDir();
+    const folders = { real: path.join(base, 'real'), linked: path.join(base, 'linked') };
+    await fs.mkdir(folders.real);
+    await fs.symlink(folders.real, folders.linked, process.platform === 'win32' ? 'junction' : 'dir');
+    await fs.writeFile(path.join(folders.real, 'existing.conf'), 'one');
+    const { handle, verdicts, answers, run, prompts, oneTimePrompts } = await open(mode);
+    for (const name of ['existing.conf', 'nested/new.conf']) {
+      if (mode === 'auto') verdicts.push('ask');
+      answers.push(async () => deny('User denied'));
+      expect((await run({ file_path: path.join(folders[first], name), content: 'two' }, 'Write')).behavior).toBe('deny');
+    }
+    await handle.setPermissionMode!('auto');
+    await run({ file_path: path.join(folders[second], 'other.conf'), content: 'two' }, 'Write');
+    expect(prompts()).toBe(2);
+    await run({ file_path: path.join(folders[second], 'existing.conf'), content: 'two' }, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await run({ file_path: path.join(folders[second], 'nested/new.conf'), content: 'two' }, 'Write');
+    expect(oneTimePrompts()).toBe(2);
+    await handle.close();
+  });
+
+  it('still matches a file by its path after the folder link changes', async () => {
+    const base = await makeTempDir();
+    const linked = path.join(base, 'linked');
+    const type = process.platform === 'win32' ? 'junction' : 'dir';
+    for (const name of ['one', 'two']) await fs.mkdir(path.join(base, name));
+    await fs.symlink(path.join(base, 'one'), linked, type);
+    const { handle, verdicts, answers, run, oneTimePrompts } = await open();
+    const write = { file_path: path.join(linked, 'a.conf'), content: 'one' };
+    verdicts.push('ask');
+    answers.push(async () => deny('User denied'));
+    expect((await run(write, 'Write')).behavior).toBe('deny');
+    await fs.rm(linked, { recursive: true });
+    await fs.symlink(path.join(base, 'two'), linked, type);
+    await run(write, 'Write');
+    expect(oneTimePrompts()).toBe(1);
+    await handle.close();
+  });
+
   it('keeps reviewer blocks and Full access unchanged after a refusal', async () => {
     const { handle, verdicts, run, prompts, declineOnce } = await open();
     await declineOnce();

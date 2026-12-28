@@ -4,7 +4,7 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../
 import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
-import { promises as fs } from 'node:fs';
+import { promises as fs, realpathSync } from 'node:fs';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -422,6 +422,16 @@ async function resolveClaudeFileWriteTarget(
       }
     }
     return null;
+  }
+}
+
+function nearestRealPath(target: string): string {
+  for (let ancestor = target; ; ancestor = path.dirname(ancestor)) {
+    try {
+      return path.join(realpathSync.native(ancestor), path.relative(ancestor, target));
+    } catch {
+      if (path.dirname(ancestor) === ancestor) return target;
+    }
   }
 }
 
@@ -2404,22 +2414,24 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (sequence <= through) unapprovedActions.delete(key);
       }
     };
-    const permissionActionKey = (toolName: string, input: unknown, action: ReviewableAction): string => {
-      let identity: unknown[];
+    const permissionActionKeys = (toolName: string, input: unknown, action: ReviewableAction): string[] => {
+      let identities: unknown[][];
       if (action.kind === 'file-write' && action.path) {
         const paths = (hosted ? hosted.pathPlatform ?? hosted.platform : process.platform) === 'win32' ? path.win32 : path.posix;
-        identity = [action.kind, paths.resolve(hosted?.workingDir ?? opts.workingDir, action.path)];
+        const target = paths.resolve(hosted?.workingDir ?? opts.workingDir, action.path);
+        const locations = hosted || opts.remoteHostId ? [target] : [target, nearestRealPath(target)];
+        identities = [...new Set(locations)].map((location) => [action.kind, location]);
       } else if (action.kind === 'exec' && action.command) {
-        identity = [action.kind, action.command];
+        identities = [[action.kind, action.command]];
       } else {
         const params = { ...(input as Record<string, unknown> | null) };
         if (!toolName.startsWith('mcp__')) delete params.description;
-        identity = [toolName, params];
+        identities = [[toolName, params]];
       }
-      return createHash('sha256').update(JSON.stringify(identity, (_name, value: unknown) =>
+      return identities.map((identity) => createHash('sha256').update(JSON.stringify(identity, (_name, value: unknown) =>
         value && typeof value === 'object' && !Array.isArray(value)
           ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
-          : value)).digest('hex');
+          : value)).digest('hex'));
     };
 
     const CLAUDE_ASK_USER_QUESTION_DISMISSED_MESSAGE =
@@ -2433,7 +2445,7 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     async function dispatchInteraction(
       req: InteractionRequest,
-      opts?: { directorySensitive?: boolean; actionKey?: string },
+      opts?: { directorySensitive?: boolean; actionKeys?: string[] },
     ): Promise<InteractionDecision> {
       if (!interactionResolver) {
         return safeDefaultDecision(req.kind, 'no_resolver_attached');
@@ -2443,8 +2455,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         const entry: PendingEntry = {
           kind: req.kind,
           resolve: (decision) => {
-            if (opts?.actionKey && (decision.kind !== 'permission' || decision.behavior !== 'allow')) {
-              unapprovedActions.set(opts.actionKey, ++unapprovedActionSequence);
+            if (opts?.actionKeys && (decision.kind !== 'permission' || decision.behavior !== 'allow')) {
+              unapprovedActionSequence += 1;
+              for (const key of opts.actionKeys) unapprovedActions.set(key, unapprovedActionSequence);
             }
             resolve(decision);
           },
@@ -2691,7 +2704,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       let reviewedWritePath: string | null | undefined;
       let executionInput = input;
       const normalizedAction = normalizeBuiltinToolForAutoReview(toolName, input);
-      const actionKey = permissionActionKey(toolName, input, normalizedAction);
+      const actionKeys = permissionActionKeys(toolName, input, normalizedAction);
       let oneTimeConfirmation = false;
       const mcpTarget = resolveMcpToolTarget(toolName, registeredMcpServerNames);
       const reviewInput = (mcpTarget && this.deps.getMcpToolApprovalEvidence?.({
@@ -2774,7 +2787,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (modeAfterReview !== reviewPermissionMode) {
           forcePrompt = true;
         } else if (!forcePrompt && autoDecision.verdict === 'allow') {
-          if (!unapprovedActions.has(actionKey)) return { behavior: 'allow', updatedInput: executionInput };
+          if (!actionKeys.some((key) => unapprovedActions.has(key))) return { behavior: 'allow', updatedInput: executionInput };
           oneTimeConfirmation = true;
           forcePrompt = true;
         } else if (!forcePrompt && reviewPermissionMode === 'auto' && autoDecision.verdict === 'block') {
@@ -2833,7 +2846,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           unavailable: unavailableHandoff,
           reason: autoReviewAskReason,
         }), executionInput === input ? linkedReads : []),
-        { directorySensitive: directorySensitivePermission, actionKey },
+        { directorySensitive: directorySensitivePermission, actionKeys },
       );
       logToolApproval(options.toolUseID, {
         stage: 'approval',
