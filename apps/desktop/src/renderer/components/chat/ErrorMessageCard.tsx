@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
@@ -30,7 +31,6 @@ import {
   redactSensitiveText,
   parseAgentErrorCode,
   parseGeminiInputRateLimit,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import { modelSwitchErrorText } from '@/utils/modelSwitchError';
@@ -150,7 +150,7 @@ export function ErrorMessageCard({
   );
   const accountGuidance = pluginManagedSignIn
     ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
-    : localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
+    : localizeSubscriptionSelectionError(message, t, i18n.resolvedLanguage ?? i18n.language);
   const geminiGuidance = parseGeminiInputRateLimit(message) === null ? null :
     t(reason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;

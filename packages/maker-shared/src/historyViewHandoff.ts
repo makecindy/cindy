@@ -27,6 +27,17 @@ function bodyText(content: unknown): string | null {
   return typeof text === 'string' ? text : null;
 }
 
+function interactionStatus(row: HistoryMessageSource): unknown {
+  if (row.role !== 'ask_user' && row.role !== 'plan_review') return undefined;
+  return row.content && typeof row.content === 'object' ? (row.content as { status?: unknown }).status : undefined;
+}
+
+function resolvesSavedInteraction(live: HistoryMessageSource, saved: HistoryMessageSource | undefined): boolean {
+  if (!saved || interactionStatus(saved) !== 'pending') return false;
+  const status = interactionStatus(live);
+  return typeof status === 'string' && status !== 'pending';
+}
+
 function savedBodyIsPrefixOf(saved: unknown, live: unknown): boolean {
   const savedText = bodyText(saved);
   const liveText = bodyText(live);
@@ -74,7 +85,8 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
     const rawById = new Map(raw.map(row => [row.clientId, row]));
     for (const id of this.tail) {
       const row = rawById.get(id);
-      if (!row || supersededByEmptyRead(row) || (history.has(id) && !receivedAfterRead(row))) {
+      if (!row || supersededByEmptyRead(row)
+        || (history.has(id) && !receivedAfterRead(row) && !resolvesSavedInteraction(row, history.get(id)))) {
         this.tail.delete(id);
       }
     }
@@ -83,7 +95,7 @@ export class HistoryViewHandoff<T extends HistoryMessageSource> {
       if (row.role !== 'user' && row.role !== 'assistant' && row.role !== 'ask_user' && row.role !== 'plan_review') continue;
       const known = history.get(row.clientId);
       if (known) {
-        if (receivedAfterRead(row)) {
+        if (receivedAfterRead(row) || resolvesSavedInteraction(row, known)) {
           this.tail.add(row.clientId);
           history.set(row.clientId, liveContentWithHistoryOrder(row, known));
         }
