@@ -198,17 +198,81 @@ function scriptClose(html: string, from: number): number {
   return -1;
 }
 
-function tagEnd(html: string, from: number): { end: number; selfClosing: boolean; fontAttribute: boolean } {
-  const boundary = /\/?>|=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r >]*)|[\t\n\f\r /](color|face|size)(?=[\t\n\f\r =/>])/gi;
+function isAsciiSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d;
+}
+
+interface TagInfo {
+  end: number;
+  selfClosing: boolean;
+  fontAttribute: boolean;
+  encoding?: string;
+}
+
+function tagEnd(html: string, from: number, lastDoubleQuote: number, lastSingleQuote: number): TagInfo {
+  let i = from;
+  const len = html.length;
   let fontAttribute = false;
-  boundary.lastIndex = from;
-  for (let part = boundary.exec(html); part; part = boundary.exec(html)) {
-    if (part[0] === '>' || part[0] === '/>') {
-      return { end: boundary.lastIndex, selfClosing: part[0] === '/>', fontAttribute };
+  let encoding: string | undefined;
+  while (i < len) {
+    let code = html.charCodeAt(i);
+    while (i < len && isAsciiSpace(code)) {
+      i += 1;
+      code = html.charCodeAt(i);
     }
-    if (part[1]) fontAttribute = true;
+    if (i >= len) break;
+    if (code === 0x3e) return { end: i + 1, selfClosing: false, fontAttribute, encoding };
+    if (code === 0x2f) {
+      if (i + 1 < len && html.charCodeAt(i + 1) === 0x3e) {
+        return { end: i + 2, selfClosing: true, fontAttribute, encoding };
+      }
+      i += 1;
+      continue;
+    }
+    const nameStart = i;
+    i += 1;
+    while (i < len) {
+      code = html.charCodeAt(i);
+      if (isAsciiSpace(code) || code === 0x3d || code === 0x2f || code === 0x3e) break;
+      i += 1;
+    }
+    const nameLen = i - nameStart;
+    const attrName = nameLen === 4 || nameLen === 5 || nameLen === 8
+      ? html.slice(nameStart, i).toLowerCase()
+      : '';
+    while (i < len && isAsciiSpace(html.charCodeAt(i))) i += 1;
+    let valueStart = i;
+    let valueEnd = i;
+    if (i < len && html.charCodeAt(i) === 0x3d) {
+      i += 1;
+      while (i < len && isAsciiSpace(html.charCodeAt(i))) i += 1;
+      valueStart = i;
+      valueEnd = i;
+      if (i < len) {
+        code = html.charCodeAt(i);
+        if ((code === 0x22 && i < lastDoubleQuote) || (code === 0x27 && i < lastSingleQuote)) {
+          const quote = code === 0x22 ? '"' : "'";
+          const close = html.indexOf(quote, i + 1);
+          valueStart = i + 1;
+          valueEnd = close;
+          i = close + 1;
+        } else if (code !== 0x3e) {
+          valueStart = i;
+          while (i < len) {
+            code = html.charCodeAt(i);
+            if (isAsciiSpace(code) || code === 0x3e) break;
+            i += 1;
+          }
+          valueEnd = i;
+        }
+      }
+    }
+    if (attrName === 'color' || attrName === 'face' || attrName === 'size') fontAttribute = true;
+    else if (attrName === 'encoding' && encoding === undefined) {
+      encoding = decodeEntities(html.slice(valueStart, valueEnd));
+    }
   }
-  return { end: html.length, selfClosing: false, fontAttribute };
+  return { end: len, selfClosing: false, fontAttribute, encoding };
 }
 
 function escapeAngles(value: string): string {
@@ -216,11 +280,21 @@ function escapeAngles(value: string): string {
 }
 
 type Namespace = 'html' | 'svg' | 'math';
+type DirectRule = 'math-text' | 'annotation-xml';
+
+interface ChildNode {
+  name: string;
+  parent?: ChildNode;
+  previous?: ChildNode;
+}
 
 interface Opening {
   name: string;
   start: number;
   children: Namespace;
+  direct?: DirectRule;
+  childTop?: ChildNode;
+  childLatest?: Map<string, ChildNode>;
   parent?: Opening;
   previous?: Opening;
 }
@@ -230,22 +304,56 @@ const HTML_BREAKOUT = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li', 'listing', 'menu', 'meta',
   'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span', 'strong', 'strike', 'sub', 'sup', 'table', 'tt', 'u', 'ul', 'var',
 ]);
+const HTML_VOID_ELEMENTS = new Set([
+  'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'hr',
+  'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+]);
+const P_CLOSERS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'details', 'div', 'dl', 'fieldset', 'figcaption', 'figure',
+  'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr', 'main', 'menu', 'nav',
+  'ol', 'p', 'pre', 'search', 'section', 'table', 'ul',
+]);
 const SVG_HTML_POINTS = new Set(['foreignobject', 'desc', 'title']);
 const MATH_TEXT_POINTS = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
 
-function isHtmlIntegrationPoint(space: Namespace, name: string, tag: string): boolean {
+function isHtmlIntegrationPoint(space: Namespace, name: string, encoding: string | undefined): boolean {
   if (space === 'svg') return SVG_HTML_POINTS.has(name);
   if (space !== 'math') return false;
   if (MATH_TEXT_POINTS.has(name)) return true;
-  if (name !== 'annotation-xml') return false;
-  const encoding = attribute(tag, /[\t\n\f\r ]encoding[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+))/i);
-  return /^(?:text\/html|application\/xhtml\+xml)$/i.test(encoding ?? '');
+  return name === 'annotation-xml' && /^(?:text\/html|application\/xhtml\+xml)$/i.test(encoding ?? '');
 }
 
 function popOpening(current: Opening, latest: Map<string, Opening>): Opening | undefined {
   if (current.previous) latest.set(current.name, current.previous);
   else latest.delete(current.name);
   return current.parent;
+}
+
+function pushChild(owner: Opening, name: string): void {
+  const latest = owner.childLatest ?? (owner.childLatest = new Map());
+  const node: ChildNode = { name, parent: owner.childTop, previous: latest.get(name) };
+  owner.childTop = node;
+  latest.set(name, node);
+}
+
+function popChild(owner: Opening): void {
+  const current = owner.childTop;
+  const latest = owner.childLatest;
+  if (!current || !latest) return;
+  if (current.previous) latest.set(current.name, current.previous);
+  else latest.delete(current.name);
+  owner.childTop = current.parent;
+}
+
+function popChildTo(owner: Opening, name: string): void {
+  const latest = owner.childLatest;
+  const target = latest?.get(name);
+  if (!target) return;
+  while (owner.childTop) {
+    const current = owner.childTop;
+    popChild(owner);
+    if (current === target) break;
+  }
 }
 
 function afterDelimiter(html: string, from: number, delimiter: string): number {
@@ -276,6 +384,8 @@ function dropHidden(html: string, xhtml: boolean): string {
   const output: string[] = [];
   const latest = new Map<string, Opening>();
   const lastCommentClose = Math.max(html.lastIndexOf('-->'), html.lastIndexOf('--!>'));
+  const lastDoubleQuote = html.lastIndexOf('"');
+  const lastSingleQuote = html.lastIndexOf("'");
   let top: Opening | undefined;
   let kept = 0;
   for (let match = marker.exec(html); match; match = marker.exec(html)) {
@@ -309,32 +419,42 @@ function dropHidden(html: string, xhtml: boolean): string {
     }
 
     const name = match[2].toLowerCase();
-    const { end, selfClosing, fontAttribute } = tagEnd(html, marker.lastIndex);
+    const { end, selfClosing, fontAttribute, encoding } = tagEnd(html, marker.lastIndex, lastDoubleQuote, lastSingleQuote);
     kept = marker.lastIndex = end;
     const closing = !!match[1];
     const tag = html.slice(match.index, end);
     const breakout = closing ? name === 'p' || name === 'br' : HTML_BREAKOUT.has(name) || (name === 'font' && fontAttribute);
-    if (!xhtml && space !== 'html' && breakout) {
+    let currentSpace = space;
+    if (!xhtml && currentSpace !== 'html' && breakout) {
       while (top && top.children !== 'html') {
         output.length = top.start;
         top = popOpening(top, latest);
       }
       output.push(' ');
+      currentSpace = top?.children ?? 'html';
     }
+    const directChild = !xhtml && top !== undefined && top.childTop === undefined ? top.direct : undefined;
     const root = name === 'svg' || name === 'math';
-    const mathChild = (name === 'mglyph' || name === 'malignmark') && top !== undefined && MATH_TEXT_POINTS.has(top.name);
-    const foreignRoot: Namespace | undefined = mathChild ? 'math' : root && space === 'html' ? name : undefined;
-    const empty = selfClosing && (xhtml || space !== 'html' || foreignRoot !== undefined);
-    if (!closing && !xhtml && space === 'html' && name === 'plaintext') {
+    const mathChild = !closing && directChild === 'math-text' && (name === 'mglyph' || name === 'malignmark');
+    const svgInAnnotation = !closing && directChild === 'annotation-xml' && name === 'svg';
+    const foreignRoot: Namespace | undefined = mathChild
+      ? 'math'
+      : svgInAnnotation
+        ? 'svg'
+        : root && currentSpace === 'html'
+          ? name
+          : undefined;
+    const empty = selfClosing && (xhtml || currentSpace !== 'html' || foreignRoot !== undefined);
+    if (!closing && !xhtml && currentSpace === 'html' && name === 'plaintext') {
       output.push(escapeAngles(html.slice(end).replace(/&/g, '&amp;')));
       kept = html.length;
       break;
     }
-    if (!closing && !xhtml && space === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
+    if (!closing && !xhtml && currentSpace === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
       closer.lastIndex = end;
       const close = name === 'script' ? scriptClose(html, end) : closer.exec(html)?.index ?? -1;
-      kept = marker.lastIndex = close < 0 ? html.length : tagEnd(html, close + name.length + 2).end;
+      kept = marker.lastIndex = close < 0 ? html.length : tagEnd(html, close + name.length + 2, lastDoubleQuote, lastSingleQuote).end;
       const inner = html.slice(end, close < 0 ? html.length : close);
       if (name === 'title') output.push('<title>', inner, close < 0 ? '' : '</title>');
       else if (!HIDDEN_ELEMENTS.has(name)) output.push(escapeAngles(inner));
@@ -342,29 +462,45 @@ function dropHidden(html: string, xhtml: boolean): string {
       continue;
     }
     if (closing) {
-      const opening = latest.get(name);
-      if (opening) {
-        while (top) {
-          const current: Opening = top;
-          top = popOpening(current, latest);
-          if (current === opening) break;
+      if (top?.childLatest?.has(name)) {
+        popChildTo(top, name);
+      } else {
+        const opening = latest.get(name);
+        if (opening) {
+          while (top) {
+            const current: Opening = top;
+            top = popOpening(current, latest);
+            if (current === opening) break;
+          }
+          if (HIDDEN_ELEMENTS.has(name)) {
+            output.length = opening.start;
+            output.push(' ');
+          }
+          continue;
         }
-        if (HIDDEN_ELEMENTS.has(name)) {
-          output.length = opening.start;
-          output.push(' ');
-        }
-        continue;
+        if (HIDDEN_ELEMENTS.has(name)) continue;
       }
-      if (HIDDEN_ELEMENTS.has(name)) continue;
     } else {
-      const integration = !xhtml && isHtmlIntegrationPoint(space, name, tag);
-      if (HIDDEN_ELEMENTS.has(name) || integration || foreignRoot) {
+      const integration = !xhtml && isHtmlIntegrationPoint(currentSpace, name, encoding);
+      const mathAnnotation = !xhtml && currentSpace === 'math' && name === 'annotation-xml' && !integration;
+      if (HIDDEN_ELEMENTS.has(name) || integration || mathAnnotation || foreignRoot) {
         if (!empty) {
-          const children: Namespace = integration ? 'html' : foreignRoot ?? space;
-          top = { name, children, start: output.length, parent: top, previous: latest.get(name) };
+          const children: Namespace = integration ? 'html' : foreignRoot ?? currentSpace;
+          const direct: DirectRule | undefined = !xhtml && currentSpace === 'math'
+            ? MATH_TEXT_POINTS.has(name)
+              ? 'math-text'
+              : mathAnnotation
+                ? 'annotation-xml'
+                : undefined
+            : undefined;
+          top = { name, children, direct, start: output.length, parent: top, previous: latest.get(name) };
           latest.set(name, top);
         }
         continue;
+      }
+      if (top?.direct && !empty) {
+        if (currentSpace === 'html' && top.childTop?.name === 'p' && P_CLOSERS.has(name)) popChild(top);
+        if (currentSpace !== 'html' || !HTML_VOID_ELEMENTS.has(name)) pushChild(top, name);
       }
     }
     output.push(tag.endsWith('>') && /[<>]/.test(tag.slice(1, -1)) ? `<${escapeAngles(tag.slice(1, -1))}>` : tag);
