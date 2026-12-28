@@ -109,6 +109,13 @@ export function taskInboxWakeAt(
   return Math.min(...[taskSnoozeUntil(task), autoRunHoldUntil(task, autoRuns)].filter((at) => at > nowMs));
 }
 
+export function isTeammateChannelTask(session: {
+  source?: unknown;
+  companion?: { role?: unknown } | null;
+}): boolean {
+  return session.source === 'bot' && session.companion?.role === 'channel';
+}
+
 export function isTeammateOwnInboxTask(session: {
   source?: unknown;
   companion?: { role?: unknown } | null;

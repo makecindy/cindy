@@ -38,6 +38,7 @@ import {
   OPEN_FOLDER_FLAG,
   OPEN_SHARE_FILE_FLAG,
   focusMainWindow,
+  getDeepLinkMainWindow,
   handleIncomingDeepLink,
   handleIncomingShareFile,
   openMainWindowVoiceSettings,
@@ -49,6 +50,19 @@ import {
   takePendingDeepLinkFromRenderer,
   registerDeepLinkProtocol,
 } from '../deepLink';
+import { commitVolatileAppSession, getActiveAppSession } from '../appSessionState';
+
+function mountMainLayout() {
+  const sender = Object.assign(getDeepLinkMainWindow()!.webContents, { mainFrame: {} });
+  return takePendingDeepLinkFromRenderer({ sender, senderFrame: sender.mainFrame } as unknown as Parameters<typeof takePendingDeepLinkFromRenderer>[0]);
+}
+
+function signInToMainLayout() {
+  commitVolatileAppSession('cloud', 'fixture-owner');
+  mountMainLayout();
+}
+
+beforeEach(() => { commitVolatileAppSession('signed-out'); });
 
 describe('OS deep-link registration', () => {
   const defaultAppDescriptor = Object.getOwnPropertyDescriptor(process, 'defaultApp');
@@ -269,6 +283,7 @@ describe('user-initiated main-window focus', () => {
       webContents: { isLoading: () => true, isLoadingMainFrame: () => mainLoading, send: vi.fn() },
     };
     setDeepLinkMainWindow(win as unknown as BrowserWindow);
+    signInToMainLayout();
     try {
       const action = resolveDesktopLaunchAction([
         'C:\\Program Files\\Cindy\\Cindy.exe', '--', 'cindy://session/task-1?device=pc&message=m%20%26%202',
@@ -414,6 +429,7 @@ describe('internal main-window navigation', () => {
       },
     };
     setDeepLinkMainWindow(mainWindow as unknown as BrowserWindow);
+    signInToMainLayout();
 
     if (tab === 'device-management') openMainWindowDeviceManagement();
     else openMainWindowVoiceSettings(tab);
@@ -734,6 +750,104 @@ describe('dual scheme (cindy primary + legacy xdt-maker)', () => {
   });
 });
 
+describe('links clicked before the main layout is available', () => {
+  const links = [
+    { url: 'cindy://session/task?device=pc&message=reply', target: { type: 'session', id: 'task', deviceId: 'pc', messageClientId: 'reply' } },
+    { url: 'cindy://project/%2Ffixture', target: { type: 'project', workingDir: '/fixture' } },
+    { url: 'cindy://settings/providers', target: { type: 'settings', tab: 'providers' } },
+  ];
+  const openWindow = () => {
+    const win = {
+      isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+      show: vi.fn(), restore: vi.fn(), focus: vi.fn(), moveTop: vi.fn(), setAlwaysOnTop: vi.fn(),
+      webContents: { isLoading: () => false, send: vi.fn() },
+    };
+    setDeepLinkMainWindow(win as unknown as BrowserWindow);
+    return win;
+  };
+  afterEach(() => {
+    setDeepLinkMainWindow(null);
+    takePendingDeepLink();
+  });
+
+  it.each(links)('holds $url until the main layout takes it, then sends later links directly', ({ url, target }) => {
+    const win = openWindow();
+    handleIncomingDeepLink(url, 'open-url');
+    expect(win.focus).toHaveBeenCalledOnce();
+    commitVolatileAppSession('cloud', 'fixture-owner');
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(mountMainLayout()).toEqual(target);
+    expect(mountMainLayout()).toBeNull();
+    handleIncomingDeepLink(url, 'open-url');
+    expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate', target);
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('holds a link after an account switch until the new main layout takes it', () => {
+    const win = openWindow();
+    signInToMainLayout();
+    commitVolatileAppSession('cloud', 'another-owner');
+    handleIncomingDeepLink('cindy://session/task', 'open-url');
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(mountMainLayout()).toEqual({ type: 'session', id: 'task' });
+  });
+
+  it('holds a link for a reopened window until its main layout takes it', () => {
+    openWindow();
+    signInToMainLayout();
+    setDeepLinkMainWindow(null);
+    const win = openWindow();
+    handleIncomingDeepLink('cindy://session/task', 'open-url');
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(mountMainLayout()).toEqual({ type: 'session', id: 'task' });
+    setDeepLinkMainWindow(getDeepLinkMainWindow());
+    handleIncomingDeepLink('cindy://session/next', 'open-url');
+    expect(win.webContents.send).toHaveBeenCalledOnce();
+  });
+
+  it('sends links directly after a token refresh for the same account', () => {
+    const win = openWindow();
+    signInToMainLayout();
+    commitVolatileAppSession('cloud', 'fixture-owner', true);
+    handleIncomingDeepLink('cindy://session/task', 'open-url');
+    expect(win.webContents.send).toHaveBeenCalledOnce();
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('sends links directly when the main layout belongs to a Host in local mode', () => {
+    const win = openWindow();
+    mountMainLayout();
+    expect(getActiveAppSession().mode).toBe('signed-out');
+    handleIncomingDeepLink('cindy://session/task', 'open-url');
+    expect(win.webContents.send).toHaveBeenCalledOnce();
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it('cancels an older provider import, keeps the last link and ignores focus requests', () => {
+    const win = openWindow();
+    handleIncomingDeepLink(providerImportUrl('cindy'), 'open-url');
+    const { importId } = win.webContents.send.mock.calls[0]![1];
+    expect(previewProviderImport(importId, { dataOwnerId: null, generation: 0 }, []).name).toBe('Deep Link Import');
+    handleIncomingDeepLink('cindy://session/first', 'open-url');
+    expect(() => previewProviderImport(importId, { dataOwnerId: null, generation: 0 }, [])).toThrow();
+    handleIncomingDeepLink('cindy://session/last', 'open-url');
+    handleIncomingDeepLink('cindy://focus/desktop-login', 'open-url');
+    commitVolatileAppSession('cloud', 'fixture-owner');
+    expect(mountMainLayout()).toEqual({ type: 'session', id: 'last' });
+    expect(mountMainLayout()).toBeNull();
+    expect(win.webContents.send).toHaveBeenCalledOnce();
+  });
+
+  it('does not let an account-bound task notification replace the clicked link', () => {
+    const win = openWindow();
+    handleIncomingDeepLink('cindy://session/clicked', 'open-url');
+    openMainWindowSession('notified', { islandEntryId: 'entry' });
+    expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith('deep-link:navigate',
+      { type: 'session', id: 'notified', islandEntryId: 'entry' });
+    expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'clicked' });
+  });
+});
+
 describe('Windows protocol activation', () => {
   afterEach(() => {
     setDeepLinkMainWindow(null);
@@ -748,6 +862,7 @@ describe('Windows protocol activation', () => {
         webContents: { isLoading: () => false, send: vi.fn() },
       };
       setDeepLinkMainWindow(win as unknown as BrowserWindow);
+      signInToMainLayout();
       let receive: (message: string) => void;
       const makeHandoff = (elevated: boolean) => createWindowsDeepLinkHandoff({
         lockScopeDir: 'C:/fixture/profile',

@@ -85,6 +85,7 @@ import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
 import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
 import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDraftMemory, workerTeamAppendDraftScope, workerTeamDraftScope } from '../workerTeamDraftMemory';
 import { createWorkerDraft } from '../workerFormDraft';
+import { getDraft as getNewMakerDraft, patchDraft, setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
@@ -1913,6 +1914,51 @@ describe('CreateWorkerPopover', () => {
     expect(JSON.stringify(prefs)).not.toContain('modelSettingsEdited');
   });
 
+  it.each([
+    ['effort', true], ['Fast', true], ['effort', false], ['Fast', false],
+  ] as const)('reloads team draft %s with member override = %s', async (setting, edited) => {
+    const owner = 'reloaded-team-model-settings';
+    setUpNewTaskFavorites(owner);
+    const lead = model('gpt-5.5', ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [lead], hasFastMode: true } as never;
+    mocks.localProviders = [{ id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], models: { codex: [lead] } }];
+    const { submit } = submitTeamWithReceipts();
+    const leadModel = { agent: 'codex', model: lead.id, effort: 'high', fast: false } as const;
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'tester', values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const props = { open: true, onClose: vi.fn(), onCreate: vi.fn(), leadModel };
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.newTaskTeam.writeToLead' });
+    const view = render(<CreateWorkerPopover {...props}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft, onSubmit: submit }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    if (edited) fireEvent.click(screen.getByTestId(setting === 'effort' ? 'edit-active-effort' : 'edit-active-fast'));
+    const expected = setting === 'effort' ? { effort: 'low' as const } : { fast: true };
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+    const [queued, saved] = submit.mock.calls[0];
+    view.unmount();
+    setNewMakerDraftOwner(owner);
+    onTestFinished(() => setNewMakerDraftOwner(null));
+    patchDraft({ collab: { enabled: true, worker: 'codex', team: { version: 1, draft: saved, members: queued } } });
+    const key = `xdt:newMakerTeamDraft:v1:${owner}`;
+    await waitFor(() => expect(window.localStorage.getItem(key)).not.toBeNull());
+    expect(JSON.parse(window.localStorage.getItem(key)!).team.draft.members[0].values).not.toHaveProperty('modelSettingsEdited');
+    setNewMakerDraftOwner(null);
+    setNewMakerDraftOwner(owner);
+    const reloaded = getNewMakerDraft().collab.team!;
+    render(<CreateWorkerPopover {...props} leadModel={edited ? leadModel : { ...leadModel, ...expected }}
+      teamEnable={{ leadName: 'Lead', newTask: {}, editDraft: reloaded.draft, onSubmit: submit }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    const selector = screen.getByTestId('model-selector');
+    expect(setting === 'effort' ? selector.dataset.effort : selector.dataset.fast).toBe(setting === 'effort' ? 'low' : 'true');
+    await waitFor(() => expect(button().disabled).toBe(false));
+    fireEvent.click(button());
+    expect(submit.mock.calls[1][0][0].form).toMatchObject(expected);
+  });
+
   it.each(['plugin engine', 'model group'] as const)('keeps the companion default in a team request when the Lead uses a %s', async route => {
     setUpNewTaskFavorites('companion-default-team');
     const bot = { id: 'companion-default-worker', name: 'Writing buddy', avatar: '✍️', avatarColor: 'violet' };
@@ -1999,6 +2045,24 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(fallback.id);
     view.rerender(<CreateWorkerPopover {...props} leadModel={{ agent: 'codex', model: lead.id }} />);
     await waitFor(() => expect(screen.getByTestId('model-selector').firstChild?.textContent).toBe(lead.id));
+  });
+
+  it('applies late Lead effort on the same model to an unconfigured team member', async () => {
+    setUpNewTaskFavorites('late-team-lead-model');
+    const lead = model(createWorkerDraft(false).model, ['low', 'high'], 'high');
+    mocks.modelsByAgent.codex = [lead];
+    mocks.capabilitiesByAgent.codex = { availableModels: [lead] };
+    const editDraft: WorkerTeamDraft = {
+      members: [{ id: 'tester', values: { ...createWorkerDraft(false), selectedRole: 'tester' } }],
+      pinnedDevices: [], customRoles: [],
+    };
+    const props = { open: true, onClose: vi.fn(), onCreate: vi.fn(),
+      teamEnable: { leadName: 'Lead', newTask: {}, editDraft, onSubmit: vi.fn() } };
+    const view = render(<CreateWorkerPopover {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.templates.tester.name' }));
+    expect(screen.getByTestId('model-selector').dataset.effort).toBe('high');
+    view.rerender(<CreateWorkerPopover {...props} leadModel={{ agent: 'codex', model: lead.id, effort: 'low' }} />);
+    await waitFor(() => expect(screen.getByTestId('model-selector').dataset.effort).toBe('low'));
   });
 
   it.each([0, 2])('restores a single companion launch with %i source messages', async messageCount => {
