@@ -15756,6 +15756,7 @@
         "failed": "Tidak terkirim",
         "edit": "Ubah",
         "editBlocked": "Masih ada isi di kotak input. Kirim atau kosongkan dulu, lalu ubah pesan ini.",
+        "awaitingConfirmation": "Pengiriman belum dikonfirmasi. Jangan kirim ulang.",
         "waitingForFailed": "Pesan sebelumnya tidak dapat dikirim. Pesan ini sedang menunggu."
       },
       "quote": {

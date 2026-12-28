@@ -15703,6 +15703,7 @@
         "failed": "没发出去",
         "edit": "编辑",
         "editBlocked": "输入框里还有内容，先发出或清空，再编辑这条消息",
+        "awaitingConfirmation": "尚未确认送达，请勿重复发送。",
         "waitingForFailed": "前面的消息未能发出，这条消息正在等待。"
       },
       "quote": {
