@@ -12,7 +12,7 @@ import { withAutoReviewUserReferences, type AutoReviewQuotedMessage } from '@cin
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isUndispatchedRemoteInput } from '../remote-agent/controller/runClient.js';
-import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
+import { isSteerDeliveryUncertainError, STEER_HANDOFF_PHASE, type SteerHandoffPhaseTracker } from './steerDeliveryCore.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
 import { noteAppSteer } from './channelTurnSignal.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
@@ -74,9 +74,12 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     message: unknown,
     sendOpts?: unknown,
   ): Promise<void> => {
+    const handoffPhase = (sendOpts as { [STEER_HANDOFF_PHASE]?: SteerHandoffPhaseTracker } | undefined)?.[STEER_HANDOFF_PHASE];
+    if (handoffPhase) handoffPhase.transactionEntered = true;
     if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
     await assertInputAllowed(sessionId);
     const so = (sendOpts ?? {}) as {
+      readonly [STEER_HANDOFF_PHASE]?: SteerHandoffPhaseTracker;
       messageUuid?: string;
       userName?: string;
       toolsDisabled?: boolean;
@@ -151,7 +154,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         agentKind: sess.agentKind,
         error: messageText,
       });
-      throwIpcError('INTERNAL', messageText);
+      throwIpcError('INTERNAL', messageText, { cause: err });
     }
     log.debug('steer: normalized message', {
       sessionId,
@@ -325,6 +328,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
       const guarded = so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text;
+      if (handoffPhase) handoffPhase.engineHandoffEntered = true;
       await sess.steer(steerPayload as never, {
         onProviderDispatch: () => { awaitingSteerAck = true; },
         ...(guarded ? {
@@ -372,7 +376,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
           agentKind: sess.agentKind,
           error: messageText,
         });
-        throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
+        throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`, { cause: err });
       }
       log.warn('steer: delivery failed', {
         sessionId,
@@ -382,7 +386,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large') {
         throw err;
       }
-      throwIpcError('INTERNAL', messageText);
+      throwIpcError('INTERNAL', messageText, { cause: err });
     }
   };
   return steerToAgentAccepted;

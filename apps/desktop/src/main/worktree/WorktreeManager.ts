@@ -1,4 +1,5 @@
 import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
+import { awaitActiveWorktreeBaseRefresh } from './baseRefreshFence.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
 
@@ -17,7 +18,7 @@ import {
   validateWorktreeName,
 } from './nameGenerator';
 import { readAttachedWorktreeBranch } from './attachedBranch';
-import { refreshSelectedDefaultSource } from './freshBase';
+import { refreshSelectedDefaultSourceDetailed } from './freshBase';
 import { classifyError, type ClassifyInput } from './errorClassifier';
 import {
   gitExec,
@@ -1577,16 +1578,23 @@ export async function ensureBackgroundCheckoutReady(
     if (active) {
       if (readOptions.localTurnDir) {
         const root = pathKey(active.path);
-        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+          await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+          return;
+        }
       }
       await awaitWithAbortSignal(active.promise, signal);
+      await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? active.path }, signal);
       return;
     }
     const inFlightRetry = activeBackgroundCheckoutRetries.get(sessionId);
     if (inFlightRetry) {
       if (readOptions.localTurnDir) {
         const root = pathKey(inFlightRetry.path);
-        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+          await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+          return;
+        }
       }
       await awaitWithAbortSignal(inFlightRetry.done, signal);
       if (inFlightRetry.outcome === 'failed') {
@@ -1599,6 +1607,7 @@ export async function ensureBackgroundCheckoutReady(
             `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
           );
         }
+        await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? latestMeta?.path }, signal);
         return;
       }
       continue;
@@ -1606,7 +1615,10 @@ export async function ensureBackgroundCheckoutReady(
     const meta = readAfterWait(sessionId, readOptions);
     if (readOptions.localTurnDir) {
       const root = pathKey(meta?.path);
-      if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+      if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) {
+        await awaitActiveWorktreeBaseRefresh({ workDir: readOptions.localTurnDir }, signal);
+        return;
+      }
     }
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
     if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId
@@ -1629,7 +1641,10 @@ export async function ensureBackgroundCheckoutReady(
         (error) => finishRetry(signal?.aborted ? 'aborted' : 'failed', error),
       );
       activeBackgroundCheckoutRetries.set(sessionId, entry);
-      if (await run) return;
+      if (await run) {
+        await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta.path }, signal);
+        return;
+      }
     }
     const currentFailure = getBackgroundCheckoutFailure(sessionId);
     if (currentFailure) throw currentFailure;
@@ -1638,6 +1653,7 @@ export async function ensureBackgroundCheckoutReady(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );
     }
+    await awaitActiveWorktreeBaseRefresh({ sessionId, workDir: readOptions.localTurnDir ?? meta?.path }, signal);
     return;
   }
 }
@@ -1647,11 +1663,17 @@ export async function ensureLocalTurnCheckoutReady(
   signal?: AbortSignal,
 ): Promise<void> {
   if (session.agentDeviceId || session.remoteHostId) return;
-  if (session.agentKind === 'acp') return ensureBackgroundCheckoutReady(session.id, signal);
+  if (session.agentKind === 'acp') {
+    await ensureBackgroundCheckoutReady(session.id, signal);
+    await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
+    return;
+  }
   const localTurnDir = pathKey(session.workDir);
-  if (!localTurnDir || !getManagedWorktreeBasePath(localTurnDir)) return;
   try {
-    await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
+    if (localTurnDir && getManagedWorktreeBasePath(localTurnDir)) {
+      await ensureBackgroundCheckoutReady(session.id, signal, { localTurnDir });
+    }
+    await awaitActiveWorktreeBaseRefresh({ sessionId: session.id, workDir: session.workDir }, signal);
   } catch (error) {
     if (signal?.aborted) throw createAbortError(signal.reason);
     const { message, hint } = classifyError(classifyAny(error));
@@ -1936,9 +1958,17 @@ async function createWorktreeInner(
     }
 
     const checkoutSource = verifiedSource.ref;
-    if (options?.refreshDefaultSource) {
-      await refreshSelectedDefaultSource(baseRepo, sourceBranch);
-    }
+    const refreshDefaultStaleBase = options?.refreshDefaultSource
+      ? await refreshSelectedDefaultSourceDetailed(baseRepo, sourceBranch)
+      : null;
+    const rawBaseStale = req.baseStale ?? refreshDefaultStaleBase ?? reservation?.baseStale;
+    const resolveBaseStaleForCommit = (commit: string | undefined) =>
+      rawBaseStale
+        ? {
+            ...rawBaseStale,
+            ...(rawBaseStale.baseCommit ? {} : commit ? { baseCommit: commit } : {}),
+          }
+        : undefined;
 
     const [taken, partialClone] = await Promise.all([
       timed('collect taken names', () => getTakenNames(baseRepo)),
@@ -2030,7 +2060,9 @@ async function createWorktreeInner(
       if (deferCheckout) {
         const pendingCommit = await revParseCommit(baseRepo, checkoutSource);
         if (!pendingCommit) throw new Error('Unable to pin the selected branch');
+        const deferredBaseStale = resolveBaseStaleForCommit(pendingCommit);
         const meta = { ...receipt, pendingCommit,
+          ...(deferredBaseStale ? { baseStale: deferredBaseStale } : {}),
           ...(owner.dataOwnerId ? { ownerStamp: { dataOwnerId: owner.dataOwnerId } } : {}) };
         await ensureManagedWorktreeExcluded(baseRepo, worktreePath, assertWriteAllowed);
         assertPublish();
@@ -2380,6 +2412,7 @@ async function createWorktreeInner(
         await bgDone?.catch(() => undefined);
         throw error;
       }
+      const resolvedBaseStale = resolveBaseStaleForCommit(checkoutCommit);
       const meta: WorktreeMeta = {
         ...receipt,
         creationMs: Date.now() - totalStartedAt,
@@ -2388,6 +2421,7 @@ async function createWorktreeInner(
         ...(useMultibox ? { multibox: true } : {}),
         ...(multiboxEnv ? { multiboxEnv } : {}),
         ...(multiboxWarnings ? { multiboxWarnings } : {}),
+        ...(resolvedBaseStale ? { baseStale: resolvedBaseStale } : {}),
       };
       await timed('persist metadata', () => store.set(req.sessionId, meta, async () => {
         throwIfCreateAborted(signal);

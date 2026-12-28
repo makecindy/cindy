@@ -287,6 +287,8 @@ export interface PiExtraSpawnConfigContext {
   workingDir: string;
   memoryScopeKey?: string;
   memoryEnabled?: boolean;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   botMcpPolicy?: BotRuntimeMcpPolicy;
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
@@ -361,6 +363,7 @@ export interface CodexAppServerProcessRegistration {
   pid: number;
   child?: ChildProcess;
   role: CodexAppServerProcessRole;
+  sessionId?: string;
 }
 
 export interface LocalAgentProcessRegistration {

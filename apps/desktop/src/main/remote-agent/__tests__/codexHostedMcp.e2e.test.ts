@@ -22,7 +22,7 @@ const noopLogger: Logger = {
   child: () => noopLogger,
 };
 
-interface McpCall { server: string; method: string }
+interface McpCall { server: string; method: string; authorization?: string }
 type ResponseItem = Record<string, unknown> & { type: string };
 
 function mcpCall(server: string, index: number): ResponseItem {
@@ -38,12 +38,14 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
   let origin: string;
   let bodies: string[];
   let calls: McpCall[];
+  let otherRequests: string[];
   let steps: Array<(index: number) => ResponseItem>;
 
   beforeEach(async () => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-codex-mcp-')));
     bodies = [];
     calls = [];
+    otherRequests = [];
     server = createServer((req, res) => {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -52,7 +54,7 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
         if (name) {
           if (req.method !== 'POST') { res.writeHead(405).end(); return; }
           const request = JSON.parse(body) as { id?: number; method: string };
-          calls.push({ server: name, method: request.method });
+          calls.push({ server: name, method: request.method, authorization: req.headers.authorization });
           if (request.id === undefined) { res.writeHead(202).end(); return; }
           const result = request.method === 'initialize'
             ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name, version: '1' } }
@@ -62,7 +64,7 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
           return;
         }
-        if (!req.url?.includes('/responses')) { res.writeHead(404).end('{}'); return; }
+        if (!req.url?.includes('/responses')) { otherRequests.push(req.url ?? ''); res.writeHead(404).end('{}'); return; }
         bodies.push(body);
         const { input = [] } = JSON.parse(body) as { input?: Array<{ type?: string }> };
         const done = input.filter((item) => item.type === 'function_call_output').length;
@@ -118,7 +120,7 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
     } as AgentDeps;
   }
 
-  it.each(['default', 'plan', 'bypassPermissions'] as const)('runs with the limited MCP configuration in %s mode', { timeout: 120_000 }, async (permissionMode) => {
+  it.each(['default', 'plan', 'bypassPermissions'] as const)('uses the configured MCP servers in %s mode', { timeout: 120_000 }, async (permissionMode) => {
     const localHome = path.join(root, 'local-home');
     vi.stubEnv('HOME', localHome);
     vi.stubEnv('CODEX_HOME', path.join(localHome, 'codex'));
@@ -139,9 +141,17 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
         arguments: JSON.stringify({ cmd: 'cat .agents/skills/release-notes/SKILL.md' }),
       }),
       (index) => mcpCall('bridged', index),
+      (index) => mcpCall('docs', index),
+      (index) => mcpCall('keyed', index),
     ];
     const agent = new CodexAgent(hostDeps());
+    const checkHostedReserve = vi.fn(async () => 'ok' as const);
     const host = createRemoteAgentHost({
+      checkHostedReserve,
+      providerAccess: {
+        resolve: async (kind, model) => kind === 'codex' && model === 'gpt-5.5' ? 'fixture' : null,
+        isAllowed: (providerId) => providerId === 'fixture',
+      },
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
@@ -188,12 +198,21 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
     agent.dispose?.();
     host.dispose();
 
+    expect(checkHostedReserve).toHaveBeenCalledWith(expect.objectContaining({
+      controller: 'controller-1', kind: 'codex', model: 'gpt-5.5', providerId: 'fixture',
+    }));
     const { input } = JSON.parse(bodies.at(-1)!) as { input: Array<{ type: string; output?: unknown }> };
     const outputs = input.filter((item) => item.type === 'function_call_output').map((item) => JSON.stringify(item.output));
     expect(/- release-notes: /.test(bodies[0])).toBe(true);
-    expect(outputs).toHaveLength(2);
+    expect(outputs).toHaveLength(4);
     expect(outputs[0]).toContain('SKILL-BODY');
     expect(outputs[1]).toContain('RESULT-bridged');
+    expect(outputs[2]).toContain('RESULT-docs');
+    expect(outputs[3]).toContain('RESULT-keyed');
+    const authorizations = (name: string) => new Set(calls.filter((call) => call.server === name).map((call) => call.authorization));
+    expect(authorizations('docs')).toEqual(new Set([undefined]));
+    expect(authorizations('keyed')).toEqual(new Set(['Bearer fixture-bearer']));
+    expect(otherRequests.filter((url) => url.includes('well-known'))).toEqual([]);
     expect(calls.some((call) => call.server === 'headed')).toBe(false);
     const wire = sent.join('\n');
     expect(wire).toContain('[mcp_servers.docs]');
