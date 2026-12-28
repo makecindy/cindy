@@ -21,7 +21,7 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../WorkerTea
 import { WorkerTeamView } from '../WorkerTeamView';
 import { workerTeamAppendDraftScope } from '../workerTeamDraftMemory';
 import { createOrcaEnableRequest } from '../orcaMemberCreation';
-import { createWorkerDraft, type WorkerDraftValues, type WorkerMemberDraft } from '../workerFormDraft';
+import { buildWorkerRequest, createWorkerDraft, type WorkerDraftValues, type WorkerMemberDraft } from '../workerFormDraft';
 import type { SelectableCompanion } from '../WorkerFormFields';
 import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
@@ -2140,6 +2140,63 @@ describe('team favorites', () => {
     companionByKey.set(values.selectedBotKey, { name: 'Renamed' });
     expect(signature({})).not.toBe(saved);
     expect(signature({ selectedRole: companion.name })).toBe(saved);
+  });
+
+  it.each(['src:luna', 'team-route'])('keeps a companion on the current default effort of %s', (modelGroup) => {
+    for (const harness of ['codex', 'acp'] as const) {
+      const companion: SelectableCompanion = {
+        key: 'local:routed-bot', id: 'routed-bot', kind: 'local', name: 'Routed buddy',
+        description: '', deviceId: null, deviceName: null, supported: true,
+        bot: {
+          id: 'routed-bot', name: 'Routed buddy', description: '', avatar: '', avatarColor: '',
+          enabled: true, skills: [], createdAt: 1, sessions: [],
+          capabilities: {
+            harness, model: 'gpt-5.4', providerId: harness === 'acp' ? 'acp-plugin:demo:h' : 'openai',
+            effort: 'high', fastMode: false,
+            modelChain: [{
+              harness, model: 'gpt-5.4', providerId: harness === 'acp' ? 'acp-plugin:demo:h' : 'openai',
+              effort: 'high', fastMode: false, agentDeviceId: null, modelGroup,
+            }],
+            skillMode: 'inherit', skillsExcluded: [], toolsetMode: 'inherit', toolsets: [],
+            mcpMode: 'inherit', mcpServers: [], memory: true, permissions: 'auto',
+          },
+        },
+      };
+      const values = workerTeamMemberDraft({ kind: 'companion', companion }, () => ({ ...createWorkerDraft(false), selectedRole: null }));
+      expect(values).toMatchObject({ modelGroup, routeTaskEffort: null });
+      const request = buildWorkerRequest(values, {
+        role: companion.name,
+        botId: companion.id,
+        submittedTask: '',
+        followingPermission: true,
+        executionDevice: null,
+        remoteDirMode: 'dialogue',
+        agentLocationSelectable: true,
+        activePluginEngine: harness === 'acp' && values.pluginEngine
+          ? {
+              engine: { providerId: values.pluginEngine.providerId, name: 'Demo', models: [] } as never,
+              modelId: values.pluginEngine.modelId,
+              permissionMode: 'auto',
+              effort: values.pluginEngine.effort ?? null,
+            }
+          : null,
+        modelGroupsAllowed: true,
+        usingCompanionDefaults: false,
+        submitProviderId: values.providerSource,
+        submitEffort: values.effort,
+        currentModelSupportsFast: false,
+      });
+      expect(request).toMatchObject({ modelGroup, routeTaskEffort: null });
+      if (harness === 'acp' && modelGroup === 'team-route') {
+        expect(request).toMatchObject({ agent: 'acp', providerId: 'acp-plugin:demo:h', model: 'gpt-5.4' });
+        expect(values.pluginEngine).toMatchObject({ providerId: 'acp-plugin:demo:h', modelId: 'gpt-5.4' });
+        expect(request).not.toHaveProperty('effort');
+      }
+      const snapshot = snapshotWorkerTeamMember(values, companion);
+      expect(snapshot).toMatchObject({ modelGroup });
+      expect(snapshot).not.toHaveProperty('effort');
+      expect(restoreWorkerTeamFavoriteMember(snapshot).routeTaskEffort).toBeNull();
+    }
   });
 
   it('saves a companion model route with an empty provider and optional location fields', async () => {

@@ -444,6 +444,11 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - `REMOTE_INVOKE_ALLOWLIST` 与 `BACKGROUND_INVOKE_CHANNELS` 追加既有通道 `maker:provider:models-auto-refresh`；不进入分享访客白名单（`SHARE_LIGHTWEIGHT_INVOKE_CHANNELS`、`sharedTaskDispatch`、`providerShareDispatch`），且桌面 `providerHandlers` 仅对同账号 owner 控制端（`isDeviceLinkInvoke() && readDeviceLinkModelSelectionOrigin() === 'owner'`）放行，并由 `providerModelRefreshCore` 限定仅接受 `'model-selector-open'`，异步触发受 30 分钟冷却与 ETag 条件请求保护的刷新后立即返回 `{ ok: true }`，目录或供应商模型实际变化时经既有 `maker:provider:changed` 推送同步给控制端。
 - 旧被控端或未挂载该通道的 Node Host 返回 `CHANNEL_NOT_ALLOWED` / `DEVICE_LINK_CHANNEL_NOT_ALLOWED` 时，手机端与远控桌面端按连接/设备静默缓存不支持状态并降级为既有只读拉取，不重试刷屏也不报错；旧控制端不调用该通道，行为不变。无新通道名、relay 帧或数据库迁移。
 
+## 文件读取的编码标记（`notUtf8`）
+
+- `file-browser:remote-op` 与 SSH 文件服务的 `readFile` 结果追加可选布尔字段 `notUtf8`，表示正文无法按 UTF-8 无损解码。编辑器据此只读打开；截断读取时，末尾不完整的字符不算。
+- 旧控制端忽略该字段，保存时仍由被控端返回 `FILE_NOT_UTF8` 拒绝。旧被控端不返回该字段，新控制端在正文含 U+FFFD 时按只读处理，因此原本就含有该字符的文件此时也只读。SSH 主机随文件服务打包版本更新。
+
 ## 移动端视频兼容转码（`videoCompat`）与流式上传复用（`reusable`）
 
 - `device-link:file-peer` 的 `open`、`device-link:media:fetch` 及 `file-browser:remote-op` 的 `exportFileStart` 均追加可选 append-only 字段 `videoCompat?: 'mp4'`；`device-link:media:fetch` 与 `exportFileStart` 另追加可选布尔字段 `reusable?: boolean`（`exportFileStart` 还接受可选 `skipCache?: boolean`，`exportFileStatus` 在完成态追加可选 `mimeType?: string`）。非 `'mp4'` 的 `videoCompat` 静默忽略并回退原文件，不拒绝请求。
@@ -464,6 +469,8 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 同账号手机媒体首包和视频分块
 
 同账号 Agent-Net 手机预览在 `device-link:media:fetch` 的 `prepareOnly: true, metadataOnly: true` 请求上可追加 `mediaStart: 'image' | 'video'`。仅在显式请求时，电脑可随元数据带回不超过 512 KiB 的完整图片，或在 `transferRequired: true` 的视频上带回 `playbackOffset: 0` 和 `playbackBase64`（开头最多 128 KiB）。缓存复核、缩略图、普通文件导出与共享任务沿用原路径。仅收到元数据的手机继续用原文件通道。未发送新字段的旧手机行为不变。
+
+视频封面沿用 `device-link:media:fetch` 的 `{ url, prepareOnly: true, metadataOnly: true, thumbnail: true }`，不加新字段。目标是电脑本机的视频时，电脑随响应带回 `mimeType: 'image/jpeg'` 的 `inlineBase64` 小图；取不到画面、SSH 文件或旧电脑只返回元数据，不传视频内容，控制端显示文件图标。控制端只认 JPEG 封面，不为封面下载原片。
 
 同账号手机在中继上点开原图时可额外传 `inlineOriginal: true`。电脑仍要求 `mediaStart: 'image'`，此时图片上限为 768 KiB，对应手机已支持的 1 MiB Base64 上限。请求走后台数据通道。旧电脑忽略字段，旧手机及其他路径保留原上限。
 

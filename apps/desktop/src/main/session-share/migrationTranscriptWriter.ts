@@ -144,11 +144,16 @@ export async function writeMigratedTranscript(
   target: string,
   rewrite: TranscriptRewrite | null,
   assertStillValid?: () => void,
+  options?: { pinned: boolean },
 ): Promise<void> {
+  const guardDirectory = options?.pinned || !!assertStillValid;
   assertStillValid?.();
   const fs = process.getBuiltinModule('fs');
   const dir = path.resolve(path.dirname(target));
   const isPinnedFd = (name: string) => process.platform === 'linux' && /^\/proc\/self\/fd\/\d+$/.test(name);
+  const isInsidePinnedRoot = (name: string) =>
+    (process.platform === 'linux' && /^\/proc\/self\/fd\/\d+\/.+/.test(name))
+    || (process.platform === 'darwin' && /^\/\.vol\/\d+\/\d+\/.+/.test(name));
   const named = (name: string) => fs.lstatSync(name, { bigint: true, throwIfNoEntry: false });
   const namedDir = (name: string) => isPinnedFd(name)
     ? fs.statSync(name, { bigint: true, throwIfNoEntry: false })
@@ -162,12 +167,19 @@ export async function writeMigratedTranscript(
     return expected.ino !== 0n && current?.dev === expected.dev && current.ino === expected.ino;
   };
   let ancestor = dir;
-  let original = assertStillValid && namedDir(dir);
-  while (assertStillValid && !original && path.dirname(ancestor) !== ancestor) {
+  let original = guardDirectory ? namedDir(dir) : undefined;
+  while (guardDirectory && !original && path.dirname(ancestor) !== ancestor) {
     ancestor = path.dirname(ancestor);
     original = namedDir(ancestor);
   }
-  if (original && !original.isDirectory()) throw Error('Transcript directory changed');
+  const allowSymlinkAncestor =
+    !options?.pinned && ancestor !== dir && !isInsidePinnedRoot(ancestor) && Boolean(original?.isSymbolicLink());
+  const originalTarget = allowSymlinkAncestor
+    ? fs.statSync(ancestor, { bigint: true, throwIfNoEntry: false })
+    : undefined;
+  if (original && (allowSymlinkAncestor ? !originalTarget?.isDirectory() : !original.isDirectory())) {
+    throw Error('Transcript directory changed');
+  }
   if (isPinnedFd(dir)) {
     if (!namedDir(dir)?.isDirectory()) throw Error('Transcript directory changed');
   } else {
@@ -175,8 +187,19 @@ export async function writeMigratedTranscript(
   }
   assertStillValid?.();
   if (original && !matchesDir(ancestor, original)) throw Error('Transcript directory changed');
-  const parent = assertStillValid && namedDir(dir);
-  if (assertStillValid && !parent?.isDirectory()) throw Error('Transcript directory changed');
+  if (originalTarget) {
+    const currentTarget = fs.statSync(ancestor, { bigint: true, throwIfNoEntry: false });
+    if (
+      originalTarget.ino === 0n
+      || currentTarget?.dev !== originalTarget.dev
+      || currentTarget.ino !== originalTarget.ino
+      || !currentTarget.isDirectory()
+    ) {
+      throw Error('Transcript directory changed');
+    }
+  }
+  const parent = guardDirectory ? namedDir(dir) : undefined;
+  if (guardDirectory && !parent?.isDirectory()) throw Error('Transcript directory changed');
   const check = () => {
     assertStillValid?.();
     if (parent && !matchesDir(dir, parent)) throw Error('Transcript directory changed');

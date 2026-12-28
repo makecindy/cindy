@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "ghosts:builtin-status",
+  "row": "| `ghosts:builtin-status` | event | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |",
+  "retiredDebt": true
+}

@@ -42,7 +42,7 @@ import { normalizeDisplayMathFences } from './normalizeDisplayMath';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import remarkLocalPathLinks, { BARE_PATH_ATTR } from './remarkLocalPathLinks';
 import remarkHtmlImages from './remarkHtmlImages';
-import remarkBareSpaceLocalImages from './remarkBareSpaceLocalImages';
+import remarkBareSpaceLocalDestinations from './remarkBareSpaceLocalDestinations';
 import remarkPreserveRawLocalDestinations, {
   RAW_IMAGE_TARGET_PROP,
   RAW_LOCAL_IMAGE_SRC_PROP,
@@ -223,7 +223,7 @@ export const REMARK_PLUGINS: PluggableList = [
   remarkStrictInlineMath,
   remarkTruncateCjkUrls,
   remarkHtmlImages,
-  remarkBareSpaceLocalImages,
+  remarkBareSpaceLocalDestinations,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
 ];
@@ -235,7 +235,7 @@ export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkStrictInlineMath,
   remarkTruncateCjkUrls,
   remarkHtmlImages,
-  remarkBareSpaceLocalImages,
+  remarkBareSpaceLocalDestinations,
   remarkSessionLinks,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
@@ -1353,7 +1353,10 @@ function MarkdownTargetLink({
   };
   const activate = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (target.kind === 'external') {
-      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t);
+      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t, {
+        origin: fileCtx.origin,
+        sessionId: sessionId ?? fileCtx.sessionId,
+      });
     }
     event.preventDefault();
     return openInlineTarget(isSeparateLinkActivation(event) ? 'external' : undefined);
@@ -1477,6 +1480,8 @@ function MarkdownTargetLink({
   );
 }
 
+const InsideMarkdownLinkContext = createContext(false);
+
 function InlineCodeWithTarget({
   text,
   children,
@@ -1498,9 +1503,13 @@ function InlineCodeWithTarget({
   setModelLightboxPath: (absPath: string | null) => void;
   sessionId?: string;
 }) {
+  const insideLink = useContext(InsideMarkdownLinkContext);
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(fileCtx.disableFileSidebar ? undefined : sessionId ?? fileCtx.sessionId);
-  const initialTarget = useMemo(() => classifyInlineCodeTarget(text), [text]);
+  const initialTarget = useMemo(
+    () => (insideLink ? null : classifyInlineCodeTarget(text)),
+    [insideLink, text],
+  );
   const target = useResolvedMarkdownTarget(
     initialTarget ?? { kind: 'plain-text', href: text, reason: 'not-a-target' },
     workingDir,
@@ -2055,23 +2064,25 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const bare = readableBareLinks && href ? readableBareLink(href, children) : null;
         return (
-          <MarkdownTargetLink
-            href={targetHref}
-            workingDir={workingDir}
-            isStreaming={isStreaming}
-            localFileRefs={localFileRefs}
-            setLightboxSrc={setLightboxSrc}
-            setTextLightboxFile={setTextLightboxFile}
-            setModelLightboxPath={setModelLightboxPath}
-            anchorProps={bare ? { ...safeProps, title: href } : safeProps}
-            githubChip={bare?.github}
-            allowPrivilegedLinks={allowPrivilegedLinks}
-            fromBarePath={fromBarePath}
-            remoteMediaOrigin={remoteMediaOrigin}
-            sessionId={currentSessionId}
-          >
-            {bare ? bare.label : children}
-          </MarkdownTargetLink>
+          <InsideMarkdownLinkContext.Provider value={true}>
+            <MarkdownTargetLink
+              href={targetHref}
+              workingDir={workingDir}
+              isStreaming={isStreaming}
+              localFileRefs={localFileRefs}
+              setLightboxSrc={setLightboxSrc}
+              setTextLightboxFile={setTextLightboxFile}
+              setModelLightboxPath={setModelLightboxPath}
+              anchorProps={bare ? { ...safeProps, title: href } : safeProps}
+              githubChip={bare?.github}
+              allowPrivilegedLinks={allowPrivilegedLinks}
+              fromBarePath={fromBarePath}
+              remoteMediaOrigin={remoteMediaOrigin}
+              sessionId={currentSessionId}
+            >
+              {bare ? bare.label : children}
+            </MarkdownTargetLink>
+          </InsideMarkdownLinkContext.Provider>
         );
       },
     }),

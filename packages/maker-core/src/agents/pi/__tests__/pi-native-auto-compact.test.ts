@@ -335,6 +335,46 @@ describe("PiAgent native auto-compaction ownership", () => {
     } finally { await handle.close(); }
   });
 
+  it('diagnoses a send without model request control after a controlled turn', async () => {
+    const info = vi.fn();
+    const deps = buildDeps();
+    const handle = await new PiAgent({
+      ...deps,
+      logger: { ...noopLogger, info },
+    }).startSession({ sessionId: 'control-diagnostic', workingDir: cwd, model: 'm', providerId: 'xd' });
+    try {
+      knobs.rpcCalls.length = 0;
+      await handle.send(
+        { type: 'user', content: 'first prompt' },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      const prompts = () => knobs.rpcCalls
+        .filter((call) => call.type === 'prompt')
+        .map((call) => String(call.message));
+      const firstPrompt = prompts().find((message) => message.includes('first prompt'));
+      expect(firstPrompt).toMatch(/^\[CINDY_MODEL_REQUEST\]:/);
+      info.mockClear();
+      knobs.rpcCalls.length = 0;
+      await handle.send({ type: 'user', content: 'continuation prompt' });
+      const continuationPrompt = prompts().find((message) => message.includes('continuation prompt'));
+      expect(continuationPrompt).toContain('continuation prompt');
+      expect(continuationPrompt).not.toContain('[CINDY_MODEL_REQUEST]');
+      expect(info).toHaveBeenCalledWith('model request plugin diagnostic', {
+        stage: 'send',
+        reason: 'request-control-not-attached',
+      });
+      const diagnostics = info.mock.calls.filter(([event]) => event === 'model request plugin diagnostic');
+      expect(diagnostics).toHaveLength(1);
+      expect(Object.keys(diagnostics[0]![1] as Record<string, unknown>)).toEqual(['stage', 'reason']);
+      expect(JSON.stringify(diagnostics)).not.toContain('control-diagnostic');
+      info.mockClear();
+      await handle.send({ type: 'user', content: 'another continuation' });
+      expect(info.mock.calls.filter(([event]) => event === 'model request plugin diagnostic')).toEqual([]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps the applied small budget until native settings are reloaded', async () => {
     let budget: number | null = 1_000;
     const deps = buildDeps();
