@@ -2940,6 +2940,7 @@ function CCAgentSessionContent({
     sessionId: sessionId ?? undefined,
     agentDeviceId: session?.agentDeviceId,
     error: error || errorTailText,
+    errorReason: error ? liveErrorReason : errorTailMsg?.errorReason,
     handledUsageLimit: usageLimitRecovery?.isAccountUsageLimit === true,
     agentKind: session?.agentKind,
     active: viewVisible && ownsHardwareTaskActions && !readOnly && !botChatIdentity

@@ -10,6 +10,7 @@ import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyH
 import { handOffSendToSessionLock } from './sendToSessionLock.js';
 import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { isStructuredUserContentObject } from '../../shared/messageContentShape.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -344,10 +345,9 @@ function stripQueuedMessageAttachments(item: AgentInputQueuedMessage): AgentInpu
   let persistedContent = item.persistedContent;
   try {
     const parsed = JSON.parse(persistedContent) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const record = parsed as Record<string, unknown>;
-      const { images: _images, files: _files, ...rest } = record;
-      persistedContent = JSON.stringify(rest);
+    if (isStructuredUserContentObject(parsed)) {
+      const { images: _images, files: _files, ...rest } = parsed;
+      persistedContent = JSON.stringify({ ...rest, images: [], files: [] });
     }
   } catch {
   }

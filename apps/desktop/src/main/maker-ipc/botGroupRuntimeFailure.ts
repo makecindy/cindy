@@ -107,6 +107,7 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
 }
 
 const MAX_LOCAL_DIAGNOSTIC_SUMMARY_CHARS = 400;
+const LOCAL_FAILURE_STATUSES = new Set(['cancelled', 'interrupted', 'failed']);
 const UNC_PATH_RE = /\\\\[^\s"'`<>|\\]+\\[^\s"'`<>|]+/g;
 const WINDOWS_DRIVE_PATH_RE = /\b[A-Za-z]:[\\/][^\s"'`<>|]+/g;
 const POSIX_ABS_PATH_RE = /(?<![A-Za-z0-9:/.])\/(?:Users|home|Volumes|root|private|var|tmp|opt|srv|mnt|media|etc|workspace|projects?|src)\/[^\s"'`<>|]+/gi;
@@ -130,6 +131,7 @@ export function buildBotGroupLocalFailureDiagnostic(
     type?: unknown; stopReason?: unknown;
     code?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
     errorStatus?: unknown; status?: unknown; codexErrorInfo?: unknown;
+    raw?: { status?: unknown }; cancelled?: unknown;
     error?: { message?: unknown; code?: unknown };
   } : null;
   const rawParts = [
@@ -155,7 +157,11 @@ export function buildBotGroupLocalFailureDiagnostic(
   const acpLimit = stage === 'runtime' && data?.type === 'acp/prompt_end' &&
     (data.stopReason === 'max_tokens' || data.stopReason === 'max_turn_requests')
     ? data.stopReason : undefined;
-  const primaryText = rawParts[0] ?? errorCode ?? acpLimit ?? 'Unknown runtime failure';
+  const terminalStatus = stage === 'runtime' && !rawParts.length && !errorCode && !acpLimit
+    ? [data?.stopReason, data?.status, data?.raw?.status, data?.cancelled === true ? 'cancelled' : undefined]
+      .find((value): value is string => typeof value === 'string' && LOCAL_FAILURE_STATUSES.has(value))
+    : undefined;
+  const primaryText = rawParts[0] ?? errorCode ?? acpLimit ?? (terminalStatus ? `Turn ended with status: ${terminalStatus}` : 'Unknown runtime failure');
   const summary = sanitizeLocalDiagnosticText(primaryText) || 'Unknown runtime failure';
   return {
     stage,
