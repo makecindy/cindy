@@ -329,6 +329,20 @@ describe('Host main.ts wiring', () => {
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') < httpLogout.indexOf('deps.platformClient?.()?.close()'));
   });
 
+  it('gives shared places back before the account boundary begins and before the device link is taken away', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    const handoffAfterReturn = call(handoff, 'withPlacesReturned(');
+    assert.ok(handoffAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'handoff',async()=>{"));
+    assert.ok(handoffAfterReturn.includes('beginAppSessionBoundary();'));
+    assert.equal(handoff.split('beginAppSessionBoundary(').length - 1, 1);
+    const teardown = main.slice(main.indexOf('async function disposeOwnerRuntimeWithMaintenance('));
+    const linkAfterReturn = call(teardown, 'withPlacesReturned(');
+    assert.ok(linkAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'close',()=>{"));
+    assert.ok(linkAfterReturn.includes('deviceLink=null;'));
+    assert.ok(teardown.indexOf('withPlacesReturned(') < teardown.indexOf('deviceLink = null;'));
+  });
+
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);

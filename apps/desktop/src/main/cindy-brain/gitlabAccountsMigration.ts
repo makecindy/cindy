@@ -1,4 +1,5 @@
 import { normalizeGhostConnectionHost } from './ghostConnections.js';
+import type { LegacyPluginAccountRecord } from '../secrets/legacyPluginAccountRecordCore.js';
 import type { LegacyMigrationRead } from './legacyMigrationRead.js';
 
 export const CINDY_GITLAB_GHOST_ID = 'cindy-gitlab';
@@ -27,6 +28,8 @@ export interface GitlabAccountsMigrationDeps {
     username?: string | null;
   }>;
   manager: GitlabAccountsMigrationManager;
+  connectionListSaved(): boolean;
+  record: LegacyPluginAccountRecord;
   log?: { info(msg: string, meta?: Record<string, unknown>): void; warn(msg: string, meta?: Record<string, unknown>): void };
 }
 
@@ -66,13 +69,17 @@ function legacyBaseUrlToHost(
 export function migrateGitlabAccountsWithResult(
   deps: GitlabAccountsMigrationDeps,
 ): GitlabAccountsMigrationResult {
-  const { readLegacyToken, readLegacyConnection, manager, log } = deps;
+  const { readLegacyToken, readLegacyConnection, manager, record, log } = deps;
 
-  if (manager.list(CINDY_GITLAB_GHOST_ID, CINDY_GITLAB_CONNECTION_KEY).length > 0) {
+  if (record.isHandled()) return { migrated: 0, retryPending: false };
+  if (
+    manager.list(CINDY_GITLAB_GHOST_ID, CINDY_GITLAB_CONNECTION_KEY).length > 0 ||
+    deps.connectionListSaved()
+  ) {
     if (deps.legacyTokenExists()) {
       log?.info('cindy-gitlab 搬账跳过:意识侧已有连接清单(老 token 文件仍在,按防覆盖纪律不迁)');
     }
-    return { migrated: 0, retryPending: false };
+    return { migrated: 0, retryPending: !record.markHandled() };
   }
 
   const token = readLegacyToken();
@@ -116,7 +123,7 @@ export function migrateGitlabAccountsWithResult(
     log?.warn('cindy-gitlab 搬账:设默认连接失败(单连接场景不影响使用)');
   }
   log?.info('cindy-gitlab 搬账完成:老 GitLab 集成账号已迁入意识', { host });
-  return { migrated: 1, retryPending: false };
+  return { migrated: 1, retryPending: !record.markHandled() };
 }
 
 export function migrateGitlabAccounts(deps: GitlabAccountsMigrationDeps): number {

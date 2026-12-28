@@ -407,6 +407,8 @@ export interface AgentInputProjection extends InputDeliveryProjection {
 export type AgentInputMakerMessage =
   string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
+export const LOCAL_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+
 export function getAgentInputAttachmentBlockType(
   category: AgentInputFileCategory,
   ext: string,
@@ -505,6 +507,13 @@ export function sanitizeQueuedMessageForPersistence(
   if (!item.agentReferences) delete sanitized.agentReferences;
   if (item.trustedSessionReferenceContexts) delete sanitized.trustedSessionReferenceContexts;
   return sanitized;
+}
+
+export function isPriorHeldInput(
+  item: Pick<AgentInputQueuedMessage, 'clientId' | 'held'>,
+  priorHeldClientIds?: ReadonlySet<string>,
+): boolean {
+  return item.held === true && priorHeldClientIds?.has(item.clientId) === true;
 }
 
 export function queueDispatchRow<Row extends { held?: boolean }>(

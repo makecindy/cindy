@@ -493,7 +493,8 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server request methods', () 
     const { root, messages, closed, asked, call, close } = await connect(mode);
     try {
       const url = `http://127.0.0.1:${port}/`;
-      expect((await call('http/request', { method: 'GET', url, requestId: 'r1' })).error?.code).toBe(-32601);
+      expect((await call('http/unlisted', { method: 'GET', url, requestId: 'r1' })).error?.code).toBe(-32601);
+      expect((await call('http/request', { method: 'GET', url, requestId: 'r1' })).error?.code).toBe(-32001);
       expect(visits).toBe(0);
       expect(asked).toEqual([]);
 

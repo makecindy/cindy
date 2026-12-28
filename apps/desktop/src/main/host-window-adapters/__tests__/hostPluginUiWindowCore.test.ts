@@ -141,12 +141,14 @@ describe('desktop registration', () => {
     const openGithubSignIn = vi.fn(() => true);
     const views = vi.fn(() => Promise.resolve('view'));
     const signIn = [findHostIpcEntry('ghosts:install-github-release')!, findHostIpcEntry('ghosts:github-release')!];
+    const redeemDrag = vi.fn(() => Promise.resolve('dropped'));
     const pluginAppEntry = findHostIpcEntry('plugin-ui:views')!;
+    const pluginActionEntry = findHostIpcEntry('plugin-ui:actions')!;
     const interest = findHostIpcEntry(PLUGIN_UI_NATIVE_INTEREST)!;
-    const scope = { vaultWindow: undefined, ipcMain: undefined, openGithubSignIn, pluginAppEntry, localAgentControls: [], relayHostControls: [],
-      HOST_IPC_ENTRIES: [], HOST_PLUGIN_UI_ALIAS, pluginViews: { invoke: views } };
+    const scope = { vaultWindow: undefined, ipcMain: undefined, openGithubSignIn, pluginAppEntry, pluginActionEntry, localAgentControls: [], relayHostControls: [],
+      HOST_IPC_ENTRIES: [], HOST_PLUGIN_UI_ALIAS, pluginViews: { invoke: views, redeemDrag } };
     const { ipcMain: _ipcMain, ...registration } = new Function(...Object.keys(scope), `${compiled}\nreturn registration;`)(...Object.values(scope)) as Registration;
-    const r = register(undefined, { registration: { ...registration, entries: [...signIn, pluginAppEntry, interest] } });
+    const r = register(undefined, { registration: { ...registration, entries: [...signIn, pluginAppEntry, pluginActionEntry, interest] } });
     const sender = fakeSender();
     r.trusted.add(sender);
     for (const entry of signIn) await expect(r.call(sender, entry.channel, 'sign-in')).resolves.toBe(true);
@@ -154,6 +156,14 @@ describe('desktop registration', () => {
     await expect(r.call(sender, MCP_APPS_INVOKE, 'sess-1', { op: 'open' })).resolves.toBe('view');
     expect(views).toHaveBeenCalledTimes(1);
     expect(r.handlers.has(pluginAppEntry.channel)).toBe(false);
+    expect(r.handlers.has(pluginActionEntry.channel)).toBe(false);
+    await expect(r.call(fakeSender(), 'maker:redeem-composer-attachment-drag', {})).rejects.toThrow(/PERMISSION_DENIED/);
+    expect(redeemDrag).not.toHaveBeenCalled();
+    await expect(r.call(sender, 'maker:redeem-composer-attachment-drag', {})).resolves.toBe('dropped');
+    const calls = source.slice(source.indexOf('{', source.indexOf('pluginViews = createHostPluginViews(')), source.indexOf('const routed = registerHostIpcProxies('));
+    const deps = transpileModule(`const deps = ${calls.slice(0, calls.lastIndexOf(')'))};`, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+    const route = new Function('pluginAppEntry', 'pluginActionEntry', 'ipcProxy', `${deps}\nreturn deps.invoke;`)(pluginAppEntry, pluginActionEntry, { invoke: (entry: { channel: string }) => entry.channel }) as (request: object) => string;
+    expect(['plugin-action', 'plugin-action-cancel', 'open'].map(action => route({ action }))).toEqual(['plugin-ui:actions', 'plugin-ui:views', 'plugin-ui:views']);
     expect(r.invoke).not.toHaveBeenCalled();
   });
 });

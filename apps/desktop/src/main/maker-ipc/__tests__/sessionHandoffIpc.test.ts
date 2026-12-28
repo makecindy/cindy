@@ -856,7 +856,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
       })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       await expect(within({
         action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
-        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: true },
+        patch: { harness: 'acp', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy', fastMode: 'turbo' as never },
       })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       expect(await within({
         action: 'set-runtime', sessionId: 's1', expectedGeneration: 4,
