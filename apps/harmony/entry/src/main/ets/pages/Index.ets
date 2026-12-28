@@ -36,7 +36,7 @@ import { LoginBrand } from './LoginBrand';
 import { DeviceNamePage } from './DeviceNamePage';
 import { SettingsPage } from './SettingsPage';
 import { homeDirectoryState, HomeDirectoryState, homeTaskSwipe, HomeTaskSwipe, homeTaskAccessible, homeTaskKey,
-  groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, sortHomeRows, orderHomeGroups, inboxGroups, HomeGroup, matchingCompanions, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from '../services/homeList';
+  groupHomeRows, buddySidebarTime, HomeDisplay, readHomeDisplay, matchesHomeDisplay, sortHomeRows, orderHomeGroups, inboxGroups, scheduleInboxRefresh, HomeGroup, matchingCompanions, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from '../services/homeList';
 import { messageFileTarget } from '../services/taskModel';
 import { TaskActionPanel } from './TaskActionPanel';
 import { TaskSnoozeSheet, PiSessionTreePanel, TaskInfoPanel, RewindPreviewPanel } from './TaskMenuSubsheets';
@@ -283,7 +283,9 @@ struct Index {
     return source;
   }
 
+  private inboxTimer: number = -1;
   private refreshDirectory(): void {
+    clearTimeout(this.inboxTimer);
     const page = this.directoryPage;
     if (!this.pageVisible || this.routesScheduled || !['home', 'project', 'automation', 'share'].includes(page)) return;
     const entries = this.view.account ? this.directoryEntries(page) : [];
@@ -614,6 +616,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    clearTimeout(this.inboxTimer);
     this.pageVisible = false; this.drawerIntent = ''; this.homeNetwork.stop();
     this.workspace.setForeground(false);
     this.resumeTyping = false; this.caretRevision++;
@@ -1503,6 +1506,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    clearTimeout(this.inboxTimer);
     this.homeNetwork.stop();
     clearTimeout(this.questionHitTimer);
     this.dismissPalette();
@@ -1730,7 +1734,11 @@ struct Index {
       return groupHomeRows(liveItems, false, true, false, [], [], false);
     }
     const rows = this.homeRows(page, data);
-    if (page === 'home' && this.listOptions(data).inbox) return inboxGroups(rows, Date.now());
+    if (page === 'home' && this.listOptions(data).inbox) {
+      const now = Date.now();
+      this.inboxTimer = scheduleInboxRefresh(rows, now, () => this.refreshDirectory());
+      return inboxGroups(rows, now);
+    }
     const groups = groupHomeRows(rows, this.groupProjects, page !== 'home', page === 'home' && this.listIsFiltered(),
       !this.groupDevices || this.scope || this.query.trim() ? [] : data.devices.map((device: Item) => device.id), this.collapsed, page === 'home');
     return this.listOptions(data).projectOrder === 'custom' ? orderHomeGroups(groups, this.listOptions(data).manual) : groups;

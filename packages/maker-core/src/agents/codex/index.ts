@@ -1,5 +1,6 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
-import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, SNAPSHOT_TASK_ACTIONS, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -19,11 +20,11 @@ import {
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
-import { hasLinkedCodexSessions } from './linked-sessions.js';
+import { hasLinkedCodexSessions, sameCodexWindowsPath } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindy-call-tool.js';
 import {
@@ -62,6 +63,7 @@ import {
   type StartSessionOptions,
   type OneShotOptions,
   type PinnedSkillInvocation,
+  type LocalModelRefreshPhaseObserver,
   type RefreshLocalModelsOptions,
   assertModelRefreshCurrent,
   assertModelRefreshDeliveryCurrent,
@@ -284,6 +286,7 @@ import {
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
 } from '@cindy/maker-shared/error-redaction';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
 import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
@@ -770,6 +773,24 @@ const IM_WORKTREE_TOOL: DynamicToolSpec = {
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
+const SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
+  type: 'function',
+  name: 'cindy_request_worktree',
+  description: SNAPSHOT_CHECKOUT_DESCRIPTION,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      purpose: {
+        type: 'string',
+        enum: ['task', 'external_read'],
+        description: 'Omit or use "task" for ' + SNAPSHOT_TASK_ACTIONS + '. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+const SNAPSHOT_CHECKOUT_DENIED_TEXT = 'Checkout not approved. Stay in the snapshot and do not retry this turn.';
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
   name: ASK_USER_DYNAMIC_TOOL_CANONICAL_NAME,
@@ -1072,7 +1093,9 @@ function stableCodexToolSignatureValue(value: unknown): string | null {
       return val;
     });
     if (typeof text !== 'string') return null;
-    return text.length > 4096 ? `${text.slice(0, 4096)}:${text.length}` : text;
+    return text.length > 4096
+      ? `sha256:${createHash('sha256').update(text).digest('hex')}`
+      : text;
   } catch {
     return null;
   }
@@ -1115,16 +1138,28 @@ function codexCompletedToolSignature(item: unknown): string | null {
         ? rec.receiverThreadIds.filter((id): id is string => typeof id === 'string').join(',')
         : '';
       const model = typeof rec.model === 'string' ? rec.model : '';
-      return `collabAgentToolCall:${tool}:${receivers}:${model}`;
+      const prompt = typeof rec.prompt === 'string' ? rec.prompt : '';
+      const reasoningEffort = typeof rec.reasoningEffort === 'string' ? rec.reasoningEffort : '';
+      const payload = stableCodexToolSignatureValue({ tool, receivers, model, prompt, reasoningEffort });
+      return payload ? `collabAgentToolCall:${payload}` : null;
     }
     case 'webSearch': {
-      if (rec.action === undefined || rec.action === null) return null;
-      const action = stableCodexToolSignatureValue(rec.action);
-      return action ? `webSearch:${action}` : null;
+      const query = requiredString(rec.query) ?? '';
+      if (!query && (rec.action === undefined || rec.action === null)) return null;
+      const payload = stableCodexToolSignatureValue({ query, action: rec.action ?? null });
+      return payload ? `webSearch:${payload}` : null;
     }
     case 'imageGeneration': {
-      const target = requiredString(rec.savedPath) ?? requiredString(rec.revisedPrompt);
-      return target ? `imageGeneration:${target}` : null;
+      const savedPath = requiredString(rec.savedPath);
+      const revisedPrompt = requiredString(rec.revisedPrompt);
+      const result = requiredString(rec.result);
+      if (!savedPath && !revisedPrompt && !result) return null;
+      const payload = stableCodexToolSignatureValue({
+        savedPath: savedPath ?? '',
+        revisedPrompt: revisedPrompt ?? '',
+        result: result ?? '',
+      });
+      return payload ? `imageGeneration:${payload}` : null;
     }
     case 'imageView': {
       const path = requiredString(rec.path);
@@ -1132,18 +1167,27 @@ function codexCompletedToolSignature(item: unknown): string | null {
     }
     case 'fileChange': {
       if (!Array.isArray(rec.changes)) return null;
-      const parts: string[] = [];
+      const changes: Array<{ path: string; kind: string; movePath?: string; diff?: string }> = [];
       for (const change of rec.changes) {
         if (!change || typeof change !== 'object') continue;
         const entry = change as Record<string, unknown>;
         const path = requiredString(entry.path);
         if (!path) continue;
-        const kind = entry.kind && typeof entry.kind === 'object'
-          ? (entry.kind as Record<string, unknown>).type
+        const kindRecord = entry.kind && typeof entry.kind === 'object'
+          ? entry.kind as Record<string, unknown>
           : null;
-        parts.push(`${path}:${typeof kind === 'string' ? kind : 'update'}`);
+        const kind = kindRecord?.type;
+        const movePath = requiredString(kindRecord?.move_path) ?? requiredString(kindRecord?.movePath);
+        changes.push({
+          path,
+          kind: typeof kind === 'string' ? kind : 'update',
+          ...(movePath ? { movePath } : {}),
+          ...(typeof entry.diff === 'string' ? { diff: entry.diff } : {}),
+        });
       }
-      return parts.length ? `fileChange:${parts.join(',')}` : null;
+      if (changes.length === 0) return null;
+      const payload = stableCodexToolSignatureValue(changes);
+      return payload ? `fileChange:${payload}` : null;
     }
     default:
       return null;
@@ -3228,21 +3272,22 @@ assertRouteCurrent();
           credentialMode === 'gateway-key' || credentialMode === 'provider-oauth' ? 'isolated' : 'legacy-shared',
         )
       : hostKey();
+    const observe: LocalModelRefreshPhaseObserver = options?.observePhases?.() ?? ((_phase, work) => work());
     return this.withHostOperation(async () => ({
       key,
       host: credentialMode
-        ? await this.getHost(undefined, credentialMode, {
+        ? await observe('codex-host-acquire', () => this.getHost(undefined, credentialMode, {
           providerId: options?.providerId,
           nativeSubscriptionAccount,
           ...(credentialMode === 'gateway-key' || credentialMode === 'provider-oauth'
             ? { localAuthPolicy: 'isolated' as const } : {}),
           keyOverride: key,
           hostPurpose: 'control-plane',
-        })
+        }))
         : (await this.getUtilityHost()).host,
     }), async (host) => {
       assertModelRefreshCurrent(options);
-      const init = await host.ensureStarted();
+      const init = await observe('codex-host-start', () => host.ensureStarted());
       assertModelRefreshCurrent(options);
       if (init.codexHome && !options?.providerId && !nativeSubscriptionAccount && credentialMode !== 'provider-oauth') this.codexHome = init.codexHome;
 
@@ -3252,15 +3297,17 @@ assertRouteCurrent();
       try {
         do {
           assertModelRefreshCurrent(options);
-          const page: CodexModelListResponse = await host.request<CodexModelListResponse>(
-            Method.ModelList,
-            {
-              cursor,
-              limit: 100,
-              includeHidden: false,
-            },
-            { timeoutMs: CODEX_MODEL_LIST_RPC_TIMEOUT_MS },
-          );
+          const pageCursor: string | null = cursor;
+          const page: CodexModelListResponse = await observe('codex-model-list', () =>
+            host.request<CodexModelListResponse>(
+              Method.ModelList,
+              {
+                cursor: pageCursor,
+                limit: 100,
+                includeHidden: false,
+              },
+              { timeoutMs: CODEX_MODEL_LIST_RPC_TIMEOUT_MS },
+            ));
           models.push(...(Array.isArray(page.data) ? page.data : []));
           const next: string | null = typeof page.nextCursor === 'string' && page.nextCursor.length > 0
             ? page.nextCursor
@@ -3283,10 +3330,12 @@ assertRouteCurrent();
 
       assertModelRefreshCurrent(options);
       if (this.hosts.get(key) !== host) return false;
-      if (options?.onModelsListed) await options.onModelsListed(models);
-      else if (!this.deps.onCodexLocalModelsListed) return false;
-      else if (options?.providerId) await this.deps.onCodexLocalModelsListed(models, options.providerId);
-      else await this.deps.onCodexLocalModelsListed(models);
+      if (!options?.onModelsListed && !this.deps.onCodexLocalModelsListed) return false;
+      await observe('codex-models-apply', () => {
+        if (options?.onModelsListed) return options.onModelsListed(models);
+        if (options?.providerId) return this.deps.onCodexLocalModelsListed?.(models, options.providerId);
+        return this.deps.onCodexLocalModelsListed?.(models);
+      });
       assertModelRefreshDeliveryCurrent(options);
       return true;
     });
@@ -3408,8 +3457,10 @@ assertRouteCurrent();
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
       runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
-        && path.toNamespacedPath(historyHome) !== path.toNamespacedPath(env.CODEX_HOME)
-        && (sqliteHome === env.CODEX_HOME || sqliteHome === nativeSubscriptionAccount?.historyDir)
+        && !sameCodexWindowsPath(historyHome, env.CODEX_HOME)
+        && (sameCodexWindowsPath(sqliteHome, env.CODEX_HOME)
+          || (nativeSubscriptionAccount?.historyDir !== undefined
+            && sameCodexWindowsPath(sqliteHome, nativeSubscriptionAccount.historyDir)))
         ? sqliteHome : historyHome;
 
       extraArgs = [...baseExtraArgs];
@@ -4758,8 +4809,10 @@ assertRouteCurrent();
     const turnRetryTracker = new TurnRetryTracker();
     const compactionStormTracker = new CompactionStormTracker();
     let modelSwitchRecord: { from: string; to: string } | null = null;
+    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
     const handleCompactBoundary = (): void => {
       if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
+      contextSample = undefined;
       nativeRecovery?.publish('codex', 'contextCompaction', {});
       compactionStormTracker.noteCompaction();
     };
@@ -4771,7 +4824,6 @@ assertRouteCurrent();
     let usageExecutionGeneration = 0;
     let contextRoute = randomUUID();
     let invalidatedContextTurn: string | null = null;
-    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
     const invalidateContextRoute = () => {
       invalidatedContextTurn = currentTurnId;
       contextRoute = randomUUID();
@@ -5086,6 +5138,7 @@ assertRouteCurrent();
     let interactionResolver: InteractionResolver | null = null;
     let activeTurnPermissionPolicy: TurnPermissionPolicy | null = null;
     let activeToolsDisabled = false;
+    let snapshotCheckoutConfirmationGeneration: number | null = null;
     const capabilitySelectionTextByTurnId = new Map<string, string>();
     const capabilitySelectionTextByThreadId = new Map<string, string>();
     const descendantParentThreadByThreadId = new Map<string, string>();
@@ -5370,7 +5423,7 @@ assertRouteCurrent();
       && !opts.remoteHostId && !opts.deviceHosted
       ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
-      ...(imQuery ? [IM_WORKTREE_TOOL] : []),
+      ...(imQuery ? [imQuery.snapshot ? SNAPSHOT_WORKTREE_TOOL : IM_WORKTREE_TOOL] : []),
       ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
@@ -5708,14 +5761,14 @@ assertRouteCurrent();
         if (!initResp.codexHome) throw new Error('Codex did not report its local Skill home');
         const isExternalSourceHome = Boolean(
           subscriptionSourceHome
-          && (path.resolve(initResp.codexHome) === path.resolve(subscriptionSourceHome)
+          && (sameCodexWindowsPath(initResp.codexHome, subscriptionSourceHome)
             || (sessionStorage?.historyHome !== undefined
-              && path.resolve(sessionStorage.historyHome) === path.resolve(subscriptionSourceHome))),
+              && sameCodexWindowsPath(sessionStorage.historyHome, subscriptionSourceHome))),
         );
         if (!isExternalSourceHome) {
           const isAccountScopedHome = Boolean(
-            (subscriptionHistoryHome && path.resolve(initResp.codexHome) === path.resolve(subscriptionHistoryHome))
-            || (localApplicationHome !== undefined && path.resolve(initResp.codexHome) === path.resolve(localApplicationHome)),
+            (subscriptionHistoryHome && sameCodexWindowsPath(initResp.codexHome, subscriptionHistoryHome))
+            || (localApplicationHome !== undefined && sameCodexWindowsPath(initResp.codexHome, localApplicationHome)),
           );
           await this.deps.prepareCodexSkills(initResp.codexHome, isAccountScopedHome ? subscriptionSourceHome : undefined);
           assertCurrentHost('Skill projection refresh');
@@ -7507,6 +7560,7 @@ assertRouteCurrent();
         });
     };
     const useProxyChannel = isCodexProxyChannelReady();
+    const proxyDeveloperInstructions = useProxyChannel ? developerInstructions : '';
     let threadId!: string;
     let sessionRolloutPath: string | undefined;
     const recordNativeThreadLocation = async (thread: { id: string; [key: string]: unknown }): Promise<void> => {
@@ -7682,7 +7736,7 @@ assertRouteCurrent();
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
       if (hostUsesCodexProxy) {
-        registerCodexDeveloperInstructions(threadId, developerInstructions);
+        registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
       }
       if (useProxyChannel) {
         codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -7899,7 +7953,7 @@ assertRouteCurrent();
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);
         if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
+          registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -8129,6 +8183,7 @@ assertRouteCurrent();
       signal?: AbortSignal,
       retainHistory = false,
       beforeDispatch?: () => void,
+      reportMcpReadiness = true,
     ): Promise<void> => {
       const withStartContext = (options: object, run: () => Promise<ThreadStartResponse>) => {
         if (beforeDispatch) Object.assign(options, { beforeDispatch });
@@ -8227,7 +8282,7 @@ assertRouteCurrent();
           }
         }
         if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
+          registerCodexDeveloperInstructions(threadId, proxyDeveloperInstructions);
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
@@ -8241,7 +8296,7 @@ assertRouteCurrent();
           ? replacementProfileFingerprint
           : null;
         threadMayHaveRollout = retainHistory;
-        await reportExpectedRuntimeMcpAvailability();
+        if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
         log.debug('thread replaced with workspace permission profile', {
           previousThreadId,
           threadId,
@@ -8327,7 +8382,7 @@ assertRouteCurrent();
       return (async () => {
         if (signal?.aborted || closed) throw new Error('Codex context settings update cancelled');
         if (!threadMayHaveRollout) {
-          await replaceThreadWithCurrentProfile(signal);
+          await replaceThreadWithCurrentProfile(signal, false, undefined, reportMcpReadiness);
         } else {
           const released = await releaseCurrentThreadSubscription('context settings refresh', { retireHostOnFailure: false });
           if (!released) throw new Error('Codex context settings update could not release the thread');
@@ -8366,6 +8421,9 @@ assertRouteCurrent();
             appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(workspaceConfig.config ?? {});
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
             registerRootCodexMcpContext();
+            for (const descendantThreadId of descendantMcpThreadIds) {
+              registerCodexMcpContext(descendantThreadId, 'descendant');
+            }
             resetAcceptedUsageCursors('context settings refresh');
             if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
           } catch (error) {
@@ -8382,19 +8440,20 @@ assertRouteCurrent();
 
     const ensureExpectedMcpForNextTurn = (signal?: AbortSignal): Promise<void> | null => {
       if (mcpRecoveryPending) return mcpRecoveryPending;
-      if (!expectedMcpNeedsRecheck || !threadMayHaveRollout || mcpRecoveryAttempts >= 2
+      if (!expectedMcpNeedsRecheck || mcpRecoveryAttempts >= 2
         || Date.now() < mcpRecoveryNotBefore || !expectedRuntimeMcpConfig()) return null;
       const pending = (async () => {
         const abort = new AbortController();
         mcpRecoveryAbort = abort;
         const recoverySignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
-        const recoveringThread = threadId;
+        const replacesFreshThread = !threadMayHaveRollout;
+        let recoveryThreadId = threadId;
         const mcpConfig = JSON.stringify(expectedRuntimeMcpConfig());
         const assertRecoveryCurrent = () => {
           recoverySignal.throwIfAborted();
           assertCurrentHost('MCP recovery');
           nativeSubscriptionAccount?.assertCurrent();
-          if (closed || threadId !== recoveringThread || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
+          if (closed || threadId !== recoveryThreadId || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
             throw new Error('Codex MCP recovery cancelled because the task configuration changed');
           }
         };
@@ -8424,6 +8483,7 @@ assertRouteCurrent();
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
             await ensureContextLimitForNextTurn(recoverySignal, true, false);
+            if (replacesFreshThread) recoveryThreadId = threadId;
           });
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
@@ -8524,6 +8584,14 @@ assertRouteCurrent();
       onSystemDenied?: (reason: string) => void;
     }
     const pendingApprovals = new Map<string, PendingEntry>();
+    interface PendingSnapshotCheckout {
+      requestId: string;
+      turnId: string;
+      serverRequestId: string;
+      settled: boolean;
+      resolve: (decision: InteractionDecision) => void;
+    }
+    const pendingSnapshotCheckouts = new Map<string, PendingSnapshotCheckout>();
     const seenGuardianReviewIds = new Set<string>();
     const userInputBroker = new CodexInteractionBroker<ToolRequestUserInputResponse>();
     const dynamicToolBroker = new CodexInteractionBroker<DynamicToolCallResponse>();
@@ -8587,6 +8655,35 @@ assertRouteCurrent();
         log.error('interactionResolver threw → deny', { kind: req.kind, message: (e as Error).message });
         return defaultInteractionDecision(req, 'interaction_resolver_error');
       }
+    }
+
+    function dispatchSnapshotCheckoutInteraction(
+      request: InteractionRequest,
+      meta: { turnId: string; serverRequestId: string },
+    ): Promise<InteractionDecision> {
+      return new Promise<InteractionDecision>((resolve) => {
+        const entry: PendingSnapshotCheckout = {
+          requestId: request.requestId,
+          turnId: meta.turnId,
+          serverRequestId: meta.serverRequestId,
+          settled: false,
+          resolve,
+        };
+        pendingSnapshotCheckouts.set(request.requestId, entry);
+        const finalize = (decision: InteractionDecision) => {
+          if (entry.settled) return;
+          entry.settled = true;
+          pendingSnapshotCheckouts.delete(request.requestId);
+          resolve(decision);
+        };
+        dispatchInteraction(request).then(finalize, (error: unknown) => {
+          log.error('snapshot checkout interaction failed → deny', {
+            requestId: request.requestId,
+            message: (error as Error).message,
+          });
+          finalize(defaultInteractionDecision(request, 'interaction_resolver_error'));
+        });
+      });
     }
 
     async function withCodexGenerationPaused<T>(
@@ -8928,7 +9025,28 @@ assertRouteCurrent();
       return { decision, ...(decision === 'decline' && denialReason ? { reason: denialReason } : {}) };
     }
 
+    function dismissPendingSnapshotCheckouts(
+      reason: string,
+      predicate: (entry: PendingSnapshotCheckout) => boolean = () => true,
+    ): boolean {
+      let dismissed = false;
+      for (const entry of Array.from(pendingSnapshotCheckouts.values())) {
+        if (entry.settled || !predicate(entry)) continue;
+        entry.settled = true;
+        pendingSnapshotCheckouts.delete(entry.requestId);
+        entry.resolve({ kind: 'permission', behavior: 'deny', reason });
+        eventQueue.push({
+          type: 'interaction_dismissed',
+          data: { requestId: entry.requestId, reason, resolvedAs: 'deny' },
+          source: 'codex',
+        });
+        dismissed = true;
+      }
+      return dismissed;
+    }
+
     function dismissAllPending(reason: string, resolveAs: 'allow' | 'deny', preserveReviewing = false): void {
+      dismissPendingSnapshotCheckouts(reason);
       if (pendingApprovals.size === 0) return;
       const entries = Array.from(pendingApprovals.entries());
       for (const [requestId, entry] of entries) {
@@ -8967,6 +9085,7 @@ assertRouteCurrent();
       reason: string,
       predicate: (meta: { threadId?: string; turnId?: string | null }) => boolean,
     ): void {
+      dismissPendingSnapshotCheckouts(reason, (entry) => predicate({ threadId, turnId: entry.turnId }));
       const dismissed = new Set<string>();
       for (const meta of elicitationBroker.cancelWhere(predicate, cancelledElicitation())) {
         dismissLiveAskUser(serverInteractionId(meta.requestId), reason);
@@ -8998,6 +9117,7 @@ assertRouteCurrent();
     }
 
     function detachPendingAskUserForSuccessfulTurn(turnId: string): void {
+      dismissPendingSnapshotCheckouts('turn_completed', (entry) => entry.turnId === turnId);
       for (const meta of elicitationBroker.cancelWhere((meta) => meta.turnId === turnId, cancelledElicitation())) {
         dismissLiveAskUser(serverInteractionId(meta.requestId), 'turn_completed');
       }
@@ -10793,14 +10913,19 @@ assertRouteCurrent();
     ): Promise<DynamicToolCallResponse> => {
       const requestWorktree = imQuery && params.tool === IM_WORKTREE_TOOL.name && params.namespace === null;
       const projectQuery = imQuery?.invoke && params.tool === PROJECT_QUERY_TOOL.name && params.namespace === null;
-      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
-        return {
-          contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
-          success: false,
-        };
-      }
+      const snapshotRequestWorktree = Boolean(requestWorktree && imQuery?.snapshot);
+      const snapshotWorktreeDenied = (): DynamicToolCallResponse => ({
+        success: false,
+        contentItems: [{ type: 'inputText', text: SNAPSHOT_CHECKOUT_DENIED_TEXT }],
+      });
+      const unavailableTool = (): DynamicToolCallResponse => ({
+        success: false,
+        contentItems: [{ type: 'inputText', text: imQuery?.snapshot ? SNAPSHOT_CHECKOUT_HINT : 'Cindy Review does not allow dynamic tools.' }],
+      });
+      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) return unavailableTool();
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) {
+        if (snapshotRequestWorktree) return snapshotWorktreeDenied();
         return {
           contentItems: [
             { type: 'inputText', text: 'Request was rejected because the owning turn is no longer active.' },
@@ -10809,6 +10934,7 @@ assertRouteCurrent();
         };
       }
       if (turnGate instanceof Promise && !(await turnGate)) {
+        if (snapshotRequestWorktree) return snapshotWorktreeDenied();
         return {
           contentItems: [
             { type: 'inputText', text: 'Request was rejected because the owning turn is no longer active.' },
@@ -10821,7 +10947,8 @@ assertRouteCurrent();
           && params.threadId === threadId && params.turnId === currentTurnId
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
-        if (!readIsActive() || params.namespace) return reviewReadDenied();
+        if (!readIsActive()) return snapshotRequestWorktree ? snapshotWorktreeDenied() : reviewReadDenied();
+        if (params.namespace) return imQuery?.snapshot ? unavailableTool() : reviewReadDenied();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
           const result = await runProjectQuery(params.arguments, {
@@ -10831,19 +10958,70 @@ assertRouteCurrent();
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
-          if (!result) return reviewReadDenied();
+          if (!result) {
+            if (imQuery.snapshot && isGithubProjectQuery(params.arguments)) {
+              return {
+                success: false,
+                contentItems: [{ type: 'inputText', text: GITHUB_QUERY_UNAVAILABLE_TEXT }],
+              };
+            }
+            return reviewReadDenied();
+          }
           const success = typeof result === 'string';
           return { success, contentItems: [{ type: 'inputText', text: success ? result : result.error }] };
         }
         if (requestWorktree && imQuery) {
+          const snapshot = imQuery.snapshot;
+          if (snapshot) {
+            const denied = snapshotWorktreeDenied();
+            const raw = params.arguments;
+            const args = raw === undefined || raw === null ? {} : raw;
+            if (!args || typeof args !== 'object' || Array.isArray(args)) return denied;
+            const fields = args as Record<string, unknown>;
+            if (Object.keys(fields).some(key => key !== 'purpose')) return denied;
+            const purpose = fields.purpose;
+            if (purpose !== undefined && purpose !== 'task' && purpose !== 'external_read') return denied;
+            const externalRead = purpose === 'external_read';
+            const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
+            const generation = sendGeneration;
+            const current = () => readIsActive()
+              && sendGeneration === generation
+              && isTurnInFlight
+              && !completedTurnIds.has(params.turnId)
+              && !terminalErroredTurnIds.has(params.turnId)
+              && !activeToolsDisabled
+              && activeTurnPermissionPolicy === null
+              && !imQuery.requested
+              && snapshot.activated !== true
+              && snapshot.isOwnerTurn?.() === true;
+            if (snapshotCheckoutConfirmationGeneration === generation || !current()) return denied;
+            snapshotCheckoutConfirmationGeneration = generation;
+            const decision = await dispatchSnapshotCheckoutInteraction({
+              kind: 'permission',
+              requestId: 'project-checkout-' + randomUUID(),
+              toolName: 'cindy_request_worktree',
+              input: inputForApproval,
+              description: snapshotCheckoutConfirmation(externalRead),
+            }, { turnId: params.turnId, serverRequestId: String(meta.requestId) });
+            if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current()
+              || (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) {
+              return denied;
+            }
+            imQuery.requested = true;
+            return {
+              success: true,
+              contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare an isolated worktree and continue the request.' }],
+            };
+          }
           if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
             || Array.isArray(params.arguments) || Object.keys(params.arguments).length) return reviewReadDenied();
           imQuery.requested = true;
           return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
         }
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
-        return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
-          ? response : reviewReadDenied();
+        if (!await gateServerRequestTurn(params.turnId, params.threadId) || !readIsActive()) return reviewReadDenied();
+        return !response.success && imQuery?.snapshot && !REVIEW_READ_TOOLS.some(tool => tool.name === params.tool)
+          ? unavailableTool() : response;
       }
       const toolUseId = activeDynamicToolUseId(params);
       if (isAskUserDynamicTool(params)) {
@@ -10932,6 +11110,10 @@ assertRouteCurrent();
           success: false,
         },
       );
+      const snapshotCheckoutCancelled = dismissPendingSnapshotCheckouts(
+        'server_request_resolved',
+        (entry) => entry.serverRequestId === requestId,
+      );
       if (approvalCancelled) {
         eventQueue.push({
           type: 'interaction_dismissed',
@@ -10939,7 +11121,8 @@ assertRouteCurrent();
           source: 'codex',
         });
       }
-      if (!approvalCancelled && !userInputCancelled && !dynamicCancelled && !elicitationCancelled && bufferedOrphanTurnIds.size > 0) {
+      if (!approvalCancelled && !userInputCancelled && !dynamicCancelled && !elicitationCancelled
+        && !snapshotCheckoutCancelled && bufferedOrphanTurnIds.size > 0) {
         resolvedWhileBufferedRequestIds.add(requestId);
       }
     }
@@ -11462,10 +11645,12 @@ assertRouteCurrent();
       }
       const rawErrMsg = typeof error?.message === 'string' ? error.message : '';
       const rawErrDetails = typeof error?.additionalDetails === 'string' ? error.additionalDetails : '';
+      const proxyLimit = codexCompactProxyLimit(text, true);
       if (
         isProviderSafetyRefusalError(rawErrMsg) ||
         isProviderSafetyRefusalError(rawErrDetails) ||
-        /\b(?:content_policy_violation|request_too_large)\b/i.test(text)
+        /\bcontent_policy_violation\b/i.test(text) ||
+        (!proxyLimit && /\brequest_too_large\b/i.test(text))
       ) {
         return false;
       }
@@ -11486,6 +11671,9 @@ assertRouteCurrent();
           || tag === 'responseTooManyFailedAttempts') ? Object.values(info)[0] : undefined;
       const httpStatus = httpInfo?.httpStatusCode ?? textStatus;
       const rejectionStatuses = [400, 404, 405, 422, 500, 501, 502, 503];
+      const proxyBodyTooLarge = /"type"\s*:\s*"proxy_error"\s*,\s*"reason"\s*:\s*"request_body_too_large"/i.test(text)
+        || /\brequest body too large:\s*>?\d+ bytes exceeds proxy limit of \d+ bytes\b/i.test(text);
+      if (proxyBodyTooLarge || proxyLimit) rejectionStatuses.push(413);
       const rejectedRequest = rejectionStatuses.includes(httpStatus ?? 0);
       const responseStatuses = [...explicitStatuses, ...contextualStatuses, ...embeddedStatuses, httpStatus]
         .filter((status): status is number => status !== undefined);
@@ -11682,7 +11870,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      compactingTurnIds.delete(turn.id);
+      const wasCompacting = compactingTurnIds.delete(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -11854,7 +12042,8 @@ assertRouteCurrent();
         if (turn.error?.message) {
           const classified = classifyCodexError(turn.error, downshiftRejection,
             turn.status === 'failed' && observedUpstreamServerError(params.threadId, turn.id),
-            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error));
+            turn.status === 'failed' && observedRequestBudgetExceeded(params.threadId, turn.id, turn.error),
+            turn.status === 'failed', wasCompacting);
           eventQueue.push({
             type: 'error',
             data: {
@@ -12828,7 +13017,7 @@ assertRouteCurrent();
             modelConfirmed,
             priceVariant,
           }));
-          if (isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
+          if (lastUsageBoundaryAccepted && isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
             contextSample = Number.isSafeInteger(last.inputTokens) && last.inputTokens > 0
               ? {
                   turnId: params.turnId,
@@ -13486,6 +13675,7 @@ assertRouteCurrent();
         translateErrorNotification(effectiveParams, errorEventQueue, {
           rt: translatorRt,
           log,
+          compacting: compactingTurnIds.has(effectiveParams.turnId || currentTurnId || ''),
           observedUpstreamServerError: !effectiveParams.willRetry && observedUpstreamServerError(params.threadId, params.turnId),
           observedRequestBudgetExceeded: !effectiveParams.willRetry && !isTransportError
             && observedRequestBudgetExceeded(params.threadId, params.turnId, effectiveParams.error),
@@ -15150,7 +15340,9 @@ assertRouteCurrent();
           subscription = host.subscribeThread(threadId, handlers, threadOwner);
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          if (hostUsesCodexProxy) {
+            registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+          }
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
           await reportExpectedRuntimeMcpAvailability();
         } else {

@@ -58,6 +58,7 @@ export const REGIONAL_IM_CHANNELS = [
   'wechatBot:get-state',
   'wechatBot:reset-working-directory',
   'wechatBot:set-companion',
+  'wechatBot:set-sync-desktop-replies',
   'wechatBot:unbind',
   'wecomGroupNotification:clear',
   'wecomGroupNotification:get-state',
@@ -101,6 +102,7 @@ export interface RegionalChannelsPorts {
   holdGeneration(): number;
   telegram(): TelegramRuntime | null;
   credentials(authorize: Check): Codec | null;
+  readCredentials?(authorize: Check): Pick<Codec, 'decrypt'> | null;
   publish(event: {
     readonly type: 'plugin_push';
     readonly channel: string;
@@ -368,6 +370,19 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
       isAvailable: () => { guard(); return true; },
       readOnlyRecovery: true,
       encrypt: value => { guard(); return codec.encrypt(value); },
+      decrypt: value => { guard(); return codec.decrypt(value); },
+    }).secrets;
+  }
+
+  function openReadSecrets(storageKey: string, guard: Check) {
+    const codec = ports.readCredentials?.(guard) ?? ports.credentials(guard);
+    if (!codec) unavailable('Owner credentials unavailable');
+    return createOwnerScopedImSecretStore({
+      userDataDir: () => ports.profileDir,
+      ownerStorageKey: () => { guard(); return storageKey; },
+      isAvailable: () => { guard(); return true; },
+      readOnlyRecovery: true,
+      encrypt: () => { throw new Error('IM_SECRET_READ_ONLY'); },
       decrypt: value => { guard(); return codec.decrypt(value); },
     }).secrets;
   }
@@ -702,6 +717,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
     adapter.sessions.ensureWorkingDir = bot => { check(); return resolveWechatWorkingDir(bot, session.root); };
     const orchestrator = createImOrchestrator(adapter, {
       companionBotId() { check(); return readWechatChannelSettings(session.root, 'write').companionBotId ?? null; },
+      mirrorLocalTurns() { check(); return readWechatChannelSettings(session.root).syncDesktopReplies === true; },
     });
     runtime.attachTurnRuntime({
       runner: orchestrator.turnRunner,
@@ -963,7 +979,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
   function readOfflineDingTalkState(storageKey: string, delivery: Check): DingTalkPublicState {
     delivery();
-    const secrets = openSecrets(storageKey, delivery);
+    const secrets = openReadSecrets(storageKey, delivery);
     const appKey = secrets.read('dingtalk-bot-app-key')?.trim() || null;
     const hasSecret = Boolean(secrets.read('dingtalk-bot-app-secret')?.trim());
     const ownerUserId = secrets.read('dingtalk-bot-owner-user-id')?.trim() || null;
@@ -1017,7 +1033,7 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
 
       if (channel === 'wecomGroupNotification:get-state') {
         requestDelivery();
-        const codec = ports.credentials(requestDelivery);
+        const codec = ports.readCredentials?.(requestDelivery) ?? ports.credentials(requestDelivery);
         if (!codec) unavailable('Owner credentials unavailable');
         const realm = requireRealm(ports.readRealm());
         const reader = createImRegionalReadRuntime({
@@ -1157,6 +1173,13 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
                 && (options as { allowReassign?: unknown }).allowReassign === true,
               );
               const result = await live.operations.setCompanion(botId, allowReassign, domesticScope);
+              delivery();
+              return result;
+            }
+            if (channel === 'wechatBot:set-sync-desktop-replies') {
+              const [enabled] = args;
+              if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+              const result = await live.operations.setSyncDesktopReplies(enabled, domesticScope);
               delivery();
               return result;
             }

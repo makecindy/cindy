@@ -110,6 +110,7 @@ import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS, SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
+import { isRestoredAwaitingQuestion, useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 import {
   finishSessionDrag,
   isSplitGroupDragSource,
@@ -261,9 +262,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     : hasAttentionNotification ||
       orcaWorkerAttentionKind !== undefined ||
       remoteSchedule?.hasUnreadRun === true;
+  useRestoredAwaitingQuestions();
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
+    restoredAwaitingQuestion: !session.deviceLinkDeviceId && isRestoredAwaitingQuestion(session.id),
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,

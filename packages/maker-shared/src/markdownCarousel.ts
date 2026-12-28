@@ -1,5 +1,5 @@
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const SLIDE_SEPARATOR_RE = /^\s*<!--\s*slide\s*-->\s*$/i;
+const SLIDE_SEPARATOR_RE = /^ {0,3}<!--\s*slide\s*-->[ \t]*$/i;
 
 function isFenceClose(line: string, fenceChar: string, fenceLen: number): boolean {
   let i = 0;
@@ -39,7 +39,18 @@ export function splitCarouselSlides(raw: string): string[] {
   let activeFence: { char: string; len: number } | null = null;
 
   const flush = () => {
-    const joined = current.join('\n').trim();
+    let start = 0;
+    let end = current.length;
+    while (start < end && !current[start].trim()) start += 1;
+    while (end > start && !current[end - 1].trim()) end -= 1;
+    const content = current.slice(start, end);
+    if (content.length > 0 && !/^(?: {4,}| *\t)/.test(content[0])) {
+      content[0] = content[0].trimStart();
+    }
+    if (content.length > 0) {
+      content[content.length - 1] = content[content.length - 1].trimEnd();
+    }
+    const joined = content.join('\n');
     if (joined) slides.push(joined);
     current = [];
   };

@@ -44,16 +44,23 @@ export function assertHostOrcaRouteSupported(
     throwIpcError('UNSUPPORTED_CAPABILITY', 'This collaboration route is unavailable on this computer');
 }
 
-export function createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups }: {
+interface ProviderGroupSources {
   hostProviderBindings: { readProviderGroupBinding(sessionId: string): unknown };
   hostProviderGroups: { readProviderGroup(providerId: string): unknown };
-}) {
+}
+
+export function createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups }: ProviderGroupSources) {
+  return (id: string, providerId?: string | null, nativeId?: string | null): boolean =>
+    !!hostProviderBindings.readProviderGroupBinding(id)
+      || (!!providerId && !!hostProviderGroups.readProviderGroup(providerId))
+      || isMixedOpenAiPoolRoute(id, providerId, nativeId);
+}
+
+export function createHostProviderExecutionCheck(sources: ProviderGroupSources) {
+  const isGroupTask = createProviderGroupTaskCheck(sources);
   return (id: string, providerId?: string | null, nativeId?: string | null) => {
-    if (hostProviderBindings.readProviderGroupBinding(id)
-      || (providerId && hostProviderGroups.readProviderGroup(providerId))
-      || isMixedOpenAiPoolRoute(id, providerId, nativeId)) {
+    if (isGroupTask(id, providerId, nativeId))
       throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support provider groups');
-    }
   };
 }
 

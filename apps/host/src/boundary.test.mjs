@@ -317,7 +317,6 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
       return json({ region, orgName: 'Fixture Org',
         connections: [{ protocol: 'oidc', connectionId: `sso-${region}`, connectionName: 'SSO' }] });
     }
-    if (request.url === '/api/auth/desktop/callback/poll') return json({ status: 'ok', code: 'fixture-code' });
     if (request.url === '/api/auth/token' || request.url === '/api/auth/phone/verify-code') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
     if (request.url === '/api/auth/logout') return json({ status: 'ok' });
     return response.writeHead(404).end('{}');
@@ -329,13 +328,29 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
     setDiscoveryStatus: value => { discoveryStatus = value; } };
 }
 
+function loginCallback(line, params = {}) {
+  const link = /visit:\n(\S+)/.exec(line)?.[1];
+  if (!link) return null;
+  const authorize = new URL(link);
+  const callback = new URL(authorize.searchParams.get('redirect_uri'));
+  for (const [key, value] of Object.entries({ code: 'fixture-code', state: authorize.searchParams.get('client_state'), ...params })) {
+    callback.searchParams.set(key, value);
+  }
+  return callback.href;
+}
+
+function approveInBrowser(line) {
+  const callback = loginCallback(line);
+  if (callback) void fetch(callback, { redirect: 'manual' });
+}
+
 async function loginEnvironment(t, root, profile, port) {
   const endpointDir = path.join(root, 'endpoints');
   fs.mkdirSync(endpointDir, { recursive: true });
   for (const [region, file] of [['cn', 'endpoint.json'], ['global', 'endpoint.global.json']]) {
     const base = `https://127.0.0.1:${typeof port === 'number' ? port : port[region]}`;
     fs.writeFileSync(path.join(endpointDir, file), JSON.stringify({
-      authApiBaseUrl: base, authDesktopCallbackUrl: `${base}/desktop/callback`,
+      authApiBaseUrl: base,
     }));
   }
   const saved = { CINDY_HOST_DATA_DIR: process.env.CINDY_HOST_DATA_DIR, CINDY_HOST_ENDPOINT_DIR: process.env.CINDY_HOST_ENDPOINT_DIR,
@@ -349,7 +364,7 @@ async function loginEnvironment(t, root, profile, port) {
   const { runLoginCommand } = await import('./login-cli.mjs');
   const { CindyAuthClient } = await import('@cindy/auth-client');
   const diagnostics = [];
-  const login = (deps = {}, stdout = () => {}, argv = [], terminal = {}) => runLoginCommand(['--no-open', ...argv], { stdout, stderr: line => diagnostics.push(line), ...terminal, deps: {
+  const login = (deps = {}, stdout = () => {}, argv = [], { browser = approveInBrowser, ...terminal } = {}) => runLoginCommand(['--no-open', ...argv], { stdout: line => { stdout(line); browser(line); }, stderr: line => diagnostics.push(line), ...terminal, deps: {
     store, readStatus: async () => ({ running: false }), scanDesktops: async () => [],
     createAuthClient: (options) => new CindyAuthClient({ ...options, fetch: (input, init) => fetch(String(input).replace(/^https:/, 'http:'), init) }),
     ...deps } });
@@ -393,6 +408,52 @@ test('phone CLI login saves a reusable session without browser authorization or 
   assert.equal(auth.hits.at(-1), '/api/auth/logout');
   assert.deepEqual(records, saved);
   assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800138000|012345|fixture-access|fixture-refresh/);
+});
+
+test('browser CLI login finishes with the address pasted from another device and never echoes it', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const pasteTerminal = () => {
+    const stdin = new PassThrough();
+    const stdoutStream = new PassThrough();
+    stdin.isTTY = stdoutStream.isTTY = true;
+    let answers = [];
+    stdoutStream.on('data', chunk => {
+      lines.push(chunk.toString());
+      if (/Browser address/.test(chunk.toString())) queueMicrotask(() => stdin.write(answers.shift() ?? '\x03'));
+    });
+    return { stdin, stdoutStream, answer: (...next) => { answers = next; } };
+  };
+
+  const pasted = pasteTerminal();
+  const result = await login({}, line => lines.push(line), ['--method=google'], { ...pasted, browser: line => {
+    const own = loginCallback(line);
+    if (own) pasted.answer('\r', loginCallback(line, { state: 'other-state' }) + '\r', own + '\r');
+  } });
+  assert.equal(result.method, 'google');
+  assert.ok(records.size > 0);
+  assert.match(lines.join('\n'), /within 60 seconds[\s\S]*Never send it to anyone/);
+  assert.equal(diagnostics.filter(line => /does not belong to this sign-in/.test(line)).length, 1);
+  assert.doesNotMatch([...lines, ...diagnostics].join(''), /fixture-code|other-state/);
+
+  const saved = new Map(records);
+  await assert.rejects(login({}, line => lines.push(line), ['--method=google'], { ...pasteTerminal(), browser: () => {} }), /Sign-in cancelled/);
+  assert.deepEqual(records, saved);
+});
+
+test('browser CLI login without a terminal explains how to reach this computer', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const plain = { stdin: new PassThrough(), stdoutStream: new PassThrough() };
+  await login({}, line => lines.push(line), ['--method=google'], plain);
+  assert.match(lines.join('\n'), /ssh -L (\d+):127\.0\.0\.1:\1 /);
+  assert.doesNotMatch(lines.join('\n'), /paste it here/);
 });
 
 test('phone CLI gates SMS on a valid challenge and handles cancellation and service errors', async t => {
@@ -511,7 +572,7 @@ test('enterprise login uses the discovered realm once and respects an explicit r
   const { parseAuthSessionRecord } = await import('@cindy/auth-client');
   const org = '--org=fixture-org';
   const discover = '/api/auth/sso/discovery';
-  const signIn = [discover, '/api/auth/desktop/callback/poll', '/api/auth/token'];
+  const signIn = [discover, '/api/auth/token'];
   const profileLine = `Profile: ${profile}`;
 
   await t.test('warns when the other region is unavailable and stays quiet on a confirmed miss', async () => {
@@ -893,6 +954,38 @@ test('25b: the Cindy profile layout that holds the shared bundle accepts its com
   const stray = path.join(appData, 'Cindy', 'shared-system-skills', '.active.next-stray');
   fs.symlinkSync(fs.readlinkSync(active), stray, directoryLinkType);
   await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified);
+});
+
+async function symlinkedAppDataProjection(t, profileSegments) {
+  const { root, appData, commitOwner } = await skillBoundaryProfile(t);
+  const alias = path.join(root, 'app-data-link');
+  fs.symlinkSync(appData, alias, directoryLinkType);
+  const profile = path.join(alias, ...profileSegments);
+  fs.mkdirSync(profile, { recursive: true });
+  const { configureUserDataDir, configureAppDataDir } = await import('../../desktop/src/main/userDataPath.ts');
+  configureUserDataDir(profile);
+  configureAppDataDir(alias);
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const { sharedProfileFingerprint } = await import('./agent/retirement-coordinator.ts');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+  await skills.ensureSharedGlobalSkills();
+  const links = path.join(profile, 'managed-agent-skills', 'cindy', 'skills');
+  assert.ok(fs.readdirSync(links).length > 0);
+  const canonical = fs.realpathSync(profile);
+  const prepared = await sharedProfileFingerprint(canonical);
+  assert.equal(await sharedProfileFingerprint(canonical), prepared);
+}
+
+test('25b: a Host profile prepared under a symlinked app data directory accepts its committed links', async (t) => {
+  await symlinkedAppDataProjection(t, ['CindyHost', 'cn']);
+});
+
+test('25b: a managed profile holding the shared bundle under a symlinked app data directory accepts its active pointer and links', async (t) => {
+  await symlinkedAppDataProjection(t, ['Cindy']);
 });
 
 test('25b: a normal shared bundle version update keeps the projection fingerprint and its links verifiable', async (t) => {

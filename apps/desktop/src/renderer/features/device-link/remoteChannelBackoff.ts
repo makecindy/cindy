@@ -124,9 +124,19 @@ export function isPeerUpstreamDisconnected(deviceId: string): boolean {
   return true;
 }
 
+const upstreamClearedListeners = new Set<(deviceId: string) => void>();
+
+export function subscribePeerUpstreamCleared(listener: (deviceId: string) => void): () => void {
+  upstreamClearedListeners.add(listener);
+  return () => { upstreamClearedListeners.delete(listener); };
+}
+
 export function clearPeerUpstreamDisconnected(deviceId: string): void {
-  peerUpstreamDisconnectedByDevice.delete(deviceId);
+  const wasDisconnected = peerUpstreamDisconnectedByDevice.delete(deviceId);
   peerUpstreamGenerations.set(deviceId, ++peerUpstreamGenerationSeq);
+  if (wasDisconnected) {
+    for (const listener of upstreamClearedListeners) listener(deviceId);
+  }
 }
 
 export function clearAllPeerUpstreamDisconnected(): void {

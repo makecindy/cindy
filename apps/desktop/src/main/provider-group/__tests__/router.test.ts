@@ -79,6 +79,22 @@ describe('subscription pools within a group', () => {
     expect(await router.pick({ ...request, reservePercent: 10 })).toMatchObject({ kind: 'member', member: { key: remote.key } });
   });
 
+  it('applies localReservePercent only to the local member without filtering remote members', async () => {
+    const router = harness({}, {}, [], { ...config, strategy: 'order' }, {
+      readPoolScheduling: async m => ({
+        ...summary(1, 0),
+        minWindowLeft: m.kind === 'local' ? 5 : 8,
+      }),
+    });
+    const request = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL } as const;
+    expect(await router.pick({ ...request, localReservePercent: 10 })).toMatchObject({
+      kind: 'member', member: { key: remote.key },
+    });
+    expect(await router.pick({ ...request, reservePercent: 10, localReservePercent: 5 })).toMatchObject({
+      kind: 'unavailable',
+    });
+  });
+
   it('picks by the remaining quota of each computer\'s next account, and treats an old summary as unknown', async () => {
     const withHeadroom = (headroom: number | undefined) => ({ ...summary(1, 0), ...(headroom === undefined ? {} : { headroom }) });
     const pick = (local: number | undefined, other: number | undefined) => harness({}, {}, [], { ...config, strategy: 'headroom' }, {

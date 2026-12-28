@@ -15,10 +15,12 @@ import {
   createOrcaRemoteWorkerHost,
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
+  resolveRemoteDeviceWorkerSelection,
   type OrcaRemoteWorkerCaller,
   type OrcaRemoteWorkerExistingSession,
   type OrcaRemoteWorkerHostDeps,
 } from '../orcaRemoteWorkerHost.js';
+import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog.js';
 import type { OrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { remoteAgentInvoker } from '../../remote-agent/controller/runClient.js';
 
@@ -469,13 +471,13 @@ describe('orca remote worker host', () => {
   it.each([
     ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在供应电脑上重启 Cindy 后重试归档。$/],
     ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/],
-    ['REMOTE_AGENT_INVALID', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。$/],
+    ['REMOTE_AGENT_INVALID', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑无法识别或未授权处理此次归档，Worker 已保留。若该电脑上的 Cindy 不是最新版本，请更新后重试归档；否则请确认已登录后重试归档。$/],
     ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。$/],
     ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。$/],
     ['REMOTE_AGENT_TIMEOUT', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。$/],
     ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动，请稍后重试归档。$/],
     ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在先前的供应电脑上重启 Cindy 后重试归档。$/],
-    ['REMOTE_AGENT_INVALID', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。$/],
+    ['REMOTE_AGENT_INVALID', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑无法识别或未授权处理此次归档，Worker 已保留。若该电脑上的 Cindy 不是最新版本，请更新后重试归档；否则请确认已登录后重试归档。$/],
   ])('keeps the Worker and explains %s from the %s provider', async (code, which, explanation) => {
     const { host, deps, sessions } = setup();
     await host.open(request);
@@ -492,9 +494,30 @@ describe('orca remote worker host', () => {
     }
     const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
     await expect(host.archive(pinned)).rejects.toThrow(explanation);
-    if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_UNAVAILABLE') {
+    if (code === 'REMOTE_AGENT_UNAVAILABLE') {
       await expect(host.archive(pinned)).rejects.not.toThrow(/更新/);
     }
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
+  it('tells the user to update an older provider whose Cindy cannot recognize worker-archive', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.deviceDisplayName = () => 'Provider PC';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn(async (deviceId, sessionId, runId) => {
+      const invoke = remoteAgentInvoker(deviceId, async (_target, _channel, args) => {
+        const payload = (args as unknown[])[0] as { runId?: string };
+        return payload.runId
+          ? { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_INVALID] invalid remote agent request' } }
+          : { ok: true, result: { sessionId, runId: 'run-1' } };
+      });
+      return invoke([{ op: 'worker-archive', sessionId, ...(runId ? { runId } : {}), acceptsArchiveReasons: true }]);
+    });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑（Provider PC）无法识别或未授权处理此次归档，Worker 已保留。若该电脑上的 Cindy 不是最新版本，请更新后重试归档；否则请确认已登录后重试归档。$/);
     expect(deps.closeRuntime).not.toHaveBeenCalled();
     expect(deps.writeRemoteLead).not.toHaveBeenCalled();
   });
@@ -869,4 +892,195 @@ it('keeps the worktree request outside the legacy receiver before session writes
   expect(registry.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(false);
   expect(deps.openSession).not.toHaveBeenCalled();
   expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+});
+
+describe('remote agentDeviceId Worker model visibility', () => {
+  const remoteLead = {
+    leadDeviceId: 'lead-pc',
+    leadDeviceName: 'Lead',
+    leadSessionId: 'lead-1',
+    leadTitle: 'Lead',
+    workerLabel: 'worker',
+  };
+
+  function makeRemoteCatalog(opts: {
+    wholeHidden?: boolean;
+    overrides?: Record<string, boolean>;
+    includeVisible?: boolean;
+    providers?: Array<Record<string, unknown>>;
+  } = {}) {
+    const model = (id: string, defaultEnabled = true) => ({
+      id,
+      name: id,
+      contextWindow: 128_000,
+      efforts: ['medium', 'high'],
+      defaultEffort: 'medium',
+      defaultEnabled,
+    });
+    const providers = opts.providers ?? [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'builtin',
+        connected: true,
+        remoteInvocationEnabled: true,
+        ...(opts.wholeHidden ? { hidden: true } : {}),
+        agents: ['codex'],
+        routing: { codex: {} },
+        models: {
+          codex: [
+            model('gpt-shared'),
+            ...(opts.includeVisible === false ? [] : [model('gpt-visible')]),
+          ],
+        },
+      },
+      {
+        id: 'alternate',
+        name: 'Alternate',
+        source: 'builtin',
+        connected: true,
+        remoteInvocationEnabled: true,
+        agents: ['codex'],
+        routing: { codex: {} },
+        models: {
+          codex: [
+            model('gpt-shared'),
+          ],
+        },
+      },
+    ];
+    return vi.fn(async () => ({
+      ok: true,
+      result: {
+        providers,
+        modelVisibilityOverrides: opts.overrides ?? {},
+      },
+    }));
+  }
+
+  function makeOpener(invoke: ReturnType<typeof makeRemoteCatalog>) {
+    const openSession = vi.fn(async (input, persist) => {
+      const row = {
+        id: input.id,
+        workingDir: String(input.body.workingDir ?? ''),
+        model: String(input.body.model ?? ''),
+        providerId: input.body.providerId ?? null,
+        agentDeviceId: input.body.agentDeviceId ?? null,
+        agentKind: String(input.body.agentKind ?? 'codex'),
+        effort: String(input.body.effort ?? ''),
+        fastMode: Boolean(input.body.fastMode),
+      };
+      await persist(row, () => {});
+      return { row };
+    });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
+      openSession: openSession as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated: vi.fn(),
+      resolveAgentSelection: input => resolveRemoteDeviceWorkerSelection(
+        input,
+        async (deviceId, options) => (await readDeviceProviderCatalog(invoke, deviceId, {
+          ...options,
+          readDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {}, hiddenProviders: {} }),
+        })).views,
+      ),
+    });
+    return { opener, openSession };
+  }
+
+  it('skips whole-hidden providers and hidden models when model and providerId are omitted', async () => {
+    const invoke = makeRemoteCatalog({
+      wholeHidden: true,
+      overrides: { 'codex:alternate:gpt-shared': false },
+      providers: [
+        {
+          id: 'hidden-provider',
+          name: 'Hidden',
+          source: 'builtin',
+          connected: true,
+          hidden: true,
+          remoteInvocationEnabled: true,
+          agents: ['codex'],
+          routing: { codex: {} },
+          models: {
+            codex: [{ id: 'gpt-from-hidden-provider', name: 'Hidden', contextWindow: 128_000, efforts: [], defaultEffort: null, defaultEnabled: true }],
+          },
+        },
+        {
+          id: 'alternate',
+          name: 'Alternate',
+          source: 'builtin',
+          connected: true,
+          remoteInvocationEnabled: true,
+          agents: ['codex'],
+          routing: { codex: {} },
+          models: {
+            codex: [
+              { id: 'gpt-shared', name: 'Shared', contextWindow: 128_000, efforts: [], defaultEffort: null, defaultEnabled: true },
+              { id: 'gpt-visible', name: 'Visible', contextWindow: 128_000, efforts: [], defaultEffort: null, defaultEnabled: true },
+            ],
+          },
+        },
+      ],
+    });
+    const { opener, openSession } = makeOpener(invoke);
+    const result = await opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', permissionMode: 'auto' },
+      remoteLead,
+    );
+    expect(result).toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'alternate', model: 'gpt-visible' });
+    expect(openSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({ providerId: 'alternate', model: 'gpt-visible' }),
+      }),
+      expect.any(Function),
+    );
+  });
+
+  it('routes an explicit model to the visible provider when the default provider is hidden or hides the model', async () => {
+    const invokeWholeHidden = makeRemoteCatalog({ wholeHidden: true });
+    const first = makeOpener(invokeWholeHidden);
+    await expect(first.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).resolves.toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'alternate', model: 'gpt-shared' });
+
+    const invokeModelHidden = makeRemoteCatalog({ overrides: { 'codex:openai:gpt-shared': false } });
+    const second = makeOpener(invokeModelHidden);
+    await expect(second.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).resolves.toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'alternate', model: 'gpt-shared' });
+  });
+
+  it('preserves an explicit providerId even when that provider or model is hidden', async () => {
+    const invoke = makeRemoteCatalog({ wholeHidden: true, overrides: { 'codex:openai:gpt-shared': false } });
+    const { opener } = makeOpener(invoke);
+    await expect(opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', providerId: 'openai', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).resolves.toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'openai', model: 'gpt-shared' });
+  });
+
+  it('rejects with PROVIDER_ROUTE_UNAVAILABLE when providerId is omitted and no visible model matches', async () => {
+    const invokeAllHidden = makeRemoteCatalog({
+      wholeHidden: true,
+      overrides: { 'codex:alternate:gpt-shared': false },
+    });
+    const first = makeOpener(invokeAllHidden);
+    await expect(first.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', permissionMode: 'auto' },
+      remoteLead,
+    )).rejects.toThrow(/PROVIDER_ROUTE_UNAVAILABLE/);
+    expect(first.openSession).not.toHaveBeenCalled();
+
+    const second = makeOpener(invokeAllHidden);
+    await expect(second.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).rejects.toThrow(/PROVIDER_ROUTE_UNAVAILABLE/);
+    expect(second.openSession).not.toHaveBeenCalled();
+  });
 });
