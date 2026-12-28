@@ -501,7 +501,13 @@ async function codexOrPiBoundaryFixture(
   t: TestContext,
   agentKind: 'codex' | 'pi',
   boundaryRole: 'agent_switch' | 'context_rebuild',
-  opts: { withConversation: boolean; secondTurn?: boolean; switchContent?: Record<string, unknown> },
+  opts: {
+    withConversation: boolean;
+    secondTurn?: boolean;
+    switchContent?: Record<string, unknown>;
+    rebuildContent?: Record<string, unknown>;
+    replayedAssistantAfterBoundary?: boolean;
+  },
 ) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
   const cleanup: Array<() => unknown> = [];
@@ -546,11 +552,45 @@ async function codexOrPiBoundaryFixture(
       'b1',
       'source',
       'context_rebuild',
-      JSON.stringify({ reason: 'model-window-switch', handoff: 'old', consumed: true }),
+      JSON.stringify(
+        opts.rebuildContent ?? { reason: 'model-window-switch', handoff: 'old', consumed: true },
+      ),
       3000,
       3000,
       null,
     );
+    insert.run(
+      'context-rebuild-card:b1',
+      'context-rebuild-card:b1',
+      'source',
+      'assistant',
+      '',
+      3001,
+      null,
+      JSON.stringify({ contextRebuild: { reason: 'context-overflow', handoff: 'old' } }),
+    );
+    if (opts.replayedAssistantAfterBoundary) {
+      insert.run(
+        'a-replay',
+        'a-replay',
+        'source',
+        'assistant',
+        JSON.stringify('溢出重放后的真实回复'),
+        3500,
+        null,
+        agentKind === 'codex'
+          ? JSON.stringify({
+              turnCompleted: true,
+              nativeForkAnchor: {
+                agentKind: 'codex',
+                kind: 'turn',
+                sdkSessionId: 'source-native',
+                id: 'turn-replay-1',
+              },
+            })
+          : null,
+      );
+    }
   }
   insert.run('q1', 'q1', 'source', 'user', JSON.stringify({ text: '边界后首条消息' }), 4000, null, null);
   insert.run('a1', 'a1', 'source', 'assistant', JSON.stringify('边界后首条回复'), 5000, null, null);
@@ -681,6 +721,46 @@ for (const agentKind of ['codex', 'pi'] as const) {
         handoff: 'fallback summary',
         consumed: true,
       },
+    });
+    await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.sdk(), 'source-native');
+  });
+
+  for (const withConversation of [true, false] as const) {
+    test(`${agentKind} host rewind keeps native rollback after successful overflow source replay (withConversation=${withConversation})`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, 'context_rebuild', {
+        withConversation,
+        rebuildContent: {
+          reason: 'context-overflow',
+          sourceUserClientId: 'q0',
+          handoff: 'overflow summary',
+          consumed: true,
+        },
+        replayedAssistantAfterBoundary: true,
+      });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 1);
+      assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+      if (agentKind === 'codex') {
+        assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-replay-1');
+      }
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 1);
+    });
+  }
+
+  test(`${agentKind} host native-only rewind still refuses when overflow source replay has no completed native output`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, agentKind, 'context_rebuild', {
+      withConversation: false,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);

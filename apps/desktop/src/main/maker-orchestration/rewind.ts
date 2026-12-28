@@ -25,11 +25,18 @@ import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.j
 import { ownerScopedUserDataPath } from '../appSessionState';
 import type { Session } from '../../renderer/lib/ccAgent.types';
 import type { Maker, RewindFilesResult } from '@cindy/maker-core';
+import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 
+import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
 import { isEditableVisibleUserRow } from '../../shared/interruptedTurn.js';
 import { createLogger } from '../logger';
 import { recomputePrRefsForSession } from '../git-context/prRefsStore.js';
-import { isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor } from './fork';
+import {
+  isCodexNativeThreadStart,
+  isSyntheticAssistantRow,
+  resolveCodexForkEventTimestamp,
+  resolveCodexTurnAnchor,
+} from './fork';
 import type { CodexFileRestorePlan, CodexRewindPlan, CodexRewindUserMessage } from '../git-snapshot/codexFileRewindPlanner';
 import { buildSessionRewindPlan, collectRestoreAffectedPaths, executeSessionRewindPlan } from './sessionRewindWorkspaceCore.js';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue';
@@ -88,10 +95,44 @@ export function isIntactNativeRelocationBoundary(row: { role: string; content: s
   }
 }
 
+export function isNativeTurnOutputRow(
+  row: { role: string; content: string; agentMeta: string | null },
+  liveSdkSessionId?: string,
+): boolean {
+  if (
+    row.role !== 'assistant' &&
+    row.role !== 'tool_use' &&
+    row.role !== 'tool_result' &&
+    row.role !== 'thinking'
+  ) {
+    return false;
+  }
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (meta && hasSubagentParent({ agentMeta: meta })) return false;
+  if (row.role === 'assistant') {
+    if (isSyntheticAssistantRow(row)) return false;
+    const pending = meta?.samplingAttemptPending;
+    if (meta?.failedSamplingAttempt || (pending !== undefined && pending !== false)) return false;
+    const anchor = meta?.nativeForkAnchor;
+    if (
+      liveSdkSessionId &&
+      anchor &&
+      typeof anchor === 'object' &&
+      !Array.isArray(anchor) &&
+      typeof (anchor as { sdkSessionId?: unknown }).sdkSessionId === 'string' &&
+      (anchor as { sdkSessionId: string }).sdkSessionId !== liveSdkSessionId
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function rewindsFirstVisibleUserAfterNativeBoundary(
   sessionId: string,
   target: { createdAt: number; rowid: number },
   boundaryRole: SQL | undefined,
+  liveSdkSessionId: string | undefined,
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
   const clearedAt = await rereadSessionClearedAt(sessionId);
@@ -105,7 +146,13 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     AND COALESCE(json_type(${messages.content}, '$.resumed'), '') = 'true'
     THEN 0 ELSE 1 END = 1`;
   const [latestBoundary] = await db
-    .select({ rowid: messageRowid, createdAt: messages.createdAt })
+    .select({
+      rowid: messageRowid,
+      role: messages.role,
+      createdAt: messages.createdAt,
+      consumed: sql<number>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.consumed') = 'true' THEN 1 ELSE 0 END`,
+      sourceUserClientId: sql<string | null>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.sourceUserClientId') = 'text' THEN json_extract(${messages.content}, '$.sourceUserClientId') ELSE NULL END`,
+    })
     .from(messages)
     .where(
       and(
@@ -158,6 +205,39 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     )
   ) {
     return false;
+  }
+
+  if (
+    latestBoundary.role === 'context_rebuild' &&
+    latestBoundary.consumed === 1 &&
+    typeof latestBoundary.sourceUserClientId === 'string' &&
+    latestBoundary.sourceUserClientId.length > 0
+  ) {
+    const replayOutputs = await db
+      .select({
+        role: messages.role,
+        content: sql<string>`CASE WHEN ${messages.role} = 'assistant' THEN ${messages.content} ELSE '' END`,
+        agentMeta: messages.agentMeta,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          isNull(messages.rewindAt),
+          sql`${messages.role} IN ('assistant', 'tool_use', 'tool_result', 'thinking')`,
+          or(
+            gt(messages.createdAt, latestBoundary.createdAt),
+            and(eq(messages.createdAt, latestBoundary.createdAt), gt(messageRowid, latestBoundary.rowid)),
+          ),
+          or(
+            lt(messages.createdAt, target.createdAt),
+            and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
+          ),
+        ),
+      );
+    if (replayOutputs.some((row) => isNativeTurnOutputRow(row, liveSdkSessionId))) {
+      return false;
+    }
   }
 
   const [priorUser] = await db
@@ -441,7 +521,12 @@ export async function loadRewindContext(
     !detachedResetEngine &&
     !boundaryAfterTarget &&
     (agentKind === 'codex' || agentKind === 'pi') &&
-    (await rewindsFirstVisibleUserAfterNativeBoundary(sessionId, target, boundaryRole));
+    (await rewindsFirstVisibleUserAfterNativeBoundary(
+      sessionId,
+      target,
+      boundaryRole,
+      activeSdkSessionId(makerSession?.sdkSessionId),
+    ));
 
   if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget || rewindsAfterNativeBoundary) {
     const tailTurns = await loadTailUserTurns(sessionId, target);

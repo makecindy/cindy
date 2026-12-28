@@ -971,7 +971,7 @@ function resolveClaudeAssistantAnchor(
 
 export type CodexNativeBoundaryRow = Pick<ForkTimelineMessage, 'role' | 'content' | 'agentMeta' | 'createdAt'>;
 
-function isSyntheticAssistantRow(
+export function isSyntheticAssistantRow(
   row: Pick<CodexNativeBoundaryRow, 'content' | 'agentMeta'>,
 ): boolean {
   if (row.agentMeta) {

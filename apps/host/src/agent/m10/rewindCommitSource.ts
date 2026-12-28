@@ -6,6 +6,7 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import {
   buildNativeContextReset,
   isIntactNativeRelocationBoundary,
+  isNativeTurnOutputRow,
   loadRewindContext,
   type RewindOrchestrationPorts,
 } from '../../../../desktop/src/main/maker-orchestration/rewind.js';
@@ -70,11 +71,18 @@ function readAnchor(db: Database.Database, session: Task, clientId: string): Anc
 
 function nativePlan(db: Database.Database, session: Session, anchor: Anchor): NativePlan {
   const rows = db.prepare(`SELECT id, client_id AS clientId, role,
-    CASE WHEN role IN ('agent_switch', 'user') OR (role = 'assistant' AND ? = 'codex') THEN content ELSE '' END AS content,
+    CASE WHEN role IN ('agent_switch', 'user', 'assistant') THEN content ELSE '' END AS content,
+    CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.consumed') = 'true' THEN 1 ELSE 0 END AS rebuildConsumed,
+    CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.sourceUserClientId') = 'text' THEN json_extract(content, '$.sourceUserClientId') ELSE NULL END AS rebuildSourceUserClientId,
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
     AND role IN ('user','assistant','tool_use','tool_result','thinking','agent_switch','context_rebuild')
-    ORDER BY created_at, rowid`).all(session.agentKind, session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & { id: string; clientId: string })[];
+    ORDER BY created_at, rowid`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
+      id: string;
+      clientId: string;
+      rebuildConsumed: number;
+      rebuildSourceUserClientId: string | null;
+    })[];
   const index = rows.findIndex(row => row.id === anchor.id);
   if (index < 0) return changed();
   const tail = rows.slice(index);
@@ -93,12 +101,21 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor): Na
       break;
     }
   }
-  if (
-    lastBoundaryIndex >= 0 &&
-    before.slice(0, lastBoundaryIndex).some(row => row.role === 'user') &&
-    !before.slice(lastBoundaryIndex + 1).some(row => isEditableVisibleUserRow(row))
-  ) {
-    return unsupported();
+  if (lastBoundaryIndex >= 0) {
+    const boundary = before[lastBoundaryIndex]!;
+    const afterBoundary = before.slice(lastBoundaryIndex + 1);
+    const hasPriorUser = before.slice(0, lastBoundaryIndex).some(row => row.role === 'user');
+    const hasVisibleUserAfter = afterBoundary.some(row => isEditableVisibleUserRow(row));
+    const liveSdkSessionId = nativeId(session.sdkSessionId) ?? undefined;
+    const hasReplayedSourceTurnAfter =
+      boundary.role === 'context_rebuild' &&
+      boundary.rebuildConsumed === 1 &&
+      typeof boundary.rebuildSourceUserClientId === 'string' &&
+      boundary.rebuildSourceUserClientId.length > 0 &&
+      afterBoundary.some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
+    if (hasPriorUser && !hasVisibleUserAfter && !hasReplayedSourceTurnAfter) {
+      return unsupported();
+    }
   }
   const tailTurnsToDrop = turns.length;
   return matchEngineKind<NativePlan>(session.agentKind, {

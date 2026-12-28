@@ -1097,4 +1097,171 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
     expect(await findPendingAgentHandoff('sess-1')).toBeNull();
   });
+
+  it.each(['codex', 'pi'] as const)(
+    '$0: keeps native rollback when editing the next message after a successful overflow source replay',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '更早的历史背景' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('更早的历史回答') });
+      insertMessage({
+        id: 'u2',
+        role: 'user',
+        createdAt: 3000,
+        content: JSON.stringify({ text: '触发溢出的含原图消息', images: [{ path: '/tmp/overflow.png' }], files: [] }),
+      });
+      insertMessage({
+        id: 'rebuild-overflow',
+        role: 'context_rebuild',
+        createdAt: 3500,
+        rewindAt: 3500,
+        content: JSON.stringify({
+          reason: 'context-overflow',
+          sourceUserClientId: 'u2',
+          handoff: 'overflow summary',
+          consumed: true,
+        }),
+      });
+      insertMessage({
+        id: 'context-rebuild-card:rebuild-overflow',
+        role: 'assistant',
+        createdAt: 3501,
+        content: '',
+        agentMeta: JSON.stringify({ contextRebuild: { reason: 'context-overflow', handoff: 'overflow summary' } }),
+      });
+      insertMessage({
+        id: 'a2-replayed',
+        role: 'assistant',
+        createdAt: 4000,
+        content: JSON.stringify('重放成功后的首轮回答'),
+        agentMeta: agent === 'codex'
+          ? JSON.stringify({
+              turnCompleted: true,
+              nativeForkAnchor: {
+                agentKind: 'codex',
+                kind: 'turn',
+                sdkSessionId: 'codex-thread-live',
+                id: 'turn-after-overflow',
+              },
+            })
+          : null,
+      });
+      insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '溢出恢复后的下一条消息' }) });
+      insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('下一条回复') });
+
+      await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      if (agent === 'codex') {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+          tailTurnsToDrop: 1,
+          lastTurnId: 'turn-after-overflow',
+        });
+      } else {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      }
+      const sessionRow = await client.drizzle.select().from(sessions).get();
+      expect(sessionRow?.sdkSessionId).not.toBeNull();
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$0: still rebuilds when overflow source replay did not produce a completed native turn before target',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '溢出前背景' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('溢出前回复') });
+      insertMessage({ id: 'u2', role: 'user', createdAt: 3000, content: JSON.stringify({ text: '触发溢出的消息' }) });
+      insertMessage({
+        id: 'rebuild-overflow',
+        role: 'context_rebuild',
+        createdAt: 3500,
+        rewindAt: 3500,
+        content: JSON.stringify({
+          reason: 'context-overflow',
+          sourceUserClientId: 'u2',
+          handoff: 'overflow summary',
+          consumed: true,
+        }),
+      });
+      insertMessage({
+        id: 'context-rebuild-card:rebuild-overflow',
+        role: 'assistant',
+        createdAt: 3501,
+        content: '',
+        agentMeta: JSON.stringify({ contextRebuild: { reason: 'context-overflow', handoff: 'overflow summary' } }),
+      });
+      insertMessage({
+        id: 'failed-attempt',
+        role: 'assistant',
+        createdAt: 3600,
+        content: JSON.stringify('失败采样'),
+        agentMeta: JSON.stringify({ failedSamplingAttempt: true }),
+      });
+      insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '重放失败后的下一条消息' }) });
+      insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('下一条回复') });
+
+      await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+      const pending = await findPendingAgentHandoff('sess-1');
+      expect(pending).toContain('溢出前背景');
+      expect(pending).toContain('触发溢出的消息');
+      expect(pending).not.toContain('重放失败后的下一条消息');
+    },
+  );
+
+  it('codex: ignores subagent or stale-thread assistant rows when checking overflow source replay output', async () => {
+    fakeSession.agentKind = 'codex';
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '溢出前主线历史' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('溢出前主线回复') });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 3000, content: JSON.stringify({ text: '触发溢出的问题' }) });
+    insertMessage({
+      id: 'rebuild-overflow',
+      role: 'context_rebuild',
+      createdAt: 3500,
+      rewindAt: 3500,
+      content: JSON.stringify({
+        reason: 'context-overflow',
+        sourceUserClientId: 'u2',
+        handoff: 'overflow summary',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'subagent-asst',
+      role: 'assistant',
+      createdAt: 3600,
+      content: JSON.stringify('子代理延迟输出'),
+      agentMeta: JSON.stringify({ parentToolUseId: 'toolu_subagent_1' }),
+    });
+    insertMessage({
+      id: 'stale-asst',
+      role: 'assistant',
+      createdAt: 3700,
+      content: JSON.stringify('旧线程锚点输出'),
+      agentMeta: oldAnchorMeta,
+    });
+    insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '主线首条可见消息' }) });
+
+    await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('溢出前主线历史');
+    expect(pending).toContain('触发溢出的问题');
+    expect(pending).not.toContain('主线首条可见消息');
+  });
 });
