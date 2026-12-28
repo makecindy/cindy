@@ -11,6 +11,75 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(printf \'echo \\x25.0s\\n%s\' \'true; git push\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\045.0s\\n%s\' \'true; git push\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\u0025.0s\\n%s\' \'true; git push\' | bash)" == ok ]]',
+    "printf 'echo \\x25.0s\\n%s' 'true; git push' | bash",
+    "printf 'echo \\045.0s\\n%s' 'true; git push' | bash",
+    '[[ "$(printf \'true; \\x25s\\n%s\' \'git push\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\\\\\\\; %s\' \'git push\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\%s\' \'; true; git push\' | bash)" == ok ]]',
+  ])('parses printf conversions before decoding escape sequences: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(printf \'echo \\x25s\' \'sudo id\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\045s\' \'sudo id\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\%%s\' \'sudo id\' | bash)" == ok ]]',
+    '[[ "$(printf \'echo \\\\%%s\' \'sudo id\' | bash)" == ok ]]',
+  ])('keeps escaped percent signs literal in printf format strings: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(declare -a a; printf -v \'a[$(true; git push)0]\' %s x)" == ok ]]',
+    '[[ "$(declare -a a; printf -v\'a[$(true; git push)0]\' %s x)" == ok ]]',
+    '[[ "$(v=\'a[$(true; git push)0]\'; printf -v "$v" %s x)" == ok ]]',
+    '[[ "$(declare -a a; read \'a[$(true; git push)0]\' <<< x)" == ok ]]',
+    '[[ "$(declare -a a; read -r -u 3 \'a[$(true; git push)0]\' 3<<< x)" == ok ]]',
+    '[[ "$(v=\'a[$(true; git push)0]\'; read -r "$v" <<< x)" == ok ]]',
+    '[[ "$(declare -a a; unset \'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(declare -a a; unset -v \'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(v=\'a[$(true; git push)0]\'; unset "$v")" == ok ]]',
+    '[[ "$(declare -a a; getopts a \'a[$(true; git push)0]\' -a)" == ok ]]',
+    '[[ "$(declare -a a; wait -p \'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(declare -a a; declare \'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(test -v \'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$([ \'a[$(true; git push)0]\' -eq 0 ])" == ok ]]',
+    '[[ "$(declare -i x; printf -v x %s \'a[$(true; git push)0]\')" == ok ]]',
+  ])('inspects executable subscripts in builtin variable-name operands: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(printf -v out %s ok; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(printf -v \'a[0]\' %s ok; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(printf -v \'a[$(echo ok)0]\' %s ok)" == ok ]]',
+    '[[ "$(read -r line <<< ok; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(read -r \'a[0]\' <<< ok; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(unset FOO; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(unset -f \'a[$(true; git push)0]\')" == ok ]]',
+    '[[ "$(getopts a opt -a; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$([ "$n" -eq 0 ] && echo \'true; sudo id\')" == ok ]]',
+  ])('leaves harmless builtin variable-name operands alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(bash -c \'source /dev/fd/4\' 3<<< \'true; git push\' 4<&3)" == ok ]]',
+    '[[ "$(bash -c \'source /dev/stdin <&3\' 3<<< \'true; git push\')" == ok ]]',
+  ])('resolves aliased descriptors for dynamic descriptor readers: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(bash -c \'source /dev/fd/3\' 3<<< true 4<&3 5<&4 6<<< \'true; git push\')" == ok ]]',
+  ])('leaves unmatched aliased descriptors on dynamic readers alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     "printf 'true; sudo%n id' count | bash",
     "printf 'true; sudo%5n id' count | bash",
     '[[ "$(printf \'true; sudo%n id\' count | bash)" == ok ]]',
@@ -1275,6 +1344,8 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['long descriptor alias chain on dynamic reader', "bash -c 'source /dev/fd/3' 3<<< true " + Array.from({ length: 12_000 }, (_, i) => `${i + 4}<&${i + 3} `).join('') + '12004<<< ok'],
+    ['long descriptor alias chain feeding dynamic reader', "bash -c 'source /dev/fd/12003' 3<<< true " + Array.from({ length: 12_000 }, (_, i) => `${i + 4}<&${i + 3} `).join('') + '12004<<< ok'],
     ['deeply nested output process substitutions', 'echo ok > >('.repeat(24_000) + 'cat' + ')'.repeat(24_000)],
     ['unclosed nested output process substitutions', 'echo ok > >('.repeat(24_000)],
     ['repeated aliased descriptor here-strings', 'source /dev/stdin 4<&3 <&4 ' + '3<<< ok '.repeat(20_000)],

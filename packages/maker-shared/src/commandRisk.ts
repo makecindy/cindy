@@ -120,6 +120,7 @@ const ARRAY_ASSIGN = /^[A-Za-z_]\w*\+?=$/;
 const ARRAY_ASSIGN_BUILTIN = /^(?:declare|local|typeset|readonly|export)$/;
 const ARITH_ASSIGN_BUILTIN = /^(?:declare|typeset|local)$/;
 const SUBSCRIPT_ASSIGN = /^([A-Za-z_]\w*)\[([\s\S]+)\]\+?=([\s\S]*)$/;
+const SUBSCRIPT_VAR = /^([A-Za-z_]\w*)\[([\s\S]+)\]$/;
 const VAR_ASSIGN = /^([A-Za-z_]\w*)\+?=([\s\S]*)$/;
 const BASH_LONG_OPTION = /^--(?:login|noprofile|norc|posix|verbose)$/;
 const BASH_SHORT_OPTIONS = /^[-+][abcefhklmnostuvxBCEHOPT]+$/;
@@ -1006,6 +1007,7 @@ function splitAtSeparators(text: string, splitLines: boolean): ShellCommand[] {
 }
 
 function commandName(word: string): string {
+  if (word === '[') return '[';
   const literal = word.slice(0, Math.max(word.search(EXPANSION), 0));
   const path = literal && !/[\\/]/.test(literal) ? literal : word;
   const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
@@ -1431,15 +1433,31 @@ function forwardedOutputProcs(command: ShellCommand): readonly ShellCommand[] {
 function parseArithBuiltin(
   name: string,
   args: readonly string[],
-): { arithOperands: string[]; subscriptOperands: string[]; addIntVars: string[]; removeIntVars: string[] } {
+): {
+  arithOperands: string[];
+  subscriptOperands: string[];
+  varNameOperands: string[];
+  testOperands: string[];
+  printfVarTarget?: { varName: string; formatIndex: number };
+  addIntVars: string[];
+  removeIntVars: string[];
+} {
   const arithOperands: string[] = [];
   const subscriptOperands: string[] = [];
+  const varNameOperands: string[] = [];
+  const testOperands: string[] = [];
+  let printfVarTarget: { varName: string; formatIndex: number } | undefined;
   const addIntVars: string[] = [];
   const removeIntVars: string[] = [];
+  const addVarName = (word: string) => {
+    const subMatch = SUBSCRIPT_VAR.exec(word);
+    if (subMatch) subscriptOperands.push(subMatch[2]!);
+    else varNameOperands.push(word);
+  };
   if (name === 'let') {
     const start = args[0] === '--' ? 1 : 0;
     for (let i = start; i < args.length; i += 1) arithOperands.push(args[i]!);
-    return { arithOperands, subscriptOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
   }
   if (ARITH_ASSIGN_BUILTIN.test(name)) {
     let isInt = false;
@@ -1464,7 +1482,7 @@ function parseArithBuiltin(
         removesInt = true;
       }
     }
-    if (printsOrFunc) return { arithOperands, subscriptOperands, addIntVars, removeIntVars };
+    if (printsOrFunc) return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
     for (; index < args.length; index += 1) {
       const arg = args[index]!;
       const varMatch = /^([A-Za-z_]\w*)(?:\[|\+?=|$)/.exec(arg);
@@ -1473,19 +1491,128 @@ function parseArithBuiltin(
         else if (removesInt) removeIntVars.push(varMatch[1]!);
       }
       if (isInt && arg.includes('=')) arithOperands.push(arg);
-      const subMatch = SUBSCRIPT_ASSIGN.exec(arg);
+      const subMatch = SUBSCRIPT_ASSIGN.exec(arg) ?? SUBSCRIPT_VAR.exec(arg);
       if (subMatch) subscriptOperands.push(subMatch[2]!);
     }
-    return { arithOperands, subscriptOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
   }
   if (name === 'readonly' || name === 'export') {
     const start = skipOptions(args, 0);
     for (let i = start; i < args.length; i += 1) {
-      const subMatch = SUBSCRIPT_ASSIGN.exec(args[i]!);
+      const subMatch = SUBSCRIPT_ASSIGN.exec(args[i]!) ?? SUBSCRIPT_VAR.exec(args[i]!);
       if (subMatch) subscriptOperands.push(subMatch[2]!);
     }
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
   }
-  return { arithOperands, subscriptOperands, addIntVars, removeIntVars };
+  if (name === 'printf') {
+    let index = 0;
+    let lastTarget: string | undefined;
+    while (index < args.length) {
+      const word = args[index]!;
+      if (word === '--') {
+        index += 1;
+        break;
+      }
+      if (word === '-v') {
+        const target = args[index + 1];
+        if (target !== undefined) {
+          addVarName(target);
+          lastTarget = target;
+        }
+        index += 2;
+        continue;
+      }
+      if (word.startsWith('-v') && word.length > 2) {
+        const target = word.slice(2);
+        addVarName(target);
+        lastTarget = target;
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    if (lastTarget !== undefined && index < args.length) {
+      const subMatch = SUBSCRIPT_VAR.exec(lastTarget);
+      printfVarTarget = { varName: subMatch ? subMatch[1]! : lastTarget, formatIndex: index };
+    }
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, printfVarTarget, addIntVars, removeIntVars };
+  }
+  if (name === 'read') {
+    let index = 0;
+    while (index < args.length) {
+      const word = args[index]!;
+      if (word === '--') {
+        index += 1;
+        break;
+      }
+      if (!word.startsWith('-') || word === '-') break;
+      let needsValue = false;
+      for (let pos = 1; pos < word.length; pos += 1) {
+        if ('adDinNptu'.includes(word[pos]!)) {
+          needsValue = pos === word.length - 1;
+          break;
+        }
+      }
+      index += needsValue ? 2 : 1;
+    }
+    for (; index < args.length; index += 1) addVarName(args[index]!);
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+  }
+  if (name === 'unset') {
+    let isFunc = false;
+    let index = 0;
+    while (index < args.length) {
+      const word = args[index]!;
+      if (word === '--') {
+        index += 1;
+        break;
+      }
+      if (!/^-[fvn]+$/.test(word)) break;
+      if (word.includes('f')) isFunc = true;
+      else if (word.includes('v')) isFunc = false;
+      index += 1;
+    }
+    if (!isFunc) {
+      for (; index < args.length; index += 1) addVarName(args[index]!);
+    }
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+  }
+  if (name === 'getopts') {
+    const start = args[0] === '--' ? 1 : 0;
+    const varName = args[start + 1];
+    if (varName !== undefined) addVarName(varName);
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+  }
+  if (name === 'wait') {
+    for (let index = 0; index < args.length; index += 1) {
+      const word = args[index]!;
+      if (word === '--') break;
+      if (word === '-p') {
+        const target = args[index + 1];
+        if (target !== undefined) addVarName(target);
+        index += 1;
+      } else if (word.startsWith('-p') && word.length > 2) {
+        addVarName(word.slice(2));
+      } else if (!word.startsWith('-')) {
+        break;
+      }
+    }
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+  }
+  if (name === 'test' || name === '[') {
+    const limit = name === '[' && args[args.length - 1] === ']' ? args.length - 1 : args.length;
+    for (let index = 0; index < limit; index += 1) {
+      const word = args[index]!;
+      if ((word === '-v' || word === '-R') && index + 1 < limit) {
+        testOperands.push(args[index + 1]!);
+        index += 1;
+      } else if (COND_ARITH_OP.test(word)) {
+        if (index > 0) testOperands.push(args[index - 1]!);
+        if (index + 1 < limit) testOperands.push(args[index + 1]!);
+      }
+    }
+  }
+  return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
 }
 
 function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanContext): boolean {
@@ -1548,6 +1675,22 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     for (const sub of arith.subscriptOperands) {
       if ((sub.includes('$(') || sub.includes('`')) && isHighRiskScript(sub, { depth: context.depth + 1, outputShown: false }, true)) {
         return true;
+      }
+    }
+    for (const operand of arith.testOperands) {
+      if ((operand.includes('$(') || operand.includes('`')) && isHighRiskScript(operand, { depth: context.depth + 1, outputShown: false }, true)) {
+        return true;
+      }
+    }
+    if (arith.printfVarTarget && intVars.has(arith.printfVarTarget.varName)) {
+      const format = args[arith.printfVarTarget.formatIndex]!;
+      const values = args.slice(arith.printfVarTarget.formatIndex + 1);
+      const { rendered, stripped: strippedFmt, uncertain } = formatPrintf(format, values);
+      const candidates = uncertain ? [rendered, strippedFmt, values.join(' '), values.join('\n')] : [rendered];
+      for (const candidate of candidates) {
+        if ((candidate.includes('$(') || candidate.includes('`')) && isHighRiskScript(candidate, { depth: context.depth + 1, outputShown: false }, true)) {
+          return true;
+        }
       }
     }
     const fetchedHere = isFetchCommand(name, args);
@@ -1884,7 +2027,6 @@ function quotePrintfShell(value: string): string {
 }
 
 function formatPrintf(format: string, values: readonly string[]): { rendered: string; stripped: string; uncertain: boolean } {
-  const template = decodeBackslashEscapes(format, 'printf-format').text;
   const literals: string[] = [];
   const specs: {
     conv: string;
@@ -1908,8 +2050,8 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
   let cursor = 0;
   let literal = '';
   PRINTF_SPECIFIER.lastIndex = 0;
-  for (const match of template.matchAll(PRINTF_SPECIFIER)) {
-    literal += template.slice(cursor, match.index);
+  for (const match of format.matchAll(PRINTF_SPECIFIER)) {
+    if (match.index > cursor) literal += decodeBackslashEscapes(format.slice(cursor, match.index), 'printf-format').text;
     cursor = match.index + match[0].length;
     const spec = match[1]!;
     if (spec === '%') {
@@ -1945,14 +2087,15 @@ function formatPrintf(format: string, values: readonly string[]): { rendered: st
       ...flags,
     });
   }
-  literals.push(literal + template.slice(cursor));
+  if (cursor < format.length) literal += decodeBackslashEscapes(format.slice(cursor), 'printf-format').text;
+  literals.push(literal);
   const stripped = literals.join('');
   if (!specs.length) return { rendered: stripped, stripped, uncertain };
   let argIndex = 0;
   const parts: string[] = [];
   let totalLength = 0;
-  let steps = template.length;
-  const maxLength = template.length + values.reduce((sum, value) => sum + value.length + 1, 0) + 1024;
+  let steps = format.length;
+  const maxLength = format.length + values.reduce((sum, value) => sum + value.length + 1, 0) + 1024;
   const maxSteps = maxLength * 2;
   do {
     for (let i = 0; i < specs.length; i += 1) {
@@ -2073,7 +2216,7 @@ function hasUnresolvedExecutable(command: ShellCommand, intVars?: Set<string>): 
   }
   const [head, ...args] = stripped;
   if (head === undefined) return false;
-  if (EXPANSION.test(head)) return true;
+  if (head !== '[' && EXPANSION.test(head)) return true;
   const name = commandName(head);
   if (name === 'eval' || name === 'source' || name === '.' || WINDOWS_SHELL.test(name)) {
     return args.some((word) => EXPANSION.test(word));
@@ -2083,7 +2226,14 @@ function hasUnresolvedExecutable(command: ShellCommand, intVars?: Set<string>): 
     for (const variable of arith.addIntVars) intVars.add(variable);
     for (const variable of arith.removeIntVars) intVars.delete(variable);
   }
-  if (arith.arithOperands.some((word) => EXPANSION.test(word)) || arith.subscriptOperands.some((word) => EXPANSION.test(word))) {
+  if (
+    arith.arithOperands.some((word) => EXPANSION.test(word))
+    || arith.subscriptOperands.some((word) => EXPANSION.test(word))
+    || arith.varNameOperands.some((word) => EXPANSION.test(word))
+    || arith.testOperands.some((word) => word.includes('$(') || word.includes('`'))
+    || (arith.printfVarTarget !== undefined && intVars?.has(arith.printfVarTarget.varName)
+      && args.slice(arith.printfVarTarget.formatIndex).some((word) => EXPANSION.test(word)))
+  ) {
     return true;
   }
   if (!POSIX_SHELL.test(name) || onlyChecksSyntax(command)) return false;
@@ -2100,63 +2250,76 @@ function discardsStdin(command: ShellCommand): boolean {
 type FdReaderRule =
   | { kind: 'none' }
   | { kind: 'all' }
-  | { kind: 'stdin' }
-  | { kind: 'exact'; fd: number }
-  | { kind: 'dynamic' };
+  | { kind: 'set'; fds: Set<number> };
 
-function scriptIgnoresAllFds(text: string): boolean {
+function collectScriptFdRule(text: string, depth: number): FdReaderRule {
+  if (depth > MAX_LAUNCHER_DEPTH) return { kind: 'all' };
   const script = parseShellScript(text);
-  if (!script.complete || script.uncertainEscape || script.uncertainExpansions.length || script.heredocs.length) return false;
-  return script.commands.every((command) => {
+  if (!script.complete || script.uncertainEscape || script.uncertainExpansions.length || script.heredocs.length) {
+    return { kind: 'all' };
+  }
+  const fds = new Set<number>();
+  for (const command of script.commands) {
     const [head] = withoutPrefixes(command.words);
-    return head !== undefined && !EXPANSION.test(head) && STDIN_IGNORING_COMMAND.test(commandName(head));
-  });
+    if (!head || EXPANSION.test(head)) return { kind: 'all' };
+    if (STDIN_IGNORING_COMMAND.test(commandName(head))) continue;
+    if (!runsShell(command)) return { kind: 'all' };
+    const inner = classifyFdReader(command, depth + 1).rule;
+    if (inner.kind === 'none') continue;
+    if (inner.kind === 'all') return { kind: 'all' };
+    const resolved = resolveAliasedFds(command, inner.fds);
+    if (resolved.has(null)) return { kind: 'all' };
+    for (const fd of resolved) {
+      if (fd !== null) fds.add(fd);
+    }
+  }
+  return fds.size ? { kind: 'set', fds } : { kind: 'none' };
 }
 
-function classifyFdReader(command: ShellCommand): { rule: FdReaderRule; safeNonZero: boolean } {
+function classifyFdReader(command: ShellCommand, depth = 0): { rule: FdReaderRule; safeNonZero: boolean } {
   const { words: [head, ...args], viaXargs } = stripPrefixes(command.words);
   if (head === undefined) return { rule: { kind: 'none' }, safeNonZero: false };
   const name = commandName(head);
   const isShell = POSIX_SHELL.test(name) || name === 'source' || name === '.' || name === 'eval';
   const syntaxOnly = onlyChecksSyntax(command);
   const safeNonZero = syntaxOnly || (isShell && !command.mayStoreOutput);
-  if (viaXargs && isShell) return { rule: { kind: 'stdin' }, safeNonZero };
+  if (viaXargs && isShell) return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
   if (name === 'eval') {
     const body = args[0] === '--' ? args.slice(1) : args;
     if (body.some((word) => EXPANSION.test(word))) return { rule: { kind: 'all' }, safeNonZero };
-    return { rule: scriptIgnoresAllFds(body.join(' ')) ? { kind: 'none' } : { kind: 'dynamic' }, safeNonZero };
+    return { rule: collectScriptFdRule(body.join(' '), depth), safeNonZero };
   }
   if (name === 'source' || name === '.') {
     const file = args[args[0] === '--' ? 1 : 0];
     if (file === undefined) return { rule: { kind: 'none' }, safeNonZero };
     if (EXPANSION.test(file)) return { rule: { kind: 'all' }, safeNonZero };
-    if (file === '-' || file === '/dev/stdin') return { rule: { kind: 'stdin' }, safeNonZero };
+    if (file === '-' || file === '/dev/stdin') return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
     const match = FD_PATH.exec(file);
-    return { rule: match ? { kind: 'exact', fd: Number.parseInt(match[1]!, 10) } : { kind: 'none' }, safeNonZero };
+    return { rule: match ? { kind: 'set', fds: new Set([Number.parseInt(match[1]!, 10)]) } : { kind: 'none' }, safeNonZero };
   }
   if (!POSIX_SHELL.test(name) || syntaxOnly) return { rule: { kind: 'none' }, safeNonZero };
   const scriptIndex = posixScriptIndex(args);
   if (scriptIndex >= 0) {
     const script = args[scriptIndex]!;
     if (EXPANSION.test(script) || mayUseArguments(args, scriptIndex)) return { rule: { kind: 'all' }, safeNonZero };
-    return { rule: scriptIgnoresAllFds(script) ? { kind: 'none' } : { kind: 'dynamic' }, safeNonZero };
+    return { rule: collectScriptFdRule(script, depth), safeNonZero };
   }
   let readsStdin = false;
   for (let index = 0; index < args.length; index += 1) {
     const word = args[index]!;
     if (word === '-' || word === '--') {
       const next = args[index + 1];
-      if (next === undefined) return { rule: { kind: 'stdin' }, safeNonZero };
+      if (next === undefined) return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
       if (EXPANSION.test(next)) return { rule: { kind: 'all' }, safeNonZero };
-      if (readsStdin || next === '-' || next === '/dev/stdin') return { rule: { kind: 'stdin' }, safeNonZero };
+      if (readsStdin || next === '-' || next === '/dev/stdin') return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
       const match = FD_PATH.exec(next);
-      return { rule: match ? { kind: 'exact', fd: Number.parseInt(match[1]!, 10) } : { kind: 'none' }, safeNonZero };
+      return { rule: match ? { kind: 'set', fds: new Set([Number.parseInt(match[1]!, 10)]) } : { kind: 'none' }, safeNonZero };
     }
     if (!/^[-+]/.test(word)) {
       if (EXPANSION.test(word)) return { rule: { kind: 'all' }, safeNonZero };
-      if (readsStdin || word === '-' || word === '/dev/stdin') return { rule: { kind: 'stdin' }, safeNonZero };
+      if (readsStdin || word === '-' || word === '/dev/stdin') return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
       const match = FD_PATH.exec(word);
-      return { rule: match ? { kind: 'exact', fd: Number.parseInt(match[1]!, 10) } : { kind: 'none' }, safeNonZero };
+      return { rule: match ? { kind: 'set', fds: new Set([Number.parseInt(match[1]!, 10)]) } : { kind: 'none' }, safeNonZero };
     }
     if (/^--(?:rcfile|init-file)$/.test(word)) {
       index += 1;
@@ -2165,7 +2328,7 @@ function classifyFdReader(command: ShellCommand): { rule: FdReaderRule; safeNonZ
     if (/^-[A-Za-z]+$/.test(word) && word.includes('s')) readsStdin = true;
     if (/^[-+][A-Za-z]*[oO]$/.test(word)) index += 1;
   }
-  return { rule: { kind: 'stdin' }, safeNonZero };
+  return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
 }
 
 function hasHighRiskFedOutput(commands: readonly ShellCommand[], depth: number): boolean {
@@ -2219,11 +2382,17 @@ function onlyWritesFiles(command: ShellCommand): boolean {
   return PRINTING_COMMAND.test(head) || HARMLESS_COMMAND.test(head) || onlyChecksSyntax(command);
 }
 
-function resolveAliasedFds(command: ShellCommand, startFd: number): Set<number | null> {
-  const visited = new Set<number | null>([startFd]);
+function resolveAliasedFds(command: ShellCommand, startFds: Iterable<number>): Set<number | null> {
+  const visited = new Set<number | null>();
+  const queue: number[] = [];
+  for (const fd of startFds) {
+    if (!visited.has(fd)) {
+      visited.add(fd);
+      queue.push(fd);
+    }
+  }
   const aliases = command.fdAliases;
   if (!aliases?.size) return visited;
-  const queue: number[] = [startFd];
   for (let i = 0; i < queue.length; i += 1) {
     const sources = aliases.get(queue[i]!);
     if (!sources) continue;
@@ -2263,39 +2432,19 @@ function runsHeredocInput({ commands, heredocs, complete }: ShellScript, outputS
     rule: FdReaderRule;
     safeNonZero: boolean;
     resolved?: Set<number | null>;
-    dynamic?: Map<number | null, boolean>;
   }>();
   const runsNonZeroFd = (reader: ShellCommand, fd: number | null): { runs: boolean; safeNonZero: boolean } => {
     let entry = fdCache.get(reader);
     if (!entry) {
       const classified = classifyFdReader(reader);
-      const resolved = classified.rule.kind === 'stdin'
-        ? resolveAliasedFds(reader, 0)
-        : classified.rule.kind === 'exact'
-          ? resolveAliasedFds(reader, classified.rule.fd)
-          : undefined;
+      const resolved = classified.rule.kind === 'set' ? resolveAliasedFds(reader, classified.rule.fds) : undefined;
       entry = { ...classified, resolved };
       fdCache.set(reader, entry);
     }
     const { rule, safeNonZero, resolved } = entry;
     if (rule.kind === 'none') return { runs: false, safeNonZero };
     if (rule.kind === 'all') return { runs: true, safeNonZero };
-    if (resolved) return { runs: fd === null || resolved.has(null) || resolved.has(fd), safeNonZero };
-    entry.dynamic ??= new Map();
-    const cached = entry.dynamic.get(fd);
-    if (cached !== undefined) return { runs: cached, safeNonZero };
-    let runs = runsFdAsCode(reader, fd);
-    if (!runs && reader.fdAliases?.size) {
-      for (const dst of reader.fdAliases.keys()) {
-        const sources = resolveAliasedFds(reader, dst);
-        if ((fd === null || sources.has(null) || sources.has(fd)) && runsFdAsCode(reader, dst)) {
-          runs = true;
-          break;
-        }
-      }
-    }
-    entry.dynamic.set(fd, runs);
-    return { runs, safeNonZero };
+    return { runs: fd === null || Boolean(resolved?.has(null) || resolved?.has(fd)), safeNonZero };
   };
   return ({ reader, fd }) => {
     if (fd !== 0) {
