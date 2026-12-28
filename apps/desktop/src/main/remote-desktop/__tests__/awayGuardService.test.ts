@@ -191,6 +191,7 @@ vi.mock('electron', () => ({
     fromPartition: () => ({
       setPermissionCheckHandler() {},
       setPermissionRequestHandler() {},
+      protocol: { handle: vi.fn() },
       webRequest: { onBeforeRequest() {} },
     }),
   },
@@ -718,11 +719,19 @@ describe('awayGuardService macOS lock fallback and lowering', () => {
     svc.setMsSinceOwnerInput(0);
     let enabled = true;
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }),
+      read: () => ({
+        enabled,
+        delaySeconds: 30,
+        privacyScreenImage: 'default',
+        privacyScreenImageUrl: '',
+        privacyScreenCustomImageUrl: '',
+      }),
       writeEnabled: (next) => {
         enabled = next;
       },
       writeDelay: vi.fn(),
+      setImage: vi.fn(async () => {}),
+      importImage: vi.fn(async () => {}),
     });
     const preview = vi
       .mocked(ipcMain.handle)
