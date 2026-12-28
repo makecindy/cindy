@@ -7078,7 +7078,7 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
   let currentPath: { link: number } | { address: string; port: number } = { link: 1 };
   let buffered: Array<[number, number, number | null, number]> = [];
   let sendStalledMs = 0;
-  let outboundPackets: Array<{ link: number; data: Uint8Array }> = [];
+  let outboundPackets: Array<{ link: number; data: string }> = [];
   const rtcDatagramSizes: number[] = [];
   const relaySend = vi.fn();
   let inboundEvents: Array<{ kind: string; stream: number }> = [];
@@ -7214,8 +7214,8 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
     expect(channels[0]!.path?.()).toBe('direct');
 
     outboundPackets = [
-      { link: 1, data: new Uint8Array(1309) },
-      { link: 1, data: new Uint8Array(1100) },
+      { link: 1, data: Buffer.alloc(1309).toString('base64url') },
+      { link: 1, data: Buffer.alloc(1100).toString('base64url') },
     ];
     await vi.advanceTimersByTimeAsync(100);
     expect(rtcDatagramSizes).toContain(1100);
