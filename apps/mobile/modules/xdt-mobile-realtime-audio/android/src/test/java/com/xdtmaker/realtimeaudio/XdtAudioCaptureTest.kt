@@ -4,6 +4,7 @@ import android.media.AudioRecord
 import android.util.Base64
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import java.util.concurrent.CountDownLatch
@@ -14,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -75,8 +77,48 @@ class XdtAudioCaptureTest {
       deliver(level, frames, AudioRecord.READ_NON_BLOCKING, size)
   }
 
+  private class HeldWrite {
+    private val entered = CountDownLatch(1)
+    private val resumed = CountDownLatch(1)
+    private val uncaught = AtomicReference<Throwable>()
+    private val reader = AtomicReference<Thread>()
+
+    init {
+      mockkConstructor(XdtCaptureBuffer::class)
+      every { anyConstructed<XdtCaptureBuffer>().write(any(), any(), any(), any(), any()) } answers {
+        if (Thread.currentThread() === reader.get()) {
+          entered.countDown()
+          resumed.await()
+        }
+        callOriginal()
+      }
+    }
+
+    fun hold(microphone: Microphone, level: Int) {
+      microphone.awaitRead()
+      reader.set(microphone.reader.get())
+      reader.get().setUncaughtExceptionHandler { _, error -> uncaught.set(error) }
+      microphone.reply(level, 160)
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+    }
+
+    fun release() = resumed.countDown()
+
+    fun join() {
+      reader.get()?.join(5_000L)
+    }
+
+    fun finish() {
+      release()
+      join()
+      assertFalse(reader.get().isAlive)
+      assertNull(uncaught.get())
+    }
+  }
+
   private val errors = LinkedBlockingQueue<String>()
   private val captures = mutableListOf<XdtAudioCapture>()
+  private val heldWrites = mutableListOf<HeldWrite>()
 
   @Before
   fun setUp() {
@@ -89,7 +131,9 @@ class XdtAudioCaptureTest {
 
   @After
   fun tearDown() {
+    heldWrites.forEach(HeldWrite::release)
     captures.forEach(XdtAudioCapture::stop)
+    heldWrites.forEach(HeldWrite::join)
     unmockkAll()
   }
 
@@ -246,6 +290,65 @@ class XdtAudioCaptureTest {
     next.awaitRead()
     capture.stop()
     assertLive(160, capture.drain(), 0L)
+    assertTrue(errors.isEmpty())
+  }
+
+  @Test
+  fun aReaderDelayedInsideAWriteCannotReachTheNextCapture() {
+    val write = HeldWrite().also(heldWrites::add)
+    val delayed = Microphone(16_000, 640, replyOnStop = null)
+    val next = Microphone(16_000, 640)
+    val capture = open(delayed, next)
+    capture.begin()
+    repeat(256) { delayed.deliver(MUTED, 160) }
+    write.hold(delayed, MUTED)
+    capture.begin()
+    next.awaitRead()
+    write.finish()
+    next.reply(LIVE, 160)
+    next.awaitRead()
+    capture.stop()
+    assertLive(160, capture.drain(), 0L)
+    assertFalse(capture.overflowed)
+    assertTrue(errors.isEmpty())
+  }
+
+  @Test
+  fun aWriteFinishedAfterStoppingStaysHidden() {
+    val write = HeldWrite().also(heldWrites::add)
+    val delayed = Microphone(16_000, 640, replyOnStop = null)
+    val capture = open(delayed)
+    capture.begin()
+    write.hold(delayed, LIVE)
+    capture.stop()
+    assertTrue(capture.drain().isEmpty())
+    assertThrows(IllegalStateException::class.java) { capture.begin() }
+    write.finish()
+    capture.stop()
+    assertTrue(capture.drain().isEmpty())
+    assertFalse(capture.overflowed)
+    assertTrue(errors.isEmpty())
+  }
+
+  @Test
+  fun onlyAnOverflowBeforeStoppingIsReported() {
+    for (overflowsBeforeStop in listOf(true, false)) {
+      val write = HeldWrite().also(heldWrites::add)
+      val microphone = Microphone(16_000, 640)
+      val capture = open(microphone)
+      capture.begin()
+      repeat(256) { microphone.deliver(LIVE, 160) }
+      write.hold(microphone, LIVE)
+      if (overflowsBeforeStop) {
+        write.release()
+        microphone.awaitRead()
+      }
+      capture.stop()
+      write.finish()
+      capture.stop()
+      assertEquals(overflowsBeforeStop, capture.overflowed)
+      assertLive(256 * 160, capture.drain(), 0L)
+    }
     assertTrue(errors.isEmpty())
   }
 
