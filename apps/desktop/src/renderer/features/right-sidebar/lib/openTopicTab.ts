@@ -339,8 +339,9 @@ export async function openDmThreadTab(opts: {
   if (existing) {
     const existingState = hydrateDmThreadTabState(existing.state);
     const deviceChanged = existingState.deviceId !== initialState.deviceId;
+    let stateWrite: Promise<void> | undefined;
     if (focusPatch || opts.threadSessionId || opts.title || deviceChanged) {
-      await patchTabState(sessionId, existing.id, (current) => {
+      stateWrite = patchTabState(sessionId, existing.id, (current) => {
         const prev = hydrateDmThreadTabState(current);
         if (prev.deviceId !== initialState.deviceId) return initialState;
         return {
@@ -353,25 +354,21 @@ export async function openDmThreadTab(opts: {
         };
       });
     }
-    if (isTabPoppedOut(existing.id)) {
-      if (isSidebarTabWindow() && isTabHostedHere(existing.id)) {
-        requestRevealSessionTab(sessionId, existing.id);
-        return existing.id;
-      }
+    if (deviceChanged || isSidebarTabWindow() || isTabPoppedOut(existing.id)) {
+      await stateWrite;
+    }
+    if (isSidebarTabWindow() && isTabHostedHere(existing.id)) {
+      requestRevealSessionTab(sessionId, existing.id);
+    } else if (isTabPoppedOut(existing.id)) {
       await focusPoppedOutTopicTab(existing.id, focusPatch);
-      return existing.id;
+    } else if (isSidebarTabWindow()) {
+      await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
+    } else {
+      const activation = setActiveTab(sessionId, existing.id);
+      setActiveGlobalTabId(null);
+      requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
+      await Promise.all([stateWrite, activation]);
     }
-    if (isSidebarTabWindow()) {
-      if (isTabHostedHere(existing.id)) {
-        requestRevealSessionTab(sessionId, existing.id);
-      } else {
-        await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
-      }
-      return existing.id;
-    }
-    await setActiveTab(sessionId, existing.id);
-    setActiveGlobalTabId(null);
-    requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return existing.id;
   }
 

@@ -3247,12 +3247,18 @@ onPluginEngineTurnActivity((ghostId) => {
 
 export function hasAdditionalGhostActivity(ghostId: string): boolean {
   return (
+    pluginRetirement.hasOperations(ghostId) ||
+    getGhostSubscriptionGateway().hasPendingHook(ghostId) ||
+    getGhostGrantConfirmBridge()?.hasPendingForGhost(ghostId) === true ||
+    getGhostSetupInteractionBridge()?.hasPendingForGhost(ghostId) === true ||
+    cardActionPendingSingleton?.tracker.hasPendingForGhost(ghostId) === true ||
     (inFlightHostToolCalls.get(ghostId) ?? 0) > 0 ||
     fsSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     networkSlotSingleton?.hasInFlightRequests(ghostId) === true ||
     isGhostHandoffBusy(ghostId) ||
     sessionActivityTrackerSingleton?.hasActivityForRuntime(ghostId) === true ||
     nodeRuntimeBrokerSingleton?.hasPendingRequestsFor(ghostId) === true ||
+    panelGuestRegistrySingleton?.hasActiveHolderForInstance(ghostId) === true ||
     hasActivePluginAppInstance(ghostId) ||
     liveScreenHostSingleton?.hasActiveScreenFor(ghostId) === true ||
     pluginLiveScreenViews.hasActiveViewsFor(ghostId)
@@ -9817,8 +9823,14 @@ export function registerGhostIpc(
       agents: async () => { const { getMakerIfReady } = await import('../maker-host/index.js'); return getMakerIfReady()?.listAvailableAgents() ?? []; },
       pluginEngines: getPluginModelPickerPluginEngines,
     });
+  const reconnectSuggestion = (ghost: InstalledGhost) => {
+    const { expiredAccountCount, reauthorizationSuggested } = getGhostOauthAccountManager()
+      .projectSecretStates(installedGhostStoragePart(ghost), ghost.manifest);
+    return expiredAccountCount > 0 ? undefined : reauthorizationSuggested;
+  };
   remotePluginManagement = new RemotePluginManagement({
     list: availableGhosts,
+    reconnectSuggestion,
     instance: (instanceKey) => {
       try {
         if (isAppSessionBoundaryPending()) return undefined;
@@ -9941,6 +9953,7 @@ export function registerGhostIpc(
       return order;
     },
     setupAssessment: getGhostSetupAssessment,
+    reconnectSuggestion,
     configuration: (id, assessment) => {
       const ghost = findGhostForInstanceId(id);
       if (!ghost) throw new Error('PLUGIN_UNAVAILABLE');
