@@ -3803,6 +3803,7 @@ export class AcpSession {
       ...(toolCall.title ? { title: toolCall.title } : {}),
       displayName: acpToolDisplayName(toolCall),
       metadata: {
+        permissionScope: 'once',
         ...(toolCall.kind ? { acpToolKind: toolCall.kind } : {}),
         ...(policyToolName ? { acpPolicyToolName: policyToolName } : {}),
         ...(toolCall.name ? { acpReportedToolName: toolCall.name } : {}),
