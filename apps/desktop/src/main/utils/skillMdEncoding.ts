@@ -1,8 +1,4 @@
-import { isUtf8 } from 'node:buffer';
-
-export function isRewritableSkillMd(bytes: Buffer): boolean {
-  return isUtf8(bytes) && !bytes.includes(0);
-}
+import { isRewritableText } from './rewritableText.js';
 
 export class SkillMdEncodingError extends Error {
   constructor() {
@@ -11,5 +7,5 @@ export class SkillMdEncodingError extends Error {
 }
 
 export function assertRewritableSkillMd(bytes: Buffer): void {
-  if (!isRewritableSkillMd(bytes)) throw new SkillMdEncodingError();
+  if (!isRewritableText(bytes)) throw new SkillMdEncodingError();
 }

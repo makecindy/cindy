@@ -35,11 +35,23 @@ export default {
     if (await action.textContent()) throw new Error('Expected an icon-only action');
     await ui.capture('action');
     await action.click();
+    const expanded = page.getByRole('button', { name: '收起注解', expanded: true });
+    const partial = expanded.and(page.locator('button[aria-busy="true"]:enabled'));
+    await partial.waitFor();
+    await page.locator('main p').first().hover();
+    await ui.capture('partial');
+    await expanded.click();
+    await page.locator('[data-cindy-message-addition]').first().waitFor({ state: 'detached' });
+    await action.click();
+    await partial.waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('next-batch')));
     await page.getByText('负责检查改动的成员', { exact: true }).waitFor();
+    await expanded.and(page.locator('button[aria-busy="false"]:enabled')).waitFor();
     if (await page.locator('td [data-cindy-message-addition]').count() !== 2) throw new Error('Cell notes misplaced');
     await page.locator('main p').first().hover();
     await ui.capture('notes');
-    await page.getByRole('button', { name: '收起注解', exact: true }).click();
+    await expanded.click();
     await page.locator('[data-cindy-message-addition]').first().waitFor({ state: 'detached' });
+    await action.and(page.locator('button[aria-expanded="false"]')).waitFor();
   },
 };

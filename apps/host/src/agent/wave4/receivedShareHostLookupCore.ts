@@ -8,6 +8,7 @@ import { parseProviderShareAgentDeviceId } from '../../../../desktop/src/main/de
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import type { DataOwnerPushStamp } from '../../../../desktop/src/shared/dataOwnerPush.js';
 import type { createHostDeviceLink } from '../../device-link.js';
+import { captureProfileReadLease } from '../session-control-admission.js';
 import { captureCatalogPolicy } from './providerCatalogPolicyCore.js';
 import type { HostReceivedShareAccess } from './providerShareAccessCore.js';
 import type { ProviderDirectoryServices } from './receivedCatalogCore.js';
@@ -71,8 +72,7 @@ export function createReceivedShareHostLookup(
       deps.verifyRoot();
       const link = deps.deviceLink();
       const device = deps.services.currentDeviceId;
-      const control = deps.services.sessionControlAdmission;
-      const session = control?.current();
+      const checkLease = captureProfileReadLease(() => deps.services.sessionControlAdmission, deps.profile);
       const db = getCurrentDbClientSnapshot();
       const appSession = getActiveAppSession();
       const activeStamp = getActiveDataOwnerPushStamp();
@@ -82,9 +82,6 @@ export function createReceivedShareHostLookup(
       if (
         !link
         || !device
-        || !control
-        || !session
-        || session.profile !== deps.profile
         || !db
         || !db.userId
         || link.getSelfDeviceId() !== device
@@ -126,7 +123,7 @@ export function createReceivedShareHostLookup(
           passportId: presentPassport,
         };
       }
-      session.assertCurrent();
+      checkLease();
       const source = deps.shareSession();
       if (!source || !source.authority?.current?.()) return null;
       const expectedPassport = source.passportId ? normalizePassportId(source.passportId()) : null;
@@ -147,10 +144,10 @@ export function createReceivedShareHostLookup(
       if (!matched || matched.owner.region !== deps.realm || matched.status !== 'active' || !validHostDeviceId(matched.hostDeviceId)) {
         return null;
       }
-      const policy = captureCatalogPolicy(session.profile);
+      const policy = captureCatalogPolicy(deps.profile);
       if (!policy.enabled(matched)) return null;
       policy.check();
-      session.assertCurrent();
+      checkLease();
       deps.verifyRoot();
       const tailAppSession = getActiveAppSession();
       const tailStamp = getActiveDataOwnerPushStamp();
@@ -160,8 +157,6 @@ export function createReceivedShareHostLookup(
         || link.getSelfDeviceId() !== device
         || link.state().status !== 'online'
         || deps.services.currentDeviceId !== device
-        || deps.services.sessionControlAdmission !== control
-        || control.current() !== session
         || getCurrentDbClientSnapshot() !== db
         || deps.services.account.realm !== deps.realm
         || !deps.services.account.authenticated

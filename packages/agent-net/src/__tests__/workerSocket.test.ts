@@ -471,6 +471,45 @@ parentPort.on('message', (m) => {
   expect(rebounds).toEqual(['udp-blackhole']);
 });
 
+it('logs each computer dial with its reason and limit, and never sends the dial callbacks to the worker', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+import assert from 'node:assert/strict';
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    assert.equal('onPeerDial' in m.options, false);
+    assert.equal('onPeerDialSlow' in m.options, false);
+    parentPort.postMessage({ type: 'ready' });
+    return;
+  }
+  if (m.type !== 'frame') return;
+  for (const message of JSON.parse(m.frame)) parentPort.postMessage(message);
+  parentPort.postMessage({ type: 'ack', bytes: m.bytes });
+});
+`));
+  const infos: string[] = [], warnings: string[] = [], attempts: Array<number | null> = [];
+  const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+  const socket = await AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user',
+    onPeerDial: (_id, report) => { attempts.push(report.attempt); }, onPeerDialSlow: () => undefined,
+    log: { info: (line: string) => { infos.push(line); }, warn: (line: string) => { warnings.push(line); } } });
+  cleanup.push(() => socket.terminate());
+  const failed = { outcome: 'failed', route: 'relay', attempt: 1, reason: 'NATIVE_CONNECT_TIMEOUT', elapsedMs: 20_004, timeoutMs: 20_000,
+    timeoutBasis: 'relay-rtt', rttMs: 5_000, lanTried: true, listedOnline: true, relayConnected: true };
+  const dial = (report: object) => ({ type: 'peer-dial', id: 'peer-a', report });
+  socket.send(JSON.stringify([
+    dial(failed), ...[6, 10, 11].map((attempt) => dial({ ...failed, attempt })),
+    dial({ ...failed, outcome: 'connected', attempt: null, reason: null, elapsedMs: 900, timeoutBasis: 'default', rttMs: null, lanTried: false }),
+  ]));
+  while (socket.bufferedAmount > 0) await new Promise((resolve) => setImmediate(resolve));
+
+  expect(attempts).toEqual([1, 6, 10, 11, null]);
+  const relayDial = 'reason=NATIVE_CONNECT_TIMEOUT waited=20004ms limit=20000ms basis=relay-rtt rtt=5000ms route=relay lan=failed listed=online relay=up';
+  expect(warnings).toEqual([1, 10].map((attempt) => `agent-net dial peer=peer-a outcome=failed attempt=${attempt} ${relayDial}`));
+  expect(infos.filter((line) => line.startsWith('agent-net dial'))).toEqual([
+    'agent-net dial peer=peer-a outcome=connected waited=900ms limit=20000ms basis=default rtt=unknown route=relay listed=online relay=up',
+  ]);
+});
+
 it('forwards bindPort, setStunServers, and worker log lines across the worker boundary', async () => {
   const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';

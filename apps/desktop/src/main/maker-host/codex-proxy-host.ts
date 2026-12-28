@@ -2630,22 +2630,29 @@ function isXdGatewayUpstream(upstreamBase: string | undefined): boolean {
   }
 }
 
-function createXdResponsesToolImageTransform(frozenAuthInjection?: CodexProxyAuthInjection): RequestTransform {
+function createXdResponsesToolHistoryTransform(frozenAuthInjection?: CodexProxyAuthInjection): RequestTransform {
   return (body, ctx) => {
-    if (ctx.method !== 'POST' || ctx.url.split('?', 1)[0]?.replace(/\/+$/, '') !== '/responses'
+    if (ctx.method !== 'POST') return null;
+    const path = ctx.url.split('?', 1)[0]?.replace(/\/+$/, '');
+    if ((path !== '/responses' && path !== '/responses/compact')
       || !isPlainObject(body) || !Array.isArray(body.input) || !isXdGatewayUpstream(ctx.upstreamBase)) return null;
     const { providerId, routing, catalogModel } = responsesCompatibilityRoute(body, ctx, frozenAuthInjection);
     if (providerId !== 'xd' || !routing || (routing.wireProtocol ?? 'openai-responses') !== 'openai-responses') return null;
     const modelId = catalogModel.replace(/\[1m\]$/, '');
+    const bareId = stripCodexGatewayWirePrefix(modelId);
+    let normalized: Record<string, unknown> | null = null;
+    if (bareId === 'moonshotai/kimi-k3.2-flash') {
+      const input = body.input.filter(item => !isPlainObject(item) || item.type !== 'function_call_output'
+        || (typeof item.call_id === 'string' && item.call_id.trim().length > 0));
+      if (input.length !== body.input.length) normalized = { ...body, input };
+    }
+    if (path === '/responses/compact') return normalized;
     const models = getActiveCatalog().providers.find(provider => provider.id === 'xd')?.models.codex;
     let model = models?.find(candidate => candidate.id === modelId);
-    if (!model) {
-      const bareId = stripCodexGatewayWirePrefix(modelId);
-      if (bareId !== modelId) model = models?.find(candidate => candidate.id === bareId);
-    }
+    if (!model && bareId !== modelId) model = models?.find(candidate => candidate.id === bareId);
     const inputs = model?.modalities?.input;
-    if (inputs?.length !== 1 || inputs[0] !== 'text') return null;
-    return replaceResponsesToolResultImagesWithNotice(body);
+    if (inputs?.length !== 1 || inputs[0] !== 'text') return normalized;
+    return replaceResponsesToolResultImagesWithNotice(normalized ?? body) ?? normalized;
   };
 }
 
@@ -4212,7 +4219,7 @@ function createTransformRequestChain(
       enabled: () => true,
       strip: shortenOversizedResponsesItemIdsFromBody,
     }),
-    createXdResponsesToolImageTransform(frozenAuthInjection),
+    createXdResponsesToolHistoryTransform(frozenAuthInjection),
     createDeepSeekV41ReplayTransform(frozenAuthInjection),
     execFunctionAdapterTransform,
     createStrictGatewayHistoryCompatTransform(),

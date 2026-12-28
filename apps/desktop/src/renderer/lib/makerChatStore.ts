@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { LocalHistoryPageRead } from './localHistoryPageRead';
 import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
@@ -95,7 +96,6 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   parseAgentErrorCode,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -266,6 +266,7 @@ import {
 } from '@/lib/remoteDataOwnerPushFence';
 import {
   buildUserMessageAttachmentPayload,
+  countPathsFromOtherDevice,
   type RenderImageAttachment,
 } from '@/lib/messageAttachmentPayload';
 import {
@@ -453,7 +454,7 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
   const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
   if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
-  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
+  return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null, msg) : undefined;
 }
 
 export function decodeRemoteErrorMessage(msg: string): string {
@@ -461,7 +462,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (held) return i18n.t(held);
   const routeGuidance = localizeUnavailableModelGroup(msg, i18n.t);
   if (routeGuidance) return routeGuidance;
-  const subscriptionGuidance = localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
+  const subscriptionGuidance = localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language);
   if (subscriptionGuidance) return subscriptionGuidance;
   const recovery = sharedTaskRecoveryReason(msg);
   if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
@@ -471,7 +472,7 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
-    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
+    ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null, msg)!, { defaultValue: parsed.fallback })
     : msg;
 }
 
@@ -494,7 +495,7 @@ export function remoteErrorMessageForBanner(error: unknown): string {
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
   const held = hostProfileHoldI18nKey(msg, 'send');
   if (held) return i18n.t(held);
-  if (localizeSubscriptionAccountError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
+  if (localizeSubscriptionSelectionError(msg, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return msg;
   if (isMemberTokenLimitPaused(msg)) return msg;
   const key = remoteErrorI18nKey(msg);
   return key && i18n.exists(key) ? msg : decodeRemoteErrorMessage(msg);
@@ -5229,7 +5230,7 @@ function applyInputProjection(
   const previous = sessions.get(projection.sessionId)?.remoteQueueSnapshot;
   if (snapshot && previous?.host === snapshot.host && previous.sequence >= snapshot.sequence) return;
   if (snapshot && previous && previous.host !== snapshot.host && opts.supersedeQueries !== false) {
-    void requestInputProjection(projection.sessionId, undefined, undefined, snapshot.host).catch(() => undefined);
+    void requestInputProjection(projection.sessionId, undefined, { restartHost: snapshot.host }).catch(() => undefined);
     return;
   }
   const knownClearBoundary = observedRemoteInputClearBoundary(projection.sessionId);
@@ -5616,10 +5617,14 @@ function markSessionHasUserMessage(sessionId: string): void {
 function requestInputProjection(
   sessionId: string,
   pinnedDeviceId?: string,
-  hostRecovery?: { isCurrent: () => boolean },
-  restartHost?: string,
+  options: {
+    hostRecovery?: { isCurrent: () => boolean };
+    restartHost?: string;
+    queueRefreshOnly?: boolean;
+  } = {},
 ): Promise<InputProjectionRequestResult | undefined> {
   if (!sessionId) return Promise.resolve(undefined);
+  const { hostRecovery, restartHost } = options;
   const origin = pinnedDeviceId ?? getStickySessionDeviceId(sessionId);
   if (origin) {
     const existing = remoteInputProjectionRequests.get(sessionId);
@@ -5641,6 +5646,14 @@ function requestInputProjection(
   const epoch = beginInputProjectionRequest(sessionId, origin);
   const clearGeneration = rendererClearGenerationBySession.get(sessionId) ?? 0;
   const api = origin ? makerApiForDevice(origin) : makerApiFor(sessionId);
+  const noteFailure = (error: unknown) => {
+    if (!origin || !isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)) return;
+    if (options.queueRefreshOnly) {
+      const probe = remoteInputProjectionProbeStateBySession.get(sessionId);
+      if (probe?.status === 'ready' && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, origin)) return;
+    }
+    noteRemoteInputProjectionFailure(sessionId, origin, dataOwner, clearGeneration, error);
+  };
   let request!: RemoteInputProjectionRequest;
   let promise: Promise<InputProjectionRequestResult>;
   try {
@@ -5678,9 +5691,7 @@ function requestInputProjection(
       },
       (error) => {
         request.settled = true;
-        if (origin && isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)) {
-          noteRemoteInputProjectionFailure(sessionId, origin, dataOwner, clearGeneration, error);
-        }
+        noteFailure(error);
         throw error;
       },
     );
@@ -5694,9 +5705,7 @@ function requestInputProjection(
       settled: true,
       promise: rejected,
     };
-    if (origin && isCurrentInputProjectionRequest(sessionId, origin, epoch, dataOwner)) {
-      noteRemoteInputProjectionFailure(sessionId, origin, dataOwner, clearGeneration, error);
-    }
+    noteFailure(error);
     void rejected.catch((err) => log.warn('get input projection failed:', err));
     return rejected;
   }
@@ -12115,7 +12124,7 @@ function applyInputProjectionOperationResponse(
   const previous = sessions.get(sessionId)?.remoteQueueSnapshot;
   if (trackQueueSnapshot(Boolean(operation.origin)) && previous && projection.queueSnapshot) {
     if (previous.host !== projection.queueSnapshot.host) {
-      void requestInputProjection(sessionId, operation.origin, undefined, projection.queueSnapshot.host).catch(() => undefined);
+      void requestInputProjection(sessionId, operation.origin, { restartHost: projection.queueSnapshot.host }).catch(() => undefined);
       return false;
     }
     if (previous.sequence >= projection.queueSnapshot.sequence) return false;
@@ -12609,6 +12618,25 @@ function discardRemotePendingMessage(
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
+const messagesCheckedForForeignPaths = new WeakSet<QueuedMessage>();
+
+function recordPathsFromOtherDevice(
+  sessionId: string,
+  queued: QueuedMessage,
+  mode: MessageDeliveryMode,
+  toDevice: boolean,
+): void {
+  if (messagesCheckedForForeignPaths.has(queued)) return;
+  messagesCheckedForForeignPaths.add(queued);
+  const target = toDevice ? 'device' : queued.createOpts.remoteHostId ? 'ssh' : 'local';
+  const count = countPathsFromOtherDevice(queued.files, queued.chatMessage.retryFiles, target);
+  if (count === 0) return;
+  const entry = mode === 'steer'
+    ? 'steer'
+    : sessions.get(sessionId)?.pendingQueue.some((item) => item.clientId === queued.clientId) ? 'queue' : 'send';
+  log.warn('attachment path from another device', { entry, count });
+}
+
 async function dispatchRemoteOptimisticSend(
   sessionId: string,
   record: RemoteOptimisticSendRecord,
@@ -12627,6 +12655,7 @@ async function dispatchRemoteOptimisticSend(
       if (record.steerDispatchUncertain) {
         return await reconcileUncertainRemoteSteer(sessionId, record, operation);
       }
+      recordPathsFromOtherDevice(sessionId, record.queued, 'steer', true);
       const accepted = await operation.api.input.steer(sessionId, record.queued, {
         touchUserSend: true,
         ...(record.expectedClearBoundaryMs !== undefined
@@ -12663,6 +12692,7 @@ async function dispatchRemoteOptimisticSend(
     if (!retryProof && probe && isRemoteInputProjectionProbeStateCurrent(sessionId, probe, record.deviceId)) {
       record.retrySafe = probe.inputDeliveryVersion === 1;
     }
+    recordPathsFromOtherDevice(sessionId, record.queued, 'queue', true);
     const projection = await operation.api.input.enqueue(sessionId,
       record.retrySafe ? { ...record.queued, durableDelivery: true } : record.queued, {
       sendAtMs: Date.now(),
@@ -14754,7 +14784,7 @@ async function reconcileHostConnection(isCurrent: () => boolean): Promise<void> 
       try {
         const runtimeAtRead = sessions.get(id)?.agentStatus;
         await requestInputProjection(id, undefined, {
-          isCurrent: () => sessionCurrent() && sessions.get(id)?.agentStatus === runtimeAtRead,
+          hostRecovery: { isCurrent: () => sessionCurrent() && sessions.get(id)?.agentStatus === runtimeAtRead },
         });
         if (!sessionCurrent()) continue;
         const applied = await runRemoteReconcile(id, {
@@ -16558,6 +16588,7 @@ async function sendMessageCore(
   }
 
   const operation = beginInputProjectionOperation(sessionId);
+  recordPathsFromOtherDevice(sessionId, queued, 'queue', Boolean(operation.origin));
   return operation.api.input
     .enqueue(sessionId, queued, { sendAtMs: Date.now() })
     .then((projection) => {
@@ -16949,6 +16980,7 @@ async function steerMessageCore(
   const steerApi = remoteDeviceId ? makerApiForDevice(remoteDeviceId) : makerApiFor(sessionId);
   const localImages = !remoteDeviceId && isDataOwnerGenerationCurrent(imageOwner) &&
     (rendererClearGenerationBySession.get(sessionId) ?? 0) === clearGenerationAtStart;
+  recordPathsFromOtherDevice(sessionId, queued, 'steer', Boolean(remoteDeviceId ?? getStickySessionDeviceId(sessionId)));
   return withSteerImageNames(sessionId, localImages ? queued.chatMessage : undefined, () =>
     steerApi.input.steer(sessionId, queued, { touchUserSend: true }))
     .then(async (ok) => {
@@ -19888,6 +19920,9 @@ export const makerChatStore = {
   __oldestMessageRowForTest: oldestMessageRow,
   reconcileOpenSessionOrigins,
   reconcileRemoteMessages,
+  refreshRemoteQueue(sessionId: string, deviceId: string): void {
+    void requestInputProjection(sessionId, deviceId, { queueRefreshOnly: true }).catch(() => undefined);
+  },
   getLastInboundEventAt,
   finalizeStuckRemoteTurn,
   reconcilePendingInteractions,

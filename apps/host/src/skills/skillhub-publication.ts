@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
@@ -562,10 +562,10 @@ export function createSkillhubPublication(
         checkWrite: check,
         pollFetch: ownerFetch(ownerCtx),
         async writeVersion(_, version) {
-          const parsed = matter(original);
+          const parsed = parseFrontmatterDocument(original);
           if (parsed.data.version === version) return;
           assertRewritableSkillMd(originalBytes);
-          writePublicationFile(md, matter.stringify(parsed.content, { ...parsed.data, version }), check);
+          writePublicationFile(md, stringifyFrontmatterDocument(parsed.content, { ...parsed.data, version }), check);
         },
         async restoreVersion() { },
         beforeCommit(receipt) {

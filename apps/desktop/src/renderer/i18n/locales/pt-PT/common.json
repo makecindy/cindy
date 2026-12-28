@@ -543,7 +543,7 @@
     "tabOwned": "Partilhadas por mim",
     "startIntro": "Convide um colega para ler todo o conteúdo desta tarefa e trabalhar com o mesmo Agent.",
     "runsOnThisDevice": "Executada neste dispositivo",
-    "inviteNotice": "Qualquer pessoa com a ligação de convite pode aderir após iniciar sessão, com o mesmo acesso ao Agent que o anfitrião. Os convidados podem rever as alterações atuais em todo o repositório Git, mesmo quando se partilha apenas uma subpasta.",
+    "inviteNotice": "Qualquer pessoa com a ligação de convite pode aderir após iniciar sessão. As mensagens dos convidados utilizam o nível de permissão escolhido pelo anfitrião para esta tarefa, incluindo Acesso total. As mensagens dos convidados não podem iniciar a atribuição de tarefas a Workers. Peça ao anfitrião que envie o pedido. Os convidados podem rever as alterações atuais em todo o repositório Git, mesmo quando se partilha apenas uma subpasta.",
     "offlineAutoClose": "A partilha termina automaticamente se o computador do anfitrião permanecer offline.",
     "inviteBoxHint": "Envie a ligação ao seu colega. Pode abri-la para aderir ou colá-la em Aderir à tarefa partilhada no Cindy.",
     "invitationMessage": "Tem um convite para aderir a «{{title}}»\n{{link}}\nAbra a ligação para aderir. Se o Cindy não abrir, escolha Aderir à tarefa partilhada no Cindy e cole esta ligação.",
@@ -673,7 +673,17 @@
       "loadFailed": "Não foi possível carregar o acesso aos modelos. Volte a abrir estas definições.",
       "saveFailed": "Não foi possível guardar o acesso aos modelos. Tente novamente.",
       "needsUpdate": "Atualize o Cindy no computador do fornecedor para gerir o acesso aos modelos.",
-      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui."
+      "followsPool": "Esta ligação foi integrada em “{{pool}}”, por isso os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo continuam a poder ser definidos aqui.",
+      "shareReserve": {
+        "title": "Reserva mínima de quota para uso remoto e partilhado",
+        "followRouting": "Seguir Roteamento inteligente",
+        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
+        "hintFollowActive": "Segue por predefinição Roteamento inteligente local (bloqueia imediatamente chamadas remotas e partilhadas com ≤ {{percent}}% restante, sem fila nem nova tentativa). O uso local direto não é afetado.",
+        "hintFollowOff": "Segue por predefinição Roteamento inteligente local (atualmente 0% / desativado; entre 1 e 99%, bloqueia imediatamente ao atingir o limite sem fila). O uso local direto não é afetado.",
+        "hintOff": "Definido para 0% (desativado). As chamadas remotas e partilhadas não são bloqueadas e podem usar toda a quota.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e partilhadas de uma conta com ≤ {{percent}}% restante (devolve erro sem fila nem nova tentativa se não houver alternativa). O uso local direto não é afetado.",
+        "presetsAria": "Predefinições de reserva mínima de quota partilhada"
+      }
     },
     "entry": {
       "label": "Acesso remoto e partilha",
@@ -2770,6 +2780,11 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Relatórios dos Workers",
+        "preview": "Pré-visualização",
+        "oneLine": "Uma linha"
+      },
       "userBubble": {
         "title": "Cor do meu balão de mensagem",
         "presets": "Cor",
@@ -8096,7 +8111,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projetos e modelos",
-          "workspacesCardDescription": "Partilhado por todos os bots oficiais. Os projetos vêm da barra lateral: crie, mude o nome ou remova aí. As alterações feitas com /model numa conversa também aparecem aqui.",
+          "workspacesCardDescription": "Partilhado por todos os bots oficiais. Os projetos vêm da barra lateral: crie ou mude o nome aí. Remover um projeto aqui não altera a barra lateral. As alterações feitas com /model numa conversa também aparecem aqui.",
           "workspacesBoundCount_one": "{{count}} projeto",
           "workspacesBoundCount_other": "{{count}} projetos",
           "aliasPlaceholder": "Alias, por exemplo, my-server",
@@ -8110,7 +8125,27 @@
           "sharedSettingsPointer": "Os projetos, modelos e permissões são partilhados por todos os bots oficiais.",
           "sharedSettingsPointerAction": "Abrir definições",
           "workspacesBoundCount_many": "{{count}} projetos",
-          "workspacesCardDescriptionWithPlugins": "Partilhado por todos os bots oficiais e plugins de mensagens. Os projetos vêm da barra lateral: crie, mude o nome ou remova aí. As alterações feitas com /model numa conversa também aparecem aqui. Os modelos e permissões alterados para uma única conversa num plugin não são afetados."
+          "workspacesCardDescriptionWithPlugins": "Partilhado por todos os bots oficiais e plugins de mensagens. Os projetos vêm da barra lateral: crie ou mude o nome aí. Remover um projeto aqui não altera a barra lateral. As alterações feitas com /model numa conversa também aparecem aqui. Os modelos e permissões alterados para uma única conversa num plugin não são afetados."
+        },
+        "removeProject": {
+          "confirm": "Remover",
+          "cancel": "Cancelar",
+          "aria": "Remover {{name}} das mensagens",
+          "title": "Remover «{{name}}» das mensagens?",
+          "description": "Deixa de ser possível escolhê-lo para novas tarefas nas aplicações de mensagens. Os ficheiros, as tarefas e o projeto na barra lateral mantêm-se, e pode voltar a adicioná-lo quando quiser.",
+          "descriptionBuddy": "Deixa de ser possível escolhê-lo para novas tarefas nas aplicações de mensagens. As tarefas e automatizações do próprio amigo continuam a funcionar, os ficheiros mantêm-se e pode voltar a adicioná-lo quando quiser.",
+          "effectDefault": "Este é o projeto predefinido. Depois de removido, a predefinição passa a ser «{{chat}}».",
+          "effectChosen": "Selecionado em: {{places}}. As novas tarefas deixam de o usar até o voltar a adicionar.",
+          "effectChosenMore": "Selecionado em: {{places}} e mais {{count}}. As novas tarefas deixam de o usar até o voltar a adicionar.",
+          "effectTasks_one": "Há {{count}} tarefa de bots oficiais neste projeto. Mantém-se, mas as novas mensagens não a vão continuar.",
+          "effectTasks_other": "Há {{count}} tarefas de bots oficiais neste projeto. Mantêm-se, mas as novas mensagens não as vão continuar.",
+          "effectTasks_many": "Há {{count}} tarefas de bots oficiais neste projeto. Mantêm-se, mas as novas mensagens não as vão continuar.",
+          "effectChats": "As conversas que o escolheram num bot oficial ou plugin de mensagens terão de escolher outro projeto.",
+          "ownBot": "o seu bot do {{app}}",
+          "unnamedChat": "Conversa sem nome",
+          "removedTitle": "Projetos removidos",
+          "restore": "Voltar a adicionar",
+          "restoreAria": "Voltar a adicionar {{name}}"
         },
         "binding": {
           "copyLink": "Copiar ligação",
@@ -8129,7 +8164,8 @@
           "saveFailed": "Falha ao guardar",
           "toggleFailed": "Falha ao alternar",
           "actionFailed": "Falha na operação",
-          "addProjectFailed": "Falha ao adicionar o projeto"
+          "addProjectFailed": "Falha ao adicionar o projeto",
+          "removeProjectFailed": "Falha ao remover o projeto"
         },
         "loginRequired": "Inicie primeiro sessão na sua conta {{appName}}; a ligação é retomada automaticamente após iniciar sessão.",
         "standbyHint": "Outra instância do Cindy neste computador está a usar a ligação ao Slack. Feche-a e volte a ativar este interruptor para assumir a ligação.",
@@ -10670,6 +10706,8 @@
         "manageAction": "Gerir",
         "manageAria": "Gerir {{name}}",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário voltar a ligar",
+        "oauthReconnectSuggested": "Poderá ser necessário voltar a ligar a conta",
+        "oauthReconnectSuggestedInSource": "Poderá ser necessário voltar a ligar a conta em {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {
@@ -14991,6 +15029,12 @@
       "terminateConfirmDescription": "Esta ação força a paragem do processo de Agent. Todas as tarefas que utilizem este processo serão interrompidas; envie outra mensagem numa tarefa afetada para iniciar novamente um Agent.",
       "terminated": "O processo {{name}} foi parado",
       "terminateFailed": "Não foi possível parar este processo — poderá já ter terminado. A lista será atualizada na próxima amostra.",
+      "running": "Em execução",
+      "idle": "Inativo",
+      "shared": "Serviços partilhados",
+      "openSession": "Abrir tarefa",
+      "unavailable": "Tarefa indisponível",
+      "trend": "Picos em 5 min",
       "sessionDetail": "Tarefa: {{title}}",
       "processCount_many": "Árvore de processos: {{count}} processos"
     }
@@ -15468,6 +15512,7 @@
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15593,6 +15638,7 @@
       "keepMine": "Manter as minhas alterações",
       "saveFailed": "Não guardado",
       "unsavedTitle": "Alterações não guardadas",
+      "draftRestored": "Alterações não guardadas restauradas",
       "unsavedDescription": "Sair irá descartar estas alterações à memória.",
       "discard": "Descartar alterações",
       "continueEditing": "Continuar a editar"
@@ -16393,7 +16439,7 @@
           "member": "Membro",
           "guest": "Convidado",
           "companionOf": "Amigo de {{name}}",
-          "toolsHint": "Os membros podem utilizar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações concluídas.",
+          "toolsHint": "Os membros podem utilizar as ferramentas existentes e as informações privadas deste amigo. Os resultados são visíveis para todos. As regras de aprovação existentes continuam a aplicar-se. A revogação interrompe os pedidos ativos, mas não pode anular ações concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "ownerOnly": "Só o proprietário deste amigo pode alterar esta autorização.",
           "authorizeTitle": "Permitir que este grupo utilize as ferramentas e informações de {{name}}?",
           "makeAdmin": "Tornar administrador",
@@ -16504,12 +16550,12 @@
           "accessChatTitle": "Apenas a conversa de grupo",
           "accessChatHint": "Responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
           "accessToolsTitle": "Ferramentas e informações",
-          "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e as suas informações privadas. Os resultados são visíveis para todos os membros. As aprovações continuam a aplicar-se; revogar o acesso não permite anular ações já concluídas.",
+          "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e as suas informações privadas. Os resultados são visíveis para todos os membros. As aprovações continuam a aplicar-se; revogar o acesso não permite anular ações já concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "ownedMemberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
-          "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e as suas informações privadas. Os resultados são visíveis para todos os membros. As aprovações continuam a aplicar-se; revogar o acesso não permite anular ações já concluídas.",
+          "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e as suas informações privadas. Os resultados são visíveis para todos os membros. As aprovações continuam a aplicar-se; revogar o acesso não permite anular ações já concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "memberAccessNoneHint": "Apenas o proprietário pode pedir-lhe que responda aqui.",
           "memberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à memória nem às informações privadas do proprietário, nem a ferramentas.",
-          "memberAccessToolsHint": "Quando outros membros perguntam, pode usar as suas ferramentas existentes e as informações privadas do proprietário. Os resultados são visíveis para todos os membros. As regras de aprovação existentes continuam a aplicar-se.",
+          "memberAccessToolsHint": "Quando outros membros perguntam, pode usar as suas ferramentas existentes e as informações privadas do proprietário. Os resultados são visíveis para todos os membros. As regras de aprovação existentes continuam a aplicar-se. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "capabilitiesRow": "Ferramentas e acesso de {{name}}",
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
@@ -16585,23 +16631,23 @@
               "chatTitle": "Apenas conversa",
               "chatHint": "Responde utilizando a personalidade e as regras do amigo, bem como a instrução do grupo, sem chamar ferramentas nem ler ficheiros.",
               "readOnlyTitle": "Projeto associado só de leitura",
-              "readOnlyHint": "Pode ler e pesquisar ficheiros e documentos do projeto associado para responder com rigor. A escrita de ficheiros, os comandos que alteram dados e as ferramentas privadas estão bloqueados.",
+              "readOnlyHint": "Pode ler e pesquisar ficheiros e documentos do projeto associado para responder com rigor. A escrita de ficheiros, os comandos que alteram dados e as ferramentas privadas estão bloqueados. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
               "readOnlyNoProjectHint": "Ainda não existe nenhum projeto associado disponível. Escolha um projeto acima ou associe um projeto a este amigo; caso contrário, as respostas ficarão limitadas ao modo apenas conversa.",
               "autoTitle": "Até Aprovação automática",
-              "autoHint": "Pode utilizar as ferramentas de {{name}} dentro dos limites de Aprovação automática; as ações destrutivas continuam protegidas e o seu perfil privado mantém-se oculto.",
+              "autoHint": "Pode utilizar as ferramentas de {{name}} dentro dos limites de Aprovação automática; as ações destrutivas continuam protegidas e o seu perfil privado mantém-se oculto. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
               "sameAsOwnerTitle": "O mesmo acesso que eu",
-              "sameAsOwnerHint": "Os pedidos dos membros do grupo autorizados são executados com o nível de permissões próprio de {{name}}, tal como os seus próprios pedidos.",
+              "sameAsOwnerHint": "Os pedidos dos membros do grupo autorizados são executados com o nível de permissões próprio de {{name}}. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
               "sameAsOwnerWarning": "Aviso: os membros do grupo autorizados podem fazer com que {{name}} execute comandos ou edite ficheiros neste computador de acordo com o respetivo nível de permissões."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Permitir que os membros do grupo utilizem as ferramentas de {{name}}?",
-                "description": "Os membros do grupo poderão invocar as ferramentas de {{name}} dentro dos limites de Aprovação automática, e os resultados ficam visíveis para todo o grupo."
+                "description": "Os membros do grupo poderão invocar as ferramentas de {{name}} dentro dos limites de Aprovação automática, e os resultados ficam visíveis para todo o grupo. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros."
               },
               "same-as-owner": {
                 "title": "Dar aos membros do grupo o seu próprio nível de permissões?",
-                "description": "Os pedidos dos membros do grupo autorizados serão executados com o nível completo de permissões de {{name}} neste computador (incluindo ler/escrever ficheiros ou executar comandos sem voltar a pedir-lhe confirmação se {{name}} estiver em Acesso total)."
+                "description": "Os pedidos dos membros do grupo autorizados serão executados com o nível completo de permissões de {{name}} neste computador (incluindo ler/escrever ficheiros ou executar comandos sem voltar a pedir-lhe confirmação se {{name}} estiver em Acesso total). Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros."
               }
             },
             "idleLimit": {
@@ -18371,6 +18417,7 @@
           "allowOnce": "Permitir uma vez",
           "alwaysAllowForSession": "Permitir sempre nesta tarefa",
           "deny": "Recusar",
+          "permissionIncomplete": "O conteúdo completo desta ação não é apresentado aqui. Consulte-o e responda no Cindy.",
           "permissionTimeout": "Esgotou-se o tempo de espera pela autorização. O pedido de permissão foi recusado."
         },
         "run": {
@@ -19804,7 +19851,6 @@
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; o rascunho foi mantido.",
       "credentialSwitchApplied": "A mudança de fornecedor de modelos já está em vigor.",
       "credentialSwitchFailed": "A mudança de fornecedor de modelos falhou. Escolha novamente o modelo.",
-      "sharedAntigravityMemoryHint": "O Antigravity partilhado não acede automaticamente à memória local do projeto. Para a utilizar, mude para um modelo local compatível com a memória da Cindy.",
       "credentialSwitchKeptSettings": "A alteração não foi concluída. A tarefa continuará a usar as definições anteriores.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversa já utiliza {{used}} — cerca de {{pct}}% da capacidade de {{total}} do novo modelo",
@@ -20219,7 +20265,7 @@
       "setAsDefault": "Definir predefinição",
       "isolateOnDemand": "A pedido",
       "isolateNow": "De imediato",
-      "onDemandHint": "Comece já a conversar. Será criado um espaço separado quando a tarefa precisar do projeto.",
+      "onDemandHint": "Comece em modo só de leitura. Edições, compilações, testes, algumas consultas e ações no ambiente de trabalho podem exigir um espaço de trabalho.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora a ficar pronto. Recomendamos a criação a pedido.",
       "globalDefault": "Predefinição global",
@@ -21025,7 +21071,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
-    "worktreeCheckoutPending": "Checkout pendente. O ramo reservado {{branch}} será criado quando for feito o checkout do espaço de trabalho da tarefa. Até lá, as chamadas a extensões e o acesso externo são limitados. A ausência de uma ferramenta neste estado não permite diagnosticar a instalação da extensão, a autorização ou o estado do gateway.",
+    "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O ramo {{branch}} só será criado no checkout. O instantâneo só de leitura limita as chamadas a extensões e o acesso externo e bloqueia ações no ambiente de trabalho. Peça à Cindy para fazer o checkout e continuar aqui. A ausência de uma ferramenta não indica se a extensão está instalada e autorizada ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
@@ -23326,12 +23372,15 @@
           "automationMultiPrecheckTitle_many": "{{count}} automatizações foram bloqueadas por verificações prévias",
           "automationMultiPrecheckTitle_one": "{{count}} automatização foi bloqueada pela verificação prévia",
           "automationMultiPrecheckTitle_other": "{{count}} automatizações foram bloqueadas por verificações prévias",
+          "automationMultiModelAccessDeniedTitle_many": "{{count}} automatizações sem acesso ao modelo selecionado",
           "automationMultiModelUnavailableTitle_many": "{{count}} automatizações têm rotas de modelo indisponíveis",
           "automationMultiSessionRebuildTitle_many": "{{count}} automatizações precisam de reconstruir a tarefa",
           "automationMultiPluginEngineTitle_many": "{{count}} automatizações não podem ser executadas num motor de plug-in",
+          "automationMultiModelAccessDeniedTitle_one": "{{count}} automatização sem acesso ao modelo selecionado",
           "automationMultiModelUnavailableTitle_one": "{{count}} automatização tem uma rota de modelo indisponível",
           "automationMultiSessionRebuildTitle_one": "{{count}} automatização precisa de reconstruir a tarefa",
           "automationMultiPluginEngineTitle_one": "{{count}} automatização não pode ser executada num motor de plug-in",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} automatizações sem acesso ao modelo selecionado",
           "automationMultiModelUnavailableTitle_other": "{{count}} automatizações têm rotas de modelo indisponíveis",
           "automationMultiSessionRebuildTitle_other": "{{count}} automatizações precisam de reconstruir a tarefa",
           "automationMultiPluginEngineTitle_other": "{{count}} automatizações não podem ser executadas num motor de plug-in",
@@ -23354,12 +23403,15 @@
             "precheck_many": "{{count}} verificações prévias",
             "precheck_one": "{{count}} verificação prévia",
             "precheck_other": "{{count}} verificações prévias",
+            "modelAccessDenied_many": "{{count}} sem acesso ao modelo",
             "modelUnavailable_many": "{{count}} rotas de modelo",
             "sessionRebuild_many": "{{count}} reconstruções de tarefa",
             "pluginEngine_many": "{{count}} motores de plug-in",
+            "modelAccessDenied_one": "{{count}} sem acesso ao modelo",
             "modelUnavailable_one": "{{count}} rota de modelo",
             "sessionRebuild_one": "{{count}} reconstrução de tarefa",
             "pluginEngine_one": "{{count}} motor de plug-in",
+            "modelAccessDenied_other": "{{count}} sem acesso ao modelo",
             "modelUnavailable_other": "{{count}} rotas de modelo",
             "sessionRebuild_other": "{{count}} reconstruções de tarefa",
             "pluginEngine_other": "{{count}} motores de plug-in",
@@ -24031,6 +24083,17 @@
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
     "feishuUnavailable": "Os resultados ficam neste computador. Verifique a ligação do Feishu e a conversa associada.",
     "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",
+    "runNotification": {
+      "failed": "Notificação não enviada ({{channel}}). {{reason}}",
+      "unknown": "Entrega não confirmada ({{channel}}). Verifique a conversa.",
+      "feishu": "Feishu",
+      "wecom": "grupo do WeCom",
+      "NO_OWNER": "O bot ainda não tem destinatário. Envie-lhe primeiro uma mensagem no Feishu.",
+      "CONNECTION": "O bot não está ligado.",
+      "OFF": "As notificações do grupo estão desativadas ou falta o URL do bot.",
+      "FAILED": "Ocorreu um erro ao enviar.",
+      "code": "O pedido foi recusado ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Execução silenciosa. Nada foi enviado.",
       "boundConversation": "Conversa do Feishu associada a {{name}}",
@@ -24459,7 +24522,6 @@
         "silentRunTooltip": "Nas execuções silenciosas, por predefinição os resultados bem-sucedidos não geram notificação nem são enviados automaticamente para o Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. As falhas continuam a ser notificadas de acordo com as definições de notificação; o mesmo erro pode não voltar a ser notificado até ser resolvido.",
         "finishSendToFeishu": "Enviar para FeishuBot ao terminar",
         "finishSendToWecomGroup": "Enviar resultado para o grupo WeCom",
-        "hostChatNotifyPaused": "O serviço em segundo plano do Cindy ainda não envia mensagens do Feishu nem do WeCom. As automatizações continuam a ser executadas conforme o agendamento",
         "configWecomGroup": "Configurar notificações de grupo WeCom",
         "configFeishu": "Configurar FeishuBot",
         "finishSendToGroup": "Enviar para o grupo da Cindy",
@@ -25019,6 +25081,7 @@
       "urlUnavailable": "O endereço de receção não está disponível de momento.",
       "unsupportedFormat": "Esta versão não suporta o formato deste remetente.",
       "quotaNotifyTitle": "Limite de receções de Webhook atingido",
+      "skippedBacklog": "Estes eventos chegaram antes do fim da atualização e não foram executados.",
       "quotaExhausted": "As {{limit}} receções de Webhook de hoje esgotaram-se e são retomadas às {{time}}. Até lá, os eventos externos não acionam tarefas. As execuções agendadas e a utilização do modelo não são afetadas.",
       "signedOut": "Inicie sessão na sua conta Cindy para retomar a receção. As suas definições foram mantidas.",
       "serviceUnavailable": "A receção de Webhook não está disponível neste ambiente.",
@@ -25398,6 +25461,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "Envia problemas ou sugestões para a equipa do {{appName}}. O {{appName}} ajuda a organizar os detalhes e, após a tua confirmação, submete como Issue no GitHub.\n\nUtilização: /issue [descrição breve]",
       "instruction": "Gostaria de enviar feedback sobre {{appName}}. Ajuda-me a transformá-lo numa Issue clara no GitHub: determina se é um erro ou uma sugestão e pergunta apenas o que realmente falta — não sigas um questionário fixo. As sugestões comuns não precisam de uma lista de verificação de erros; ignora perguntas sobre Harness, modelo e esforço de raciocínio quando não forem relevantes. Por predefinição, resume ou generaliza as citações e os exemplos fornecidos pelo utilizador em vez de copiar informação que possa identificar uma pessoa, conversa ou contexto empresarial. As capturas de ecrã nesta conversa não são carregadas para o GitHub — nunca escrevas que foram anexadas capturas de ecrã; descreve antes o que mostravam. Com o meu consentimento, inclui resumos de diagnóstico expurgados; nunca incluas palavras-passe, tokens, endereços de e-mail, caminhos pessoais ou ficheiros não relacionados. Para pedidos de funcionalidades, descreve o caso de utilização visível e o pedido; não escrevas caminhos do repositório, planos de implementação ou listas de critérios de aceitação, a menos que eu peça. Quando a informação for suficiente, envia-a com a ferramenta submit_github_issue através de cindy_helper call_tool (category=feedback; podes executar list_tools primeiro para verificar os parâmetros; será apresentado um cartão de confirmação antes do envio). Não é necessário configurar um plugin ou uma conta GitHub: o bot oficial do Cindy é a opção predefinida e uma conta GitHub funcional aparece apenas como identidade opcional no cartão de confirmação. Após a criação, indica-me o número e a ligação da Issue, explica que o Cindy é de código aberto e oferece ajuda para reproduzir, corrigir, testar ou expandir a partir do código-fonte. Se o envio falhar, indica-me o motivo com honestidade.{{details}}",
       "detailsPrefix": "\nA minha descrição inicial: {{details}}"
     },
@@ -25784,6 +25848,8 @@
       "usageDiagnosisAgentDescription": "Isto cria uma nova tarefa e preenche a entrada com estatísticas e índices de transcrições. Não será enviada automaticamente.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Motor de plugin",
       "usageDiagnosisCancel": "Cancelar",
       "usageCurrentCount": "Versão atual, 30 dias",
       "usageTotalCount": "Últimos 30 dias",
@@ -26439,7 +26505,6 @@
       "schedulePluginEngineUnsupported": "Este dispositivo ainda não pode executar automatizações com um motor de plugin",
       "scheduleScriptCapabilityUnsupported": "Este dispositivo ainda não pode executar scripts de automatização que iniciem tarefas ou leiam definições",
       "schedulePluginAccountUnsupported": "Este dispositivo ainda não pode executar a automatização deste plugin",
-      "scheduleEventTriggerUnsupported": "Este dispositivo ainda não pode iniciar automatizações a partir de um webhook ou de uma alteração num PR",
       "scheduleLegacyRoutineUnsupported": "Este dispositivo ainda não pode executar rotinas de amigos de uma versão anterior",
       "schedulePluginNotReady": "O plugin que verifica esta automatização não estava pronto, por isso esta execução não começou",
       "hostProfileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",
