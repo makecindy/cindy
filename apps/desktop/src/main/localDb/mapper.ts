@@ -118,6 +118,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
 }
 
 export type SessionRowWithCount = SessionRow & {
+  preparedPreview?: string | null;
   archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
@@ -300,8 +301,9 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
     _count: { messages: row.messageCount },
-    preview:
-      row.listPreview
+    preview: row.preparedPreview !== undefined
+      ? row.preparedPreview
+      : row.listPreview
         ? finalizePlainPreview(row.listPreview, row.listPreviewRole)
         : row.latestMessageExtract != null
           ? finalizePlainPreview(row.latestMessageExtract, row.latestMessageRole)

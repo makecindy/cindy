@@ -674,7 +674,12 @@ export function formatAbnormalExitDiagnosis(
     `likely native crash, external kill, or main-process hang. ` +
     `A heartbeat gap alone cannot confirm a hang. Check this PID's logs after lastHeartbeatAt for ` +
     `"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ` +
-    evidenceHint
+    evidenceHint +
+    (platform === 'linux'
+      ? ' On reproduction, record the Electron main process waitpid status from its parent to distinguish an exit code ' +
+        'from SIGKILL or a crash signal. During a freeze, attach GDB to the live main PID in a test environment ' +
+        'and run "thread apply all bt", then detach. Attaching pauses the process. Redact stacks before sharing.'
+      : '')
   );
 }
 
