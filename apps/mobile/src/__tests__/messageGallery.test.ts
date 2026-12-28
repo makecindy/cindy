@@ -151,6 +151,8 @@ describe('message gallery', () => {
     })]);
     expect(lightboxImagesForPayload(unrelated, opened, 'pending', previous, false, true)).toEqual(previous);
     expect(lightboxImagesForPayload([], opened, 'pending', previous, false, true)).toEqual(previous);
+    expect(lightboxImagesForPayload([], opened, 'pending', previous, true, true)).toEqual([]);
+    expect(lightboxImagesForPayload([], opened, 'pending', previous, false, false)).toEqual([]);
     expect(lightboxImagesForPayload(unrelated, unrelated[0].payload, 'other', previous)).toEqual(unrelated);
   });
 

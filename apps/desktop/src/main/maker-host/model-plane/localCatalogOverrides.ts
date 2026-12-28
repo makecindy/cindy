@@ -51,6 +51,7 @@ export interface ModelCatalogOverrideFields {
   supportsStore?: boolean;
   supportsLongCacheRetention?: false;
   maxToolCallIdLength?: 64 | null;
+  thinkingTokenBudget?: number;
   status?: 'active' | 'preview' | 'deprecated';
 }
 
@@ -66,6 +67,7 @@ export type ModelCatalogPerAgentOverrideFields = Pick<
   | 'supportsLongCacheRetention'
   | 'supportsStore'
   | 'maxToolCallIdLength'
+  | 'thinkingTokenBudget'
 >;
 
 export interface ModelCatalogOverrideEntry {
@@ -139,7 +141,8 @@ function sanitizeFields(
       k !== 'supportsImageInput' &&
       k !== 'supportsLongCacheRetention' &&
       k !== 'supportsStore' &&
-      k !== 'maxToolCallIdLength'
+      k !== 'maxToolCallIdLength' &&
+      k !== 'thinkingTokenBudget'
     ) {
       return null;
     }
@@ -170,6 +173,10 @@ function sanitizeFields(
       case 'maxOutput':
         if (typeof v !== 'number' || !Number.isInteger(v) || v <= 0) return null;
         out[k] = v;
+        break;
+      case 'thinkingTokenBudget':
+        if (scope !== 'perAgent' || typeof v !== 'number' || !Number.isSafeInteger(v) || v <= 0) return null;
+        out.thinkingTokenBudget = v;
         break;
       case 'reasoningOverride':
         if (scope !== 'perAgent' || !isReasoningOverride(v)) return null;
@@ -247,7 +254,7 @@ function sanitizeEntry(raw: unknown): ModelCatalogOverrideEntry | null {
         if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'pi') return null;
         const sanitized = sanitizeFields(fields, 'perAgent');
         if (!sanitized) return null;
-        if (agent !== 'pi' && (sanitized.supportsLongCacheRetention !== undefined ||
+        if (agent !== 'pi' && (sanitized.thinkingTokenBudget !== undefined || sanitized.supportsLongCacheRetention !== undefined ||
           sanitized.supportsStore !== undefined || sanitized.maxToolCallIdLength !== undefined)) return null;
         perAgent[agent] = sanitized;
       }

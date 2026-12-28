@@ -2,7 +2,7 @@ import { prStatusKey, type PrIdentity, type PrStatusResult } from './sessionPrRe
 
 export type PrDetailKind = 'checks' | 'reviews';
 
-export type PrCheckState = 'failed' | 'running' | 'queued' | 'passed' | 'skipped';
+export type PrCheckState = 'failed' | 'cancelled' | 'timedOut' | 'running' | 'queued' | 'passed' | 'skipped';
 
 export interface PrCheckItem {
   id: string;
@@ -22,6 +22,7 @@ export interface PrReviewer {
 
 export interface PrDetails {
   checks: PrCheckItem[] | null;
+  supersededCheckCount?: number;
   reviewers: PrReviewer[] | null;
 }
 
@@ -65,13 +66,13 @@ export function prRepoUrl(ref: PrIdentity, value: unknown): string | undefined {
 }
 
 function checkState(state: string): PrCheckState {
+  if (state === 'CANCELLED') return 'cancelled';
+  if (state === 'TIMED_OUT') return 'timedOut';
   if (state === 'SUCCESS') return 'passed';
   if (state === 'NEUTRAL' || state === 'SKIPPED') return 'skipped';
   if (
     state === 'ERROR' ||
     state === 'FAILURE' ||
-    state === 'CANCELLED' ||
-    state === 'TIMED_OUT' ||
     state === 'ACTION_REQUIRED' ||
     state === 'STARTUP_FAILURE' ||
     state === 'STALE'
@@ -83,6 +84,8 @@ function checkState(state: string): PrCheckState {
 
 const CHECK_ORDER: Readonly<Record<PrCheckState, number>> = {
   failed: 0,
+  cancelled: 0,
+  timedOut: 0,
   running: 1,
   queued: 2,
   passed: 3,
@@ -166,8 +169,7 @@ export function supersededPrCheckRuns<Node extends PrCheckRunIdentity>(nodes: re
   return superseded;
 }
 
-export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] {
-  if (!Array.isArray(raw)) return [];
+function normalizeCheckRows(ref: PrIdentity, raw: unknown[]) {
   const items: PrCheckItem[] = [];
   const rows = raw.filter(isRow);
   const superseded = supersededPrCheckRuns(rows);
@@ -204,12 +206,30 @@ export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] 
       ...(url ? { url } : {}),
     });
   }
-  return items.sort(
+  items.sort(
     (a, b) =>
       CHECK_ORDER[a.state] - CHECK_ORDER[b.state] ||
       a.name.localeCompare(b.name, 'en') ||
       a.id.localeCompare(b.id, 'en'),
   );
+  const removed = items.length + superseded.size === raw.length ? superseded.size : 0;
+  return { checks: items, ...(removed ? { supersededCheckCount: removed } : {}) };
+}
+
+export function normalizePrChecks(ref: PrIdentity, raw: unknown): PrCheckItem[] {
+  return Array.isArray(raw) ? normalizeCheckRows(ref, raw).checks : [];
+}
+
+export function prCheckNotPassed(state: PrCheckState): boolean {
+  return state === 'failed' || state === 'cancelled' || state === 'timedOut';
+}
+
+export function prDetailCheckCounts(details: PrDetails | null | undefined, summary: OkPrStatus['checks']) {
+  if (!details?.checks?.length) return summary;
+  const rows = details.checks;
+  const covered = rows.length + (details.supersededCheckCount ?? 0);
+  if (summary && summary.total !== rows.length && summary.total !== covered) return summary;
+  return { total: rows.length, failed: rows.filter(check => prCheckNotPassed(check.state)).length };
 }
 
 export function normalizePrReviewers(raw: unknown): PrReviewer[] {
@@ -257,9 +277,8 @@ export async function readPrDetailRows(
 }
 
 export function normalizePrDetail(ref: PrIdentity, kind: PrDetailKind, rows: unknown[] | null): Partial<PrDetails> {
-  return kind === 'checks'
-    ? { checks: rows && normalizePrChecks(ref, rows) }
-    : { reviewers: rows && normalizePrReviewers(rows) };
+  if (kind === 'checks') return rows ? normalizeCheckRows(ref, rows) : { checks: null };
+  return { reviewers: rows && normalizePrReviewers(rows) };
 }
 
 export function hasPrDetails(details: PrDetails): boolean {

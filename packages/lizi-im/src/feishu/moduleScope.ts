@@ -10,6 +10,7 @@ export interface FeishuScopeOptions {
   log?: Logger;
   secretKeyPrefix?: string;
   ipc?: boolean;
+  directTopics?: () => boolean;
   guests?: boolean | ((chatId: string) => boolean);
   shouldAnnounceLifecycle?: () => boolean;
   redactRestErrors?: boolean;
@@ -22,6 +23,7 @@ export interface FeishuScope {
   scheduledTopicUpgrade: boolean;
   readonly secretKeyPrefix: string;
   readonly ipc: boolean;
+  directTopics?: () => boolean;
   guestsFor(chatId: string): boolean;
   readonly shouldAnnounceLifecycle?: () => boolean;
   readonly redactRestErrors?: boolean;
@@ -49,6 +51,7 @@ export function createFeishuScope(options: FeishuScopeOptions): FeishuScope {
         return false;
       }
     },
+    directTopics: options.directTopics,
     shouldAnnounceLifecycle: options.shouldAnnounceLifecycle,
     redactRestErrors: options.redactRestErrors,
     requestGuard: options.requestGuard,

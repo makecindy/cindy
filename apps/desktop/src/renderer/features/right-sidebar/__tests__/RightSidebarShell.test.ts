@@ -20,6 +20,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   getSessionDeviceId: () => undefined,
   useRemoteProjectSessions: () => [],
+  subscribeRemoteSessionRemoval: () => () => {},
 }));
 
 vi.mock('../lib/openSideChatTab', () => ({
@@ -37,6 +38,7 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 vi.mock('../plugins', () => ({}));
+vi.mock('../plugins/file-browser/FileBrowserBody', () => ({ FileBrowserBody: () => null }));
 
 const installedGhostsMock = vi.hoisted(() => ({ list: [] as unknown[] }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
@@ -1981,6 +1983,39 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBeNull();
   });
 
+  it('独立侧栏和弹出标签窗口仅为本机项目 PDF 显示目录并标记当前签', async () => {
+    await import('../plugins/file-browser');
+    tabsIpc.list.mockResolvedValue({
+      tabs: [
+        { id: 'east', kind: 'file-browser', state: { selectedFilePath: '东段/A.pdf' } },
+        { id: 'west', kind: 'file-browser', state: { selectedFilePath: '西段/A.pdf' } },
+      ],
+      activeTabId: 'west',
+    });
+    const local = { sessionId: 's1', workdir: '/project', remoteHostId: null, isMac: false };
+    const popped = { ...local, unifiedTopbar: true, hostedTabIds: new Set(['east', 'west']) };
+    const checkLocal = () => {
+      expect(screen.getByText('东段')).toBeTruthy();
+      expect(screen.getByText('西段').closest('[data-keep-tab-visible]')).toBeTruthy();
+    };
+    try {
+      const view = render(createElement(RightSidebarShell, local));
+      await screen.findAllByText('A.pdf');
+      checkLocal();
+      view.rerender(createElement(RightSidebarShell, popped));
+      checkLocal();
+      for (const origin of [{ remoteHostId: 'remote' }, { deviceLinkDeviceId: 'paired' }, { workdir: '' }]) {
+        view.rerender(createElement(RightSidebarShell, { ...popped, ...origin }));
+        expect(screen.getAllByText('A.pdf')).toHaveLength(2);
+        expect(screen.queryByText('西段')).toBeNull();
+        expect(view.container.querySelector('[data-keep-tab-visible]')).toBeNull();
+      }
+    } finally {
+      cleanup();
+      unregisterTabKind('file-browser');
+    }
+  });
+
   it('selects only hosted tabs when a popped-out window receives a reveal request', async () => {
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
@@ -2620,6 +2655,61 @@ describe('RightSidebarShell 全局页签跨任务存活', () => {
       Node.prototype.insertBefore = realInsertBefore;
       Node.prototype.appendChild = realAppendChild;
       browserWebviewPool.releaseAll();
+    }
+  });
+
+  it('skips idle pre-mounting for group-thread tabs and caps retained hidden thread mounts to three', async () => {
+    registerTabKind({
+      kind: 'group-thread',
+      menu: { kind: 'group-thread', labelKey: 'thread', icon: Globe, order: 3, enabled: true, hiddenFromMenu: true },
+      TabPillTitle: () => createElement('span', null, 'thread-pill'),
+      TabBody: LifecycleBody,
+      defaultState: () => ({}),
+    });
+    const idleCallbacks: Array<() => void> = [];
+    const realRequestIdle = (window as unknown as { requestIdleCallback?: unknown }).requestIdleCallback;
+    const realCancelIdle = (window as unknown as { cancelIdleCallback?: unknown }).cancelIdleCallback;
+    Object.defineProperty(window, 'requestIdleCallback', {
+      configurable: true,
+      value: (cb: () => void) => {
+        idleCallbacks.push(cb);
+        return idleCallbacks.length;
+      },
+    });
+    Object.defineProperty(window, 'cancelIdleCallback', {
+      configurable: true,
+      value: vi.fn(),
+    });
+    try {
+      stubTaskTabs({
+        'group-1': [
+          { id: 't1', kind: 'group-thread' },
+          { id: 't2', kind: 'group-thread' },
+          { id: 't3', kind: 'group-thread' },
+          { id: 't4', kind: 'group-thread' },
+        ],
+      });
+      render(renderShell('group-1'));
+      await waitFor(() => expect(mounted('t1')).toBe(1));
+      act(() => {
+        while (idleCallbacks.length > 0) idleCallbacks.shift()?.();
+      });
+      expect([mounted('t2'), mounted('t3'), mounted('t4')]).toEqual([0, 0, 0]);
+
+      await act(async () => { await setActiveTab('group-1', 't2'); });
+      await waitFor(() => expect(mounted('t2')).toBe(1));
+      await act(async () => { await setActiveTab('group-1', 't3'); });
+      await waitFor(() => expect(mounted('t3')).toBe(1));
+      expect(unmounted('t1')).toBe(0);
+
+      await act(async () => { await setActiveTab('group-1', 't4'); });
+      await waitFor(() => expect(mounted('t4')).toBe(1));
+      await waitFor(() => expect(unmounted('t1')).toBe(1));
+      expect([unmounted('t2'), unmounted('t3'), unmounted('t4')]).toEqual([0, 0, 0]);
+    } finally {
+      unregisterTabKind('group-thread');
+      Object.defineProperty(window, 'requestIdleCallback', { configurable: true, value: realRequestIdle });
+      Object.defineProperty(window, 'cancelIdleCallback', { configurable: true, value: realCancelIdle });
     }
   });
 });

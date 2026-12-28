@@ -1,11 +1,18 @@
 import { FORWARDED_REQUEST_RECEIPT, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, defusePluginEngineWireEnvelope } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_COMPOSER_QUOTES,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  delegatedReceiptRejected,
+  restoreAutoReviewSteerIntent,
+  type AutoReviewHistory,
+} from './autoReviewUserIntent.js';
+import { withAutoReviewUserReferences, type AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isUndispatchedRemoteInput } from '../remote-agent/controller/runClient.js';
-import { isSteerDeliveryUncertainError } from './steerDeliveryCore.js';
+import { isSteerDeliveryUncertainError, STEER_HANDOFF_PHASE, type SteerHandoffPhaseTracker } from './steerDeliveryCore.js';
 import { noteInteractionRouteSteer } from './interactionRouter.js';
 import { noteAppSteer } from './channelTurnSignal.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
@@ -67,9 +74,12 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     message: unknown,
     sendOpts?: unknown,
   ): Promise<void> => {
+    const handoffPhase = (sendOpts as { [STEER_HANDOFF_PHASE]?: SteerHandoffPhaseTracker } | undefined)?.[STEER_HANDOFF_PHASE];
+    if (handoffPhase) handoffPhase.transactionEntered = true;
     if (typeof sessionId !== 'string') throwIpcError('INVALID_PARAMS', 'sessionId required');
     await assertInputAllowed(sessionId);
     const so = (sendOpts ?? {}) as {
+      readonly [STEER_HANDOFF_PHASE]?: SteerHandoffPhaseTracker;
       messageUuid?: string;
       userName?: string;
       toolsDisabled?: boolean;
@@ -98,6 +108,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
       readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
       readonly [AUTO_REVIEW_USER_INTENT]?: string;
+      readonly [AUTO_REVIEW_COMPOSER_QUOTES]?: readonly AutoReviewQuotedMessage[];
       readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
       readonly [REPLY_QUOTE_SOURCE_CONTENT]?: string;
     };
@@ -143,7 +154,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         agentKind: sess.agentKind,
         error: messageText,
       });
-      throwIpcError('INTERNAL', messageText);
+      throwIpcError('INTERNAL', messageText, { cause: err });
     }
     log.debug('steer: normalized message', {
       sessionId,
@@ -162,15 +173,29 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     sess = readCurrentSteerSession();
     const authorizationSession = sess;
     const authorizationTurn = sess.getTurnGeneration();
-    const restoredSteerIntent = await restoreAutoReviewSteerIntent(
+    let continuationHistory: AutoReviewHistory | undefined;
+    let restoredSteerIntent = await restoreAutoReviewSteerIntent(
       typeof normalized === 'string' ? normalized : normalized.content,
       so,
-      () => readAutoReviewHistory(sessionId),
+      async () => {
+        const history = await readAutoReviewHistory(sessionId);
+        continuationHistory = history;
+        return history;
+      },
       sessionId,
     );
+    const rejectTaskReceiptContinuation = so[AUTO_REVIEW_DELEGATED_CONTINUATION] === true
+      && continuationHistory !== undefined
+      && delegatedReceiptRejected(continuationHistory, so[FORWARDED_REQUEST_RECEIPT], sessionId);
     sess = readCurrentSteerSession();
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
       throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while restoring authorization`);
+    }
+    const composerQuotes = so[AUTO_REVIEW_COMPOSER_QUOTES];
+    if (restoredSteerIntent !== undefined && composerQuotes?.length && !rejectTaskReceiptContinuation) {
+      restoredSteerIntent = withAutoReviewUserReferences(restoredSteerIntent, {
+        quotedMessages: composerQuotes,
+      });
     }
     const hasSteerSource = Boolean(
       so.sourceOrigin || so[FORWARDED_REQUEST_RECEIPT] || so.sourcePlugin || so.sharedTaskAuthor,
@@ -303,6 +328,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
       const guarded = so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text;
+      if (handoffPhase) handoffPhase.engineHandoffEntered = true;
       await sess.steer(steerPayload as never, {
         onProviderDispatch: () => { awaitingSteerAck = true; },
         ...(guarded ? {
@@ -320,7 +346,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
         [SUPERSEDE_ASYNC_QUESTIONS]: so[SUPERSEDE_ASYNC_QUESTIONS],
         [AUTO_REVIEW_SOURCE_CONTENT]: so[AUTO_REVIEW_SOURCE_CONTENT],
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION],
+        ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !rejectTaskReceiptContinuation && restoredSteerIntent !== ''
+          ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION] }
+          : {}),
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
       awaitingSteerAck = false;
@@ -348,7 +376,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
           agentKind: sess.agentKind,
           error: messageText,
         });
-        throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
+        throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`, { cause: err });
       }
       log.warn('steer: delivery failed', {
         sessionId,
@@ -358,7 +386,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large') {
         throw err;
       }
-      throwIpcError('INTERNAL', messageText);
+      throwIpcError('INTERNAL', messageText, { cause: err });
     }
   };
   return steerToAgentAccepted;

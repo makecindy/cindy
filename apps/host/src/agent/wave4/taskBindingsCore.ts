@@ -39,6 +39,22 @@ export interface TaskBindings {
   movable: boolean;
 }
 
+export interface GoalBeforeStop {
+  status: 'active' | 'usageLimited';
+  objective: string;
+  startedAt: number;
+}
+
+export function validGoalBeforeStop(value: unknown): value is GoalBeforeStop {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const goal = value as Record<string, unknown>;
+  return Object.keys(goal).every(key => key === 'status' || key === 'objective' || key === 'startedAt') &&
+    (goal.status === 'active' || goal.status === 'usageLimited') &&
+    typeof goal.objective === 'string' && goal.objective.length > 0 && goal.objective.length <= 100_000 &&
+    !goal.objective.includes('\0') &&
+    Number.isSafeInteger(goal.startedAt) && (goal.startedAt as number) >= 0;
+}
+
 function conflict(): never { throw new Error('MIGRATION_ID_CONFLICT'); }
 
 const validName = (name: unknown) => typeof name === 'string' && name.length <= 1024 && !name.includes('\0');
@@ -54,7 +70,9 @@ function skipRefused(error: unknown, check: () => void) {
   if (!refusedBinding(error)) throw error;
 }
 
-export async function readTaskBindings(db: DbClient, sessionId: string, check: () => void): Promise<TaskBindings> {
+export async function readTaskBindings(
+  db: DbClient, sessionId: string, check: () => void, goalBeforeStop?: GoalBeforeStop,
+): Promise<TaskBindings> {
   check();
   const rows = await db.drizzle.select().from(schedules)
     .where(and(eq(schedules.targetSessionId, sessionId), inArray(schedules.status, ['active', 'paused'])))
@@ -70,7 +88,13 @@ export async function readTaskBindings(db: DbClient, sessionId: string, check: (
   if (!links) conflict();
   const bound = rows.slice(0, MAX_MOVED_SCHEDULES).map(scheduleToCamel);
   const live = goal && !TERMINAL_GOAL_STATUSES.has(goal.status) ? goal : null;
-  const { bundle, basis } = packMoveBindings(bound, live ? [{ sessionId, goal: live }] : []);
+  const { bundle, basis } = packMoveBindings(
+    bound,
+    live ? [{ sessionId, goal: live }] : [],
+    live && goalBeforeStop && live.status === 'paused' && live.lastReason === 'paused: stopped by user' &&
+      live.objective === goalBeforeStop.objective && live.startedAt === goalBeforeStop.startedAt
+      ? () => goalBeforeStop.status : undefined,
+  );
   const shown = bound.flatMap(schedule => {
     const binding = scheduleMoveBinding(schedule);
     return binding ? [binding] : [];

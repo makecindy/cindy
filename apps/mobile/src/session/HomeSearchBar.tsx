@@ -1,4 +1,5 @@
 import { LoaderCircle, Search, SlidersHorizontal, X } from "lucide-react-native";
+import { useContext, useEffect, useRef, type ComponentRef } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
@@ -9,6 +10,7 @@ import {
   NativePullDownMenu,
   type NativePullDownAction,
 } from "@/platform/chrome";
+import { HomePopupsDismissedContext } from "@/session/homePopupState";
 import { useTheme, useThemedStyles, type ThemeColors } from "@/theme";
 import {
   fontWeight,
@@ -58,6 +60,9 @@ export function HomeSearchBar({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const reduceMotion = useReduceMotionEnabled();
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
+  const dismissed = useContext(HomePopupsDismissedContext);
+  useEffect(() => { if (dismissed) input.current?.blur(); }, [dismissed]);
   const trimmed = query.trim();
   const nativeFilter = Boolean(filterActions && onFilterAction);
   const filterButton = (
@@ -106,6 +111,7 @@ export function HomeSearchBar({
           />
         )}
         <TextInput
+          ref={input}
           accessibilityLabel={t("devices.list.search.placeholder")}
           autoCapitalize="none"
           autoCorrect={false}

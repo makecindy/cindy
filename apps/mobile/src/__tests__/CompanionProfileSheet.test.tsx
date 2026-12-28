@@ -26,6 +26,7 @@ vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: () => n
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: () => null }));
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
+vi.mock('@/session/CompanionChannelTasks', () => ({ CompanionChannelTasks: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
 vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeView: (p: any) => { h.view = p; return p.models; } }));
@@ -81,7 +82,7 @@ vi.mock('@/session/CompanionImportSheet', async () => {
 });
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: (v: string) => JSON.parse(v || '[]'), CompanionModelChain: (p: any) => { h.model = p; if (!p.single) h.primary = p; return null; }, CompanionModelPicker: (p: any) => { h.picker = p; return null; } }));
 vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
-import { CompanionProfileSheet, CompanionCreateSheet } from '@/session/CompanionProfileSheet';
+import { CompanionProfileSheet, CompanionCreateSheet, clearCompanionProfileCache } from '@/session/CompanionProfileSheet';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const resource = { ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, display: { title: 'Cindy' }, links: [], revision: 'v1' };
 const panel = { id: 'profile', values: { name: 'Cindy' }, action: { id: 'grant', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] } };
@@ -931,4 +932,486 @@ it('reads a fresh action after a saved sub-editor is closed and reopened', async
   await act(async () => h.view.onSubmit(h.view.panel));
   expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['skill-save', 'grant-2']);
   setMobileAuthOwner(null);
+});
+
+it('keeps an active skill draft when a cached editor background refresh arrives', async () => {
+  setMobileAuthOwner('profile-stale-load-owner', 'global');
+  clearCompanionProfileCache();
+  try {
+    const skillId = 'settings:bot/skills/learned';
+    const skillRef = { ...resource.ref, id: skillId };
+    const makeSkill = (revision: string, body: string) => ({
+      resource: { ...resource, ref: skillRef, revision, display: { title: 'Learned' } },
+      panels: [
+        { id: 'skill', values: { body }, action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Content', kind: 'multiline' }] } },
+        { id: 'remove', values: {}, action: { id: 'skill-remove', label: 'Delete', confirmation: { title: 'Delete' } } },
+      ],
+    });
+    await render();
+    h.read.mockResolvedValueOnce(makeSkill('v1', 'Original'));
+    await act(async () => h.view.onEditor(skillId));
+    expect(h.view.values.body).toBe('Original');
+    await act(async () => h.view.onOpen('home'));
+
+    let resolveSame!: (value: unknown) => void;
+    h.read.mockImplementationOnce(() => new Promise(resolve => { resolveSame = resolve; }));
+    await act(async () => h.view.onEditor(skillId));
+    expect(h.view.loading).toBe(false);
+    expect(h.view.values.body).toBe('Original');
+    await act(async () => h.view.onChange({ body: 'Local skill edit' }));
+    await act(async () => resolveSame(makeSkill('v1', 'Original')));
+    expect(h.view.values.body).toBe('Local skill edit');
+    expect(h.view.dirty).toBe(true);
+    expect(h.view.conflict).toBe(false);
+
+    await act(async () => h.view.onOpen('home'));
+    let resolveChanged!: (value: unknown) => void;
+    h.read.mockImplementationOnce(() => new Promise(resolve => { resolveChanged = resolve; }));
+    await act(async () => h.view.onEditor(skillId));
+    await act(async () => h.view.onChange({ body: 'Another local edit' }));
+    await act(async () => resolveChanged(makeSkill('v2', 'Desktop edit')));
+    expect(h.view.values.body).toBe('Another local edit');
+    expect(h.view.dirty).toBe(true);
+    expect(h.view.conflict).toBe(true);
+
+    const { Alert } = await import('react-native');
+    await act(async () => h.view.onDiscard(true));
+    const discard = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!.find(button => button.style === 'destructive')!;
+    await act(async () => discard.onPress!());
+    expect(h.view.values.body).toBe('Desktop edit');
+    expect(h.view.dirty).toBe(false);
+    expect(h.view.conflict).toBe(false);
+  } finally {
+    clearCompanionProfileCache();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('updates an untouched cached editor when background refresh arrives first and uses it as the edit baseline', async () => {
+  setMobileAuthOwner('profile-stale-load-owner', 'global');
+  clearCompanionProfileCache();
+  try {
+    const skillId = 'settings:bot/skills/learned';
+    const skillRef = { ...resource.ref, id: skillId };
+    const makeSkill = (revision: string, body: string) => ({
+      resource: { ...resource, ref: skillRef, revision, display: { title: 'Learned' } },
+      panels: [
+        { id: 'skill', values: { body }, action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Content', kind: 'multiline' }] } },
+      ],
+    });
+    await render();
+    h.read.mockResolvedValueOnce(makeSkill('v1', 'Original'));
+    await act(async () => h.view.onEditor(skillId));
+    await act(async () => h.view.onOpen('home'));
+
+    let resolveRefresh!: (value: unknown) => void;
+    h.read.mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+    await act(async () => h.view.onEditor(skillId));
+    expect(h.view.values.body).toBe('Original');
+
+    await act(async () => resolveRefresh(makeSkill('v2', 'Remote v2')));
+    expect(h.view.values.body).toBe('Remote v2');
+    expect(h.view.dirty).toBe(false);
+    expect(h.view.conflict).toBe(false);
+
+    await act(async () => h.view.onChange({ body: 'Remote v2 edited' }));
+    expect(h.view.dirty).toBe(true);
+    h.read.mockResolvedValueOnce(makeSkill('v3', 'Remote v2 edited'));
+    await act(async () => h.view.onSubmit(h.view.panel));
+    expect(h.invoke.mock.calls[0][2]).toMatchObject({
+      actionId: 'skill-save',
+      input: { body: 'Remote v2 edited' },
+    });
+  } finally {
+    clearCompanionProfileCache();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('ignores a late avatar editor load after returning to edit profile fields', async () => {
+  setMobileAuthOwner('profile-stale-load-owner', 'global');
+  clearCompanionProfileCache();
+  try {
+    const richProfile = {
+      id: 'profile',
+      values: { name: 'Cindy', bio: 'Helper', persona: 'Kind' },
+      action: {
+        id: 'profile-save',
+        label: 'Save',
+        fields: [
+          { id: 'name', label: 'Name', kind: 'text' },
+          { id: 'bio', label: 'Bio', kind: 'text' },
+          { id: 'persona', label: 'Persona', kind: 'multiline' },
+        ],
+      },
+    };
+    const avatarEntry = { id: 'avatar', values: {}, entries: [{ id: 'avatar', title: 'Avatar', resourceId: 'settings:bot/avatar' }] };
+    const avatarData = {
+      resource: { ...resource, ref: { ...resource.ref, id: 'settings:bot/avatar' }, revision: 'a1', display: { title: 'Avatar' } },
+      panels: [{ id: 'avatar', values: { avatarImageBase64: 'cG9ydHJhaXQ=' }, action: { id: 'avatar-save', label: 'Save', fields: [{ id: 'avatarImageBase64', label: 'Avatar', kind: 'text' }] } }],
+    };
+    let resolveAvatar!: (value: unknown) => void;
+    let avatarCalls = 0;
+    h.read.mockImplementation((_invoke: unknown, _device: string, target: { id: string }) => {
+      if (target.id === 'settings:bot/avatar') {
+        avatarCalls += 1;
+        if (avatarCalls === 1) return new Promise(resolve => { resolveAvatar = resolve; });
+        return new Promise(() => undefined);
+      }
+      return Promise.resolve({ resource, panels: [richProfile, avatarEntry] });
+    });
+
+    await render();
+    await act(async () => h.view.onOpen('profile'));
+    await act(async () => h.view.onOpen('avatar'));
+    expect(h.view.page).toBe('editor');
+    await act(async () => h.view.onBack());
+    await act(async () => h.view.onOpen('profile'));
+    expect(h.view.loading).toBe(false);
+    await act(async () => h.view.onChange({ name: 'Cindy Renamed', bio: 'Helper', persona: 'Kind' }));
+    await act(async () => resolveAvatar(avatarData));
+
+    expect(h.view.page).toBe('profile');
+    expect(h.view.values).toEqual({ name: 'Cindy Renamed', bio: 'Helper', persona: 'Kind' });
+    expect(h.view.dirty).toBe(true);
+    expect(h.view.error).toBe(false);
+    await act(async () => h.view.onSubmit(h.view.panel));
+    expect(h.invoke.mock.calls[0][2].input).toEqual({ name: 'Cindy Renamed' });
+
+    await act(async () => h.view.onOpen('avatar'));
+    expect(h.view.page).toBe('editor');
+    expect(h.view.loading).toBe(false);
+    expect(h.view.values.avatarImageBase64).toBe('cG9ydHJhaXQ=');
+  } finally {
+    clearCompanionProfileCache();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('ignores late editor errors and prevents an older abandoned editor request from overwriting newer cache', async () => {
+  setMobileAuthOwner('profile-stale-load-owner', 'global');
+  clearCompanionProfileCache();
+  try {
+    const skillId = 'settings:bot/skills/learned';
+    const makeSkill = (revision: string, body: string) => ({
+      resource: { ...resource, ref: { ...resource.ref, id: skillId }, revision, display: { title: 'Learned' } },
+      panels: [{ id: 'skill', values: { body }, action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Content', kind: 'multiline' }] } }],
+    });
+    await render();
+
+    let rejectFirst!: (reason: unknown) => void;
+    h.read.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }));
+    await act(async () => h.view.onEditor(skillId));
+    await act(async () => h.view.onBack());
+    await act(async () => h.view.onOpen('profile'));
+    await act(async () => rejectFirst(new Error('network')));
+    expect(h.view.page).toBe('profile');
+    expect(h.view.error).toBe(false);
+
+    let resolveOlder!: (value: unknown) => void;
+    h.read.mockImplementationOnce(() => new Promise(resolve => { resolveOlder = resolve; }));
+    await act(async () => h.view.onEditor(skillId));
+    await act(async () => h.view.onBack());
+    h.read.mockResolvedValueOnce(makeSkill('v2', 'Newer body'));
+    await act(async () => h.view.onEditor(skillId));
+    expect(h.view.values.body).toBe('Newer body');
+
+    await act(async () => resolveOlder(makeSkill('v1', 'Stale body')));
+    expect(h.view.values.body).toBe('Newer body');
+    await act(async () => h.view.onOpen('home'));
+    h.read.mockImplementationOnce(() => new Promise(() => undefined));
+    await act(async () => h.view.onEditor(skillId));
+    expect(h.view.values.body).toBe('Newer body');
+  } finally {
+    clearCompanionProfileCache();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('keeps a dirty cached profile draft on background refresh and flags remote changes', async () => {
+  setMobileAuthOwner('profile-stale-load-owner', 'global');
+  clearCompanionProfileCache();
+  try {
+    const makeRoot = (revision: string, name: string) => ({
+      resource: { ...resource, revision },
+      panels: [{ ...panel, values: { name } }],
+    });
+    h.read.mockResolvedValueOnce(makeRoot('v1', 'Cindy'));
+    await render();
+    await act(async () => root!.unmount());
+    root = undefined;
+
+    let resolveRefresh!: (value: unknown) => void;
+    h.read.mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+    await render();
+    await act(async () => h.view.onOpen('profile'));
+    expect(h.view.values.name).toBe('Cindy');
+    await act(async () => h.view.onChange({ name: 'Local profile edit' }));
+
+    await act(async () => resolveRefresh(makeRoot('v2', 'Desktop profile edit')));
+    expect(h.view.values.name).toBe('Local profile edit');
+    expect(h.view.dirty).toBe(true);
+    expect(h.view.conflict).toBe(true);
+  } finally {
+    clearCompanionProfileCache();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('keeps the delete keepLocalProject toggle when a late skill editor load arrives', async () => {
+  setMobileAuthOwner('profile-stale-load-owner', 'global');
+  clearCompanionProfileCache();
+  try {
+    const deletePanel = {
+      id: 'delete',
+      values: { keepLocalProject: false },
+      action: {
+        id: 'delete-grant',
+        label: 'Delete',
+        tone: 'destructive',
+        fields: [{ id: 'keepLocalProject', label: 'Keep local project', kind: 'toggle' }],
+        confirmation: { title: 'Delete buddy' },
+      },
+    };
+    const skillId = 'settings:bot/skills/learned';
+    const skillData = {
+      resource: { ...resource, ref: { ...resource.ref, id: skillId }, revision: 's1', display: { title: 'Learned' } },
+      panels: [{ id: 'skill', values: { body: 'Skill body' }, action: { id: 'skill-save', label: 'Save', fields: [{ id: 'body', label: 'Content', kind: 'multiline' }] } }],
+    };
+    let resolveSkill!: (value: unknown) => void;
+    h.read.mockImplementation((_invoke: unknown, _device: string, target: { id: string }) => {
+      if (target.id === skillId) {
+        return new Promise(resolve => { resolveSkill = resolve; });
+      }
+      return Promise.resolve({ resource, panels: [panel, deletePanel] });
+    });
+
+    await render();
+    await act(async () => h.view.onEditor(skillId));
+    await act(async () => h.view.onBack());
+    expect(h.view.page).toBe('home');
+    await act(async () => h.view.onConfirm(deletePanel));
+    await act(async () => h.view.onChange({ keepLocalProject: true }));
+    expect(h.view.values.keepLocalProject).toBe(true);
+
+    await act(async () => resolveSkill(skillData));
+    expect(h.view.confirmation?.id).toBe('delete');
+    expect(h.view.values.keepLocalProject).toBe(true);
+
+    h.invoke.mockResolvedValueOnce({ effects: [{ kind: 'toast', message: 'Buddy deleted' }] });
+    await act(async () => h.view.onSubmit(deletePanel, true));
+    expect(h.invoke.mock.calls[0][2]).toMatchObject({
+      actionId: 'delete-grant',
+      input: { keepLocalProject: true },
+    });
+  } finally {
+    clearCompanionProfileCache();
+    setMobileAuthOwner(null);
+  }
+});
+
+it('keeps the saved value when a home read issued before saving lands afterwards', async () => {
+  await render();
+  const finishOlder = deferRead();
+  await reconnect();
+  h.read.mockImplementationOnce(never);
+  await saveProfileName('Nova');
+  await finishOlder(profileAt('v1', 'Cindy', 'grant'));
+  expect(h.view.name).toBe('Nova'); expect(h.view.values.name).toBe('Nova');
+  expect(h.view.dirty).toBe(false); expect(h.view.conflict).toBe(false);
+});
+
+it('keeps the saved sub-editor value when the background read of a cached editor lands after saving', async () => {
+  setMobileAuthOwner('saved-cached-editor-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onBack());
+  const finishOlder = deferRead();
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast); h.read.mockImplementation(never);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await finishOlder(editorAt(learnedId, [skillForm]));
+  expect(h.view.values.body).toBe('Edited'); expect(h.view.dirty).toBe(false); expect(h.view.conflict).toBe(false);
+  await act(async () => h.view.onBack());
+  await act(async () => h.view.onEditor(learnedId));
+  expect(h.view.values.body).toBe('Edited');
+  setMobileAuthOwner(null);
+});
+
+it.each([
+  ['the value that was just saved', 'Edited', false],
+  ['a different value from the computer', 'Desktop edit', true],
+])('keeps a new sub-editor draft when the follow-up read returns %s', async (_case, remote, conflict) => {
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  const finish = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onChange({ body: 'Edited twice' }));
+  await finish(editorAt(learnedId, [{ ...skillForm, values: { body: remote } }], 'v2'));
+  expect(h.view.values.body).toBe('Edited twice'); expect(h.view.dirty).toBe(true); expect(h.view.conflict).toBe(conflict);
+});
+
+it('does not show the first saved value when its read lands after a second save', async () => {
+  await render();
+  const finishFirst = deferRead();
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  h.read.mockResolvedValueOnce(profileAt('v2', 'Nova', 'grant-2')).mockImplementation(never);
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await finishFirst(profileAt('v2', 'Nova', 'grant-2'));
+  expect(h.view.name).toBe('Nova 2'); expect(h.view.values.name).toBe('Nova 2');
+  expect(h.view.dirty).toBe(false); expect(h.view.conflict).toBe(false);
+});
+
+it('takes untouched fields from the follow-up read while keeping the new draft', async () => {
+  const about = (revision: string, name: string, bio: string) => ({
+    resource: { ...resource, revision },
+    panels: [{ ...panel, values: { name, bio }, action: { ...panel.action, fields: [...panel.action.fields, { id: 'bio', label: 'Bio', kind: 'text' }] } }],
+  });
+  h.read.mockResolvedValueOnce(about('v1', 'Cindy', 'Helper'));
+  await render();
+  await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova', bio: 'Helper' }));
+  h.invoke.mockResolvedValue(savedToast);
+  const finish = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onChange({ name: 'Nova 2', bio: 'Helper' }));
+  await finish(about('v2', 'Nova', 'Desktop bio'));
+  expect(h.view.values).toEqual({ name: 'Nova 2', bio: 'Desktop bio' }); expect(h.view.conflict).toBe(false);
+  h.read.mockResolvedValue(about('v2', 'Nova', 'Desktop bio'));
+  await act(async () => h.view.onRetry());
+  expect(h.view.conflict).toBe(false); expect(h.view.dirty).toBe(true);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls[1][2].input).toEqual({ name: 'Nova 2' });
+});
+
+it('does not let a home read issued during a sub-editor write replace the saved cache', async () => {
+  setMobileAuthOwner('during-write-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(editorAt(learnedId, [skillForm]));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  let accept!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+  await act(async () => { void h.view.onSubmit(h.view.panel); });
+  const finishHome = deferRead();
+  await reconnect();
+  h.read.mockImplementation(never);
+  await act(async () => accept(savedToast));
+  await finishHome(profileAt('v1', 'Cindy', 'grant'));
+  await act(async () => h.view.onClose());
+  await act(async () => root!.unmount()); root = undefined;
+  await render(); await act(async () => h.view.onOpen('profile'));
+  await act(async () => h.view.onChange({ name: 'Nova' }));
+  h.read.mockResolvedValue(profileAt('v2', 'Cindy', 'grant-2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.panel));
+  expect(h.invoke.mock.calls.map(call => call[2].actionId)).toEqual(['skill-save', 'grant-2']);
+  setMobileAuthOwner(null);
+});
+
+const skillWith = (body: string, grant: string, revision = 'v1', disabled = false) => editorAt(learnedId, [
+  { ...skillForm, values: { body }, action: { ...skillForm.action, disabled } },
+  { ...skillRemove, action: { ...skillRemove.action, id: grant, confirmation: { title: 'Delete Skill' } } },
+], revision);
+const removePanel = () => h.view.editor.panels.find((item: { id: string }) => item.id === 'remove');
+const sentActions = () => h.invoke.mock.calls.map(call => call[2].actionId);
+async function confirmRemovalBehindSave() {
+  await render();
+  h.read.mockResolvedValueOnce(skillWith('Original', 'remove-1'));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onChange({ body: 'Edited' }));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  const finish = deferRead();
+  await act(async () => h.view.onSubmit(h.view.panel));
+  await act(async () => h.view.onConfirm(removePanel()));
+  return finish;
+}
+
+it('does not delete a skill that changed while its removal was being confirmed after a save', async () => {
+  const finish = await confirmRemovalBehindSave();
+  await finish(skillWith('Desktop edit', 'remove-2', 'v2'));
+  h.read.mockResolvedValue(skillWith('Desktop edit', 'remove-3', 'v2'));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['skill-save']);
+  expect(h.view.confirmation).toBeNull(); expect(h.view.conflict).toBe(true); expect(h.view.busy).toBe(false);
+});
+
+it('does not delete a skill that changed behind the confirmation of a cached editor', async () => {
+  setMobileAuthOwner('cached-removal-owner', 'global');
+  await render();
+  h.read.mockResolvedValueOnce(skillWith('Original', 'remove-1'));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onBack());
+  const finish = deferRead();
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onConfirm(removePanel()));
+  await finish(skillWith('Desktop edit', 'remove-2', 'v2'));
+  h.read.mockResolvedValue(skillWith('Desktop edit', 'remove-3', 'v2'));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual([]);
+  expect(h.view.confirmation).toBeNull(); expect(h.view.conflict).toBe(true);
+  setMobileAuthOwner(null);
+});
+
+it('deletes an unchanged skill with the authorization read at confirmation time', async () => {
+  const finish = await confirmRemovalBehindSave();
+  await finish(skillWith('Edited', 'remove-2', 'v2'));
+  h.read.mockResolvedValue(skillWith('Edited', 'remove-3', 'v2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['skill-save', 'remove-3']);
+  expect(h.view.conflict).toBe(false);
+});
+
+it('sends no removal when the confirmation is canceled after the skill changed', async () => {
+  const finish = await confirmRemovalBehindSave();
+  await finish(skillWith('Desktop edit', 'remove-2', 'v2'));
+  await act(async () => h.view.onConfirm(null));
+  expect(h.view.confirmation).toBeNull(); expect(sentActions()).toEqual(['skill-save']);
+  expect(h.view.values.body).toBe('Desktop edit');
+  h.read.mockResolvedValue(skillWith('Desktop edit', 'remove-3', 'v2'));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onConfirm(removePanel()));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['skill-save', 'remove-3']);
+});
+
+it('deletes an unchanged skill whose edit form is disabled', async () => {
+  await render();
+  h.read.mockResolvedValue(skillWith('Original', 'remove-1', 'v1', true));
+  await act(async () => h.view.onEditor(learnedId));
+  h.invoke.mockResolvedValueOnce(savedToast);
+  await act(async () => h.view.onConfirm(removePanel()));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual(['remove-1']); expect(h.view.conflict).toBe(false);
+});
+
+it('does not delete a previewed skill whose content changed outside its visible fields', async () => {
+  const preview = (revision: string) => editorAt(learnedId, [
+    { id: 'capability', text: 'Preview', values: { enabled: true }, action: { id: 'capability-save', label: 'Save', fields: [{ id: 'enabled', label: 'Use', kind: 'toggle' }] } },
+    { ...skillRemove, action: { ...skillRemove.action, confirmation: { title: 'Delete Skill' } } },
+  ], revision);
+  await render();
+  h.read.mockResolvedValueOnce(preview('v1'));
+  await act(async () => h.view.onEditor(learnedId));
+  await act(async () => h.view.onConfirm(removePanel()));
+  h.read.mockResolvedValue(preview('v2'));
+  await act(async () => h.view.onSubmit(h.view.confirmation, true));
+  expect(sentActions()).toEqual([]); expect(h.view.conflict).toBe(true);
+});
+
+it('flags a draft when the follow-up read still returns the value from before the save', async () => {
+  await render();
+  const finish = deferRead();
+  await saveProfileName('Nova');
+  await act(async () => h.view.onChange({ name: 'Nova 2' }));
+  await finish(profileAt('v1', 'Cindy', 'grant-2'));
+  expect(h.view.values.name).toBe('Nova 2'); expect(h.view.dirty).toBe(true); expect(h.view.conflict).toBe(true);
 });

@@ -18,6 +18,13 @@ import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from './utils/re
 export const AWAY_GUARD_IMAGE_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const AWAY_GUARD_IMAGE_MAX_PIXELS = 40_000_000;
 const AWAY_GUARD_IMAGE_MAX_SIDE = 8192;
+const AWAY_GUARD_COVER_MAX_URL_LENGTH = 2 * 1024 * 1024 - 4096;
+const AWAY_GUARD_COVER_SHRINK_STEPS = [
+  { side: 3840, quality: 80 },
+  { side: 2560, quality: 75 },
+  { side: 1920, quality: 70 },
+  { side: 1280, quality: 60 },
+] as const;
 const AWAY_GUARD_IMAGE_DIR = 'away-guard';
 let validatedImage: { digest: string; dataUrl: string } | null = null;
 
@@ -27,6 +34,26 @@ function awayGuardImagePath(): string {
     AWAY_GUARD_IMAGE_DIR,
     AWAY_GUARD_CUSTOM_IMAGE_FILE,
   );
+}
+
+const coverDataUrl = (bytes: Buffer): string => `data:image/webp;base64,${bytes.toString('base64')}`;
+
+const fitsCoverPage = (dataUrl: string): boolean =>
+  dataUrl.length <= AWAY_GUARD_COVER_MAX_URL_LENGTH &&
+  encodeURIComponent(dataUrl).length <= AWAY_GUARD_COVER_MAX_URL_LENGTH;
+
+async function prepareCoverImage(source: Buffer): Promise<Buffer> {
+  const prepared = await prepareWallpaperImage(source);
+  if (fitsCoverPage(coverDataUrl(prepared))) return prepared;
+  for (const { side, quality } of AWAY_GUARD_COVER_SHRINK_STEPS) {
+    const smaller = await getSharp()(prepared)
+      .flatten({ background: '#000' })
+      .resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality })
+      .toBuffer();
+    if (fitsCoverPage(coverDataUrl(smaller))) return smaller;
+  }
+  throw new Error('Privacy screen image cannot be reduced enough');
 }
 
 export async function importAwayGuardCustomImage(sourcePath: string): Promise<void> {
@@ -46,14 +73,8 @@ export async function importAwayGuardCustomImage(sourcePath: string): Promise<vo
   }
   let prepared: Buffer;
   try {
-    prepared = await prepareWallpaperImage(source);
+    prepared = await prepareCoverImage(source);
   } catch {
-    throwIpcError(
-      'INVALID_PARAMS',
-      'Choose a valid PNG, JPEG, or WebP image up to 20 MB and 40 megapixels',
-    );
-  }
-  if (prepared.byteLength > AWAY_GUARD_IMAGE_MAX_FILE_BYTES) {
     throwIpcError(
       'INVALID_PARAMS',
       'Choose a valid PNG, JPEG, or WebP image up to 20 MB and 40 megapixels',
@@ -157,6 +178,8 @@ export async function readAwayGuardCustomImageDataUrl(
   }
   const digest = crypto.createHash('sha256').update(bytes).digest('hex');
   if (validatedImage?.digest === digest) return validatedImage.dataUrl;
+  const dataUrl = coverDataUrl(bytes);
+  if (!fitsCoverPage(dataUrl)) return null;
   try {
     await getSharp()(bytes, {
       limitInputPixels: AWAY_GUARD_IMAGE_MAX_PIXELS,
@@ -167,7 +190,6 @@ export async function readAwayGuardCustomImageDataUrl(
   } catch {
     return null;
   }
-  const dataUrl = `data:image/webp;base64,${bytes.toString('base64')}`;
   validatedImage = { digest, dataUrl };
   return dataUrl;
 }

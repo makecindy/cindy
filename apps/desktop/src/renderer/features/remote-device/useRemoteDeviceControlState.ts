@@ -13,6 +13,7 @@ import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
 import { toast } from '@/lib/toast';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
+import { isUnsupportedControlError, remoteControlErrorMessage } from './remoteControlErrors';
 
 const PROBE_COOLDOWN_MS = 15_000;
 const FOCUS_REFRESH_THROTTLE_MS = 3_000;
@@ -23,21 +24,6 @@ export interface RemoteDeviceActivitySnapshot {
   sessionsSupported: boolean;
   controlUnsupported: boolean;
   runningTasks: number | null;
-}
-
-function errorMessageOf(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (error && typeof error === 'object' && 'message' in error) {
-    return String((error as { message?: unknown }).message ?? '');
-  }
-  return String(error ?? '');
-}
-
-function isUnsupportedControlError(error: unknown): boolean {
-  const message = errorMessageOf(error);
-  return /\b(INVALID_REQUEST|INVALID_LEASE|CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY)\b/.test(
-    message,
-  );
 }
 
 export function useRemoteDeviceControlState(
@@ -98,6 +84,8 @@ export function useRemoteDeviceControlState(
     [probeTargets],
   );
   const hasProbeTargets = probeTargets.length > 0;
+  const activityRef = useRef(activityById);
+  activityRef.current = activityById;
   const selectedTargetKey = useMemo(() => {
     if (!selectedDeviceId) return '';
     const match = probeTargets.find((item) => item.deviceId === selectedDeviceId);
@@ -341,6 +329,13 @@ export function useRemoteDeviceControlState(
     };
   }, [hasProbeTargets, probeAll]);
 
+  const refreshActive = useCallback(() => {
+    for (const target of probeTargetsRef.current) {
+      const known = activityRef.current[target.deviceId];
+      if (known && (known.sessions.length > 0 || (known.runningTasks ?? 0) > 0)) void probeDevice(target);
+    }
+  }, [probeDevice]);
+
   const forceDisconnect = useCallback(
     async (
       deviceId: string,
@@ -388,7 +383,7 @@ export function useRemoteDeviceControlState(
         return true;
       } catch (error) {
         if (!mountedRef.current) return false;
-        const message = errorMessageOf(error);
+        const message = remoteControlErrorMessage(error);
         if (/\bDESKTOP_LOCK_UNAVAILABLE\b/.test(message)) {
           toast.error(t('settings.devices.control.lockUnsupported', { name: deviceName }));
         } else if (isUnsupportedControlError(error)) {
@@ -427,7 +422,7 @@ export function useRemoteDeviceControlState(
         return true;
       } catch (error) {
         if (!mountedRef.current) return false;
-        const message = errorMessageOf(error);
+        const message = remoteControlErrorMessage(error);
         if (/\bDESKTOP_LOCK_UNAVAILABLE\b/.test(message) || isUnsupportedControlError(error)) {
           toast.error(t('settings.devices.control.lockUnsupported', { name: deviceName }));
         } else {
@@ -454,5 +449,6 @@ export function useRemoteDeviceControlState(
     forceDisconnect,
     remoteLockScreen,
     refresh: () => probeAll(true),
+    refreshActive,
   };
 }

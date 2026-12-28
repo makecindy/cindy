@@ -392,6 +392,31 @@ test('a joiner whose own request went stale gets nothing even though the shared 
   assert.equal(h.sentOf('continuity-prepare').length, 1);
 });
 
+test('retireStale revokes only grants whose capture failed, drops expired ones quietly and leaves attempts in flight alone', async () => {
+  const h = harness();
+  assert.ok(await h.prepare());
+  h.grants.retireStale();
+  assert.equal(h.grants.size(), 1);
+  assert.deepEqual(h.sentOf('continuity-revoke'), []);
+  h.state.route = false;
+  h.grants.retireStale();
+  assert.equal(h.grants.size(), 0);
+  assert.deepEqual(h.sentOf('continuity-revoke').map(row => row.body.id), ['grant-1']);
+  h.state.route = true;
+  h.hold('continuity-prepare');
+  const next = h.grants.prepare('controller-2', REQUEST, MEMBER, h.gate);
+  await tick(); await tick();
+  h.grants.retireStale();
+  h.release('continuity-prepare');
+  assert.ok(await next);
+  assert.equal(h.grants.size(), 1);
+  h.state.wall += GROUP_CONTINUITY_MS;
+  h.state.mono += GROUP_CONTINUITY_MS;
+  h.grants.retireStale();
+  assert.equal(h.grants.size(), 0);
+  assert.deepEqual(h.sentOf('continuity-revoke').map(row => row.body.id), ['grant-1']);
+});
+
 test('a revoke issued before the owner key changes is still written when the link only opens afterwards', async () => {
   const h = harness();
   assert.ok(await h.prepare());

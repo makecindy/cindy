@@ -804,7 +804,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
                     : <SettingsRowIcon><Reply size={16} aria-hidden /></SettingsRowIcon>}
                   title={t('bots.groupChat.mask.title')} hint={t(key('maskHint'))} value={t(`bots.groupChat.mask.status.${mask.status}`)} chevron
                   onClick={() => { if (scroller.current) homeScroll.current = scroller.current.scrollTop; openMask(); }} />}
-                {computers && <SettingsRow wrap title={t(key('assistantComputer'))} trailing={
+                {computers && <SettingsRow title={t(key('assistantComputer'))} trailing={
                   <Select size="compact" width="sm" label={t(key('assistantComputer'))} placeholder={t(key('chooseComputer'))} value={group.assistantDeviceId ?? ''}
                     truncateOptions
                     disabled={busy || !!group.archived || !computers.length}
@@ -879,8 +879,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {(dissolved || group.archived) && (
               <SettingsSection caption={group.supportsListRemoval !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
                 <SettingsCard>
-                  <SettingsRow title={t('bots.groupChat.lifecycle.hide')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
-                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hide'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hide'))} />
+                  <SettingsRow title={t('bots.groupChat.lifecycle.hideOnAllDevices')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
+                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hideOnAllDevices'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hideOnAllDevices'))} />
                 </SettingsCard>
               </SettingsSection>
             )}

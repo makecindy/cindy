@@ -110,8 +110,8 @@ async function fixture(t: TestContext, options: { declareStartupResume?: () => v
   let held = false;
   const published: unknown[] = [];
   const resume = createStartupResumeCore(hostStartupResumePorts({
-    dispatcher: null, profileDir, isHeld: () => held, holdGeneration: () => 0, isDeclared: () => false, companionShadow: () => null,
-    canStart: () => false, waitForCompanionShadow: async () => null,
+    dispatcher: null, profileDir, version: '9.9.9', isHeld: () => held, holdGeneration: () => 0, isDeclared: () => false, companionShadow: () => null,
+    isReady: () => false, hasDeviceLink: () => false, waitForCompanionShadow: async () => null,
     publish: event => published.push(event), log: { info() {} },
   }));
   resume.start();
@@ -222,7 +222,7 @@ test('a cold client gets full session details, references and the base summary i
   assert.deepEqual(await errorCode(await h.post(references, Array.from({ length: 201 }, (_, i) => `s${i}`))), [400, 'INVALID_PARAMS']);
   assert.deepEqual(await errorCode(await h.post(getMany, [' '])), [400, 'INVALID_PARAMS']);
   assert.equal(findHostIpcEntry(SESSION_DELETE_STATUS_CHANNEL), undefined);
-  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local'], ['local'], ['local'], ['local']]);
+  assert.deepEqual(HOST_IPC_FAMILIES['session-reads']!.map(item => item.audience), [['local'], ['local'], ['local'], ['local'], ['local'], ['local'], ['local'], ['local']]);
 });
 
 test('a local client reads only interruptions that were waiting for an answer', { timeout: 60_000 }, async t => {

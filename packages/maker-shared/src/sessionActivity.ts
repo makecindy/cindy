@@ -69,6 +69,16 @@ export function getSessionListActivityAt<Value>(session: {
   return session.lastActivityAt ?? session.userSendAt ?? session.updatedAt;
 }
 
+export function getSessionInboxActivityAt<Value>(session: {
+  lastActivityAt?: Value | null;
+  userSendAt?: Value | null;
+  createdAt?: Value | null;
+  updatedAt: Value;
+}): Value {
+  if (session.lastActivityAt === undefined) return getSessionListActivityAt(session);
+  return session.lastActivityAt ?? session.userSendAt ?? session.createdAt ?? session.updatedAt;
+}
+
 export function getSessionArchivedActivityAt<Value>(session: {
   archivedAt?: Value | null;
   lastActivityAt?: Value | null;

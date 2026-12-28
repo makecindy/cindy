@@ -177,7 +177,7 @@ export interface PluginEnginePoolInfo {
   canRefreshUsage?: true;
 }
 export type SubscriptionAccountCommand =
-  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string; refreshUsageAccountId?: string }
+  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string; refreshUsageAccountId?: string; forceRefresh?: boolean }
   | { action: 'preview'; providerId: SubscriptionProvider }
   | { action: 'add'; providerId: string; loginKey: string; methodId?: string; secret?: string }
   | {
@@ -215,6 +215,7 @@ export interface SubscriptionSessionAccountQuery {
   nativeSessionId?: string;
   model?: string;
   legacyProviderId?: string;
+  bindingOnly?: true;
   routeProviderId?: string;
 }
 export interface PluginEngineSessionAccountQuery {

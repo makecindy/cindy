@@ -206,4 +206,25 @@ describe('SSE unparsed tool input sanitization', () => {
     expect(responseText).not.toContain('toolu_cut');
     expect(responseText).not.toContain('input_json_delta');
   });
+
+  it('forwards keepalive comments that arrive while a tool input is being buffered', async () => {
+    const frames = completeToolEvents({ command: 'echo ok' }).map((event) => sse([event]));
+    const keepalive = ': OPENROUTER PROCESSING\n\n';
+    const { responseText } = await startStreamingScenario(
+      [frames[0], frames[1], keepalive, frames[2], keepalive, ...frames.slice(3)].map((frame) => Buffer.from(frame)),
+    );
+    expect(responseText.split(keepalive)).toHaveLength(3);
+    expect(responseText.replaceAll(keepalive, '')).toBe(frames.join(''));
+  });
+
+  it.each([
+    ['a malformed data frame', 'data: {"type":\n\n'],
+    ['a content event without data', 'event: content_block_delta\n\n'],
+    ['a truncated keepalive comment', ': OPENROUTER PROC'],
+  ])('still ends a buffered tool input with a readable stream error after %s', async (_name, tail) => {
+    const frames = completeToolEvents({ command: 'echo ok' }).map((event) => sse([event]));
+    const { responseText } = await startStreamingScenario([Buffer.from(frames[0] + frames[1] + tail)]);
+    expect(responseText).not.toContain('toolu_ok');
+    expect(responseText).toBe(frames[0] + sse([UPSTREAM_ERROR]));
+  });
 });

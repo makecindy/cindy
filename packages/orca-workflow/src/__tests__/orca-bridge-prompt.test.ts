@@ -328,3 +328,13 @@ describe('renderOrcaWorkerSystemPrompt', () => {
     );
   });
 });
+
+it('routes Worker questions to the Lead and preserves approval tools', () => {
+  const prompt = renderOrcaWorkerSystemPrompt({ workerId: 'worker', sessionId: 'worker-session',
+    workflowId: 'team', leadSessionId: 'lead' });
+  expect(prompt).toContain('never open or manage user question cards');
+  expect(prompt).toContain('Ask your Lead via send_to_lead');
+  expect(prompt).toContain('please reply via send_to_worker');
+  expect(prompt).toContain('Keep required permission checks, plan reviews and login or verification handoffs intact.');
+  expect(renderOrcaLeadSystemPrompt(null)).not.toContain('never open or manage user question cards');
+});

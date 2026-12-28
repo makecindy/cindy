@@ -6,6 +6,7 @@ import type { AgentKind } from '@cindy/maker-core';
 import type { ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { Recipe, SiteGuide } from './browser/recipe-loader.js';
+import type { ToolCallAuthorizer } from './tool-call-authority.js';
 
 export interface LiziMcpLogger {
   trace(...args: unknown[]): void;
@@ -259,6 +260,7 @@ export interface SchedulerMcpDeps {
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
   captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
+  isWechatCaller?(context: LiziMcpSessionContext): boolean;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   getLocalDeviceId?: () => string | null;
   supportsScheduleDesktopNotification?: boolean;
@@ -430,6 +432,7 @@ export interface SshMcpDeps {
   listHosts?(): Promise<SshHostSnapshotLike[]>;
   reloadConfig(): Promise<{ diagnostic: string | null; warningCount: number }>;
   redactSensitiveText(snapshot: SshHostSnapshotLike, text: string): string;
+  authorizeCall?: ToolCallAuthorizer;
   logger?: LiziMcpLogger;
 }
 
@@ -805,10 +808,14 @@ export type LiziMcpCallerKind = 'root' | 'descendant' | 'unknown';
 
 export interface LiziMcpSessionContext {
   agentKind: string;
+  claudeToolSearch?: string;
   workingDir: string;
+  deviceId?: string;
   startupCatalogKey?: object;
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   memoryScopeKey?: string;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   remoteHostId?: string;
   vendorOptions?: Record<string, unknown>;
@@ -816,6 +823,7 @@ export interface LiziMcpSessionContext {
   sessionInstanceId?: string;
   mcpCallerKind?: LiziMcpCallerKind;
   mcpCallerAttested?: boolean;
+  systemGhostRosterPrompt?: string;
 }
 
 export interface CodexHttpMcpConfig {
@@ -826,6 +834,7 @@ export interface CodexHttpMcpConfig {
 
 export interface LiziMcpProvider {
   name: string;
+  readonly compactWhenClaudeToolSearchDisabled?: boolean;
   capability?: {
     title: string;
     description: string;

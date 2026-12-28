@@ -2,6 +2,8 @@ import {
   AcpAgent,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  acpProviderIdForHarness,
+  acpStartCapabilitiesOf,
   isTerminalTurnEvent,
   type AcpAgentDeps,
   type AgentDeps,
@@ -10,6 +12,7 @@ import {
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import {
   observePluginEngineContextWindow,
@@ -68,6 +71,7 @@ export interface BuildAcpAgentCoreOpts {
   registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   contextWatermarkStore?: AcpAgentDeps['contextWatermarkStore'];
+  resolveStartFastMode?: AcpAgentDeps['resolveStartFastMode'];
   onActivity?(key: string, accountDir?: string): void;
   observeEngineTurn?(ghostId: string, sessionId?: string): ((source: PluginUsageSource) => void) | undefined;
 }
@@ -142,7 +146,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
     clientInfo: { name: 'cindy', title: 'Cindy', version: opts.appVersion },
     endpoints: {
-      imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
+      imagePromptByteLimit: key => isAntigravityProviderId(acpProviderIdForHarness(key))
+        ? 16 * 1024 * 1024 : undefined,
       connect: async (key, options) => {
         let modelProxy: PluginHarnessModelProxyHandle | undefined;
         if (options?.hostModelRoute) {
@@ -245,6 +250,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
       },
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+    ...(opts.resolveStartFastMode ? { resolveStartFastMode: opts.resolveStartFastMode } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
     observeResumeSupport: rememberPluginHarnessResumeSupport,
     observeModelDetails: observePluginEngineModelDetails,
@@ -290,6 +296,8 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             handle = await target.startSession(options);
           } catch (error) {
             untrack();
+            const capabilities = acpStartCapabilitiesOf(error);
+            if (capabilities) observeModels?.(capabilities);
             throw error;
           } finally {
             opening = false;
@@ -361,6 +369,7 @@ export interface InstallPluginEnginesCoreOpts {
   openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
   supportsByokModelRelay?: true;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
+  resolveStartFastMode?: AcpAgentDeps['resolveStartFastMode'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
   observeEngineTurn?: BuildAcpAgentCoreOpts['observeEngineTurn'];
@@ -388,6 +397,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
       ...(opts.supportsByokModelRelay ? { supportsByokModelRelay: true } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
+      ...(opts.resolveStartFastMode ? { resolveStartFastMode: opts.resolveStartFastMode } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,
       onActivity: opts.onActivity ?? ((key, accountDir) => recordPluginHarnessActivity(key, accountDir)),

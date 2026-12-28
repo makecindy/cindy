@@ -6,7 +6,7 @@ import {
   isMediaPlaybackRead, isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentBulkInvoke, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, isLatestHistoryRead, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
-  type PushPayload, diagnosticChannel, diagnosticRef, invokeIntendedHoldMs, shortDeviceRef,
+  type PushPayload, diagnosticChannel, diagnosticRef, diagnosticRequestRef, isInteractionDiagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
 } from '@cindy/device-link';
 import { EXPIRED_BEFORE_DELIVERY, SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
 import type { SessionLane } from './lanes.js';
@@ -589,6 +589,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       }
       const effectiveSlotBudgetMs = Math.min(wireTimeoutMs ?? this.requestTimeout(), 30_000);
       const sentAt = performance.now();
+      let admissionMs = Math.max(0, Math.round(sentAt - queuedAt));
       let requestWritten = false;
       const noteRequestWritten = () => {
         if (requestWritten) return;
@@ -624,7 +625,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           setUnderlyingControls,
           noteRequestWritten,
           isMediaPlaybackRead(tagged) ? !!playbackDemand : options?.background !== true,
+          admissionMs,
         );
+        admissionMs = 0;
         const result = transfer ? await transfer.decode(raw) : raw;
         if (transfer?.retryWithoutBase()) return { result, retry: 'remaining-budget' };
         if (!result.ok) return { result };
@@ -674,7 +677,11 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         (ctx) => executeWire(ctx.payload, ctx.timeoutMs, () => {}, ctx.recheckBeforeRetry,
           () => ctx.recheckBeforeRetry({ preSendOnly: true }), ctx.setUnderlyingControls),
       );
-      if (coalesced) return coalesced.catch(logAdmissionError);
+      if (coalesced) {
+        return coalesced
+          .catch(logAdmissionError)
+          .finally(() => this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args));
+      }
     }
     const directGuards = () => {
       options?.preSend?.();
@@ -690,7 +697,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         request: diagnosticRequest,
         source: options?.diagnosticSource ?? 'client',
       },
-      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined)).catch(logAdmissionError);
+      options?.cancelWhileQueued, typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined))
+      .catch(logAdmissionError)
+      .finally(() => this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args));
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
@@ -997,6 +1006,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
     onWritten?: () => void,
     foregroundRead = false,
+    admissionMs = 0,
   ): Promise<InvokeResultPayload> {
     let session = this.live(dst);
     if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
@@ -1131,13 +1141,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       for (const topic of changedTopics) {
         if (peer.pendingSubscriptions.get(topic) === originalId) peer.pendingSubscriptions.delete(topic);
       }
-      this.listingReadCoalescer.onInvokeSettled(dst, channel);
       peer.pendingInvokes = Math.max(0, peer.pendingInvokes - 1);
       if (!outcome.ok && peer.pendingInvokes <= 0 && (this.live(dst)?.bufferedAmount ?? 0) <= 0) {
         this.clearDirectStallWatch(peer);
       }
       this.logRequest(dst, channel, args, lane, startedAt, outcome, attempts, id, session, sentPath,
-        cancelledByCaller || this.stopped, effectiveTimeoutMs);
+        cancelledByCaller || this.stopped, effectiveTimeoutMs, admissionMs);
     }
     if (!outcome.ok) {
       const code = outcome.error.code;
@@ -1160,9 +1169,19 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   private logRequest(dst: string, channel: string, args: unknown[] | undefined, lane: SessionLane | undefined, startedAt: number,
     outcome: SessionResult, attempts: number, requestId: string, session: SessionHandle, sentPath: 'direct' | 'relay' | null | undefined,
-    cancelled: boolean, timeoutMs: number): void {
+    cancelled: boolean, timeoutMs: number, admissionMs: number): void {
     const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
-    const description = `channel=${diagnosticChannel(channel)} dst=${shortDeviceRef(dst)} lane=${lane ?? 'auto'} attempts=${attempts} request=${requestId}`;
+    const request = diagnosticRequestRef(requestId);
+    const description = `channel=${diagnosticChannel(channel)} dst=${shortDeviceRef(dst)} lane=${lane ?? 'auto'} attempts=${attempts} request=${request} path=${sentPath ?? 'unknown'} admissionMs=${admissionMs}`;
+    const record = (result: 'completed' | 'failed' | 'timeout') => {
+      if (!isInteractionDiagnosticChannel(channel) || cancelled) return;
+      this.stallDiagnostics.countInteraction(dst, sentPath ?? 'unknown', channel, result, admissionMs, elapsedMs);
+      if (result !== 'timeout' && admissionMs + elapsedMs < SLOW_REQUEST_LOG_MS) return;
+      this.stallDiagnostics.record('request', {
+        request, dst: diagnosticRef(dst), channel, outcome: result, admissionMs, elapsedMs, attempts,
+        path: sentPath ?? 'unknown', lane: lane ?? 'auto',
+      });
+    };
     if (!outcome.ok) {
       const code = outcome.error.code;
       if (code === 'INVOKE_TIMEOUT') {
@@ -1179,17 +1198,20 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           this.options.log.debug(`agent-net session request expired before delivery ${description} elapsed=${elapsedMs}ms`);
           return;
         }
+        record('timeout');
         this.options.log.warn(`agent-net session request timeout ${description} elapsed=${elapsedMs}ms`);
         if (!sentPath || this.live(dst) !== session || this.options.path?.(dst) !== sentPath) return;
         if (sentPath === 'relay') this.options.onRelayStall?.(dst);
         else this.reportDirectStall(dst);
         return;
       }
+      record('failed');
       if (code !== 'NOT_SENT' || elapsedMs >= SLOW_REQUEST_LOG_MS) {
         this.options.log.debug(`agent-net session request failed ${description} code=${code} elapsed=${elapsedMs}ms`);
       }
       return;
     }
+    record(isRecord(outcome.result) && outcome.result.ok === false ? 'failed' : 'completed');
     if (elapsedMs >= SLOW_REQUEST_LOG_MS + invokeIntendedHoldMs(channel, args)) {
       this.options.log.debug(`agent-net session request slow ${description} elapsed=${elapsedMs}ms`);
     }
@@ -1398,7 +1420,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         }
         if (reports < (path === 'direct' ? 1 : 2)) {
           const channels = oldest.filter(start => now - start >= READ_STALL_WINDOW_MS).length;
-          this.options.log.info(`agent-net session reads stalled peer=${shortDeviceRef(dst)} path=${path} channels=${channels}`);
+          this.options.log.info(`agent-net session reads stalled peer=${shortDeviceRef(dst)} path=${path} channels=${channels} oldestMs=${Math.round(now - oldest[0]!)} overlapMs=${Math.round(overlapMs)}`);
           if (path === 'direct') this.reportDirectStall(dst, peer);
           else this.options.onRelayStall?.(dst);
           reports++;

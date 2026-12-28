@@ -1,6 +1,6 @@
 export { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
 export { AgentNetWorkerSocket, type AgentNetAppSocket } from './workerSocket.js';
-export type { PeerRule } from './socketPorts.js';
+export type { PeerDialReport, PeerRule } from './socketPorts.js';
 export { startRelayGateway } from './gateway.js';
 export { createCoreTransport, decideAutoPreferRelay } from './transport.js';
 export { createPortMapSession, type PortMapDeps, type PortMappingResult, type PortMapSession } from './portMap.js';
@@ -47,9 +47,12 @@ export {
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   AgentNetWebRtcOverlay,
   parseAgentNetRtcSignal,
+  selectRelayTlsIceServers,
   stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
+  type AgentNetRtcOfferOptions,
   type AgentNetRtcOpenInfo,
   type AgentNetRtcPeerPort,
   type AgentNetRtcRetryMemory,

@@ -199,15 +199,23 @@ describe('managed llama.cpp IPC boundary', () => {
     ).rejects.toThrow('OWNER_CHANGED');
     expect(h.deps.broadcastChanged).not.toHaveBeenCalled();
   });
-  it('reports transfer timeout through the existing visible failure path', async () => {
+  it.each([
+    'DOWNLOAD_BLOCKED',
+    'DOWNLOAD_TIMEOUT',
+    'DOWNLOAD_SIZE',
+    'DOWNLOAD_FAILED',
+    'DOWNLOAD_NETWORK',
+    'DOWNLOAD_FORBIDDEN',
+    'DOWNLOAD_NOT_FOUND',
+  ] as const)('preserves the controlled download failure %s', async (reason) => {
     const h = harness();
-    h.service.download.mockRejectedValueOnce(new Error('DOWNLOAD_TIMEOUT'));
+    h.service.download.mockRejectedValueOnce(new Error(reason));
     await expect(
       h.invoke(MAKER_INVOKE.LLAMACPP_DOWNLOAD, {
         repo: 'owner/repo',
         file: 'a.gguf',
       }),
-    ).rejects.toThrow('LLAMACPP_OPERATION_FAILED');
+    ).rejects.toThrow(`[PRECONDITION_FAILED] ${reason}`);
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(h.deps.broadcastChanged).not.toHaveBeenCalled();
   });
