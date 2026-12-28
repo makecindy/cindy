@@ -71,6 +71,7 @@ export function assembleHostCompanionImCleanup(deps: HostCompanionImCleanupAssem
     });
   };
   return {
+    assertCleanable: (botId: string) => cleanup().assertCleanable(botId),
     cleanupForBot: (botId: string, assertCurrent: () => void) => cleanup().cleanupForBot(botId, assertCurrent),
     hasResidualIm: (botId: string) => hasResidualCompanionIm(botId, ownerScopedUserDataPath(), hasOfficialAssignment),
     sweepDeletedConnections: (assertCurrent: () => void) => cleanup().sweepConfirmedDeleted((botId, check) => confirmCompanionDeleted(botId, {

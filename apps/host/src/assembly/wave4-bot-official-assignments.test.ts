@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createSlackHookStore, type OfficialCompanionProvider } from '../../../desktop/src/main/hook-control/store.js';
-import { createLogger } from '../../../desktop/src/main/logger.js';
-import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createHostOfficialTelegramConnection } from '../official-telegram-connection.js';
 import { createOfficialConnectionProjection } from '../telegram-runtime.js';
-import { wireWave4BotRecords } from './wiring/wave4-bot-records.js';
+import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { HOOK_CONTROL_EVENT } from '../../../desktop/src/shared/hookControlIpc.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { captureCompanionOfficialAssignments } from '../agent/m8/companionOfficialAssignmentsCore.js';
+import { assembleHostCompanionImCleanup } from './companion-im-cleanup.js';
 
 type Assignments = Partial<Record<OfficialCompanionProvider, string | null>>;
-type Telegram = Parameters<typeof wireWave4BotRecords>[0]['telegram'];
 
 const none = () => {};
 const seeded: Assignments = { slack: 'gone', telegram: 'kept', feishu: 'gone', discord: 'kept', x: 'gone', wecom: null, dingtalk: 'gone' };
@@ -20,31 +22,40 @@ const cleared: Assignments = { slack: null, telegram: 'kept', feishu: null, disc
 
 async function fixture(t: TestContext, shared = true) {
   const profile = await mkdtemp(path.join(await realpath(os.tmpdir()), 'host-official-assignments-'));
-  configureUserDataDir(profile);
+  const previous = process.env.CINDY_HOST_DATA_DIR;
+  process.env.CINDY_HOST_DATA_DIR = profile;
+  configureHostOwner({ userDataDir: profile, ownerId: 'first' });
+  const root = ownerScopedUserDataPath();
+  await mkdir(root, { recursive: true });
   const state = { owner: 'first', hold: 0, admitted: true, warnings: [] as string[], broadcasts: 0 };
   const lease = { profile, assertCurrent() { assert.ok(state.admitted, 'writer revoked'); } };
   const assertOwner = () => assert.equal(state.owner, 'first', 'owner changed');
   const runtime = createHostOfficialTelegramConnection({
-    accountFingerprint: 'synthetic-owner', ownerRoot: profile, ...(shared && { admission: lease }),
+    accountFingerprint: 'synthetic-owner', ownerRoot: root, ...(shared && { admission: lease }),
     isCurrent: () => state.owner === 'first', assertWritable: assertOwner,
     agents: [], deviceInfo: () => ({ deviceId: 'synthetic-device', deviceName: 'fixture' }),
     getAuthToken: async () => null, refreshAuthToken: async () => false, getTelegramUrl: () => '',
   });
   const bridge = createOfficialConnectionProjection(Object.assign(runtime, { async setProjectRemoved() {} }), profile, assertOwner, () => state.hold);
-  t.after(async () => { bridge.stop(); runtime.close(); await rm(profile, { recursive: true, force: true }); });
+  t.after(async () => {
+    bridge.stop();
+    runtime.close();
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    if (previous === undefined) delete process.env.CINDY_HOST_DATA_DIR; else process.env.CINDY_HOST_DATA_DIR = previous;
+    await rm(profile, { recursive: true, force: true, maxRetries: 10 });
+  });
   runtime.start();
   await runtime.preparation();
   bridge.start();
-  const file = path.join(profile, shared ? 'slack-hook.json' : 'official-hook-settings.json');
-  const hostLog = Object.assign(createLogger('official-assignments-test'), {
-    warn(message: string) { state.warnings.push(message); },
+  const file = path.join(root, shared ? 'slack-hook.json' : 'official-hook-settings.json');
+  const log = { info() {}, warn(message: string) { state.warnings.push(message); } };
+  const settings = () => bridge.connection(lease)?.officialSettings() ?? null;
+  const cleanup = assembleHostCompanionImCleanup({
+    credentials: () => ({ isAvailable: () => true, encrypt: (value: string) => value, decrypt: (value: string) => value }) as never,
+    officialSettingsFile: () => runtime.inboxScope()?.settingsFile, officialAdmission: () => lease, officialSettings: settings,
+    liveTeammate: () => null, isCloudConfirmedDeleted: async () => false, log,
+    publishPluginPush(channel) { assert.equal(channel, HOOK_CONTROL_EVENT.STATUS_CHANGED); state.broadcasts++; },
   });
-  const writer = wireWave4BotRecords({
-    captureMaintenance: () => null, admission: null, agentGraph: null, inputQueue: {} as never, hostLog, captureWave4: () => null,
-    captureOfficialIm: () => bridge.connection(lease),
-    sessionControlAdmission: { profile, current: () => lease },
-    telegram: { officialInboxScope: () => runtime.inboxScope() } as unknown as Telegram,
-  }).botRecordsWriter;
   const read = (target = file) => ({ ...createSlackHookStore({ filePath: target, defaultUrl: () => '',
     getAccountFingerprint: () => 'synthetic-owner', log: { info() {}, warn() {} } }).get().companionBotIds });
   const assign = (values: Assignments) => {
@@ -53,8 +64,9 @@ async function fixture(t: TestContext, shared = true) {
   };
   assign(seeded);
   return {
-    state, profile, file, read, assign, bridge, lease,
-    capture: () => writer.lifecycle.captureAssignments(() => { state.broadcasts++; }),
+    state, root, file, read, assign, bridge, lease,
+    capture: () => captureCompanionOfficialAssignments({ admission: () => runtime.inboxScope() ? lease : null, settings, broadcast() { state.broadcasts++; } }, log),
+    cleanup,
   };
 }
 
@@ -66,6 +78,10 @@ test('the Host clears only the deleted companion through the real official write
   await undo(none);
   assert.deepEqual(f.read(), seeded);
   assert.equal(f.state.broadcasts, 2);
+  f.cleanup.assertCleanable('gone');
+  await f.cleanup.cleanupForBot('gone', none);
+  assert.deepEqual(f.read(), cleared);
+  assert.equal(f.state.broadcasts, 3);
   assert.deepEqual(f.state.warnings, []);
 });
 
@@ -73,9 +89,17 @@ test('a Host that only holds its preview settings refuses before writing either 
   const f = await fixture(t, false);
   assert.ok(f.bridge.connection(f.lease)?.officialSettings().store.withWriteAdmission, 'the preview connection itself is writable');
   const before = fs.readFileSync(f.file);
-  assert.throws(() => f.capture(), /still managed by Desktop/);
+  const desktop = path.join(f.root, 'slack-hook.json');
+  assert.doesNotThrow(() => f.cleanup.assertCleanable('gone'), 'nothing is assigned in the settings this computer uses');
   assert.deepEqual(fs.readFileSync(f.file), before);
-  assert.equal(fs.existsSync(path.join(f.profile, 'slack-hook.json')), false);
+  assert.equal(fs.existsSync(desktop), false);
+  createSlackHookStore({ filePath: desktop, defaultUrl: () => '', getAccountFingerprint: () => dataOwnerStorageKey('first'), log: { info() {}, warn() {} } })
+    .setCompanionBotId('slack', 'gone');
+  const assigned = fs.readFileSync(desktop);
+  assert.throws(() => f.cleanup.assertCleanable('gone'), /OFFICIAL_IM_CLEANUP_UNAVAILABLE/);
+  await assert.rejects(f.cleanup.cleanupForBot('gone', none), /OFFICIAL_IM_CLEANUP_UNAVAILABLE/);
+  assert.deepEqual(fs.readFileSync(desktop), assigned);
+  assert.deepEqual(fs.readFileSync(f.file), before);
   assert.equal(f.state.broadcasts, 0);
 });
 

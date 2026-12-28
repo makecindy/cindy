@@ -1096,11 +1096,23 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let outbox: ReturnType<typeof createRemoteOutboxRuntime> | undefined;
   let historyReads: ReturnType<typeof createSessionHistoryReads> | undefined;
   let writable: ReturnType<typeof createWritableDirectoryRuntime> | undefined;
+  const recordRequest = (key: History, req: Request, grant: Wave4Scope, remote = false): Parameters<typeof execute>[1] => ({
+    document: grant.registration, origin: remote ? 'device' : 'document',
+    signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
+    sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); },
+  });
+  function finishRemovedTasks(req: Request, grant: Wave4Scope): RequestOperation | null {
+    const finalize = native.recordFinalization;
+    if (!finalize) return null;
+    return value => {
+      const args = value as Parameters<ReturnType<typeof finalize>['finishRemoved']>;
+      const key = 'local-db:sessions:patch-meta';
+      return finalize(key, recordRequest(key, req, grant)).finishRemoved(...args);
+    };
+  }
   function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
     if ((key === historyChannel) !== remote) retired();
-    const request: Parameters<typeof execute>[1] = { document: grant.registration, origin: remote ? 'device' : 'document',
-      signal: grant.signal, registerReplyCheck: check => req.registerReplyCheck!(check),
-      sharedTask: false, assertAuthorized(name) { if (key !== name) retired(); grant.assertCurrent(); } };
+    const request = recordRequest(key, req, grant, remote);
     const captureRecycle = native.recordRecycle;
     const lifecycle = key === 'local-db:sessions:patch-meta' || key === 'local-db:sessions:project-archive' ||
       key === 'local-db:sessions:discard-unused';
@@ -1514,6 +1526,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
           registerReplyCheck: check => req.registerReplyCheck?.(check) });
       const key = recordKeys.find(k => k === name);
       if (key) return async value => record(key, args(value), req, grant, remote);
+      if (name === 'maker:bot-lifecycle:action') return remote ? null : finishRemovedTasks(req, grant);
       if (name === 'maker:composer-draft:list') return () => composer().list(req);
       if (name === 'maker:composer-draft:mutate') return value => composer().mutate(req, args(value)[0]);
     }

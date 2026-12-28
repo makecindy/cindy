@@ -1051,6 +1051,9 @@ export function startHostCompanionRuntime(ports: {
       return companionCloudView(snapshot, ports.host.listDevices ?? (async () => []),
         botId => runtime?.arrivalNotices(botId) ?? []);
     },
+    async retire(botId: string, options: { keepLocalProject: boolean }): Promise<void> {
+      if (current() && !identityBlocked) await runtime?.retire(botId, options);
+    },
     async deleteHere(
       botId: string,
       expectedActorId: string,

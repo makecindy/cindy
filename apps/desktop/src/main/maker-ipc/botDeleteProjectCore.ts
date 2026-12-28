@@ -71,6 +71,14 @@ async function allocateRetainedProjectDir(
   throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
 }
 
+const copyingDir = (target: string) => path.join(path.dirname(target), `.${path.basename(target)}.cindy-moving`);
+const copiedSourceDir = (source: string) => `${source}.cindy-moved`;
+
+async function finishCopiedMove(source: string, target: string): Promise<void> {
+  if (await entry(target) || !await entry(copiedSourceDir(source)) || !await entry(copyingDir(target))) return;
+  await fs.rename(copyingDir(target), target);
+}
+
 async function moveDirectory(source: string, target: string, assertCurrent: () => void): Promise<void> {
   const moved = await withWin32TransientRetry(async () => {
     assertCurrent();
@@ -90,8 +98,15 @@ async function moveDirectory(source: string, target: string, assertCurrent: () =
     },
   });
   if (!moved) {
-    await fs.cp(source, target, { recursive: true, verbatimSymlinks: true });
-    await fs.rm(source, { recursive: true, force: true });
+    const copy = copyingDir(target), copied = copiedSourceDir(source);
+    await fs.rm(copy, { recursive: true, force: true });
+    await fs.cp(source, copy, { recursive: true, verbatimSymlinks: true });
+    assertCurrent();
+    if (await entry(target)) throw new Error('RETAINED_PROJECT_DIR_UNAVAILABLE');
+    await fs.rm(copied, { recursive: true, force: true });
+    await fs.rename(source, copied);
+    await fs.rename(copy, target);
+    await fs.rm(copied, { recursive: true, force: true });
   }
 }
 
@@ -159,6 +174,10 @@ export async function promoteBotWorkspaceToProject(
   const stat = await entry(oldProjectDir);
   if (previousTarget && (!path.isAbsolute(previousTarget) || isTeammateProjectPath(previousTarget))) {
     throw new Error('INVALID_RETAINED_PROJECT_DIR');
+  }
+  if (previousTarget) {
+    deps.assertCurrent();
+    await finishCopiedMove(oldProjectDir, previousTarget);
   }
   if (!stat) {
     if (!previousTarget) return { oldProjectDir, retainedProjectDir: null };

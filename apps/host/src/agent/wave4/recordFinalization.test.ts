@@ -104,7 +104,7 @@ async function fixture(context: TestContext) {
   const controller = new AbortController();
   const replies: (() => boolean)[] = [];
   function attach<K extends Parameters<ReturnType<typeof createRecordFinalization>>[0] = typeof key>(
-    channel: K = key as K, open: ReturnType<typeof createRecordFinalization> = capture,
+    channel: K = key as K, open: (channel: K, request: Parameters<typeof capture>[1]) => ReturnType<typeof capture> = capture,
   ) {
     const binding = open(channel, {
       document: {}, origin: 'document', signal: controller.signal, sharedTask: false, registerReplyCheck: check => replies.push(check),
@@ -267,6 +267,24 @@ test('a writer held immediately after commit leaves the new provider binding int
   } finally { unbind(); binding?.release(); }
 });
 
+function repository(f: Pick<Awaited<ReturnType<typeof fixture>>, 'root' | 'raw' | 'ownerId'>) {
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
+    '-c', 'core.safecrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: f.root, stdio: 'pipe' });
+  git('init', '-b', 'main');
+  fs.writeFileSync(path.join(f.root, 'base.txt'), 'original');
+  git('add', 'base.txt');
+  git('commit', '-m', 'fixture');
+  return async function checkout(id: string) {
+    const directory = path.join(f.root, '.cindy-worktrees', id);
+    git('worktree', 'add', '-b', 'cindy/' + id, directory, 'main');
+    await registerWorktree(id, { sessionId: id, generation: 'first-' + id, name: id, baseRepo: f.root, path: directory,
+      sourceBranch: 'main', branch: 'cindy/' + id, createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: f.ownerId } },
+    undefined, { syncDb: false });
+    f.raw.prepare('UPDATE sessions SET worktree_path=? WHERE id=?').run(directory, id);
+    return directory;
+  };
+}
+
 test('committed task finalization reconciles shared access, checkouts, tool results and deleted children', async t => {
   const f = await fixture(t);
   const owner = f.ports.current()!;
@@ -310,21 +328,7 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
     const patch = () => f.attach(key, open);
     const archive = () => f.attach('local-db:sessions:project-archive', open);
     const discard = () => f.attach('local-db:sessions:discard-unused', open);
-    const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
-      '-c', 'core.safecrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: f.root, stdio: 'pipe' });
-    git('init', '-b', 'main');
-    fs.writeFileSync(path.join(f.root, 'base.txt'), 'original');
-    git('add', 'base.txt');
-    git('commit', '-m', 'fixture');
-    async function checkout(id: string) {
-      const directory = path.join(f.root, '.cindy-worktrees', id);
-      git('worktree', 'add', '-b', 'cindy/' + id, directory, 'main');
-      await registerWorktree(id, { sessionId: id, generation: 'first-' + id, name: id, baseRepo: f.root, path: directory,
-        sourceBranch: 'main', branch: 'cindy/' + id, createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: f.ownerId } },
-      undefined, { syncDb: false });
-      f.raw.prepare('UPDATE sessions SET worktree_path=? WHERE id=?').run(directory, id);
-      return directory;
-    }
+    const checkout = repository(f);
     const kept = await checkout('plain');
     const action = { directory: f.root, operation: 'apply', action: 'archiveOnRemoval', sessionId: 'plain' } as const;
     sources.busy = id => id === 'plain';
@@ -366,4 +370,50 @@ test('committed task finalization reconciles shared access, checkouts, tool resu
     assert.equal(f.cold(db => db.prepare("SELECT terminal FROM shared_task_events WHERE shared_task_id='share' AND kind='local-close'").get()?.terminal), 1);
     assert.ok(closed.includes('share'));
   } finally { await shared.stop(); }
+});
+
+test('tasks removed with their companion are finished one by one, and one failure never stops the rest', { timeout: 60_000 }, async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.profile, 'ghost-skill-projection-boundary.json'), JSON.stringify({
+    version: 1, phase: 'stable', ownerId: f.ownerId, transitionId: 'record-test', updatedAt: Date.now(),
+  }));
+  const done: string[] = [];
+  let broken = '';
+  const shared = { async withSessionDeletion(_scope: unknown, id: string, run: (check: () => void) => Promise<void>) {
+    if (id === broken) throw new Error('shared service offline');
+    await run(() => {});
+    done.push('shared:' + id);
+  } } as unknown as RecordFinalizationSources['shared'];
+  const open = createRecordFinalization({
+    busy: () => false, current: f.ports.current, worktrees: createHostWorktreeLifecycle(f.profile), shared,
+    orca: { endTeam: unexpected }, closeRuntime: unexpected, publish: f.hub.publish, markManuallyRenamed: unexpected, pinned: unexpected,
+    async drainHistories() {}, async clearAttention(id) { done.push('attention:' + id); }, async softDelete(id) { done.push('files:' + id); },
+  });
+  const finish = async (tasks: Array<{ id: string; status: string }>, recycleWorktrees: boolean, guard = () => {}) => {
+    let removed!: ReturnType<typeof open>['finishRemoved'];
+    f.attach(key, (channel, request) => { const binding = open(channel, request); removed = binding.finishRemoved; return binding; });
+    done.length = 0;
+    await removed(tasks, recycleWorktrees, guard);
+    return [...done];
+  };
+  const checkout = repository(f);
+  const recycled = await checkout('plain'), kept = await checkout('unused'), archived = await checkout('archived');
+  f.raw.exec("UPDATE sessions SET status='deleted' WHERE id IN ('plain','unused')");
+
+  broken = 'unused';
+  assert.deepEqual(await finish([{ id: 'unused', status: 'deleted' }, { id: 'plain', status: 'deleted' },
+    { id: 'archived', status: 'archived' }, { id: 's', status: 'active' }], true),
+  ['shared:plain', 'attention:plain', 'files:plain', 'shared:archived']);
+  assert.equal(fs.existsSync(recycled), false);
+  assert.equal(getForRead('plain'), null);
+  assert.ok(fs.existsSync(archived), 'an archived task keeps its worktree');
+
+  broken = '';
+  assert.deepEqual(await finish([{ id: 'unused', status: 'deleted' }], false), ['shared:unused', 'attention:unused', 'files:unused']);
+  assert.equal(fs.readFileSync(path.join(kept, 'base.txt'), 'utf8'), 'original');
+  assert.equal((await readRecycleRecord(kept))?.retryPolicy?.state, 'kept');
+
+  await assert.rejects(finish([{ id: 'unused', status: 'deleted' }], true, () => { throw new Error('account changed'); }), /account changed/);
+  assert.deepEqual(done, []);
+  assert.ok(fs.existsSync(kept));
 });

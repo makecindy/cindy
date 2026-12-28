@@ -213,7 +213,12 @@ export function createCompanionImCleanup(ports: CompanionImCleanupPorts) {
     return skippedIds;
   }
 
-  return { removeBotImConnection, cleanupForBot, sweepConfirmedDeleted };
+  function assertCleanable(botId: string): void {
+    if (listBotImConnectionsForBot(botId).length && ports.credentials.isAvailable?.() === false) throw new Error('IM_SECRET_STORE_UNAVAILABLE');
+    if (ports.hasOfficialAssignment?.(botId) && !ports.captureOfficialAssignments?.()) throw new Error('OFFICIAL_IM_CLEANUP_UNAVAILABLE');
+  }
+
+  return { removeBotImConnection, assertCleanable, cleanupForBot, sweepConfirmedDeleted };
 }
 export async function confirmCompanionDeleted(
   botId: string,

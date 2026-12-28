@@ -21,6 +21,14 @@ import type { ProjectAutomationLoader } from '../../../desktop/src/main/schedule
 
 type Owner = { client: DbClient; userDataDir: string; assertCurrent(): void };
 
+export function publishRemovedTasks(publish: (event: {
+  type: 'session_changed'; action: 'update'; sessionId: string; patch: object;
+} & Pick<BotProfileDeletionSessionState, 'status'>) => unknown) {
+  return (states: ReadonlyArray<BotProfileDeletionSessionState>) => {
+    for (const { id, status, source } of states) publish({ type: 'session_changed', action: 'update', sessionId: id, status, patch: { status, source } });
+  };
+}
+
 export function createHostCompanionRemoval(ports: {
   captureOwner(): Owner;
   deleteProjectSchedules: ProjectAutomationLoader['deleteProjectSchedules'];
