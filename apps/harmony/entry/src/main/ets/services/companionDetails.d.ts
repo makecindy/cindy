@@ -18,8 +18,18 @@ export interface CompanionPanelAction {
   label: string;
   destructive: boolean;
   disabled: boolean;
+  confirmation: CompanionActionConfirmation | null;
   fields: CompanionFormField[];
 }
+
+export interface CompanionActionConfirmation {
+  title: string;
+  body: string;
+  confirmLabel: string;
+}
+
+export declare function isCompanionActionReady(fields: CompanionFormField[], values: Record<string, string | boolean>): boolean;
+export declare function companionActionConfirmation(action: { label?: string; confirmation?: Partial<CompanionActionConfirmation> | null }): CompanionActionConfirmation;
 
 export interface CompanionListEntry {
   id: string;
@@ -78,6 +88,9 @@ export interface CompanionMemoryDetail {
   subtitle: string;
   timestamp: number;
   editActionId: string;
+  editConfirmationTitle: string;
+  editConfirmationBody: string;
+  editConfirmationLabel: string;
   deleteActionId: string;
   deleteLabel: string;
   deleteConfirmTitle: string;
