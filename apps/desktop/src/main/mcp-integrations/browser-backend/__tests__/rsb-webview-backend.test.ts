@@ -1201,13 +1201,14 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
         bridge: { getHostWebContents: () => null, logger: logger() },
         logger: log,
       });
-      const emitStart = (url: string, opts?: { isMainFrame?: boolean; isInPlace?: boolean; objectEvent?: boolean }) => {
+      const emitStart = (url: string, opts?: { isMainFrame?: boolean; isInPlace?: boolean; objectEvent?: boolean; initiator?: unknown }) => {
         const isMainFrame = opts?.isMainFrame ?? true;
         const isInPlace = opts?.isInPlace ?? false;
+        const initiator = Object.prototype.hasOwnProperty.call(opts ?? {}, 'initiator') ? opts?.initiator : {};
         if (opts?.objectEvent) {
-          emitter.emit('did-start-navigation', { url, isMainFrame, isSameDocument: isInPlace });
+          emitter.emit('did-start-navigation', { url, isMainFrame, isSameDocument: isInPlace, initiator });
         } else {
-          emitter.emit('did-start-navigation', {}, url, isInPlace, isMainFrame, 42, 1);
+          emitter.emit('did-start-navigation', { initiator }, url, isInPlace, isMainFrame, 42, 1);
         }
       };
       const emitCommitAndFinish = (url: string) => {
@@ -1221,7 +1222,7 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
         return Object.assign(new Error(`${code} (${errno}) loading ${url}`), { code, errno, url });
       };
       const assertNoLeakedListeners = () => {
-        for (const ev of ['did-start-navigation', 'did-navigate', 'did-finish-load', 'did-stop-loading', 'did-fail-load', 'destroyed', 'render-process-gone']) {
+        for (const ev of ['did-start-navigation', 'will-navigate', 'did-navigate', 'did-finish-load', 'did-stop-loading', 'did-fail-load', 'destroyed', 'render-process-gone']) {
           expect(emitter.listenerCount(ev)).toBe(0);
         }
         expect(registry.isPinned('t1')).toBe(false);
@@ -1323,6 +1324,176 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
         expect.soft(oldResult.ok).toBe(false);
         expect.soft(oldResult.message).toMatch(/ERR_ABORTED/);
         expect(currentResult).toMatchObject({ ok: true, data: { tabId: 't1', url: b } });
+        h.assertNoLeakedListeners();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('revokes stop authority when an address-bar loadURL interrupts a pending navigation', async () => {
+      vi.useFakeTimers();
+      try {
+        const h = navHarness();
+        const aiUrl = 'https://ai.test/start';
+        const userUrl = 'https://user.test/slow';
+        const aiLoad = Promise.withResolvers<void>();
+        const userLoad = Promise.withResolvers<void>();
+        h.wc.loadURLMock.mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true });
+          return aiLoad.promise;
+        }).mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true, initiator: undefined });
+          aiLoad.reject(h.emitFail(-3, 'ERR_ABORTED', aiUrl));
+          return userLoad.promise;
+        });
+        const old = h.backend.call({ action: 'navigate', targetId: 't1', url: aiUrl, timeoutMs: 100 } as never);
+        await vi.advanceTimersByTimeAsync(10);
+        const addressBar = h.wc.loadURL(userUrl);
+        expect(h.wc.loadURLMock).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(200);
+        const oldResult = await old;
+        expect(oldResult.ok).toBe(false);
+        expect(h.stops).not.toHaveBeenCalled();
+        expect(oldResult.message).toMatch(/ERR_ABORTED/);
+        h.emitCommitAndFinish(userUrl);
+        userLoad.resolve();
+        await expect(addressBar).resolves.toBeUndefined();
+        h.assertNoLeakedListeners();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not let a call waiting on a script redirect stop an address-bar navigation', async () => {
+      vi.useFakeTimers();
+      try {
+        const h = navHarness();
+        const startUrl = 'https://ai.test/start';
+        const redirectUrl = 'https://ai.test/redirect';
+        const userUrl = 'https://user.test/slow';
+        const userLoad = Promise.withResolvers<void>();
+        h.wc.loadURLMock.mockImplementationOnce(async (u: string) => {
+          h.emitStart(u, { objectEvent: true });
+          h.emitStart(redirectUrl, { objectEvent: true });
+          throw h.emitFail(-3, 'ERR_ABORTED', u);
+        }).mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true, initiator: undefined });
+          return userLoad.promise;
+        });
+        const old = h.backend.call({ action: 'navigate', targetId: 't1', url: startUrl, timeoutMs: 100 } as never);
+        await vi.advanceTimersByTimeAsync(10);
+        const addressBar = h.wc.loadURL(userUrl);
+        await vi.advanceTimersByTimeAsync(200);
+        const oldResult = await old;
+        expect(oldResult.ok).toBe(false);
+        expect(h.stops).not.toHaveBeenCalled();
+        expect(oldResult.message).toMatch(/ERR_ABORTED/);
+        h.emitCommitAndFinish(userUrl);
+        userLoad.resolve();
+        await expect(addressBar).resolves.toBeUndefined();
+        h.assertNoLeakedListeners();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps treating a navigation without initiator as page navigation when will-navigate confirms it', async () => {
+      const h = navHarness();
+      const startUrl = 'https://ai.test/start';
+      const pageUrl = 'https://page.test/service-worker-target';
+      const oldLoad = Promise.withResolvers<void>();
+      h.wc.loadURLMock.mockImplementationOnce((u: string) => {
+        h.emitStart(u, { objectEvent: true, initiator: undefined });
+        return oldLoad.promise;
+      });
+      const pending = h.backend.call({ action: 'navigate', targetId: 't1', url: startUrl } as never);
+      await vi.waitFor(() => expect(h.wc.loadURLMock).toHaveBeenCalledTimes(1));
+      h.emitStart(pageUrl, { objectEvent: true, initiator: undefined });
+      oldLoad.reject(h.emitFail(-3, 'ERR_ABORTED', startUrl));
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      h.emitter.emit('will-navigate', { url: pageUrl, isMainFrame: true, isSameDocument: false, initiator: null }, pageUrl, false, true);
+      h.emitCommitAndFinish(pageUrl);
+      const res = await pending;
+      expect(res).toMatchObject({ ok: true, data: { tabId: 't1', url: pageUrl } });
+      expect(h.stops).not.toHaveBeenCalled();
+      h.assertNoLeakedListeners();
+    });
+
+    it('does not stop the new page when the old deadline expires while waiting for will-navigate', async () => {
+      vi.useFakeTimers();
+      try {
+        const h = navHarness();
+        const aiUrl = 'https://ai.test/start';
+        const userUrl = 'https://user.test/slow';
+        const userLoad = Promise.withResolvers<void>();
+        h.wc.loadURLMock.mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true, initiator: undefined });
+          return Promise.withResolvers<void>().promise;
+        }).mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true, initiator: undefined });
+          return userLoad.promise;
+        });
+        let userLoadUrl: Promise<void> | undefined;
+        const startUserNavigation = new Promise<void>(resolve => {
+          setTimeout(() => {
+            userLoadUrl = h.wc.loadURL(userUrl);
+            resolve();
+          }, 100);
+        });
+        const old = h.backend.call({ action: 'navigate', targetId: 't1', url: aiUrl, timeoutMs: 100 } as never);
+        await vi.advanceTimersByTimeAsync(100);
+        await startUserNavigation;
+        const oldResult = await old;
+        expect(oldResult.ok).toBe(false);
+        expect(oldResult.message).toMatch(/timed out after 100ms/);
+        expect(h.stops).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+        h.emitCommitAndFinish(userUrl);
+        userLoad.resolve();
+        await expect(userLoadUrl).resolves.toBeUndefined();
+        h.assertNoLeakedListeners();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each(['renderer crash', 'another navigation'])('ends the old call without stopping the new page when %s happens while waiting for will-navigate', async mode => {
+      vi.useFakeTimers();
+      try {
+        const h = navHarness();
+        const aiUrl = 'https://ai.test/start';
+        const userUrl = 'https://user.test/slow';
+        const nextUrl = 'https://user.test/next';
+        const userLoad = Promise.withResolvers<void>();
+        const nextLoad = Promise.withResolvers<void>();
+        h.wc.loadURLMock.mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true, initiator: undefined });
+          return Promise.withResolvers<void>().promise;
+        }).mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true, initiator: undefined });
+          return userLoad.promise;
+        }).mockImplementationOnce((u: string) => {
+          h.emitStart(u, { objectEvent: true });
+          return nextLoad.promise;
+        });
+        const old = h.backend.call({ action: 'navigate', targetId: 't1', url: aiUrl, timeoutMs: 100 } as never);
+        await vi.advanceTimersByTimeAsync(10);
+        const user = h.wc.loadURL(userUrl);
+        if (mode === 'renderer crash') h.emitter.emit('render-process-gone');
+        else h.wc.loadURL(nextUrl);
+        const oldResult = await old;
+        expect(oldResult.ok).toBe(false);
+        expect(h.stops).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.stops).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+        h.emitCommitAndFinish(userUrl);
+        userLoad.resolve();
+        await expect(user).resolves.toBeUndefined();
+        if (mode === 'another navigation') {
+          h.emitCommitAndFinish(nextUrl);
+          nextLoad.resolve();
+        }
         h.assertNoLeakedListeners();
       } finally {
         vi.useRealTimers();

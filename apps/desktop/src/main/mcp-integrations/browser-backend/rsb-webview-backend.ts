@@ -125,6 +125,11 @@ function isMainDocumentStart(args: unknown[]): boolean {
   return args[3] === true && args[2] !== true;
 }
 
+function isPageInitiatedNavigation(args: unknown[]): boolean {
+  const d = args[0] as { initiator?: unknown } | undefined;
+  return Boolean(d && typeof d === 'object' && d.initiator);
+}
+
 const activeNavigations = new WeakMap<WebContents, () => void>();
 
 function navigationOrigin(value: unknown): string {
@@ -157,6 +162,7 @@ async function loadUrlWithTimeout(
   let stopped = false;
   let committed = false;
   let lastError: Error | null = null;
+  let pendingStartTimer: ReturnType<typeof setTimeout> | null = null;
   let settle: { resolve: (u: string) => void; reject: (e: Error) => void } | null = null;
   let rejectGuard!: (err: Error) => void;
   const guardPromise = new Promise<never>((_resolve, reject) => { rejectGuard = reject; });
@@ -164,7 +170,7 @@ async function loadUrlWithTimeout(
   const failGuard = (err: Error) => { if (!guardError) { guardError = err; rejectGuard(err); } };
   const supersede = () => failGuard(new Error('ERR_ABORTED (-3): superseded by another navigation'));
   const stopNavigation = () => {
-    if (activeNavigations.get(wc) !== supersede) return;
+    if (activeNavigations.get(wc) !== supersede || pendingStartTimer !== null) return;
     try { wc.stop(); } catch {}
   };
   const onAbort = () => {
@@ -193,9 +199,29 @@ async function loadUrlWithTimeout(
   listen('render-process-gone', () => failGuard(new Error('navigation aborted: render process gone')));
   listen('did-start-navigation', (...args) => {
     if (!isMainDocumentStart(args)) return;
+    if (pendingStartTimer !== null) {
+      clearTimeout(pendingStartTimer);
+      pendingStartTimer = null;
+      if (activeNavigations.get(wc) === supersede) activeNavigations.delete(wc);
+      supersede();
+      return;
+    }
+    if (mainNavStarts > 0 && !isPageInitiatedNavigation(args)) {
+      pendingStartTimer = setTimeout(() => {
+        pendingStartTimer = null;
+        if (guardError || signal.aborted || activeNavigations.get(wc) !== supersede) return;
+        activeNavigations.delete(wc);
+        supersede();
+      }, 0);
+    }
     mainNavStarts += 1;
     stopped = false;
     lastError = null;
+  });
+  listen('will-navigate', () => {
+    if (pendingStartTimer === null) return;
+    clearTimeout(pendingStartTimer);
+    pendingStartTimer = null;
   });
   listen('did-navigate', () => { if (mainNavStarts > 0) committed = true; });
   listen('did-fail-load', (...args) => {
@@ -247,6 +273,7 @@ async function loadUrlWithTimeout(
       return finalUrl;
     }
   } finally {
+    if (pendingStartTimer !== null) clearTimeout(pendingStartTimer);
     if (activeNavigations.get(wc) === supersede) activeNavigations.delete(wc);
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
