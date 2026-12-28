@@ -27,7 +27,9 @@ const WHITESPACE_FILES: ReadonlyArray<readonly [string, string]> = [
   ['win.ts', 'const e = 1;\r\nconst f = 2;  \r\n'],
 ];
 
-async function createRepoFixture(options: { strictWhitespace?: boolean } = {}) {
+async function createRepoFixture(
+  options: { strictWhitespace?: boolean; globalAttributes?: string } = {},
+) {
   const userData = await realpath(await mkdtemp(path.join(os.tmpdir(), 'cindy-conflict-check-')));
   const source = makeSourceCheckoutPath(userData);
   const remote = path.join(userData, 'official');
@@ -68,15 +70,20 @@ async function createRepoFixture(options: { strictWhitespace?: boolean } = {}) {
   const clean = () => rm(userData, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 
   try {
-    await writeFile(
-      globalAttributes,
-      options.strictWhitespace ? '* whitespace=trailing-space,space-before-tab\n' : '',
-    );
+    const attributesContent =
+      options.globalAttributes ??
+      (options.strictWhitespace ? '* whitespace=trailing-space,space-before-tab\n' : '');
+    await writeFile(globalAttributes, attributesContent);
+    const configLines: string[] = [];
+    if (options.strictWhitespace) {
+      configLines.push('\twhitespace = trailing-space,space-before-tab,tab-in-indent');
+    }
+    if (attributesContent) {
+      configLines.push(`\tattributesFile = ${globalAttributes.replace(/\\/g, '/')}`);
+    }
     await writeFile(
       globalConfig,
-      options.strictWhitespace
-        ? `[core]\n\twhitespace = trailing-space,space-before-tab,tab-in-indent\n\tattributesFile = ${globalAttributes.replace(/\\/g, '/')}\n`
-        : '',
+      configLines.length > 0 ? `[core]\n${configLines.join('\n')}\n` : '',
     );
     await mkdir(remote, { recursive: true });
     await mkdir(path.dirname(source), { recursive: true });
@@ -334,6 +341,115 @@ describe('cindy-make conflict-marker-only diff check', () => {
           h.git,
         ),
       ).rejects.toMatchObject({ code: 'gitFailed', exitCode: 2 });
+      expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(baselineCommit);
+    } finally {
+      await h.clean();
+    }
+  }, 60_000);
+
+  it('preserves global conflict-marker-size during merge commits while still ignoring global and repo whitespace attributes', async () => {
+    const h = await createRepoFixture({
+      strictWhitespace: true,
+      globalAttributes:
+        '*.ts conflict-marker-size=10 whitespace=trailing-space,space-before-tab\n* whitespace=trailing-space,space-before-tab\n',
+    });
+    try {
+      await writeFile(
+        path.join(h.source, '.gitattributes'),
+        '*.ts whitespace=trailing-space,space-before-tab\n',
+      );
+      await writeFile(path.join(h.source, 'shared.ts'), 'export const value = 1;\n');
+      await h.commit(h.source, 'setup shared file');
+
+      await h.git(['checkout', '-b', 'theirs'], h.source);
+      await writeFile(path.join(h.source, 'shared.ts'), 'export const value = 2;\n');
+      const theirsCommit = await h.commit(h.source, 'theirs edit');
+
+      await h.git(['checkout', 'cindy-personal'], h.source);
+      await writeFile(path.join(h.source, 'shared.ts'), 'export const value = 3;\n');
+      const oursCommit = await h.commit(h.source, 'ours edit');
+
+      await expect(
+        h.git(
+          ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'merge', '--no-commit', '--no-ff', theirsCommit],
+          h.source,
+        ),
+      ).rejects.toMatchObject({ code: 'gitFailed' });
+      const conflicted = await readFile(path.join(h.source, 'shared.ts'), 'utf8');
+      expect(conflicted).toContain('<<<<<<<<<<');
+      expect(conflicted).toContain('==========');
+      expect(conflicted).toContain('>>>>>>>>>>');
+
+      await h.git(['add', 'shared.ts'], h.source);
+      await expect(
+        commitLocalFiles(h.git, h.source, 'Cindy Make: reject 10-char conflict marker', true),
+      ).rejects.toMatchObject({ code: 'gitFailed', exitCode: 2 });
+      expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(oursCommit);
+
+      await writeFile(path.join(h.source, 'shared.ts'), '<<<<<<<<<< HEAD  \n');
+      await h.git(['add', 'shared.ts'], h.source);
+      await expect(
+        commitLocalFiles(h.git, h.source, 'Cindy Make: reject mixed trailing ws and 10-char marker', true),
+      ).rejects.toMatchObject({ code: 'gitFailed', exitCode: 2 });
+      expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(oursCommit);
+
+      const resolvedContent =
+        'export const value = 4;  \nexport const note = "shared.ts:1: leftover conflict marker";  \n\n';
+      await writeFile(path.join(h.source, 'shared.ts'), resolvedContent);
+      await h.git(['add', 'shared.ts'], h.source);
+      const committed = await commitLocalFiles(
+        h.git,
+        h.source,
+        'Cindy Make: allow resolved whitespace with custom marker size',
+        true,
+      );
+      expect(committed.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(committed.commit).not.toBe(oursCommit);
+      expect(await readFile(path.join(h.source, 'shared.ts'), 'utf8')).toBe(resolvedContent);
+    } finally {
+      await h.clean();
+    }
+  }, 60_000);
+
+  it('preserves global conflict-marker-size when verifying upstream rebase candidates', async () => {
+    const h = await createRepoFixture({
+      strictWhitespace: true,
+      globalAttributes: '*.ts conflict-marker-size=10 whitespace=trailing-space\n',
+    });
+    try {
+      await writeFile(path.join(h.remote, 'upstream.txt'), 'official change\n');
+      const upstreamCommit = await h.commit(h.remote, 'official update');
+      await h.git(['fetch', '--no-tags', h.remote, upstreamCommit], h.source);
+      const baselineCommit = (await h.git(['rev-parse', 'HEAD'], h.source)).trim();
+      const baselineTree = (await h.git(['rev-parse', 'HEAD^{tree}'], h.source)).trim();
+      const state: CindyMakeMergeState = {
+        id: randomUUID(),
+        status: 'conflict',
+        ref: 'main',
+        strategy: 'rebase',
+        upstreamCommit,
+        baselineCommit,
+        baselineTree,
+        rebaseBase: h.baseCommit,
+        hasWorkspace: true,
+      };
+      const worktree = mergeWorktree(h.userData, state.id);
+      await mkdir(path.dirname(worktree), { recursive: true });
+      await h.git(['worktree', 'add', '-b', mergeBranch(state.id), worktree, upstreamCommit], h.source);
+      await writeFile(
+        path.join(worktree, 'conflict.ts'),
+        '<<<<<<<<<< HEAD\nours\n==========\ntheirs\n>>>>>>>>>> branch\n',
+      );
+      const conflictCommit = await h.commit(worktree, 'committed 10-char conflict marker');
+      await expect(
+        applyUpstreamMerge(
+          h.userData,
+          { ...state, missing: { count: 1, commits: [baselineCommit], result: conflictCommit } },
+          h.git,
+          () => true,
+          { acceptMissing: true },
+        ),
+      ).rejects.toMatchObject({ code: 'checksFailed' });
       expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(baselineCommit);
     } finally {
       await h.clean();

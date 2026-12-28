@@ -16,29 +16,69 @@ export const MAKE_GIT_IDENTITY = [
 ];
 const CONFLICT_MARKER_CHECK_CONFIG = [
   '-c',
-  'core.attributesFile=',
-  '-c',
   'core.whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab,-indent-with-non-tab,-tab-in-indent,cr-at-eol',
 ];
+const WHITESPACE_DIFF_CHECK_ERRORS = new Set([
+  'trailing whitespace',
+  'space before tab in indent',
+  'indent with spaces',
+  'tab in indent',
+]);
+
+function isWhitespaceOnlyDiffCheckOutput(raw: string): boolean {
+  if (!raw || !raw.endsWith('\n')) return false;
+  const lines = raw.slice(0, -1).split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    const rawHeader = lines[index];
+    const header = rawHeader.endsWith('\r') ? rawHeader.slice(0, -1) : rawHeader;
+    const match = /^.+:\d+: (.+)$/.exec(header);
+    if (!match) return false;
+    const message = match[1];
+    if (message === 'new blank line at EOF.') continue;
+    if (!message.endsWith('.')) return false;
+    const kinds = message.slice(0, -1).split(', ');
+    if (kinds.length === 0 || !kinds.every((kind) => WHITESPACE_DIFF_CHECK_ERRORS.has(kind)))
+      return false;
+    const preview = lines[index + 1];
+    if (preview === undefined || !preview.startsWith('+')) return false;
+    index += 1;
+  }
+  return true;
+}
+
 export async function assertNoConflictMarkers(
   git: ContentGit,
   cwd: string,
   before: string,
   after: string,
 ): Promise<void> {
-  await git(
-    [
-      ...CONFLICT_MARKER_CHECK_CONFIG,
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--check',
-      before,
-      after,
-      '--',
-    ],
-    cwd,
-  );
+  const args = [
+    ...CONFLICT_MARKER_CHECK_CONFIG,
+    'diff',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--color=never',
+    '--check',
+  ];
+  try {
+    await git([...args, before, after, '--'], cwd);
+  } catch (error) {
+    if ((error as { exitCode?: number })?.exitCode !== 2) throw error;
+    const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-check-'));
+    try {
+      const output = path.join(temporary, 'diff-check.txt');
+      try {
+        await git([...args, `--output=${output}`, before, after, '--'], cwd);
+      } catch (rerunError) {
+        if ((rerunError as { exitCode?: number })?.exitCode !== 2) throw rerunError;
+        const raw = await readFile(output, 'utf8').catch(() => '');
+        if (isWhitespaceOnlyDiffCheckOutput(raw)) return;
+        throw rerunError;
+      }
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  }
 }
 export const historyError = (code: 'dirty' | 'baselineChanged' | 'gitFailed') =>
   Object.assign(new Error(code), { code });
