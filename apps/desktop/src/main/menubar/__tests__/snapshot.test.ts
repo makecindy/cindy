@@ -3,6 +3,7 @@ import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
+import { PROVIDER_QUOTA_REF } from '../../../shared/providerAccountUsage';
 import type { ProviderShareInsights, ProviderShareQuotaAccount } from '../../../shared/providerShareInsights';
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
@@ -3803,5 +3804,62 @@ describe('route quota pool account identity', () => {
       const view = buildMenubarView({ ...input(ordered), routes: codexRoute('latest', ordered) });
       expect(view.routing!.nodes['r:latest']!.cell).toMatchObject({ value: '20' });
     }
+  });
+  const planReading = (
+    id: string, family: MenubarSubscriptionInput['family'], usedPercent: number,
+    options: { routingAgent?: 'claude-code' | 'pi'; quotaRef?: string } = {},
+  ): MenubarSubscriptionInput => ({
+    kind: 'subscription', id, providerId: id, family, logoSvg: '', brand: 'Plan', account: null, plan: null,
+    windows: [{ kind: 'week', label: 'limit_7d', usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW - 60_000,
+    ...(options.routingAgent ? { routingAgent: options.routingAgent } : {}),
+    ...(options.quotaRef ? { [PROVIDER_QUOTA_REF]: options.quotaRef } : {}),
+  });
+  const sharedPlanView = (
+    id: string, family: MenubarSubscriptionInput['family'],
+    firstRef: string | undefined, secondRef: string | undefined,
+  ) => {
+    const providerId = 'plan-' + id;
+    const otherId = 'other-' + id;
+    const first = planReading(providerId, family, 20, { routingAgent: 'claude-code', ...(firstRef ? { quotaRef: firstRef } : {}) });
+    const second = planReading(providerId, family, 20, { routingAgent: 'pi', ...(secondRef ? { quotaRef: secondRef } : {}) });
+    const other = planReading(otherId, family, 80, { routingAgent: 'claude-code', quotaRef: 'other-quota-' + id });
+    const member = (memberProvider: string, agentKind: 'cc' | 'pi'): MenubarRouteMemberInput => ({
+      providerId: memberProvider, agentKind, name: 'Plan', logoSvg: '',
+    });
+    return buildMenubarView({
+      ...input([first, other]),
+      routes: [{
+        kind: 'custom', id, name: 'Shared plan', sources: [
+          { model: { id: 'plan-a', name: 'Plan A' }, name: 'Plan', logoSvg: '', members: [member(providerId, 'cc')] },
+          { model: { id: 'plan-b', name: 'Plan B' }, name: 'Plan', logoSvg: '', members: [member(providerId, 'pi')] },
+          { model: { id: 'plan-c', name: 'Plan C' }, name: 'Plan', logoSvg: '', members: [member(otherId, 'cc')] },
+        ],
+      }],
+      routing: { subscriptions: [first, second, other], pools: [] },
+    });
+  };
+
+  it.each([
+    'kimi', 'opencode-go', 'command-code', 'stepfun-plan', 'mimo-token-plan', 'copilot', 'zhipu',
+  ] as const)('deduplicates confirmed plan readings for %s while keeping per-engine details', family => {
+    const id = 'confirmed-' + family;
+    const view = sharedPlanView(id, family, 'shared-quota', 'shared-quota');
+    expect(view.routing!.nodes['r:' + id]!.cell).toMatchObject({ value: '50', accountCount: 2 });
+    expect(view.routing!.nodes['r:' + id]!.childIds).toHaveLength(3);
+    expect(view.details['local-plan:plan-' + id + ':claude-code']).toBeDefined();
+    expect(view.details['local-plan:plan-' + id + ':pi']).toBeDefined();
+    const rows = view.routing!.nodes['r:' + id]!.childIds.map(nodeId => view.routing!.nodes[nodeId]!.detailId);
+    expect(rows).toContain('local-plan:plan-' + id + ':pi');
+  });
+
+  it.each([
+    ['missing', undefined, undefined],
+    ['different', 'quota-a', 'quota-b'],
+    ['one missing', 'quota-a', undefined],
+  ] as const)('keeps readings with %s confirmed quota identity separate', (_label, firstRef, secondRef) => {
+    const id = 'unconfirmed-' + String(_label).replace(/ /g, '-');
+    const view = sharedPlanView(id, 'kimi', firstRef, secondRef);
+    expect(view.routing!.nodes['r:' + id]!.cell).toMatchObject({ value: '60', accountCount: 3 });
   });
 });

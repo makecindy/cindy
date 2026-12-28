@@ -1,3 +1,4 @@
+import { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
 import type { MenubarSubscriptionInput } from './snapshot.js';
 
 const SAME_RESET_TOLERANCE_MS = 2 * 60_000;
@@ -5,6 +6,12 @@ const SAME_USAGE_TOLERANCE = 3;
 
 function keyKind(key: string): string {
   return key.split(':', 2).join(':');
+}
+
+function confirmedQuotaIdentity(source: MenubarSubscriptionInput): string | null {
+  const ref = source[PROVIDER_QUOTA_REF];
+  if (typeof ref !== 'string' || !ref) return null;
+  return JSON.stringify(['quota-account', source.device?.id ?? 'local', ref]);
 }
 
 function sameWindows(a: MenubarSubscriptionInput, b: MenubarSubscriptionInput): boolean {
@@ -63,6 +70,9 @@ export function sameReportedSubscriptionIdentity(a: MenubarSubscriptionInput, b:
 }
 
 export function sharesSubscriptionIdentity(a: MenubarSubscriptionInput, b: MenubarSubscriptionInput): boolean {
+  const left = confirmedQuotaIdentity(a);
+  const right = confirmedQuotaIdentity(b);
+  if (left !== null || right !== null) return left !== null && left === right;
   return !!a.accountKeys?.some(key => b.accountKeys?.includes(key)) && sameSubscriptionAccount(a, b);
 }
 
@@ -70,7 +80,7 @@ function orderedSubscriptionSources(sources: readonly MenubarSubscriptionInput[]
   return [...new Set(sources)].map(source => {
     const keys = source.accountKeys ?? [];
     const kinds = new Set(keys.map(keyKind)).size;
-    const identity = JSON.stringify([source.family, [...keys].sort(), !!source.pooled]);
+    const identity = JSON.stringify([source.family, [...keys].sort(), !!source.pooled, confirmedQuotaIdentity(source)]);
     return { source, keys, kinds, identity };
   }).sort((a, b) => b.kinds - a.kinds || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
 }
@@ -99,9 +109,9 @@ export function unifiedSubscriptionAccountKeys(
   }
   const result = new Map<MenubarSubscriptionInput, string>();
   for (const group of groups) {
-    const key = group.members.length > 1
+    const key = confirmedQuotaIdentity(group.representative) ?? (group.members.length > 1
       ? JSON.stringify(['account', ...[...group.keys].sort()])
-      : group.representative.accountKeys?.[0] ?? group.representative.id;
+      : group.representative.accountKeys?.[0] ?? group.representative.id);
     for (const member of group.members) result.set(member, key);
   }
   return result;

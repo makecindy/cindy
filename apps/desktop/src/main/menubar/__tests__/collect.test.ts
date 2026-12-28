@@ -1591,6 +1591,101 @@ describe('collectMenubarInputs', () => {
     expect(view.routing!.nodes['r:local-plan/c:0']?.cell).toMatchObject({ value: '58', fill: 0.58 });
     expect(view.routing!.nodes['r:local-plan/c:1']?.cell).toMatchObject({ value: '31', fill: 0.31 });
   });
+  it('counts a shared confirmed local quota once across engine rows in a custom route', async () => {
+    const planRoute = { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' as const };
+    const kimi = provider({
+      id: 'custom-local-kimi', source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': planRoute, pi: planRoute },
+    });
+    const other = provider({
+      id: 'custom-local-kimi-other', source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': planRoute },
+    });
+    const route: ModelGroupsConfig = { routes: [{
+      id: 'kimi-shared', name: 'Kimi shared', strategy: 'expiring',
+      candidates: [
+        { agentKind: 'cc', providerId: kimi.id, model: 'kimi-k2' },
+        { agentKind: 'pi', providerId: kimi.id, model: 'kimi-k3' },
+        { agentKind: 'cc', providerId: other.id, model: 'kimi-k4' },
+      ],
+    }] };
+    const readKimi = async (providerId: string): Promise<ProviderAccountUsageResult> => {
+      const shared = providerId === kimi.id;
+      return {
+        status: 'ready', stale: false, [PROVIDER_QUOTA_REF]: shared ? 'confirmed-kimi-quota' : 'other-kimi-quota',
+        snapshot: { kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [
+          { id: 'limit_7d', usedPercent: shared ? 20 : 80, resetsAt: NOW + 60_000 },
+        ] },
+      };
+    };
+    const opts = deps({ listProviders: async () => [kimi, other], readRoutes: () => route, readKimi });
+    const collected = await collectMenubarInputs(opts);
+    const view = await panel(opts, 'en', collected);
+    expect(view.routing!.nodes['r:kimi-shared']!.cell).toMatchObject({ value: '50', accountCount: 2 });
+  });
+
+  const sharedLocalKimi = (order: readonly ('a' | 'b' | 'c')[]) => {
+    const planRoute = { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' as const };
+    const providers = {
+      a: provider({ id: 'custom-local-kimi-a', source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+        routing: { 'claude-code': planRoute, pi: planRoute } }),
+      b: provider({ id: 'custom-local-kimi-b', source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+        routing: { 'claude-code': planRoute, pi: planRoute } }),
+      c: provider({ id: 'custom-local-kimi-c', source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+        routing: { 'claude-code': planRoute, pi: planRoute } }),
+    };
+    const route: ModelGroupsConfig = { routes: [{
+      id: 'kimi-shared', name: 'Kimi shared', strategy: 'expiring',
+      candidates: [
+        { agentKind: 'cc', providerId: providers.a.id, model: 'kimi-k2' },
+        { agentKind: 'pi', providerId: providers.b.id, model: 'kimi-k3' },
+        { agentKind: 'cc', providerId: providers.c.id, model: 'kimi-k4' },
+      ],
+    }] };
+    const opts = deps({
+      listProviders: async () => order.map(key => providers[key]),
+      readRoutes: () => route,
+      readKimi: async (providerId: string): Promise<ProviderAccountUsageResult> => {
+        const shared = providerId !== providers.c.id;
+        return {
+          status: 'ready', stale: false, [PROVIDER_QUOTA_REF]: shared ? 'confirmed-kimi-quota' : 'other-kimi-quota',
+          snapshot: { kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [
+            { id: 'limit_7d', usedPercent: shared ? 20 : 80, resetsAt: NOW + 60_000 },
+          ] },
+        };
+      },
+    });
+    const render = async (hidden: string[]) => {
+      const collected = await collectMenubarInputs(opts);
+      const raw = (key: string) => rawMainString(key, 'en');
+      return buildMenubarView({
+        ...collected, nowMs: NOW, locale: 'en', moneySymbol: '$',
+        settings: { ...DEFAULT_MENUBAR_SETTINGS, hidden }, harnessLogos: MENUBAR_HARNESS_LOGOS,
+        uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+        t: createMenubarTranslate('en', raw),
+      });
+    };
+    return { providers, render };
+  };
+
+  it.each([
+    { order: ['a', 'b', 'c'] as const, label: 'A/B/C' },
+    { order: ['b', 'a', 'c'] as const, label: 'B/A/C' },
+  ])('keeps every local Kimi management row and the visible cards in $label order', async ({ order }) => {
+    const { providers, render } = sharedLocalKimi(order);
+    const view = await render([providers.b.id]);
+    expect(view.manage.map(row => row.id).sort()).toEqual([providers.a.id, providers.b.id, providers.c.id].sort());
+    expect(view.manage.find(row => row.id === providers.b.id)?.hidden).toBe(true);
+    expect(view.sources.map(cell => cell.id).sort()).toEqual([providers.a.id, providers.c.id].sort());
+  });
+
+  it('summarizes three local Kimi sources as two accounts after unhiding the shared connection', async () => {
+    const { providers, render } = sharedLocalKimi(['a', 'b', 'c']);
+    const view = await render([]);
+    expect(view.routing!.nodes['r:kimi-shared']!.cell).toMatchObject({ value: '50', accountCount: 2 });
+    expect(view.manage.map(row => row.id).sort()).toEqual([providers.a.id, providers.b.id, providers.c.id].sort());
+    expect(view.sources.map(cell => cell.id).sort()).toEqual([providers.a.id, providers.b.id, providers.c.id].sort());
+  });
 
   it.each(['kimi', 'opencode-go'] as const)('retains %s cards through stale readings and transient failures until retention expires', async plan => {
     const kimi = plan === 'kimi';

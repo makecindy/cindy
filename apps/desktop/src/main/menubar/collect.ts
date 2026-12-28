@@ -1,4 +1,4 @@
-import { sharesSubscriptionIdentity, sameSubscriptionAccount } from './subscriptionIdentity.js';
+import { sameSubscriptionAccount } from './subscriptionIdentity.js';
 import { isQianfanPersonalUsageRoute } from '../../shared/qianfanPersonalUsage.js';
 import { claudeAccountUsageLimit } from '../../shared/accountUsageLimit.js';
 import { currentCopilotUsage } from '../../shared/copilotUsage.js';
@@ -399,7 +399,9 @@ function distinctLocalSubscriptions(sources: MenubarSourceInput[]): MenubarSourc
   const kept: MenubarSourceInput[] = [];
   for (const source of sources) {
     const duplicate = source.kind === 'subscription' && kept.find((other): other is MenubarSubscriptionInput =>
-      other.kind === 'subscription' && sharesSubscriptionIdentity(source, other));
+      other.kind === 'subscription'
+      && !!source.accountKeys?.some(key => other.accountKeys?.includes(key))
+      && sameSubscriptionAccount(source, other));
     if (!duplicate) kept.push(source);
     else {
       if (source.consuming) duplicate.consuming = true;
