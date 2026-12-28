@@ -57,6 +57,14 @@ export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {
   return redactLocalPathText(withoutUserinfo).replace(/\s+/gu, ' ').trim().slice(0, max);
 }
 
+export function formatWorktreeError(error: WorktreeError): string {
+  const message = sanitizeWorktreeErrorSummary(error.message ?? '') || '操作失败';
+  const detail = error.rawStderr ? sanitizeWorktreeErrorSummary(error.rawStderr) : '';
+  const hint = error.hint ? sanitizeWorktreeErrorSummary(error.hint) : '';
+  const headline = detail && detail !== message ? `${message}（${detail}）` : message;
+  return hint && hint !== detail ? `${headline}；${hint}` : headline;
+}
+
 function summarize(stderr: string, max = 200): string {
   return sanitizeWorktreeErrorSummary(stderr, max);
 }

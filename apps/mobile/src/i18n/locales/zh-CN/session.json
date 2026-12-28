@@ -611,7 +611,7 @@
     "useWorktree": "使用 worktree",
     "isolateOnDemand": "按需创建",
     "isolateNow": "立即创建",
-    "onDemandHint": "先开始对话，需要操作项目时再创建独立工作区。",
+    "onDemandHint": "先用只读快照。编辑、构建、测试、部分查询和桌面操作可能需要创建工作区。",
     "immediateHint": "开始任务前先准备好独立工作区。",
     "slowProjectHint": "这个项目准备较慢，建议按需创建。",
     "worktreeShortLabel": "worktree",
@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
     "claudeSessionLoginMismatch": "当前登录无法继续这个 Claude Code 任务。请切回创建任务时的账号或 API 密钥，或新建任务。",
     "requestBudgetExceeded": "本次请求超出可用预算。请缩短请求，或选择预算更充足的模型后重试。",
+    "providerRateLimited": "供应商已限制请求频率。请稍后再试。",
     "providerQuotaExhausted": "模型供应商账户配额或余额不足，请检查供应商账户",
     "providerQuotaExhaustedWithProvider": "{{provider}} 账户配额或余额不足，请检查账户状态",
     "usageLimitReachedWithProvider": "{{provider}} 账号已达到用量上限"

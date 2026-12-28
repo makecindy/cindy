@@ -3,6 +3,7 @@ import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/
 import type { HostAutoResumeRecoveryPorts } from '../agent/auto-resume.js';
 import { createHostGroupHeldRecovery, type HostGroupHeldPorts } from '../agent/wave4/providerGroup/groupHeldRecoveryCore.js';
 import { createHostTurnEvidence, type HostTurnEvidencePorts, type HostTurnEvidenceSession } from '../agent/wave4/providerGroup/groupTurnEvidenceCore.js';
+import { createHostHeldTurnEnd, type HostHeldTurnEndPorts } from '../agent/wave4/providerGroup/heldTurnEndCore.js';
 import {
   createHostSchedulerRecoveryRegistry,
   type HostSchedulerRecoveryPorts,
@@ -16,7 +17,8 @@ export interface HostGroupRecoverySupplySources<Row, T extends Terminal, S exten
   inputQueue: { profileHoldGeneration(): number };
   usage: Omit<HostUsageWaitPorts, 'coordinator' | 'ownerKey' | 'scheduler'>;
   scheduler: Pick<HostSchedulerRecoveryPorts, 'clearNetworkWait' | 'teardown' | 'failureDetail' | 'log'>;
-  held: Omit<HostGroupHeldPorts<Row, T>, 'ownerKey' | 'holdGeneration' | 'releaseHold'>;
+  held: Omit<HostGroupHeldPorts<Row, T>, 'ownerKey' | 'holdGeneration' | 'releaseHold' | 'runtime'>;
+  turnEnd?: Pick<HostHeldTurnEndPorts, 'readMarker' | 'markEnded' | 'log'>;
   evidence: HostTurnEvidencePorts<S>;
   providerGroupService?: HostAutoResumeRecoveryPorts['providerGroupService'];
 }
@@ -28,6 +30,8 @@ export function createHostGroupRecoverySupply<Row, T extends Terminal, S extends
   const scheduler = createHostSchedulerRecoveryRegistry({
     coordinator: () => sources.coordinator(),
     clearUsageWait: sessionId => usageWait.usage.clear(sessionId),
+    ownerKey: activeOwnerScopeKey,
+    isUsageWaitSuspended: () => usageWait.isSuspended(),
     ...sources.scheduler,
   });
   const usageWait = createHostUsageWait({
@@ -36,8 +40,18 @@ export function createHostGroupRecoverySupply<Row, T extends Terminal, S extends
     ownerKey: ownerAndHold,
     scheduler,
   });
+  const turnEnd = createHostHeldTurnEnd({
+    coordinator: () => sources.coordinator(),
+    hasPendingContinuation: sessionId => held.hasPendingContinuation(sessionId),
+    ownerKey: activeOwnerScopeKey,
+    readMarker: async sessionId => await sources.turnEnd?.readMarker(sessionId) ?? null,
+    markEnded: (sessionId, endedAt, assertCurrent) => sources.turnEnd!.markEnded(sessionId, endedAt, assertCurrent),
+    log: sources.turnEnd?.log ?? { warn() {} },
+  });
   const held = createHostGroupHeldRecovery<Row, T>({
     ...sources.held,
+    settleFailure: sessionId => { turnEnd.reconcile(sessionId); sources.held.settleFailure(sessionId); },
+    runtime: () => sources.coordinator(),
     releaseHold: (sessionId, holdId) => sources.coordinator().releaseProviderGroupSwitchHold(sessionId, holdId),
     ownerKey: activeOwnerScopeKey,
     holdGeneration: () => sources.inputQueue.profileHoldGeneration(),
@@ -55,6 +69,7 @@ export function createHostGroupRecoverySupply<Row, T extends Terminal, S extends
     usageWait,
     scheduler,
     held,
+    turnEnd,
     evidence,
     groupSources: {
       canRetry: evidence.canRetry,
@@ -77,9 +92,13 @@ export function createHostGroupRecoverySupply<Row, T extends Terminal, S extends
         held.settleAll();
       } finally {
         try {
-          usageWait.dispose();
+          turnEnd.clear();
         } finally {
-          scheduler.dispose();
+          try {
+            usageWait.dispose();
+          } finally {
+            scheduler.dispose();
+          }
         }
       }
     },

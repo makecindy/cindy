@@ -3,11 +3,12 @@ import {
   isBotGroupInTaskClientId,
   isBotGroupRuntimeFailureCode,
   isBotPlanWorkDirUnavailableText,
+  type BotGroupCapabilityNoticeCode,
   type BotGroupFailureDiagnosticStage,
   type BotGroupLocalFailureDiagnostic,
   type BotGroupRuntimeFailureCode,
 } from '../../shared/botGroupChat.js';
-import { isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isAcpToolFreeTurnUnsupportedError, isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import {
   extractNonSecretErrorSignals,
   isAcpSourceUnavailableError,
@@ -22,6 +23,26 @@ import type { BotGroupChatService } from './botGroupChatService.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
+
+const READ_ONLY_ENGINE_UNSUPPORTED_TEXT_RE = /\bREAD_ONLY_ENGINE_UNSUPPORTED\b|Read-only project access is not supported by plugin engines|Read-only project access requires a supported local engine|Read-only project access requires a local Codex runtime/;
+
+export function isReadOnlyEngineUnsupportedError(error: unknown): boolean {
+  const data = error && typeof error === 'object' ? error as {
+    code?: unknown; errorCode?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
+    error?: { code?: unknown; message?: unknown };
+  } : null;
+  const values = [
+    data?.code,
+    data?.errorCode,
+    data?.reason,
+    data?.sdkError,
+    data?.message,
+    data?.error?.code,
+    data?.error?.message,
+    error instanceof Error ? error.message : error,
+  ];
+  return values.some((value) => typeof value === 'string' && READ_ONLY_ENGINE_UNSUPPORTED_TEXT_RE.test(value));
+}
 
 export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailureCode {
   if (isImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
@@ -150,6 +171,8 @@ export async function settleUndispatchedBotGroupTurn(
   error: unknown,
 ): Promise<boolean> {
   if (disposition !== 'failed' || !service) return false;
+  const capabilityNotice: BotGroupCapabilityNoticeCode | undefined = isAcpToolFreeTurnUnsupportedError(error)
+    ? 'CHAT_ONLY_ENGINE_UNSUPPORTED' : undefined;
   return service.settleLaneTurn({
     sessionId,
     activeInputClientId: clientId,
@@ -160,6 +183,8 @@ export async function settleUndispatchedBotGroupTurn(
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
     workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
+    readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(error),
+    ...(capabilityNotice ? { capabilityNotice } : {}),
   });
 }
 

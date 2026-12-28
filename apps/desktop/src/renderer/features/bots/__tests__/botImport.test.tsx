@@ -335,3 +335,13 @@ it('shows loading feedback, auto-opens initialSourceId, and returns to source pi
   fireEvent.click(screen.getByRole('button', { name: 'bots.import.back' }));
   expect(onBack).toHaveBeenCalledTimes(1);
 });
+
+it('says the background service cannot import from other apps yet and offers no pointless retry', async () => {
+  const unsupported = async () => { throw new Error("Error invoking remote method 'companion-import': Error: [IMPORT_UNSUPPORTED] IMPORT_UNSUPPORTED"); };
+  const api: CompanionImportApi = { sources: unsupported, preview: unsupported, start: unsupported, status: unsupported, grokBotGuide: unsupported };
+  render(<BotImportForm api={api} onCreated={() => {}} onBack={() => {}} onBusy={() => {}} />);
+  expect((await screen.findByRole('alert')).textContent).toBe('bots.import.backgroundServiceUnsupported');
+  expect(screen.queryByRole('button', { name: 'bots.import.retry' })).toBeNull();
+  expect(screen.queryByText('bots.import.grokBotTitle')).toBeNull();
+  expect(screen.getByRole('button', { name: 'bots.import.back' })).toBeTruthy();
+});

@@ -54,6 +54,25 @@ function makeSession() {
 }
 
 describe('session interaction router', () => {
+  it.each([
+    [undefined, '来源：微信'],
+    ['/data/actual.txt', '来源：微信\n\n/data/actual.txt'],
+  ])('审核不可用时保留请求自带的说明 (%s)', async (existing, expected) => {
+    const host = makeSession();
+    const handle = vi.fn<InteractionHandler>(async () => ({ kind: 'permission', behavior: 'allow' }));
+    const lease = beginInteractionRoute(host.session, {
+      route: { sessionId: host.session.id, turnId: 'turn-source', origin: { kind: 'im', channel: 'wechat' },
+        interactionSurface: 'channel-card', sourceDescription: '来源：微信' },
+      handle,
+    });
+    try {
+      await host.dispatch({ ...permission('source'), description: 'unavailable', metadata: { imSourceDescription: existing } } as InteractionRequest);
+      expect(handle.mock.calls[0]?.[0]).toMatchObject({
+        description: '来源：微信\n\nunavailable', metadata: { imSourceDescription: expected },
+      });
+    } finally { lease.release(); }
+  });
+
   it.each(['delivered', 'failed'] as const)('keeps an async question answerable after Telegram ends (%s notice)', async (delivery) => {
     const host = makeSession();
     let answer!: (decision: InteractionDecision) => void;

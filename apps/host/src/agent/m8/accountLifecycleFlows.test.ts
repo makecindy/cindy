@@ -15,7 +15,7 @@ import {
   writePassportSessionToVaultCore, type AuthVaultStore,
 } from '../../../../desktop/src/main/authAccountVaultCore.js';
 import { writeResourceSessionToVault } from '../../../../desktop/src/main/authRefreshCommit.js';
-import { ACCOUNT_DELETION_RECEIPT_KEY, AUTH_ACCOUNT_VAULT_KEY, AUTH_SESSION_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
+import { ACCOUNT_DELETION_RECEIPT_KEY, AUTH_SESSION_KEY } from '../../../../desktop/src/main/authCredentialKeys.js';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -67,7 +67,7 @@ async function fixture(t: TestContext, realm: AuthRegion = 'cn') {
     beforeAccess: () => {}, beforeLock: () => {}, afterPublish: () => {}, beforeClear: () => {},
     beforeClient: () => {}, beforeReply: (_route: string) => {}, afterWrite: (_key: string) => {},
     drop: new Set<string>(), refuse: new Map<string, { status: number; code: string }>(),
-    badRegion: false, deletion: 'pending', attempts: 0,
+    badRegion: false, deletion: 'pending', attempts: 0, rotated: '',
   };
   const file = (key: string) => path.join(profileDir, key);
   const store: AuthVaultStore = {
@@ -138,7 +138,8 @@ async function fixture(t: TestContext, realm: AuthRegion = 'cn') {
     if (route === refresh) {
       const accountToken = randomUUID();
       accountTokens.add(accountToken);
-      result = { accountToken, accountRefreshToken: randomUUID() };
+      state.rotated = randomUUID();
+      result = { accountToken, accountRefreshToken: state.rotated };
     } else if (route === identities) result = { contacts: [contact] };
     else if (route === oldCode) result = { status: 'sent', channel: realm === 'cn' ? 'sms' : 'email', maskedTarget: '***' };
     else if (route === verify) {
@@ -376,15 +377,45 @@ for (const reason of ['hold', 'lease', 'account', 'retired']) {
   });
 }
 
-test('refresh rotation rechecks admission after the server reply and before the vault write', async t => {
+for (const reason of ['hold', 'lease', 'navigation', 'switch']) {
+  test('a rotated account credential is saved to its own account but not used after ' + reason, async t => {
+    const f = await fixture(t);
+    const expected = readAuthAccountVaultFromStore(f.store);
+    const next = accountVaultKey('cn', 'B');
+    f.state.beforeReply = route => {
+      if (route !== refresh) return;
+      if (reason === 'hold') ++f.state.hold;
+      if (reason === 'lease') ++f.state.lease;
+      if (reason === 'navigation') f.a.navigate();
+      if (reason === 'switch') {
+        expected.activeAccountKey = next;
+        writeAuthAccountVaultToStore(f.store, expected);
+        f.store.write(AUTH_SESSION_KEY, serializeAuthSessionRecord('cn', expected.resources[next].refreshToken));
+        commitVolatileAppSession('cloud', 'B', true);
+      }
+    };
+    await declined(f.call('auth:contact-change:request-current-code'));
+    f.state.beforeReply = () => {};
+    await f.ports.withVaultLock(async () => {});
+    assert.equal(f.count(refresh), 1);
+    assert.equal(f.count(oldCode), 0);
+    expected.passports[passportVaultKey('cn', 'passport-A')].accountRefreshToken = f.state.rotated;
+    assert.deepEqual(readAuthAccountVaultFromStore(f.store), expected);
+  });
+}
+
+test('a rotated account credential does not restore an account signed out meanwhile', async t => {
   const f = await fixture(t);
-  const original = f.store.read(AUTH_ACCOUNT_VAULT_KEY);
-  f.state.beforeReply = route => { if (route === refresh) ++f.state.hold; };
+  const key = passportVaultKey('cn', 'passport-A');
+  f.state.beforeReply = route => {
+    if (route !== refresh) return;
+    const vault = readAuthAccountVaultFromStore(f.store);
+    delete vault.passports[key];
+    writeAuthAccountVaultToStore(f.store, vault);
+  };
   await declined(f.call('auth:contact-change:request-current-code'));
-  assert.equal(f.count(refresh), 1);
+  assert.equal(readAuthAccountVaultFromStore(f.store).passports[key], undefined);
   assert.equal(f.count(oldCode), 0);
-  assert.equal(f.state.writes, 0);
-  assert.ok(f.store.read(AUTH_ACCOUNT_VAULT_KEY) === original);
 });
 
 test('hold during verification cannot establish a new ticket', async t => {

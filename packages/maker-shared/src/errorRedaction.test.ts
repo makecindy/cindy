@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   canOfferCodexHistoryRecovery,
+  classifyProviderLimitMessage,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   extractNonSecretErrorSignals,
   extractProviderSafetyRefusalCategory,
@@ -138,6 +139,21 @@ describe('Responses Lite request error classification', () => {
   });
   it.each(['Invalid API key', 'Unsupported effort value', 'parallel_tool_calls is unsupported', ''])('does not misclassify unrelated errors: %s', message => {
     expect(isResponsesLiteParallelToolCallsError(message)).toBe(false);
+  });
+});
+
+describe('classifyProviderLimitMessage', () => {
+  const body = '{"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}';
+
+  it.each(['status 429', 'status code \t: 429', 'API error ( 429)'])('recognizes %s around a provider response', status => {
+    expect(classifyProviderLimitMessage(status + ' ' + body, false)).toBe('RATE_LIMITED');
+    expect(classifyProviderLimitMessage('Request failed: ' + body + ' ' + status, false)).toBe('RATE_LIMITED');
+  });
+
+  it('keeps the quota fallback when long whitespace is followed by a missing or unrelated status', () => {
+    const label = 'status' + '\t'.repeat(8192);
+    expect(classifyProviderLimitMessage(label + 'unknown ' + body, false)).toBe('QUOTA_EXCEEDED');
+    expect(classifyProviderLimitMessage(body + ' ' + label + '400', false)).toBe('QUOTA_EXCEEDED');
   });
 });
 

@@ -12,6 +12,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-engines-ipc-test-')
 const host = vi.hoisted(() => ({
   owner: 'first',
   harnesses: [] as unknown[],
+  registryListeners: new Set<() => void>(),
   cachedModels: new Map<string, Array<{
     id: string;
     displayName: string;
@@ -32,7 +33,13 @@ vi.mock('../../ownerContext.js', () => ({
   ownerScopedPath: (name: string) => path.join(tmpDir, host.owner, name),
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
-  getPluginHarnessRegistry: () => ({ list: () => host.harnesses, onChange: () => () => {} }),
+  getPluginHarnessRegistry: () => ({
+    list: () => host.harnesses,
+    onChange: (listener: () => void) => {
+      host.registryListeners.add(listener);
+      return () => host.registryListeners.delete(listener);
+    },
+  }),
   requestPluginHarnessRefresh: () => {},
   readPluginHarnessUsage: () => null,
 }));
@@ -117,12 +124,14 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
   const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
   const pushes: PluginEngineView[][] = [];
   const remoteChanged = vi.fn();
+  const remoteBoundByokChanged = vi.fn();
   let deviceLink = false;
   disposers.push(registerPluginEnginesIpc({
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
     notifyRemoteChanged: remoteChanged,
+    notifyRemoteBoundByokChanged: remoteBoundByokChanged,
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
     settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
@@ -132,6 +141,10 @@ function register(harnesses: PluginHarness[] = [dsh()]) {
   return {
     pushes,
     remoteChanged,
+    remoteBoundByokChanged,
+    emitRegistryChange: () => {
+      for (const listener of [...host.registryListeners]) listener();
+    },
     list: () => invoke(PLUGIN_ENGINES_INVOKE.LIST) as PluginEngineView[],
     listFromAnotherDevice: (input?: unknown) => {
       deviceLink = true;
@@ -152,6 +165,7 @@ afterEach(() => {
   remoteAccess.allowed.clear();
   host.cachedModels.clear();
   host.modelListeners.clear();
+  host.registryListeners.clear();
 });
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -799,5 +813,72 @@ describe('plugin engines with accounts', () => {
       reportWorkerFailure: false,
     });
     readUsageSpy.mockRestore();
+  });
+
+  it('logs a redacted single-line error chain when bound BYOK notification fails', () => {
+    const ipc = register([dsh({ boundByokModels: { acme: ['deepseek-v4'] } })]);
+    ipc.remoteBoundByokChanged.mockImplementationOnce(() => {
+      throw new Error('notify\nfailed', {
+        cause: new AggregateError([
+          Object.assign(new Error('socket'), { code: 'ECONNRESET' }),
+          Object.assign(new Error('write'), { errno: -32 }),
+        ], 'transport Bearer privateToken123456'),
+      });
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      host.harnesses = [];
+      ipc.emitRegistryChange();
+      expect(warn).toHaveBeenCalledWith(
+        '[plugin-engines] failed to notify remote bound BYOK change',
+        expect.stringMatching(/notify failed.*transport.*ECONNRESET.*write.*-32/),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('privateToken123456');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('notifies remote provider catalogs when a bound BYOK plugin engine changes without notifying non-BYOK plugin lists', async () => {
+    const byokKey = '_ns__local__byok-acp:droid';
+    const byokEngine = (extra: Partial<PluginHarness> = {}): PluginHarness => ({
+      key: byokKey,
+      ghostId: '_ns__local__byok-acp',
+      harnessId: 'droid',
+      name: 'Bound BYOK Engine',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      models: [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', efforts: ['low', 'high'], defaultEffort: 'high' }],
+      byokModelRelay: true,
+      hostModelRouting: { providers: ['byok'], protocols: ['anthropic-messages'] },
+      boundByokModels: { 'byok-acme': ['claude-sonnet-4-6'] },
+      ...extra,
+    });
+    const ipc = register([dsh(), byokEngine()]);
+
+    await ipc.set({ key: byokKey, models: { ids: ['claude-sonnet-4-6'], disabled: true } });
+    expect(ipc.remoteBoundByokChanged).toHaveBeenCalledTimes(1);
+    expect(ipc.remoteChanged).not.toHaveBeenCalled();
+
+    host.harnesses = [dsh(), byokEngine({ availability: { state: 'available', message: 'note only' } })];
+    ipc.emitRegistryChange();
+    expect(ipc.remoteBoundByokChanged).toHaveBeenCalledTimes(1);
+
+    host.harnesses = [dsh(), byokEngine({ availability: { state: 'unavailable' } })];
+    ipc.emitRegistryChange();
+    expect(ipc.remoteBoundByokChanged).toHaveBeenCalledTimes(2);
+    expect(ipc.remoteChanged).not.toHaveBeenCalled();
+
+    host.harnesses = [dsh(), byokEngine({ boundByokModels: { 'byok-acme': [] } })];
+    ipc.emitRegistryChange();
+    expect(ipc.remoteBoundByokChanged).toHaveBeenCalledTimes(3);
+
+    host.harnesses = [dsh()];
+    ipc.emitRegistryChange();
+    expect(ipc.remoteBoundByokChanged).toHaveBeenCalledTimes(4);
+
+    await ipc.set({ key: KEY, suspended: true });
+    expect(ipc.remoteBoundByokChanged).toHaveBeenCalledTimes(4);
+    expect(ipc.remoteChanged).toHaveBeenCalledTimes(1);
   });
 });

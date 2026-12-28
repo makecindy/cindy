@@ -127,6 +127,7 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
+  windowsTruncated?: true;
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   limitResetAtMs?: number | null;
   balances?: readonly MenubarCurrencyBalance[];
@@ -2381,11 +2382,13 @@ class Builder {
     quotaGroupKey?: string,
   ): MenubarFact | null {
     if (windows.length === 0) return null;
+    const sharedMembers = source.sharedAccounts && !quotaGroupKey
+      ? this.state(source).sharedPool?.members : undefined;
     const onePluginPool = usesPluginQuotaPools(source) && isSinglePluginQuotaPool(windows
       .filter(({ window }) => isLiveQuotaWindow(window, this.input.nowMs))
       .map(({ window }) => quotaWindowScope(window)));
     const pool = computeWeightedQuotaPool(
-      [{
+      sharedMembers && sharedMembers.length > 0 ? sharedMembers : [{
         id: source.id,
         dedupeKey: source.id,
         name: source.brand,

@@ -40,11 +40,14 @@ import { projectStoredMessageContent } from './mapper.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildExplicitAllTokensMessagesFtsMatch,
+  CLOUD_HISTORY_FTS_ROWIDS_SQL,
   buildExplicitCloudHistorySegmentedCjkFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
+  extractMessagesFtsTokens,
   isSingleCompoundIdentifier,
+  queryHasNonHanToken,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
 import {
@@ -199,7 +202,7 @@ export async function searchConversations(
   const cloudCandidateByBot = new Map<string, SessionRow>();
   const botDirectSessionIds = new Map<string, string[]>();
   for (const row of sessionRows) {
-    if (!row.companionId || row.companionStatus !== 'active') continue;
+    if (!row.companionId || row.companionStatus === 'deleting') continue;
     if (row.companionRole === 'canonical' && row.status === 'active') {
       cloudCandidateByBot.set(row.companionId, row);
     }
@@ -279,6 +282,9 @@ export async function searchConversations(
         const roleClause = cloudHistoryOnly
           ? "AND m.role = 'assistant' AND m.client_id >= ? AND m.client_id < ? AND m.content GLOB ?"
           : "AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')";
+        const candidateClause = cloudHistoryOnly
+          ? ` AND +rowid IN (${CLOUD_HISTORY_FTS_ROWIDS_SQL})`
+          : '';
         const paginationClause = cloudHistoryOnly ? 'LIMIT ?' : 'LIMIT ? OFFSET ?';
         const queryParams: unknown[] = [JSON.stringify(allowedSessionIds)];
         if (cloudHistoryOnly) {
@@ -299,7 +305,7 @@ export async function searchConversations(
             WHERE m.session_id IN (SELECT value FROM json_each(?))
               AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
               ${roleClause}
-              ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
+              ${match ? `AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?${candidateClause})` : ''}
               ${cursorClause}
             ORDER BY m.created_at DESC, m.id DESC ${paginationClause}`, queryParams);
         const pageRows: ExplicitMatchRow[] = rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT);
@@ -356,6 +362,12 @@ export async function searchConversations(
             cloudHistoryOnly: true,
           })) || poolCapped;
       }
+    }
+    if (parsedQuery.terms.some((term) => queryHasNonHanToken(extractMessagesFtsTokens(term.text)))) {
+      poolCapped =
+        (await scanExplicitMatches(null, EXPLICIT_CONTENT_MAX_PAGES, {
+          cloudHistoryOnly: true,
+        })) || poolCapped;
     }
     const hits = [...hitsBySession.values()]
       .flat()

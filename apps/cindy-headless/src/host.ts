@@ -1,3 +1,5 @@
+import type { ChildProcess } from 'node:child_process';
+import { errorMonitor } from 'node:events';
 import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,14 +30,31 @@ let environmentQueue = Promise.resolve();
 const MIN_TURN_STALL_MS = 1_000;
 const HEADLESS_CLEANUP_RESERVE_MS = 10_000;
 const CLOSE_DEADLINE_MS = 5_000;
+const INTERRUPTED_CLEANUP_MS = 9_000;
+const SHUTDOWN_GRACE_MS = 5_000;
+const AFTER_STOP_MS = 1_000;
+const remaining = (deadline: number) => Math.max(0, deadline - performance.now());
 
 export async function closeSessionWithDeadline(session: { close(): Promise<void> }): Promise<void> {
+  await cleanupWithDeadline(() => session.close(), CLOSE_DEADLINE_MS);
+}
+
+async function cleanupWithDeadline(cleanup: () => Promise<unknown>, timeoutMs: number, onTimeout?: () => void): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const pending = cleanup();
+    if (timeoutMs <= 0) {
+      void pending.catch(() => {});
+      onTimeout?.();
+      return;
+    }
     await Promise.race([
-      session.close(),
+      pending,
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, CLOSE_DEADLINE_MS);
+        timer = setTimeout(() => {
+          onTimeout?.();
+          resolve();
+        }, Math.ceil(timeoutMs));
       }),
     ]);
   } catch {
@@ -43,6 +62,24 @@ export async function closeSessionWithDeadline(session: { close(): Promise<void>
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function stopInterruptedSession(
+  session: Awaited<ReturnType<Maker['createSession']>>,
+  { maker, shutdownBridge }: ReturnType<typeof createHeadlessMaker>,
+  stopChildren: AbortController,
+  deadline: number,
+): Promise<void> {
+  const grace = performance.now() + SHUTDOWN_GRACE_MS;
+  const forceStop = () => stopChildren.abort();
+  await cleanupWithDeadline(() => session.abort(), remaining(grace), forceStop);
+  const shutdown = Promise.resolve().then(() => maker.shutdown());
+  if (!stopChildren.signal.aborted) await cleanupWithDeadline(() => shutdown, remaining(grace), forceStop);
+  if (stopChildren.signal.aborted) {
+    await cleanupWithDeadline(() => shutdown, Math.min(AFTER_STOP_MS, remaining(deadline)));
+  }
+  await cleanupWithDeadline(() => session.close(), Math.min(CLOSE_DEADLINE_MS, remaining(deadline)));
+  await cleanupWithDeadline(() => Promise.allSettled([shutdown, shutdownBridge()]), remaining(deadline));
 }
 
 export function deriveTurnStallMs(timeoutMs: number): number {
@@ -119,8 +156,31 @@ function piAuth(profile: HeadlessProfile): AuthAdapter {
   };
 }
 
-function jsonLogger(): Logger {
-  const write = (level: string, message: string, context?: Record<string, unknown>) => process.stderr.write(`${JSON.stringify({ level, message, ...context })}\n`);
+const brokenLogStreams = new WeakSet<NodeJS.WritableStream>();
+
+function isBrokenPipe(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EPIPE' || code === 'EOF';
+}
+
+export function jsonLogger(stream: NodeJS.WritableStream = process.stderr): Logger {
+  const onWrite = (error?: Error | null) => {
+    if (!error || !isBrokenPipe(error) || brokenLogStreams.has(stream)) return;
+    brokenLogStreams.add(stream);
+    stream.once(errorMonitor, (emitted: Error) => {
+      if (emitted === error) stream.once('error', () => {});
+    });
+  };
+  const write = (level: string, message: string, context?: Record<string, unknown>) => {
+    if (brokenLogStreams.has(stream)) return;
+    const line = `${JSON.stringify({ level, message, ...context })}\n`;
+    try {
+      stream.write(line, onWrite);
+    } catch (error) {
+      if (!isBrokenPipe(error)) throw error;
+      brokenLogStreams.add(stream);
+    }
+  };
   const result: Logger = { trace: (m, c) => write('trace', m, c), debug: (m, c) => write('debug', m, c), info: (m, c) => write('info', m, c), warn: (m, c) => write('warn', m, c), error: (m, c) => write('error', m, c), fatal: (m, c) => write('fatal', m, c), child: () => result };
   return result;
 }
@@ -187,7 +247,7 @@ export function piProjectSkillsEvidence(snapshot: PiProjectTrustSnapshot) {
   };
 }
 
-function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workingDir: string, piProjectTrust: PiProjectTrustSnapshot, piSkillDenials: readonly string[]): { maker: Maker; makerMemory: MakerMemoryManager; sessionStorage: SqliteSessionStorage; shutdownBridge(): Promise<void> } {
+function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workingDir: string, piProjectTrust: PiProjectTrustSnapshot, piSkillDenials: readonly string[], startup: AbortSignal, stopChildren: AbortSignal): { maker: Maker; makerMemory: MakerMemoryManager; sessionStorage: SqliteSessionStorage; shutdownBridge(): Promise<void> } {
   const profile = resolved.profile;
   const logger = jsonLogger();
   const makerMemory = new MakerMemoryManager({
@@ -222,13 +282,42 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
   const capabilityAdditions = modelCapabilityAdditions(profile);
   const resolveModelContextLimit = (_providerId: string | null | undefined, modelId: string) =>
     profile.model.contextLimit && profile.supportedModelIds.includes(modelId) ? profile.model.contextLimit : null;
-  let bridge: CodexMemoryBridge | undefined;
+  let bridgeClosed = false;
   let bridgePromise: Promise<CodexMemoryBridge> | undefined;
+  const getMemoryBridge = async () => {
+    if (bridgeClosed || memoryProviders.length === 0) return undefined;
+    bridgePromise ??= startCodexMemoryBridge({ provider: memoryProvider, workingDir, logger });
+    const bridge = await bridgePromise;
+    return bridgeClosed ? undefined : bridge;
+  };
+  const trackStartup = ({ pid, child }: { pid: number; child?: ChildProcess }) => {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    const send = (signal: NodeJS.Signals) => {
+      try {
+        return child ? child.kill(signal) : process.kill(pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') logger.warn('headless startup process stop failed', { signal });
+        return false;
+      }
+    };
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      if (send('SIGTERM')) escalation = setTimeout(() => send('SIGKILL'), 500);
+    };
+    const cancellation = child ? AbortSignal.any([startup, stopChildren]) : startup;
+    if (cancellation.aborted) stop();
+    else cancellation.addEventListener('abort', stop, { once: true });
+    return () => {
+      cancellation.removeEventListener('abort', stop);
+      clearTimeout(escalation);
+    };
+  };
   let agent: BaseAgent;
   if (profile.agentBackend === 'claude-code') {
-    agent = new ClaudeCodeAgent({ auth: claudeAuth(), runtimeConfig, binaryPath: profile.agentBinaryPath, logger, mcpProviders, makerMemory, capabilityAdditions, resolveModelContextLimit });
+    agent = new ClaudeCodeAgent({ registerLocalAgentProcess: trackStartup, auth: claudeAuth(), runtimeConfig, binaryPath: profile.agentBinaryPath, logger, mcpProviders, makerMemory, capabilityAdditions, resolveModelContextLimit });
   } else if (profile.agentBackend === 'codex') {
     agent = new CodexAgent({
+      registerLocalCodexAppServerProcess: trackStartup,
       auth: codexAuth(stateDir),
       runtimeConfig,
       binaryPath: profile.agentBinaryPath,
@@ -246,9 +335,8 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
         const remote = codexMcpArgs(remoteMcpProviders, workingDir);
         extraArgs = [...extraArgs, ...remote.extraArgs];
         extraEnv = { ...extraEnv, ...remote.extraEnv };
-        if (memoryProviders.length > 0) {
-          bridgePromise ??= startCodexMemoryBridge({ provider: memoryProvider, workingDir, logger });
-          bridge = await bridgePromise;
+        const bridge = await getMemoryBridge();
+        if (bridge) {
           extraArgs = [...extraArgs, ...(remoteMcpProviders.length > 0 ? bridge.extraArgs.slice(2) : bridge.extraArgs)];
           extraEnv = { ...extraEnv, ...bridge.extraEnv };
         }
@@ -257,6 +345,7 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
     });
   } else {
     agent = new PiAgent({
+      registerLocalAgentProcess: trackStartup,
       auth: piAuth(profile),
       runtimeConfig,
       binaryPath: profile.agentBinaryPath,
@@ -272,11 +361,8 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
       ...(piSkillDenials.length > 0 ? { getDisabledSkillPaths: () => piSkillDenials } : {}),
       preparePiExtraSpawnConfig: async () => {
         const remote = piRemoteMcpConfig(profile);
-        if (memoryProviders.length === 0 && remote.servers.length === 0) return null;
-        if (memoryProviders.length > 0) {
-          bridgePromise ??= startCodexMemoryBridge({ provider: memoryProvider, workingDir, logger });
-          bridge = await bridgePromise;
-        }
+        const bridge = await getMemoryBridge();
+        if (!bridge && remote.servers.length === 0) return null;
         return {
           mcpBridge: { token: bridge?.token ?? '', servers: [...(bridge ? [{ name: 'cindy_memory', url: bridge.url }] : []), ...remote.servers] },
           ...(Object.keys(remote.env).length ? { mcpEnv: remote.env } : {}),
@@ -293,7 +379,8 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
     makerMemory,
     sessionStorage,
     async shutdownBridge() {
-      if (!bridge && bridgePromise) bridge = await bridgePromise.catch(() => undefined);
+      bridgeClosed = true;
+      const bridge = await bridgePromise;
       await bridge?.shutdown();
     },
   };
@@ -542,35 +629,48 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   let terminationSignal: NodeJS.Signals | undefined;
   let terminalError: AgentEvent | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const startup = new AbortController();
+  const stopChildren = new AbortController();
   let rejectTermination!: (cause: Error) => void;
-  const termination = new Promise<void>((_, reject) => { rejectTermination = reject; });
+  const termination = new Promise<never>((_, reject) => { rejectTermination = reject; });
   const terminate = (signal: NodeJS.Signals) => {
     if (terminationSignal) return;
     terminationSignal = signal;
-    rejectTermination(new Error(`HEADLESS_TERMINATED_${signal}`));
-    void session?.abort().catch(() => undefined);
+    const cause = new Error(`HEADLESS_TERMINATED_${signal}`);
+    rejectTermination(cause);
+    if (!session) startup.abort(cause);
   };
   onSigterm = () => terminate('SIGTERM');
   onSigint = () => terminate('SIGINT');
   process.on('SIGTERM', onSigterm);
   process.on('SIGINT', onSigint);
-  const projectContext = await readProjectContext(absoluteWorkingDir, profile.projectContext);
-  const resolvedTurns = await resolveTurns(turns.length > 0 ? turns : [task], absoluteWorkingDir, profile.inputPolicy);
-  const piProjectTrust = profile.agentBackend === 'pi' && profile.piProjectSkills?.enabled
-    ? await resolvePiProjectTrust(absoluteWorkingDir, profile.piProjectSkills)
-    : null;
-  const piProjectResources: PiProjectWorkspaceResources | null = profile.agentBackend === 'pi'
-    ? await inspectPiProjectWorkspaceResources(absoluteWorkingDir)
-    : null;
-  const piSkillDenials = piProjectResources
-    ? piProjectSkillDenials(piProjectResources, piProjectTrust?.discovered.skills ?? [])
-    : [];
   const stateDir = path.resolve(process.env.CINDY_HEADLESS_STATE_DIR ?? path.join(absoluteOutputDir, 'state'));
+  let projectContext: Awaited<ReturnType<typeof readProjectContext>> | undefined;
+  let piProjectTrust: PiProjectTrustSnapshot = null;
+  let piProjectResources: PiProjectWorkspaceResources | null = null;
+  let piSkillDenials: readonly string[] = [];
+  let preparing = true;
+  const prepare = <T>(step: Promise<T>) => Promise.race([step, termination]);
   try {
-    await mkdir(stateDir, { recursive: true });
-    await access(profile.agentBinaryPath);
-    runtime = createHeadlessMaker(resolved, stateDir, absoluteWorkingDir, piProjectTrust, piSkillDenials);
-    session = await runtime.maker.createSession({ agentKind: profile.agentBackend, workingDir: absoluteWorkingDir, model: profile.model.requestedId, providerId: profile.model.provider, effort: profile.model.effort, permissionMode: profile.permissionMode, makerMemoryEnabled: profile.makerMemory, userPrompt: projectContext.content, vendorOptions: { onStderrLine: (line: string) => { void appendFile(path.join(absoluteOutputDir, 'stderr.log'), `${line}\n`, 'utf8'); } }, id: `headless-${Date.now()}` });
+    projectContext = await prepare(readProjectContext(absoluteWorkingDir, profile.projectContext));
+    const resolvedTurns = await prepare(resolveTurns(turns.length > 0 ? turns : [task], absoluteWorkingDir, profile.inputPolicy));
+    if (profile.agentBackend === 'pi') {
+      if (profile.piProjectSkills?.enabled) piProjectTrust = await prepare(resolvePiProjectTrust(absoluteWorkingDir, profile.piProjectSkills));
+      piProjectResources = await prepare(inspectPiProjectWorkspaceResources(absoluteWorkingDir));
+      piSkillDenials = piProjectSkillDenials(piProjectResources, piProjectTrust?.discovered.skills ?? []);
+    }
+    preparing = false;
+    await prepare(mkdir(stateDir, { recursive: true }));
+    await prepare(access(profile.agentBinaryPath));
+    runtime = createHeadlessMaker(resolved, stateDir, absoluteWorkingDir, piProjectTrust, piSkillDenials, startup.signal, stopChildren.signal);
+    const creation = runtime.maker.createSession({ startupSignal: startup.signal, agentKind: profile.agentBackend, workingDir: absoluteWorkingDir, model: profile.model.requestedId, providerId: profile.model.provider, effort: profile.model.effort, permissionMode: profile.permissionMode, makerMemoryEnabled: profile.makerMemory, userPrompt: projectContext.content, vendorOptions: { onStderrLine: (line: string) => { void appendFile(path.join(absoluteOutputDir, 'stderr.log'), `${line}\n`, 'utf8'); } }, id: `headless-${Date.now()}` }, startup.signal);
+    try {
+      session = await prepare(creation);
+    } catch (cause) {
+      if (startup.signal.aborted) void creation.then(closeSessionWithDeadline, () => {});
+      throw cause;
+    }
+    if (terminationSignal) await termination;
     let resolveTerminal: (() => void) | undefined;
     let terminal = Promise.resolve();
     let activeTurnAttemptToken: number | undefined;
@@ -583,33 +683,36 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
     for (const [turnIndex, turn] of resolvedTurns.entries()) {
       activeTurnAttemptToken = turnIndex + 1;
       terminal = new Promise<void>((resolve) => { resolveTerminal = resolve; });
-      const sent = await session.send(turn, { turnAttemptToken: turnIndex + 1 });
-      if (!sent.accepted) throw new Error(terminationSignal ? `HEADLESS_TERMINATED_${terminationSignal}` : `HEADLESS_SEND_NOT_ACCEPTED: ${sent.reason}`);
-      const completion: Promise<void>[] = [terminal, termination];
-      if (timeoutMs !== null) completion.push(new Promise<void>((_, reject) => {
+      const interrupts = [termination];
+      if (timeoutMs !== null) interrupts.push(new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('HEADLESS_DEADLINE_EXCEEDED')), timeoutMs);
       }));
-      await Promise.race(completion);
+      const sent = await Promise.race([session.send(turn, { turnAttemptToken: turnIndex + 1 }), ...interrupts]);
+      if (!sent.accepted) throw new Error(`HEADLESS_SEND_NOT_ACCEPTED: ${sent.reason}`);
+      await Promise.race([terminal, ...interrupts]);
       if (timer) { clearTimeout(timer); timer = undefined; }
       if (terminalError) break;
     }
   } catch (cause) {
-    error = cause instanceof Error ? cause.message : String(cause);
+    if (preparing && !terminationSignal) throw cause;
+    projectContext ??= await readProjectContext(absoluteWorkingDir, false);
+    error = terminationSignal ? `HEADLESS_TERMINATED_${terminationSignal}` : cause instanceof Error ? cause.message : String(cause);
     deadlineKilled = error === 'HEADLESS_DEADLINE_EXCEEDED';
     if (deadlineKilled) timeoutReachedAtMs = Date.now() - startedAt;
-    if ((deadlineKilled || terminationSignal) && session) {
-      await session.abort().catch(() => undefined);
-      try { await runtime?.maker.shutdown(); } catch { }
-    }
   } finally {
     if (timer) clearTimeout(timer);
   }
-  if (session) await closeSessionWithDeadline(session);
+  const interrupted = deadlineKilled || terminationSignal !== undefined;
+  const cleanupDeadline = performance.now() + INTERRUPTED_CLEANUP_MS;
+  if (interrupted && runtime && session) {
+    await stopInterruptedSession(session, runtime, stopChildren, cleanupDeadline);
+  } else if (session) {
+    await closeSessionWithDeadline(session);
+  }
   const usage = session?.getUsageSnapshot() ?? { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   const providerUsage = extractProviderUsage(events, profile.agentBackend);
   if (providerUsage.normalizedUsage.costUsd === 0 && usage.costUsd > 0) providerUsage.normalizedUsage.costUsd = usage.costUsd;
   const hasObservedUsage = providerUsage.rawProviderUsage !== null || usage.tokenUsage > 0;
-  const interrupted = deadlineKilled || terminationSignal !== undefined;
   const usageStatus = interrupted ? (hasObservedUsage ? 'PARTIAL' : 'MISSING') : (providerUsage.rawProviderUsage && providerUsage.usageComplete ? 'COMPLETE' : hasObservedUsage ? 'PARTIAL' : 'MISSING');
   const usageCompleteness = usageStatus === 'COMPLETE' ? 'exact' : usageStatus === 'PARTIAL' ? 'lower-bound' : 'incomplete';
   const usageSource = [providerUsage.rawProviderUsage ? 'provider-events' : '', usage.tokenUsage > 0 ? 'session-snapshot' : ''].filter(Boolean);
@@ -645,8 +748,13 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   };
   const identity = { schemaVersion: 2, runId, cellId, attemptId, manifestDigest, benchmark, benchmarkRevision: process.env.CINDY_BENCHMARK_REVISION ?? null, taskId, repetition, profileId: profile.id, profileDigest: resolved.profileDigest, systemPromptDigest: resolved.systemPromptDigest, agentBackend: profile.agentBackend, agentBinaryVersion: profile.agentBinaryVersion, cindyCliVersion: CINDY_HEADLESS_VERSION, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, harborVersion: process.env.HARBOR_VERSION ?? null, litellmVersion: process.env.LITELLM_VERSION ?? null, requestedModelId: profile.model.requestedId, actualModelId, provider: profile.model.provider, actualEndpoint, upstreamProvider, routeId: profile.model.routeId ?? null, observedModels, requestIds, identityEvidence, containerSandbox: profile.containerSandbox ?? false, projectContext: profile.projectContext, projectContextInjected: projectContext.injected, projectContextDigest: projectContext.digest, makerMemory: profile.makerMemory, nativeMemory: profile.nativeMemory, attachments: profile.inputPolicy?.attachments ?? false, customMcpServers: profile.mcpServers?.map((server) => server.id) ?? [], nativeProviders: profile.nativeProviders?.map((provider) => provider.id) ?? [], piProjectSkills: profile.piProjectSkills?.enabled ?? false, piProjectSkillsRevision: piSkillsEvidence.revision, piProjectSkillsCount: piSkillsEvidence.count, piProjectResources: piResourcesEvidence };
   const result = { schemaVersion: 2, status, resultClass: standard, reward, runId, cellId, attemptId, manifestDigest, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, benchmark, benchmarkRevision: process.env.CINDY_BENCHMARK_REVISION ?? null, taskId, repetition, sessionId: session?.id ?? null, turnsCount: turns.length > 0 ? turns.length : 1, durationMs: Date.now() - startedAt, timedOut: deadlineKilled, timeoutOwner, timeoutMs, timeoutReachedAtMs, error: effectiveError ?? null, terminalError: terminalError?.data ?? null, eventsCount: events.length, retries: Number(process.env.CINDY_RETRY_COUNT ?? '0') || 0, replacesAttemptId: process.env.CINDY_REPLACES_ATTEMPT_ID ?? null };
-  try { await runtime?.maker.shutdown(); } catch { }
-  try { await runtime?.shutdownBridge(); } catch { }
+  if (runtime && !session && startup.signal.aborted) {
+    const { maker, shutdownBridge } = runtime;
+    await cleanupWithDeadline(() => Promise.allSettled([shutdownBridge(), maker.shutdown()]), 1_000);
+  } else if (!interrupted || !session) {
+    try { await runtime?.maker.shutdown(); } catch { }
+    try { await runtime?.shutdownBridge(); } catch { }
+  }
   try { runtime?.sessionStorage.close(); } catch { }
   const normalizedEvents = normalizeTraceEvents(events);
   await Promise.all([

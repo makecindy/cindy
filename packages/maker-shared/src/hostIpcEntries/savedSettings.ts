@@ -26,4 +26,8 @@ export const SAVED_SETTINGS_IPC = [
   { ...read, channel: 'wechatBot:get-channel-settings', result: object({
     version: { ...number, integer: true }, workingDir: maybeText, companionBotId: { ...text, optional: true }, workingDirAvailable: bool,
   }) },
+  { ...read, channel: 'wechatBot:get-channel-settings:v2', result: object({
+    version: { ...number, integer: true }, workingDir: maybeText, companionBotId: { ...text, optional: true },
+    syncDesktopReplies: { ...bool, optional: true }, workingDirAvailable: bool,
+  }) },
 ] as const satisfies readonly HostIpcEntry[];

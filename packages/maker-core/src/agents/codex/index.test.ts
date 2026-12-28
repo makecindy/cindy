@@ -25,6 +25,7 @@ import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
+import { withProjectCheckout } from '../shared/project-checkout.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
@@ -50,6 +51,7 @@ import {
   type AgentDeps,
   type AgentSessionHandle,
   type SendOptions,
+  type StartSessionOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
@@ -1539,6 +1541,36 @@ describe('CodexAgent spawn configuration', () => {
     await agent.dispose();
   });
 
+  it.each([true, false])('reports each local model refresh phase in order when model/list succeeds: %s', async (succeeds) => {
+    const events: string[] = [];
+    const agent = new CodexAgent(createDeps());
+    installFakeHost(agent, async (method, params) => {
+      if (method !== Method.ModelList) return undefined;
+      const { cursor } = params as { cursor: string | null };
+      events.push(`request:${cursor}`);
+      if (!succeeds) throw new Error('model failure');
+      return { data: [], nextCursor: cursor === null ? 'page-2' : null };
+    });
+    const refresh = agent.refreshLocalModels({
+      credentialMode: 'oauth-bearer',
+      onModelsListed: () => { events.push('deliver'); },
+      observePhases: () => {
+        events.push('refresh');
+        return (phase, work) => {
+          events.push(phase);
+          return work();
+        };
+      },
+    });
+    if (succeeds) await expect(refresh).resolves.toBe(true);
+    else await expect(refresh).rejects.toThrow('model failure');
+    expect(events).toEqual([
+      'refresh', 'codex-host-acquire', 'codex-host-start', 'codex-model-list', 'request:null',
+      ...(succeeds ? ['codex-model-list', 'request:page-2', 'codex-models-apply', 'deliver'] : []),
+    ]);
+    await agent.dispose();
+  });
+
   it('defers MCP refresh during asynchronous control-plane host preparation', async () => {
     const started = deferred<void>();
     const finish = deferred<void>();
@@ -2340,6 +2372,71 @@ function installFakeHost(
   return Object.assign(host, { getHost });
 }
 
+type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
+type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
+
+async function startCodexSnapshotSession(options: {
+  message?: string;
+  snapshot?: Partial<ImProjectSnapshot> | null;
+  query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
+  deps?: Partial<AgentDeps>;
+  sessionId?: string;
+  turnId?: string;
+  sendOptions?: SendOptions;
+  permissionMode?: StartSessionOptions['permissionMode'];
+} = {}) {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-snapshot-checkout-'));
+  tempRoots.push(workspace);
+  const turnId = options.turnId ?? 'snapshot-turn';
+  const snapshot: ImProjectSnapshot | undefined = options.snapshot === null
+    ? undefined
+    : {
+        commit: 'c'.repeat(40),
+        read: vi.fn(async () => 'pinned'),
+        activate: vi.fn(async () => {}),
+        isOwnerTurn: vi.fn(() => true),
+        ...options.snapshot,
+      };
+  const query: ImProjectQuery = {
+    requested: false,
+    invoke: vi.fn(async () => 'query-result'),
+    ...(snapshot ? { snapshot } : {}),
+    ...options.query,
+  };
+  const agent = new CodexAgent(createDeps({}, options.deps));
+  const host = installFakeHost(agent, (method) => {
+    if (method === Method.TurnStart) return { turn: { id: turnId } };
+    if (method === Method.TurnInterrupt) return {};
+    return undefined;
+  }, { userAgent: 'mock-codex/0.156.0' });
+  const handle = await agent.startSession({
+    sessionId: options.sessionId ?? 'snapshot-checkout',
+    sessionInstanceId: 'snapshot-checkout-instance',
+    model: 'gpt-5.5',
+    workingDir: workspace,
+    permissionMode: options.permissionMode ?? 'bypassPermissions',
+    readOnlyTools: true,
+    imProjectQuery: query,
+  });
+  await handle.send({ type: 'user', content: options.message ?? 'Inspect the project.' }, options.sendOptions);
+  const handlers = host.getThreadHandlers()!;
+  const callTool = (
+    tool: string,
+    args: unknown,
+    overrides: Record<string, unknown> = {},
+    requestId = 'tool-request',
+  ) => handlers.dynamicToolCall!({
+    threadId: 'start-thread-id',
+    turnId,
+    callId: requestId,
+    namespace: null,
+    tool,
+    arguments: args,
+    ...overrides,
+  }, { requestId });
+  return { agent, host, handle, query, snapshot, workspace, handlers, callTool, turnId };
+}
+
 async function nextEvent(iterator: AsyncIterator<AgentEvent>): Promise<AgentEvent> {
   const result = await Promise.race([
     iterator.next(),
@@ -2969,7 +3066,7 @@ describe('CodexAgent permissions', () => {
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
     const captureFullAccess = vi.fn(() => () => true);
-    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess };
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess, isOwnerTurn: vi.fn(() => true) };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
       ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
@@ -2977,7 +3074,9 @@ describe('CodexAgent permissions', () => {
       permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
     try {
-      const resolve = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'deny' as const }));
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: mode === 'ordinary' ? 'allow' : 'deny',
+      }));
       handle.setInteractionResolver(resolve);
       const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
       expect(thread).toMatchObject({
@@ -3009,6 +3108,13 @@ describe('CodexAgent permissions', () => {
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode === 'ordinary' ? 2 : 1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      if (mode === 'ordinary') {
+        expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+          description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+        }));
+      }
       expect(imProjectQuery.requested).toBe(true);
       await expect(call(query)).resolves.toMatchObject({ success: false });
       await expect(handlers.fileChangeApproval?.({
@@ -3018,6 +3124,516 @@ describe('CodexAgent permissions', () => {
       await handle.close();
     }
   });
+
+  it('adds purpose to the snapshot checkout tool only for pinned snapshots', async () => {
+    const pinned = await startCodexSnapshotSession();
+    try {
+      const start = pinned.host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { dynamicTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
+      const worktree = start.dynamicTools?.find(tool => tool.name === 'cindy_request_worktree');
+      expect(worktree).toMatchObject({
+        type: 'function',
+        name: 'cindy_request_worktree',
+        inputSchema: {
+          type: 'object',
+          properties: { purpose: { type: 'string', enum: ['task', 'external_read'] } },
+          additionalProperties: false,
+        },
+      });
+      expect(worktree?.inputSchema).not.toHaveProperty('required');
+      expect(worktree?.description).toContain('cindy_request_worktree with {}');
+      expect(worktree?.description).toContain('purpose "task"');
+      expect(worktree?.description).toContain('blocked Bash or other tool call');
+      expect(worktree?.description).toContain('approved project queries');
+      expect(worktree?.description).toContain('purpose "external_read"');
+      expect(worktree?.description).toContain('Never bypass any denial');
+    } finally {
+      await pinned.handle.close();
+    }
+
+    const lazy = await startCodexSnapshotSession({ snapshot: null, sessionId: 'lazy-checkout' });
+    try {
+      const start = lazy.host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { dynamicTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
+      const worktree = start.dynamicTools?.find(tool => tool.name === 'cindy_request_worktree');
+      expect(worktree?.inputSchema).toEqual({
+        type: 'object', properties: {}, additionalProperties: false,
+      });
+      expect(worktree?.description).not.toContain('external_read');
+    } finally {
+      await lazy.handle.close();
+    }
+  });
+
+  it('explains blocked Windows snapshot tools without suggesting checkout for invalid review reads', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+      for (const namespace of [null, 'cindy']) {
+        expect.soft(await session.callTool('ghost_call', {}, { namespace })).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(await session.callTool('review_read_file', {})).toMatchObject({
+        success: false, contentItems: [{ text: expect.stringContaining('Review refused this read') }],
+      });
+      expect(session.query.requested).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await session.handle.close();
+    }
+  });
+
+  it('explains blocked snapshot tools and restores the plugin catalog for the original query after checkout', async () => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const opts = { sessionId: 'query', sessionInstanceId: 'query-instance', model: 'gpt-5.5',
+      workingDir: await fs.mkdtemp(path.join(os.tmpdir(), 'codex-query-')) };
+    tempRoots.push(opts.workingDir);
+    let turns = 0;
+    const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.cindy.command': 'fixture' }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadStart || method === Method.ThreadResume) return { thread: { id: threadId }, model: opts.model };
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + ++turns } };
+      if (method === Method.McpServerStatusList) return { data: !buildSessionMcpConfig.mock.calls.length ? [] : [
+        { name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {}, ghost_call: {} } },
+      ], nextCursor: null };
+    }, { userAgent: 'mock-codex/0.156.0', buildSessionMcpConfig });
+    const initial = await agent.startSession({ ...opts, readOnlyTools: true, imProjectQuery: query });
+    const handle = withProjectCheckout(initial, query, previous => agent.startSession({ ...opts, resumeSessionId: previous.id }));
+    const results: unknown[] = [];
+    const events = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'tool_result_full') results.push(event.data);
+      }
+    })();
+    try {
+      const message = 'Read local request history with the plugin.';
+      handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+      await handle.send({ type: 'user', content: message });
+      const starts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params);
+      expect.soft(starts()[0]).toMatchObject({ input: [expect.objectContaining({ text: expect.stringContaining('desktop actions') })] });
+      expect(host.getSessionMcpConfig).not.toHaveBeenCalled();
+      const handlers = host.getThreadHandlers()!;
+      const call = (tool: string, args: unknown) => handlers.dynamicToolCall!({
+        threadId, turnId: 'turn-1', callId: tool, namespace: null, tool, arguments: args,
+      }, { requestId: tool });
+      for (const tool of ['ghost_call', 'desktop_click']) {
+        expect.soft(await call(tool, {})).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(query.requested).toBe(false);
+      expect(await call('cindy_request_worktree', { purpose: 'external_read' })).toMatchObject({ success: true });
+      handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(starts()).toHaveLength(2));
+      expect(snapshot.activate).toHaveBeenCalledOnce();
+      expect(host.getSessionMcpConfig).toHaveBeenCalled();
+      expect(starts()[1]).toMatchObject({ threadId, input: [expect.objectContaining({ text: expect.stringContaining(message) })] });
+      expect((await handle.readMcpServerTools!('cindy'))?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+      const resumed = host.getThreadHandlers()!;
+      const item = { type: 'mcpToolCall', id: 'history', server: 'cindy', tool: 'ghost_call',
+        arguments: { ghost_id: 'fixture', tool: 'get_gemini_requests', args: {} } };
+      resumed.itemStarted!({ threadId, turnId: 'turn-2', item });
+      resumed.itemCompleted!({ threadId, turnId: 'turn-2', item: {
+        ...item, status: 'completed', result: { content: [{ type: 'text', text: 'one request' }] },
+      } });
+      await vi.waitFor(() => expect(results).toContainEqual(expect.objectContaining({
+        toolUseId: 'history', isError: false, fullText: 'one request',
+      })));
+      resumed.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    } finally {
+      await handle.close();
+      await events;
+      await agent.dispose();
+    }
+  });
+
+  it.each(['allow', 'deny', 'cancel'] as const)('requires checkout confirmation for a desktop action from a snapshot: %s', async outcome => {
+    const session = await startCodexSnapshotSession({ message: 'Click 7 in the open Calculator app.' });
+    try {
+      const start = session.host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(start).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({
+          name: 'cindy_request_worktree',
+          description: expect.stringMatching(/purpose "task" for .*explicitly requested desktop actions .*snapshot cannot perform/),
+          inputSchema: expect.objectContaining({
+            properties: { purpose: expect.objectContaining({ description: expect.stringMatching(/"task".*desktop actions/) }) },
+          }),
+        })]),
+      });
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'task' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+        description: expect.stringContaining('continue this task'),
+      })));
+      expect(session.query.requested).toBe(false);
+      if (outcome === 'cancel') await session.handle.abort();
+      decision.resolve({ kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: outcome === 'allow',
+        contentItems: [{ text: expect.stringContaining(outcome === 'allow' ? 'continue the request' : 'Stay in the snapshot') }],
+      });
+      expect(session.query.requested).toBe(outcome === 'allow');
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    {
+      label: 'empty',
+      input: {},
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+    {
+      label: 'missing',
+      input: undefined,
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+    {
+      label: 'task',
+      input: { purpose: 'task' },
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+    {
+      label: 'external_read',
+      input: { purpose: 'external_read' },
+      approval: { purpose: 'external_read' },
+      description: 'Check out an isolated project copy to continue the external query. This does not approve commands, network access, plugin calls or desktop actions.',
+    },
+  ])('routes a snapshot checkout request to the expected permission card for $label input', async ({ input, approval, description }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', input)).resolves.toMatchObject({ success: true });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission',
+        requestId: expect.stringMatching(/^project-checkout-[0-9a-f-]{36}$/),
+        toolName: 'cindy_request_worktree',
+        input: approval,
+        description,
+      }));
+      expect(session.query.requested).toBe(true);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    {
+      outcome: 'deny',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' }),
+      expectedCalls: 1,
+    },
+    {
+      outcome: 'cancel',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => {
+        throw new Error('cancelled');
+      },
+      expectedCalls: 1,
+    },
+    {
+      outcome: 'guest',
+      owner: false,
+      resolver: async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }),
+      expectedCalls: 0,
+    },
+    {
+      outcome: 'changed input',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow', updatedInput: { purpose: 'task' },
+      }),
+      expectedCalls: 1,
+    },
+  ])('keeps the snapshot read-only when snapshot checkout is $outcome', async ({ owner, resolver, expectedCalls }) => {
+    const session = await startCodexSnapshotSession({
+      snapshot: { isOwnerTurn: vi.fn(() => owner) },
+    });
+    try {
+      const resolve = vi.fn(resolver);
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+
+      await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).toHaveBeenCalledTimes(expectedCalls);
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it('rejects unsupported snapshot checkout arguments without prompting', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      for (const args of [{ purpose: 'other' }, { purpose: 'task', extra: true }, { path: '/repo' }]) {
+        await expect(session.callTool('cindy_request_worktree', args)).resolves.toMatchObject({
+          success: false,
+          contentItems: [{
+            type: 'inputText',
+            text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+          }],
+        });
+      }
+      expect(resolve).not.toHaveBeenCalled();
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { purpose: undefined, label: 'task' },
+    { purpose: 'external_read', label: 'external_read' },
+  ])('does not prompt or request checkout for restricted snapshot $label turns', async ({ purpose }) => {
+    const policy: TurnPermissionPolicy = {
+      origin: { kind: 'im', channel: 'feishu' },
+      confirmationSurface: 'channel',
+      forceConfirmToolCall: () => true,
+    };
+    const session = await startCodexSnapshotSession({
+      permissionMode: 'ask',
+      sendOptions: { turnPermissionPolicy: policy },
+    });
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', purpose ? { purpose } : {})).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { mode: 'abort', reason: 'turn_interrupted' },
+    { mode: 'turn end', reason: 'turn_completed' },
+  ] as const)('keeps the snapshot read-only when a pending snapshot checkout is invalidated by $mode', async ({ mode, reason }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const iterator = session.handle.events()[Symbol.asyncIterator]();
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      const requestId = resolve.mock.calls[0]?.[0].requestId;
+      if (mode === 'abort') {
+        await session.handle.abort();
+      } else {
+        session.handlers.turnCompleted!({
+          threadId: 'start-thread-id', turn: { id: session.turnId, status: 'completed' },
+        });
+      }
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      let event = await nextEvent(iterator);
+      while (event.type !== 'interaction_dismissed' || event.data?.requestId !== requestId) {
+        event = await nextEvent(iterator);
+      }
+      expect(event).toMatchObject({
+        type: 'interaction_dismissed',
+        data: { requestId, reason, resolvedAs: 'deny' },
+        source: 'codex',
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+      decision.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({ success: false });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(session.query.requested).toBe(false);
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { mode: 'graceful stop', reason: 'turn_interrupted' },
+    { mode: 'server resolved', reason: 'server_request_resolved' },
+    { mode: 'close', reason: 'session_closed' },
+    { mode: 'host forced retire', reason: 'app_server_force_retired' },
+  ] as const)('dismisses a pending snapshot checkout confirmation on $mode', async ({ mode, reason }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const iterator = session.handle.events()[Symbol.asyncIterator]();
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      const requestId = resolve.mock.calls[0]?.[0].requestId;
+      if (mode === 'graceful stop') {
+        await session.handle.requestGracefulStop?.();
+      } else if (mode === 'server resolved') {
+        session.handlers.serverRequestResolved!({ threadId: 'start-thread-id', requestId: 'tool-request' });
+      } else if (mode === 'close') {
+        await session.handle.close();
+      } else {
+        session.handlers.hostForcedRetire!({ reason: 'account switched' });
+      }
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      let event = await nextEvent(iterator);
+      while (event.type !== 'interaction_dismissed' || event.data?.requestId !== requestId) {
+        event = await nextEvent(iterator);
+      }
+      expect(event).toMatchObject({
+        type: 'interaction_dismissed',
+        data: { requestId, reason, resolvedAs: 'deny' },
+        source: 'codex',
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it('keeps snapshot project queries available before checkout confirmation and rejects them after', async () => {
+    const invoke = vi.fn(async () => 'github-result');
+    const session = await startCodexSnapshotSession({
+      deps: {
+        mcpProviders: [{
+          name: 'cindy',
+          toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: {} }),
+        }],
+        getMcpToolApprovalPolicy: () => 'auto-approve',
+      },
+      query: { invoke },
+    });
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      const snapshotQuery = { operation: 'snapshot_list', arguments_json: '{}' };
+      await expect(session.callTool('cindy_project_query', snapshotQuery)).resolves.toMatchObject({
+        success: true,
+        contentItems: [{ type: 'inputText', text: 'pinned' }],
+      });
+      expect(session.snapshot?.read).toHaveBeenCalledTimes(1);
+      await expect(session.callTool('cindy_project_query', {
+        operation: 'github_info', arguments_json: '{}',
+      })).resolves.toMatchObject({
+        success: true,
+        contentItems: [{ type: 'inputText', text: 'github-result' }],
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: true,
+      });
+      expect(session.query.requested).toBe(true);
+      await expect(session.callTool('cindy_project_query', snapshotQuery)).resolves.toMatchObject({
+        success: false,
+      });
+      await expect(session.callTool('cindy_project_query', {
+        operation: 'github_info', arguments_json: '{}',
+      })).resolves.toMatchObject({ success: false });
+      expect(session.snapshot?.read).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await expect(session.handlers.fileChangeApproval?.({
+        threadId: 'start-thread-id', turnId: session.turnId, itemId: 'file-1', changes: [],
+      })).resolves.toEqual({ decision: 'decline' });
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each(['github_info', 'github_list_tools', 'get_issue', 'search_issues_and_prs'])(
+    'returns cindy-github guidance when the snapshot project query %s is unavailable',
+    async operation => {
+      const session = await startCodexSnapshotSession();
+      try {
+        const args = operation === 'get_issue'
+          ? '{"owner":"owner","repo":"repo","issue_number":1}'
+          : operation === 'search_issues_and_prs'
+            ? '{"owner":"owner","repo":"repo","q":"macOS in:title"}'
+            : '{}';
+        const result = await session.callTool('cindy_project_query', { operation, arguments_json: args });
+        expect(result.success).toBe(false);
+        const text = result.contentItems[0]?.type === 'inputText' ? result.contentItems[0].text : '';
+        expect(text).toContain('cindy-github');
+        expect(text).toContain('installed, enabled and authorized');
+        expect(text).not.toContain('Review refused');
+        expect(session.query.requested).toBe(false);
+      } finally {
+        await session.handle.close();
+      }
+    },
+  );
 
   it('keeps a group read-only scope when starting a turn with linked projects', async () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
@@ -13820,20 +14436,43 @@ describe('CodexAgent MCP thread context hooks', () => {
       await handle.send({ type: 'user', content: 'Finish my existing work.' });
       return { host, handle, events };
     }
-    function compact(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1') {
-      host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId, item: { id: 'compact', type: 'contextCompaction' } });
+    function compact(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', threadId = nativeId) {
+      host.getThreadHandlers()!.itemStarted!({ threadId, turnId, item: { id: 'compact', type: 'contextCompaction' } });
     }
-    function fail(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', error: { message: string; codexErrorInfo: CodexErrorInfo } = failure) {
+    function fail(host: ReturnType<typeof installFakeHost>, turnId = 'turn-1', error: { message: string; codexErrorInfo: CodexErrorInfo } = failure, threadId = nativeId) {
       const h = host.getThreadHandlers()!;
-      h.error!({ threadId: nativeId, turnId, willRetry: false, error });
-      h.turnCompleted!({ threadId: nativeId, turn: { id: turnId, status: 'failed', error } });
+      h.error!({ threadId, turnId, willRetry: false, error });
+      h.turnCompleted!({ threadId, turn: { id: turnId, status: 'failed', error } });
     }
-    it.each([false, true])('retains task history via a native fork, with partial output=%s', async (partial) => {
+    const proxy413 = {
+      message: 'unexpected status 413 Payload Too Large: {"error":{"type":"proxy_error","reason":"request_body_too_large"}}',
+      codexErrorInfo: 'other' as const,
+    };
+    const budgetMessage = 'Request text exceeds the local 32 MiB request budget after image recovery.';
+    const budgetBody = JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } });
+    const compactPrefix = 'Error running remote compact task: unexpected status 413 Payload Too Large: ';
+    const trailer = ', url: http://127.0.0.1:50626/responses';
+    const splitBudgetError = {
+      message: 'Error running remote compact task',
+      additionalDetails: 'unexpected status 413 Payload Too Large: ' + budgetBody + trailer,
+      codexErrorInfo: 'other' as const,
+    };
+    it.each([
+      { partial: false, error: failure },
+      { partial: true, error: failure },
+      { partial: true, error: proxy413 },
+      { partial: true, error: splitBudgetError },
+      { partial: true, error: { message: compactPrefix + budgetMessage + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: compactPrefix + budgetBody + trailer, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413 Payload Too Large', additionalDetails: budgetBody, codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'HTTP 413: request body too large: 40000000 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
+      { partial: true, error: { message: 'unexpected status 413', additionalDetails: 'request body too large: >33554432 bytes exceeds proxy limit of 33554432 bytes', codexErrorInfo: 'other' as const } },
+    ])('retains task history via a native fork for $error.message, with partial output=$partial', async ({ partial, error }) => {
       const { host, handle, events } = await start();
       if (partial) host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
         item: { id: 'tool-done', type: 'commandExecution', command: 'echo done', cwd: '/repo' } });
       compact(host);
-      fail(host);
+      fail(host, 'turn-1', error);
       await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
 
       const resume = host.request.mock.calls.find(([m]) => m === Method.ThreadFork)![1];
@@ -13843,13 +14482,72 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(turns[1][1]).toMatchObject({ threadId: 'fork-thread-id', input: partial ? [] : [{ type: 'text', text: 'Finish my existing work.' }] });
       expect(events.some(e => e.type === 'done' || e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal)).toBe(false);
       expect(events.filter(e => e.type === 'session_id')).toContainEqual({ type: 'session_id', data: 'fork-thread-id', source: 'codex' });
-      fail(host);
+      fail(host, 'turn-1', error);
       expect(handle.getCurrentTurnId?.()).toBe('turn-2');
-      compact(host, 'turn-2');
-      fail(host, 'turn-2');
+      compact(host, 'turn-2', 'fork-thread-id');
+      fail(host, 'turn-2', error, 'fork-thread-id');
       await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
       expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(2);
+      expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
       await handle.close();
+    });
+    const statusError = (body: string) => ({
+      message: 'unexpected status 413 Payload Too Large',
+      additionalDetails: body + trailer,
+      codexErrorInfo: 'other' as const,
+    });
+    it.each([
+      { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: false, error: statusError(budgetMessage), observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: statusError(budgetBody), observed: '>33554432', limit: '33554432' },
+      ...[false, true].map(completedOnly => ({
+        completedOnly, observed: '>322142586', limit: '44040192',
+        error: statusError(JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
+          message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } })),
+      })),
+    ])('keeps proxy limit $limit when summary compaction also fails with $error.message (completed only=$completedOnly)', async ({ completedOnly, error, observed, limit }) => {
+      const { host, handle, events } = await start();
+      try {
+        compact(host);
+        fail(host, 'turn-1', {
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes',
+          codexErrorInfo: 'other',
+        });
+        await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+        const threadId = 'fork-thread-id';
+        compact(host, 'turn-2', threadId);
+        if (completedOnly) {
+          host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+        } else fail(host, 'turn-2', error, threadId);
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        const terminal = () => events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({
+          message: 'Error running remote compact task: unexpected status 413 Payload Too Large: ' +
+            `request body too large: ${observed} bytes exceeds proxy limit of ${limit} bytes`,
+        });
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { compacting: true, message: 'unexpected status 413 Payload Too Large' },
+      { compacting: true, message: 'HTTP 413: {"reason":"request_body_too_large"}' },
+      { compacting: true, message: proxy413.message + ' HTTP 403' },
+      { compacting: true, message: compactPrefix + budgetBody.replace(budgetMessage, 'Upstream rejected this request as too large.') },
+      { compacting: true, message: compactPrefix + budgetBody.replace('request_too_large', 'permission_error') },
+      { compacting: false, message: compactPrefix + budgetBody },
+      { compacting: false, message: proxy413.message },
+    ])('does not fork for $message with compacting=$compacting', async ({ compacting, message }) => {
+      const { host, handle } = await start();
+      try {
+        if (compacting) compact(host);
+        fail(host, 'turn-1', { message, codexErrorInfo: 'other' });
+        await waitForExpectation(() => expect(handle.isTurnRunning?.()).toBe(false));
+        expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(0);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
     });
     it.each([
       { format: 'provider code', message: 'Error running remote compact task: code: provider_invalid_request / 400', partial: false, completedOnly: false },
@@ -39365,6 +40063,7 @@ describe('CodexAgent custom provider context window override', () => {
 describe('CodexAgent compaction storm escalation', () => {
   function installStormHost(agent: CodexAgent) {
     usageTotal = 0;
+    usageOutputTotal = 0;
     let turnSeq = 0;
     return installFakeHost(agent, (method) => {
       if (method === Method.TurnStart) return { turn: { id: `turn-${++turnSeq}` } };
@@ -39383,6 +40082,7 @@ describe('CodexAgent compaction storm escalation', () => {
   }
 
   let usageTotal = 0;
+  let usageOutputTotal = 0;
 
   function pushUsageTokens(
     handlers: ThreadEventHandlers,
@@ -39391,7 +40091,8 @@ describe('CodexAgent compaction storm escalation', () => {
     opts?: { window?: number; outputTokens?: number },
   ): void {
     usageTotal += inputTokens;
-    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts);
+    usageOutputTotal += opts?.outputTokens ?? 0;
+    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts, usageOutputTotal);
   }
 
   function pushUsageSnapshot(
@@ -39400,16 +40101,17 @@ describe('CodexAgent compaction storm escalation', () => {
     inputTokens: number,
     totalTokens: number,
     opts?: { window?: number; outputTokens?: number },
+    totalOutputTokens = usageOutputTotal,
   ): void {
     handlers.tokenUsageUpdated?.({
       threadId: 'start-thread-id',
       turnId,
       tokenUsage: {
         total: {
-          totalTokens,
+          totalTokens: totalTokens + totalOutputTokens,
           inputTokens: totalTokens,
           cachedInputTokens: 0,
-          outputTokens: 0,
+          outputTokens: totalOutputTokens,
         },
         last: { inputTokens, cachedInputTokens: 0, outputTokens: opts?.outputTokens ?? 0 },
         modelContextWindow: opts?.window ?? 258_400,
@@ -39600,6 +40302,244 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
+  it('长轮次分段编辑同一文件不同修改: 窗口内略涨且每次不同 diff 不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-change',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update' },
+        diff: `@@ -1 +1 @@\n-old line ${i}\n+new line ${i}`,
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fc-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fc-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段搜索不同内容且只上报 query: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-web-search',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const item = { id: `ws-${i}`, type: 'webSearch', query: `segment ${i} research` };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item,
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item,
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段向同一子代理发送不同指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const baseItem = {
+        id: `collab-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: `handle segment ${i}`,
+        model: 'gpt-5.4',
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段把同一文件移到不同目标路径: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-move',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update', move_path: `/repo/src/dest-${i}.ts` },
+        diff: '@@ -1 +1 @@\n-old line\n+new line',
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段以不同推理强度向同一子代理发送指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab-effort',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    const efforts = ['low', 'medium', 'high', 'xhigh'] as const;
+    for (let i = 0; i < efforts.length; i += 1) {
+      const baseItem = {
+        id: `collab-effort-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: 'handle segment',
+        model: 'gpt-5.4',
+        reasoningEffort: efforts[i]!,
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
   it('压缩后仅输出增量帧不冒用旧输入水位触发熔断', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);
@@ -39654,6 +40594,71 @@ describe('CodexAgent compaction storm escalation', () => {
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
     await handle.close();
+  });
+
+  it('自动压缩后清除旧上下文样本并忽略仅输出增量帧带来的旧输入水位', async () => {
+    let now = 1_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const agent = new CodexAgent(createDeps());
+      const host = installStormHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'session-context-compaction-sample',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const seen = collectEvents(handle);
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+      now = 2_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 211_000, inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_000 },
+          last: { inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_000 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toEqual({
+        usedTokens: 210_000, sampledAt: 2_000, contextWindow: 258_400,
+      });
+
+      pushCompactionBoundary(handlers, 'turn-1', 0);
+      now = 3_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 211_200, inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 1_200 },
+          last: { inputTokens: 210_000, cachedInputTokens: 0, outputTokens: 200 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toBeUndefined();
+
+      now = 4_000;
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: { totalTokens: 241_200, inputTokens: 240_000, cachedInputTokens: 0, outputTokens: 1_200 },
+          last: { inputTokens: 30_000, cachedInputTokens: 0, outputTokens: 0 },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+      expect(handle.readCurrentContext?.().sample).toEqual({
+        usedTokens: 30_000, sampledAt: 4_000, contextWindow: 258_400,
+      });
+      await flushEvents();
+      expect(findStormError(seen)).toBeUndefined();
+      expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(false);
+      await handle.close();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
