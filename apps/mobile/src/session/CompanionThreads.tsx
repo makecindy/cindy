@@ -25,6 +25,11 @@ export interface CompanionThreads {
 
 const CONTROLS_UNREADY_DISPLAY_DELAY_MS = 1_500;
 
+function isCachedTopicList(value: unknown): value is BotDmThreadSummary[] {
+  return Array.isArray(value) && value.every(topic => topic && typeof topic === 'object'
+    && typeof topic.sessionId === 'string' && typeof topic.rootClientId === 'string' && typeof topic.replyCount === 'number');
+}
+
 export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, enabled, avatar, controlsReady = true, active = true }: {
   deviceId: string; deviceName: string; botId: string; sessionId: string; enabled: boolean; avatar: ReactNode; controlsReady?: boolean; active?: boolean;
 }): CompanionThreads | undefined {
@@ -38,7 +43,9 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
     deviceId, 'local-db:bots:get', [botId], { enabled: enabled && !!botId, active });
   const supported = enabled && profile.value?.dmThreadsSupported === true && profile.value.canonicalSessionId === sessionId;
   const query = useRemoteCompanionQuery<BotDmThreadSummary[]>(deviceId, 'local-db:bots:dm-thread:list', [{ botId, rootSessionId: sessionId }],
-    { enabled: supported, active, refreshIntervalMs: 10_000 });
+    { enabled: enabled && !!botId && !!sessionId && (supported || profile.value === null), active: active && supported, refreshIntervalMs: 10_000,
+      persist: { key: `dm-topics:${sessionId}:${botId}`, validate: isCachedTopicList } });
+  const known = supported || (enabled && profile.value === null && query.value !== null);
   const scope = JSON.stringify([accountGeneration, connectionEpoch, deviceId, botId, sessionId, enabled, controlsReady, query.online, focused, active]);
   const current = useRef(scope); current.current = scope;
   const pending = useRef<string | null>(null);
@@ -88,9 +95,9 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
     return () => clearTimeout(timer);
   }, [controlsReady]);
   const shownReady = controlsReady || (recentlyReady && validatedScopeRef.current === readyScope);
-  const busy = busyScope === scope || !query.online || !shownReady || !active;
-  return useMemo(() => supported ? { threads, avatar, busy, open: stableOpen } : undefined,
-    [supported, threads, avatar, busy, stableOpen]);
+  const busy = busyScope === scope || !supported || !query.online || !shownReady || !active;
+  return useMemo(() => known ? { threads, avatar, busy, open: stableOpen } : undefined,
+    [known, threads, avatar, busy, stableOpen]);
 }
 
 export function CompanionThreadSummary({ message, topics }: { message: NormalizedRemoteMessage; topics: CompanionThreads }) {

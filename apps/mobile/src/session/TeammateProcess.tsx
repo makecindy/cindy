@@ -66,7 +66,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const [mounted, setMounted] = useState(open);
   const [contentHeight, setContentHeight] = useState(0);
   const height = useRef(new Animated.Value(0)).current;
-  const uncovered = useRef(new Animated.Value(0)).current;
+  const [uncovered, setUncovered] = useState(0);
   const atRest = useRef(true);
   const furthest = travel === undefined ? contentHeight : Math.min(contentHeight, travel);
   const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
@@ -89,6 +89,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       if (!finished) return;
       if (!open) {
         setMounted(false);
+        setUncovered(0);
         onClosedRef.current?.();
       }
       setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
@@ -99,11 +100,11 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
     onLayout={event => {
       const visible = event.nativeEvent.layout.height;
-      uncovered.setValue(visible);
+      if (travel !== undefined) setUncovered(visible);
       onVisibleHeight?.(visible);
     }}
     accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
-    <Animated.View style={travel !== undefined && open && disclosure.moving ? { height: uncovered, overflow: 'hidden' } : undefined}>
+    <View style={travel !== undefined && open && disclosure.moving ? { height: uncovered, overflow: 'hidden' } : undefined}>
     <View style={disclosure.moving ? styles.measuredBody : undefined} onLayout={event => {
       const next = event.nativeEvent.layout.height;
       if (open && !disclosure.moving) height.setValue(next);
@@ -112,7 +113,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     }}>
       {children}
     </View>
-    </Animated.View>
+    </View>
   </Animated.View>;
 }
 

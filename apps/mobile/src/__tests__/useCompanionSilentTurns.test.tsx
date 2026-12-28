@@ -127,16 +127,20 @@ describe('a turn that finishes in the background', () => {
   });
 });
 
-it('folds a turn of the user once the list of topics confirms its entry, and keeps it through a refresh', () => {
+const topicHandoff = (silenced = true) => {
   const at = (second: number) => new Date(BASE + second * 1000).toISOString();
   const base = { sessionId: 'companion', agentMeta: null, createdAt: at(0) };
-  const list = companionProcessItems(buildMobileMessageRenderItems([
-    { ...base, id: 'person', clientId: 'person', role: 'user', content: 'Sort the notes', toolUseId: null, agentMeta: { turnSilenced: true } },
+  return companionProcessItems(buildMobileMessageRenderItems([
+    { ...base, id: 'person', clientId: 'person', role: 'user', content: 'Sort the notes', toolUseId: null, agentMeta: silenced ? { turnSilenced: true } : null },
     { ...base, id: 'send', clientId: 'send', role: 'tool_use', content: { toolName: 'send_to_session', input: {} }, toolUseId: 'send', createdAt: at(1) },
     { ...base, id: 'sent', clientId: 'sent', role: 'tool_result', toolUseId: 'send', createdAt: at(2),
       content: { ok: true, target_session_id: 'topic', target_title: 'Notes', wake_kind: 'resumed' } },
   ]), false);
-  render({ items: list, onScreen: false });
+};
+const TOPICS = new Map([['person', { sessionId: 'topic' }]]);
+
+it('folds a turn of the user once the list of topics confirms its entry, and keeps it through a refresh', () => {
+  render({ items: topicHandoff(), onScreen: false });
   expect(folded()).toEqual([]);
   act(() => result.noteTopics(new Map([['person', { sessionId: 'topic' }]])));
   expect(folded()).toEqual([['person']]);
@@ -145,6 +149,28 @@ it('folds a turn of the user once the list of topics confirms its entry, and kee
   expect(result.items).toBe(before);
   act(() => result.noteTopics(undefined));
   expect(folded()).toEqual([]);
+});
+
+it('leaves a finished turn as it was first shown when the topics arrive later, and folds it once the reader leaves', () => {
+  render({ items: topicHandoff() });
+  act(() => result.noteTopics(TOPICS));
+  act(() => result.control!.release());
+  expect(folded()).toEqual([]);
+  render({ onScreen: false });
+  expect(folded()).toEqual([['person']]);
+  render({ onScreen: true });
+  expect(folded()).toEqual([['person']]);
+  expect(result.control!.gate.isEntering('person')).toBe(false);
+});
+
+it('folds a turn that finished in front of the reader even when its topic is confirmed later', () => {
+  render({ items: topicHandoff(false) });
+  render({ items: topicHandoff() });
+  act(() => result.noteTopics(TOPICS));
+  expect(folded()).toEqual([]);
+  act(() => result.control!.release());
+  expect(folded()).toEqual([['person']]);
+  expect(result.control!.gate.isEntering('person')).toBe(true);
 });
 
 it('starts over for another conversation', () => {

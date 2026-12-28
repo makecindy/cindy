@@ -156,6 +156,7 @@ function withoutTasks(item: MobileMessageRenderItem): MobileMessageRenderItem {
 export interface CompanionSilentTurnProjection {
   items: readonly MobileMessageRenderItem[];
   shownTurnIds: string[];
+  shownFinishedTurnIds: string[];
   heldTurns: MobileSilentTurn[];
 }
 
@@ -179,18 +180,20 @@ export function projectCompanionSilentTurns(
   });
   const foldedIds = new Set(folded.flatMap(item => item.type === 'silent_turns' ? item.turns.map(turn => turn.turnId) : []));
   const shownTurnIds: string[] = [];
+  const shownFinishedTurnIds: string[] = [];
   const heldTurns: MobileSilentTurn[] = [];
   let open: MobileSilentTurn | null = null;
   for (const item of folded) {
     const row = describeCompanionRow(item, topics);
     if ((row.kind === 'trigger' || row.kind === 'prompt') && !foldedIds.has(row.turnId)) {
       shownTurnIds.push(row.turnId);
+      if (row.silenced) shownFinishedTurnIds.push(row.turnId);
       open = held.has(row.turnId) ? { turnId: row.turnId, items: [] } : null;
       if (open) heldTurns.push(open);
     } else if (item.type === 'silent_turns' || row.kind === 'boundary' || row.kind === 'prompt' || hiddenTurnStarts.has(item.key)) open = null;
     open?.items.push(item);
   }
-  return { items: folded.some(item => item.type === 'silent_turns') ? folded : items, shownTurnIds, heldTurns };
+  return { items: folded.some(item => item.type === 'silent_turns') ? folded : items, shownTurnIds, shownFinishedTurnIds, heldTurns };
 }
 
 export function silentTurnItems(item: MobileSilentTurnsItem): MobileMessageRenderItem[] {

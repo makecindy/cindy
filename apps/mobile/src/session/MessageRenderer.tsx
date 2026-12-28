@@ -123,7 +123,7 @@ import { LOCAL_SEND_FRESH_MS, localSendStartedAt } from '@/session/localSendMoti
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
 import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
-import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
+import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type RefObject, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
 import { ChatMediaTintColor } from './ChatMediaTint';
@@ -192,6 +192,7 @@ import {
 import {
   LegendList,
   useRecyclingState,
+  useSyncLayout,
   type LegendListMetrics,
   type OnViewableItemsChangedInfo,
   type LegendListRef,
@@ -4814,6 +4815,7 @@ export function MessageRenderer(incomingProps: {
     focusTarget: silentTurnFocusRef.current,
     followOpening: followDisclosureOpening,
   }), [silentTurnGate, companionContinuationKeys, focusedItemKey, focusRunKey, followDisclosureOpening]);
+  const holdListSizeRef = useRef<(() => void) | null>(null);
   const silentTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueSilentTurnRelease = useCallback(() => {
     if (silentTurnTimerRef.current !== null) clearTimeout(silentTurnTimerRef.current);
@@ -4825,6 +4827,7 @@ export function MessageRenderer(incomingProps: {
         || !nearBottomRef.current || anchoredTurnTopKeyRef.current || isUserControllingScroll()
         || processViewport.inspecting.current || inlineEditorCountRef.current || focusedItemKeyRef.current
         || readingOlderRef.current || readingPositionActiveRef.current?.() === false) return;
+      holdListSizeRef.current?.();
       silentTurns.release();
     }, SILENT_TURN_RELEASE_DELAY_MS);
   }, [silentTurns, isUserControllingScroll, processViewport.inspecting]);
@@ -4870,8 +4873,10 @@ export function MessageRenderer(incomingProps: {
   );
   const recycleItems = __DEV__ ? devRecycleItems === true : false;
   const anchorVisibleRowsOnDataChange = isAwayFromBottom || readingOlderRef.current;
+  const foldsSilentTurns = silentTurns !== undefined;
   const listHeaderElement = useMemo(() => (
     <>
+      {foldsSilentTurns && <ListSizeHold holdRef={holdListSizeRef} />}
       {processLeadingSpace !== null && processLeadingSpace > 0 && <View style={{ height: processLeadingSpace }} />}
       {conversationHeader}
       {loadEarlierAction.visible ? (
@@ -4888,6 +4893,7 @@ export function MessageRenderer(incomingProps: {
     </>
   ), [
     conversationHeader,
+    foldsSilentTurns,
     handleLoadEarlierPress,
     loadEarlierAction.accessibilityLabel,
     loadEarlierAction.disabled,
@@ -5344,6 +5350,15 @@ function useMessageRowActions(actions: MessageActions, itemKey: string, companio
     companionTurnContinuation,
     ...(openPayloadFromItem ? { onOpenPayload: (next: MessagePayload) => openPayloadFromItem(next, itemKey) } : {}),
   }), [actions, companionTurnContinuation, itemKey, openPayloadFromItem]);
+}
+
+function ListSizeHold({ holdRef }: { holdRef: RefObject<(() => void) | null> }) {
+  const hold = useSyncLayout();
+  useLayoutEffect(() => {
+    holdRef.current = hold;
+    return () => { holdRef.current = null; };
+  }, [hold, holdRef]);
+  return null;
 }
 
 const SilentTurnMessage = memo(function SilentTurnMessage({ item, actions, continuation, focusTarget }: {

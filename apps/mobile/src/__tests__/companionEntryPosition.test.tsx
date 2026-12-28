@@ -60,6 +60,7 @@ vi.mock('react-native', async () => {
 });
 const sim = vi.hoisted(() => ({
   animationEnds: [] as Array<() => void>,
+  holdListSize: () => {},
   viewport: 640,
   width: 320,
   offset: 0,
@@ -138,7 +139,9 @@ function simSetOffset(next: number, reason: string) {
   sim.log.push(reason + ':' + Math.round(sim.offset));
   if (sim.offset !== previous) sim.pending.push(simEmit);
 }
+const holdSimListSize = () => sim.holdListSize();
 vi.mock("@legendapp/list/react-native", () => ({
+  useSyncLayout: () => holdSimListSize,
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     const previous = useRef<{ keys: string[]; positions: number[]; top: number } | null>(null);
     sim.props = props;
@@ -194,8 +197,8 @@ vi.mock("@legendapp/list/react-native", () => ({
     useLayoutEffect(() => {
       props.onContentSizeChange?.(sim.width, layout.contentLength);
     }, [layout.contentLength]);
-    return data.map((item: any, index: number) =>
-      createElement("section", { key: item.key, "data-row": item.key }, renderItem({ item, index })));
+    return [createElement("header", { key: "list-header" }, props.ListHeaderComponent), ...data.map((item: any, index: number) =>
+      createElement("section", { key: item.key, "data-row": item.key }, renderItem({ item, index })))];
   },
   useRecyclingState: (initial: any) => useState(initial),
   useViewabilityAmount: () => {},
@@ -998,7 +1001,7 @@ describe('silent collaboration turns in a companion chat', () => {
     open(messages, { ...entry(at('m14')), messages, ...props }, {}, 0, 20, value => <SilentTurnsChat {...(value as any)} />);
   const rowKeys = () => sim.data.map(item => item.key as string);
 
-  beforeEach(() => expandedBlocks.reset());
+  beforeEach(() => { expandedBlocks.reset(); sim.holdListSize = () => {}; });
 
   it('lists a marked turn as one row and opens it around the message a search jumps to', () => {
     const messages = withTurn('m07', true);
@@ -1033,8 +1036,12 @@ describe('silent collaboration turns in a companion chat', () => {
   it('folds a turn that was read open at the latest message without waiting for a gesture', () => {
     const r = openChat(withTurn('m13', false));
     act(() => { for (const end of sim.animationEnds.splice(0)) end(); });
+    const rowsWhenHeld: string[][] = [];
+    sim.holdListSize = () => { rowsWhenHeld.push(rowKeys()); };
     r.rerender({ messages: withTurn('m13', true) });
     expect(rowKeys()).toContain('silent-turns-m13');
+    expect(rowsWhenHeld).toHaveLength(1);
+    expect(rowsWhenHeld[0]).toContain(key('m13'));
     r.unmount();
   });
 });

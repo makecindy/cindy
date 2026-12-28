@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
+import * as historyDisk from '@/session/remoteHistoryDiskCache';
 
 const files = vi.hoisted(() => new Map<string, string>());
 const ioGate = vi.hoisted(() => ({
@@ -85,13 +85,13 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     h.connectionEpoch = 1;
     h.invoke.mockReset();
     setMobileAuthOwner('account-a');
-    await clearHistoryDisk();
+    await historyDisk.clearHistoryDisk();
     root = createRoot(document.createElement('div'));
   });
 
   afterEach(async () => {
     act(() => root.unmount());
-    await clearHistoryDisk();
+    await historyDisk.clearHistoryDisk();
     setMobileAuthOwner(null);
   });
 
@@ -179,13 +179,33 @@ describe('useRemoteCompanionQuery disk persistence and chat cache shrinking', ()
     expect(h.invoke).toHaveBeenCalledTimes(1);
 
     act(() => root.unmount());
-    await clearHistoryDisk('pc-1');
+    await historyDisk.clearHistoryDisk('pc-1');
     setMobileAuthOwner('other');
     setMobileAuthOwner('account-a');
     root = createRoot(document.createElement('div'));
     await act(async () => root.render(createElement(Probe)));
     await act(async () => { await Promise.resolve(); });
     expect(latest.value).toBeNull();
+  });
+
+  it('writes a refreshed list to disk only when it changed', async () => {
+    const written = vi.spyOn(historyDisk, 'writeConversationDisk');
+    h.invoke.mockResolvedValueOnce([{ id: 'a' }]).mockResolvedValueOnce([{ id: 'a' }]).mockResolvedValueOnce([{ id: 'b' }]);
+    let latest!: ReturnType<typeof useRemoteCompanionQuery<{ id: string }[]>>;
+    function Probe() {
+      latest = useRemoteCompanionQuery<{ id: string }[]>('pc-1', 'local-db:bots:dm-thread:list', [{ botId: 'bot-1' }],
+        { persist: { key: 'dm-topics:main:bot-1' } });
+      return null;
+    }
+    await act(async () => root.render(createElement(Probe)));
+    expect(written).toHaveBeenCalledTimes(1);
+    await act(async () => { latest.refresh(); });
+    expect(h.invoke).toHaveBeenCalledTimes(2);
+    expect(written).toHaveBeenCalledTimes(1);
+    await act(async () => { latest.refresh(); });
+    expect(written).toHaveBeenCalledTimes(2);
+    expect(latest.value).toEqual([{ id: 'b' }]);
+    written.mockRestore();
   });
 
   it('reports a task missing from the batch read only after the first read finishes, and clears it once a retry finds the task', async () => {

@@ -339,8 +339,10 @@ export function useRemoteCompanionQuery<T>(
                   && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
                   && getSelfHostedRelayRouteGeneration() === relayGenAtStart
                 ) {
-                  rememberPersistedMemory(persistMemKey, value);
-                  void writeConversationDisk(persistAuthority, value);
+                  const saved = persistedMemory.get(persistMemKey);
+                  const next = reuseJsonSnapshot(saved, value);
+                  rememberPersistedMemory(persistMemKey, next);
+                  if (next !== saved) void writeConversationDisk(persistAuthority, value);
                 } else if (failed) {
                   syncPersistedMemoryOwner();
                   bumpPersistedMemoryVersion(persistMemKey);
