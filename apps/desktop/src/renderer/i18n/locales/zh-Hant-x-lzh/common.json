@@ -11342,6 +11342,7 @@
         "heroUsage": "總用次",
         "heroWeeklyUsage": "近七日呼叫",
         "heroWeeklyUsageExplanation": "近七日 Cindy 所記各版法器功能呼叫之數，含自動呼叫及執行未成者。",
+        "pendingUpdate": "新版 {{value}} 已備。插件方用，俟閒自更，以免中斷。",
         "heroInstalledVersion": "已裝版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",
@@ -20759,6 +20760,54 @@
         "unknown": "未知之謬"
       },
       "dismissTitle": "暫不復"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "網路阻滯，未能取遠端新基「{{target}}」，暫沿本機舊本。",
+        "auth": "Git 憑證失驗，未能取遠端新基「{{target}}」，暫沿本機舊本。",
+        "timeout": "取遠端新基「{{target}}」逾時，暫沿本機舊本。",
+        "notOnRemote": "遠端已無「{{target}}」分支，暫沿本機舊本。",
+        "localAhead": "本機分支已先於遠端「{{target}}」，故依本機立樹以存未推之提交。",
+        "noDefaultBranch": "未能辨遠端預設分支，暫沿本機分支。",
+        "unknown": "未能取遠端新基「{{target}}」，暫沿本機舊本。"
+      },
+      "hints": {
+        "network": "請查網路與 Proxy 後重試。",
+        "auth": "請核驗或更新儲存庫憑證及 SSH 金鑰後重試。",
+        "timeout": "遠端應答遲緩，待網路穩妥後再試。",
+        "notOnRemote": "請核實遠端分支是否已刪改，或改擇他支。",
+        "localAhead": "可逕續當前工作，待遠端追齊後再試快進。",
+        "noDefaultBranch": "請核查遠端連通與預設分支後重試。",
+        "unknown": "可展視去敏錯誤摘要，排障後重試。"
+      },
+      "fetchedNotFastForwardedTitle": "遠端「{{target}}」已取新，未自動快進。",
+      "blocked": {
+        "dirty": "工作區尚有未提交之改動或未錄檔案，免覆舊物，仍存原貌。",
+        "unmerged": "工作區尚有未解合併衝突，仍存原貌。",
+        "gitOperationInProgress": "工作區正行合併或變基諸事，仍存原貌。",
+        "localCommits": "此支已有本機新提交，免改史跡，未自動快進。",
+        "diverged": "此支已與遠端分途，未自動快進。",
+        "detachedHead": "工作區處游離 HEAD，未自動快進。",
+        "branchChanged": "工作區已易他支，未自動快進。",
+        "pendingCheckout": "此 worktree 尚待檢出，請先檢出再同步。",
+        "backgroundCheckout": "此 worktree 正於背景檢出，候畢再試。",
+        "busy": "任務方行，候本輪畢再試。",
+        "noRemote": "未覓得此 worktree 所對遠端基線。",
+        "notFastForward": "此支無以快進至遠端新基。",
+        "noWorktree": "此差事現無受管 worktree 可更。",
+        "statusCheckFailed": "未能核驗工作區潔淨與否，為保無虞未自動快進。"
+      },
+      "retryAction": "重試",
+      "retrying": "重試中…",
+      "retryTitle": "復取遠端新基；若工作區潔淨且無新提交則自動快進",
+      "retryDisabledBusy": "任務方行，候畢再試",
+      "retryInvokeFailed": "復取基線未成。",
+      "updated": "已取並快進至最新「{{target}}」。",
+      "updatedWithCount": "已取並快進至最新「{{target}}」（進 {{count}} 提交）。",
+      "upToDate": "基線「{{target}}」本已最新。",
+      "showDetails": "視 Git 錯誤",
+      "hideDetails": "隱 Git 錯誤",
+      "dismissTitle": "掩此示"
     },
     "media": {
       "clickToZoom": "點以放大",
