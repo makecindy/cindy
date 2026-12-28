@@ -68,6 +68,7 @@ export function TopicRenameMenu({ deviceId, session, writable, testID, children 
     <MountOnFirstOpen open={editing !== null}>{() => <RenameSessionModal
       title={t('groupChat.thread.renameTopicTitle')}
       placeholder={t('groupChat.thread.renameTopicPlaceholder')}
+      saveLabel={t('devices.common.save')}
       draft={draft}
       onChangeDraft={setDraft}
       onCancel={() => setEditing(null)}

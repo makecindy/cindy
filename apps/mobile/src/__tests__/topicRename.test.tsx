@@ -63,8 +63,8 @@ vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({
     }, action.title)) : null),
 }));
 vi.mock('@/session/RenameSessionModal', () => ({
-  RenameSessionModal: ({ draft, onCancel, onConfirm, onGenerate, placeholder, title, visible }: any) => {
-    return visible ? el('form', { 'data-testid': 'rename', 'data-draft': draft, 'data-generate': String(Boolean(onGenerate)), 'data-title': title, 'data-placeholder': placeholder },
+  RenameSessionModal: ({ draft, onCancel, onConfirm, onGenerate, placeholder, saveLabel, title, visible }: any) => {
+    return visible ? el('form', { 'data-testid': 'rename', 'data-draft': draft, 'data-generate': String(Boolean(onGenerate)), 'data-title': title, 'data-placeholder': placeholder, 'data-save-label': saveLabel },
       el('button', { type: 'button', 'data-testid': 'cancel', onClick: onCancel }),
       el('button', { type: 'button', 'data-testid': 'save', onClick: () => onConfirm(h.typed) })) : null;
   },
@@ -174,7 +174,8 @@ describe.each([['companion topic list', index, ['First', 'Second'], ['Budget', '
     expect(find('menu.rename')!.textContent).toBe('groupChat.thread.renameTopic');
     await press('menu.rename');
     expect(find('rename')!.dataset).toMatchObject({ draft: 'First', generate: 'false',
-      title: 'groupChat.thread.renameTopicTitle', placeholder: 'groupChat.thread.renameTopicPlaceholder' });
+      title: 'groupChat.thread.renameTopicTitle', placeholder: 'groupChat.thread.renameTopicPlaceholder',
+      saveLabel: 'devices.common.save' });
     h.typed = '  Budget ';
     await press('save');
     expect(writes()).toEqual([['mac', 'local-db:sessions:patch-meta', ['a', { title: 'Budget' }], expect.anything()]]);

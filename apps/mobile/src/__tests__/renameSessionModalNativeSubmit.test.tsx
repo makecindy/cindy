@@ -53,7 +53,7 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('@/components/MobilePrimitives', async () => {
   const { createElement } = await import('react');
-  type Action = { onPress?: (event?: unknown) => void; testID?: string; disabled?: boolean; label?: string };
+  type Action = { onPress?: (event?: unknown) => void; testID?: string; disabled?: boolean; label?: string; accessibilityLabel?: string };
   return {
     MainWindowActionButton: ({ action }: { action: Action }) =>
       createElement('button', { 'data-testid': action.testID, disabled: action.disabled }, action.label),
@@ -62,6 +62,7 @@ vi.mock('@/components/MobilePrimitives', async () => {
         createElement('button', {
           key: action.testID,
           'data-testid': action.testID,
+          'aria-label': action.accessibilityLabel,
           disabled: action.disabled,
           onClick: (event: unknown) => action.onPress?.(event),
         }, action.label))),
@@ -147,9 +148,9 @@ beforeEach(() => {
 });
 
 it.each([
-  ['a task', {}, 'devices.list.renameSession.title', 'devices.list.renameSession.placeholder'],
-  ['a topic', { title: 'Rename topic', placeholder: 'Enter topic name' }, 'Rename topic', 'Enter topic name'],
-])('names %s in the dialog', async (_kind, copy, title, placeholder) => {
+  ['a task', {}, 'devices.list.renameSession.title', 'devices.list.renameSession.placeholder', 'devices.list.renameSession.saveA11y'],
+  ['a topic', { title: 'Rename topic', placeholder: 'Enter topic name', saveLabel: 'Save' }, 'Rename topic', 'Enter topic name', 'Save'],
+])('names %s in the dialog', async (_kind, copy, title, placeholder, saveLabel) => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
@@ -159,6 +160,7 @@ it.each([
   try {
     expect(host.querySelector('[data-testid="home.renameSession.modal"]')!.textContent).toContain(title);
     expect(host.querySelector('input')!.placeholder).toBe(placeholder);
+    expect(host.querySelector('[data-testid="home.renameSession.save"]')!.getAttribute('aria-label')).toBe(saveLabel);
   } finally {
     await act(async () => root.unmount());
   }

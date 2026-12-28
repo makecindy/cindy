@@ -21,6 +21,7 @@ export function RenameSessionModal({
   visible,
   title,
   placeholder,
+  saveLabel,
 }: {
   draft: string;
   onCancel(): void;
@@ -32,6 +33,7 @@ export function RenameSessionModal({
   visible: boolean;
   title?: string;
   placeholder?: string;
+  saveLabel?: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -134,7 +136,7 @@ export function RenameSessionModal({
               testID: 'home.renameSession.cancel',
             }}
             primaryActions={[{
-              accessibilityLabel: saving ? t('devices.list.renameSession.savingA11y') : t('devices.list.renameSession.saveA11y'),
+              accessibilityLabel: saving ? t('devices.list.renameSession.savingA11y') : saveLabel ?? t('devices.list.renameSession.saveA11y'),
               busy: saving,
               disabled: !canSave,
               label: t('devices.common.save'),
