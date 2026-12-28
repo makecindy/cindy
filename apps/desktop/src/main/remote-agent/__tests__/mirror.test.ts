@@ -390,7 +390,7 @@ describe('shadowAliases', () => {
     const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
     const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
     const tmpLink = path.join(root, 'tmp-link');
-    fs.symlinkSync(root, tmpLink, 'dir');
+    linkDir(root, tmpLink);
     write(path.join(root, 'probe.log'), 'probe');
     const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(tmpLink);
     try {
@@ -401,6 +401,7 @@ describe('shadowAliases', () => {
       const expected = path.posix.join(shadowDir, 'probe.log');
       expect(workspace.toAgentPath(path.join(tmpLink, 'probe.log'))).toBe(expected);
       expect(workspace.mapTextForAgent(`Read ${path.join(tmpLink, 'probe.log')}`)).toBe(`Read ${expected}`);
+      expect(workspace.localPathFromAgent(expected)).toBe(path.join(root, 'probe.log'));
     } finally {
       tmpdir.mockRestore();
     }

@@ -312,6 +312,7 @@ export function shadowAliases(
   const sameLocalPlatform = (realPath === path.win32) === (process.platform === 'win32');
   const workingDirKeys = localAliasKeys(workingDir, realPath);
   const dedicatedAncestorKeys = new Set<string>();
+  const equivalentWorkspaceAliases: ExecutorPathAlias[] = [];
   if (started.virtualWorkspace && started.mirrorRoot) {
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
     for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
@@ -324,7 +325,7 @@ export function shadowAliases(
       });
       if (matchesWorkingDir) {
         if (path.resolve(target) !== path.resolve(workingDir)) {
-          for (const { dir, ...direction } of workspaces) aliases.push({ from: dir, to: target, ...direction });
+          for (const { dir, ...direction } of workspaces) equivalentWorkspaceAliases.push({ from: dir, to: target, ...direction });
         }
       } else {
         for (const key of targetKeys) dedicatedAncestorKeys.add(key);
@@ -350,6 +351,7 @@ export function shadowAliases(
       aliases.push({ from: shadow, to: real, ...direction, ...(shadowedByDedicatedRoot ? { inbound: true as const } : {}) });
     }
   }
+  aliases.push(...equivalentWorkspaceAliases);
   if (started.virtualWorkspace && Array.isArray(started.previousMirrorRoots)) {
     const current = [...aliases];
     for (const previous of started.previousMirrorRoots) {
