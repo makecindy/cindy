@@ -47,6 +47,12 @@
     "footer": "日志保存在手机上，最多 7 天、8 MB，不会自动上传。导出的完整日志不含对话正文和凭证；上传只发送筛选后的运行记录和版本信息。"
   },
   "title": "设置",
+  "newTaskPermission": {
+    "title": "新任务默认权限",
+    "followLast": "跟随上一次选择",
+    "footer": "新任务会以此权限开始，创建前后都可以单独更改。仅在这台手机上生效。",
+    "saveFailed": "未能保存，请重试。"
+  },
   "promptRecommendation": {
     "label": "输入建议",
     "description": "回复后建议下一句，仅在这台手机上生效。",

@@ -208,6 +208,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏末尾，可声明[手动读取和扩展单条回复](#手动读取和扩展单条回复) |
 | `message.menu` | 消息「更多」菜单内部 |
+| `message.selection` | 选中 AI 回复正文时的浮动操作条 |
 | `turn.footer` | 已结束的 AI 消息末尾 |
 | `message.body` | 消息正文的可选展示 |
 | `tool.body` | 工具详情的可选展示 |
@@ -240,6 +241,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 不在菜单内嵌选择框、状态条或任意页面。`match.roles` 可区分用户消息和 AI 消息。
 例如 `{"id":"open-message","title":"打开任务页面","position":"message.menu","view":"board"}`。
 菜单显示插件来源，点击沿同一已安装插件的页面/工具入口执行；只有菜单打开时才订阅该菜单项状态，关闭立即释放。
+
+`message.selection` 只支持按钮，引用 `view` 或 `tool`，支持 `match.roles`；选区两端须在同一条 `assistant` 正文内，跨消息、正文外、取消、复制或滚动后隐藏，原有引用、跨消息引用与侧边追问不变。点击时才把文字快照（最多 128000 字符）交给动作：页面从 `hostContext.cindy.input.selection` 读取，工具参数收到 `selection`，静态 `arguments` 继续合并；未点击不共享，其他位置不接受选区输入，沿原审批、会话、权限和 `value` 校验；不支持 `presentation:"popover"`、`select` 或 `status`。
 
 正文位置只引用页面；`match.roles/tools/plugins` 限定候选。原文默认可读，用户选择后才打开页面，
 不可用时回原文。需要正文内容时声明任务页面及 `context`；内容来自已有展示投影，不另查消息数据库。

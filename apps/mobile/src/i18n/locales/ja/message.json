@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} さんの Cindy から",
     "sourcePeerUnnamed": "Cindy メッセージ",
+    "turnChanges": {
+      "title": "{{count}} ファイルを変更",
+      "partial": "正確に取得できた変更のみ表示しています"
+    },
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",
     "failedSamplingAttempt": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
@@ -378,6 +382,7 @@
     "saveImage": "画像を保存",
     "imageSaved": "画像を保存しました",
     "saveFailed": "画像を保存できませんでした。もう一度お試しください。",
+    "cachedOriginal": "キャッシュされた画像を表示しています。最新版ではない可能性があります。",
     "originalUnavailable": "元の画像を読み込めません",
     "retryOriginal": "元の画像を再読み込み",
     "loadingOriginal": "元の画像を読み込み中…",
@@ -425,6 +430,7 @@
     "targetModelWindowUnverified": "切り替え先モデルのコンテキストウィンドウを現在確認できないため、モデルは切り替えていません。モデル一覧で利用できるモデルを選び直してから、キューの送信を再開してください。",
     "acpModelNotOffered": "選択したモデルはプラグインエンジンから提供されませんでした。タスクの所有者は、入力欄の横で別のモデルを選んでから再試行してみてください。利用できるモデルがない場合は、エンジンの接続を確認してください。",
     "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。ディレクトリを復元して再試行するか、新しいタスクを始めてください。",
+    "workdirMissingStatus": "作業フォルダが見つからないため未送信",
     "credentialSwitchWait": "他の Codex タスクの終了を待っています。終了後に自動で送信します",
     "aborting": "停止中です。キュー内のメッセージはここに保持されます",
     "paused": "キューを一時停止しました。キュー内のメッセージは自動送信されません",
@@ -434,6 +440,7 @@
     "attachmentMessage": "添付ファイルのメッセージ",
     "steeringLabel": "割り込み送信中:{{text}}",
     "queuedMessageLabel": "キュー内メッセージ {{index}}:{{text}}",
+    "letterSending": "送信中…",
     "editingInComposer": "下の入力欄で編集中…",
     "cancel": "キャンセル",
     "edit": "編集",

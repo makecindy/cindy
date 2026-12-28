@@ -195,11 +195,20 @@ export function parseMobileMarkdownDocument(
   const lines = normalized.split('\n');
   const blocks: MobileMarkdownBlock[] = [];
   const ranges: MobileMarkdownBlockRange[] = [];
-  const previousParagraphs = new Map<number, ParagraphInlineSnapshot>();
-  options?.previous?.blocks.forEach((block, index) => {
-    const snapshot = paragraphInlineSnapshots.get(block);
-    if (snapshot) previousParagraphs.set(options!.previous!.ranges[index].startLine, snapshot);
-  });
+  let previousParagraphs: Map<number, ParagraphInlineSnapshot> | undefined;
+  const previousParagraphSnapshot = (startLine: number): ParagraphInlineSnapshot | undefined => {
+    if (!previousParagraphs) {
+      previousParagraphs = new Map();
+      const previous = options?.previous;
+      if (previous) {
+        for (let index = Math.max(0, blockIndexOffset); index < previous.blocks.length; index += 1) {
+          const snapshot = paragraphInlineSnapshots.get(previous.blocks[index]);
+          if (snapshot) previousParagraphs.set(previous.ranges[index].startLine, snapshot);
+        }
+      }
+    }
+    return previousParagraphs.get(startLine);
+  };
   let reusedInlineUtf16Length = 0;
   const listIndents = [...(options?.listIndents ?? [])];
   const checkpoints: MobileMarkdownParseCheckpoint[] = [{
@@ -262,7 +271,7 @@ export function parseMobileMarkdownDocument(
     if (imageOnlyParagraph) {
       inlines = imageOnlyParagraph;
     } else if (!paragraphStartsInComment && !allowLocalHtmlImages && text.length >= 1024) {
-      const previous = previousParagraphs.get(lineNumber(paragraphStart));
+      const previous = previousParagraphSnapshot(lineNumber(paragraphStart));
       const retained = previous && text.startsWith(previous.source) ? previous : undefined;
       const from = retained?.safeOffset ?? 0;
       const safeOffset = safeParagraphInlineEnd(text, from);
@@ -312,7 +321,7 @@ export function parseMobileMarkdownDocument(
       const closesMathFence = mathClosingTrimmed.trim() === '$$'
         || (
           mathClosingTrimmed.endsWith('$$')
-          && !mathClosingTrimmed.endsWith('\\$$')
+          && !isBackslashEscaped(mathClosingTrimmed, mathClosingTrimmed.length - 2)
           && !mathClosingTrimmed.slice(0, -2).includes('$$')
         );
       if (closesMathFence) {
@@ -747,9 +756,9 @@ function compactQuotedTextRun(
     if (fragments > COMPACT_QUOTED_RUN_MAX_FRAGMENTS) return;
     length += mobileMarkdownTextRunMarker(block).length;
     for (const inline of block.inlines) {
-      if (inline.type === 'image') return;
-      length += inline.text.length;
-      if (length > maxLength || /[\r\u2028\u2029]/.test(inline.text)) return;
+      const text = inline.type === 'image' ? mobileMarkdownImageAltChipText(inline.alt) : inline.text;
+      length += text.length;
+      if (length > maxLength || /[\r\u2028\u2029]/.test(text)) return;
     }
     run.push(block);
   }
@@ -828,7 +837,18 @@ export function groupMobileMarkdownSelectableBlocks(
         index = end;
         continue;
       }
-      for (; index < end; index += 1) appendBlock(blocks[index]!);
+      for (; index < end; index += 1) {
+        const current = blocks[index]!;
+        if (current.type === 'blockquote' && current.inlines.length > maxTextRunInlineFragments) {
+          const compactQuote = compactQuotedTextRun([current], options, maxTextRunUtf16Length);
+          if (compactQuote) {
+            flushRun();
+            groups.push(compactQuote);
+            continue;
+          }
+        }
+        appendBlock(current);
+      }
       continue;
     }
     appendBlock(block);
@@ -1156,11 +1176,17 @@ function parseOpeningCodeFence(line: string): ParsedOpeningCodeFence | null {
 }
 
 function isClosingCodeFence(line: string, code: CodeFenceState): boolean {
-  const trimmed = line.trim();
-  if (trimmed.length < code.markerLength) return false;
-  for (let index = 0; index < trimmed.length; index += 1) {
-    if (trimmed[index] !== code.marker) return false;
+  if (code.indent) {
+    const trimmed = line.trim();
+    if (trimmed.length < code.markerLength) return false;
+    for (let index = 0; index < trimmed.length; index += 1) {
+      if (trimmed[index] !== code.marker) return false;
+    }
+    return true;
   }
+
+  const match = line.match(/^ {0,3}(`+|~+)[ \t]*$/);
+  if (!match || match[1][0] !== code.marker || match[1].length < code.markerLength) return false;
   return true;
 }
 
@@ -1460,7 +1486,7 @@ function buildMarkdownLinkLabelStarts(input: string): Map<number, number> {
 }
 
 const MARKDOWN_LINK_CLOSE_RE_SOURCE =
-  `\\]\\(((?:https?://|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/)[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov)|cindy-attachment://[A-Za-z0-9][A-Za-z0-9._:-]{0,127})\\)`;
+  `\\]\\((https?://(?:[^()\\s]|\\([^()\\s]*\\))+|(?:${DEEP_LINK_SCHEME_GROUP})://(?:session|project)/[^)\\s]+|cindy-media://blobs/[0-9a-f]{64}\\.(?:mp4|webm|mov)|cindy-attachment://[A-Za-z0-9][A-Za-z0-9._:-]{0,127})\\)`;
 
 function matchMarkdownLink(
   input: string,
@@ -1476,7 +1502,8 @@ function matchMarkdownLink(
     const closeIdx = match.index;
     const labelStart = labelStarts.get(closeIdx);
     if (labelStart === undefined || labelStart < from || closeIdx <= labelStart + 1) continue;
-    const url = trimUrlPunctuation(match[1]);
+    const rawUrl = match[1];
+    const url = rawUrl.includes('(') ? rawUrl.replace(/[.,;:!?]+$/g, '') : trimUrlPunctuation(rawUrl);
     return {
       index: labelStart,
       end: closeIdx + match[0].length,
@@ -1913,25 +1940,48 @@ function isTableSeparator(line: string): boolean {
 function parseTableRow(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
-  if (endsWithUnescapedPipe(trimmed)) trimmed = trimmed.slice(0, -1);
-  const cells: string[] = [];
-  let cell = '';
-  for (let index = 0; index < trimmed.length; index++) {
-    const char = trimmed[index];
-    if (char === '\\' && trimmed[index + 1] === '|') {
-      cell += '|';
-      index += 1;
-      continue;
-    }
-    if (char === '|') {
-      cells.push(cell.trim());
-      cell = '';
-      continue;
-    }
-    cell += char;
+  const hasTrailingPipe = endsWithUnescapedPipe(trimmed);
+  if (hasTrailingPipe) trimmed = trimmed.slice(0, -1);
+  const rawCells: { value: string; endsAtPipe: boolean }[] = [];
+  let cellStart = 0;
+  for (let index = 0; index < trimmed.length; index += 1) {
+    if (trimmed[index] !== '|' || isBackslashEscaped(trimmed, index)) continue;
+    rawCells.push({ value: trimmed.slice(cellStart, index), endsAtPipe: true });
+    cellStart = index + 1;
   }
-  cells.push(cell.trim());
-  return cells;
+  rawCells.push({ value: trimmed.slice(cellStart), endsAtPipe: hasTrailingPipe });
+
+  return rawCells.map(({ value, endsAtPipe }) => {
+    const codeSpans = blankCodeSpans(value);
+    let cell = '';
+    for (let index = 0; index < value.length; index++) {
+      const char = value[index];
+      if (char === '\\') {
+        let slashCount = 1;
+        while (value[index + slashCount] === '\\') slashCount += 1;
+        const next = value[index + slashCount];
+        if (next === '|') {
+          const inCodeSpan = codeSpans[index] === ' ';
+          cell += '\\'.repeat(inCodeSpan && slashCount % 2 === 1
+            ? slashCount - 1
+            : Math.floor(slashCount / 2));
+          cell += '|';
+          index += slashCount;
+          continue;
+        }
+        if (next === undefined && endsAtPipe) {
+          cell += '\\'.repeat(slashCount / 2);
+          index += slashCount - 1;
+          continue;
+        }
+        cell += '\\'.repeat(slashCount);
+        index += slashCount - 1;
+        continue;
+      }
+      cell += char;
+    }
+    return cell.trim();
+  });
 }
 
 function endsWithUnescapedPipe(value: string): boolean {

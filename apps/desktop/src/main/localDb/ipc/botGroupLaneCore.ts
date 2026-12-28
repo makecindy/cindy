@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
+import { fastModeToStorage } from '@cindy/maker-shared';
 import {
   botGroupLaneRouteKey, botGroupPlanRouteKey, chatGroupLaneRouteKey, chatGroupTalkRouteKey,
   chatGroupThreadRouteKey, effectiveBotLanePermissionMode, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
@@ -157,7 +158,7 @@ export async function ensureBotGroupLane(
       || (existing.agentDeviceId ?? null) !== (resolvedOverride.agentDeviceId ?? null)
       || (resolvedOverride.providerId !== null && existing.providerId !== resolvedOverride.providerId)
       || (overrideEffortChosen && (!resolvedOverride.modelGroup || !!resolvedOverride.effort) && existing.effort !== resolvedOverride.effort)
-      || existing.fastMode !== Boolean(resolvedOverride.fastMode)
+      || fastModeToStorage(existing.fastMode) !== fastModeToStorage(resolvedOverride.fastMode)
     );
   } else if (existing && input.modelRoute === null) {
     const loaded = await loadProfileRoute(true);
@@ -170,7 +171,7 @@ export async function ensureBotGroupLane(
         || (existing.agentDeviceId ?? null) !== (expected.agentDeviceId ?? null)
         || (expected.providerId !== undefined && existing.providerId !== expected.providerId)
         || (expected.effort !== undefined && existing.effort !== expected.effort)
-        || existing.fastMode !== Boolean(expected.fastMode)
+        || fastModeToStorage(existing.fastMode) !== fastModeToStorage(expected.fastMode)
       );
     }
   }

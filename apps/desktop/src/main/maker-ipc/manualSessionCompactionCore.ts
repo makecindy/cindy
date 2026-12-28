@@ -134,6 +134,7 @@ export interface ManualCompactionPorts {
     afterListen(): void;
   }): Promise<Session>;
   close(session: Session): Promise<'closed' | 'deferred' | void>;
+  isFailedRuntimeRefresh?(session: Session): boolean;
   assertReply(): void;
   assertWrite(): void;
   beforeMutation(): Promise<void>;
@@ -151,6 +152,7 @@ export async function runManualSessionCompaction(id: string, instructions: strin
   let binding = ports.binding();
   let created: Session | undefined;
   let closed = false;
+  const retryFailedClose = session !== undefined && ports.isFailedRuntimeRefresh?.(session) === true;
   const handoffGeneration = ports.handoff?.generation();
   const identity = () => ports.session() === (closed ? undefined : session)
     && generation === session?.getTurnGeneration?.() && ports.binding() === binding;
@@ -200,13 +202,15 @@ export async function runManualSessionCompaction(id: string, instructions: strin
     if (row.agentKind === 'acp' && ports.handoff) {
       const handoff = ports.handoff;
       if (handoffGeneration === undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Manual handoff is unavailable');
-      const native = await compactAcpSessionNatively(id, instructions, { beforeMutation, beforeDelivery: dispatch }, {
-        restorePolicy: 'host', readRow: async () => row, getLive: () => session,
-        hasPendingHandoff: handoff.pending, restore, release: async () => {}, log: ports.log,
-      });
-      if (native) { ports.assertReply(); return native.result; }
+      if (!retryFailedClose) {
+        const native = await compactAcpSessionNatively(id, instructions, { beforeMutation, beforeDelivery: dispatch }, {
+          restorePolicy: 'host', readRow: async () => row, getLive: () => session,
+          hasPendingHandoff: handoff.pending, restore, release: async () => {}, log: ports.log,
+        });
+        if (native) { ports.assertReply(); return native.result; }
+      }
       check();
-      if (await handoff.pending()) { ports.assertReply(); return { noop: true }; }
+      if (!retryFailedClose && await handoff.pending()) { ports.assertReply(); return { noop: true }; }
       await beforeMutation();
       return await handoff.rebuild(row, session?.getUsageSnapshot(), handoffGeneration, instructions, close, check, () => {
         ports.assertReply();

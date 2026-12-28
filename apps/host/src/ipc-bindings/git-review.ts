@@ -162,7 +162,7 @@ export const GIT_REVIEW_RESULT_FIELDS = {
     ...at('result.scope', SCOPE),
     'result.candidates[]': {
       refName: 'required', shortName: 'required', kind: 'required', remote: 'required', oid: 'required',
-      isStaleRisk: 'optional', isDefaultBranch: 'optional',
+      isLocalUpstream: 'optional', isStaleRisk: 'optional', isDefaultBranch: 'optional',
     } satisfies ResultFields<ReviewBranchBaseCandidate>,
     ...at('result.diffs[]', FILE_DIFF),
     ...at('result.capped', CAPPED),

@@ -10,6 +10,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { dialogueWorkspaceRoots } from '../../../../desktop/src/main/dialogue-workspace-settings.js';
+import { ensureDialogueWorkspaceDirAsync } from '../../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { codexImportedThreadModelProviderId } from '../../../../desktop/src/main/maker-host/codex-credential-switch.js';
 import { createCodexLocalSessions } from '../../../../desktop/src/main/maker-host/codexLocalSessionsCore.js';
@@ -245,6 +246,16 @@ export function createHostSessionImportRuntime(ports: Ports) {
     sessionCreated(...args) { check(); ports.sessionCreated(...args); },
     appPath: name => name === 'userData' ? profile : resolveHostAppDataDir(),
     dialogues: dialogueWorkspaceRoots,
+    async allocateDialogueWorkspace(sessionId, nowMs, onLeafCreated, assertAuthorized) {
+      const verify = () => {
+        check();
+        assertAuthorized?.();
+      };
+      verify();
+      const dir = await ensureDialogueWorkspaceDirAsync(sessionId, nowMs, onLeafCreated, verify);
+      verify();
+      return dir;
+    },
   });
   const imports = operations.sessionImport({
     ...runtime,

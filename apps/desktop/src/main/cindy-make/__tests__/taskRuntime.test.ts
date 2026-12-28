@@ -10,7 +10,7 @@ const harness = vi.hoisted(() => ({
   readBoundary: vi.fn(),
   insert: vi.fn(),
   values: vi.fn(),
-  reads: [] as Array<unknown[] | (() => unknown[])>,
+  reads: [] as Array<unknown[] | ((selection?: Record<string, unknown>) => unknown[])>,
   updateMessage: vi.fn(),
   createMessage: vi.fn(),
   emit: vi.fn(),
@@ -113,6 +113,16 @@ function deferred() {
   });
   return { promise, resolve };
 }
+function savedPreparation(runId: string, row: Record<string, unknown>) {
+  const saved: Record<string, unknown> = {
+    ...row,
+    sessionId: row.id,
+    content: JSON.stringify(harness.cards.get('cindy-make-preparation-' + runId)),
+  };
+  return (selection?: Record<string, unknown>) => [
+    Object.fromEntries(Object.keys(selection ?? saved).map((key) => [key, saved[key]])),
+  ];
+}
 function initialReads() {
   harness.reads.push([origin], [], () => [harness.rows.at(-1)!]);
 }
@@ -140,7 +150,7 @@ beforeEach(() => {
         if ('id' in selection) return harness.firstMessages;
       }
       const rows = harness.reads.shift();
-      return typeof rows === 'function' ? rows() : (rows ?? []);
+      return typeof rows === 'function' ? rows(selection) : (rows ?? []);
     };
     builder.limit = read;
     builder.then = (resolve: (rows: unknown[]) => unknown, reject: (error: unknown) => unknown) =>
@@ -355,6 +365,114 @@ describe('Cindy Make task runtime', () => {
     gate.resolve();
     await cindyMakeManager.waitForTask(start.runId);
     expect(harness.send).toHaveBeenCalledOnce();
+  });
+
+  describe('retry preferences', () => {
+    const chosen = {
+      agentKind: 'pi' as const,
+      model: 'chosen-model',
+      effort: 'low',
+      providerId: 'chosen-provider',
+      fastMode: false,
+      planModeEnabled: true,
+    };
+    const widenedOrigin = {
+      ...origin,
+      agentKind: 'cc' as const,
+      model: 'later-model',
+      effort: 'max',
+      providerId: 'later-provider',
+      planModeEnabled: false,
+      permissionMode: 'bypassPermissions',
+    };
+    const expectRetryOptions = (permissionMode: string) => {
+      const { planModeEnabled, ...runtime } = chosen;
+      expect(harness.syncSource).toHaveBeenLastCalledWith(expect.any(AbortSignal), {
+        ...chosen,
+        permissionMode,
+      });
+      expect(harness.send).toHaveBeenCalledOnce();
+      expect(harness.send.mock.calls[0][2]).toMatchObject({
+        ...runtime,
+        planMode: planModeEnabled,
+        permissionMode,
+      });
+      expect(harness.rows).toHaveLength(1);
+    };
+
+    it.each(
+      ['ask', 'default', 'plan', 'acceptEdits', 'auto', 'bypassPermissions'].flatMap(
+        (permissionMode) => [false, true].map((restart) => ({ permissionMode, restart })),
+      ),
+    )(
+      'keeps $permissionMode when the origin has since changed, restart=$restart',
+      async ({ permissionMode, restart }) => {
+        const start = input();
+        harness.reads.push([{ ...origin, ...chosen, permissionMode }], []);
+        harness.syncSource.mockRejectedValueOnce(new Error('sync failed'));
+        const sessionId = await startCindyMakeTask(start, 1);
+        await cindyMakeManager.waitForTask(start.runId);
+        if (restart) cindyMakeManager.forgetTask(start.runId);
+        const row = harness.rows[0];
+        const laterOrigin =
+          permissionMode === 'bypassPermissions'
+            ? { ...widenedOrigin, permissionMode: 'ask' }
+            : widenedOrigin;
+        harness.effective = { agentKind: 'codex', model: 'live-model', fastMode: true };
+        harness.reads.push([laterOrigin], savedPreparation(start.runId, row), [row]);
+        expect(await startCindyMakeTask(start, 1)).toBe(sessionId);
+        await cindyMakeManager.waitForTask(start.runId);
+        expectRetryOptions(permissionMode);
+      },
+    );
+
+    it.each(['ask', 'default', 'plan', 'acceptEdits'])(
+      'keeps home preferences with %s when retry sends none or wider ones',
+      async (permissionMode) => {
+        for (const createOptions of [undefined, { permissionMode: 'bypassPermissions' }]) {
+          harness.rows = [];
+          harness.send.mockClear();
+          const start = { ...input(), originSessionId: undefined };
+          harness.reads.push([]);
+          harness.syncSource.mockRejectedValueOnce(new Error('sync failed'));
+          await startCindyMakeTask({ ...start, createOptions: { ...chosen, permissionMode } }, 1);
+          await cindyMakeManager.waitForTask(start.runId);
+          const row = harness.rows[0];
+          harness.reads.push(savedPreparation(start.runId, row), [row]);
+          await startCindyMakeTask({ ...start, createOptions }, 1);
+          await cindyMakeManager.waitForTask(start.runId);
+          expectRetryOptions(permissionMode);
+        }
+      },
+    );
+
+    it('keeps the saved preferences when the preparation card was never persisted', async () => {
+      const start = input();
+      harness.reads.push([{ ...origin, ...chosen, permissionMode: 'plan' }], []);
+      harness.updateMessage.mockRejectedValueOnce(new Error('disk full'));
+      await expect(startCindyMakeTask(start, 1)).rejects.toThrow('disk full');
+      const row = harness.rows[0];
+      harness.reads.push([widenedOrigin], [], [row], [row]);
+      await startCindyMakeTask(start, 1);
+      await cindyMakeManager.waitForTask(start.runId);
+      expectRetryOptions('plan');
+    });
+
+    it.each([undefined, null, '', 'unknown-mode'])(
+      'falls back to ask when a legacy task has permission %j',
+      async (permissionMode) => {
+        const start = input();
+        harness.reads.push([{ ...origin, ...chosen, permissionMode: 'plan' }], []);
+        harness.syncSource.mockRejectedValueOnce(new Error('sync failed'));
+        await startCindyMakeTask(start, 1);
+        await cindyMakeManager.waitForTask(start.runId);
+        const row = { ...harness.rows[0], permissionMode };
+        harness.reads.push([widenedOrigin], savedPreparation(start.runId, row), [row]);
+        await startCindyMakeTask(start, 1);
+        await cindyMakeManager.waitForTask(start.runId);
+        expectRetryOptions('ask');
+      },
+    );
   });
 
   it.each([

@@ -155,3 +155,41 @@ describe('remote model settings', () => {
       memberBudget: { ...memberBudget, recommendedModel: 'large', rules: [{ ...memberBudget.rules[0], maxPercent: 25 }] } });
   });
 });
+
+describe('member budget percentage drafts', () => {
+  const memberBudget = {
+    rules: [{ id: 'premium', models: ['large'], maxPercent: 30 }],
+    recommendedModel: 'small', basis: 'member-input-output-7d' as const, enabled: true,
+  };
+  async function start() {
+    local.mockResolvedValue({ ...value(), budgetSupported: true, budgetAvailable: true, memberBudget });
+    render(<RemoteModelAccessDialog providerId="p" memberId="alice" onClose={() => {}} />);
+    return await screen.findByLabelText('providerShare.memberBudget.maxPercent') as HTMLInputElement;
+  }
+  const save = () => fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+
+  it('keeps the decimal while typing and never saves 1.05 as 15', async () => {
+    const input = await start();
+    for (const value of ['', '1', '1.0']) fireEvent.change(input, { target: { value } });
+    fireEvent.change(input, { target: { value: input.value + '5' } });
+    fireEvent.blur(input);
+    save();
+    expect(local).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-model-access' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('providerShare.memberBudget.invalid');
+    expect(input.value).toBe('1.05');
+  });
+
+  it.each(['', '0', '101', 'not-a-number'])('rejects an invalid percentage (%s) and accepts a corrected integer', async raw => {
+    const input = await start();
+    fireEvent.change(input, { target: { value: raw } });
+    save();
+    expect((await screen.findByRole('alert')).textContent).toContain('providerShare.memberBudget.invalid');
+    expect(local).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'set-model-access' }));
+    fireEvent.change(input, { target: { value: '1.0' } });
+    save();
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: 'set-model-access',
+      memberBudget: { ...memberBudget, rules: [{ ...memberBudget.rules[0], maxPercent: 1 }] },
+    })));
+  });
+});

@@ -42,6 +42,7 @@ import {
 } from './contextOverflowRollover.js';
 import {
   isTerminalTurnErrorEvent,
+  resolveProductTerminalOutcome,
   resolveWorkerTerminalOutcome,
   type SessionListActivityTracker,
 } from './sessionTurnActivityTracker.js';
@@ -262,7 +263,8 @@ export function finishSessionTerminalEvent(
       reason?: unknown;
       error?: { message?: unknown };
     } | null;
-    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event);
+    const productTerminalOutcome = resolveProductTerminalOutcome(event);
+    const workerTerminalOutcome = resolveWorkerTerminalOutcome(event, productTerminalOutcome);
     const workerTerminalStatus = workerTerminalOutcome.status;
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
@@ -572,7 +574,7 @@ export function finishSessionTerminalEvent(
       !deferredOrcaWorkerTerminal &&
       !recoveryOwnsUnsuccessfulBoundary &&
       !isTerminalTurnErrorEvent(event) &&
-      workerTerminalStatus !== 'error' &&
+      productTerminalOutcome.status !== 'error' &&
       isSuccessfulAssistantReplyDoneData(event.data) &&
       !deps.autoResumeBookkeeping.hasSuppressedError(session.id) &&
       !deps.agentInputCoordinatorHolder?.isAutoResumePending(session.id) &&
@@ -595,7 +597,7 @@ export function finishSessionTerminalEvent(
       const unsuccessfulBoundary =
         isTerminalTurnErrorEvent(event) ||
         !isSuccessfulAssistantReplyDoneData(event.data) ||
-        workerTerminalStatus === 'error';
+        productTerminalOutcome.status === 'error';
       if (typeof event.sessionTurnGeneration === 'number' && !recoveryOwnsUnsuccessfulBoundary && !autoResumeSuppressesPersist) {
         const nativeStatus = (event.data as { status?: unknown } | null)?.status;
         const outcome = !isTerminalTurnErrorEvent(event)

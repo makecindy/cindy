@@ -4,7 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
 import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
-import { isGitlabMrTriggerUrl, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
+import { isGithubPrTriggerUrl, timedRoundReadsPrStatus } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
@@ -65,7 +65,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   runInBackground: NonNullable<SchedulerOptions['runInBackground']>;
   canTick?: SchedulerOptions['canTick'];
   didSystemSuspendSince?: SchedulerOptions['didSystemSuspendSince'];
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create' | 'resume' | 'update', previous?: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
@@ -168,8 +168,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
           ctx.assertFireContext?.();
           runtime.assertScheduleAvailable?.(schedule);
           const trigger = schedule.prTrigger;
-          const reconciliation = ctx.timed && trigger &&
-            (isGitlabMrTriggerUrl(trigger.url) || trigger.change !== 'any' || !schedule.preRunHook);
+          const reconciliation = ctx.timed && trigger && timedRoundReadsPrStatus(schedule);
           let refreshedMergedAt: number | null = null;
           const reconciliationStartedAt = reconciliation ? Date.now() : 0;
           if (reconciliation) {

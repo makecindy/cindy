@@ -1,0 +1,980 @@
+import '../boot-settings.ts';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { eq } from 'drizzle-orm';
+import WebSocket, { WebSocketServer } from 'ws';
+import {
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
+  DeviceLinkClient,
+  PROTOCOL_VERSION,
+  PROVIDER_SHARE_RELAY_CAPABILITY,
+  REMOTE_AGENT_CHANNEL,
+  parseProviderSharePeer,
+  providerShareHostPeer,
+  type Envelope,
+  type InvokePayload,
+  type InvokeResultPayload,
+  type LinkOpenPayload,
+  type ProviderShareReceived,
+} from '@cindy/device-link';
+import type { AgentEvent, AgentSessionHandle, UserMessage } from '@cindy/maker-core';
+import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
+import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import type { CrossRegion, CrossRegionMarkerFs } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import type { ProviderGroupPickResult } from '../../../desktop/src/main/provider-group/router.js';
+import { createRemoteAgentHost, type HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.js';
+import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import {
+  providerGroupMemberKey,
+  type ProviderGroupMember,
+} from '../../../desktop/src/shared/providerGroup.js';
+import type { ProviderGroupShareAdmission } from '../agent/wave4/providerGroup/shareHandoffCore.js';
+import { createHostCrossRegionLiveCore } from '../agent/wave4/providerShareCrossRegionLiveCore.js';
+import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { createHostDeviceLink } from '../device-link.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { LOCAL, owner as FIXTURE_OWNER, providerGroupFixture } from '../test-support/provider-group-fixture.js';
+import { waitFor } from '../test-support/share-guest-outbound-owner.js';
+import {
+  createHostShareGuestExecution,
+  HOST_SHARE_GUEST_EXECUTION_NOTES,
+  type GuestExecutionSession,
+} from './provider-share-guest-execution.js';
+
+const SAME_SHARE = 'share-same-1';
+const CROSS_SHARE = 'share-cross-1';
+const SAME_OWNER_DEV = 'owner-same-pc';
+const SAME_EXEC_DEV = 'exec-same-pc';
+const CROSS_OWNER_DEV = 'owner-cross-pc';
+const CROSS_EXEC_DEV = 'exec-cross-pc';
+const CROSS_CRED = 'C'.repeat(43);
+const PROVIDER_ID = 'anthropic-shared';
+const MODEL = 'claude-opus';
+const SESSION_ID = 's-local';
+const LEASE_MS = 30 * 60_000;
+
+function diskMarkerFs(): CrossRegionMarkerFs {
+  return {
+    readText: file => {
+      try { return fs.readFileSync(file, 'utf8'); } catch { return null; }
+    },
+    mkdirp: async dir => { await fsPromises.mkdir(dir, { recursive: true }); },
+    writeFile: async (file, text) => { await fsPromises.writeFile(file, text, 'utf8'); },
+    rename: async (from, to) => { await fsPromises.rename(from, to); },
+    remove: async file => { await fsPromises.rm(file, { force: true }); },
+  };
+}
+
+function eventQueue() {
+  const items: AgentEvent[] = [];
+  let wake: (() => void) | null = null;
+  let ended = false;
+  return {
+    push(event: AgentEvent) { items.push(event); wake?.(); wake = null; },
+    end() { ended = true; wake?.(); wake = null; },
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        if (items.length) { yield items.shift()!; continue; }
+        if (ended) return;
+        await new Promise<void>(resolve => { wake = resolve; });
+      }
+    },
+  };
+}
+
+function shareMember(shareId: string): ProviderGroupMember {
+  const agentDeviceId = `share:${shareId}`;
+  return {
+    ...LOCAL,
+    key: providerGroupMemberKey(agentDeviceId, PROVIDER_ID),
+    kind: 'share',
+    agentDeviceId,
+    providerId: PROVIDER_ID,
+  } as unknown as ProviderGroupMember;
+}
+
+function makeReceived(shareId: string, hostDeviceId: string, region: 'cn' | 'global'): ProviderShareReceived {
+  return {
+    shareId,
+    memberId: `member-${shareId}`,
+    owner: { displayName: `Owner ${region}`, avatarUrl: null, region },
+    providerId: PROVIDER_ID,
+    providerLabel: 'Anthropic Shared',
+    hostDeviceId,
+    deviceName: hostDeviceId,
+    hostOnline: true,
+    hostCapable: true,
+    status: 'active',
+  };
+}
+
+async function collectTurn(handle: AgentSessionHandle, text: string): Promise<AgentEvent[]> {
+  const seen: AgentEvent[] = [];
+  const done = (async () => {
+    for await (const event of handle.events()) {
+      seen.push(event);
+      if (event.type === 'done' || (event.type === 'error' && (event.data as { isTerminal?: boolean })?.isTerminal)) {
+        break;
+      }
+    }
+  })();
+  await handle.send({ type: 'user', content: text });
+  await done;
+  return seen;
+}
+
+interface HostedRegionLedger {
+  allocations: Array<{ sessionId: string; preferredExecutorDeviceId?: string }>;
+  releases: Array<{ sessionId: string; generation: string }>;
+  sends: string[];
+  aborts: number;
+  closed: number;
+  failAllocate: boolean;
+  holdNextSend: boolean;
+  releaseHeldSend: (() => void) | null;
+  slots: Map<string, { latest: string; active: Array<{ generation: string; deviceId: string }> }>;
+  locations: Map<string, string>;
+}
+
+function createHostedRemotePeer(
+  t: ReturnType<typeof lifoCleanup>,
+  options: {
+    wsUrl: string;
+    token: string;
+    deviceId: string;
+    ownerDeviceId: string;
+    executorDeviceId: string;
+    runsRoot: string;
+    ledger: HostedRegionLedger;
+  },
+) {
+  const { ledger, deviceId, ownerDeviceId, executorDeviceId } = options;
+  const host = createRemoteAgentHost({
+    isAgentAvailable: () => true,
+    async startHosted(input: HostedStartInput) {
+      const nativeId = input.options.resumeSessionId ?? `native-${deviceId}-${randomUUID()}`;
+      const ev = eventQueue();
+      let running = false;
+      return {
+        id: nativeId,
+        agentKind: input.kind,
+        model: input.options.model,
+        async send(message: UserMessage) {
+          const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+          ledger.sends.push(`${deviceId}:${text}`);
+          running = true;
+          if (ledger.holdNextSend) {
+            ledger.holdNextSend = false;
+            await new Promise<void>(resolve => { ledger.releaseHeldSend = resolve; });
+          }
+          ev.push({ type: 'text', source: input.kind, data: { text: `echo:${deviceId}:${text}`, isFinal: true } });
+          running = false;
+          ev.push({ type: 'done', source: input.kind, data: {} });
+        },
+        async steer() {},
+        async abort() { ledger.aborts++; ledger.releaseHeldSend?.(); },
+        async close() { ledger.closed++; ledger.releaseHeldSend?.(); ev.end(); },
+        events: () => ev,
+        getUsageSnapshot: () => ({ tokenUsage: 10, contextTokens: 20, contextWindow: 1000, costUsd: 0 }),
+        setInteractionResolver() {},
+        isTurnRunning: () => running,
+        async setPermissionMode() {},
+        async setModel() {},
+        async requiresModelSwitchRebuild() { return false; },
+      } as AgentSessionHandle;
+    },
+    isControllerAuthorized: () => true,
+    controllerTrust: () => 'guest',
+    providerAccess: { resolve: async () => 'shared-provider', isAllowed: () => true },
+    bindGuestProviderRoute: async () => ({ routeToken: 'route-token', modelIds: [MODEL], release: () => {} }),
+    captureOwner: () => 'owner',
+    isOwnerCurrent: () => true,
+    directGuestExecution: {
+      ownerScope: () => `scope-${ownerDeviceId}`,
+      async locate(_controller: string, request: { sessionId: string }) {
+        const found = ledger.locations.get(request.sessionId);
+        return found ? { deviceId: found } : null;
+      },
+      async allocate(_controller: string, request: { sessionId: string; preferredExecutorDeviceId?: string }) {
+        if (deviceId !== ownerDeviceId) throw new Error('[REMOTE_AGENT_INVALID] only owner allocates');
+        ledger.allocations.push({
+          sessionId: request.sessionId,
+          ...(request.preferredExecutorDeviceId ? { preferredExecutorDeviceId: request.preferredExecutorDeviceId } : {}),
+        });
+        if (ledger.failAllocate) throw new Error('[REMOTE_AGENT_UNAVAILABLE] owner rejected allocate');
+        const assigned = ledger.locations.get(request.sessionId) ?? executorDeviceId;
+        ledger.locations.set(request.sessionId, assigned);
+        const generation = randomUUID();
+        const slot = ledger.slots.get(request.sessionId) ?? { latest: generation, active: [] };
+        slot.active.push({ generation, deviceId: assigned });
+        slot.latest = generation;
+        ledger.slots.set(request.sessionId, slot);
+        return { deviceId: assigned, generation, leaseDurationMs: LEASE_MS };
+      },
+      status() {},
+      async release(_controller: string, request: { sessionId: string; generation: string }) {
+        ledger.releases.push({ sessionId: request.sessionId, generation: request.generation });
+        const slot = ledger.slots.get(request.sessionId);
+        if (slot?.latest === request.generation) ledger.slots.delete(request.sessionId);
+      },
+      async switch() { return {}; },
+      sessionAllowed: (_controller: string, sessionId: string) =>
+        ledger.slots.get(sessionId)?.active.some(row => row.deviceId === deviceId) === true,
+      sessionDelegated: () => false,
+      usage() {},
+      async delegate() { return false; },
+      forget: () => false,
+    } as never,
+    runsRoot: options.runsRoot,
+  });
+  t.after(() => host.dispose());
+
+  const client = new DeviceLinkClient({
+    getWsUrl: () => options.wsUrl,
+    getToken: async () => options.token,
+    getHello: () => ({ deviceName: deviceId, platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false }),
+    createWebSocket: (target, headers) => new WebSocket(target, { headers }) as never,
+  });
+
+  client.onFrame(frame => {
+    if (frame.kind === 'link-open') {
+      const open = frame.payload as LinkOpenPayload;
+      if (!open.capabilities?.includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
+        client.closeLink(frame.src!, 'revoked', 'inbound');
+        return;
+      }
+      client.sendLinkAccept(frame.src!, frame.id!, {
+        appVersion: 'fixture',
+        allowlistHash: 'fixture',
+        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, PROVIDER_SHARE_RELAY_CAPABILITY],
+      });
+      return;
+    }
+    if (frame.kind === 'invoke') {
+      const payload = frame.payload as InvokePayload;
+      if (payload.channel !== REMOTE_AGENT_CHANNEL) {
+        client.sendInvokeResult(frame.src!, frame.id!, {
+          ok: false,
+          error: { code: 'CHANNEL_NOT_ALLOWED', message: payload.channel },
+        });
+        return;
+      }
+      const req = payload.args?.[0];
+      void host.handle(frame.src!, req).then(
+        (result: unknown) => {
+          try { client.sendInvokeResult(frame.src!, frame.id!, { ok: true, result } satisfies InvokeResultPayload); } catch {}
+        },
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          try {
+            client.sendInvokeResult(frame.src!, frame.id!, { ok: false, error: { code: 'IPC_ERROR', message } });
+          } catch {}
+        },
+      );
+    }
+  });
+
+  t.after(() => client.stop());
+  client.start();
+  return { client, host };
+}
+
+async function startRegionRelay(
+  t: ReturnType<typeof lifoCleanup>,
+  options: {
+    shareId: string;
+    ownerDeviceId: string;
+    executorDeviceId: string;
+    guestAuthHeader: string;
+    guestDeviceId: string;
+  },
+) {
+  const ownerPeer = providerShareHostPeer(options.shareId, options.ownerDeviceId);
+  const execPeer = providerShareHostPeer(options.shareId, options.executorDeviceId);
+  const sockets = new Map<string, WebSocket>();
+  const guestFrames: Envelope[] = [];
+  let rejectGuestUpgrade = false;
+
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  t.after(async () => {
+    for (const socket of wss.clients) socket.terminate();
+    await new Promise<void>(resolve => wss.close(() => resolve()));
+  });
+
+  wss.on('connection', (socket, request) => {
+    const auth = request.headers.authorization ?? '';
+    let id: string | null = null;
+    if (auth === options.guestAuthHeader) {
+      if (rejectGuestUpgrade) {
+        socket.close(4401, 'revoked');
+        return;
+      }
+      id = options.guestDeviceId;
+    } else if (auth === `Bearer owner-${options.ownerDeviceId}`) {
+      id = ownerPeer;
+    } else if (auth === `Bearer exec-${options.executorDeviceId}`) {
+      id = execPeer;
+    }
+    if (!id) {
+      socket.close(1008);
+      return;
+    }
+    sockets.set(id, socket);
+    socket.on('close', () => {
+      if (sockets.get(id!) === socket) sockets.delete(id!);
+    });
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString()) as Envelope;
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({
+          v: PROTOCOL_VERSION,
+          kind: 'hello-ack',
+          payload: {
+            serverProtocolVersion: PROTOCOL_VERSION,
+            deviceId: id,
+            userId: 'synthetic-user',
+            capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY],
+          },
+        }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      } else if (frame.dst) {
+        const scope = frame.providerShare as { shareId: string } | undefined;
+        if (id === options.guestDeviceId) guestFrames.push(frame);
+        if (scope) {
+          const target = sockets.get(providerShareHostPeer(scope.shareId, frame.dst));
+          if (target) {
+            target.send(JSON.stringify({ ...frame, providerShare: undefined, src: id }));
+          } else {
+            socket.send(JSON.stringify({
+              v: PROTOCOL_VERSION,
+              kind: 'relay-error',
+              ...(frame.id ? { id: frame.id } : {}),
+              payload: { code: 'DEVICE_OFFLINE', message: 'target device is offline', dst: frame.dst },
+              providerShare: scope,
+            }));
+          }
+        } else if (parseProviderSharePeer(id!)) {
+          const parsed = parseProviderSharePeer(id!)!;
+          sockets.get(frame.dst)?.send(JSON.stringify({
+            ...frame,
+            src: parsed.deviceId,
+            providerShare: {
+              shareId: parsed.shareId,
+              target: { role: 'guest', memberId: `member-${parsed.shareId}` },
+              source: { role: 'host' },
+            },
+          }));
+        }
+      }
+    });
+  });
+
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`;
+  return {
+    url,
+    sockets,
+    guestFrames,
+    countGuestTraffic: () => guestFrames.filter(f => f.kind === 'link-open' || f.kind === 'invoke').length,
+    dropGuest: (code?: number) => {
+      const ws = sockets.get(options.guestDeviceId);
+      if (!ws) return;
+      if (code !== undefined) ws.close(code);
+      else ws.terminate();
+    },
+    setRejectGuestUpgrade: (value: boolean) => { rejectGuestUpgrade = value; },
+  };
+}
+
+function emptyLedger(): HostedRegionLedger {
+  return {
+    allocations: [],
+    releases: [],
+    sends: [],
+    aborts: 0,
+    closed: 0,
+    failAllocate: false,
+    holdNextSend: false,
+    releaseHeldSend: null,
+    slots: new Map(),
+    locations: new Map(),
+  };
+}
+
+async function setupLoopbackWorld(
+  input: TestContext,
+  options: { withCrossRegion?: boolean } = {},
+) {
+  const t = lifoCleanup(input);
+  const fixture = await providerGroupFixture(t);
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-share-guest-exec-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const workDir = path.join(root, 'work');
+  const profileDir = path.join(root, 'profile');
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(workDir, 'CLAUDE.md'), '# Guest Execution Fixture\n');
+
+  const dbSnapshot = getCurrentDbClientSnapshot()!;
+  dbSnapshot.client.drizzle.update(sessions).set({
+    status: 'active',
+    agentKind: 'cc',
+    model: MODEL,
+    workingDir: workDir,
+    workspaceKind: 'project',
+    agentDeviceId: null,
+    remoteHostId: null,
+    sdkSessionId: null,
+  }).where(eq(sessions.id, SESSION_ID)).run();
+
+  const sameLedger = emptyLedger();
+  const crossLedger = emptyLedger();
+
+  const sameRelay = await startRegionRelay(t, {
+    shareId: SAME_SHARE,
+    ownerDeviceId: SAME_OWNER_DEV,
+    executorDeviceId: SAME_EXEC_DEV,
+    guestAuthHeader: 'Bearer synthetic-guest-same',
+    guestDeviceId: 'guest-host-dev',
+  });
+  const sameOwnerPeer = createHostedRemotePeer(t, {
+    wsUrl: sameRelay.url,
+    token: `owner-${SAME_OWNER_DEV}`,
+    deviceId: SAME_OWNER_DEV,
+    ownerDeviceId: SAME_OWNER_DEV,
+    executorDeviceId: SAME_EXEC_DEV,
+    runsRoot: path.join(root, 'runs', SAME_OWNER_DEV),
+    ledger: sameLedger,
+  });
+  const sameExecPeer = createHostedRemotePeer(t, {
+    wsUrl: sameRelay.url,
+    token: `exec-${SAME_EXEC_DEV}`,
+    deviceId: SAME_EXEC_DEV,
+    ownerDeviceId: SAME_OWNER_DEV,
+    executorDeviceId: SAME_EXEC_DEV,
+    runsRoot: path.join(root, 'runs', SAME_EXEC_DEV),
+    ledger: sameLedger,
+  });
+  await sameOwnerPeer.client.waitUntilOnline(5_000);
+  await sameExecPeer.client.waitUntilOnline(5_000);
+
+  const crossRelay = await startRegionRelay(t, {
+    shareId: CROSS_SHARE,
+    ownerDeviceId: CROSS_OWNER_DEV,
+    executorDeviceId: CROSS_EXEC_DEV,
+    guestAuthHeader: `ProviderShareGuest ${CROSS_CRED}`,
+    guestDeviceId: 'guest-host-dev',
+  });
+  const crossOwnerPeer = createHostedRemotePeer(t, {
+    wsUrl: crossRelay.url,
+    token: `owner-${CROSS_OWNER_DEV}`,
+    deviceId: CROSS_OWNER_DEV,
+    ownerDeviceId: CROSS_OWNER_DEV,
+    executorDeviceId: CROSS_EXEC_DEV,
+    runsRoot: path.join(root, 'runs', CROSS_OWNER_DEV),
+    ledger: crossLedger,
+  });
+  const crossExecPeer = createHostedRemotePeer(t, {
+    wsUrl: crossRelay.url,
+    token: `exec-${CROSS_EXEC_DEV}`,
+    deviceId: CROSS_EXEC_DEV,
+    ownerDeviceId: CROSS_OWNER_DEV,
+    executorDeviceId: CROSS_EXEC_DEV,
+    runsRoot: path.join(root, 'runs', CROSS_EXEC_DEV),
+    ledger: crossLedger,
+  });
+  await crossOwnerPeer.client.waitUntilOnline(5_000);
+  await crossExecPeer.client.waitUntilOnline(5_000);
+
+  const state = {
+    writable: true,
+    held: false,
+    holdGeneration: 1,
+    realm: 'global' as 'cn' | 'global',
+    runtimeKey: 'rt-1' as string | null,
+    shares: [
+      makeReceived(SAME_SHARE, SAME_OWNER_DEV, 'global'),
+      makeReceived(CROSS_SHARE, CROSS_OWNER_DEV, 'cn'),
+    ] as ProviderShareReceived[],
+    accessEpoch: 1,
+    crossPresent: options.withCrossRegion ?? true,
+    bindings: new Map<string, { providerId: string; memberKey: string; at: number }>(),
+    deviceStarterCalls: 0,
+  };
+
+  const boundaryListeners = new Set<() => void>();
+  const runtimeListeners = new Set<() => void>();
+  const receivedListeners = new Set<() => void>();
+  const emitBoundary = () => { for (const listener of [...boundaryListeners]) listener(); };
+  const emitRuntime = () => { for (const listener of [...runtimeListeners]) listener(); };
+  const emitReceived = () => { for (const listener of [...receivedListeners]) listener(); };
+
+  const deviceLink = createHostDeviceLink({
+    profileHoldGeneration: () => state.holdGeneration,
+    businessWriteHold: () => (state.held ? 'Synthetic profile hold' : null),
+    authRealm: () => state.realm,
+    receivedShareHost: (shareId: string) => {
+      const row = state.shares.find(item => item.shareId === shareId && item.status === 'active');
+      return row && row.owner.region === state.realm ? row.hostDeviceId : null;
+    },
+    profileDir,
+    worktree: createHostWorktreeLifecycle(profileDir),
+    version: 'test',
+    sessionInTurn: () => false,
+    getWsUrl: () => sameRelay.url,
+    getToken: async () => 'synthetic-guest-same',
+    canRegister: () => true,
+    invoke: async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } }),
+    subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); },
+    closeRuntimeSession: async () => { throw new Error('unused'); },
+    disableShareAvailability: async () => { throw new Error('unused'); },
+  } as unknown as Parameters<typeof createHostDeviceLink>[0]);
+  let deviceLinkStopped = false;
+  t.after(() => (deviceLinkStopped ? undefined : deviceLink.stop()));
+  await deviceLink.setEnabled(true);
+  await waitFor(() => deviceLink.state().status === 'online' && sameRelay.sockets.has('guest-host-dev'), 'same-region deviceLink online');
+
+  let crossLive: ReturnType<typeof createHostCrossRegionLiveCore> | null = null;
+  if (options.withCrossRegion !== false) {
+    crossLive = createHostCrossRegionLiveCore({
+      account: () => 'a'.repeat(64),
+      epoch: () => 'ep-1',
+      peerRegion: (): CrossRegion => 'cn',
+      isWritable: () => state.writable && !state.held,
+      assertWritable: () => {
+        if (!state.writable || state.held) throw createIpcError('PRECONDITION_FAILED', 'held');
+      },
+      peerBase: async () => 'https://link.cn.fixture.invalid/',
+      identityCard: async (_p, _n, before) => { before(); return 'identity-card'; },
+      peerRequest: async () => ({
+        shares: state.shares.filter(item => item.owner.region === 'cn'),
+        credential: CROSS_CRED,
+        expiresAt: new Date(Date.now() + 12 * 60 * 60_000).toISOString(),
+        directoryReadSupported: true,
+      }),
+      device: () => ({ id: 'guest-host-dev', name: 'Guest Host', platform: 'darwin' }),
+      appVersion: () => '1.0.0',
+      sha256Hex: value => value,
+      markerFile: () => path.join(profileDir, 'remote-agent', 'provider-share-regions.json'),
+      markerFs: diskMarkerFs(),
+      createWebSocket: (_url, headers) => new WebSocket(crossRelay.url, { headers }) as never,
+    });
+    t.after(() => crossLive?.guestCrossRegion.stop());
+    crossLive.guestCrossRegion.start({ changed() {}, catalogChanged() {}, peerRestart() {} }, { userDataDir: profileDir });
+    await waitFor(
+      () => crossLive!.activeClientCount() > 0
+        && crossLive!.hasShare(CROSS_SHARE)
+        && crossRelay.sockets.has('guest-host-dev'),
+      'cross-region live online',
+    );
+  }
+
+  const shareSession: GuestExecutionSession = {
+    access: {
+      shareDirectory: () => ({
+        captureShareGuestAccess(shareId: string) {
+          const row = state.shares.find(item => item.shareId === shareId && item.status === 'active');
+          if (!row) throw createIpcError('PERMISSION_DENIED', 'share revoked');
+          const epoch = state.accessEpoch;
+          return {
+            shareId: row.shareId,
+            memberId: row.memberId,
+            hostDeviceId: row.hostDeviceId,
+            accessEpoch: epoch,
+            refusal: 0,
+            revocation: { state: 'current' } as never,
+            assertCurrent() {
+              const current = state.shares.find(item => item.shareId === shareId && item.status === 'active');
+              if (!current || state.accessEpoch !== epoch || current.hostDeviceId !== row.hostDeviceId) {
+                throw createIpcError('PERMISSION_DENIED', 'share access revoked');
+              }
+            },
+          };
+        },
+      }),
+      receivedShares: () => ({ list: () => state.shares }),
+      onReceivedChanged(listener) {
+        receivedListeners.add(listener);
+        return () => { receivedListeners.delete(listener); };
+      },
+    },
+    lifecycle: {
+      runtimeKey: () => state.runtimeKey,
+      onRuntimeChanged(listener) {
+        runtimeListeners.add(listener);
+        return () => { runtimeListeners.delete(listener); };
+      },
+    },
+  };
+
+  let activeDeviceLink: typeof deviceLink | null = deviceLink;
+  const execution = createHostShareGuestExecution({
+    writable: () => state.writable,
+    held: () => state.held,
+    holdGeneration: () => state.holdGeneration,
+    realm: () => state.realm,
+    session: () => (state.runtimeKey ? shareSession : null),
+    deviceLink: () => activeDeviceLink,
+    crossRegion: () => (state.crossPresent && crossLive ? { live: crossLive } : null),
+    changes: [
+      listener => {
+        boundaryListeners.add(listener);
+        return () => { boundaryListeners.delete(listener); };
+      },
+      listener => deviceLink.relay.onChanged(listener),
+    ],
+    deviceStarter: async input => {
+      state.deviceStarterCalls++;
+      const ev = eventQueue();
+      return {
+        id: `device-${input.deviceId}`,
+        agentKind: input.agentKind,
+        model: input.options.model,
+        async send() { ev.push({ type: 'done', source: 'claude-code', data: {} }); },
+        async steer() {},
+        async abort() {},
+        async close() { ev.end(); },
+        events: () => ev,
+        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+        setInteractionResolver() {},
+      };
+    },
+    readProviderGroupBinding: id => state.bindings.get(id) ?? null,
+    rgPath: () => path.join(workDir, 'rg'),
+    mcpProviders: [],
+    prepareMcpBridge: async () => null,
+    disabledSkillPaths: () => [],
+  });
+  t.after(() => execution.dispose());
+
+  const admit = (shareId: string, sessionId = SESSION_ID) => execution.handoff.admit(
+    { kind: 'member', member: shareMember(shareId), resolved: [] } as unknown as Extract<ProviderGroupPickResult, { kind: 'member' }>,
+    { sessionId, agentKind: 'cc', model: MODEL, exclude: new Set(), controller: null },
+  );
+
+  const admitShare = (shareId: string, sessionId = SESSION_ID) => {
+    const admission = admit(shareId, sessionId);
+    assert.equal(admission.kind, 'share');
+    return admission as Extract<ProviderGroupShareAdmission, { kind: 'share' }>;
+  };
+
+  return {
+    fixture,
+    workDir,
+    state,
+    sameRelay,
+    crossRelay,
+    sameLedger,
+    crossLedger,
+    deviceLink,
+    crossLive,
+    execution,
+    admit,
+    admitShare,
+    emitBoundary,
+    emitRuntime,
+    emitReceived,
+    stopDeviceLink: async () => {
+      deviceLinkStopped = true;
+      activeDeviceLink = null;
+      await deviceLink.stop();
+    },
+  };
+}
+
+test('guest execution assembly and core stay dormant with zero production importers and lazy construction', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '../../../..');
+  const scanRoots = [
+    path.join(repoRoot, 'apps/host/src'),
+    path.join(repoRoot, 'apps/desktop/src'),
+    path.join(repoRoot, 'apps/remote-daemon/src'),
+    path.join(repoRoot, 'packages'),
+  ];
+  const offenders: string[] = [];
+  const pattern = /provider-share-guest-execution|providerShareGuestExecutionCore|createHostShareGuestExecution|createProviderShareGuestExecutionBindings/;
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.[cm]?[jt]sx?$/.test(entry.name) && !/\.test\./.test(entry.name)) {
+        const rel = path.relative(repoRoot, full).replaceAll('\\', '/');
+        if (rel === 'apps/host/src/assembly/provider-share-guest-execution.ts'
+          || rel === 'apps/host/src/agent/wave4/providerShareGuestExecutionCore.ts') continue;
+        if (pattern.test(fs.readFileSync(full, 'utf8'))) offenders.push(rel);
+      }
+    }
+  };
+  for (const root of scanRoots) if (fs.existsSync(root)) walk(root);
+  assert.deepEqual(offenders, []);
+  assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
+  assert.match(HOST_SHARE_GUEST_EXECUTION_NOTES.dormant, /休眠/);
+
+  const eager = () => { throw new Error('eager'); };
+  assert.doesNotThrow(() => createHostShareGuestExecution({
+    writable: eager,
+    held: eager,
+    holdGeneration: eager,
+    ownerScope: eager,
+    realm: eager,
+    session: eager,
+    deviceLink: eager,
+    crossRegion: eager,
+    changes: [],
+    deviceStarter: async () => { throw new Error('eager'); },
+    readSession: eager,
+    readProviderGroupBinding: eager,
+    rgPath: eager,
+    mcpProviders: [],
+    prepareMcpBridge: async () => null,
+    disabledSkillPaths: eager,
+  }));
+});
+
+test('same-region two-peer loopback starts, continues, and cleanly stops a shared conversation', async t => {
+  const w = await setupLoopbackWorld(t);
+  const admission = w.admitShare(SAME_SHARE);
+  const prepared = await w.execution.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal);
+  assert.equal(prepared, true);
+  assert.equal(w.sameLedger.allocations.length, 1);
+
+  const handle = await w.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => handle.close());
+
+  const turn1 = await collectTurn(handle, 'same-turn-1');
+  assert.ok(turn1.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${SAME_EXEC_DEV}:same-turn-1`));
+
+  const turn2 = await collectTurn(handle, 'same-turn-2');
+  assert.ok(turn2.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${SAME_EXEC_DEV}:same-turn-2`));
+
+  assert.equal(w.sameLedger.allocations.length, 1);
+  assert.deepEqual(w.sameLedger.sends, [`${SAME_EXEC_DEV}:same-turn-1`, `${SAME_EXEC_DEV}:same-turn-2`]);
+  assert.equal(w.crossRelay.countGuestTraffic(), 0);
+  assert.equal(w.state.deviceStarterCalls, 0);
+
+  await handle.close();
+  await w.execution.handoff.release(SESSION_ID, admission);
+  await waitFor(() => w.sameLedger.releases.length === 1, 'same-region release reached owner');
+  assert.equal(w.sameLedger.slots.size, 0);
+});
+
+test('cross-region two-peer loopback starts, continues, and stops a shared conversation with zero same-region traffic', async t => {
+  const w = await setupLoopbackWorld(t);
+  const admission = w.admitShare(CROSS_SHARE);
+  const prepared = await w.execution.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal);
+  assert.equal(prepared, true);
+  assert.equal(w.crossLedger.allocations.length, 1);
+
+  const handle = await w.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${CROSS_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => handle.close());
+
+  const turn1 = await collectTurn(handle, 'cross-turn-1');
+  assert.ok(turn1.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${CROSS_EXEC_DEV}:cross-turn-1`));
+
+  const turn2 = await collectTurn(handle, 'cross-turn-2');
+  assert.ok(turn2.some(e => e.type === 'text' && (e.data as { text?: string }).text === `echo:${CROSS_EXEC_DEV}:cross-turn-2`));
+
+  assert.equal(w.crossLedger.allocations.length, 1);
+  assert.deepEqual(w.crossLedger.sends, [`${CROSS_EXEC_DEV}:cross-turn-1`, `${CROSS_EXEC_DEV}:cross-turn-2`]);
+  assert.equal(w.sameRelay.countGuestTraffic(), 0);
+  assert.equal(w.state.deviceStarterCalls, 0);
+
+  await handle.close();
+  await w.execution.handoff.release(SESSION_ID, admission);
+  await waitFor(() => w.crossLedger.releases.length === 1, 'cross-region release reached owner');
+  assert.equal(w.crossLedger.slots.size, 0);
+  assert.equal(w.sameRelay.countGuestTraffic(), 0);
+});
+
+test('cross-region missing live or allocate failure never falls back to same-region', async t => {
+  const wMissing = await setupLoopbackWorld(t, { withCrossRegion: false });
+  assert.equal(wMissing.admit(CROSS_SHARE).kind, 'refused');
+  assert.equal(wMissing.sameRelay.countGuestTraffic(), 0);
+
+  const wDisappear = await setupLoopbackWorld(t);
+  const admissionDisappear = wDisappear.admitShare(CROSS_SHARE);
+  wDisappear.state.crossPresent = false;
+  wDisappear.execution.sync();
+  await assert.rejects(
+    () => wDisappear.execution.handoff.handoff(SESSION_ID, admissionDisappear, () => {}, new AbortController().signal),
+    /REMOTE_AGENT_UNAVAILABLE|unavailable|no longer reachable/i,
+  );
+  assert.equal(wDisappear.sameRelay.countGuestTraffic(), 0);
+
+  const wFail = await setupLoopbackWorld(t);
+  wFail.crossLedger.failAllocate = true;
+  const admissionFail = wFail.admitShare(CROSS_SHARE);
+  await assert.rejects(
+    () => wFail.execution.handoff.handoff(SESSION_ID, admissionFail, () => {}, new AbortController().signal),
+    /REMOTE_AGENT_UNAVAILABLE|rejected allocate|unavailable/i,
+  );
+  assert.equal(wFail.crossLedger.allocations.length, 1);
+  assert.equal(wFail.sameRelay.countGuestTraffic(), 0);
+});
+
+test('owner revocation cleanly stops active same-region and cross-region turns and blocks subsequent requests', async t => {
+  const wSame = await setupLoopbackWorld(t);
+  const sameAdmission = wSame.admitShare(SAME_SHARE);
+  assert.equal(await wSame.execution.handoff.handoff(SESSION_ID, sameAdmission, () => {}, new AbortController().signal), true);
+  const sameHandle = await wSame.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: wSame.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => { wSame.sameLedger.releaseHeldSend?.(); return sameHandle.close(); });
+  wSame.sameLedger.holdNextSend = true;
+  const sameTurn = collectTurn(sameHandle, 'before-same-revoke');
+  await waitFor(() => wSame.sameLedger.releaseHeldSend !== null, 'same-region send held');
+  wSame.state.shares = wSame.state.shares.filter(row => row.shareId !== SAME_SHARE);
+  wSame.state.accessEpoch++;
+  wSame.emitReceived();
+  const sameEvents = await sameTurn;
+  assert.ok(sameEvents.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal));
+  wSame.sameLedger.releaseHeldSend?.();
+  assert.equal(wSame.admit(SAME_SHARE).kind, 'refused');
+
+  const wCross = await setupLoopbackWorld(t);
+  const crossAdmission = wCross.admitShare(CROSS_SHARE);
+  assert.equal(await wCross.execution.handoff.handoff(SESSION_ID, crossAdmission, () => {}, new AbortController().signal), true);
+  const crossHandle = await wCross.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${CROSS_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: wCross.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => { wCross.crossLedger.releaseHeldSend?.(); return crossHandle.close(); });
+  wCross.crossLedger.holdNextSend = true;
+  const crossTurn = collectTurn(crossHandle, 'before-cross-revoke');
+  await waitFor(() => wCross.crossLedger.releaseHeldSend !== null, 'cross-region send held');
+  wCross.state.shares = wCross.state.shares.filter(row => row.shareId !== CROSS_SHARE);
+  wCross.state.accessEpoch++;
+  wCross.emitReceived();
+  const crossEvents = await crossTurn;
+  assert.ok(crossEvents.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal));
+  wCross.crossLedger.releaseHeldSend?.();
+  assert.equal(wCross.admit(CROSS_SHARE).kind, 'refused');
+  assert.equal(wCross.sameRelay.countGuestTraffic(), 0);
+});
+
+test('hold cleanly terminates active same-region and cross-region turns and keeps prior grants invalid after hold clears', async t => {
+  const w = await setupLoopbackWorld(t);
+  const admission = w.admitShare(CROSS_SHARE);
+  assert.equal(await w.execution.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal), true);
+  const handle = await w.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${CROSS_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: w.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => { w.crossLedger.releaseHeldSend?.(); return handle.close(); });
+
+  w.crossLedger.holdNextSend = true;
+  const turn = collectTurn(handle, 'before-hold');
+  await waitFor(() => w.crossLedger.releaseHeldSend !== null, 'cross send held before hold');
+
+  w.state.held = true;
+  w.state.holdGeneration++;
+  w.emitBoundary();
+  const events = await turn;
+  assert.ok(events.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal));
+  w.crossLedger.releaseHeldSend?.();
+
+  assert.equal(w.admit(CROSS_SHARE).kind, 'refused');
+
+  w.state.held = false;
+  w.emitBoundary();
+  const sendsBefore = w.crossLedger.sends.length;
+  await assert.rejects(() => handle.send({ type: 'user', content: 'stale-after-hold' }));
+  assert.equal(w.crossLedger.sends.length, sendsBefore);
+  assert.equal(w.sameRelay.countGuestTraffic(), 0);
+});
+
+test('account switch and disconnect cleanly terminate active conversations without cross-region fallback', async t => {
+  const wSwitch = await setupLoopbackWorld(t);
+  const admissionSwitch = wSwitch.admitShare(SAME_SHARE);
+  assert.equal(await wSwitch.execution.handoff.handoff(SESSION_ID, admissionSwitch, () => {}, new AbortController().signal), true);
+  const switchHandle = await wSwitch.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: wSwitch.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => { wSwitch.sameLedger.releaseHeldSend?.(); return switchHandle.close(); });
+  wSwitch.sameLedger.holdNextSend = true;
+  const switchTurn = collectTurn(switchHandle, 'before-account-switch');
+  await waitFor(() => wSwitch.sameLedger.releaseHeldSend !== null, 'same send held before account switch');
+
+  commitVolatileAppSession('cloud', 'other-account-id', true);
+  const switchEvents = await switchTurn;
+  assert.ok(switchEvents.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal));
+  wSwitch.sameLedger.releaseHeldSend?.();
+  assert.equal(wSwitch.admit(SAME_SHARE).kind, 'refused');
+  commitVolatileAppSession('cloud', FIXTURE_OWNER, true);
+
+  const wDropSame = await setupLoopbackWorld(t);
+  const dropSameAdmission = wDropSame.admitShare(SAME_SHARE);
+  assert.equal(await wDropSame.execution.handoff.handoff(SESSION_ID, dropSameAdmission, () => {}, new AbortController().signal), true);
+  const dropSameHandle = await wDropSame.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${SAME_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: wDropSame.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => { wDropSame.sameLedger.releaseHeldSend?.(); return dropSameHandle.close(); });
+  wDropSame.sameLedger.holdNextSend = true;
+  const dropSameTurn = collectTurn(dropSameHandle, 'before-same-disconnect');
+  await waitFor(() => wDropSame.sameLedger.releaseHeldSend !== null, 'same send held before disconnect');
+  await wDropSame.stopDeviceLink();
+  const dropSameEvents = await dropSameTurn;
+  assert.ok(dropSameEvents.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal));
+  wDropSame.sameLedger.releaseHeldSend?.();
+
+  const wDropCross = await setupLoopbackWorld(t);
+  const dropCrossAdmission = wDropCross.admitShare(CROSS_SHARE);
+  assert.equal(await wDropCross.execution.handoff.handoff(SESSION_ID, dropCrossAdmission, () => {}, new AbortController().signal), true);
+  const dropCrossHandle = await wDropCross.execution.starter.startDeviceAgentSession({
+    deviceId: `share:${CROSS_SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: wDropCross.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  t.after(() => { wDropCross.crossLedger.releaseHeldSend?.(); return dropCrossHandle.close(); });
+  wDropCross.crossLedger.holdNextSend = true;
+  const dropCrossTurn = collectTurn(dropCrossHandle, 'before-cross-disconnect');
+  await waitFor(() => wDropCross.crossLedger.releaseHeldSend !== null, 'cross send held before disconnect');
+  wDropCross.crossRelay.setRejectGuestUpgrade(true);
+  wDropCross.crossRelay.dropGuest(4401);
+  const dropCrossEvents = await dropCrossTurn;
+  assert.ok(dropCrossEvents.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal));
+  wDropCross.crossLedger.releaseHeldSend?.();
+  assert.equal(wDropCross.sameRelay.countGuestTraffic(), 0);
+});
+
+test('dispose is idempotent and releases active cross-region slot to owner within the live scope window', async t => {
+  const w = await setupLoopbackWorld(t);
+  const admission = w.admitShare(CROSS_SHARE);
+  assert.equal(await w.execution.handoff.handoff(SESSION_ID, admission, () => {}, new AbortController().signal), true);
+  assert.equal(w.crossLedger.slots.size, 1);
+
+  await Promise.all([w.execution.dispose(), w.execution.dispose()]);
+  assert.equal(w.execution.disposed(), true);
+  await waitFor(() => w.crossLedger.releases.length === 1, 'dispose released cross-region slot');
+  assert.equal(w.crossLedger.slots.size, 0);
+  assert.equal(w.sameRelay.countGuestTraffic(), 0);
+
+  assert.equal(w.admit(CROSS_SHARE).kind, 'refused');
+});

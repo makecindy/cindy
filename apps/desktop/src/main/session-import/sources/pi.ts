@@ -146,6 +146,8 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     const peerEdition = peerRoots.has(root);
     for (const f of await walkFiles(root, (name) => name.endsWith('.jsonl'), { maxDepth: 2 })) {
       if (f.size === 0) continue;
+      const peerImportedCopy = peerEdition && path.dirname(path.relative(root, f.file)) === 'imported';
+      const listedAsPeerEdition = peerEdition && !peerImportedCopy;
       const header = parseJsonLine((await readFirstLine(f.file)) ?? '');
       if (!header || header.type !== 'session' || !str(header.id)) { unreadableCount += 1; continue; }
       let title = '';
@@ -177,7 +179,7 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
         sizeBytes: f.size,
         locator: JSON.stringify({ file: f.file } satisfies PiLocator),
         ...(version > 3 ? { unsupportedVersion: `v${version}` } : {}),
-        ...(peerEdition ? { peerEdition: true } : ranByCindy ? { ranByCindy: true } : {}),
+        ...(listedAsPeerEdition ? { peerEdition: true } : ranByCindy || peerImportedCopy ? { ranByCindy: true } : {}),
       });
     }
   }
@@ -201,7 +203,7 @@ function importedPiFile(sourceSessionId: string, ctx: ReadContext): { newId: str
 async function materialize(session: SourceSession, ctx: ReadContext): Promise<NativeMaterialization> {
   const { file } = JSON.parse(session.locator) as PiLocator;
   const { newId, target } = importedPiFile(session.sourceSessionId, ctx);
-  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent);
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { agent: 'pi', sessionId: newId, cwd: session.cwd ?? os.homedir() }, ctx.assertCurrent, { pinned: !!ctx.pathFor });
   return { sdkSessionId: target };
 }
 

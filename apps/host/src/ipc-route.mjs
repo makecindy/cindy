@@ -26,6 +26,7 @@ import {
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { readGhostDisplayLocale, usesHostUiLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
+import { runHostRequest } from './agent/profile-hold.ts';
 
 function matchesPickedProjectPath(channel, args, pickedPath) {
   if (typeof pickedPath !== 'string' || !pickedPath) return false;
@@ -266,7 +267,7 @@ export function createHostIpcRoute(deps) {
       }
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
-      result = await deps.bindings[channel](body.args, ctx);
+      result = await runHostRequest(() => deps.bindings[channel](body.args, ctx));
     } catch (error) {
       if (!signal.aborted && (!ownerIsCurrent(ctx.owner) || error instanceof HostIpcOwnerScopeChangedError)) {
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');

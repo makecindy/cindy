@@ -56,6 +56,7 @@ export type {
   IMSecretReadResult,
   InteractiveCardButton,
   InteractiveCardSpec,
+  InteractiveCardVerbatim,
   StreamingTextHandle,
   StreamingReplaceOptions,
   StreamingFinalizeOptions,
@@ -158,6 +159,7 @@ export type {
   TelegramTurnCarrier,
 } from './telegram/streamingText.js';
 export { markdownToTelegramHtml, stripTelegramHtmlTags } from './telegram/markdown.js';
+export { markdownToBlueBubblesText } from './bluebubbles/markdown.js';
 export { chunkTelegramSource } from './telegram/chunk.js';
 export { layoutTelegramCard } from './telegram/components.js';
 export type { TelegramCardLayoutInput } from './telegram/components.js';

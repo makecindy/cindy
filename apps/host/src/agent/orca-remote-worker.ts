@@ -1,3 +1,4 @@
+import { releaseOrcaWorkerRuntime } from '../../../desktop/src/main/maker-ipc/orcaMcpHydrationCache.js';
 import { eq } from 'drizzle-orm';
 
 import { runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -30,6 +31,7 @@ export interface HostRemoteWorkerRequest {
 }
 
 interface HostRemoteWorkerPorts {
+  maker?: Parameters<typeof releaseOrcaWorkerRuntime>[0];
   input: ReturnType<typeof createInputQueue>;
   modelGroups: ReturnType<typeof createHostModelGroups>['sessionStart'];
   admitLocalRoute: ReturnType<typeof createHostRuntimeSelection>['admitLocalRoute'];
@@ -149,6 +151,7 @@ export function createHostRemoteWorker(ports: HostRemoteWorkerPorts, request: Ho
       assertWrite();
       await ports.input.archiveWorkerRuntime(id, origin, assertWrite);
     },
+    releaseLiveWorker: sessionId => releaseOrcaWorkerRuntime(ports.maker, sessionId, assertWrite),
     async writeRemoteLead(sessionId, lead) {
       assertWrite();
       await owner!.client.drizzle.update(sessions).set({ orcaRemoteLead: serializeOrcaRemoteLead(lead) })

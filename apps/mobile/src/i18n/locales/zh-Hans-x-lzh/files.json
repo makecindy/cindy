@@ -108,6 +108,8 @@
     "videoControls": "显隐播放诸键",
     "videoBuffering": "方缓冲…",
     "videoBufferingPercent": "方缓冲 {{percent}}%",
+    "videoBufferingEstimate": "方缓冲 {{percent}}% · 约 {{seconds}} 秒后启播",
+    "videoSwitchingToSmooth": "方易为流畅之影…",
     "fetchAvFailed": "取回未成：{{detail}}",
     "fetchPdfFailed": "取回 PDF 未成：{{detail}}",
     "fetchingPdf": "方自机取回 PDF…",

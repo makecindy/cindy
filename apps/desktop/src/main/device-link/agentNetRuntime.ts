@@ -17,6 +17,7 @@ import { desktopAgentNetRtcRuntime } from './directLink.js';
 import { readRelaySecrets, writeRelaySecrets, relayDataPath, readRelayConfig } from './selfHostedRelayConfig.js';
 import * as authManager from '../authManager.js';
 import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlot, officialAgentNetStatementIdentity, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
+import { agentNetMediaPeerUnavailable } from './agentNetMediaFailure.js';
 import { desktopAgentNetMediaRoute, resetDesktopAgentNetMediaRoutes } from './agentNetMediaRouteStore.js';
 import { evaluateTransportStatement, type TransportStatementRejectReason } from './agentNetTransportStatement.js';
 import { deviceName } from './deviceName.js';
@@ -616,7 +617,11 @@ export function currentAgentNetExecutorCertificate(deviceId: string): DeviceCert
 export function agentNetMediaTarget(peer: string) {
   if (!current?.knowsPeer(peer)) return null;
   const api = currentAgentNetClient(), certificate = current.certificateFor(peer);
-  if (!api || !certificate || !verifyCertificate(api.rootPublicKey, certificate)) throw new Error('AGENT_NET_MEDIA_PEER_UNAVAILABLE');
+  if (!api) throw agentNetMediaPeerUnavailable('PEER_CLIENT_MISSING');
+  if (!certificate) throw agentNetMediaPeerUnavailable('PEER_CERT_MISSING');
+  if (!verifyCertificate(api.rootPublicKey, certificate)) {
+    throw agentNetMediaPeerUnavailable((certificate as DeviceCertificate).expiresAt <= Date.now() ? 'PEER_CERT_EXPIRED' : 'PEER_CERT_INVALID');
+  }
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
 export function agentNetClientForMediaSlot(slot: string, networkId: string): AgentNetClient | null {

@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} 的 Cindy 傳來",
     "sourcePeerUnnamed": "一則 Cindy 訊息",
+    "turnChanges": {
+      "title": "已更改 {{count}} 個檔案",
+      "partial": "僅記錄了可精確捕獲的部分變更"
+    },
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
@@ -378,6 +382,7 @@
     "saveImage": "儲存原圖",
     "imageSaved": "圖片已儲存",
     "saveFailed": "圖片儲存失敗，請再試一次",
+    "cachedOriginal": "正在檢視快取副本，可能不是最新版本。",
     "originalUnavailable": "原圖暫時無法載入",
     "retryOriginal": "重試原圖",
     "loadingOriginal": "正在載入原圖…",
@@ -425,6 +430,7 @@
     "targetModelWindowUnverified": "目標型號的視窗大小暫時無法確認，因此未切換型號。可在模型清單中改選可用的型號，再繼續傳送佇列。",
     "acpModelNotOffered": "插件引擎未提供所選型號。任務擁有者可嘗試在輸入框旁改選其他型號後重試。若沒有可用型號，請檢查引擎連線。",
     "workdirMissing": "該任務的工作目錄已不存在，訊息未送出。恢復原目錄後重試，或新建任務繼續。",
+    "workdirMissingStatus": "未傳送，找不到工作目錄",
     "credentialSwitchWait": "正在等待其它 Codex 任務結束，結束後自動傳送",
     "aborting": "正在停止，排隊訊息會保留在這裡",
     "paused": "佇列已暫停，排隊訊息不會自動傳送",
@@ -434,6 +440,7 @@
     "attachmentMessage": "附件訊息",
     "steeringLabel": "插話傳送中：{{text}}",
     "queuedMessageLabel": "排隊訊息 {{index}}：{{text}}",
+    "letterSending": "正在傳送…",
     "editingInComposer": "正在下方輸入框編輯…",
     "cancel": "取消",
     "edit": "編輯",

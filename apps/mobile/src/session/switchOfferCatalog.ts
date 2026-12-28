@@ -11,14 +11,23 @@ export interface LiveSwitchOffer {
   revokedDeviceIds: ReadonlySet<string>;
 }
 
+export function switchOfferStillCurrent(
+  offer: HostModelGroupSwitchOffer,
+  scope: string,
+  live: LiveSwitchOffer,
+): boolean {
+  const deviceId = offer.agentDeviceId;
+  if (live.scope !== scope || JSON.stringify(live.offer) !== JSON.stringify(offer)) return false;
+  return !deviceId || !live.revokedDeviceIds.has(deviceId);
+}
+
 export function switchOfferCatalogProviders(
   offer: HostModelGroupSwitchOffer,
   scope: string,
   live: LiveSwitchOffer,
 ): readonly ProviderView[] {
   const deviceId = offer.agentDeviceId;
-  if (!deviceId || offer.agentKind === 'acp' || live.scope !== scope || live.revokedDeviceIds.has(deviceId)
-    || JSON.stringify(live.offer) !== JSON.stringify(offer)) return NO_PROVIDERS;
+  if (!deviceId || offer.agentKind === 'acp' || !switchOfferStillCurrent(offer, scope, live)) return NO_PROVIDERS;
   const catalog = live.catalogs.find((item) => item.deviceId === deviceId);
   if (catalog?.status !== 'ready' || restoredRemoteAgentUnusable({
     pick: {

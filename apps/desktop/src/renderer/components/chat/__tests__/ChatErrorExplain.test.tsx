@@ -75,6 +75,77 @@ describe('resolveExternalErrorProviderName', () => {
 });
 
 describe('ErrorBanner & ErrorMessageCard provider attribution + explain popover', () => {
+  it.each([
+    { code: 'rate_limit_exceeded', type: 'insufficient_quota' },
+    { type: 'rate_limit_error', message: 'Request quota reached for this minute' },
+  ])('shows throttling in the live banner and saved card for a structured 429: %j', async (error) => {
+    const i18n = await createZhI18n();
+    const message = '429: ' + JSON.stringify({ error });
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" errorSourceProviderId="xd" onViewBalance={vi.fn()} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} providerId="openai" />
+      </I18nextProvider>,
+    );
+    expect(screen.getAllByText(i18n.t('providerError.RATE_LIMITED'))).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: i18n.t('chat.errorBanner.viewBalance') })).toBeNull();
+    expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
+  });
+
+  it.each([
+    { code: 402, error: { code: 'rate_limit_exceeded' } },
+    { error: { code: '402', type: 'rate_limit_error' } },
+    { code: 'budget_exceeded', error: { type: 'rate_limit_error' } },
+    { code: 'insufficient_quota', error: { type: 'rate_limit_exceeded' } },
+    {
+      error: {
+        code: 'upstream_error',
+        type: 'rate_limit_error',
+        message: JSON.stringify({ error: 'ExceededBudget', spend: 12, budget: 10 }),
+      },
+    },
+    {
+      error: {
+        code: 'upstream_error',
+        type: 'rate_limit_error',
+        message: JSON.stringify({ error: { code: 'project_spend_limit_exceeded' } }),
+      },
+    },
+    {
+      type: 'error',
+      error: { type: 'rate_limit_error', message: JSON.stringify({ error: { code: 'budget_exceeded' } }) },
+    },
+  ])('keeps the gateway balance action and saved quota notice for payment errors: %j', async (response) => {
+    const i18n = await createZhI18n();
+    const message = JSON.stringify(response);
+    const onViewBalance = vi.fn();
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" errorSourceProviderId="xd" onViewBalance={onViewBalance} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} providerId="openai" />
+      </I18nextProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.errorBanner.viewBalance') }));
+    expect(onViewBalance).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(i18n.t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: 'OpenAI' }))).toBeTruthy();
+    expect(screen.queryByText(i18n.t('providerError.RATE_LIMITED'))).toBeNull();
+  });
+
+  it('uses the supplied retry time for throttling in both views without suggesting account recovery', async () => {
+    const i18n = await createZhI18n();
+    const message = 'HTTP 429: {"error":{"type":"rate_limit_error"}}';
+    const resetAtMs = Date.UTC(2030, 5, 1, 10, 30);
+    const resetAt = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(resetAtMs);
+    render(
+      <I18nextProvider i18n={i18n}>
+        <ErrorBanner error={message} agentKind="pi" usageLimitRecovery={{ resetAtMs }} onRetry={vi.fn()} />
+        <ErrorMessageCard message={message} usageResetAt={resetAtMs} />
+      </I18nextProvider>,
+    );
+    expect(screen.getAllByText(`请求受限 · 可在 ${resetAt} 后重试。`)).toHaveLength(2);
+    expect(screen.queryByTestId('notice-explain-trigger')).toBeNull();
+  });
+
   it('names external provider and opens explain popover for safety refusal, overload, stream interrupt, 5xx, access denied, quota, usage limit, and encrypted content', async () => {
     const i18n = await createZhI18n();
     providersMock.mockReturnValue([

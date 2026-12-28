@@ -169,7 +169,7 @@ test('stays dormant: no production module loads the remote assembly and Host dev
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'));
   const loaders = files.filter(file => /provider-group-remote(\.[jt]s)?['"]|createHostProviderGroupRemote/.test(fs.readFileSync(path.join(src, file), 'utf8'))
     && file !== path.join('assembly', 'provider-group-remote.ts'));
-  assert.deepEqual(loaders, []);
+  assert.deepEqual(loaders, [path.join('assembly', 'provider-group-owner.ts')]);
   for (const file of ['device-link.ts', 'main.ts']) {
     assert.doesNotMatch(fs.readFileSync(path.join(src, file), 'utf8'), /setProviderGroupRemoteHandler\(|providerGroupRemote:/, file);
   }

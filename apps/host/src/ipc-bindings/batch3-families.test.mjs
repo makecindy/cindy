@@ -83,6 +83,9 @@ async function setupBatch3Harness(t, opts = {}) {
   const ownerId = opts.ownerId ?? 'owner-batch3-a';
   configureUserDataDir(profileDir);
   configureHostOwner({ userDataDir: profileDir, ownerId });
+  fs.mkdirSync(path.join(profileDir, 'codex-home'), { recursive: true });
+  fs.writeFileSync(path.join(profileDir, 'codex-home', 'auth.json'),
+    JSON.stringify({ account: { email: 'dash@example.com' }, tokens: { access_token: 'synthetic', account_id: 'acct-12345678' } }));
   t.after(() => {
     clearModelVisibilityMirror();
     configureHostOwner({ userDataDir: profileDir, ownerId: null });

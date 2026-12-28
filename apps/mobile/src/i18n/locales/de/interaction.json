@@ -481,6 +481,12 @@
       "submitting": "Wird eingereicht"
     },
     "permission": {
+      "fileCount": "Dateien: {{total}}",
+      "fileAdd": "Hinzufügen",
+      "fileUpdate": "Ändern",
+      "fileDelete": "Löschen",
+      "hiddenFiles": "Nicht aufgeführte Dateien: {{hidden}}",
+      "hiddenCharacters": "Nicht angezeigte Zeichen: {{hidden}}",
       "titleStdin": "Eingabe in diesem Terminal erlauben?",
       "titleMcpUrl": "Anfrage von {{server}} abschließen",
       "highRiskTitle": "Berechtigung mit hohem Risiko erfordert Bestätigung",

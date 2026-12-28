@@ -207,7 +207,7 @@ describe('mobileVoiceController', () => {
     async (ending) => {
       const active = new Set<string>();
       keepAwakeNative.activate.mockImplementation(async (tag) => { active.add(tag); });
-      keepAwakeNative.deactivate.mockImplementation(async (tag) => { active.delete(tag); });
+      keepAwakeNative.deactivate.mockClear().mockImplementation(async (tag) => { active.delete(tag); });
       let failCapture!: (error: Error) => void;
       const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
       vi.mocked(startMobileRealtimeAudio).mockImplementationOnce(async ({ onError }) => {
@@ -228,7 +228,45 @@ describe('mobileVoiceController', () => {
         if (ending === 'capture failure') failCapture(new Error('route lost'));
         else await session[ending]();
       }
-      await vi.waitFor(() => expect(active.size).toBe(0));
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate).toHaveBeenCalledOnce());
+      expect(active.size).toBe(0);
+    },
+  );
+
+  it.each(['resolves', 'rejects'] as const)(
+    'releases the cancelled recording keep-awake tag before native startup %s',
+    async (outcome) => {
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const opening = Promise.withResolvers<() => Promise<void>>();
+      const stopLateCapture = vi.fn(async () => undefined);
+      vi.mocked(startMobileRealtimeAudio).mockReturnValueOnce(opening.promise);
+      keepAwakeNative.activate.mockClear();
+      keepAwakeNative.deactivate.mockClear();
+      const createSession = () => createMobileVoiceControllerSession({
+        credential: credential(), asr: new FinalOnlyAsrProvider(), refiner: null,
+        initialDraft: 'existing draft', onDraftChanged: vi.fn(),
+      });
+      const first = createSession();
+      const starting = first.start();
+      await vi.waitFor(() => expect(keepAwakeNative.activate).toHaveBeenCalledOnce());
+      const firstTag = keepAwakeNative.activate.mock.calls[0][0];
+      await first.cancel();
+      expect(first.currentDraft()).toBe('existing draft');
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag]]));
+
+      vi.mocked(startMobileRealtimeAudio).mockResolvedValueOnce(async () => undefined);
+      const next = createSession();
+      await next.start();
+      await vi.waitFor(() => expect(keepAwakeNative.activate).toHaveBeenCalledTimes(2));
+      const nextTag = keepAwakeNative.activate.mock.calls[1][0];
+      expect(nextTag).not.toBe(firstTag);
+      if (outcome === 'resolves') opening.resolve(stopLateCapture);
+      else opening.reject(new Error('microphone busy'));
+      await starting;
+      expect(stopLateCapture).toHaveBeenCalledTimes(outcome === 'resolves' ? 1 : 0);
+      expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag]]);
+      await next.stop();
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag], [nextTag]]));
     },
   );
 
@@ -1931,6 +1969,27 @@ describe('mobileVoiceController', () => {
         await session.cancel();
         vi.useRealTimers();
       }
+    });
+
+    it('stops native capture and ASR when interrupting a recording that already failed', async () => {
+      let stopAudioCalls = 0;
+      const asr = new FakeAsrProvider();
+      const session = createMobileVoiceControllerSession({
+        credential: credential(), initialDraft: '', asr, refiner: null,
+        onDraftChanged: vi.fn(), onError: vi.fn(),
+        startAudio: async ({ onChunk }) => {
+          onChunk({
+            pcm16: new Int16Array(160).fill(1000).buffer,
+            trace: { capturedAt: 1, convertedAt: 2, chunkIndex: 0, sampleRate: 16000, durationMs: 10 },
+          });
+          return async () => { stopAudioCalls += 1; };
+        },
+      });
+      await session.start();
+      asr.emit({ type: 'disconnected', at: Date.now() });
+      expect(await session.stop({ interrupted: true, cloudFlushBudgetMs: 250 })).toBe('raw draft');
+      expect(stopAudioCalls).toBe(1);
+      expect(asr.stopCalls).toBe(1);
     });
 
     it('counts a shared recovery once and respects the mobile cap through finalization', async () => {

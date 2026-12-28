@@ -12,6 +12,10 @@ import type { Logger } from '../../../interfaces/logger.js';
 const fixture = vi.hoisted(() => ({
   historyFixture: false,
   transport: null as PiTransport | null,
+  makeTransport: null as ((opts: {
+    env: Record<string, string | undefined>;
+    [key: string]: unknown;
+  }) => PiTransport) | null,
   child: null as import('node:child_process').ChildProcess | null,
   packageToken: undefined as string | undefined,
 }));
@@ -34,10 +38,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 vi.mock('../transport.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../transport.js')>();
-  return {
-    ...actual,
-    createPiStdioTransport: (opts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
-      const program = `
+  const program = `
         const { spawn } = require('node:child_process');
         const readline = require('node:readline');
         const { writeSync, closeSync } = require('node:fs');
@@ -163,15 +164,23 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
         });
       `;
-      const env: Record<string, string | undefined> = {};
-      for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
-        if (process.env[key] !== undefined) env[key] = process.env[key];
-      }
-      if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
-      fixture.packageToken = opts.env.CINDY_PI_PACKAGE_MANAGEMENT;
-      fixture.transport = actual.createPiStdioTransport({
-        ...opts, binaryPath: process.execPath, args: ['-e', program], env,
-      });
+  const buildTransport = (transportOpts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
+    const env: Record<string, string | undefined> = {};
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    if (fixture.historyFixture) env.FIXTURE_HISTORY = '1';
+    fixture.packageToken = transportOpts.env.CINDY_PI_PACKAGE_MANAGEMENT;
+    return actual.createPiStdioTransport({
+      ...transportOpts, binaryPath: process.execPath, args: ['-e', program], env,
+    });
+  };
+  fixture.makeTransport = (transportOpts) =>
+    buildTransport(transportOpts as unknown as Parameters<typeof actual.createPiStdioTransport>[0]);
+  return {
+    ...actual,
+    createPiStdioTransport: (opts: Parameters<typeof actual.createPiStdioTransport>[0]) => {
+      fixture.transport = buildTransport(opts);
       return fixture.transport;
     },
   };
@@ -502,6 +511,45 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     const { events, transport } = await start();
     await transport.writeLine(JSON.stringify({ type: 'fixture_exit' }));
     await vi.waitFor(() => expect(events.some(event => event.type === 'error')).toBe(true));
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'pi-tool-result-unknown',
+      unconfirmedToolUseIds: ['build-1'],
+    });
+  });
+
+  it('reports the outstanding tool when a remote Pi session exits before its result', async () => {
+    const remoteFiles = new Map<string, string>();
+    const { events, transport } = await start(false, {
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9', remoteEndpoint: 'https://gateway.example.test' },
+      resolveRemotePiBinaryPath: async () => '/remote/pi',
+      getRemotePiTransport: async (_hostId, opts) => {
+        const created = fixture.makeTransport!(opts);
+        fixture.transport = created;
+        return created;
+      },
+      getRemotePiFileOps: () => ({
+        mkdirp: async () => {},
+        writeFile: async (file, content) => { remoteFiles.set(file, content); },
+        rm: async (file) => { remoteFiles.delete(file); },
+        stat: async (file) => remoteFiles.has(file) ? { isFile: true } : null,
+        listDir: async () => [],
+        readFile: async (file) => {
+          const content = remoteFiles.get(file);
+          if (content === undefined) throw new Error('no existing remote fixture');
+          return content;
+        },
+        sha256File: async () => { throw new Error('no existing remote fixture'); },
+      }),
+    }, { remoteHostId: 'remote-1' });
+    await transport.writeLine(JSON.stringify({ type: 'fixture_exit', code: 0 }));
+    await vi.waitFor(() => expect(events.find(event => event.type === 'error')).toBeDefined());
+    expect(events.find(event => event.type === 'error')?.data).toMatchObject({
+      isTerminal: true,
+      reason: 'pi-tool-result-unknown',
+      unconfirmedToolUseIds: ['build-1'],
+    });
+    expect(events.some(event => event.type === 'tool_result_full')).toBe(false);
   });
 
   it('does not invent a lost tool result when Pi settles with its final answer', async () => {
@@ -552,6 +600,7 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(events.filter(event => event.type === 'error')).toHaveLength(1);
     expect(events.find(event => event.type === 'error')?.data).toMatchObject({
       isTerminal: true, reason: 'pi-rpc-disconnected',
+      unconfirmedToolUseIds: ['build-1'],
       message: expect.stringContaining('tool outcome is unknown'),
     });
     expect(events.some(event => event.type === 'tool_result_full')).toBe(false);

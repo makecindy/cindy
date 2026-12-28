@@ -22,7 +22,7 @@ const schema = await import('../../localDb/schema');
 const ledger = await import('../ledger');
 const blobStore = await import('../blobStore.desktop');
 const { scanCache, evictCacheBlobs } = await import('../recycler');
-const { createStorageIpcHandlers } = await import('../storageIpc');
+const { clearLegacyImagesFromWindow, createStorageIpcHandlers } = await import('../storageIpc');
 
 const MIGRATION_0070 = path.resolve(__dirname, '../../../../drizzle/0070_woozy_harpoon.sql');
 const { default: migration0071 } = (await import('../../../../drizzle/scripts/0071_bright_ultron')) as {
@@ -672,6 +672,18 @@ describe('fixed cache directories', () => {
     expect(clearChatAttachmentsDir).toHaveBeenCalledWith();
     expect(getQueueScanTexts).not.toHaveBeenCalled();
     expect(loadSnapshotPayloads).not.toHaveBeenCalled();
+  });
+
+  it('leaves Host image files alone while attached, and otherwise clears only after confirmation', async () => {
+    const confirm = vi.fn(async () => true);
+    const clear = vi.fn(async () => undefined);
+    await expect(clearLegacyImagesFromWindow(true, confirm, clear)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect([confirm.mock.calls.length, clear.mock.calls.length]).toEqual([0, 0]);
+    confirm.mockResolvedValueOnce(false);
+    await expect(clearLegacyImagesFromWindow(false, confirm, clear)).resolves.toEqual({ cleared: false });
+    expect(clear).not.toHaveBeenCalled();
+    await expect(clearLegacyImagesFromWindow(false, confirm, clear)).resolves.toEqual({ cleared: true });
+    expect(clear).toHaveBeenCalledOnce();
   });
 
   it('returns an IPC-safe error when a fixed directory cleanup fails', async () => {

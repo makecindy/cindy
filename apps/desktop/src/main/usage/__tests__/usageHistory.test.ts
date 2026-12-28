@@ -457,6 +457,29 @@ describe('readUsageHistoryWith', () => {
     expect(cnyChosen.totals.last30Days.amount).toBeCloseTo(3 + 2 * 7.25);
   });
 
+  it('ignores model rows outside the model window when choosing the display currency', async () => {
+    setActiveLedgerCurrency('CNY');
+    applyUsdCnyRate({ rate: 7.25, publishedAt: '2026-12-05T00:00:00Z' });
+    const cny: RegionalMoney = { amount: 3, currency: 'CNY', approximate: false, kind: 'actual-cost' };
+    const oldUsdEstimate: RegionalMoney = {
+      amount: 2,
+      currency: 'USD',
+      approximate: true,
+      kind: 'value-estimate',
+      estimateReasons: ['subscription-value', 'reference-price'],
+    };
+    const result = await readUsageHistoryWith(makeDeps({
+      getAllSpendDays: async () => [{ day: TODAY, monies: [cny] }],
+      getModelUsageSince: async () => [
+        modelRow('2026-04-01', 'claude-code', claudeSubscriptionUsageModelKey('claude-opus-4-8'), oldUsdEstimate, { inputTokens: 10 }),
+        modelRow(TODAY, 'pi', 'recent-model', cny, { inputTokens: 20 }),
+      ],
+    }));
+    expect(result.currencies).toEqual(['CNY']);
+    expect(result.totals.today).toEqual(cny);
+    expect(result.modelDaily.map((row) => row.money.currency)).toEqual(['CNY']);
+  });
+
   it.each(['CNY', 'USD'] as const)('projects %s account and subscription presentation without dropping foreign rows', async (currency) => {
     setActiveLedgerCurrency(currency);
     const rate = usdToCnyRate();

@@ -9,6 +9,8 @@ import { providerShareGuestPeer } from '@cindy/device-link';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { startRemoteAgentSession } from '../controller/startRemote';
+import { createIpcError } from '../../../shared/ipc-errors';
+import { OWNER_TOKEN_LIMIT_UNREADABLE } from '../../../shared/providerShareBudget';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from '../host/providerAccess';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import { captureGuestRequestUsage, checkGuestProviderModel, guestProviderModelAllowed, guestProviderRouteForToken, resetGuestProviderRoutesForTest } from '../../maker-host/guest-provider-route-store';
@@ -27,6 +29,67 @@ const view = (id: string, models: string[]): ProviderView => ({
 describe('resolveSharedProviderId', () => {
   const views = [view('xd', ['opus']), view('spark', ['opus', 'sonnet'])];
   const sharedOnly = (allowed: string[]) => (providerId: string) => allowed.includes(providerId);
+
+  it.each([{}, { runtimeAxes: { effort: null, fastMode: false } }])('isolates unreadable limits to providers offering the requested model with %j', (context) => {
+    const allowed = (id: string) => {
+      if (id === 'xd') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(resolveSharedProviderId(views, allowed, 'claude-code', 'sonnet', null, context)).toBe('spark');
+    expect(() => resolveSharedProviderId(views, allowed, 'claude-code', 'opus', 'xd', context)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+    expect(() => resolveSharedProviderId([views[0]!], allowed, 'claude-code', 'opus', null, context)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+    expect(() => resolveSharedProviderId(views, allowed, 'claude-code', 'opus', null, context)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+  });
+
+  it.each([
+    ['disconnected', { connected: false }],
+    ['suspended', { suspended: true }],
+    ['model disabled', { models: { 'claude-code': [{ id: 'opus', name: 'opus', disabled: true, efforts: [], defaultEffort: null }] } }],
+    ['routing disabled', { routing: { 'claude-code': { disabled: true } } }],
+  ])('ignores unreadable limits on ineligible %s providers during auto-selection', (_label, patch) => {
+    const ineligible = { ...view('xd', ['opus']), ...patch } as unknown as ProviderView;
+    const candidateViews = [ineligible, view('spark', ['opus', 'sonnet'])];
+    const allowed = (id: string) => {
+      if (id === 'xd') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(resolveSharedProviderId(candidateViews, allowed, 'claude-code', 'opus', null)).toBe('spark');
+    expect(resolveSharedProviderId(candidateViews, allowed, 'claude-code', 'opus', null, { runtimeAxes: { effort: null, fastMode: false } })).toBe('spark');
+  });
+
+  it.each([{}, { runtimeAxes: { effort: null, fastMode: false } }])('checks only the preferred provider for a shared model with %j', (context) => {
+    const allowed = vi.fn((id: string) => {
+      if (id === 'spark') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    });
+    expect(resolveSharedProviderId([...views].reverse(), allowed, 'claude-code', 'opus', null, context)).toBe('xd');
+    expect(allowed.mock.calls).toEqual([['xd']]);
+  });
+
+  it('ignores an unreadable secondary provider when falling back to disabled models', () => {
+    const disabled = views.map(provider => ({
+      ...provider,
+      models: { 'claude-code': [{ id: 'opus', name: 'opus', disabled: true, efforts: [], defaultEffort: null }] },
+    })) as unknown as ProviderView[];
+    const allowed = (id: string) => {
+      if (id === 'spark') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(resolveSharedProviderId(disabled, allowed, 'claude-code', 'opus', null)).toBe('xd');
+  });
+
+  it('still rejects unreadable fallback provider when no eligible provider can serve the model', () => {
+    const disabledOpus = {
+      ...view('xd', ['opus']),
+      models: { 'claude-code': [{ id: 'opus', name: 'opus', disabled: true, efforts: [], defaultEffort: null }] },
+    } as unknown as ProviderView;
+    const allowed = (id: string) => {
+      if (id === 'xd') throw createIpcError('PRECONDITION_FAILED', OWNER_TOKEN_LIMIT_UNREADABLE);
+      return true;
+    };
+    expect(() => resolveSharedProviderId([disabledOpus], allowed, 'claude-code', 'opus', null)).toThrow(OWNER_TOKEN_LIMIT_UNREADABLE);
+    expect(resolveSharedProviderId([disabledOpus], allowed, 'claude-code', 'opus', null, { runtimeAxes: { effort: null, fastMode: false } })).toBeNull();
+  });
 
   it('only accepts an explicit source this computer opened for remote use', () => {
     expect(resolveSharedProviderId(views, sharedOnly(['spark']), 'claude-code', 'opus', 'spark')).toBe('spark');

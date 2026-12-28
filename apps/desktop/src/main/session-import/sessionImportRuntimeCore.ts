@@ -22,6 +22,12 @@ interface RuntimePorts<Codex, Media> {
   appPath(name: AppPath): string | null;
   dialogues(): string[];
   readsHostHistory?(): boolean;
+  allocateDialogueWorkspace(
+    sessionId: string,
+    nowMs: number,
+    onLeafCreated?: (dir: string, identity: { dev: bigint; ino: bigint }) => void,
+    assertAuthorized?: () => void,
+  ): Promise<string>;
 }
 
 export function readsHostImportHistory(env: Readonly<Record<string, string | undefined>>, packaged: boolean): boolean {
@@ -91,5 +97,6 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
         readsHostHistory: ports.readsHostHistory?.() ?? true,
       };
     },
+    allocateDialogueWorkspace: ports.allocateDialogueWorkspace,
   };
 }

@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { observeCloneProgress } from '../cloneProgress';
 import { WINDOWS_CLONE_CANCELLED } from '../windowsCloneJob';
 import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 
@@ -48,6 +49,51 @@ function spawnedArgs(): readonly string[][] {
 describe('git-review gitRunner', () => {
   beforeEach(() => {
     vi.mocked(spawn).mockReset();
+  });
+
+  it('decodes synthetic clone progress buffers as UTF-8 and flushes the final line', () => {
+    const updates: unknown[] = [];
+    const diagnostics: string[] = [];
+    const observe = observeCloneProgress((progress) => updates.push(progress), (line) => diagnostics.push(line));
+    const chinese = Buffer.from('remote: 正在接收文件\n', 'utf8');
+    const emoji = Buffer.from('remote: 完成 🎉\n', 'utf8');
+    const emojiStart = emoji.indexOf(Buffer.from('🎉', 'utf8'));
+
+    observe(chinese.subarray(0, 9));
+    observe(chinese.subarray(9));
+    observe(emoji.subarray(0, emojiStart + 2));
+    observe(emoji.subarray(emojiStart + 2));
+    observe(Buffer.from('Receiving objects: 50% (5/10)\r\n', 'utf8'));
+    observe(Buffer.from('Receiving objects: 50% (5/10)\r', 'utf8'));
+    observe(Buffer.from('Receiving objects: 60% (6/10)', 'utf8'));
+    observe(null);
+
+    expect(diagnostics).toEqual(['remote: 正在接收文件', 'remote: 完成 🎉']);
+    expect(updates).toEqual([
+      expect.objectContaining({ phase: 'receiving', percent: 50, done: 5, total: 10 }),
+      expect.objectContaining({ phase: 'receiving', percent: 60, done: 6, total: 10 }),
+    ]);
+
+    const longDiagnostics: string[] = [];
+    const observeLongLine = observeCloneProgress(() => {}, (line) => longDiagnostics.push(line));
+    observeLongLine(Buffer.from('x'.repeat(1100), 'utf8'));
+    observeLongLine(null);
+    expect(longDiagnostics).toEqual(['x'.repeat(1024)]);
+
+    const boundaryDiagnostics: string[] = [];
+    const observeBoundary = observeCloneProgress(() => {}, (line) => boundaryDiagnostics.push(line));
+    const boundaryLine = Buffer.from('🎉' + 'x'.repeat(1023), 'utf8');
+    observeBoundary(boundaryLine.subarray(0, 2));
+    observeBoundary(boundaryLine.subarray(2));
+    observeBoundary(null);
+    expect(boundaryDiagnostics).toEqual(['x'.repeat(1023)]);
+
+    const eofDiagnostics: string[] = [];
+    const observeEof = observeCloneProgress(() => {}, (line) => eofDiagnostics.push(line));
+    observeEof(Buffer.from('A'.repeat(1024), 'utf8'));
+    observeEof(Buffer.from([0xe6, 0x97]));
+    observeEof(null);
+    expect(eofDiagnostics).toEqual(['A'.repeat(1023) + '\ufffd']);
   });
 
   it('throws dubious ownership errors without writing global safe.directory', async () => {

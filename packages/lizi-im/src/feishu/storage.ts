@@ -25,7 +25,9 @@ export function readAppIdentity() {
   const secrets = getHost().secrets;
   const appId = secrets.read(K(KEY_APP_ID));
   const service = secrets.read(K(KEY_SERVICE));
-  return appId && (service === 'feishu' || service === 'lark') ? { appId, service } : undefined;
+  if (!appId) return undefined;
+  if (service === null) return { appId, service: 'feishu' as const };
+  return service === 'feishu' || service === 'lark' ? { appId, service } : undefined;
 }
 
 export function readCredentials(): BotCredentials | null {

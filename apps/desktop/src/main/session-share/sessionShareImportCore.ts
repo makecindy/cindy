@@ -1094,9 +1094,11 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
     const replacementIds = new Map<string, string>();
     if (opts.overwrite && !runtimeScope.migration) {
       for (const member of members) {
-        const original = member.activeSdkSessionId;
-        if (member.agentKind !== 'codex' || !original || replacementIds.has(original)) continue;
-        replacementIds.set(original, randomUUID());
+        if (member.agentKind === 'acp') continue;
+        const restored = member.agentKind === 'codex' ? [] : member.transcripts.map((t) => t.sdkSessionId);
+        for (const original of [member.activeSdkSessionId, ...restored]) {
+          if (original && !replacementIds.has(original)) replacementIds.set(original, randomUUID());
+        }
       }
     }
     const nativeContext = replacementIds.size
@@ -1183,12 +1185,14 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       );
     }
     const shareOriginId = (kind: XdtshareAgentKind, id: string | null) =>
-      !runtimeScope.migration && id && (kind === 'cc' || kind === 'codex') ? `${kind}:${id}` : undefined;
+      !runtimeScope.migration && id && kind !== 'acp' ? `${kind}:${id}` : undefined;
     const conflictExisting: Array<{ id: string; status: 'active' | 'archived' }> = [];
     for (const { agentKind, activeSdkSessionId: original } of members) {
-      const resumeId = agentKind === 'codex' && original
-        ? originContext.id(original) : resolveActiveSdkSessionId(agentKind, original);
-      if (!resumeId || !original) continue;
+      const activeId = resolveActiveSdkSessionId(agentKind, original);
+      if (!activeId || !original) continue;
+      const originId = originContext.id(original);
+      const resumeId = runtimeScope.migration ? activeId
+        : agentKind === 'pi' ? path.join(piSessionsRoot, `${originId}.jsonl`) : originId;
       const legacyId = runtimeScope.migration ? resumeId
         : agentKind === 'pi' ? path.join(piSessionsRoot, original) : original;
       const existing = await guarded(() =>
@@ -1202,7 +1206,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
              OR id = (SELECT session_id FROM session_imports WHERE source = 'shared' AND source_session_id = ?)
            )
            ORDER BY sdk_session_id IS ? ASC LIMIT 1`,
-          [agentKind, resumeId, legacyId, shareOriginId(agentKind, resumeId) ?? null, legacyId],
+          [agentKind, resumeId, legacyId, shareOriginId(agentKind, originId) ?? null, legacyId],
         ),
       );
       if (existing) {
@@ -1548,7 +1552,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
       const restoredIdentity = (member: (typeof members)[number], prefix: string, id: string | null) => {
         const { agentKind: kind, activeSdkSessionId: original } = member;
         const restored = runtimeScope.migration || kind === 'pi' || restoredContexts.has(prefix);
-        const origin = kind === 'codex' && original && replacementIds.has(original)
+        const origin = id && original && replacementIds.has(original)
           ? originContext.id(original) : restored ? null : id;
         return {
           activeSdkSessionId: restored ? id : null,

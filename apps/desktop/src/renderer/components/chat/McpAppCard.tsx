@@ -429,7 +429,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     if (!element || !enabled ||
         (navigationRecovery.current?.key === navigationRecoveryKey && navigationRecovery.current.stopped)) return;
     if (retentionV2 && pendingNavigationClose.current?.key === navigationRecoveryKey) return;
-    if (!visibleRef.current) { setRetained(false); return; }
+    if (!visibleRef.current) { setRetained(false); setVisible(false); return; }
     const recovery = navigationRecovery.current;
     const restoreFullscreen = recovery?.key === navigationRecoveryKey && recovery.reopenFullscreen && mode === 'fullscreen';
     if (recovery?.reopenFullscreen) recovery.reopenFullscreen = false;

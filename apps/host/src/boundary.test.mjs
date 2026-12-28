@@ -427,6 +427,25 @@ test('phone CLI gates SMS on a valid challenge and handles cancellation and serv
   await assert.rejects(login({}, undefined, ['--method=phone']), /unsupported login method/);
 });
 
+test('phone CLI challenge link binds the Turnstile action to phone_request_code', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const client = {
+    getProviders: async () => ({ social: [], phone: true, captcha: { requiredFor: ['phone_request_code'] } }),
+    requestCode: async () => {},
+    verifyCode: async () => { throw Object.assign(new Error('fixture'), { code: 'INVALID_CODE' }); },
+  };
+  const result = `https://127.0.0.1:${auth.port}/captcha/turnstile?action=phone_request_code#cindy-captcha=ok.fixture`;
+  await assert.rejects(login({ createAuthClient: () => client }, line => lines.push(line), ['--method=phone'],
+    phoneTerminal(['13800138000', result, '012345'], [])), /INVALID_CODE/);
+  const link = lines.join('\n').match(/https:\/\/127\.0\.0\.1:\d+\/captcha\/turnstile[^\s]*/)?.[0];
+  assert.ok(link, 'the challenge link is printed');
+  assert.equal(new URL(link).searchParams.get('action'), 'phone_request_code');
+});
+
 test('personal CLI login chooses in a TTY and gives a method code outside one', async (t) => {
   const { root, profile } = await skillBoundaryProfile(t);
   const auth = await fakeLoginAuth({ social: ['apple', 'google'] });
@@ -874,6 +893,38 @@ test('25b: the Cindy profile layout that holds the shared bundle accepts its com
   const stray = path.join(appData, 'Cindy', 'shared-system-skills', '.active.next-stray');
   fs.symlinkSync(fs.readlinkSync(active), stray, directoryLinkType);
   await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified);
+});
+
+async function symlinkedAppDataProjection(t, profileSegments) {
+  const { root, appData, commitOwner } = await skillBoundaryProfile(t);
+  const alias = path.join(root, 'app-data-link');
+  fs.symlinkSync(appData, alias, directoryLinkType);
+  const profile = path.join(alias, ...profileSegments);
+  fs.mkdirSync(profile, { recursive: true });
+  const { configureUserDataDir, configureAppDataDir } = await import('../../desktop/src/main/userDataPath.ts');
+  configureUserDataDir(profile);
+  configureAppDataDir(alias);
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const { sharedProfileFingerprint } = await import('./agent/retirement-coordinator.ts');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+  await skills.ensureSharedGlobalSkills();
+  const links = path.join(profile, 'managed-agent-skills', 'cindy', 'skills');
+  assert.ok(fs.readdirSync(links).length > 0);
+  const canonical = fs.realpathSync(profile);
+  const prepared = await sharedProfileFingerprint(canonical);
+  assert.equal(await sharedProfileFingerprint(canonical), prepared);
+}
+
+test('25b: a Host profile prepared under a symlinked app data directory accepts its committed links', async (t) => {
+  await symlinkedAppDataProjection(t, ['CindyHost', 'cn']);
+});
+
+test('25b: a managed profile holding the shared bundle under a symlinked app data directory accepts its active pointer and links', async (t) => {
+  await symlinkedAppDataProjection(t, ['Cindy']);
 });
 
 test('25b: a normal shared bundle version update keeps the projection fingerprint and its links verifiable', async (t) => {

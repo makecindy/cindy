@@ -452,9 +452,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
-            const { messageId, members, multiple, accepts } = run.replyQuote;
+            const { messageId, members, ownerMembers, multiple, accepts } = run.replyQuote;
             const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members),
-              false, undefined, accepts).catch(() => undefined);
+              false, undefined, accepts, ownerMembers ? Promise.resolve(ownerMembers) : undefined).catch(() => undefined);
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');
@@ -478,6 +478,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!pending.settled) {
           const response = await settleRun(run, action, pending);
           pending.settled = { response };
+          if (action === 'complete' && pending.payload && !('content' in pending.payload) && run.noReplyReason) {
+            deps.log?.info?.('Group execution completed without a reply', {
+              stage: 'settlement', reason: run.noReplyReason,
+            });
+          }
           if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;

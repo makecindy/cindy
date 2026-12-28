@@ -34,6 +34,29 @@ describe('host history view', () => {
     await expect(api.page('s')).rejects.toThrow('History range changed');
   });
 
+  it('replaces an abandoned older read without letting its late completion replace the cached retry', async () => {
+    const old = Promise.withResolvers<HistoryMessageSource[]>();
+    const next = Promise.withResolvers<HistoryMessageSource[]>();
+    const source = [row(0, 'user'), row(1, 'user'), row(2, 'user')];
+    const list = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    const api = createHistoryViewReader<HistoryMessageSource>({
+      list, outline: list, hydrate: async (_sid, ids) => source.filter(r => ids.includes(r.id)),
+      revision: async () => 'stable', anchor: async (_sid, id) => source.find(r => r.id === id)!, running: () => false,
+    });
+    const pending = api.page('s', '2', true);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    const retry = api.page('s', '2', true, { retryPending: true });
+    const joined = api.page('s', '2', true);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    next.resolve([source[1]]);
+    const fresh = await retry;
+    expect(await joined).toEqual(fresh);
+    old.resolve([source[0]]);
+    expect(await pending).not.toEqual(fresh);
+    expect(await api.page('s', '2', true)).toEqual(fresh);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
   it('shares in-flight closed pages, fans out shape callbacks and caches the settled page until the revision moves', async () => {
     const source = [row(0, 'user'), row(1), row(2, 'assistant')];
     const base = reader(source);

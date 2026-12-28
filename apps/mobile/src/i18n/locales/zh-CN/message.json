@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "{{name}} 的 Cindy 发来",
     "sourcePeerUnnamed": "一条 Cindy 消息",
+    "turnChanges": {
+      "title": "已更改 {{count}} 个文件",
+      "partial": "仅显示已精确记录的变更"
+    },
     "sourceLocalApp": "由本机应用「{{name}}」发送",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
@@ -378,6 +382,7 @@
     "saveImage": "保存原图",
     "imageSaved": "图片已保存",
     "saveFailed": "图片保存失败，请重试",
+    "cachedOriginal": "正在查看缓存副本，可能不是最新版本。",
     "originalUnavailable": "原图暂不可用",
     "retryOriginal": "重试原图",
     "loadingOriginal": "正在加载原图…",
@@ -425,6 +430,7 @@
     "targetModelWindowUnverified": "目标型号的窗口大小暂时无法核实，因此未切换型号。可在模型列表中改选可用的型号，再继续发送队列。",
     "acpModelNotOffered": "插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。",
     "workdirMissing": "该任务的工作目录已不存在，消息未发送。恢复原目录后重试，或新建任务继续。",
+    "workdirMissingStatus": "未发送，找不到工作目录",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
     "paused": "队列已暂停，排队消息不会自动发送",
@@ -434,6 +440,7 @@
     "attachmentMessage": "附件消息",
     "steeringLabel": "插话发送中：{{text}}",
     "queuedMessageLabel": "排队消息 {{index}}：{{text}}",
+    "letterSending": "正在发送…",
     "editingInComposer": "正在下方输入框编辑…",
     "cancel": "取消",
     "edit": "编辑",

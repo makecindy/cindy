@@ -47,6 +47,12 @@
     "footer": "Log disimpan di ponsel ini paling lama 7 hari atau 8 MB dan tidak pernah diunggah otomatis. Log lengkap yang diekspor tidak memuat isi obrolan dan kredensial; unggahan hanya mengirim catatan operasi yang sudah difilter dan info versi."
   },
   "title": "Pengaturan",
+  "newTaskPermission": {
+    "title": "Izin bawaan untuk tugas baru",
+    "followLast": "Gunakan pilihan terakhir",
+    "footer": "Tugas baru dimulai dengan izin ini. Kamu tetap bisa mengubahnya untuk setiap tugas. Hanya berlaku di ponsel ini.",
+    "saveFailed": "Gagal menyimpan. Coba lagi."
+  },
   "promptRecommendation": {
     "label": "Saran input",
     "description": "Saran kalimat berikutnya setelah balasan. Hanya berlaku di ponsel ini.",

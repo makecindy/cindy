@@ -1796,6 +1796,25 @@ test('keeps a live group receipt and chat-only permissions across a context rebu
   assert.deepEqual(f.requests.flatMap(request => ['fail', 'complete'].includes(request.body?.action) ? [request.body.action] : []), ['complete']);
 });
 
+test('settles an unsupported ACP guest turn with a chat-only notice and clears the queue', async t => {
+  const f = await fixture(t);
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  let session;
+  t.mock.method(maker, 'createSession', async options => {
+    session = await createSession({ ...options, agentKind: 'acp' });
+    return session;
+  });
+  const row = f.enqueue(f.say(f.guest, 'Explain this in the group'));
+  await f.advance();
+  await until(() => session && (f.queue().projection(session.id).error || row.status !== 'running' || session.sent.length), 'the guest dispatch result');
+  assert.equal(session.agentKind, 'acp');
+  assert.equal(session.sent.length, 0);
+  await until(() => row.status === 'succeeded', 'completion after the capability rejection');
+  assert.equal(f.requests.filter(r => r.body?.operationId === `capability:${row.id}:${row.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`).length, 1);
+  assert.equal(f.queue().projection(session.id).pendingQueue.length, 0);
+});
+
 test('joins a new cloud buddy to an existing lane room and keeps guest requests chat-only', async t => {
   const f = await fixture(t);
   const second = f.members.splice(f.members.findIndex(member => member.id === f.peerActor), 1)[0];

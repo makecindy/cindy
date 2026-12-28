@@ -40,10 +40,11 @@ export function denyDeviceRead(): never {
   throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
 }
 
-export function captureReviewController(ports: DeviceReviewAuthority, peer: string, args: GitReviewRemoteOpArgs,
-  shared = captureSharedTaskPeer(peer)) {
-  const guest = parseSharedTaskPeer(peer);
+type SharedTask = NonNullable<ReturnType<typeof captureSharedTaskPeer>>;
 
+export function captureDeviceController(ports: DeviceReviewAuthority, peer: string, channel: string,
+  admits: (shared: SharedTask) => boolean, shared = captureSharedTaskPeer(peer)) {
+  const guest = parseSharedTaskPeer(peer);
   if (!peer || ((isScopedPeer(peer) || shared) && (!shared || guest?.role !== 'guest'))) denyDeviceRead();
   const device = guest?.deviceId ?? peer;
   const { dispatch, access } = ports;
@@ -62,11 +63,8 @@ export function captureReviewController(ports: DeviceReviewAuthority, peer: stri
       return;
     }
     const { author } = shared;
-    const query = args?.payload as { sessionId?: unknown; source?: unknown } | undefined;
     if (guest?.role !== 'guest' || !shared.isCurrent() || !shared.authorize('file.read') || author.memberId !== guest.memberId ||
-        author.sharedTaskId !== guest.sharedTaskId || author.sessionId !== query?.sessionId ||
-        !(args.op === 'get' || (args.op === 'file-diff' && (query.source === 'staged' || query.source === 'unstaged'))))
-      denyDeviceRead();
+        author.sharedTaskId !== guest.sharedTaskId || !admits(shared)) denyDeviceRead();
   };
   assertCurrent();
   return {
@@ -74,7 +72,7 @@ export function captureReviewController(ports: DeviceReviewAuthority, peer: stri
     assertInvocation() {
       assertCurrent();
       const origin = getDeviceLinkInvokeContext();
-      if (origin?.controllerDeviceId !== peer || origin.channel !== GIT_REVIEW_REMOTE_OP_CHANNEL ||
+      if (origin?.controllerDeviceId !== peer || origin.channel !== channel ||
           !!shared !== !!origin.sharedTask) denyDeviceRead();
       if (shared && (origin.sharedTask?.author.accountId !== shared.author.accountId ||
           origin.sharedTask.author.memberId !== shared.author.memberId ||
@@ -82,6 +80,15 @@ export function captureReviewController(ports: DeviceReviewAuthority, peer: stri
           origin.sharedTask.author.sessionId !== shared.author.sessionId)) denyDeviceRead();
     },
   };
+}
+
+export function captureReviewController(ports: DeviceReviewAuthority, peer: string, args: GitReviewRemoteOpArgs,
+  shared = captureSharedTaskPeer(peer)) {
+  return captureDeviceController(ports, peer, GIT_REVIEW_REMOTE_OP_CHANNEL, ({ author }) => {
+    const query = args?.payload as { sessionId?: unknown; source?: unknown } | undefined;
+    return author.sessionId === query?.sessionId &&
+      (args.op === 'get' || (args.op === 'file-diff' && (query.source === 'staged' || query.source === 'unstaged')));
+  }, shared);
 }
 
 type Row = {

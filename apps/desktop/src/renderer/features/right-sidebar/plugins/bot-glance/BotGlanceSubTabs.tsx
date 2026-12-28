@@ -18,6 +18,8 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { imEntrancePluginName } from '@/components/settings/ImPluginEntrances';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
+import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { SearchInput } from '@/components/ui/search-input';
 import { Spinner } from '@/components/ui/spinner';
@@ -186,7 +188,7 @@ export function BotPanelChannelsTab({
   const local = target?.kind !== 'remote';
   const imApi = target ? target.channels.im : botImConnectionApi();
   const installedPlugins = useInstalledGhosts(local);
-  const { payload, loading } = useBotImConnections(imApi, target, installedPlugins);
+  const { payload, loading, failed, retry } = useBotImConnections(imApi, target, installedPlugins);
   const lanesSupported = botImConnectionLanesSupported(imApi);
   const pluginConnections = local ? payload?.pluginConnections?.filter((connection) => connection.botId === botId) ?? [] : [];
 
@@ -225,6 +227,16 @@ export function BotPanelChannelsTab({
         <div className="flex items-center justify-center py-10">
           <Spinner size={16} className="text-[var(--text-tertiary)]" />
         </div>
+      ) : failed ? (
+        <ErrorNotice
+          role="alert"
+          message={t('bots.remoteSettings.loadFailed')}
+          actions={
+            <Button variant="secondary" size="sm" onClick={retry}>
+              {t('bots.retry')}
+            </Button>
+          }
+        />
       ) : connections.length === 0 && pluginConnections.length === 0 ? (
         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
           <Radio size={18} className="mx-auto mb-2 text-[var(--text-tertiary)]" aria-hidden />

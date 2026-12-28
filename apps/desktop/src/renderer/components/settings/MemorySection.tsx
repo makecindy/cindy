@@ -2,19 +2,20 @@ import { personalizationDetailsSettings } from './PersonalizationDetails.setting
 import { bootstrapMemorySettingsFromMain, writeMakerMemorySettings } from '@/lib/memorySettingsStore';
 import { useOptionalDataOwnerGeneration } from '@/contexts/AuthContext';
 import { useAppSettingsRevision } from '@/hooks/useAppSettingsRevision';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eraser, RefreshCw, Sparkles } from 'lucide-react';
+import { ChevronRight, Eraser, RefreshCw, Sparkles } from 'lucide-react';
 import { localizeSubscriptionAccountError, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Button } from '@/components/ui/button';
+import { Collapse } from '@/components/ui/collapse';
 import { Select } from '@/components/ui/select';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Tip } from '@/components/ui/tooltip';
-import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SettingsBlock, SettingsCard, SettingsRow, SETTINGS_HINT, SettingsSection } from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { ClaudeMark } from '@/components/icons/ClaudeMark';
 import { CodexMark } from '@/components/icons/CodexMark';
@@ -51,7 +52,13 @@ const INITIAL: MemorySlotState = { enabled: undefined, pending: false };
 
 type MemoryTidyCadence = 'weekly' | 'biweekly' | 'monthly' | 'off';
 
+type MemoryTidyRun = NonNullable<
+  Awaited<ReturnType<typeof window.electronAPI.maker.memoryTidyStatus>>['recentRuns']
+>[number];
+
 interface MemoryTidyControl {
+  recentRuns: readonly MemoryTidyRun[] | undefined;
+  onHistoryOpen: () => void;
   cadence: MemoryTidyCadence;
   cadencePending: boolean;
   running: boolean;
@@ -80,6 +87,8 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
   const [tidyCustomized, setTidyCustomized] = useState(false);
   const [tidyCadencePending, setTidyCadencePending] = useState(false);
   const [tidyRunning, setTidyRunning] = useState(false);
+  const [tidyRuns, setTidyRuns] = useState<readonly MemoryTidyRun[]>();
+  const tidyRunsRequest = useRef(0);
   const [slots, setSlots] = useState<Record<AgentKind, MemorySlotState>>({
     'claude-code': INITIAL,
     codex: INITIAL,
@@ -108,13 +117,24 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
     });
   }, []);
 
+  const reloadTidyRuns = useCallback(() => {
+    const request = ++tidyRunsRequest.current;
+    void window.electronAPI.maker.memoryTidyStatus?.()
+      .then((status) => {
+        if (request === tidyRunsRequest.current) setTidyRuns(status.recentRuns);
+      })
+      .catch((err) => log.warn('memoryTidyStatus failed', err));
+  }, []);
+
   useEffect(() => {
     void reloadSlots();
+    const runsRequest = ++tidyRunsRequest.current;
     void window.electronAPI.maker.memoryTidyStatus?.()
       .then((status) => {
         setTidyCadence(status.cadence);
         setTidyCustomized(Boolean(status.isCustomCadence));
         setTidyRunning(status.running);
+        if (runsRequest === tidyRunsRequest.current) setTidyRuns(status.recentRuns);
       })
       .catch(() => undefined);
     const onFocus = () => void reloadSlots();
@@ -145,7 +165,10 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
           if (cancelled) return;
           setTidyCadence(status.cadence);
           setTidyCustomized(Boolean(status.isCustomCadence));
-          if (!status.running) setTidyRunning(false);
+          if (!status.running) {
+            setTidyRunning(false);
+            reloadTidyRuns();
+          }
         })
         .catch(() => {
           if (!cancelled) setTidyRunning(false);
@@ -155,7 +178,7 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [tidyRunning]);
+  }, [tidyRunning, reloadTidyRuns]);
 
   const handleTidyCadenceChange = useCallback(async (next: MemoryTidyCadence) => {
     setTidyCadencePending(true);
@@ -200,8 +223,9 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
       toast.error(err instanceof Error ? err.message : t('settings.memory.tidy.toast.failed'));
     } finally {
       setTidyRunning(false);
+      reloadTidyRuns();
     }
-  }, [t, i18n]);
+  }, [t, i18n, reloadTidyRuns]);
 
   const handleResetSettings = useCallback(async () => {
     setMakerTogglePending(true);
@@ -370,6 +394,8 @@ function MemorySectionForOwner({ openEntries }: MemorySectionProps) {
         cadence: tidyCadence,
         cadencePending: tidyCadencePending,
         running: tidyRunning,
+        recentRuns: tidyRuns,
+        onHistoryOpen: reloadTidyRuns,
         onCadenceChange: handleTidyCadenceChange,
         onRunNow: handleTidyRunNow,
       }}
@@ -573,7 +599,81 @@ export function MemorySectionView({
             }
           />
         )}
+        {tidyControl?.recentRuns && (
+          <MemoryTidyHistory runs={tidyControl.recentRuns} onOpen={tidyControl.onHistoryOpen} />
+        )}
       </SettingsCard>
     </SettingsSection>
+  );
+}
+
+const TIDY_REASON_KEYS = {
+  'usage-limited': 'settings.memory.tidy.history.reasons.usageLimited',
+  timeout: 'settings.memory.tidy.history.reasons.timeout',
+  'not-ready': 'settings.memory.tidy.history.reasons.notReady',
+  'no-model': 'settings.memory.tidy.history.reasons.noModel',
+  failed: 'settings.memory.tidy.history.reasons.failed',
+} as const;
+
+function MemoryTidyHistory({ runs, onOpen }: { runs: readonly MemoryTidyRun[]; onOpen: () => void }) {
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const time = useMemo(
+    () => new Intl.DateTimeFormat(i18n.resolvedLanguage ?? i18n.language, { dateStyle: 'medium', timeStyle: 'medium' }),
+    [i18n.resolvedLanguage, i18n.language],
+  );
+  return (
+    <SettingsBlock className="flex flex-col">
+      <Button
+        data-settings-search-action="Expand or collapse recent memory and skill tidying runs"
+        variant="secondary"
+        tone="quiet"
+        size="xs"
+        type="button"
+        aria-expanded={open}
+        aria-controls={listId}
+        className="-ml-1 self-start gap-1 px-1 text-left"
+        onClick={() => {
+          if (!open) onOpen();
+          setOpen(!open);
+        }}
+      >
+        <ChevronRight
+          size={12}
+          aria-hidden
+          className={cn('shrink-0 transition-transform motion-reduce:transition-none', open && 'rotate-90')}
+        />
+        {t('settings.memory.tidy.history.title')}
+      </Button>
+      <div id={listId} inert={!open}>
+        <Collapse open={open}>
+          {runs.length === 0 ? (
+            <p className={cn('pt-2', SETTINGS_HINT)}>{t('settings.memory.tidy.history.empty')}</p>
+          ) : (
+            <ul className="flex flex-col gap-3 pt-2">
+              {runs.map((run, index) => (
+                <li key={`${run.startedAt}:${run.finishedAt}:${index}`} className="flex flex-col gap-0.5">
+                  <span className="text-13 text-[var(--text-primary)]">
+                    {t(`settings.memory.tidy.history.triggers.${run.trigger}`)}
+                    {' · '}
+                    {t(`settings.memory.tidy.history.outcomes.${run.outcome}`)}
+                  </span>
+                  <span className={SETTINGS_HINT}>
+                    {t('settings.memory.tidy.history.period', {
+                      start: time.format(run.startedAt),
+                      end: time.format(run.finishedAt),
+                    })}
+                  </span>
+                  {run.outcome === 'error' && (
+                    <span className={SETTINGS_HINT}>{t(TIDY_REASON_KEYS[run.reason ?? 'failed'])}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Collapse>
+      </div>
+    </SettingsBlock>
   );
 }
