@@ -10113,7 +10113,10 @@ describe("view-only remembered display recovery", () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => args[2][0].op === "viewerDisplay" ? gate.promise : original(...args));
     act(() => fixture.message!({ nativeEvent: { data: '{"type":"ready"}' } }));
+    act(() => fixture.message!({ nativeEvent: { data: '{"type":"framePresented","epoch":"lease"}' } }));
     await act(async () => {});
+    expect(sent().filter((message) => message.type === "measureViewport")).toHaveLength(1);
+    await viewerMessage({ type: "viewportSize", width: 390, height: 760 });
     expect(requests().filter((request) => request.op === "viewerDisplay")).toHaveLength(1);
     await act(async () => button("viewOnly").click());
     gate.resolve({ lease: "lease", controlling: true, display: { ...display, width: 1280, height: 720 } });
