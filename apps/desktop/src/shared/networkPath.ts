@@ -27,6 +27,16 @@ export function windowsNetworkShare(value: string): string | null {
   }
   const [host, share] = parts;
   if (!host || !share || [host, share].some((part) => /^(?:\.{1,2}|\?)$/.test(part))) return UNKNOWN_SHARE;
+  let depth = 0;
+  for (const part of parts.slice(2)) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (depth === 0) return UNKNOWN_SHARE;
+      depth--;
+    } else {
+      depth++;
+    }
+  }
   return `${host}\\${share}`.toLowerCase();
 }
 

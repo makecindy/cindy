@@ -786,3 +786,43 @@ describe.each([['audio', ChatAudioCard], ['sound effect', ChatSoundEffectCard]] 
     expect(play).toHaveBeenCalledTimes(3);
   });
 });
+
+describe('share root', () => {
+  const workingDir = '//nas/share/task';
+
+  it('leaves image URLs above the share root unloaded', () => {
+    const api = install();
+    for (const src of [
+      'xdt-file://local/?path=//nas/share/../../nas2/share/a.png',
+      'xdt-file://local/?path=//nas/share/%2e%2e/a.png',
+      'xdt-file:////nas/share/task/..%5C../a.png',
+      'file://nas/share/%2e%2e/a.png',
+      '//?/UNC/nas/share/task/../a.png',
+    ]) {
+      expect(normalizeMarkdownImageSrc(src, workingDir, true), src).toBeUndefined();
+      expect(resolveImageSrcToUrl(src, workingDir), src).toBeNull();
+    }
+    expect(api.resolvePathBatch).not.toHaveBeenCalled();
+    expect(api.fsBrowse.statPath).not.toHaveBeenCalled();
+  });
+
+  it('skips generated file checks above the share root', async () => {
+    const api = install();
+    const files = ['//nas/share/../a.pdf', '\\\\nas\\share\\..\\b.pdf', '//nas/share/task\\../..\\c.pdf', '//nas/share/task/../ok.pdf']
+      .map((path) => ({ path, name: path.split(/[\\/]/).pop()!, source: 'command' as const }));
+    render(
+      <ChatSessionFileProvider value={{ sessionId: 's1', workingDir, origin: LOCAL, localConfirmed: true }}>
+        <GeneratedFilesCard files={files} turnStartMs={1} turnEndMs={20} turnSealed />
+      </ChatSessionFileProvider>,
+    );
+    await screen.findByText('ok.pdf');
+    expect(api.fsBrowse.statPath.mock.calls).toEqual([['//nas/share/task/../ok.pdf']]);
+  });
+
+  it('keeps relative images on the share root', () => {
+    install();
+    const expected = keyedUrl('//nas/share/img/a.png');
+    expect(normalizeMarkdownImageSrc('../img/a.png', workingDir, true)).toBe(expected);
+    expect(resolveImageSrcToUrl('../img/a.png', workingDir)).toBe(expected);
+  });
+});

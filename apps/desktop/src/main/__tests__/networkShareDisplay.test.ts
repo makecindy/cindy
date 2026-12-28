@@ -252,3 +252,20 @@ describe('Windows network shares while a message is displayed', () => {
     expect(touched).toHaveLength(1);
   });
 });
+
+it('skips batch probes above the share root', async () => {
+  await resolveWorkspacePathBatch([
+    '//nas/share/../../nas2/share/a.txt',
+    '\\\\nas\\share\\..\\b.txt',
+    '//nas/share/%2e%2e/c.txt',
+    '//nas/share/task\\.././..\\d.txt',
+    '../../e.txt',
+  ], '//nas/share/task');
+  expect(touched).toEqual([]);
+});
+
+it('allows batch probes returning to the share root', async () => {
+  const href = '//nas/share/task/../img/a.txt';
+  await resolveWorkspacePathBatch([href], '//nas/share/task');
+  expect(touched).toEqual(['stat ' + href]);
+});

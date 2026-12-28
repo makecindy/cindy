@@ -700,6 +700,10 @@ async function resolveWorkspacePathBatchInternal(
       out[href] = { status: 'none', candidates: [] };
       continue;
     }
+    if (process.platform === 'win32' && isOutsideWorkingShare(`${workingDir}/${decodedHref}`, workingDir)) {
+      out[href] = { status: 'none', candidates: [] };
+      continue;
+    }
     const direct = path.join(workingDir, decodedHref);
     try {
       const s = await fs.promises.stat(direct);

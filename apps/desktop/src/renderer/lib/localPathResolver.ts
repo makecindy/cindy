@@ -535,6 +535,10 @@ export function normalizeXdtFileUrlForRenderer(url: string): string {
 export function normalizeResolvedPathSegments(absPath: string): string {
   if (!/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(absPath)) return absPath;
   if (absPath.startsWith('\\\\')) return absPath;
+  if (absPath.startsWith('//') && onWindows()) {
+    if (!windowsNetworkShare(absPath)) return absPath;
+    return '/' + normalizeResolvedPathSegments(absPath.replace(/^\/+/, '/'));
+  }
   const winDrive = /^([A-Za-z]:)([\\/])/.exec(absPath);
   const sep = winDrive ? winDrive[2] : '/';
   const prefix = winDrive ? `${winDrive[1]}${sep}` : absPath.startsWith('/') ? '/' : '';
