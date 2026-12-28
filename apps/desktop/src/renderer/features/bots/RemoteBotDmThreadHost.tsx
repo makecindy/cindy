@@ -271,7 +271,7 @@ export function RemoteBotDmThreadHost({
 
   return (
     <BotDmThreadsProvider value={value}>
-      <div ref={threadLayoutRef} className="flex h-full min-w-0 flex-1">
+      <div ref={threadLayoutRef} className="flex h-full min-h-0 min-w-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           {active && unavailable && (useNativeSidebar || open?.state.kind !== 'unavailable') && (
             <p role="status" className="shrink-0 px-5 py-2 text-13 text-[var(--text-secondary)]">

@@ -46,6 +46,7 @@ export default {
     await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
     assert.equal(await panel.getByRole('button', { name: /周会/ }).count(), 59);
     const [chatBox, panelBox] = [await chatEditor(page).boundingBox(), await panel.boundingBox()];
+    assert.ok(panelBox.y + panelBox.height <= await page.evaluate(() => innerHeight) + 1, 'a long list stays inside the window');
     assert.ok(chatBox.width >= 240 && panelBox.width >= 280 && panelBox.x + panelBox.width <= await page.evaluate(() => innerWidth) + 1);
     await ui.capture('list');
     await panel.getByRole('button', { name: /更新说明的初稿/ }).click();
