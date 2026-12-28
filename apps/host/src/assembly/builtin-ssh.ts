@@ -271,6 +271,7 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
                 checkDispatch();
                 const callScope = activeCallScope.getStore();
                 let dispatched = false;
+                let interruptedAfterDispatch: string | null = null;
                 try {
                   return await remote.exec(cmd, {
                     ...opts,
@@ -280,13 +281,25 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
                       dispatched = true;
                       if (callScope) callScope.execDispatched = true;
                     },
-                    beforeInput: checkDispatch,
+                    beforeInput: () => {
+                      try {
+                        checkDispatch();
+                      } catch {
+                        interruptedAfterDispatch = !active() || ports.getSshRuntime() !== runtime
+                          ? '账号切换'
+                          : runtime.pool.get(id) !== remote
+                            ? '连接池主机变更'
+                            : '资料交给桌面端接管';
+                        throw new Error('POST_DISPATCH_INTERRUPTED');
+                      }
+                    },
                   });
                 } catch (error) {
-                  if (dispatched && signal.aborted) {
-                    const reason = !active() || ports.getSshRuntime() !== runtime
-                      ? '账号切换'
-                      : '资料交给桌面端接管';
+                  if (dispatched && (signal.aborted || interruptedAfterDispatch !== null)) {
+                    const reason = interruptedAfterDispatch
+                      ?? (!active() || ports.getSshRuntime() !== runtime
+                        ? '账号切换'
+                        : '资料交给桌面端接管');
                     throw new Error(
                       `[RESULT_UNKNOWN] SSH 命令已发往远端，因${reason}中途中断，结果未知。请先核对远端状态再决定是否重试，不要直接重跑。`,
                     );

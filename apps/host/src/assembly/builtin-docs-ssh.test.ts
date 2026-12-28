@@ -863,7 +863,7 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
   let hold: ProfileHold | null = null;
   let holdGen = 0;
   const holds = createProfileHoldNotifier();
-  let mode: 'pre-hold' | 'pre-switch' | 'post-hold' = 'pre-hold';
+  let mode: 'pre-hold' | 'pre-switch' | 'post-hold' | 'post-pool-swap' | 'post-remote-error' = 'pre-hold';
   let executedCount = 0;
   let closeBundle: (() => void) | null = null;
 
@@ -871,9 +871,10 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
     config: { id: 'box', hostname: '127.0.0.1', port: 22, user: 'u', authMethod: 'key' as const, displayName: 'Box' },
     status: 'ready' as const,
   };
+  let activeRemote: any = null;
   const fakeRemote = {
     config: snapshot.config,
-    async exec(_cmd: string, opts?: { signal?: AbortSignal; beforeDispatch?: () => void }) {
+    async exec(_cmd: string, opts?: { signal?: AbortSignal; beforeDispatch?: () => void; beforeInput?: () => void }) {
       if (mode === 'pre-hold') {
         hold = 'Profile handed to Desktop';
         holdGen += 1;
@@ -891,6 +892,14 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
       }
       opts?.beforeDispatch?.();
       executedCount += 1;
+      if (mode === 'post-pool-swap') {
+        activeRemote = { config: snapshot.config, exec: async () => ({ exitCode: 0, signal: null, stdout: '', stderr: '', truncated: false }) };
+        opts?.beforeInput?.();
+        return { exitCode: 0, signal: null, stdout: 'unreachable', stderr: '', truncated: false };
+      }
+      if (mode === 'post-remote-error') {
+        throw new Error('socket hangup');
+      }
       await new Promise<void>((_resolve, reject) => {
         const onAbort = () => reject(opts?.signal?.reason ?? new Error('aborted'));
         opts?.signal?.addEventListener('abort', onAbort, { once: true });
@@ -901,10 +910,11 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
       return { exitCode: 0, signal: null, stdout: 'unreachable', stderr: '', truncated: false };
     },
   };
+  activeRemote = fakeRemote;
   const fakeRuntime = {
     pool: {
       directory: { list: () => [snapshot] },
-      get: (id: string) => (id === 'box' ? fakeRemote : undefined),
+      get: (id: string) => (id === 'box' ? activeRemote : undefined),
       connectForExplicitAction: async () => {},
       assertReplyIdentity: () => {},
     },
@@ -966,6 +976,26 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
   assert.equal(executedCount, 1);
 
   hold = null;
+  mode = 'post-pool-swap';
+  const postSwapRes = parseToolText(await client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'box', command: 'cat', input: 'payload' } },
+  }));
+  assert.equal(postSwapRes.ok, false, JSON.stringify(postSwapRes));
+  assert.equal(postSwapRes.errorCode, 'RESULT_UNKNOWN', JSON.stringify(postSwapRes));
+  assert.equal(executedCount, 2);
+
+  activeRemote = fakeRemote;
+  mode = 'post-remote-error';
+  const remoteErrRes = parseToolText(await client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'box', command: 'echo fail' } },
+  }));
+  assert.equal(remoteErrRes.ok, false, JSON.stringify(remoteErrRes));
+  assert.equal(remoteErrRes.errorCode, 'SSH_CONNECT_FAILED', JSON.stringify(remoteErrRes));
+  assert.equal(executedCount, 3);
+
+  hold = null;
   mode = 'pre-switch';
   const preSwitchRes = parseToolText(await client.callTool({
     name: 'call_tool',
@@ -974,7 +1004,7 @@ test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_
   assert.equal(preSwitchRes.ok, false, JSON.stringify(preSwitchRes));
   assert.equal(preSwitchRes.errorCode, 'OWNER_SCOPE_CHANGED', JSON.stringify(preSwitchRes));
   assert.notEqual(preSwitchRes.errorCode, 'RESULT_UNKNOWN');
-  assert.equal(executedCount, 1);
+  assert.equal(executedCount, 3);
 });
 
 test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hostReviewPdf', async (t) => {
