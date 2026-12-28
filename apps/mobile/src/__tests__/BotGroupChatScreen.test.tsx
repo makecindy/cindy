@@ -110,6 +110,12 @@ import {
   flushBotGroupDraftWrites,
   resetBotGroupDraftStoreForTest,
 } from '@/session/botGroupDraftStore';
+import {
+  __resetIncomingShareForTest,
+  incomingShareGroupDestination,
+  selectIncomingShareDestination,
+  stageIncomingShareBatch,
+} from '@/session/incomingShare';
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: vi.fn(async (key: string) => h.storage.get(key) ?? null),
@@ -365,7 +371,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.processRead, subscribe: h.processSubscribe, unsubscribe: h.processUnsubscribe,
   openLink: h.openLink, onRemoteResourceChanged: h.resourceChanged, getPresenceAvailability: h.availability }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
-  user: h.userId ? { id: h.userId } : null, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: h.apiFetch,
+  isAuthenticated: Boolean(h.userId), user: h.userId ? { id: h.userId } : null, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: h.apiFetch,
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
@@ -11214,6 +11220,7 @@ describe('group composer draft persistence', () => {
   });
 
   afterEach(() => {
+    __resetIncomingShareForTest();
     setMobileAuthOwner(null);
   });
 
@@ -11436,5 +11443,122 @@ describe('group composer draft persistence', () => {
     await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight');
     await act(async () => { await Promise.resolve(); });
     expect(h.row.value).toBe('');
+  });
+
+  it('waits for disk-only draft hydration before consuming an incoming share so saved title and body are merged', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    h.chat.server = true;
+    const topicGroup = group({
+      id: 'g-share-race',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [],
+    });
+    await render(topicGroup, 'ready', undefined, '', 'g-share-race');
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('已有标题');
+      h.row.onChangeText('已有正文');
+    });
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-share-race')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => { vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem); });
+
+    const ack = vi.fn();
+    const batch = stageIncomingShareBatch([{ value: '分享过来的段落', shareType: 'text' } as any], ack, 'share-race-1')!;
+    selectIncomingShareDestination(batch.id, incomingShareGroupDestination('', 'g-share-race'));
+
+    await render(topicGroup, 'ready', undefined, '', 'g-share-race');
+    expect(ack).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('已有标题');
+    expect(h.row.value).toBe('已有正文\n\n分享过来的段落');
+  });
+
+  it('persists new draft text typed during a slow send even if the user leaves before completion', async () => {
+    const hosted = group({ id: 'g-slow-next', serverBacked: true, openPlan: null });
+    let resolveSend!: () => void;
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSend = resolve; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-slow-next');
+    await typeDraft('第一条消息');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+
+    await typeDraft('第二条草稿');
+    await remount();
+
+    await act(async () => { resolveSend(); });
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-slow-next');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('第二条草稿');
+  });
+
+  it('does not show an in-flight submission as editable draft on remount, and restores it if the send fails', async () => {
+    const originalId = '55555555-5555-4555-8555-555555555555';
+    const hosted = group({
+      id: 'g-remount-send',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '在途引用原文' }),
+      ],
+    });
+
+    let resolveFirst!: () => void;
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-remount-send');
+    await openTopicMenu(originalId);
+    await click(`botGroup.thread.context.${originalId}.action.quote`);
+    await typeDraft('@咪咪 慢发送成功');
+    await click('botGroup.composer.send');
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-remount-send');
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+
+    await act(async () => { resolveFirst(); });
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+
+    let rejectSecond!: (error: Error) => void;
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectSecond = reject; }));
+    await openTopicMenu(originalId);
+    await click(`botGroup.thread.context.${originalId}.action.quote`);
+    await typeDraft('@咪咪 慢发送失败');
+    await click('botGroup.composer.send');
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-remount-send');
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+
+    await act(async () => { rejectSecond(new Error('NETWORK_ERROR')); });
+    expect(h.row.value).toBe('@咪咪 慢发送失败');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
   });
 });

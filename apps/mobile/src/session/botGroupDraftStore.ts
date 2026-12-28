@@ -46,6 +46,7 @@ const MAX_MUTATION_EPOCH_ENTRIES = 256;
 const memoryCache = new Map<string, BotGroupDraft>();
 const hydratedKeys = new Set<string>();
 const inFlightReads = new Map<string, Promise<BotGroupDraft | undefined>>();
+const scopeListeners = new Map<string, Set<(draft: BotGroupDraft | undefined) => void>>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingStorageOperations = new Map<string, Promise<void>>();
 const entryMutationEpochs = new Map<string, number>();
@@ -509,6 +510,44 @@ export function getBotGroupReplyQuoteDraftEpoch(scope: BotGroupDraftScope | null
   );
 }
 
+function notifyScopeListeners(cKey: string, draft: BotGroupDraft | undefined): void {
+  const listeners = scopeListeners.get(cKey);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    if (listeners.has(listener)) listener(draft ? cloneDraft(draft) : undefined);
+  }
+}
+
+export function isBotGroupDraftHydrated(scope: BotGroupDraftScope | null | undefined): boolean {
+  const accountKey = currentAccountKey();
+  const normalized = normalizeScope(scope);
+  if (!accountKey || !normalized) return true;
+  const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
+  return memoryCache.has(cKey) || hydratedKeys.has(cKey);
+}
+
+export function subscribeBotGroupDraft(
+  scope: BotGroupDraftScope | null | undefined,
+  listener: (draft: BotGroupDraft | undefined) => void,
+): () => void {
+  const accountKey = currentAccountKey();
+  const normalized = normalizeScope(scope);
+  if (!accountKey || !normalized) return () => {};
+  const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
+  let listeners = scopeListeners.get(cKey);
+  if (!listeners) {
+    listeners = new Set();
+    scopeListeners.set(cKey, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = scopeListeners.get(cKey);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) scopeListeners.delete(cKey);
+  };
+}
+
 export function readBotGroupDraftSync(scope: BotGroupDraftScope | null | undefined): BotGroupDraft | undefined {
   const accountKey = currentAccountKey();
   const normalized = normalizeScope(scope);
@@ -609,28 +648,34 @@ export function saveBotGroupReplyQuoteDraft(
   writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, next, options);
 }
 
-export function clearBotGroupComposerDraftIfUnchanged(
+export function restoreBotGroupComposerDraftIfUnchanged(
   scope: BotGroupDraftScope | null | undefined,
+  patch: BotGroupComposerDraftPatch,
   expectedEpoch: number,
-): void {
+): boolean {
   const accountKey = currentAccountKey();
   const normalized = normalizeScope(scope);
-  if (!accountKey || !normalized) return;
+  if (!accountKey || !normalized) return false;
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
-  if (readFieldMutationEpoch(composerMutationEpochs, cKey) !== expectedEpoch) return;
-  saveBotGroupComposerDraft(normalized, { text: '' }, { immediate: true });
+  if (readFieldMutationEpoch(composerMutationEpochs, cKey) !== expectedEpoch) return false;
+  saveBotGroupComposerDraft(normalized, patch, { immediate: true });
+  notifyScopeListeners(cKey, memoryCache.get(cKey));
+  return true;
 }
 
-export function clearBotGroupReplyQuoteIfUnchanged(
+export function restoreBotGroupReplyQuoteIfUnchanged(
   scope: BotGroupDraftScope | null | undefined,
+  replyTo: BotGroupQuoteView | null,
   expectedEpoch: number,
-): void {
+): boolean {
   const accountKey = currentAccountKey();
   const normalized = normalizeScope(scope);
-  if (!accountKey || !normalized) return;
+  if (!accountKey || !normalized) return false;
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
-  if (readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) !== expectedEpoch) return;
-  saveBotGroupReplyQuoteDraft(normalized, null, { immediate: true });
+  if (readFieldMutationEpoch(replyQuoteMutationEpochs, cKey) !== expectedEpoch) return false;
+  saveBotGroupReplyQuoteDraft(normalized, replyTo, { immediate: true });
+  notifyScopeListeners(cKey, memoryCache.get(cKey));
+  return true;
 }
 
 export function clearBotGroupDraft(scope: BotGroupDraftScope | null | undefined): void {

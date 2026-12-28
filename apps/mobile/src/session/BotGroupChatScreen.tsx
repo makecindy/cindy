@@ -141,11 +141,12 @@ import { BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGrou
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
 import {
-  clearBotGroupReplyQuoteIfUnchanged,
   getBotGroupReplyQuoteDraftEpoch,
   readBotGroupDraft,
   readBotGroupDraftSync,
+  restoreBotGroupReplyQuoteIfUnchanged,
   saveBotGroupReplyQuoteDraft,
+  subscribeBotGroupDraft,
   type BotGroupDraftScope,
 } from './botGroupDraftStore';
 import { useMobileKeyboardState } from './useMobileKeyboardState';
@@ -389,6 +390,17 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
     });
     return () => { cancelled = true; };
+  }, [replyDraftScopeKey, draftScope]);
+  useEffect(() => {
+    if (!draftScope) return;
+    const owner = replyDraftOwnerRef.current;
+    return subscribeBotGroupDraft(draftScope, (restored) => {
+      if (replyDraftDirtyRef.current || replyToRef.current || !isMobileAuthOwnerCurrent(owner)) return;
+      if (restored?.replyTo) {
+        replyToRef.current = restored.replyTo;
+        setReplyTo(restored.replyTo);
+      }
+    });
   }, [replyDraftScopeKey, draftScope]);
   const [imageShareBusy, setImageShareBusy] = useState(false);
   const [olderError, setOlderError] = useState(false);
@@ -1652,12 +1664,18 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const quote = replyToRef.current;
     const sendDraftScope = draftScope;
     const sendDraftOwner = replyDraftOwnerRef.current;
-    const sendReplyQuoteEpoch = getBotGroupReplyQuoteDraftEpoch(sendDraftScope);
+    let clearedReplyQuote = false;
+    let postClearReplyQuoteEpoch = 0;
     try {
       if (rootLocked) throw new Error('TOPIC_LOCKED');
       if (!threadRootId && topicMode && !canPostTopic) throw new Error('TOPIC_POST_FORBIDDEN');
       if (input.mentions.all && group && !canMentionAllInBotGroup(group)) throw new Error('ALL_HUMANS_MENTION_FORBIDDEN');
       if (input.mentions.allBots && !group?.supportsMentionAudiences) throw new Error('ALL_BOTS_MENTION_DISABLED');
+      if (quote && sendDraftScope && isMobileAuthOwnerCurrent(sendDraftOwner)) {
+        saveBotGroupReplyQuoteDraft(sendDraftScope, null, { immediate: true });
+        clearedReplyQuote = true;
+        postClearReplyQuoteEpoch = getBotGroupReplyQuoteDraftEpoch(sendDraftScope);
+      }
       await chat.act('send', {
         text: input.text,
         ...(!threadRootId && input.title ? { title: input.title } : {}),
@@ -1679,14 +1697,20 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           pinLatestForOfflineSend,
         );
       }
-      if (quote) {
-        if (screenMountedRef.current) {
-          if (replyToRef.current === quote) updateDraftQuote(null);
-        } else if (sendDraftScope && isMobileAuthOwnerCurrent(sendDraftOwner)) {
-          clearBotGroupReplyQuoteIfUnchanged(sendDraftScope, sendReplyQuoteEpoch);
-        }
+      if (quote && screenMountedRef.current && replyToRef.current === quote) {
+        replyToRef.current = null;
+        setReplyTo(null);
       }
     } catch (error) {
+      if (quote && clearedReplyQuote && sendDraftScope && isMobileAuthOwnerCurrent(sendDraftOwner)) {
+        if (screenMountedRef.current) {
+          if (replyToRef.current === quote) {
+            saveBotGroupReplyQuoteDraft(sendDraftScope, quote, { immediate: true });
+          }
+        } else {
+          restoreBotGroupReplyQuoteIfUnchanged(sendDraftScope, quote, postClearReplyQuoteEpoch);
+        }
+      }
       report(error, 'groupChat.composer.sendFailed');
       throw error;
     }

@@ -7,18 +7,20 @@ import {
 } from '@/auth/authOwnerGeneration';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import {
-  clearBotGroupComposerDraftIfUnchanged,
   clearBotGroupDraft,
-  clearBotGroupReplyQuoteIfUnchanged,
   clearPersistedBotGroupDrafts,
   flushBotGroupDraftWrites,
   getBotGroupComposerDraftEpoch,
   getBotGroupReplyQuoteDraftEpoch,
+  isBotGroupDraftHydrated,
   readBotGroupDraft,
   readBotGroupDraftSync,
   resetBotGroupDraftStoreForTest,
+  restoreBotGroupComposerDraftIfUnchanged,
+  restoreBotGroupReplyQuoteIfUnchanged,
   saveBotGroupComposerDraft,
   saveBotGroupReplyQuoteDraft,
+  subscribeBotGroupDraft,
 } from '@/session/botGroupDraftStore';
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -147,20 +149,30 @@ describe('botGroupDraftStore', () => {
     expect(await readBotGroupDraft(scope)).toBeUndefined();
   });
 
-  it('supports independent composer and reply-quote conditional clears on send completion', async () => {
+  it('tracks hydration state and notifies subscribers on conditional restore without clobbering newer edits', async () => {
     const scope = { deviceId: '', groupId: 'g-epoch', topicId: '' };
-    saveBotGroupComposerDraft(scope, { text: '草稿正文' }, { immediate: true });
-    saveBotGroupReplyQuoteDraft(scope, sampleQuote, { immediate: true });
+    expect(isBotGroupDraftHydrated(scope)).toBe(false);
+    await readBotGroupDraft(scope);
+    expect(isBotGroupDraftHydrated(scope)).toBe(true);
 
+    saveBotGroupComposerDraft(scope, { text: '' }, { immediate: true });
+    saveBotGroupReplyQuoteDraft(scope, null, { immediate: true });
     const composerEpoch = getBotGroupComposerDraftEpoch(scope);
     const quoteEpoch = getBotGroupReplyQuoteDraftEpoch(scope);
 
-    clearBotGroupReplyQuoteIfUnchanged(scope, quoteEpoch);
-    expect(readBotGroupDraftSync(scope)?.replyTo).toBeUndefined();
-    expect(readBotGroupDraftSync(scope)?.text).toBe('草稿正文');
+    const events: Array<string | undefined> = [];
+    const unsubscribe = subscribeBotGroupDraft(scope, (draft) => {
+      events.push(`${draft?.text ?? ''}|${draft?.replyTo?.messageId ?? ''}`);
+    });
 
-    clearBotGroupComposerDraftIfUnchanged(scope, composerEpoch);
-    expect(readBotGroupDraftSync(scope)).toBeUndefined();
+    expect(restoreBotGroupReplyQuoteIfUnchanged(scope, sampleQuote, quoteEpoch)).toBe(true);
+    expect(restoreBotGroupComposerDraftIfUnchanged(scope, { text: '失败恢复正文' }, composerEpoch)).toBe(true);
+    expect(events).toEqual([`|${sampleQuote.messageId}`, `失败恢复正文|${sampleQuote.messageId}`]);
+
+    saveBotGroupComposerDraft(scope, { text: '用户新输入' }, { immediate: true });
+    expect(restoreBotGroupComposerDraftIfUnchanged(scope, { text: '旧草稿' }, composerEpoch)).toBe(false);
+    expect(readBotGroupDraftSync(scope)?.text).toBe('用户新输入');
+    unsubscribe();
   });
 
   it('cancels pending writes on auth owner switch and clears only the specified account on logout', async () => {

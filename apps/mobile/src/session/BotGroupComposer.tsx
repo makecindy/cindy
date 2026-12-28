@@ -71,11 +71,13 @@ import { ComposerToolbarLeftGroup, ComposerToolbarSpacer } from './MobileCompose
 import { CompanionFadeIn } from './CompanionEntering';
 import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRemote';
 import {
-  clearBotGroupComposerDraftIfUnchanged,
   getBotGroupComposerDraftEpoch,
+  isBotGroupDraftHydrated,
   readBotGroupDraft,
   readBotGroupDraftSync,
+  restoreBotGroupComposerDraftIfUnchanged,
   saveBotGroupComposerDraft,
+  subscribeBotGroupDraft,
   type BotGroupComposerDraftPatch,
   type BotGroupDraft,
   type BotGroupDraftPlugin,
@@ -201,6 +203,9 @@ export function BotGroupComposer({
   const mountedRef = useRef(true);
   const composerDirtyRef = useRef(false);
   const [initialDraft] = useState<BotGroupDraft | undefined>(() => readBotGroupDraftSync(draftScope));
+  const [draftHydrated, setDraftHydrated] = useState(
+    () => !draftScope || Boolean(initialDraft) || isBotGroupDraftHydrated(draftScope),
+  );
   const [text, setText] = useState(() => initialDraft?.text ?? '');
   const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>(() => initialDraft?.selectionQuotes ?? []);
   const [title, setTitle] = useState(() => (showTopicTitleControls ? (initialDraft?.title ?? '') : ''));
@@ -227,6 +232,8 @@ export function BotGroupComposer({
   const [choosingPlugin, setChoosingPlugin] = useState(false);
   const [plugin, setPlugin] = useState<BotGroupDraftPlugin | undefined>(() => initialDraft?.plugin);
   const pluginRef = useRef(plugin);
+  const inFlightPluginRef = useRef<BotGroupDraftPlugin | undefined>(undefined);
+  const inFlightAlsoSendRef = useRef(false);
   const selectionRef = useRef({ start: initialDraft?.text.length ?? 0, end: initialDraft?.text.length ?? 0 });
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -236,11 +243,11 @@ export function BotGroupComposer({
     title: showTopicTitleControlsRef.current ? titleRef.current : undefined,
     trackedMentions: trackedMentions.current,
     selectionQuotes: selectionQuotesRef.current,
-    plugin: pluginRef.current,
-    alsoSendToMain: allowAlsoSendRef.current && alsoSendToMainRef.current,
+    plugin: inFlightPluginRef.current && pluginRef.current === inFlightPluginRef.current ? undefined : pluginRef.current,
+    alsoSendToMain: allowAlsoSendRef.current && alsoSendToMainRef.current && !inFlightAlsoSendRef.current,
   });
   const persistComposerDraft = (options?: { immediate?: boolean }) => {
-    if (!draftScope || sendingRef.current || !isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+    if (!draftScope || !isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
     saveBotGroupComposerDraft(draftScope, buildComposerDraftPatch(), options);
   };
   const updateText = (value: string) => {
@@ -311,34 +318,62 @@ export function BotGroupComposer({
   useEffect(() => {
     if (!allowAlsoSend && alsoSendToMainRef.current) updateAlsoSendToMain(false, true);
   }, [allowAlsoSend]);
+  const applyRestoredComposerDraft = (restored: BotGroupDraft) => {
+    updateText(restored.text);
+    const nextCaret = restored.text.length;
+    selectionRef.current = { start: nextCaret, end: nextCaret };
+    setCaret(nextCaret);
+    trackedMentions.current = restored.trackedMentions ? [...restored.trackedMentions] : [];
+    updateSelectionQuotes(restored.selectionQuotes ?? [], false);
+    updatePlugin(restored.plugin, false);
+    if (showTopicTitleControlsRef.current) {
+      updateTitle(restored.title ?? '', false);
+      if (hasVisibleTopicDraft(restored)) updateTopicComposerOpen(true);
+    }
+    if (allowAlsoSendRef.current) {
+      updateAlsoSendToMain(Boolean(restored.alsoSendToMain), false);
+    }
+  };
   useEffect(() => {
-    if (!draftScope || initialDraft) return;
+    if (!draftScope || initialDraft || isBotGroupDraftHydrated(draftScope)) {
+      setDraftHydrated(true);
+      return;
+    }
     const owner = draftOwnerRef.current;
     let cancelled = false;
     void readBotGroupDraft(draftScope).then((restored) => {
-      if (cancelled || !restored || composerDirtyRef.current || !isMobileAuthOwnerCurrent(owner)) return;
-      updateText(restored.text);
-      const nextCaret = restored.text.length;
-      selectionRef.current = { start: nextCaret, end: nextCaret };
-      setCaret(nextCaret);
-      trackedMentions.current = restored.trackedMentions ? [...restored.trackedMentions] : [];
-      updateSelectionQuotes(restored.selectionQuotes ?? [], false);
-      updatePlugin(restored.plugin, false);
-      if (showTopicTitleControlsRef.current) {
-        updateTitle(restored.title ?? '', false);
-        if (hasVisibleTopicDraft(restored)) updateTopicComposerOpen(true);
+      if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
+      if (restored && !composerDirtyRef.current) {
+        applyRestoredComposerDraft(restored);
       }
-      if (allowAlsoSendRef.current) {
-        updateAlsoSendToMain(Boolean(restored.alsoSendToMain), false);
-      }
+      setDraftHydrated(true);
     });
     return () => { cancelled = true; };
   }, [draftScope, initialDraft]);
   useEffect(() => {
+    if (!draftScope) return;
+    const owner = draftOwnerRef.current;
+    return subscribeBotGroupDraft(draftScope, (restored) => {
+      if (
+        !restored
+        || composerDirtyRef.current
+        || sendingRef.current
+        || !isMobileAuthOwnerCurrent(owner)
+        || textRef.current.length > 0
+        || titleRef.current.length > 0
+        || selectionQuotesRef.current.length > 0
+        || Boolean(pluginRef.current)
+      ) {
+        return;
+      }
+      applyRestoredComposerDraft(restored);
+    });
+  }, [draftScope]);
+  useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (!draftScope || !composerDirtyRef.current || sendingRef.current) return;
+      if (!draftScope || !composerDirtyRef.current) return;
       if (!isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
       saveBotGroupComposerDraft(draftScope, buildComposerDraftPatch(), { immediate: true });
     };
@@ -482,7 +517,7 @@ export function BotGroupComposer({
 
   useIncomingShareComposer({
     destination: incomingShareDestination ?? '',
-    ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending,
+    ready: Boolean(incomingShareDestination) && online && !topic && hasMembers && !sending && draftHydrated,
     attachmentsSupported,
     appendText: (incoming) => {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
@@ -564,7 +599,6 @@ export function BotGroupComposer({
     const draftTracked = trackedMentions.current;
     const sendScope = draftScope;
     const sendOwner = draftOwnerRef.current;
-    const sendComposerEpoch = getBotGroupComposerDraftEpoch(sendScope);
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
       members: mentionMembers,
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
@@ -575,6 +609,7 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
+    let sentPlugin = pluginRef.current;
     if (plugin) {
       const owner = getMobileAuthOwner();
       try {
@@ -586,7 +621,8 @@ export function BotGroupComposer({
           setSending(false);
           return;
         }
-        updatePlugin({ ...plugin, reference }, false);
+        sentPlugin = { ...plugin, reference };
+        updatePlugin(sentPlugin, false);
         draftText = groupPluginMessage(draftText, reference);
         if (!canSendDraft(draftText)) {
           sendingRef.current = false;
@@ -600,6 +636,17 @@ export function BotGroupComposer({
         return;
       }
     }
+    const sentAlsoSendToMain = topic && allowAlsoSend && alsoSendToMainRef.current;
+    const submittedDraftPatch: BotGroupComposerDraftPatch = {
+      text: draft,
+      title: showTopicTitleControls ? draftTitle : undefined,
+      trackedMentions: draftTracked,
+      selectionQuotes: draftQuotes,
+      plugin: sentPlugin,
+      alsoSendToMain: sentAlsoSendToMain,
+    };
+    inFlightPluginRef.current = sentPlugin;
+    inFlightAlsoSendRef.current = sentAlsoSendToMain;
     if (!keepEditor) {
       inputRef.current?.blur();
       setFocused(false);
@@ -612,7 +659,14 @@ export function BotGroupComposer({
     const sendEditorEpoch = topicEditorEpochRef.current;
     setCaret(0);
     trackedMentions.current = [];
+    if (sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
+      saveBotGroupComposerDraft(sendScope, { text: '' }, { immediate: true });
+    }
+    composerDirtyRef.current = false;
+    const postClearComposerEpoch = getBotGroupComposerDraftEpoch(sendScope);
     const restoreDraft = () => {
+      inFlightPluginRef.current = undefined;
+      inFlightAlsoSendRef.current = false;
       updateSelectionQuotes(current => [...draftQuotes, ...current], false);
       if (!textRef.current) {
         updateText(draft);
@@ -620,9 +674,13 @@ export function BotGroupComposer({
         if (draftComposerOpen) updateTopicComposerOpen(true);
         trackedMentions.current = draftTracked;
       }
-      if (mountedRef.current && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
-        composerDirtyRef.current = true;
-        saveBotGroupComposerDraft(sendScope, buildComposerDraftPatch(), { immediate: true });
+      if (sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
+        if (mountedRef.current) {
+          composerDirtyRef.current = true;
+          saveBotGroupComposerDraft(sendScope, buildComposerDraftPatch(), { immediate: true });
+        } else {
+          restoreBotGroupComposerDraftIfUnchanged(sendScope, submittedDraftPatch, postClearComposerEpoch);
+        }
       }
     };
     let release: (() => void) | null = null;
@@ -700,17 +758,11 @@ export function BotGroupComposer({
       });
       if (handoff && !handoffCommitted) commitHandoff();
       attemptRef.current = null;
-      updatePlugin(undefined, false);
-      updateAlsoSendToMain(false, false);
+      inFlightPluginRef.current = undefined;
+      inFlightAlsoSendRef.current = false;
+      if (pluginRef.current === sentPlugin) updatePlugin(undefined, false);
+      if (sentAlsoSendToMain && alsoSendToMainRef.current) updateAlsoSendToMain(false, false);
       tray.clearSent(attachmentIds);
-      if (sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
-        if (mountedRef.current) {
-          composerDirtyRef.current = true;
-          saveBotGroupComposerDraft(sendScope, buildComposerDraftPatch(), { immediate: true });
-        } else {
-          clearBotGroupComposerDraftIfUnchanged(sendScope, sendComposerEpoch);
-        }
-      }
       if (!showTopicTitleControls && !keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
         inputRef.current?.blur();
         setFocused(false);
@@ -719,6 +771,8 @@ export function BotGroupComposer({
     } catch {
       restoreDraft();
     } finally {
+      inFlightPluginRef.current = undefined;
+      inFlightAlsoSendRef.current = false;
       if (handoff && !handoffCommitted) {
         handoff.release(false);
       }
