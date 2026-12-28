@@ -1279,6 +1279,11 @@ export function createInputQueue(deps) {
             return live?.instanceId && typeof generation === 'number' && live.isTurnRunning?.() === true
               ? { instanceId: live.instanceId, generation } : null;
           },
+          readLiveText(id, inputId) {
+            const event = executor.liveTextSnapshot(id)?.event;
+            const scoped = inputId === undefined || event?.agentMeta?.pluginProgressInputId === inputId;
+            return scoped ? event?.data?.text ?? null : null;
+          },
           enqueue: (id, item, handoff) => withInputAttempt(() => api.enqueue(id, item, handoff)),
           drainHistory: id => executor.drainHistory(id),
           abort: (id, guard) => {

@@ -82,6 +82,7 @@ interface PluginQueueOwner {
   command(id: string, work: () => Promise<void>): Promise<unknown>;
   withSessionLock(id: string, work: () => Promise<void>): Promise<void>;
   readExecution(id: string): SessionExecutionIdentity | null;
+  readLiveText?(id: string, inputId?: string): string | null;
   enqueue(id: string, item: TaskInput, handoff: TaskHandoff): Promise<{ ok?: boolean; message?: string; errorCode?: string; wakeKind?: string }>;
   abort(id: string, guard: () => void): Promise<void>;
   flush(id: string): Promise<void>;
@@ -173,6 +174,16 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
       const active = execution ? coordinator.getActiveInputClientIds(id, execution.generation) : [];
       return { execution, pending, active };
     },
+    ...(owner.readLiveText ? {
+      readLivePreview(id: string, inputId?: string): { execution: SessionExecutionIdentity | null; text: string | null } | null {
+        if (!owner.current()) return null;
+        const execution = owner.readExecution(id);
+        if (!execution) return null;
+        const text = owner.readLiveText!(id, inputId);
+        if (!owner.current()) return null;
+        return { execution, text: text || null };
+      },
+    } : {}),
     async inspect(id: string) {
       check();
       await owner.command(id, async () => { check(); });
