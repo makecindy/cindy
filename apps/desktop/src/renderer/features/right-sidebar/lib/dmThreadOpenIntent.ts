@@ -8,7 +8,7 @@ export function supersedeDmThreadOpen(): void {
   revision += 1;
 }
 
-export function supersedeDmThreadOpenFor(threadSessionId: string | undefined): void {
+export function supersedeDmThreadOpenFor(threadSessionId: string | null | undefined): void {
   if (threadSessionId && threadSessionId === pendingThreadSessionId) supersedeDmThreadOpen();
 }
 
