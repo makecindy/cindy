@@ -355,4 +355,107 @@ describe('FileBodyView external change guard for manual saves', () => {
     expect(disk.get(diskKey(WORKDIR, SYMLINK_FILE))?.content).toBe('export const z = 3;\n');
     expect(bodyHandleRef?.isDirty()).toBe(true);
   });
+
+  it('does not warn when a watcher reread returns the editor own in-flight manual write before receipt', async () => {
+    let resolveWrite!: (value: { ok: true; size: number; mtimeMs: number; resolvedPath: string }) => void;
+    writeFile.mockImplementationOnce(({ workdir, relPath, content }: {
+      workdir: string;
+      relPath: string;
+      content: string;
+    }) => {
+      disk.set(diskKey(workdir, relPath), { content, resolvedPath: relPath });
+      return new Promise((resolve) => {
+        resolveWrite = resolve;
+      });
+    });
+
+    render(<FileEditorHarness relPath={CODE_FILE} />);
+    const editor = await getEditor();
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('const v = 1;\n'));
+
+    await append(editor, 'const mine = true;\n');
+    await pressSave();
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      emitFileChange(WORKDIR, CODE_FILE);
+    });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      resolveWrite({ ok: true, size: 32, mtimeMs: Date.now(), resolvedPath: CODE_FILE });
+    });
+    await waitFor(() => expect(bodyHandleRef?.isDirty()).toBe(false));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(disk.get(diskKey(WORKDIR, CODE_FILE))?.content).toBe('const v = 1;\nconst mine = true;\n');
+  });
+
+  it('does not show autosave paused when a watcher reread returns Markdown own in-flight autosave before receipt', async () => {
+    let resolveWrite!: (value: { ok: true; size: number; mtimeMs: number; resolvedPath: string }) => void;
+    writeFile.mockImplementationOnce(({ workdir, relPath, content }: {
+      workdir: string;
+      relPath: string;
+      content: string;
+    }) => {
+      disk.set(diskKey(workdir, relPath), { content, resolvedPath: relPath });
+      return new Promise((resolve) => {
+        resolveWrite = resolve;
+      });
+    });
+
+    render(<FileEditorHarness relPath={MD_FILE} />);
+    const editor = await getEditor();
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('# Notes\ninitial'));
+
+    await append(editor, ' draft');
+    await advance(AUTOSAVE_DELAY_MS + 100);
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      emitFileChange(WORKDIR, MD_FILE);
+    });
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      resolveWrite({ ok: true, size: 21, mtimeMs: Date.now(), resolvedPath: MD_FILE });
+    });
+    await waitFor(() => expect(bodyHandleRef?.isDirty()).toBe(false));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('still warns when a genuine external edit differs from the editor in-flight write', async () => {
+    let resolveWrite!: (value: { ok: true; size: number; mtimeMs: number; resolvedPath: string }) => void;
+    writeFile.mockImplementationOnce(({ workdir, relPath, content }: {
+      workdir: string;
+      relPath: string;
+      content: string;
+    }) => {
+      disk.set(diskKey(workdir, relPath), { content, resolvedPath: relPath });
+      return new Promise((resolve) => {
+        resolveWrite = resolve;
+      });
+    });
+
+    render(<FileEditorHarness relPath={CODE_FILE} />);
+    const editor = await getEditor();
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('const v = 1;\n'));
+
+    await append(editor, 'const mine = true;\n');
+    await pressSave();
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+
+    disk.set(diskKey(WORKDIR, CODE_FILE), { content: 'const external = 99;\n', resolvedPath: CODE_FILE });
+    await act(async () => {
+      emitFileChange(WORKDIR, CODE_FILE);
+    });
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('The file changed on disk'));
+
+    await act(async () => {
+      resolveWrite({ ok: true, size: 32, mtimeMs: Date.now(), resolvedPath: CODE_FILE });
+    });
+  });
 });

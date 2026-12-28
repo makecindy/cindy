@@ -201,6 +201,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const latestResolvedPathRef = useRef<string | undefined>(undefined);
   const confirmedExternalContentRef = useRef<string | null>(null);
   const externalWarningActiveRef = useRef(false);
+  const inFlightWriteContentRef = useRef<string | null>(null);
 
   const setBaseline = useCallback((raw: string, resolvedPath?: string) => {
     initialResolvedPathRef.current = resolvedPath;
@@ -218,6 +219,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     savingRef.current = false;
     confirmedExternalContentRef.current = null;
     externalWarningActiveRef.current = false;
+    inFlightWriteContentRef.current = null;
     setSaving(false);
     return () => { saveTargetRef.current = {}; };
   }, [workdir, remoteHostId, deviceId, relPath]);
@@ -293,6 +295,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setSaveError(null);
     confirmedExternalContentRef.current = null;
     externalWarningActiveRef.current = false;
+    inFlightWriteContentRef.current = null;
     autosave.cancel();
     setBarVisible(false);
     setSearchQuery('');
@@ -455,16 +458,23 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (content.kind !== 'text' || !relPath || content.relPath !== relPath) return;
     if (lastInitRelPathRef.current !== relPath) return;
     const diskNormalized = normalizeBaseline(content.content);
+    const targetChanged =
+      initialResolvedPathRef.current !== undefined &&
+      content.resolvedPath !== undefined &&
+      initialResolvedPathRef.current !== content.resolvedPath;
+    if (
+      !targetChanged &&
+      inFlightWriteContentRef.current !== null &&
+      diskNormalized === inFlightWriteContentRef.current
+    ) {
+      return;
+    }
     if (
       confirmedExternalContentRef.current !== null &&
       confirmedExternalContentRef.current !== diskNormalized
     ) {
       confirmedExternalContentRef.current = null;
     }
-    const targetChanged =
-      initialResolvedPathRef.current !== undefined &&
-      content.resolvedPath !== undefined &&
-      initialResolvedPathRef.current !== content.resolvedPath;
     const externalChanged = diskNormalized !== initialContentNormalizedRef.current;
     if (!targetChanged && !externalChanged) {
       confirmedExternalContentRef.current = null;
@@ -555,10 +565,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
+    const nextNormalized = normalizeBaseline(next);
     const isCurrent = () => saveTargetRef.current === target;
     const expectedResolvedPath = initialResolvedPathRef.current;
     setSaving(true);
     savingRef.current = true;
+    inFlightWriteContentRef.current = nextNormalized;
     externalWarningActiveRef.current = false;
     setSaveError(null);
     const run = (async () => {
@@ -612,6 +624,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         return false;
       } finally {
         if (isCurrent()) {
+          if (inFlightWriteContentRef.current === nextNormalized) {
+            inFlightWriteContentRef.current = null;
+          }
           setDirty(hasUnsavedEdits());
           setSaving(false);
           savingRef.current = false;
