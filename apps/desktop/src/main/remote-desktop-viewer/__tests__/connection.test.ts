@@ -336,9 +336,19 @@ describe('standalone remote viewer authority', () => {
     first.connection.deactivate();
     second.connection.deactivate();
   });
+  const versionScenarios = [
+    { name: 'converged', changed: 'both', poll: true, copy: 'local' },
+    { name: 'converged reverse', changed: 'both', poll: true, copy: 'remote' },
+    { name: 'before poll', changed: 'both', poll: false, copy: 'local' },
+    { name: 'background viewer', changed: 'both', poll: true, copy: 'local' },
+    { name: 'matching versions', changed: 'none', poll: false, copy: 'echo' },
+    { name: 'only local changed', changed: 'local', poll: false, copy: 'remote' },
+    { name: 'only remote changed', changed: 'remote', poll: false, copy: 'local' },
+  ];
   it.each([
     'inline', 'chunked', 'large', 'remove formatting', 'during write', 'reverse', 'failed', 'other device',
     'file paste', 'file copy', 'file download', 'file miss',
+    ...versionScenarios.map(item => item.name),
   ])(
     'keeps an automatic Mac sync distinct from a new copy across monitor windows: %s',
     async scenario => {
@@ -392,6 +402,40 @@ describe('standalone remote viewer authority', () => {
         expect(write).toHaveBeenCalledTimes(writes);
       };
       await expectNoExtraWrite(second.connection);
+      const versions = versionScenarios.find(item => item.name === scenario);
+      if (versions) {
+        const next = JSON.stringify({ text: 'two' });
+        if (versions.changed === 'both' || versions.changed === 'local') {
+          local = next;
+          localVersion = '4';
+        }
+        if (versions.changed === 'both' || versions.changed === 'remote') {
+          remote = next;
+          remoteVersion = '4';
+        }
+        if (versions.poll) await expectNoExtraWrite(second.connection);
+        const active = scenario === 'background viewer' ? first : syncFixture(() => true, viewers);
+        if (active !== first) {
+          Object.assign(active.clipboard, first.clipboard);
+          active.request.mockImplementation(first.request.getMockImplementation()!);
+          await active.connection.safety(await active.control());
+        }
+        if (versions.copy === 'local') {
+          local = rich;
+          localVersion = '5';
+        } else {
+          remote = versions.changed === 'local' ? rich : plain;
+          remoteVersion = '5';
+        }
+        await active.connection.focusChanged();
+        expect(send).toHaveBeenCalledTimes(versions.copy === 'local' ? 2 : 1);
+        expect(write).toHaveBeenCalledTimes(versions.copy === 'remote' ? 1 : 0);
+        if (versions.copy === 'remote') expect(write).toHaveBeenCalledWith(remote, '4', expect.any(Function));
+        if (active !== first) active.connection.deactivate();
+        first.connection.deactivate();
+        second.connection.deactivate();
+        return;
+      }
       if (scenario.startsWith('file ')) {
         const action = scenario === 'file copy' ? 'copy' : scenario === 'file download' ? 'download' : 'paste';
         const success = scenario !== 'file miss';

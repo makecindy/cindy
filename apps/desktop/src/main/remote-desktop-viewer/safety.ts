@@ -91,13 +91,28 @@ export class ViewerSafety {
   recordMacPaste(json: string): void {
     const { local, remote } = this.baseline;
     this.baseline = { local, remote, ...clipboardWriteDigests(json, clipboardDigest, 'darwin') };
-    this.shareClipboardWrite('manual');
+    this.shareClipboardBaseline('manual');
   }
-  private shareClipboardWrite(source: 'manual' | 'sync'): void {
+  private shareClipboardBaseline(source: 'manual' | 'sync'): void {
     for (const peer of this.clipboardPeers()) {
       const { local, remote } = source === 'sync' ? this.baseline : peer.baseline;
       peer.baseline = { ...this.baseline, local, remote };
     }
+  }
+  private inheritClipboardDigests(): void {
+    const baseline = this.baseline;
+    const peers = this.clipboardPeers().map(peer => peer.baseline);
+    const match = peers.find(peer =>
+      !peer.initial && peer.local === baseline.local && peer.remote === baseline.remote &&
+      peer.localDigest && peer.remoteDigest,
+    );
+    const local = match ?? peers.find(peer => peer.local === baseline.local && peer.localDigest);
+    const remote = match ?? peers.find(peer => peer.remote === baseline.remote && peer.remoteDigest);
+    if (local) baseline.localDigest = local.localDigest;
+    if (remote) baseline.remoteDigest = remote.remoteDigest;
+    baseline.remoteEchoDigest = local?.remoteEchoDigest;
+    if (match) baseline.initial = false;
+    else if (local || remote) baseline.initial = 'partial';
   }
   snapshot(): RemoteViewerSafety {
     return {
@@ -227,14 +242,6 @@ export class ViewerSafety {
     )
       return this.snapshot();
     const baseline = this.baseline;
-    if (!baseline.local && !baseline.remoteDigest) {
-      const previous = this.clipboardPeers().find(peer => peer.baseline.remoteDigest)?.baseline;
-      if (previous) {
-        baseline.localDigest = previous.localDigest;
-        baseline.remoteDigest = previous.remoteDigest;
-        baseline.remoteEchoDigest = previous.remoteEchoDigest;
-      }
-    }
     const current = () => baseline === this.baseline && valid() && options.clipboardCurrent();
     const clipboardCheck = () => {
       if (!current()) throw new Error('DESKTOP_STOPPED');
@@ -264,7 +271,9 @@ export class ViewerSafety {
           if (!valid()) return;
           const committed = stage === 'phone-to-computer-complete' ||
             stage === 'computer-to-phone-complete' || stage === 'content-cleared';
-          if (committed && current()) this.shareClipboardWrite('sync');
+          const converged = stage === 'unchanged-content' && baseline.localDigest &&
+            baseline.localDigest === baseline.remoteDigest;
+          if ((committed || converged) && current()) this.shareClipboardBaseline('sync');
           if (stage === 'content-skipped' && code === 'CLIPBOARD_TOO_LONG') {
             this.notices.set('clipboardSync', 'clipboardSyncTooLarge');
           } else if (stage === 'permission-denied') {
@@ -294,6 +303,7 @@ export class ViewerSafety {
     try {
       await engine.tick(options.intent);
       if (current()) {
+        if (!previousLocal && !options.intent && baseline.initial) this.inheritClipboardDigests();
         this.clearClipboardErrorNotice();
         this.failures = 0;
       }

@@ -108,7 +108,7 @@ export interface ClipboardSyncBaseline {
   localDenied?: boolean;
   localConcealed?: boolean;
   syncedCopy?: { side: "local" | "remote"; lease: string };
-  initial?: boolean;
+  initial?: boolean | "partial";
 }
 
 export function clipboardWriteDigests(
@@ -410,7 +410,7 @@ export class ClipboardSync {
       const initialPaste =
         intent === "paste" &&
         (!this.baseline.local ||
-          (this.baseline.initial === true && !remoteChanged));
+          (!!this.baseline.initial && !remoteChanged));
       const retryDeniedPaste =
         intent === "paste" && this.baseline.localDenied === true;
       const concealedPaste =
@@ -437,13 +437,14 @@ export class ClipboardSync {
         };
       let localContent: { json: string; digest: string } | undefined;
       let remoteContent: { json: string; digest: string } | undefined;
+      const partial = this.baseline.initial === "partial";
       const isLocalUnchanged = (
         content: { json: string; digest: string } | undefined,
       ) =>
         Boolean(
           !initialPaste &&
             content &&
-            (content.digest === this.baseline.localDigest ||
+            ((!partial && content.digest === this.baseline.localDigest) ||
               isNormalizedEcho(content.json, this.baseline.localWritten)),
         );
       const isRemoteUnchanged = (
@@ -451,7 +452,7 @@ export class ClipboardSync {
       ) =>
         Boolean(
           content &&
-            (content.digest === this.baseline.remoteDigest ||
+            ((!partial && content.digest === this.baseline.remoteDigest) ||
               content.digest === this.baseline.remoteEchoDigest ||
               isNormalizedEcho(content.json, this.baseline.remoteWritten)),
         );
