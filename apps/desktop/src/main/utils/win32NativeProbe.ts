@@ -6,6 +6,7 @@ import { createLogger } from '../logger.js';
 import { describeErrorChain } from './errorChain.js';
 
 export const FILETIME_TO_DOTNET_TICKS_OFFSET = 504_911_232_000_000_000n;
+const WIN32_FILETIME_UNIX_EPOCH = 116_444_736_000_000_000n;
 export const TH32CS_SNAPPROCESS = 0x00000002;
 export const PROCESS_TERMINATE = 0x0001;
 export const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -16,7 +17,19 @@ export const MAX_PATH_CHARS = 260;
 
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_NO_MORE_FILES = 18;
+const ERROR_NOT_SUPPORTED = 50;
 const ERROR_INVALID_PARAMETER = 87;
+const ERROR_INSUFFICIENT_BUFFER = 122;
+const ERROR_NO_DATA = 232;
+const AF_INET = 2;
+const AF_INET6 = 23;
+const TCP_TABLE_OWNER_PID_LISTENER = 3;
+const MIB_TCP_STATE_LISTEN = 2;
+const TCP4_ROW_BYTES = 24;
+const TCP6_ROW_BYTES = 56;
+const INITIAL_TCP_TABLE_BYTES = 64 * 1024;
+const MAX_TCP_TABLE_BYTES = 16 * 1024 * 1024;
+const MAX_TCP_TABLE_GROW_ATTEMPTS = 4;
 const WAIT_OBJECT_0 = 0x00000000;
 const WAIT_TIMEOUT = 0x00000102;
 const DEFAULT_PINNED_EXIT_WAIT_MS = 1000;
@@ -183,6 +196,23 @@ export type Win32NativeProcessIdentityResult =
   | { status: 'missing' }
   | { status: 'fallback' };
 
+export type Win32NativeProcessLaunchInfoResult =
+  | {
+      status: 'ok';
+      createdAtMs: number;
+      executablePath: string;
+      commandLine: string;
+      sessionId: number;
+      currentSessionId: number;
+    }
+  | { status: 'missing' }
+  | { status: 'fallback' };
+
+export type Win32NativeProcessCreationTimeResult =
+  | { status: 'ok'; createdAtMs: number }
+  | { status: 'missing' }
+  | { status: 'fallback' };
+
 export interface Win32PinnedProcessIdentity {
   start: string;
   executable: string;
@@ -200,7 +230,10 @@ export type Win32NativePinnedKillResult =
 export interface Win32NativeProbe {
   listLogicalDriveRoots(): string[] | null;
   listProcesses(options?: ListWin32ProcessesOptions): Win32NativeProcessInfo[] | null;
+  listLoopbackTcpListenerPids(port: number): number[] | null;
   readProcessIdentity(pid: number): Win32NativeProcessIdentityResult;
+  readProcessLaunchInfo(pid: number): Win32NativeProcessLaunchInfoResult;
+  readProcessCreationTimeMs(pid: number): Win32NativeProcessCreationTimeResult;
   terminatePinnedProcessTree(
     pid: number,
     expected: Win32PinnedProcessIdentity,
@@ -221,6 +254,8 @@ interface LoadedWin32Api {
   setLastError: Win32NativeCall;
   getProcessTimes: Win32NativeCall;
   queryFullProcessImageNameW: Win32NativeCall;
+  processIdToSessionId: Win32NativeCall | null;
+  getExtendedTcpTable: Win32NativeCall | null;
   getProcessMemoryInfo: Win32NativeCall | null;
   ntQueryInformationProcess: Win32NativeCall | null;
   ntQueryInformationProcessError: string | null;
@@ -337,6 +372,71 @@ export function normalizeWin32ExecutablePath(executable: string): string {
 export function fileTimeToDotNetTicks(fileTime: bigint): string | null {
   if (fileTime <= 0n) return null;
   return (fileTime + FILETIME_TO_DOTNET_TICKS_OFFSET).toString();
+}
+
+export function fileTimeToUnixMs(fileTime: bigint): number | null {
+  if (fileTime <= WIN32_FILETIME_UNIX_EPOCH) return null;
+  const ms = (fileTime - WIN32_FILETIME_UNIX_EPOCH) / 10_000n;
+  if (ms <= 0n || ms > MAX_SAFE_BIGINT) return null;
+  return Number(ms);
+}
+
+function decodeNetworkPort(rawPortDword: number): number {
+  const low = rawPortDword & 0xffff;
+  return ((low & 0xff) << 8) | ((low >> 8) & 0xff);
+}
+
+export function parseWin32Tcp4LoopbackListenerPids(
+  buffer: Buffer,
+  targetPort: number,
+): number[] | null {
+  if (buffer.length < 4) return null;
+  const count = buffer.readUInt32LE(0);
+  if (4 + count * TCP4_ROW_BYTES > buffer.length) return null;
+  const pids = new Set<number>();
+  for (let i = 0; i < count; i += 1) {
+    const offset = 4 + i * TCP4_ROW_BYTES;
+    if (buffer.readUInt32LE(offset) !== MIB_TCP_STATE_LISTEN) continue;
+    if (decodeNetworkPort(buffer.readUInt32LE(offset + 8)) !== targetPort) continue;
+    const b0 = buffer[offset + 4];
+    const b1 = buffer[offset + 5];
+    const b2 = buffer[offset + 6];
+    const b3 = buffer[offset + 7];
+    const isLoopbackOrAny =
+      (b0 === 127 && b1 === 0 && b2 === 0 && b3 === 1) ||
+      (b0 === 0 && b1 === 0 && b2 === 0 && b3 === 0);
+    if (!isLoopbackOrAny) continue;
+    const pid = buffer.readUInt32LE(offset + 20);
+    if (pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
+export function parseWin32Tcp6LoopbackListenerPids(
+  buffer: Buffer,
+  targetPort: number,
+): number[] | null {
+  if (buffer.length < 4) return null;
+  const count = buffer.readUInt32LE(0);
+  if (4 + count * TCP6_ROW_BYTES > buffer.length) return null;
+  const pids = new Set<number>();
+  for (let i = 0; i < count; i += 1) {
+    const offset = 4 + i * TCP6_ROW_BYTES;
+    if (buffer.readUInt32LE(offset + 48) !== MIB_TCP_STATE_LISTEN) continue;
+    if (decodeNetworkPort(buffer.readUInt32LE(offset + 20)) !== targetPort) continue;
+    let prefixZero = true;
+    for (let j = 0; j < 15; j += 1) {
+      if (buffer[offset + j] !== 0) {
+        prefixZero = false;
+        break;
+      }
+    }
+    const lastByte = buffer[offset + 15];
+    if (!prefixZero || (lastByte !== 0 && lastByte !== 1)) continue;
+    const pid = buffer.readUInt32LE(offset + 52);
+    if (pid > 0) pids.add(pid);
+  }
+  return [...pids];
 }
 
 export function readUtf16ZeroTerminated(buffer: Buffer, offset: number, maxBytes: number): string {
@@ -461,6 +561,20 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     waitForSingleObject = null;
     waitForSingleObjectError = describeSafeWin32Error(err);
   }
+  let processIdToSessionId: Win32NativeCall | null = null;
+  try {
+    processIdToSessionId = kernel32.func('int ProcessIdToSessionId(uint32_t, void *)');
+  } catch {
+    processIdToSessionId = null;
+  }
+  let getExtendedTcpTable: Win32NativeCall | null = null;
+  try {
+    getExtendedTcpTable = ffi
+      .load('iphlpapi.dll')
+      .func('uint32_t GetExtendedTcpTable(void *, void *, int, uint32_t, uint32_t, uint32_t)');
+  } catch {
+    getExtendedTcpTable = null;
+  }
   return {
     pointerSize,
     layouts: getWin32StructLayouts(pointerSize),
@@ -480,6 +594,8 @@ function bindWin32Api(ffi: Win32KoffiBinding): LoadedWin32Api {
     queryFullProcessImageNameW: kernel32.func(
       'int QueryFullProcessImageNameW(intptr_t, uint32_t, void *, void *)',
     ),
+    processIdToSessionId,
+    getExtendedTcpTable,
     getProcessMemoryInfo,
     ntQueryInformationProcess,
     ntQueryInformationProcessError,
@@ -1143,6 +1259,168 @@ export function createWin32NativeProbe(
       }
     },
 
+    listLoopbackTcpListenerPids(port: number): number[] | null {
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) return [];
+      const native = getApi();
+      if (!native || !native.getExtendedTcpTable) return null;
+      const getTable = native.getExtendedTcpTable;
+      const readFamily = (
+        af: number,
+        parser: (buffer: Buffer, targetPort: number) => number[] | null,
+        allowUnsupported: boolean,
+      ): number[] | null => {
+        const sizeBuf = Buffer.alloc(4);
+        let buffer = Buffer.alloc(INITIAL_TCP_TABLE_BYTES);
+        for (let attempt = 0; attempt <= MAX_TCP_TABLE_GROW_ATTEMPTS; attempt += 1) {
+          sizeBuf.writeUInt32LE(buffer.length, 0);
+          const rc =
+            Number(getTable(buffer, sizeBuf, 0, af, TCP_TABLE_OWNER_PID_LISTENER, 0)) >>> 0;
+          if (rc === 0) {
+            return parser(buffer, port);
+          }
+          if (rc === ERROR_INSUFFICIENT_BUFFER) {
+            const needed = sizeBuf.readUInt32LE(0);
+            if (needed <= buffer.length || needed > MAX_TCP_TABLE_BYTES) return null;
+            buffer = Buffer.alloc(Math.min(MAX_TCP_TABLE_BYTES, needed + 4096));
+            continue;
+          }
+          if (allowUnsupported && (rc === ERROR_NOT_SUPPORTED || rc === ERROR_NO_DATA)) {
+            return [];
+          }
+          return null;
+        }
+        return null;
+      };
+      try {
+        const ipv4Pids = readFamily(AF_INET, parseWin32Tcp4LoopbackListenerPids, false);
+        if (ipv4Pids === null) return null;
+        const ipv6Pids = readFamily(AF_INET6, parseWin32Tcp6LoopbackListenerPids, true);
+        if (ipv6Pids === null) return null;
+        return [...new Set([...ipv4Pids, ...ipv6Pids])];
+      } catch (err) {
+        log.warn('win32 native tcp listener table read failed', {
+          port,
+          error: describeSafeWin32Error(err),
+        });
+        return null;
+      }
+    },
+
+    readProcessLaunchInfo(pid: number): Win32NativeProcessLaunchInfoResult {
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) {
+        return { status: 'missing' };
+      }
+      const native = getApi();
+      if (!native || !native.waitForSingleObject || !native.processIdToSessionId) {
+        return { status: 'fallback' };
+      }
+      const cleanup = createHandleCleanupCollector();
+      try {
+        const currentSessionBuf = Buffer.alloc(4);
+        if (Number(native.processIdToSessionId(process.pid, currentSessionBuf)) === 0) {
+          return { status: 'fallback' };
+        }
+        const currentSessionId = currentSessionBuf.readUInt32LE(0);
+
+        native.setLastError(0);
+        const handle = native.openProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        if (isInvalidHandle(handle)) {
+          return Number(native.getLastError()) === ERROR_INVALID_PARAMETER
+            ? { status: 'missing' }
+            : { status: 'fallback' };
+        }
+        try {
+          const identity = readPinnedHandleIdentity(native, handle, createIdentityScratch());
+          if (identity.status === 'missing') return { status: 'missing' };
+          if (identity.status === 'fallback') return { status: 'fallback' };
+
+          const targetSessionBuf = Buffer.alloc(4);
+          if (Number(native.processIdToSessionId(pid, targetSessionBuf)) === 0) {
+            return checkHandleAlive(native, handle) === 'exited'
+              ? { status: 'missing' }
+              : { status: 'fallback' };
+          }
+          const postAlive = checkHandleAlive(native, handle);
+          if (postAlive === 'exited') return { status: 'missing' };
+          if (postAlive === 'failed') return { status: 'fallback' };
+
+          const createdAtMs = fileTimeToUnixMs(identity.creationFileTime);
+          if (createdAtMs === null) return { status: 'fallback' };
+          return {
+            status: 'ok',
+            createdAtMs,
+            executablePath: identity.executablePath,
+            commandLine: identity.commandLine,
+            sessionId: targetSessionBuf.readUInt32LE(0),
+            currentSessionId,
+          };
+        } finally {
+          closeHandleTracked(native, handle, cleanup);
+        }
+      } catch (err) {
+        log.warn('win32 native process launch info read failed', {
+          pid,
+          error: describeSafeWin32Error(err),
+        });
+        return { status: 'fallback' };
+      } finally {
+        reportHandleCleanupIssues(log, 'readProcessLaunchInfo', pid, cleanup);
+      }
+    },
+
+    readProcessCreationTimeMs(pid: number): Win32NativeProcessCreationTimeResult {
+      if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_WINDOWS_PID) {
+        return { status: 'missing' };
+      }
+      const native = getApi();
+      if (!native || !native.waitForSingleObject) return { status: 'fallback' };
+      const cleanup = createHandleCleanupCollector();
+      try {
+        native.setLastError(0);
+        const handle = native.openProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        if (isInvalidHandle(handle)) {
+          return Number(native.getLastError()) === ERROR_INVALID_PARAMETER
+            ? { status: 'missing' }
+            : { status: 'fallback' };
+        }
+        try {
+          const preAlive = checkHandleAlive(native, handle);
+          if (preAlive === 'exited') return { status: 'missing' };
+          if (preAlive === 'failed') return { status: 'fallback' };
+
+          const creationTime = Buffer.alloc(8);
+          const exitTime = Buffer.alloc(8);
+          const kernelTime = Buffer.alloc(8);
+          const userTime = Buffer.alloc(8);
+          if (
+            Number(
+              native.getProcessTimes(handle, creationTime, exitTime, kernelTime, userTime),
+            ) === 0
+          ) {
+            return { status: 'fallback' };
+          }
+          const postAlive = checkHandleAlive(native, handle);
+          if (postAlive === 'exited') return { status: 'missing' };
+          if (postAlive === 'failed') return { status: 'fallback' };
+
+          const createdAtMs = fileTimeToUnixMs(creationTime.readBigUInt64LE(0));
+          return createdAtMs === null
+            ? { status: 'fallback' }
+            : { status: 'ok', createdAtMs };
+        } finally {
+          closeHandleTracked(native, handle, cleanup);
+        }
+      } catch (err) {
+        log.warn('win32 native process creation time read failed', {
+          pid,
+          error: describeSafeWin32Error(err),
+        });
+        return { status: 'fallback' };
+      } finally {
+        reportHandleCleanupIssues(log, 'readProcessCreationTimeMs', pid, cleanup);
+      }
+    },
+
     terminatePinnedProcessTree(
       pid: number,
       expected: Win32PinnedProcessIdentity,
@@ -1391,8 +1669,22 @@ export function listWin32ProcessesNative(
   return defaultWin32NativeProbe.listProcesses(options);
 }
 
+export function listWin32LoopbackTcpListenerPidsNative(port: number): number[] | null {
+  return defaultWin32NativeProbe.listLoopbackTcpListenerPids(port);
+}
+
 export function readWin32ProcessIdentityNative(pid: number): Win32NativeProcessIdentityResult {
   return defaultWin32NativeProbe.readProcessIdentity(pid);
+}
+
+export function readWin32ProcessLaunchInfoNative(pid: number): Win32NativeProcessLaunchInfoResult {
+  return defaultWin32NativeProbe.readProcessLaunchInfo(pid);
+}
+
+export function readWin32ProcessCreationTimeMsNative(
+  pid: number,
+): Win32NativeProcessCreationTimeResult {
+  return defaultWin32NativeProbe.readProcessCreationTimeMs(pid);
 }
 
 export function terminateWin32PinnedProcessTreeNative(

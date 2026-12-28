@@ -259,6 +259,84 @@ describe('Windows Chrome handoff routes', () => {
     expect(terminateManagedPortOwner).not.toHaveBeenCalled();
     expect(closeAdoptedBrowser).not.toHaveBeenCalled();
   });
+
+  it('rejects actions fail-closed on transient 503 verification timeout without revoking the active route', async () => {
+    let mode: 'ok' | 'timeout' | 'lost' = 'ok';
+    const current = fakeRuntime();
+    const call = vi.fn(async (request: BrowserControlRequest): Promise<BrowserControlResult> => {
+      if (mode === 'timeout' && request.action !== 'stop') {
+        return {
+          ok: false,
+          action: request.action,
+          status: 503,
+          errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+          message: 'Chrome CDP listener ownership verification did not complete in time.',
+        };
+      }
+      if (mode === 'lost' && request.action !== 'stop') {
+        return {
+          ok: false,
+          action: request.action,
+          status: 409,
+          errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+          message: 'Chrome CDP listener ownership could not be verified.',
+        };
+      }
+      return await current.call(request);
+    });
+    const terminateManagedPortOwner = vi.fn(async () => true);
+    const closeAdoptedBrowser = vi.fn(async () => true);
+    const backend = new ExternalChromeBackend({ call }, fakeLogger(), {
+      createRuntime: () => ({ call }),
+      isBrowserGone: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false),
+      managedUserDataDir: '/isolated/browser/profile',
+      terminateManagedPortOwner,
+      closeAdoptedBrowser,
+    });
+
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'direct' });
+
+    mode = 'timeout';
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({
+      ok: false,
+      action: 'tabs',
+      status: 503,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    await expect(backend.call({ action: 'status' })).resolves.toMatchObject({
+      ok: false,
+      action: 'status',
+      status: 503,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({
+      ok: false,
+      action: 'start',
+      status: 503,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(backend.getEffectiveProxy()).toMatchObject({ mode: 'direct' });
+
+    mode = 'ok';
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({ ok: true });
+    await expect(backend.call({ action: 'start' })).resolves.toMatchObject({ ok: true });
+
+    mode = 'lost';
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({
+      ok: false,
+      status: 409,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    mode = 'ok';
+    await expect(backend.call({ action: 'tabs' })).resolves.toMatchObject({
+      ok: false,
+      status: 409,
+      errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    });
+    expect(closeAdoptedBrowser).not.toHaveBeenCalled();
+    expect(terminateManagedPortOwner).not.toHaveBeenCalled();
+  });
 });
 
 describe('ExternalChromeBackend proxy lifecycle', () => {

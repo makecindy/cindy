@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer, type AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createWindowsDriveRootLister } from '../../fsBrowse/windowsDrives.js';
@@ -11,16 +12,22 @@ import {
   extractUnicodeStringFromBuffer,
   FILETIME_TO_DOTNET_TICKS_OFFSET,
   fileTimeToDotNetTicks,
+  fileTimeToUnixMs,
   formatWin32ProcessTableForAgentScan,
   getWin32StructLayouts,
   listWin32LogicalDriveRoots,
+  listWin32LoopbackTcpListenerPidsNative,
   listWin32ProcessesNative,
   normalizeWin32ExecutablePath,
+  parseWin32Tcp4LoopbackListenerPids,
+  parseWin32Tcp6LoopbackListenerPids,
   PROCESS_BASIC_INFORMATION,
   PROCESS_QUERY_LIMITED_INFORMATION,
   PROCESS_TERMINATE,
   readUtf16ZeroTerminated,
+  readWin32ProcessCreationTimeMsNative,
   readWin32ProcessIdentityNative,
+  readWin32ProcessLaunchInfoNative,
   redactDiagnosticPaths,
   SYNCHRONIZE,
   terminateWin32PinnedProcessTreeNative,
@@ -40,6 +47,60 @@ describe('win32NativeProbe pure helpers', () => {
     expect(fileTimeToDotNetTicks(0n)).toBeNull();
     expect(fileTimeToDotNetTicks(-1n)).toBeNull();
     expect(fileTimeToDotNetTicks(123n)).toBe((FILETIME_TO_DOTNET_TICKS_OFFSET + 123n).toString());
+    expect(fileTimeToUnixMs(0n)).toBeNull();
+    expect(fileTimeToUnixMs(116_444_736_000_000_000n)).toBeNull();
+    expect(fileTimeToUnixMs(116_444_736_001_234_567n)).toBe(123);
+  });
+
+  it('parses IPv4 and IPv6 loopback/wildcard TCP listener tables and rejects truncated buffers', () => {
+    const encodeNetPort = (p: number) => ((p & 0xff) << 8) | ((p >> 8) & 0xff);
+    const tcp4 = Buffer.alloc(4 + 4 * 24);
+    tcp4.writeUInt32LE(4, 0);
+    const writeRow4 = (
+      idx: number,
+      state: number,
+      ip: [number, number, number, number],
+      port: number,
+      pid: number,
+    ) => {
+      const off = 4 + idx * 24;
+      tcp4.writeUInt32LE(state, off);
+      tcp4[off + 4] = ip[0];
+      tcp4[off + 5] = ip[1];
+      tcp4[off + 6] = ip[2];
+      tcp4[off + 7] = ip[3];
+      tcp4.writeUInt32LE(encodeNetPort(port), off + 8);
+      tcp4.writeUInt32LE(pid, off + 20);
+    };
+    writeRow4(0, 2, [127, 0, 0, 1], 18800, 4231);
+    writeRow4(1, 2, [0, 0, 0, 0], 18800, 4232);
+    writeRow4(2, 2, [192, 168, 1, 5], 18800, 9999);
+    writeRow4(3, 5, [127, 0, 0, 1], 18800, 8888);
+
+    expect(parseWin32Tcp4LoopbackListenerPids(tcp4, 18800)).toEqual([4231, 4232]);
+    expect(parseWin32Tcp4LoopbackListenerPids(tcp4.subarray(0, 20), 18800)).toBeNull();
+
+    const tcp6 = Buffer.alloc(4 + 3 * 56);
+    tcp6.writeUInt32LE(3, 0);
+    const writeRow6 = (
+      idx: number,
+      state: number,
+      bytes: number[],
+      port: number,
+      pid: number,
+    ) => {
+      const off = 4 + idx * 56;
+      Buffer.from(bytes).copy(tcp6, off);
+      tcp6.writeUInt32LE(encodeNetPort(port), off + 20);
+      tcp6.writeUInt32LE(state, off + 48);
+      tcp6.writeUInt32LE(pid, off + 52);
+    };
+    writeRow6(0, 2, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 18800, 5001);
+    writeRow6(1, 2, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 18800, 5002);
+    writeRow6(2, 2, [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 18800, 7777);
+
+    expect(parseWin32Tcp6LoopbackListenerPids(tcp6, 18800)).toEqual([5001, 5002]);
+    expect(parseWin32Tcp6LoopbackListenerPids(tcp6.subarray(0, 30), 18800)).toBeNull();
   });
 
   it('reads NUL-terminated UTF-16LE strings bounded by maxBytes', () => {
@@ -1320,4 +1381,129 @@ describe.runIf(process.platform === 'win32')('win32NativeProbe live Windows veri
       child.stdout.destroy();
     }
   });
+
+  it('reads process launch info, creation time, and TCP loopback listeners via synthetic Win32 bindings', () => {
+    let lastError = 0;
+    let exited = false;
+    let tcp4Calls = 0;
+    const creationFileTime = 116_444_736_000_000_000n + 1_765_000_000_000n * 10_000n;
+    const imagePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    const commandLine = `"${imagePath}" --remote-debugging-port=18800 --user-data-dir=C:\\Data`;
+    const encodeNetPort = (p: number) => ((p & 0xff) << 8) | ((p >> 8) & 0xff);
+
+    const probe = createWin32NativeProbe({
+      platform: 'win32',
+      loadKoffi: () => ({
+        sizeof: () => 8,
+        load: (lib) => ({
+          func: (sig) => {
+            if (sig.includes('SetLastError')) return (code) => { lastError = Number(code); return 0; };
+            if (sig.includes('GetLastError')) return () => lastError;
+            if (sig.includes('OpenProcess')) return (_access, _inherit, pid) => {
+              if (pid === 9999) { lastError = 87; return 0n; }
+              if (pid === 8888) { lastError = 5; return 0n; }
+              return 42n;
+            };
+            if (sig.includes('GetProcessTimes')) return (_h, creation) => {
+              (creation as Buffer).writeBigUInt64LE(creationFileTime, 0);
+              return 1;
+            };
+            if (sig.includes('WaitForSingleObject')) return () => (exited ? 0 : 258);
+            if (sig.includes('ProcessIdToSessionId')) return (pid, out) => {
+              (out as Buffer).writeUInt32LE(pid === process.pid ? 1 : 1, 0);
+              return 1;
+            };
+            if (sig.includes('QueryFullProcessImageNameW')) return (_h, _flags, buf, sizeBuf) => {
+              (buf as Buffer).write(imagePath, 0, 'utf16le');
+              (sizeBuf as Buffer).writeUInt32LE(imagePath.length, 0);
+              return 1;
+            };
+            if (lib === 'ntdll.dll') return (_h, _cls, buf) => {
+              const layout = getWin32StructLayouts(8).unicodeString;
+              const bytes = Buffer.from(commandLine, 'utf16le');
+              (buf as Buffer).writeUInt16LE(bytes.length, layout.lengthOffset);
+              (buf as Buffer).writeUInt16LE(bytes.length + 2, layout.maximumLengthOffset);
+              (buf as Buffer).writeBigUInt64LE(0n, layout.bufferPointerOffset);
+              bytes.copy(buf as Buffer, layout.size);
+              return 0;
+            };
+            if (lib === 'iphlpapi.dll') return (buf, sizeBuf, _order, af) => {
+              if (af === 2) {
+                tcp4Calls += 1;
+                if (tcp4Calls === 1) {
+                  (sizeBuf as Buffer).writeUInt32LE((buf as Buffer).length + 128, 0);
+                  return 122;
+                }
+                const b = buf as Buffer;
+                b.writeUInt32LE(1, 0);
+                b.writeUInt32LE(2, 4);
+                b[8] = 127; b[9] = 0; b[10] = 0; b[11] = 1;
+                b.writeUInt32LE(encodeNetPort(18800), 12);
+                b.writeUInt32LE(4231, 24);
+                return 0;
+              }
+              return 50;
+            };
+            return () => 1;
+          },
+        }),
+      }),
+    });
+
+    expect(probe.listLoopbackTcpListenerPids(18800)).toEqual([4231]);
+    expect(tcp4Calls).toBe(2);
+    expect(probe.readProcessLaunchInfo(9999)).toEqual({ status: 'missing' });
+    expect(probe.readProcessLaunchInfo(8888)).toEqual({ status: 'fallback' });
+    expect(probe.readProcessLaunchInfo(4231)).toEqual({
+      status: 'ok',
+      createdAtMs: 1_765_000_000_000,
+      executablePath: imagePath,
+      commandLine,
+      sessionId: 1,
+      currentSessionId: 1,
+    });
+    expect(probe.readProcessCreationTimeMs(4231)).toEqual({
+      status: 'ok',
+      createdAtMs: 1_765_000_000_000,
+    });
+    exited = true;
+    expect(probe.readProcessLaunchInfo(4231)).toEqual({ status: 'missing' });
+    expect(probe.readProcessCreationTimeMs(4231)).toEqual({ status: 'missing' });
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'verifies native loopback TCP listener and launch info probes live on Windows',
+    async () => {
+      const server4 = createServer();
+      const server6 = createServer();
+      try {
+        server4.listen(0, '127.0.0.1');
+        await once(server4, 'listening');
+        const port4 = (server4.address() as AddressInfo).port;
+        expect(listWin32LoopbackTcpListenerPidsNative(port4)).toEqual([process.pid]);
+
+        server6.listen(0, '::1');
+        await once(server6, 'listening');
+        const port6 = (server6.address() as AddressInfo).port;
+        expect(listWin32LoopbackTcpListenerPidsNative(port6)).toEqual([process.pid]);
+
+        const info = readWin32ProcessLaunchInfoNative(process.pid);
+        expect(info.status).toBe('ok');
+        if (info.status === 'ok') {
+          expect(info.sessionId).toBe(info.currentSessionId);
+          expect(info.createdAtMs).toBeGreaterThan(0);
+          expect(info.executablePath.toLowerCase()).toContain('node');
+        }
+        const created = readWin32ProcessCreationTimeMsNative(process.pid);
+        expect(created).toEqual(
+          info.status === 'ok' ? { status: 'ok', createdAtMs: info.createdAtMs } : expect.anything(),
+        );
+      } finally {
+        await Promise.all([
+          new Promise<void>((resolve) => server4.close(() => resolve())),
+          new Promise<void>((resolve) => server6.close(() => resolve())),
+        ]);
+      }
+    },
+  );
 });

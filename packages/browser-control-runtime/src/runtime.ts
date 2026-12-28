@@ -1,6 +1,9 @@
 import type { BrowserDispatchRequest } from './_generated/extension/src/browser/routes/dispatcher.js';
 import { assertManagedChromeProfileOwnership, captureRecipeOwnership } from './shim/windows-chrome-handoff.js';
-import { ManagedChromeOwnershipError } from './shim/managed-chrome-ownership.js';
+import {
+  ManagedChromeOwnershipError,
+  ManagedChromeVerificationError,
+} from './shim/managed-chrome-ownership.js';
 import { getRuntimeConfig, setBrowserRuntimeConfig } from './shim/runtime-config-snapshot.js';
 import { setBrowserRuntimeLogSink, type LogSink } from './shim/logging-core.js';
 import { sanitizeNaming, sanitizeNamingString } from './shim/sanitize-naming.js';
@@ -333,6 +336,17 @@ export function createBrowserControlRuntime(
     };
   };
 
+  const verificationTimeoutFailure = (
+    action: BrowserControlAction,
+    error: ManagedChromeVerificationError,
+  ): BrowserControlResult => ({
+    ok: false,
+    action,
+    status: 503,
+    errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
+    message: sanitizeNamingString(error.message),
+  });
+
   return {
     dispose(): void {
       recipeSessions.dispose();
@@ -369,6 +383,7 @@ export function createBrowserControlRuntime(
           return { ok: true, action: request.action, data };
         } catch (error) {
           if (error instanceof ManagedChromeOwnershipError) return ownershipFailure(request.action, error);
+          if (error instanceof ManagedChromeVerificationError) return verificationTimeoutFailure(request.action, error);
           return { ok: false, action: request.action, message: error instanceof Error ? error.message : String(error) };
         }
       }
@@ -461,7 +476,7 @@ export function createBrowserControlRuntime(
                 }
               }
             } catch (err) {
-              if (err instanceof ManagedChromeOwnershipError) throw err;
+              if (err instanceof ManagedChromeOwnershipError || err instanceof ManagedChromeVerificationError) throw err;
             }
             if (targetsToEnd.size > 0) {
               recipeSessions.endMatching((scope) => {
@@ -502,6 +517,7 @@ export function createBrowserControlRuntime(
       } catch (err) {
         if (err instanceof ManagedLaunchRefusedError) throw err.cause ?? err;
         if (err instanceof ManagedChromeOwnershipError) return ownershipFailure(request.action, err);
+        if (err instanceof ManagedChromeVerificationError) return verificationTimeoutFailure(request.action, err);
         const message = redactBrowserProxyText(err);
         const disabled = /browser control disabled/i.test(message);
         return {

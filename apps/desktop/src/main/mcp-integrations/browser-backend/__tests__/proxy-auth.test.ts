@@ -4,19 +4,27 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-import { ManagedChromeOwnershipError, resetBrowserProxyDnsVerdictCache } from '@cindy/browser-control-runtime';
+import {
+  ManagedChromeOwnershipError,
+  ManagedChromeVerificationError,
+  resetBrowserProxyDnsVerdictCache,
+} from '@cindy/browser-control-runtime';
 
 import * as portReclaim from '../../../cindy-brain/portReclaim.js';
+import * as win32NativeProbe from '../../../utils/win32NativeProbe.js';
 import {
   BrowserProxyAuthCoordinator,
   closeAdoptedManagedBrowser,
   commandLineHasArgumentValue,
   commandLineHasExactArgument,
+  createWindowsChromeProcessControl,
   findManagedWindowsChromeListener,
+  probeManagedWindowsChromeListener,
   readWindowsProcessCommandLine,
   terminateManagedChromePortOwner,
   waitForCdpPortFree,
   type ManagedChromeCommandRunner,
+  type WindowsChromeNativeProbe,
 } from '../proxy-auth.js';
 
 interface CdpCommand {
@@ -384,6 +392,162 @@ describe('findManagedWindowsChromeListener', () => {
       .mockResolvedValueOnce([4232]);
     const runCommand: ManagedChromeCommandRunner = async () => ({ stdout: JSON.stringify(record) });
     await expect(findManagedWindowsChromeListener(launch, 500, { findPortOwners, runCommand })).resolves.toBeNull();
+  });
+
+  it('verifies ownership through the native Win32 probe without spawning netstat or PowerShell', async () => {
+    const nativeProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'ok',
+        createdAtMs: Date.parse(createdAt),
+        executablePath,
+        commandLine,
+        sessionId: 2,
+        currentSessionId: 2,
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'missing',
+      })),
+    };
+    const findPortOwners = vi.fn<() => Promise<number[]>>();
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, { nativeProbe, findPortOwners, runCommand }),
+    ).resolves.toEqual({
+      status: 'found',
+      listener: { pid: 4231, createdAt: Date.parse(createdAt) },
+    });
+    expect(nativeProbe.listLoopbackTcpListenerPids).toHaveBeenCalledTimes(2);
+    expect(nativeProbe.readProcessLaunchInfo).toHaveBeenCalledWith(4231);
+    expect(findPortOwners).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('confirms ownership lost without fallback when native probe reports different session or exited process', async () => {
+    const findPortOwners = vi.fn<() => Promise<number[]>>();
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+
+    const foreignSessionProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'ok',
+        createdAtMs: Date.parse(createdAt),
+        executablePath,
+        commandLine,
+        sessionId: 3,
+        currentSessionId: 2,
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'missing',
+      })),
+    };
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, {
+        nativeProbe: foreignSessionProbe,
+        findPortOwners,
+        runCommand,
+      }),
+    ).resolves.toEqual({ status: 'not-found' });
+
+    const missingProcessProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'missing',
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'missing',
+      })),
+    };
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, {
+        nativeProbe: missingProcessProbe,
+        findPortOwners,
+        runCommand,
+      }),
+    ).resolves.toEqual({ status: 'not-found' });
+
+    expect(findPortOwners).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes fallback command timeout from confirmed ownership loss', async () => {
+    const nativeProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => null),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'fallback',
+      })),
+      readProcessCreationTimeMs: vi.fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>(() => ({
+        status: 'fallback',
+      })),
+    };
+    const findPortOwners = vi.fn(async () => [4231]);
+    const runCommand = vi.fn<ManagedChromeCommandRunner>(async () => {
+      throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    });
+
+    await expect(
+      probeManagedWindowsChromeListener(launch, 500, { nativeProbe, findPortOwners, runCommand }),
+    ).resolves.toEqual({ status: 'indeterminate', reason: 'command-failed' });
+
+    const control = createWindowsChromeProcessControl({ nativeProbe, findPortOwners, runCommand });
+    await expect(
+      control.find({ ...launch, cdpUrl: `http://127.0.0.1:${cdpPort}` }, 500),
+    ).rejects.toBeInstanceOf(ManagedChromeVerificationError);
+  });
+
+  it('closes owned Windows handoff via native probes without spawning PowerShell and refuses indeterminate close', async () => {
+    const listener = { pid: 4231, createdAt: Date.parse(createdAt) };
+    const fullLaunch = { ...launch, cdpUrl: `http://127.0.0.1:${cdpPort}` };
+    const runCommand = vi.fn<ManagedChromeCommandRunner>();
+    const findPortOwners = vi.fn<() => Promise<number[]>>();
+    const closeAdoptedBrowser = vi.fn(async (_url, _dir, verifyOwner?: () => Promise<boolean>) => {
+      return verifyOwner ? await verifyOwner() : true;
+    });
+    const isPortListening = vi.fn(async () => true);
+
+    const exitChecks = vi
+      .fn<WindowsChromeNativeProbe['readProcessCreationTimeMs']>()
+      .mockReturnValueOnce({ status: 'ok', createdAtMs: listener.createdAt })
+      .mockReturnValueOnce({ status: 'missing' });
+    const nativeProbe: WindowsChromeNativeProbe = {
+      listLoopbackTcpListenerPids: vi.fn(() => [4231]),
+      readProcessLaunchInfo: vi.fn<WindowsChromeNativeProbe['readProcessLaunchInfo']>(() => ({
+        status: 'ok',
+        createdAtMs: listener.createdAt,
+        executablePath,
+        commandLine,
+        sessionId: 1,
+        currentSessionId: 1,
+      })),
+      readProcessCreationTimeMs: exitChecks,
+    };
+
+    const control = createWindowsChromeProcessControl({
+      nativeProbe,
+      findPortOwners,
+      runCommand,
+      closeAdoptedBrowser,
+      isPortListening,
+      sleep: async () => {},
+    });
+    await expect(control.close(fullLaunch, listener)).resolves.toBe(true);
+    expect(closeAdoptedBrowser).toHaveBeenCalledOnce();
+    expect(exitChecks).toHaveBeenCalledTimes(2);
+    expect(findPortOwners).not.toHaveBeenCalled();
+    expect(runCommand).not.toHaveBeenCalled();
+
+    const closeOnTimeout = vi.fn(async () => true);
+    const timeoutControl = createWindowsChromeProcessControl({
+      findPortOwners: async () => [4231],
+      runCommand: async () => {
+        throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
+      },
+      closeAdoptedBrowser: closeOnTimeout,
+      isPortListening,
+    });
+    await expect(timeoutControl.close(fullLaunch, listener)).resolves.toBe(false);
+    expect(closeOnTimeout).not.toHaveBeenCalled();
   });
 });
 
@@ -1054,6 +1218,7 @@ describe('BrowserProxyAuthCoordinator', () => {
     const userDataDir = '/isolated/windows/Cindy Profile/user-data';
     const cdp = await createFakeCdp({ reportedUserDataDir: userDataDir });
     const owners = vi.spyOn(portReclaim, 'findPortOwnerPids');
+    const nativeOwners = vi.spyOn(win32NativeProbe, 'listWin32LoopbackTcpListenerPidsNative');
     if (process.platform !== 'win32') {
       vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
       owners.mockResolvedValue([process.pid]);
@@ -1062,12 +1227,18 @@ describe('BrowserProxyAuthCoordinator', () => {
     cdp.server.on('request', () => vi.setSystemTime(Date.now() + 11_000));
     try {
       await expect(closeAdoptedManagedBrowser(cdp.cdpUrl, userDataDir)).resolves.toBe(false);
-      expect(owners).toHaveResolvedWith([process.pid]);
+      if (nativeOwners.mock.results.some((entry) => entry.type === 'return' && Array.isArray(entry.value))) {
+        expect(nativeOwners).toHaveReturnedWith([process.pid]);
+        expect(owners).not.toHaveBeenCalled();
+      } else {
+        expect(owners).toHaveResolvedWith([process.pid]);
+      }
       expect(cdp.commands).toEqual([]);
       expect((await fetch(cdp.cdpUrl + '/json/version')).status).toBe(200);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
+      nativeOwners.mockRestore();
       owners.mockRestore();
     }
   });

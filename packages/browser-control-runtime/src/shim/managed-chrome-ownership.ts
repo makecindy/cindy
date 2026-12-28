@@ -1,6 +1,12 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ManagedChromeListener } from './chrome-startup.js';
 
 type HandoffRevocationListener = (error?: ManagedChromeOwnershipError) => void;
+const handoffVerificationContext = new AsyncLocalStorage<boolean>();
+
+export function isInsideWindowsChromeHandoffVerification(): boolean {
+  return handoffVerificationContext.getStore() === true;
+}
 
 export interface WindowsChromeHandoff {
   listener: ManagedChromeListener;
@@ -26,6 +32,17 @@ export class ManagedChromeOwnershipError extends Error {
   constructor(readonly profile: string) {
     super('Chrome CDP listener ownership could not be verified for profile "' + profile + '".');
     this.name = 'ManagedChromeOwnershipError';
+  }
+}
+
+export class ManagedChromeVerificationError extends Error {
+  constructor(readonly profile: string, readonly reason = 'timeout') {
+    super(
+      'Chrome CDP listener ownership verification did not complete in time for profile "'
+        + profile
+        + '".',
+    );
+    this.name = 'ManagedChromeVerificationError';
   }
 }
 
@@ -64,11 +81,19 @@ export async function assertWindowsChromeHandoff(
   if (!handoff) return;
   if (!handoff.revoked && isCurrent()) {
     try {
-      handoff.verificationInFlight ??= handoff.verify().finally(() => {
-        handoff.verificationInFlight = undefined;
-      });
+      handoff.verificationInFlight ??= handoffVerificationContext
+        .run(true, () => handoff.verify())
+        .finally(() => {
+          handoff.verificationInFlight = undefined;
+        });
       if (await handoff.verificationInFlight && !handoff.revoked && isCurrent()) return;
-    } catch {}
+    } catch (error) {
+      if (error instanceof ManagedChromeVerificationError && !handoff.revoked && isCurrent()) {
+        throw error.profile === profile
+          ? error
+          : new ManagedChromeVerificationError(profile, error.reason);
+      }
+    }
   }
   const error = handoff.revocationError ?? new ManagedChromeOwnershipError(profile);
   revokeWindowsChromeHandoff(handoff, error);

@@ -72,6 +72,10 @@ function mentionsUntornDownBrowser(message: unknown): boolean {
   return typeof message === 'string' && message.includes('could not be torn down');
 }
 
+function isTransientVerificationFailure(result: BrowserControlResult): boolean {
+  return !result.ok && result.status === 503 && result.errorCode === 'BROWSER_RUNTIME_UNAVAILABLE';
+}
+
 function runningState(result: BrowserControlResult): 'running' | 'stopped' | 'unknown' {
   if (!result.ok) return 'unknown';
   const running = (result.data as { running?: unknown } | undefined)?.running;
@@ -283,6 +287,9 @@ export class ExternalChromeBackend implements BrowserBackend {
       : await this.runtime.call(this.withoutProxy(request));
     if (typeof result.status === 'number') this.used = true;
     if (await this.revokeRouteOnOwnershipError(result)) return actionWithProxy(result, undefined);
+    if (isTransientVerificationFailure(result)) {
+      return actionWithProxy(result, this.routeBlocked ? undefined : this.route);
+    }
     if (this.routeBlocked && !readOnly) {
       return {
         ok: false,
@@ -297,6 +304,12 @@ export class ExternalChromeBackend implements BrowserBackend {
         : await this.runtime.call({ action: 'status' });
       if (await this.revokeRouteOnOwnershipError(status)) {
         return actionWithProxy({ ...status, action: request.action }, undefined);
+      }
+      if (isTransientVerificationFailure(status)) {
+        return actionWithProxy(
+          { ...status, action: request.action },
+          this.routeBlocked ? undefined : this.route,
+        );
       }
       const pid = (status.data as { pid?: unknown } | undefined)?.pid;
       if (runningState(status) === 'running'
@@ -358,6 +371,12 @@ export class ExternalChromeBackend implements BrowserBackend {
     if (typeof currentStatus.status === 'number') this.used = true;
     if (await this.revokeRouteOnOwnershipError(currentStatus)) {
       return actionWithProxy({ ...currentStatus, action: 'start' }, undefined);
+    }
+    if (isTransientVerificationFailure(currentStatus)) {
+      return actionWithProxy(
+        { ...currentStatus, action: 'start' },
+        this.routeBlocked ? undefined : this.route,
+      );
     }
     assertBeforeStart?.();
     const state = runningState(currentStatus);

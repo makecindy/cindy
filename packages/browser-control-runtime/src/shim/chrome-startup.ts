@@ -1,4 +1,8 @@
 import type { ChildProcess } from 'node:child_process';
+import {
+  ManagedChromeVerificationError,
+  isInsideWindowsChromeHandoffVerification,
+} from './managed-chrome-ownership.js';
 
 const STDERR_DRAIN_TIMEOUT_MS = 250;
 
@@ -29,13 +33,30 @@ export async function findChromeListenerBefore(
   launch: ManagedChromeLaunchIdentity,
   deadline: number,
 ): Promise<ManagedChromeListener | null> {
+  const insideHandoffVerify = isInsideWindowsChromeHandoffVerification();
   const remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) return null;
-  const { promise, resolve } = Promise.withResolvers<null>();
-  const timer = setTimeout(() => resolve(null), remainingMs);
+  if (remainingMs <= 0) {
+    if (insideHandoffVerify) throw new ManagedChromeVerificationError('', 'timeout');
+    return null;
+  }
+  const timedOut = Symbol('timedOut');
+  const { promise, resolve } = Promise.withResolvers<typeof timedOut>();
+  const timer = setTimeout(() => resolve(timedOut), remainingMs);
+  const pendingFind = Promise.resolve().then(() => control.find(launch, remainingMs));
+  void pendingFind.catch(() => {});
   try {
-    const listener = await Promise.race([control.find(launch, remainingMs), promise]);
-    return Date.now() < deadline ? listener : null;
+    const outcome = await Promise.race([pendingFind, promise]);
+    if (outcome === timedOut || Date.now() >= deadline) {
+      if (insideHandoffVerify) throw new ManagedChromeVerificationError('', 'timeout');
+      return null;
+    }
+    return outcome;
+  } catch (error) {
+    if (error instanceof ManagedChromeVerificationError) {
+      if (insideHandoffVerify) throw error;
+      return null;
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }
