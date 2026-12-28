@@ -459,7 +459,10 @@ export class AgentIslandService {
     read: readSessionInboxFactsBatch,
     databaseEpoch: () => getCurrentDbClientSnapshot()?.clientEpoch,
     refresh: () => { this.collectTaskOverview(Date.now(), { loadMissing: false }); },
-    onChanged: () => this.notifyTaskOverview(),
+    onChanged: () => {
+      this.notifyTaskOverview();
+      this.publishSessionActivityRelay();
+    },
     onReadFailed: (error, detail) => log.warn('session inbox facts load failed', { ...detail, error: describeErrorChain(error) }),
     onReadRecovered: (detail) => log.info('session inbox facts load recovered', detail),
   });
@@ -2021,6 +2024,7 @@ export class AgentIslandService {
   private restoredQuestionsChanged(sessionId: string): void {
     this.scheduleRestoredAwaitingExpiry();
     this.notifyTaskOverview();
+    this.publishSessionActivityRelay();
     for (const win of BrowserWindow.getAllWindows()) {
       if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
     }
@@ -2132,16 +2136,29 @@ export class AgentIslandService {
     return true;
   }
 
-  showsRestoredAwaiting(sessionId: string, phase: unknown): boolean {
-    return this.restoredAwaitingQuestions.has(sessionId) && phase !== 'running' && phase !== 'needs-interaction';
+  showsRestoredAwaiting(sessionId: string, phase: unknown, restored = this.restoredAwaitingSessionIds()): boolean {
+    return restored.has(sessionId) && phase !== 'running' && phase !== 'needs-interaction';
+  }
+
+  private restoredAwaitingSessionIds(): Set<string> {
+    return new Set(this.restoredAwaitingQuestions.size ? this.restoredAwaitingQuestionTasks().map((task) => task.sessionId) : []);
   }
 
   private withRestoredAwaiting(list: readonly AgentIslandSessionActivity[]): AgentIslandSessionActivity[] {
-    return list.map((activity) => {
-      if (!this.showsRestoredAwaiting(activity.sessionId, activity.phase)) return activity;
+    const restored = this.restoredAwaitingSessionIds();
+    if (!restored.size) return [...list];
+    const listed = new Set(list.map((activity) => activity.sessionId));
+    const missing = [...restored].filter((sessionId) => !listed.has(sessionId))
+      .map((sessionId) => ({ sessionId, phase: 'needs-interaction', attention: true, compactDetail: '' }) as AgentIslandSessionActivity);
+    return [...list.map((activity) => {
+      if (!this.showsRestoredAwaiting(activity.sessionId, activity.phase, restored)) return activity;
       const { completionToken: _completionToken, ...rest } = activity;
-      return { ...rest, phase: 'needs-interaction', attention: true };
-    });
+      return { ...rest, phase: 'needs-interaction' as const, attention: true };
+    }), ...missing];
+  }
+
+  private publishSessionActivityRelay(payload = this.buildSessionActivityPayload()): void {
+    this.sessionActivityRelay.publish(this.withRestoredAwaiting(this.silencedRelayHolds.apply(payload)));
   }
 
   listRestoredAwaitingQuestions(): string[] {
@@ -2933,7 +2950,7 @@ export class AgentIslandService {
 
   private emitSessionActivityToRenderer(): void {
     const payload = this.buildSessionActivityPayload();
-    this.sessionActivityRelay.publish(this.withRestoredAwaiting(this.silencedRelayHolds.apply(payload)));
+    this.publishSessionActivityRelay(payload);
     this.emitSessionActivityTransitions(payload, Date.now());
     this.notifySessionActivityConsumer(this.buildProcessLocalActivityPayload(payload));
     const windows = BrowserWindow.getAllWindows().filter(

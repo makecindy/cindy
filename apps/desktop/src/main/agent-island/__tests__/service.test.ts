@@ -10745,18 +10745,19 @@ describe('async questions handed off across a restart', () => {
     }
   });
 
-  it('restores without a sound, a notification or relayed activity, and clearing only tells phones the wait is over', async () => {
+  it('restores without a sound or a notification, tells phones the task is waiting, and clearing tells them the wait is over', async () => {
     const dir = await quitAsking();
     const sounds = { native: vi.fn(() => true), helper: vi.fn() };
     mocks.tapWindowBroadcast.mockClear();
     const service = await restart(dir, sounds);
-    const relayed = () => mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1');
-    expect(relayed()).toEqual([]);
+    const relayed = () => mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1')
+      .map(([channel, payload]) => [channel, { ...(payload as object) }]);
+    expect(relayed()).toEqual([[SESSION_ACTIVITY_CHANNEL, expect.objectContaining({ sessionId: 's1', phase: 'needs-interaction', attention: true })]]);
     service.noteUserInput('s1', 'user-1');
     service.noteInputAccepted('s1', 'user-1');
     expect(sounds.native).not.toHaveBeenCalled();
     expect(sounds.helper).not.toHaveBeenCalled();
-    expect(relayed()).toEqual([[SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false }]]);
+    expect(relayed().at(-1)).toEqual([SESSION_ACTIVITY_CHANNEL, { sessionId: 's1', phase: 'completed', compactDetail: '', attention: false }]);
   });
 
   async function quitAgainAfterSessionsClose(service: AgentIslandService, dir: string, beforeSecondWrite = () => {}) {
@@ -10866,7 +10867,7 @@ describe('async questions handed off across a restart', () => {
     expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
   });
 
-  describe('what the phone is told about a task that still has restored cards', () => {
+  describe('what the phone is told about a task that still has restored cards', { timeout: 15_000 }, () => {
     const twoCards: QuestionSource = () => [{ sessionId: 's1', minutes: 120, questions: [card('q1'), card('q2')] }];
     const lastPush = () => mocks.tapWindowBroadcast.mock.calls
       .filter(([channel, payload]) => channel === SESSION_ACTIVITY_CHANNEL && (payload as { sessionId?: string }).sessionId === 's1')
@@ -10976,11 +10977,15 @@ describe('async questions handed off across a restart', () => {
     async function watchingComputer() {
       const { AgentIslandService } = await import('../service.js');
       const done: string[] = [];
+      const replies: string[] = [];
       const controller = new AgentIslandService({
         getMainWindow: () => null,
         nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: vi.fn(() => true) },
         playSoundWithoutHelper: vi.fn(),
-        onDeviceSessionEvent: (event) => { if (event.kind === 'done') done.push(event.sessionId); },
+        onDeviceSessionEvent: (event) => {
+          if (event.kind === 'done') done.push(event.sessionId);
+          if (event.kind === 'needs-reply') replies.push(event.sessionId);
+        },
       });
       controller.setEnabled(false);
       let seen = 0;
@@ -11000,7 +11005,8 @@ describe('async questions handed off across a restart', () => {
         }
       };
       const miss = () => { seen = mocks.tapWindowBroadcast.mock.calls.length; };
-      return { done, follow, miss };
+      const disconnect = () => controller.setDeviceSessions([]);
+      return { done, replies, follow, miss, disconnect };
     }
 
     it.each(['dismissed', 'own message', 'expired'] as const)('does not tell another computer watching the task that it just finished when the cards are %s', async (how) => {
@@ -11066,6 +11072,115 @@ describe('async questions handed off across a restart', () => {
       expect(lastPush()?.completionNotification).toBeUndefined();
       watcher.follow();
       expect(watcher.done).toEqual(['s1']);
+    });
+
+    const waitingStays = async (service: AgentIslandService) => {
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true }), { timeout: 3_000 });
+      const replayed: Array<{ sessionId: string; phase: string; attention: boolean }> = [];
+      service.replaySessionActivity((payload) => { replayed.push(payload as never); });
+      expect(replayed.filter((payload) => payload.sessionId === 's1').at(-1)).toMatchObject({ phase: 'needs-interaction', attention: true });
+      expect(pushedAfterReplay(service)).toMatchObject({ phase: 'needs-interaction', attention: true });
+      expect(service.listRestoredActiveSessions().find((row) => row.sessionId === 's1')).toMatchObject({ activityPhase: 'needs-interaction', activityAttention: true });
+    };
+    const silentSchedule = { kind: 'scheduler', scheduleId: 'follow-up', runId: 'auto-9' } as unknown as AgentEvent['turnOrigin'];
+
+    it.each([
+      ['it was restored and never ran', async () => restart(await quitAsking({ source: twoCards }))],
+      ['a read receipt arrives for it before it ever runs', async () => {
+        const service = await restart(await quitAsking({ source: twoCards }));
+        service.handleSessionAttentionCleared('s1', 'explicit');
+        return service;
+      }],
+      ['it is read after a turn ends and leaves the running state', async () => {
+        const service = await endTurnLeavingOneCard();
+        service.handleSessionAttentionCleared('s1', 'explicit');
+        return service;
+      }],
+      ['the finished turn is put away quietly', async () => {
+        const service = await endTurnLeavingOneCard();
+        service.handleSessionAttentionCleared('s1', 'passive');
+        return service;
+      }],
+      ['a silent scheduled run ends', async () => {
+        const service = await restart(await quitAsking({ source: twoCards }));
+        service.handleUserPrompt(meta, 'scheduled check', { origin: silentSchedule });
+        service.handleScheduleEvent({ type: 'silenced', scheduleId: 'follow-up', runId: 'auto-9', sessionId: 's1' });
+        service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin: silentSchedule });
+        service.handleScheduleEvent({ type: 'completed', scheduleId: 'follow-up', runId: 'auto-9', sessionId: 's1', silenced: true });
+        return service;
+      }],
+      ['the run is stopped', async () => {
+        const service = await restart(await quitAsking({ source: twoCards }));
+        answer(service, 'q1');
+        service.handleUserPrompt(meta, followUp('q1'));
+        service.handleAgentEvent(meta, cancelledDoneEvent());
+        return service;
+      }],
+    ] as const)('keeps telling the phone it is waiting when %s', async (_label, arrange) => {
+      await waitingStays(await arrange());
+    });
+
+    it('settles a task that was read and left the running state on its real state once the cards are answered', async () => {
+      const service = await endTurnLeavingOneCard();
+      service.handleSessionAttentionCleared('s1', 'explicit');
+      await waitingStays(service);
+      answer(service, 'q2');
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'completed', attention: false }), { timeout: 3_000 });
+      expect(service.getForegroundTaskActivity()).toMatchObject({ waitingCount: 0, unreadCount: 0 });
+    });
+
+    it('never shows an archived task', async () => {
+      const dir = await quitAsking({ source: twoCards });
+      mocks.readSessionInboxFacts.mockResolvedValue({ status: 'archived', kind: 'task' } as never);
+      mocks.tapWindowBroadcast.mockClear();
+      const service = await restart(dir);
+      service.replaySessionActivity();
+      expect(mocks.tapWindowBroadcast.mock.calls.some(([, payload]) => (payload as { sessionId?: string; phase?: string }).sessionId === 's1'
+        && (payload as { phase?: string }).phase === 'needs-interaction')).toBe(false);
+      expect(service.listRestoredActiveSessions()).toEqual([]);
+    });
+
+    it('waits for the task facts before telling the phone, then tells it once they arrive', async () => {
+      const dir = await quitAsking({ source: twoCards });
+      const waiting: Array<(facts: { status: string; kind: string }) => void> = [];
+      mocks.readSessionInboxFacts.mockImplementation(() => new Promise((resolve) => { waiting.push(resolve as never); }));
+      mocks.tapWindowBroadcast.mockClear();
+      const service = await restart(dir);
+      service.subscribeTaskOverview(() => { service.getForegroundTaskActivity(); });
+      expect(lastPush()).toBeUndefined();
+      expect(service.listRestoredActiveSessions()).toEqual([]);
+      mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' } as never);
+      for (const resolve of waiting.splice(0)) resolve({ status: 'active', kind: 'task' });
+      await waitingStays(service);
+    });
+
+    it('does not tell another computer that a restored task just asked, across restore, reconnect and replay', async () => {
+      const dir = await quitAsking({ source: twoCards });
+      mocks.tapWindowBroadcast.mockClear();
+      const host = await restart(dir);
+      const watcher = await watchingComputer();
+      watcher.follow();
+      host.replaySessionActivity();
+      watcher.follow();
+      watcher.disconnect();
+      host.replaySessionActivity();
+      watcher.follow();
+      expect(watcher.replies).toEqual([]);
+      expect(lastPush()).toMatchObject({ phase: 'needs-interaction' });
+    });
+
+    it('still tells another computer when a task really asks a new question', async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), 'island-ask-'));
+      storageDirs.push(dir);
+      const host = await launch(dir);
+      const watcher = await watchingComputer();
+      host.handleUserPrompt(meta, 'plan the report');
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'running' }), { timeout: 3_000 });
+      watcher.follow();
+      handleInteractionRequestForTest(host, meta, { kind: 'ask_user_question', requestId: 'q9', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction' }), { timeout: 3_000 });
+      watcher.follow();
+      expect(watcher.replies).toEqual(['s1']);
     });
 
     it('keeps the waiting state after an automatic run ends on a task with restored cards', async () => {
