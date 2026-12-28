@@ -42,6 +42,7 @@ describe('getRemoteClaudeEnv', () => {
       ANTHROPIC_BASE_URL: TEST_XD_GATEWAY_BASE_URL,
       ENABLE_TOOL_SEARCH: 'true',
       CLAUDE_CODE_ENABLE_TODO_TOOLS: '1',
+      CLAUDE_CODE_ARTIFACT: '0',
       DISABLE_TELEMETRY: '1',
     });
   });

@@ -22,6 +22,7 @@ interface ClaudeEnvBuildOptions {
   smallFastModel?: string;
   subagentModel?: string | null;
   preResolvedLocalEndpoint?: string;
+  allowUserSettingsOverride?: boolean;
 }
 
 function serializeModelContextWindows(
@@ -191,7 +192,15 @@ export async function buildClaudeEnv(
     : options.authModel
       ? { model: options.authModel }
       : undefined;
-  const [toolSearchResult, endpointResult, authEnvResult] = await Promise.allSettled([
+  const initialClaudeConfigDir =
+    mode === 'local'
+    && nativeCliAuth
+    && options.nativeSubscriptionAccount
+    && !options.nativeSubscriptionAccount.defaultProfile
+      ? options.nativeSubscriptionAccount.configDir
+      : undefined;
+  const allowUserSettingsOverride = mode === 'local' && options.allowUserSettingsOverride !== false;
+  const [toolSearchResult, endpointResult, authEnvResult, artifactResult] = await Promise.allSettled([
     Promise.resolve().then(() =>
       runtimeConfig.resolveClaudeToolSearch
         ? runtimeConfig.resolveClaudeToolSearch({
@@ -220,12 +229,26 @@ export async function buildClaudeEnv(
           : {}),
       }),
     ),
+    Promise.resolve().then(() =>
+      runtimeConfig.resolveClaudeArtifact && (mode === 'remote' || allowUserSettingsOverride)
+        ? runtimeConfig.resolveClaudeArtifact({
+            credentialMode: options.credentialMode,
+            sessionProviderId: options.sessionProviderId,
+            spawnMode: mode,
+            ...(initialClaudeConfigDir ? { claudeConfigDir: initialClaudeConfigDir } : {}),
+          })
+        : undefined,
+    ),
   ]);
   if (toolSearchResult.status === 'rejected') throw toolSearchResult.reason;
   if (endpointResult.status === 'rejected') throw endpointResult.reason;
   if (authEnvResult.status === 'rejected') throw authEnvResult.reason;
+  if (artifactResult.status === 'rejected') throw artifactResult.reason;
   if (toolSearchResult.value !== undefined) {
     env.ENABLE_TOOL_SEARCH = toolSearchResult.value;
+  }
+  if (artifactResult.value !== undefined) {
+    env.CLAUDE_CODE_ARTIFACT = artifactResult.value;
   }
   const endpoint = endpointResult.value;
   if (nativeCliAuth) {
@@ -240,6 +263,19 @@ export async function buildClaudeEnv(
   Object.assign(env, authEnv);
   if (nativeCliAuth) {
     for (const key of REMOTE_ROUTE_OVERRIDE_ENV_KEYS) delete env[key];
+  }
+  if (
+    allowUserSettingsOverride
+    && runtimeConfig.resolveClaudeArtifact
+    && authEnv.CLAUDE_CONFIG_DIR
+    && authEnv.CLAUDE_CONFIG_DIR !== initialClaudeConfigDir
+  ) {
+    env.CLAUDE_CODE_ARTIFACT = await runtimeConfig.resolveClaudeArtifact({
+      credentialMode: options.credentialMode,
+      sessionProviderId: options.sessionProviderId,
+      spawnMode: mode,
+      claudeConfigDir: authEnv.CLAUDE_CONFIG_DIR,
+    });
   }
 
   applySubagentModelEnv(

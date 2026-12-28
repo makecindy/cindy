@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { claudeBehaviorFlagsForSpawn, claudeToolSearchMode } from '../claude-behavior-flags.js';
+import { readUserArtifactOverride } from '../claude-user-artifact.js';
 import { readUserToolSearchOverride } from '../claude-user-tool-search.js';
 import { shouldCloseSessionForCredentialSwitch } from '../codex-credential-switch.js';
 
@@ -143,6 +144,65 @@ describe('claudeBehaviorFlagsForSpawn', () => {
       expect(await readUserToolSearchOverride({}, home)).toBeUndefined();
       expect(syncRead.mock.calls.some(([file]) => file === path.join(home, '.claude', 'settings.json'))).toBe(false);
     } finally {
+      syncRead.mockRestore();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults CLAUDE_CODE_ARTIFACT to 0 for every spawn shape and allows an explicit user override', () => {
+    const cases = [
+      { credentialMode: 'gateway-key', providerId: 'xd' },
+      { credentialMode: 'oauth-bearer', providerId: 'anthropic' },
+      { credentialMode: 'provider-oauth', providerId: 'openrouter-custom' },
+      { credentialMode: undefined, providerId: undefined },
+    ] as const;
+    for (const { credentialMode, providerId } of cases) {
+      const flags = claudeBehaviorFlagsForSpawn({ credentialMode, providerId, oauthConnected: () => false });
+      expect(flags.CLAUDE_CODE_ARTIFACT).toBe('0');
+    }
+    const base = { credentialMode: 'oauth-bearer', providerId: 'anthropic', oauthConnected: () => true } as const;
+    expect(claudeBehaviorFlagsForSpawn({ ...base, userArtifact: () => '1' }).CLAUDE_CODE_ARTIFACT).toBe('1');
+    expect(claudeBehaviorFlagsForSpawn({ ...base, userArtifact: () => undefined }).CLAUDE_CODE_ARTIFACT).toBe('0');
+  });
+
+  it('reads CLAUDE_CODE_ARTIFACT override only from agent settings.json (never process.env) asynchronously', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-artifact-'));
+    const customConfigDir = path.join(home, 'isolated-claude-profile');
+    const syncRead = vi.spyOn(fs, 'readFileSync');
+    const originalEnv = process.env.CLAUDE_CODE_ARTIFACT;
+    process.env.CLAUDE_CODE_ARTIFACT = '1';
+    try {
+      await expect(readUserArtifactOverride(undefined, home)).resolves.toBeUndefined();
+      fs.mkdirSync(path.join(home, '.claude'));
+      const writeDefault = (body: string) => fs.writeFileSync(path.join(home, '.claude', 'settings.json'), body);
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: ' 1 ' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBe('1');
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: ' TRUE ' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBe('true');
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: 'FALSE' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBe('false');
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: 'yes' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBe('yes');
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: 'off' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBe('off');
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: 'banana' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBeUndefined();
+      writeDefault(JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: '' } }));
+      expect(await readUserArtifactOverride(undefined, home)).toBeUndefined();
+      writeDefault(`\uFEFF{\n  // opt into artifact tool\n  "env": { /* note */ "CLAUDE_CODE_ARTIFACT": "1", },\n}`);
+      expect(await readUserArtifactOverride(undefined, home)).toBe('1');
+      writeDefault('{ not json');
+      expect(await readUserArtifactOverride(undefined, home)).toBeUndefined();
+
+      fs.mkdirSync(customConfigDir, { recursive: true });
+      fs.writeFileSync(path.join(customConfigDir, 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: 'on' } }));
+      expect(await readUserArtifactOverride(customConfigDir, home)).toBe('on');
+      expect(await readUserArtifactOverride(path.join(home, 'missing-profile'), home)).toBeUndefined();
+
+      expect(syncRead.mock.calls.some(([file]) => String(file).endsWith('settings.json'))).toBe(false);
+    } finally {
+      if (originalEnv === undefined) delete process.env.CLAUDE_CODE_ARTIFACT;
+      else process.env.CLAUDE_CODE_ARTIFACT = originalEnv;
       syncRead.mockRestore();
       fs.rmSync(home, { recursive: true, force: true });
     }

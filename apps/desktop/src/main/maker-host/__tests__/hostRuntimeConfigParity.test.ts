@@ -67,6 +67,7 @@ async function observe(config: Config): Promise<Record<string, unknown>> {
         break;
       case 'behaviorFlags':
       case 'resolveClaudeToolSearch':
+      case 'resolveClaudeArtifact':
         out[name] = await Promise.all(FLAG_CONTEXTS.map((ctx) => (value as (c: unknown) => unknown)(ctx)));
         break;
       case 'taskShellEnv':

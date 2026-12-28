@@ -13,9 +13,14 @@ import {
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
 import { getActiveCatalog } from './active-catalog.js';
 import { readModelDisableOverrides } from './model-disable-store.js';
-import { claudeBehaviorFlagsForSpawn, claudeToolSearchMode } from './claude-behavior-flags.js';
+import {
+  claudeBehaviorFlagsForSpawn,
+  claudeToolSearchMode,
+  DEFAULT_CLAUDE_CODE_ARTIFACT,
+} from './claude-behavior-flags.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
+import { readUserArtifactOverride } from './claude-user-artifact.js';
 import { readUserToolSearchOverride } from './claude-user-tool-search.js';
 import claudeSystemPrompt from './claude-system-prompt.md?raw';
 import codexSystemPrompt from './codex-system-prompt.md?raw';
@@ -224,6 +229,10 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
         const provider = getActiveCatalog().providers.find(entry => entry.id === ctx.sessionProviderId);
         return override ?? claudeToolSearchMode(ctx.sessionProviderId, ctx.credentialMode,
           provider?.auth.native, provider?.routing['claude-code']?.supportsDeferredTools);
+      },
+      resolveClaudeArtifact: async ctx => {
+        const override = ctx.spawnMode === 'remote' ? undefined : await readUserArtifactOverride(ctx.claudeConfigDir);
+        return override ?? DEFAULT_CLAUDE_CODE_ARTIFACT;
       },
       systemPrompt: composeHostPrompt(claudeSystemPrompt),
       answerDeliveryPrompt: ANSWER_DELIVERY_PROMPT,

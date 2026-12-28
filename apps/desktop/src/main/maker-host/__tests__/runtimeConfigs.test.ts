@@ -179,31 +179,43 @@ it('never treats a retired independent Claude account as a connected subscriptio
   ] }) }));
   vi.doMock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: readBuiltin }));
   const readOverride = vi.fn((): string | undefined => undefined);
+  const readArtifactOverride = vi.fn(async (_configDir?: string): Promise<string | undefined> => undefined);
   vi.doMock('../claude-user-tool-search.js', () => ({ readUserToolSearchOverride: readOverride }));
+  vi.doMock('../claude-user-artifact.js', () => ({ readUserArtifactOverride: readArtifactOverride }));
   try {
     const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
-    const { behaviorFlags: flags, resolveClaudeToolSearch } = buildDesktopClaudeRuntimeConfig(() => 'http://localhost');
+    const { behaviorFlags: flags, resolveClaudeToolSearch, resolveClaudeArtifact } = buildDesktopClaudeRuntimeConfig(() => 'http://localhost');
     if (typeof flags !== 'function') throw new Error('expected spawn flags');
     expect(flags({ credentialMode: 'provider-oauth', sessionProviderId: 'claude-work' } as never))
-      .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ENABLE_TOOL_SEARCH: 'true' });
+      .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ARTIFACT: '0' });
     expect(readBuiltin).not.toHaveBeenCalled();
     expect(flags({ credentialMode: 'oauth-bearer', sessionProviderId: 'anthropic' } as never))
-      .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '1', ENABLE_TOOL_SEARCH: 'true' });
+      .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '1', ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ARTIFACT: '0' });
     expect(readBuiltin).toHaveBeenCalledTimes(1);
     const messages = { credentialMode: 'provider-oauth', sessionProviderId: 'custom-messages' } as const;
-    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' });
+    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', CLAUDE_CODE_ARTIFACT: '0' });
     readOverride.mockReturnValueOnce('false');
     expect(await resolveClaudeToolSearch!(messages)).toBe('false');
     readOverride.mockReturnValue('true');
-    const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' };
+    const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' } as const;
     expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'local' } as never)).toBe('true');
     readOverride.mockClear();
     expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'remote' } as never)).toBe('false');
     expect(readOverride).not.toHaveBeenCalled();
+
+    expect(await resolveClaudeArtifact!({ ...custom, spawnMode: 'local' })).toBe('0');
+    readArtifactOverride.mockResolvedValueOnce('1');
+    expect(await resolveClaudeArtifact!({ ...custom, spawnMode: 'local', claudeConfigDir: '/tmp/custom-claude' })).toBe('1');
+    expect(readArtifactOverride).toHaveBeenLastCalledWith('/tmp/custom-claude');
+    readArtifactOverride.mockClear();
+    readArtifactOverride.mockResolvedValue('1');
+    expect(await resolveClaudeArtifact!({ ...custom, spawnMode: 'remote' })).toBe('0');
+    expect(readArtifactOverride).not.toHaveBeenCalled();
   } finally {
     vi.doUnmock('../active-catalog.js');
     vi.doUnmock('../claude-native-auth.js');
     vi.doUnmock('../claude-user-tool-search.js');
+    vi.doUnmock('../claude-user-artifact.js');
     vi.resetModules();
   }
 });

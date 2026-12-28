@@ -1035,6 +1035,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         nativeSubscriptionAccount,
         nativeCliAuth: true,
         subagentModel: null,
+        allowUserSettingsOverride: false,
       });
       const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
       assertModelRefreshCurrent(options);
@@ -1463,6 +1464,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           smallFastModel,
           subagentModel: null,
           preResolvedLocalEndpoint,
+          allowUserSettingsOverride:
+            !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && !hosted,
         }),
       ),
       Promise.resolve().then(async () => {
