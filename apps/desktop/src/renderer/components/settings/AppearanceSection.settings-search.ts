@@ -106,6 +106,17 @@ export const appearanceSettings = defineSettings({
     descriptionKey: 'settings.appearance.chatLayout.hint',
     sectionKey: 'settings.appearance.sidebarAndPanels',
   },
+  workerReports: {
+    id: 'appearance.workerReports',
+    tab: 'appearance',
+    targetId: 'settings-worker-reports',
+    titleKey: 'settings.appearance.workerReports.title',
+    sectionKey: 'settings.appearance.sidebarAndPanels',
+    options: [
+      { value: 'preview', labelKey: 'settings.appearance.workerReports.preview' },
+      { value: 'oneLine', labelKey: 'settings.appearance.workerReports.oneLine' },
+    ],
+  },
   selectionMenuPlacement: {
     id: 'appearance.selectionMenuPlacement',
     tab: 'appearance',
