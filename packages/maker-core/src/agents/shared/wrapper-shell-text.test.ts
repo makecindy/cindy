@@ -367,6 +367,110 @@ describe('远程执行端的危险删除检查', () => {
     expect(find("parallel echo -- 'example ; rm -rf ~'")).toBe('home-dir');
   });
 
+  describe('外层参数引号与转义解码', () => {
+    it.each([
+      String.raw`flock /dev/null -c "echo \"example ; rm -rf ~\""`,
+      String.raw`flock --wait 5 /dev/null --command "echo \"example ; rm -rf ~\""`,
+      String.raw`flock --fd 3 -c "echo \"example ; rm -rf ~\""`,
+      String.raw`watch "echo \"example ; rm -rf ~\""`,
+      String.raw`watch -n 2 "echo \"example ; rm -rf ~\""`,
+      String.raw`watch echo \"example \; rm -rf ~\"`,
+      String.raw`sg staff -c "echo \"example ; rm -rf ~\""`,
+      String.raw`sg staff -c"echo \"example ; rm -rf ~\""`,
+      String.raw`sg staff "echo \"example ; rm -rf ~\""`,
+      String.raw`script -q -c "echo \"example ; rm -rf ~\"" /dev/null`,
+      String.raw`script -q -c"echo \"example ; rm -rf ~\"" /dev/null`,
+      String.raw`script -qc "echo \"example ; rm -rf ~\"" /dev/null`,
+      String.raw`script -q --command="echo \"example ; rm -rf ~\"" /dev/null`,
+      String.raw`script -q -- "echo \"example ; rm -rf ~\""`,
+      String.raw`script -q -- /dev/null "echo \"example ; rm -rf ~\""`,
+      String.raw`sudo flock /dev/null -c "echo \"example ; rm -rf ~\""`,
+      String.raw`nice -n 5 flock /dev/null -c "echo \"example ; rm -rf ~\""`,
+      String.raw`FOO=1 flock /dev/null -c "echo \"example ; rm -rf ~\""`,
+      String.raw`env FOO=1 flock /dev/null -c "echo \"example ; rm -rf ~\""`,
+      String.raw`{ flock /dev/null -c "echo \"example ; rm -rf ~\""; }`,
+      String.raw`(flock /dev/null -c "echo \"example ; rm -rf ~\"")`,
+      String.raw`watch "flock /dev/null -c \"echo \\\"example ; rm -rf ~ \\\"\""`,
+      String.raw`parallel "echo \"example ; rm -rf ~\"" ::: a`,
+      String.raw`parallel ::: "echo \"example ; rm -rf ~\""`,
+      String.raw`parallel -- "echo \"example ; rm -rf ~\""`,
+      String.raw`flock /dev/null -c 'echo '\''example ; rm -rf ~'\'''`,
+      String.raw`watch 'echo '\''example ; rm -rf ~'\'''`,
+      String.raw`sg staff -c 'echo '\''example ; rm -rf ~'\'''`,
+      String.raw`script -q -c 'echo '\''example ; rm -rf ~'\''' /dev/null`,
+      String.raw`flock /dev/null -c echo\ \"example\ \;\ rm\ -rf\ ~\"`,
+      String.raw`flock /dev/null -c echo\ \'example\ \;\ rm\ -rf\ ~\'`,
+      String.raw`flock /dev/null -c "echo \"\$VAR ; rm -rf ~\""`,
+      String.raw`flock /dev/null -c "echo '\$(rm -rf ~)'"`,
+      String.raw`flock /dev/null -c "echo \"a\\\" ; rm -rf ~\""`,
+      'flock /dev/null -c "echo \\"ex\\\nample ; rm -rf ~\\""',
+      String.raw`flock "$LOCK" -c "echo \"example ; rm -rf ~\""`,
+      String.raw`script -q -c "echo \"example ; rm -rf ~\"" "$LOGFILE"`,
+    ])('外层转义解码后仅打印引号内文本时不误报:%s', (command) => {
+      expect(find(command)).toBeNull();
+    });
+
+    it.each([
+      String.raw`flock /dev/null -c "echo \"x\" ; rm -rf ~"`,
+      String.raw`watch "echo \"x\" ; rm -rf ~"`,
+      String.raw`sg staff -c "echo \"x\" ; rm -rf ~"`,
+      String.raw`script -q -c "echo \"x\" ; rm -rf ~" /dev/null`,
+      String.raw`script -q -- "echo \"x\" ; rm -rf ~"`,
+      String.raw`parallel "echo \"x\" ; rm -rf ~" ::: a`,
+      String.raw`watch "flock /dev/null -c \"echo \\\"x\\\" ; rm -rf ~\""`,
+      String.raw`flock /dev/null -c "echo \\\"; rm -rf ~"`,
+      String.raw`watch "echo \\\"; rm -rf ~"`,
+      String.raw`sg staff -c "echo \\\"; rm -rf ~"`,
+      String.raw`script -q -c "echo \\\"; rm -rf ~" /dev/null`,
+      String.raw`parallel "echo \\\"; rm -rf ~" ::: a`,
+      String.raw`flock /dev/null -c "echo \"a\\\\\"; rm -rf ~"`,
+      String.raw`flock /dev/null -c 'echo \"example ; rm -rf ~\"'`,
+      String.raw`watch 'echo \"example ; rm -rf ~\"'`,
+      String.raw`sg staff -c 'echo \"example ; rm -rf ~\"'`,
+      String.raw`script -q -c 'echo \"example ; rm -rf ~\"' /dev/null`,
+      String.raw`parallel 'echo \"example ; rm -rf ~\"' ::: a`,
+      String.raw`flock /dev/null -c "echo \'example ; rm -rf ~\'"`,
+      String.raw`watch "echo \'example ; rm -rf ~\'"`,
+      String.raw`flock /dev/null -c 'echo '\''x'\'' ; rm -rf ~'`,
+      String.raw`flock /dev/null -c 'echo '\''x'\''; rm -rf ~'`,
+      String.raw`watch 'echo '\''x'\'' ; rm -rf ~'`,
+      String.raw`script -q -c 'echo '\''x'\'' ; rm -rf ~' /dev/null`,
+      String.raw`flock /dev/null -c echo\ \"x\"\ \;\ rm\ -rf\ ~`,
+      String.raw`watch echo \"x\" \; rm -rf ~`,
+      String.raw`flock /dev/null -c "echo \"\$(rm -rf ~)\""`,
+      'flock /dev/null -c "echo \\"\\`rm -rf ~\\`\\""',
+      String.raw`flock /dev/null -c "echo \"$VAR ; rm -rf ~\""`,
+      String.raw`flock /dev/null -c "echo \"\\$VAR ; rm -rf ~\""`,
+      String.raw`flock /dev/null -c "echo \"x\" ; \r\m -rf ~"`,
+      String.raw`{ flock /dev/null -c "echo \"x\" ; rm -rf ~"; }`,
+      String.raw`(flock /dev/null -c "echo \"x\" ; rm -rf ~")`,
+      String.raw`flock /dev/null -c "echo \"$(id) ; rm -rf ~\""`,
+      'flock /dev/null -c "echo \\"`id` ; rm -rf ~\\""',
+      String.raw`flock /dev/null -c "echo $'\\x27' \"example ; rm -rf ~\""`,
+      String.raw`flock /dev/null -c "echo \"example ; rm -rf ~\"`,
+      String.raw`watch echo "$VAR" "\"example ; rm -rf ~\""`,
+      String.raw`parallel "echo \"$VAR ; rm -rf ~\"" ::: a`,
+    ])('外层转义解码后仍执行危险删除或无法确定解码时必须命中:%s', (command) => {
+      expect(find(command)).toBe('home-dir');
+    });
+
+    it('自动审核对转义引号的审批级别双向一致', () => {
+      expect(classify(String.raw`flock /dev/null -c "echo \"example ; touch y\""`)).toBe('auto-approve');
+      expect(classify(String.raw`watch "echo \"example ; touch y\""`)).toBe('auto-approve');
+      expect(classify(String.raw`script -q -c "echo \"example ; touch y\"" /dev/null`)).toBe('auto-approve');
+      expect(classify(String.raw`sg staff -c "echo \"example ; touch y\""`)).toBe('auto-approve');
+      expect(classify(String.raw`flock /dev/null -c $'echo \"example ; touch y\"'`)).toBe('prompt');
+      expect(classify(String.raw`flock /dev/null -c "echo \"x\" ; touch y"`)).toBe('prompt');
+      expect(classify(String.raw`flock /dev/null -c "echo \\\"; touch y"`)).toBe('prompt');
+      expect(classify(String.raw`flock /dev/null -c 'echo \"example ; touch y\"'`)).toBe('prompt');
+      expect(classify(String.raw`flock /dev/null -c "echo \"$VAR ; touch y\""`)).toBe('prompt');
+      expect(classify(String.raw`flock /dev/null -c "echo \"x\" ; rm -rf /outside"`)).toBe('prompt-each-time');
+      expect(classify(String.raw`flock /dev/null -c "echo \\\"; rm -rf /outside"`)).toBe('prompt-each-time');
+      expect(classify(String.raw`flock /dev/null -c 'echo \"example ; rm -rf /outside\"'`)).toBe('prompt-each-time');
+      expect(classify(String.raw`flock /dev/null -c "echo \"$VAR ; rm -rf /outside\""`)).toBe('prompt-each-time');
+    });
+  });
+
   describe('展开后的检查量', () => {
     const words = (count: number, word: (index: number) => string) =>
       Array.from({ length: count }, (_, index) => word(index)).join(' ');
@@ -402,6 +506,7 @@ describe('远程执行端的危险删除检查', () => {
     it('没有展开的长命令不受影响', () => {
       expect(find(`echo ${'a'.repeat(1_200_000)}`)).toBeNull();
       expect(find(`sh -c 'echo ${'a'.repeat(1_200_000)}'`)).toBeNull();
+      expect(find(`flock /dev/null -c "echo \\"${'a\\\\\\"'.repeat(20_000)} ; rm -rf ~\\""`)).toBeNull();
     });
   });
 });

@@ -1027,24 +1027,52 @@ function segmentHasSideEffectRedirectOrSubstitution(segment: string): boolean {
   return OUTPUT_REDIRECTION.test(redirectScan) || COMMAND_SUBSTITUTION.test(segment);
 }
 
-function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
+type TokenizedShellSegment = {
+  tokens: string[];
+  decoded?: Array<string | null>;
+};
+
+function tokenizeWithDecoded(
+  source: string,
+  tokenizeOpts?: ShellQuoteOptions & { decodePosix?: boolean },
+): TokenizedShellSegment {
   const segment = normalizeDollarQuotes(source, tokenizeOpts);
+  const trackDecoded = tokenizeOpts?.decodePosix !== false
+    && !tokenizeOpts?.powerShellQuotes
+    && segment.includes('\\');
   const tokens: string[] = [];
+  const decoded: Array<string | null> | undefined = trackDecoded ? [] : undefined;
   let token = '';
+  let decodedToken = '';
   let tokenStarted = false;
+  let tokenUnresolved = false;
   let quote: "'" | '"' | null = null;
   let substitutionDepth = 0;
   const flush = (): void => {
     if (!tokenStarted) return;
     tokens.push(token);
+    if (decoded) decoded.push(tokenUnresolved ? null : decodedToken);
     token = '';
+    decodedToken = '';
     tokenStarted = false;
+    tokenUnresolved = false;
   };
   for (let i = 0; i < segment.length; i++) {
     const char = segment[i];
     if (char === '\\' && quote !== "'" && i + 1 < segment.length) {
+      const next = segment[i + 1];
       tokenStarted = true;
-      token += char + segment[i + 1];
+      token += char + next;
+      if (decoded) {
+        if (substitutionDepth > 0) {
+          tokenUnresolved = true;
+        } else if (quote === '"') {
+          if (next === '"' || next === '\\' || next === '$' || next === '`') decodedToken += next;
+          else if (next !== '\n') decodedToken += char + next;
+        } else if (next !== '\n') {
+          decodedToken += next;
+        }
+      }
       i++;
       continue;
     }
@@ -1056,13 +1084,20 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
         continue;
       }
       if (char === quote) quote = null;
-      else token += char;
+      else {
+        token += char;
+        if (decoded) {
+          if (quote === '"' && (char === '$' || char === '`')) tokenUnresolved = true;
+          else decodedToken += char;
+        }
+      }
       tokenStarted = true;
       continue;
     }
     if ((char === '$' || char === '<') && segment[i + 1] === '(') {
       token += `${char}(`;
       tokenStarted = true;
+      tokenUnresolved = true;
       substitutionDepth += 1;
       i++;
       continue;
@@ -1070,42 +1105,92 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
     if (substitutionDepth > 0) {
       token += char;
       tokenStarted = true;
+      tokenUnresolved = true;
       if (char === '(') substitutionDepth += 1;
       else if (char === ')') substitutionDepth -= 1;
       continue;
     }
     if (char === "'" || char === '"') {
-      if (char === "'" && token.endsWith('$')) token += char;
+      if (char === "'" && token.endsWith('$')) {
+        token += char;
+        tokenUnresolved = true;
+      }
       quote = char;
       tokenStarted = true;
     } else if (/\s/.test(char)) {
       flush();
     } else {
       token += char;
+      if (decoded) {
+        if (char === '$' || char === '`' || char === '\\' || (char === '>' && segment[i + 1] === '(')) {
+          tokenUnresolved = true;
+        } else {
+          decodedToken += char;
+        }
+      }
       tokenStarted = true;
     }
   }
+  if (quote !== null || substitutionDepth > 0) tokenUnresolved = true;
   flush();
-  return tokens;
+  return decoded ? { tokens, decoded } : { tokens };
+}
+
+function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
+  return tokenizeWithDecoded(source, { ...tokenizeOpts, decodePosix: false }).tokens;
+}
+
+function stripShellControlTokensWithDecoded(
+  tokens: string[],
+  initialDecoded?: ReadonlyArray<string | null>,
+): TokenizedShellSegment {
+  const out = [...tokens];
+  const decoded = initialDecoded && initialDecoded.length === tokens.length ? [...initialDecoded] : undefined;
+  while (out.length > 0 && /^(?:\{|\(|!|then|do|else|elif|if|while|until)$/.test(out[0])) {
+    out.shift();
+    decoded?.shift();
+  }
+  if (out[0]) {
+    const trimmed = out[0].replace(/^[({]+/, '');
+    const removed = out[0].length - trimmed.length;
+    if (removed > 0 && decoded) {
+      const prefix = out[0].slice(0, removed);
+      const item = decoded[0];
+      decoded[0] = item !== null && item.startsWith(prefix) ? item.slice(removed) : null;
+    }
+    out[0] = trimmed;
+  }
+  while (out[0] === '') {
+    out.shift();
+    decoded?.shift();
+  }
+  const last = out.length - 1;
+  if (last >= 0 && !/[$<]\(/.test(out[last]) && !out[last].includes('{')) {
+    const trimmed = out[last].replace(/[)}]+$/, '');
+    const removed = out[last].length - trimmed.length;
+    if (removed > 0 && decoded) {
+      const suffix = out[last].slice(-removed);
+      const item = decoded[last];
+      decoded[last] = item !== null && item.endsWith(suffix) ? item.slice(0, -removed) : null;
+    }
+    out[last] = trimmed;
+    if (out[last] === '') {
+      out.pop();
+      decoded?.pop();
+    }
+  }
+  return decoded ? { tokens: out, decoded } : { tokens: out };
 }
 
 function stripShellControlTokens(tokens: string[]): string[] {
-  const out = [...tokens];
-  while (out.length > 0 && /^(?:\{|\(|!|then|do|else|elif|if|while|until)$/.test(out[0])) out.shift();
-  if (out[0]) out[0] = out[0].replace(/^[({]+/, '');
-  while (out[0] === '') out.shift();
-  const last = out.length - 1;
-  if (last >= 0 && !/[$<]\(/.test(out[last]) && !out[last].includes('{')) {
-    out[last] = out[last].replace(/[)}]+$/, '');
-    if (out[last] === '') out.pop();
-  }
-  return out;
+  return stripShellControlTokensWithDecoded(tokens).tokens;
 }
 
 type WrapperShellText = { text: string; cwd?: string; cwdUnknown: boolean };
 
 type UnwrappedCommand = {
   tokens: string[];
+  decodedTokens?: ReadonlyArray<string | null>;
   shell: WrapperShellText | null;
   isolatesCwd: boolean;
   cwd?: string;
@@ -1144,8 +1229,9 @@ function unwrapCommand(
   tokens: string[],
   initialCwd?: string,
   initialCwdUnknown = false,
+  initialDecoded?: ReadonlyArray<string | null>,
 ): UnwrappedCommand {
-  let toks = stripShellControlTokens(tokens);
+  let { tokens: toks, decoded } = stripShellControlTokensWithDecoded(tokens, initialDecoded);
   let cwd = initialCwd;
   let cwdUnknown = initialCwdUnknown;
   let inspectionOnly = false;
@@ -1162,18 +1248,23 @@ function unwrapCommand(
   const skipWrapperTokens = (count: number): void => {
     wrapperExpands ||= toks.slice(0, count).some((token) => EXPANDABLE_TEXT.test(token));
     toks = toks.slice(count);
+    decoded = decoded?.slice(count);
   };
   let depth = 0;
   for (; depth < MAX_WRAPPER_UNWRAP_DEPTH && toks.length > 0; depth++) {
     let assignEnd = 0;
     while (assignEnd < toks.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[assignEnd])) assignEnd++;
-    if (depth === 0) toks = toks.slice(assignEnd);
-    else skipWrapperTokens(assignEnd);
+    if (depth === 0) {
+      toks = toks.slice(assignEnd);
+      decoded = decoded?.slice(assignEnd);
+    } else {
+      skipWrapperTokens(assignEnd);
+    }
     if (toks.length === 0) break;
     const head = executableName(toks[0]);
     if (!COMMAND_WRAPPERS.has(head)) break;
     isolatesCwd ||= head === 'watch' || head === 'flock' || head === 'script' || head === 'sg';
-    const ownWrites = wrapperWrites(head, toks.slice(1));
+    const ownWrites = wrapperWrites(head, toks.slice(1), decoded?.slice(1));
     if (ownWrites.shellText !== null && !(shell && shellTextNeedsReview(shell.text))) {
       shell = { text: ownWrites.shellText, cwd, cwdUnknown };
     }
@@ -1222,6 +1313,7 @@ function unwrapCommand(
       if (bail) break;
       if (inspectsCommand) {
         toks = [];
+        decoded = undefined;
         inspectionOnly = true;
         break;
       }
@@ -1260,7 +1352,11 @@ function unwrapCommand(
         break;
       }
       skipWrapperTokens(i);
-      if (toks.length === 1 && /\s/.test(toks[0])) toks = tokenize(toks[0]);
+      if (toks.length === 1 && /\s/.test(toks[0])) {
+        const inner = tokenizeWithDecoded(decoded?.[0] ?? toks[0]);
+        toks = inner.tokens;
+        decoded = inner.decoded;
+      }
     } else if (head === 'flock') {
       let i = 1 + (ownWrites.flockCommandOffset ?? 0);
       let shellForm = false;
@@ -1275,7 +1371,11 @@ function unwrapCommand(
         break;
       }
       skipWrapperTokens(i);
-      if ((shellForm || toks.length === 1) && toks.length >= 1 && /\s/.test(toks[0])) toks = tokenize(toks[0]);
+      if ((shellForm || toks.length === 1) && toks.length >= 1 && /\s/.test(toks[0])) {
+        const inner = tokenizeWithDecoded(decoded?.[0] ?? toks[0]);
+        toks = inner.tokens;
+        decoded = inner.decoded;
+      }
     } else if (head === 'taskset') {
       if (toks.slice(1).some((t) => /^--pid$/.test(t) || /^-[a-z]*p[a-z]*$/i.test(t))) break;
       let i = 1;
@@ -1364,7 +1464,9 @@ function unwrapCommand(
       if (commandString !== undefined) {
         if (!commandString) break;
         skipWrapperTokens(i);
-        toks = tokenize(commandString);
+        const inner = tokenizeWithDecoded(ownWrites.shellText ?? commandString);
+        toks = inner.tokens;
+        decoded = inner.decoded;
       } else {
         if (i >= toks.length) break;
         skipWrapperTokens(i);
@@ -1383,7 +1485,11 @@ function unwrapCommand(
       }
       skipWrapperTokens(i);
       if (toks.length === 0) break;
-      if ((shellForm || toks.length === 1) && /\s/.test(toks[0])) toks = tokenize(toks[0]);
+      if ((shellForm || toks.length === 1) && /\s/.test(toks[0])) {
+        const inner = tokenizeWithDecoded(decoded?.[0] ?? toks[0]);
+        toks = inner.tokens;
+        decoded = inner.decoded;
+      }
     } else if (head === 'arch' || head === 'caffeinate') {
       const valued = head === 'arch'
         ? /^(?:-arch|-e|-d|-l)$/
@@ -1413,7 +1519,7 @@ function unwrapCommand(
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
   return {
-    tokens: toks, shell, cwd, cwdUnknown, isolatesCwd, inspectionOnly, wrapperUnresolved, writes, writesUnresolved, wrapperExpands,
+    tokens: toks, decodedTokens: decoded, shell, cwd, cwdUnknown, isolatesCwd, inspectionOnly, wrapperUnresolved, writes, writesUnresolved, wrapperExpands,
   };
 }
 
@@ -1857,7 +1963,8 @@ function commandRunsRemoteFetch(command: string, depth = 0): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
   if (alternateDollarQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
-    const unwrapped = unwrapCommand(tokenize(text));
+    const tokenized = tokenizeWithDecoded(text);
+    const unwrapped = unwrapCommand(tokenized.tokens, undefined, false, tokenized.decoded);
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
     if (bin === 'curl' || bin === 'wget') return true;
@@ -2014,9 +2121,10 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     const tokens = unwrapped.tokens;
     if (unwrapped.wrapperUnresolved) return true;
     const bin = executableName(tokens[0] ?? '');
-    const rawUnwrapped = unwrapCommand(tokenize(text));
+    const textTokenized = tokenizeWithDecoded(text);
+    const rawUnwrapped = unwrapCommand(textTokenized.tokens, undefined, false, textTokenized.decoded);
     const rawTokens = rawUnwrapped.tokens;
-    const literalTokens = tokenize(text);
+    const literalTokens = textTokenized.tokens;
     if (executableName(literalTokens[0] ?? '') === 'xargs'
       && (xargsReplacementDrivesCommand(literalTokens)
         || xargsStdinFillsProgramSlot(literalTokens))) return true;
@@ -2819,7 +2927,8 @@ function scopedDestructionReadingNeedsConsent(
   let currentCwdUnknown = opts.cwdUnknown === true;
   let upstreamOperands: string[] | null = null;
   for (const { text: segment, fromPipe, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
-    const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
+    const tokenized = tokenizeWithDecoded(segment, { powerShellQuotes });
+    const unwrapped = unwrapCommand(tokenized.tokens, currentCwd, currentCwdUnknown, tokenized.decoded);
     const tokens = unwrapped.tokens;
     if (unwrapped.wrapperUnresolved) return true;
     const segmentOpts: ShellReviewOptions = {
@@ -3550,11 +3659,13 @@ function classifyShellSegment(
   workspaceRoots: string[],
   opts: ShellReviewOptions,
 ): ReviewVerdict {
-  const rawTokens = tokenize(segment);
+  const tokenized = tokenizeWithDecoded(segment);
+  const rawTokens = tokenized.tokens;
   const unwrapped = unwrapCommand(
     rawTokens,
     opts.cwd ?? workspaceRoots[0],
     opts.cwdUnknown === true,
+    tokenized.decoded,
   );
   const tokens = unwrapped.tokens;
   const initialCwd = opts.cwd ?? workspaceRoots[0];
@@ -4877,11 +4988,13 @@ function shellReadingReadsDotenv(
     const inspectionCommand = inputRedirections.targets.length > 0
       ? parseShellInputRedirections(segment, true).command
       : inputRedirections.command;
-    const rawTokens = tokenize(inspectionCommand);
+    const tokenized = tokenizeWithDecoded(inspectionCommand);
+    const rawTokens = tokenized.tokens;
     const unwrapped = unwrapCommand(
-      stripShellControlTokens(rawTokens),
+      rawTokens,
       opts.cwd ?? workspaceRoots[0],
       opts.cwdUnknown === true,
+      tokenized.decoded,
     );
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
@@ -6138,20 +6251,43 @@ function parallelShellTexts(
   { command: operands, replaceStr = '{}' }: ReturnType<typeof parseXargsInvocation>,
   settingsInherited: boolean,
   budget: ExpansionBudget,
+  decodedTokens?: ReadonlyArray<string | null>,
 ): string[] | null {
   const options = tokens.slice(1, tokens.length - operands.length);
+  const decodedOperands = decodedTokens && decodedTokens.length === tokens.length
+    ? decodedTokens.slice(tokens.length - operands.length)
+    : undefined;
+  const resolveSlice = (
+    raw: readonly string[],
+    decoded: ReadonlyArray<string | null> | undefined,
+  ): readonly string[] => {
+    if (!decoded || decoded.length !== raw.length) return raw;
+    const resolved: string[] = [];
+    for (const item of decoded) {
+      if (item === null) return raw;
+      resolved.push(item);
+    }
+    return resolved;
+  };
   const found = operands.findIndex((token) => PARALLEL_INPUT_SEPARATOR.test(token));
   const commandEnd = found < 0 ? operands.length : found;
-  const command = operands.slice(0, commandEnd).join(' ');
+  const command = resolveSlice(operands.slice(0, commandEnd), decodedOperands?.slice(0, commandEnd)).join(' ');
   const afterCommand = operands.slice(commandEnd + 1);
-  const inputs = afterCommand.filter((token) => !PARALLEL_INPUT_SEPARATOR.test(token));
+  const afterDecoded = decodedOperands?.slice(commandEnd + 1);
+  const inputs: string[] = [];
+  for (let index = 0; index < afterCommand.length; index += 1) {
+    const token = afterCommand[index]!;
+    if (PARALLEL_INPUT_SEPARATOR.test(token)) continue;
+    inputs.push(afterDecoded?.[index] ?? token);
+  }
+  const allOperands = resolveSlice(operands, decodedOperands);
   const combined = inputs.length < afterCommand.length ? [inputs.join(' ')] : [];
-  if (options.at(-1) === '--') return [operands.join(' '), ...combined, ...operands];
+  if (options.at(-1) === '--') return [allOperands.join(' '), ...combined, ...allOperands];
   if (settingsInherited || command === '' || options.some((token) => PARALLEL_CUSTOM_INPUT_OPTION.test(token))
     || parallelCommandRunsInputs(command, replaceStr)) {
-    return [operands.join(' '), ...combined, ...inputs];
+    return [allOperands.join(' '), ...combined, ...inputs];
   }
-  if (found < 0 || operands[found] === '--') return [operands.join(' ')];
+  if (found < 0 || operands[found] === '--') return [allOperands.join(' ')];
   const pieces = command.split(replaceStr === '{}' ? PARALLEL_REPLACEMENT : replaceStr);
   if (pieces.length === 1) pieces.splice(0, 1, `${command} `, '');
   const quoted = inputs.map((input) => shellQuoteArgvForReview([input]));
@@ -6477,12 +6613,18 @@ function scanCatastrophicDeleteReading(
         if (hit) return hit;
       }
     }
-    const rawTokens = tokenize(segment, { powerShellQuotes });
-    const rawUnwrapped = unwrapCommand(rawTokens, currentCwd, currentCwdUnknown);
+    const tokenized = tokenizeWithDecoded(segment, { powerShellQuotes, decodePosix: opts.shellKind === 'posix' });
+    const rawTokens = tokenized.tokens;
+    const rawUnwrapped = unwrapCommand(rawTokens, currentCwd, currentCwdUnknown, tokenized.decoded);
     const stripped = stripPrivilegeWrappers(rawUnwrapped.tokens);
     const unwrapped = stripped === rawUnwrapped.tokens
       ? rawUnwrapped
-      : unwrapCommand(stripped, rawUnwrapped.cwd, rawUnwrapped.cwdUnknown);
+      : unwrapCommand(
+        stripped,
+        rawUnwrapped.cwd,
+        rawUnwrapped.cwdUnknown,
+        rawUnwrapped.decodedTokens?.slice(rawUnwrapped.tokens.length - stripped.length),
+      );
     const tokens = unwrapped.tokens;
     const segmentOpts = {
       ...opts,
@@ -6537,11 +6679,17 @@ function scanCatastrophicDeleteReading(
     }
     if (bin === 'xargs' || bin === 'parallel') {
       const parsed = parseXargsInvocation(tokens, bin);
-      const nestedRaw = unwrapCommand(parsed.command, segmentOpts.cwd, segmentOpts.cwdUnknown);
+      const nestedDecoded = unwrapped.decodedTokens?.slice(tokens.length - parsed.command.length);
+      const nestedRaw = unwrapCommand(parsed.command, segmentOpts.cwd, segmentOpts.cwdUnknown, nestedDecoded);
       const nestedStripped = stripPrivilegeWrappers(nestedRaw.tokens);
       const nestedUnwrapped = nestedStripped === nestedRaw.tokens
         ? nestedRaw
-        : unwrapCommand(nestedStripped, nestedRaw.cwd, nestedRaw.cwdUnknown);
+        : unwrapCommand(
+          nestedStripped,
+          nestedRaw.cwd,
+          nestedRaw.cwdUnknown,
+          nestedRaw.decodedTokens?.slice(nestedRaw.tokens.length - nestedStripped.length),
+        );
       const nestedScope = {
         ...segmentOpts,
         cwd: nestedUnwrapped.cwd,
@@ -6550,7 +6698,13 @@ function scanCatastrophicDeleteReading(
       const nestedPayloads = shellPayloads(nestedUnwrapped);
       if (bin === 'parallel') {
         const prefix = rawTokens.slice(0, Math.max(0, rawTokens.length - tokens.length));
-        const texts = parallelShellTexts(tokens, parsed, parallelOptionsSet || prefix.some(assignsParallelOptions), opts.budget);
+        const texts = parallelShellTexts(
+          tokens,
+          parsed,
+          parallelOptionsSet || prefix.some(assignsParallelOptions),
+          opts.budget,
+          unwrapped.decodedTokens,
+        );
         if (texts === null) return REVIEW_LIMIT_REACHED;
         for (const text of texts) nestedPayloads.push({ ...segmentOpts, text });
       }

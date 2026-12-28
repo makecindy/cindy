@@ -166,12 +166,33 @@ function leadingOptionWrites(args: readonly string[], spec: WrapperOptionSpec): 
   return scanLeadingOptions(args, spec).writes;
 }
 
-function watchWrites(args: readonly string[]): WrapperWrites {
-  const { writes, ids, operands } = scanLeadingOptions(args, WATCH_OPTIONS);
-  return { ...writes, shellText: ids.includes('x') ? null : operands.join(' ') };
+function joinDecodedTokens(
+  raw: readonly string[],
+  decoded: ReadonlyArray<string | null> | undefined,
+): string {
+  if (!decoded || decoded.length !== raw.length) return raw.join(' ');
+  const resolved: string[] = [];
+  for (const token of decoded) {
+    if (token === null) return raw.join(' ');
+    resolved.push(token);
+  }
+  return resolved.join(' ');
 }
 
-function flockWrites(args: readonly string[]): WrapperWrites {
+function watchWrites(
+  args: readonly string[],
+  decodedArgs?: ReadonlyArray<string | null>,
+): WrapperWrites {
+  const { writes, ids, operands } = scanLeadingOptions(args, WATCH_OPTIONS);
+  if (ids.includes('x')) return { ...writes, shellText: null };
+  const offset = args.length - operands.length;
+  return { ...writes, shellText: joinDecodedTokens(operands, decodedArgs?.slice(offset)) };
+}
+
+function flockWrites(
+  args: readonly string[],
+  decodedArgs?: ReadonlyArray<string | null>,
+): WrapperWrites {
   const { writes, ids, operands } = scanLeadingOptions(args, FLOCK_OPTIONS);
   const command = ids.includes('fd') ? operands : operands.slice(1);
   const [option, ...text] = command;
@@ -179,17 +200,37 @@ function flockWrites(args: readonly string[]): WrapperWrites {
     writes.unresolved = true;
     writes.flockCommandOffset = args.length - command.length;
   }
-  if (option === '-c' || option === '--command') return { ...writes, shellText: text.join(' ') };
+  if (option === '-c' || option === '--command') {
+    const textOffset = args.length - text.length;
+    return { ...writes, shellText: joinDecodedTokens(text, decodedArgs?.slice(textOffset)) };
+  }
   return { ...writes, unresolved: writes.unresolved || option?.startsWith('-') === true };
 }
 
-function sgWrites(args: readonly string[]): WrapperWrites {
-  const { writes, operands: [, ...command] } = scanLeadingOptions(args.filter((arg) => arg !== '-'), SG_OPTIONS);
-  const text = command.join(' ').replace(/^(?:-c|--command(?=[\s=]))[\s=]?/, '');
+function sgWrites(
+  args: readonly string[],
+  decodedArgs?: ReadonlyArray<string | null>,
+): WrapperWrites {
+  const filteredArgs: string[] = [];
+  const filteredDecoded: Array<string | null> | undefined =
+    decodedArgs && decodedArgs.length === args.length ? [] : undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '-') continue;
+    filteredArgs.push(args[index]!);
+    filteredDecoded?.push(decodedArgs![index]!);
+  }
+  const { writes, operands: [, ...command] } = scanLeadingOptions(filteredArgs, SG_OPTIONS);
+  const offset = filteredArgs.length - command.length;
+  const text = joinDecodedTokens(command, filteredDecoded?.slice(offset))
+    .replace(/^(?:-c|--command(?=[\s=]))[\s=]?/, '');
   return { ...writes, shellText: text };
 }
 
-function scriptWrites(args: readonly string[]): WrapperWrites {
+function scriptWrites(
+  args: readonly string[],
+  decodedArgs?: ReadonlyArray<string | null>,
+): WrapperWrites {
+  const alignedDecoded = decodedArgs && decodedArgs.length === args.length ? decodedArgs : undefined;
   const writes = noWrites();
   let operands = 0;
   let fileSlots = 1;
@@ -204,7 +245,9 @@ function scriptWrites(args: readonly string[]): WrapperWrites {
         if (commandGiven) operands += 1;
         else if (index + 2 < args.length) writes.scriptFileBeforeCommand = true;
       }
-      if (!commandGiven) writes.shellText = args.slice(index + 1).join(' ');
+      if (!commandGiven) {
+        writes.shellText = joinDecodedTokens(args.slice(index + 1), alignedDecoded?.slice(index + 1));
+      }
       break;
     }
     if (isOptionToken(token)) {
@@ -212,7 +255,20 @@ function scriptWrites(args: readonly string[]): WrapperWrites {
       writes.targets.push(...scanned.writes);
       writes.unresolved ||= scanned.unresolved;
       commandGiven ||= scanned.ids.includes('c');
-      writes.shellText = scanned.shellText ?? writes.shellText;
+      if (scanned.shellText !== null) {
+        let shellText = scanned.shellText;
+        if (alignedDecoded) {
+          if (scanned.consumesNext) {
+            shellText = alignedDecoded[index + 1] ?? shellText;
+          } else {
+            const decodedToken = alignedDecoded[index];
+            if (decodedToken !== null && decodedToken !== undefined) {
+              shellText = scanOptionToken(decodedToken, undefined, SCRIPT_OPTIONS).shellText ?? shellText;
+            }
+          }
+        }
+        writes.shellText = shellText;
+      }
       logGiven ||= scanned.ids.some((id) => id === 'B' || id === 'I' || id === 'O');
       if (token === '-F' || (/^-[^-]*t$/.test(token) && scanned.ids.at(-1) === 't')) fileSlots += 1;
       if (scanned.consumesNext) index += 1;
@@ -237,13 +293,17 @@ export function timeOptionConsumesNext(token: string): boolean {
   return isOptionToken(token) && scanOptionToken(token, undefined, TIME_OPTIONS).consumesNext;
 }
 
-export function wrapperWrites(wrapper: string, args: readonly string[]): WrapperWrites {
+export function wrapperWrites(
+  wrapper: string,
+  args: readonly string[],
+  decodedArgs?: ReadonlyArray<string | null>,
+): WrapperWrites {
   switch (wrapper) {
     case 'time': return leadingOptionWrites(args, TIME_OPTIONS);
-    case 'script': return scriptWrites(args);
-    case 'watch': return watchWrites(args);
-    case 'flock': return flockWrites(args);
-    case 'sg': return sgWrites(args);
+    case 'script': return scriptWrites(args, decodedArgs);
+    case 'watch': return watchWrites(args, decodedArgs);
+    case 'flock': return flockWrites(args, decodedArgs);
+    case 'sg': return sgWrites(args, decodedArgs);
     case 'unshare': return leadingOptionWrites(args, UNSHARE_OPTIONS);
     default: return noWrites();
   }
