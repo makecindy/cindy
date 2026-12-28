@@ -4,12 +4,15 @@ import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Archive, MessageSquare, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import type { Session } from '@/lib/ccAgent.types';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import * as sessionService from '@/lib/sessionService';
+import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
+import { isAutomationGeneratedSession } from '@/features/cc-agent/lib/scheduledSessionGrouping';
 import {
   deleteScheduleOnDevice,
   getScheduleInflightCountOnDevice,
@@ -158,6 +161,34 @@ async function resolveBoundSessionId(target: DeleteScheduleTarget): Promise<stri
   }
 }
 
+function isConfirmedGeneratedSession(
+  expectedSessionId: string,
+  session: Session | undefined,
+): boolean {
+  if (!session || typeof session !== 'object' || session.id !== expectedSessionId) return false;
+  if (session.status !== 'active' && session.status !== 'archived') return false;
+  return isAutomationGeneratedSession(session);
+}
+
+async function filterConfirmedGeneratedSessionIds(
+  candidateIds: readonly string[],
+  deviceId?: string | null,
+): Promise<string[]> {
+  if (candidateIds.length === 0) return [];
+  try {
+    const results = await readSessionBatch(candidateIds, deviceId || undefined);
+    const confirmed: string[] = [];
+    for (const result of results) {
+      if (isConfirmedGeneratedSession(result.sessionId, result.value)) {
+        confirmed.push(result.sessionId);
+      }
+    }
+    return confirmed;
+  } catch {
+    return [];
+  }
+}
+
 async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise<string[]> {
   const boundSessionId = await resolveBoundSessionId(target);
   const ids = new Set<string>();
@@ -174,7 +205,7 @@ async function collectGeneratedSessionIds(target: DeleteScheduleTarget): Promise
   for (const run of runs) {
     if (shouldKeep(run.sessionId)) ids.add(run.sessionId);
   }
-  return [...ids];
+  return filterConfirmedGeneratedSessionIds([...ids], target.deviceId);
 }
 
 async function deleteScheduleRecord(target: DeleteScheduleTarget): Promise<void> {
