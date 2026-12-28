@@ -193,11 +193,15 @@ export async function settleClosedBotGroupTurn(
   sessionId: string,
   activeInputClientId: string | null,
   preserveInput: boolean,
+  activeInputClientIds?: readonly string[],
 ): Promise<boolean> {
-  if (preserveInput || !service || !(isBotGroupClientId(activeInputClientId) || isBotGroupInTaskClientId(activeInputClientId))) return false;
+  if (preserveInput || !service) return false;
+  const ids = activeInputClientIds ?? [activeInputClientId];
+  if (!ids.some(id => isBotGroupClientId(id) || isBotGroupInTaskClientId(id))) return false;
   return service.settleLaneTurn({
     sessionId,
     activeInputClientId,
+    activeInputClientIds,
     outcome: 'error',
     resultText: '',
     failureCode: 'RUNTIME_ERROR',

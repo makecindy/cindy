@@ -14,6 +14,7 @@
   "reconnect": "Reconnect",
   "restart": "Restart",
   "retry": "Retry",
+  "confirmMultiline": "Send multiple lines? Commands may run immediately.",
   "send": "Send",
   "inputPlaceholder": "Type command or input…",
   "ctrlArmedPlaceholder": "Ctrl armed — type a key (e.g. d, l, z)…",

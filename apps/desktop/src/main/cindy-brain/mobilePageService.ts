@@ -82,6 +82,7 @@ interface Dependencies {
   setupAssessment?(id: string): GhostSetupAssessment;
   configuration?(id: string, assessment?: GhostSetupAssessment): PluginConfigurationSummary;
   runtimeState?(id: string): string;
+  reconnectSuggestion?: import('./remoteAccountReconnect.js').ReconnectSuggestionLookup;
   revision(ghost: InstalledGhost): string;
   captureOwner(): () => boolean;
   captureController(controllerId: string): () => boolean;
@@ -670,6 +671,11 @@ export class MobilePluginPages {
       list: async (context, request) => {
         this.sweep();
         return projection.list(context, request);
+      },
+      get: async (context, request) => {
+        const owner = this.deps.captureOwner();
+        const resource = await projection.get(context, request);
+        return owner() ? resource : fail();
       },
       invoke: async (context, request) => {
         this.sweep();
