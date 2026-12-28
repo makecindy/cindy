@@ -35,6 +35,9 @@ import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProf
 import { serializeTeammateChange } from './im-teammate-sources.js';
 import { captureCompanionOfficialAssignments } from './m8/companionOfficialAssignmentsCore.js';
 import { OFFICIAL_SETTINGS_FILE } from '../official-settings-file.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+
+const TEST_TIMEOUT = { timeout: 30_000 };
 
 type FakeTransportStats = {
   initCalls: number;
@@ -118,6 +121,7 @@ async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
   await mkdir(profile, { recursive: true });
   configureAppDataDir(root);
   configureHostOwner({ userDataDir: profile, ownerId });
+  t.after(() => configureHostOwner({ userDataDir: profile, ownerId: null }));
 
   const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
@@ -267,7 +271,8 @@ async function setupFixture(t: test.TestContext, ownerId = 'owner-removal') {
   };
 }
 
-test('Host companion removal disconnects chat bots, purges secrets, unbinds channels, and prevents reconnect on restart', async t => {
+test('Host companion removal disconnects chat bots, purges secrets, unbinds channels, and prevents reconnect on restart', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t);
   const botId = 'bot-mia';
   const otherBotId = 'bot-other';
@@ -294,7 +299,7 @@ test('Host companion removal disconnects chat bots, purges secrets, unbinds chan
   }, 'Mia');
 
   const liveRuntime = f.makeRuntime();
-  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  t.after(async () => { f.hooks.clear(); await liveRuntime.stopBotImConnections().catch(() => {}); });
   await liveRuntime.startBotImConnections();
   assert.ok(liveRuntime.live(feishuConn.id));
   assert.ok(liveRuntime.live(tgConn.id));
@@ -346,7 +351,8 @@ test('Host companion removal disconnects chat bots, purges secrets, unbinds chan
   assert.equal(f.stats.get(tgConn.id)?.initCalls, 1);
 });
 
-test('Requirement 2: failed credential purge keeps companion profile and connection record for idempotent retry and power-loss resume', async t => {
+test('Requirement 2: failed credential purge keeps companion profile and connection record for idempotent retry and power-loss resume', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-req2');
   const botId = 'bot-retry';
   f.insertBot(botId, 'active', 'RetryBot');
@@ -407,7 +413,8 @@ test('Requirement 2: failed credential purge keeps companion profile and connect
   await removeRetired(botId, 'purge', () => {});
 });
 
-test('Requirement 3: hung or failing networked disconnect does not block local teardown, secret purge, or record removal', async t => {
+test('Requirement 3: hung or failing networked disconnect does not block local teardown, secret purge, or record removal', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-req3');
   const botId = 'bot-net';
   f.insertBot(botId, 'active', 'NetBot');
@@ -421,7 +428,7 @@ test('Requirement 3: hung or failing networked disconnect does not block local t
   f.hooks.set(feishuConn.id, { onClearCredentials: async () => { throw new Error('NETWORK_UNREACHABLE'); } });
 
   const liveRuntime = f.makeRuntime();
-  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  t.after(async () => { f.hooks.clear(); await liveRuntime.stopBotImConnections().catch(() => {}); });
   await liveRuntime.startBotImConnections();
 
   const cleanup = f.makeCleanup({ liveRuntime: () => liveRuntime, disconnectTimeoutMs: 40 });
@@ -436,7 +443,8 @@ test('Requirement 3: hung or failing networked disconnect does not block local t
   assert.equal(listBotImConnectionsForBot(botId).length, 0);
 });
 
-test('Requirement 4: personal channels, WeChat, Official IM, Plugin IM, and delegated iMessage only unbind deleted companion and keep user accounts intact', async t => {
+test('Requirement 4: personal channels, WeChat, Official IM, Plugin IM, and delegated iMessage only unbind deleted companion and keep user accounts intact', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-req4');
   const botId = 'bot-del';
   const otherBotId = 'bot-keep';
@@ -473,7 +481,7 @@ test('Requirement 4: personal channels, WeChat, Official IM, Plugin IM, and dele
   await claimIMessageGroup(keepImsgConn.id, 'iMessage;+;group-keep', otherBotId, `${auth}.${keepImsgConn.id}.mention`, 'always', auth, () => {}, () => {});
 
   const liveRuntime = f.makeRuntime();
-  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  t.after(async () => { f.hooks.clear(); await liveRuntime.stopBotImConnections().catch(() => {}); });
   await liveRuntime.startBotImConnections();
 
   const cleanup = f.makeCleanup({ liveRuntime: () => liveRuntime });
@@ -506,7 +514,8 @@ test('Requirement 4: personal channels, WeChat, Official IM, Plugin IM, and dele
   assert.equal(keepRoutes['iMessage;+;group-keep']?.botId, otherBotId);
 });
 
-test('Requirement 5: startup sweep cleans only explicitly confirmed deletions, never deletes on read error/missing/paused/hold/switch, and never reconnects deferred orphans', async t => {
+test('Requirement 5: startup sweep cleans only explicitly confirmed deletions, never deletes on read error/missing/paused/hold/switch, and never reconnects deferred orphans', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-req5');
   f.insertBot('bot-archived', 'archived', 'Archived');
   f.insertBot('bot-paused', 'paused', 'Paused');
@@ -592,7 +601,8 @@ test('Requirement 5: startup sweep cleans only explicitly confirmed deletions, n
   assert.ok(runtime.live(activeConn.id));
 });
 
-test('Requirement 6: Desktop write hold blocks cleanup before and mid-flight without mutating, and resumes cleanly after handover', async t => {
+test('Requirement 6: Desktop write hold blocks cleanup before and mid-flight without mutating, and resumes cleanly after handover', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-req6');
   const botId = 'bot-hold';
   f.insertBot(botId, 'active', 'HoldBot');
@@ -604,7 +614,7 @@ test('Requirement 6: Desktop write hold blocks cleanup before and mid-flight wit
   f.officialStore.setCompanionBotId('feishu', botId);
 
   const liveRuntime = f.makeRuntime();
-  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  t.after(async () => { f.hooks.clear(); await liveRuntime.stopBotImConnections().catch(() => {}); });
   await liveRuntime.startBotImConnections();
 
   let held = true;
@@ -659,7 +669,8 @@ test('Requirement 6: Desktop write hold blocks cleanup before and mid-flight wit
   assert.equal(f.officialStore.get().companionBotIds?.feishu ?? null, null);
 });
 
-test('Headless and already-deleted-profile residual IM cleanup removes orphaned connections, secrets, and bindings', async t => {
+test('Headless and already-deleted-profile residual IM cleanup removes orphaned connections, secrets, and bindings', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-headless');
   const botId = 'bot-orphan-headless';
 
@@ -699,7 +710,8 @@ test('Headless and already-deleted-profile residual IM cleanup removes orphaned 
   assert.equal(hasResidualCompanionIm(botId, f.ownerRoot, id => hasOfficialCompanionAssignmentInState(f.officialStore.get().companionBotIds, id)), false);
 });
 
-test('Review P1 regressions: hung/throwing dispose does not block purge, disconnect receives guard, disk official assignment fails closed, and startup sweep serializes on bot lock', async t => {
+test('Review P1 regressions: hung/throwing dispose does not block purge, disconnect receives guard, disk official assignment fails closed, and startup sweep serializes on bot lock', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-p1');
   const botId = 'bot-p1';
   f.insertBot(botId, 'active', 'P1Bot');
@@ -722,7 +734,7 @@ test('Review P1 regressions: hung/throwing dispose does not block purge, disconn
   });
 
   const liveRuntime = f.makeRuntime();
-  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  t.after(async () => { f.hooks.clear(); await liveRuntime.stopBotImConnections().catch(() => {}); });
   await liveRuntime.startBotImConnections();
 
   const cleanup = f.makeCleanup({ liveRuntime: () => liveRuntime, disconnectTimeoutMs: 40 });
@@ -764,22 +776,28 @@ test('Review P1 regressions: hung/throwing dispose does not block purge, disconn
     await gate;
     order.push('lock-releasing');
   });
-  await lockEntered;
-  const sweeping = f.makeCleanup().sweepConfirmedDeleted(async (id, check) => {
-    order.push(`sweep-check:${id}`);
-    return confirmCompanionDeleted(id, { readProfileStatus: f.readProfileStatus }, check);
-  }, () => {});
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(order, ['lock-acquired']);
-  releaseLock();
+  let sweeping: Promise<ReadonlySet<string>> | undefined;
+  let skipped: ReadonlySet<string>;
+  try {
+    await lockEntered;
+    sweeping = f.makeCleanup().sweepConfirmedDeleted(async (id, check) => {
+      order.push(`sweep-check:${id}`);
+      return confirmCompanionDeleted(id, { readProfileStatus: f.readProfileStatus }, check);
+    }, () => {});
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(order, ['lock-acquired']);
+  } finally {
+    releaseLock();
+  }
   await holding;
-  const skipped = await sweeping;
+  skipped = await sweeping!;
   assert.equal(skipped.has(lockedConn.id), true);
   assert.deepEqual(order, ['lock-acquired', 'lock-releasing', `sweep-check:${lockedBot}`, `sweep-check:${botId}`]);
   assert.equal(readBotImConnection(lockedConn.id), null);
 });
 
-test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions are bounded and startup sweep cleans binding-only residuals', async t => {
+test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions are bounded and startup sweep cleans binding-only residuals', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-pr-review');
   const botHangOne = 'bot-hang-one';
   const botHangAll = 'bot-hang-all';
@@ -805,7 +823,7 @@ test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions ar
   });
 
   const liveRuntime = f.makeRuntime();
-  t.after(async () => { await liveRuntime.stopBotImConnections().catch(() => {}); });
+  t.after(async () => { f.hooks.clear(); await liveRuntime.stopBotImConnections().catch(() => {}); });
   await liveRuntime.startBotImConnections();
 
   const raceBounded = async (label: string, work: Promise<void>) => {
@@ -874,7 +892,8 @@ test('PR #27695 review regressions: hung disposeOneSession/disposeAllSessions ar
   assert.equal(readPersonalChannelChoice('telegram', f.ownerRoot).companionBotId, botActiveBound);
 });
 
-test('PR #27695 review 5071241509: assembly broadcasts imPersonalChannel:changed once on live switch and direct fallback', async t => {
+test('PR #27695 review 5071241509: assembly broadcasts imPersonalChannel:changed once on live switch and direct fallback', TEST_TIMEOUT, async context => {
+  const t = lifoCleanup(context);
   const f = await setupFixture(t, 'owner-pr-personal-push');
   const botLive = 'bot-personal-live';
   const botFallback = 'bot-personal-fallback';
