@@ -1313,6 +1313,9 @@ export function createTurnExecutor(deps) {
     readReplyQuoteNote,
     readBotThreadNote: readBotDmThreadContextNote,
     prepareSendUserMessage: deps.prepareUserMessage ?? prepareHostUserMessage,
+    ...(deps.materializeDirectSendOssAttachments
+      ? { materializeDirectSendOssAttachments: deps.materializeDirectSendOssAttachments }
+      : {}),
     captureCindyLearnInvocation: deps.captureCindyLearnInvocation ?? createHostLearnInvocationCapture({ getMaker: deps.getMaker }),
     createDbMessage: async (id, message, options) => {
       const turn = turns.get(id);
