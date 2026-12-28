@@ -435,6 +435,17 @@ function sumNormalizedUsage(values: NormalizedUsage[]): NormalizedUsage {
   }), { ...EMPTY_NORMALIZED_USAGE });
 }
 
+function hasSeparateSubagentUsage(events: AgentEvent[], backend: 'codex' | 'pi'): boolean {
+  return events.some(event => {
+    if (event.type !== 'account_usage') return false;
+    const receipt = event.data as { type?: string; isSubagent?: boolean; usage?: { settlementId?: unknown } } | null;
+    if (backend === 'codex') return receipt?.type === 'codex/usage_receipt' && receipt.isSubagent === true;
+    return receipt?.type === 'pi/request_usage'
+      && typeof receipt.usage?.settlementId === 'string'
+      && receipt.usage.settlementId.startsWith('pi-subagent:');
+  });
+}
+
 export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKind = 'claude-code'): ExtractedProviderUsage {
   const doneRecords = events.flatMap((event, eventIndex) => {
     if (event.type !== 'done' || !event.data || typeof event.data !== 'object') return [];
@@ -468,7 +479,7 @@ export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKi
     return {
       rawProviderUsage: { aggregation: 'per-turn', backend: agentBackend, turns, totals: normalizedUsage },
       normalizedUsage,
-      usageComplete: true,
+      usageComplete: !hasSeparateSubagentUsage(events, agentBackend),
     };
   }
   if (agentBackend === 'pi') {
@@ -496,7 +507,7 @@ export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKi
     return {
       rawProviderUsage: { aggregation: 'per-turn', backend: agentBackend, turns, totals: normalizedUsage },
       normalizedUsage,
-      usageComplete: true,
+      usageComplete: !hasSeparateSubagentUsage(events, agentBackend),
     };
   }
   if (doneRecords.length === 0) {
