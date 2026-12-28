@@ -3820,6 +3820,38 @@ describe('completed Bash runtime retention', () => {
     } finally { stream.end(); await session.close(); }
   });
 
+  it.each([false, true])('remembers a rejected Stop while later ones overlap (last one succeeds=%s)', async succeeds => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'three-stops', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: Array<{ type: string; result: unknown }> = [];
+    session.onEvent(e => {
+      if (e.type === 'done' || e.type === 'error') terminals.push({ type: e.type, result: (e.data as { result?: unknown }).result });
+    });
+    const slow = createDeferred<void>();
+    fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'))
+      .mockImplementationOnce(() => slow.promise)
+      .mockRejectedValueOnce(new Error('control rejected'));
+    try {
+      await session.send('first');
+      stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      await session.abort();
+      const second = session.abort();
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      if (succeeds) slow.resolve(); else slow.reject(new Error('control rejected'));
+      await second;
+      expect(session.wasStopRejected()).toBe(!succeeds);
+      expect(terminals).toEqual([]);
+      stream.emit(succeeds ? interruptedTurnResult() : turnResult('finished reply'));
+      await waitFor(() => terminals.length > 0, 'the end of the turn');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(terminals.map(terminal => terminal.type)).toEqual(['done']);
+      if (!succeeds) expect(terminals[0].result).toBe('finished reply');
+    } finally { stream.end(); await session.close(); }
+  });
+
   it.each(['aborted_streaming', undefined])('ends as interrupted when a Stop succeeds after a rejected one (%s)', async terminalReason => {
     const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
     const session = new Session({ id: 'rejected-then-stopped', agentKind: 'claude-code', workDir: 'synthetic-workspace',

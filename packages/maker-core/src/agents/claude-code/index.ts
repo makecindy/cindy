@@ -7145,12 +7145,13 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       async abort() {
         const repeatsRejectedStop = turnStop?.generation === turnState.generation && turnStop.rejected && !turnStop.turnEnded;
-        if (turnStop?.pending === 0) turnStop.rejected = false;
+        if (turnStop?.pending === 0 && !repeatsRejectedStop) turnStop.rejected = false;
         turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
         clearPendingTools();
         if (canceledBridgeQueries.has(q)) {
+          if (turnStop) turnStop.rejected = false;
           log.debug('abort ignored because bridge query was already canceled');
           return;
         }
@@ -7236,6 +7237,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           });
         };
         if (hasPendingSteeredInput) {
+          stop.rejected = false;
           void settleWakeStopRequests(stopRequests);
           const cancelledQuery = q;
           const cancelledContinuation = cancelActiveContinuation('user_stop');
