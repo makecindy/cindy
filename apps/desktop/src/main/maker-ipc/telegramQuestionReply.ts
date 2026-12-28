@@ -13,6 +13,7 @@ interface QuestionRoute {
   answerOrigin: SendOrigin;
   permissions?: { session: Session; policy: TurnPermissionPolicy };
   guest?: boolean;
+  owner?: boolean;
 }
 const routes = new WeakMap<SendOrigin, QuestionRoute>();
 export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
@@ -51,15 +52,15 @@ export function guestImQuestionOrigin(
   return origin;
 }
 
-export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate']): SendOrigin {
+export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate'], owner = false): SendOrigin {
   const answerOrigin: SendOrigin = { kind: 'user' };
-  routes.set(answerOrigin, { kind: 'channel', activate, answerOrigin, source });
+  routes.set(answerOrigin, { kind: 'channel', activate, answerOrigin, source, ...(owner ? { owner: true } : {}) });
   return answerOrigin;
 }
 
 export function isOwnerChannelQuestionAnswer(origin: SendOrigin | null | undefined): boolean {
   const route = origin ? routes.get(origin) : undefined;
-  return route?.kind === 'telegram' && route.guest !== true;
+  return route?.kind === 'telegram' ? route.guest !== true : route?.owner === true;
 }
 
 export function questionSourceTurn(origin: SendOrigin): SendOrigin {

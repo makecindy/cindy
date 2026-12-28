@@ -39,13 +39,12 @@ describe('restored awaiting questions in the sidebar', () => {
     expect(dotToneOf('s2', new Set(['s2']), new Map(), new Set())).toBe('done');
   });
 
-  it('shows a running task as running, and the restored dot again once the turn ends unanswered', () => {
-    const status = (isRunning: boolean, currentTurnActive = false) => resolveSessionRowRightStatus(projectSidebarSessionActivity({
+  it('keeps the restored dot ahead of running on the row and the collapsed lamp, like the phone', () => {
+    const status = (isRunning: boolean) => resolveSessionRowRightStatus(projectSidebarSessionActivity({
       sessionId: 's1', attentionKind: undefined, isUrgentFromContext: false, isRunning, hasAttentionNotification: false,
-      restoredAwaitingQuestion: true, ...(currentTurnActive ? { liveActivity: { phase: 'running', currentTurnActive } } : {}),
+      restoredAwaitingQuestion: true,
     }), false);
-    expect(status(true)).toBe('running');
-    expect(status(false, true)).toBe('running');
+    expect(status(true)).toBe('awaiting');
     expect(status(false)).toBe('awaiting');
   });
 

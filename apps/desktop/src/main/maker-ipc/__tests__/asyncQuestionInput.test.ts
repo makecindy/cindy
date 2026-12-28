@@ -82,6 +82,9 @@ it('tracks the owner\'s answer for its task before delivery, and never a guest I
   const channel = harness();
   await channel.run('Answer', channelQuestionAnswerOrigin({ kind: 'user', surface: 'im' }, () => {}));
   expect(channel.noteUserAnswer).not.toHaveBeenCalled();
+  const feishuOwner = harness();
+  await feishuOwner.run('Answer', channelQuestionAnswerOrigin({ kind: 'user', surface: 'im' }, () => {}, true));
+  expect(feishuOwner.noteUserAnswer).toHaveBeenCalledTimes(1);
 });
 
 it('enqueues an idle answer with stable identity and the task execution settings', async () => {

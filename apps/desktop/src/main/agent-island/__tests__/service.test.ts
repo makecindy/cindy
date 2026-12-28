@@ -10648,6 +10648,22 @@ describe('async questions handed off across a restart', () => {
     expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
   });
 
+  it('clears when the user answers a blocking card asked after the restart, and the next restart does not bring it back', async () => {
+    const dir = await quitAsking({ minutes: 0 });
+    const service = await restart(dir);
+    service.handleUserPrompt(meta, 'continue', { source: 'auto-resume' });
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q3', questions: [{ question: 'Which quarter?' }] } as InteractionRequest);
+    expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
+    service.handleInteractionDismissed('s1', 'q3');
+    service.noteAcceptedUserInput('s1');
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    handOffCompletedUnread();
+    service.resetRuntimeState();
+    expect(view(await restart(dir))).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+  });
+
   it('keeps the restored dot while a new card is pending and nothing was answered', async () => {
     const service = await restart(await quitAsking());
     handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);

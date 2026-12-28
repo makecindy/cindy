@@ -54,6 +54,26 @@ describe('completed unread handoff wiring', () => {
     expect(dispatcher.match(/noteUserAnswer\(/g)).toHaveLength(2);
   });
 
+  it('clears when the user, not a shared-task guest, answers a blocking card on any device', () => {
+    const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+    const handler = source.slice(source.indexOf('MAKER_INVOKE.RESOLVE_INTERACTION,'));
+    const resolved = handler.indexOf('if (resolvePendingInteraction(requestId, submitted.decision, false, submitted.planSource)) {');
+    expect(resolved).toBeGreaterThan(0);
+    expect(handler.slice(resolved).split('\n').slice(1, 4).join('\n')).toBe([
+      "        if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery !== 'async' && !sharedTask) {",
+      "          try { getAgentIslandService()?.noteAcceptedUserInput(pendingQuestion.sessionId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }",
+      '        }',
+    ].join('\n'));
+  });
+
+  it('clears on the owner\'s messages and card answers on the official Feishu route', () => {
+    const runner = readFileSync(new URL('../../hook-control/session-runner.ts', import.meta.url), 'utf8');
+    expect(runner).toContain("const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu');");
+    const dispatched = runner.indexOf("if (outcome.dispatched && ownerHookSource === 'feishu' && !req.worktreeContinuation) {");
+    expect(dispatched).toBeGreaterThan(runner.indexOf('readImRuntimePorts().pendingHandoff.consume(session.id);'));
+    expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(session.id)')).toBeGreaterThan(dispatched);
+  });
+
   it('clears on an accepted IM message only when it comes from the owner', () => {
     const runner = readFileSync(new URL('../../im/shared/turnRunner.ts', import.meta.url), 'utf8');
     const accepted = runner.indexOf('      if (sendResult.accepted) {');
