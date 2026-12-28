@@ -309,6 +309,7 @@ import { canSwitchSideChatInPlace, resolveSideChatEntry } from '@/session/sideCh
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
+import { useAskUserCardRecheck } from '@/session/askUserCardRecheck';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { insertMobileTurnChanges } from '@/session/mobileTurnChanges';
 import { useMobileTurnChanges } from '@/session/useMobileTurnChanges';
@@ -5821,6 +5822,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     },
     [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, renderHistorySnapshot, renderHistoryView, detachedReading, handoff.pending, handoff.tail, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
+  useAskUserCardRecheck({ sessionId, deviceId, rows: handoff.messages, pendingQuestionIds, available: remoteHistoryAvailable,
+    around: maker.aroundMessagesByClientId, merge: rows => remoteSessionStore.mergeMessages(sessionId, rows) });
   const renderItems = useMemo(() => {
     const visible = dropSyntheticTriggerItems(renderWindow.items);
     return optimisticClientIds.size === 0
