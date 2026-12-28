@@ -93,6 +93,7 @@ describe('executePreRunHook', () => {
           child.stderr.emit('data', stderr.subarray(0, split));
           child.stdout.emit('data', stdout.subarray(split));
           child.stderr.emit('data', stderr.subarray(split));
+          child.emit('exit', exitCode, null);
           child.emit('close', exitCode);
         });
         return child;
