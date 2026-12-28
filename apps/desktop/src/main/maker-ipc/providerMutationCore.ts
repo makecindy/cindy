@@ -42,6 +42,26 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 const log = createLogger('maker-ipc:provider');
 
+const HEADER_READ_ERRNO_CODES = new Set([
+  'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO', 'EMFILE', 'ENFILE', 'ENOSPC', 'EDQUOT', 'EROFS',
+  'CREDENTIAL_STORE_UNAVAILABLE',
+]);
+
+const HEADER_READ_MESSAGE_CODES = new Map<string, string>([
+  ['provider secret owner is unavailable', 'CREDENTIAL_OWNER_UNAVAILABLE'],
+  ['existing provider header credentials are unreadable', 'CREDENTIAL_FILE_UNREADABLE'],
+  ['Provider credential is unreadable', 'CREDENTIAL_FILE_UNREADABLE'],
+  ['provider credential encryption is unavailable', 'CREDENTIAL_ENCRYPTION_UNAVAILABLE'],
+  ['safeStorage is unavailable', 'CREDENTIAL_ENCRYPTION_UNAVAILABLE'],
+]);
+
+function providerHeaderReadDiagnosticCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'UNKNOWN';
+  const { code } = error as NodeJS.ErrnoException;
+  if (typeof code === 'string' && HEADER_READ_ERRNO_CODES.has(code)) return code;
+  return HEADER_READ_MESSAGE_CODES.get(error.message) ?? 'UNKNOWN';
+}
+
 export const VALID_AGENTS: readonly string[] = ['claude-code', 'codex', 'pi'];
 export type RuntimeKeys = Partial<Record<AgentKind, string>>;
 export type CatalogRefreshOptions = { migrate?: false };
@@ -582,6 +602,23 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     }
     return Object.fromEntries(byLower.values());
   };
+  const readExistingHeadersForMutation = (
+    providerId: string,
+    agent: AgentKind,
+    stage: 'merge-existing-headers' | 'diff-existing-headers' | 'stage-existing-headers',
+  ): Record<string, string> | null | UnrecoverableProviderCredential => {
+    try {
+      return deps.readCustomProviderHeadersForMutation(providerId, agent);
+    } catch (error) {
+      log.warn('read existing custom provider headers failed', {
+        operation: 'provider-headers-mutation',
+        stage,
+        agent,
+        code: providerHeaderReadDiagnosticCode(error),
+      });
+      throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
+    }
+  };
   const resolveUpdateHeaders = (
     config: CustomProviderConfig,
     headers: CustomProviderHeaderSecrets,
@@ -598,12 +635,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       const incoming = headers[agent];
       if (!incoming || !mergeSet.has(agent) || !config.runtimes[agent] || !previous.runtimes[agent]) continue;
       if (endpointChangedForAgent(config, previous, agent)) continue;
-      let existing: Record<string, string> | null | UnrecoverableProviderCredential;
-      try {
-        existing = deps.readCustomProviderHeadersForMutation(config.id, agent);
-      } catch {
-        throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
-      }
+      const existing = readExistingHeadersForMutation(config.id, agent, 'merge-existing-headers');
       if (typeof existing === 'symbol') {
         throwIpcError(
           'INTERNAL',
@@ -667,12 +699,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     mutations: readonly HeaderMutation[],
   ): HeaderMutation[] =>
     mutations.filter((mutation) => {
-      let previous: Record<string, string> | null | UnrecoverableProviderCredential;
-      try {
-        previous = deps.readCustomProviderHeadersForMutation(providerId, mutation.agent);
-      } catch {
-        throwIpcError('INTERNAL', `failed to read existing ${mutation.agent} provider headers`);
-      }
+      const previous = readExistingHeadersForMutation(
+        providerId,
+        mutation.agent,
+        'diff-existing-headers',
+      );
       return typeof previous === 'symbol' || !providerHeadersEqual(previous, mutation.replacement);
     });
   const stageProviderHeaders = (
@@ -685,12 +716,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     const deferredUnrecoverableAgents: AgentKind[] = [];
     try {
       for (const { agent, replacement } of mutations) {
-        let previous: Record<string, string> | null | UnrecoverableProviderCredential;
-        try {
-          previous = deps.readCustomProviderHeadersForMutation(providerId, agent);
-        } catch {
-          throwIpcError('INTERNAL', `failed to read existing ${agent} provider headers`);
-        }
+        const previous = readExistingHeadersForMutation(
+          providerId,
+          agent,
+          'stage-existing-headers',
+        );
         const unrecoverable = typeof previous === 'symbol';
         if (unrecoverable && !replacement) {
           if (deferUnrecoverableRemovals) {

@@ -3310,6 +3310,7 @@ describe('provider:custom:* CRUD handlers', () => {
     }
 
     headers.set('pi', UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    modelRefreshDiagnostics.mockClear();
     await expect(
       harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
         ...config,
@@ -3317,6 +3318,134 @@ describe('provider:custom:* CRUD handlers', () => {
       }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
     ).rejects.toThrow(/existing pi provider headers cannot be decrypted/);
     expect(headers.get('pi')).toBe(UNRECOVERABLE_PROVIDER_CREDENTIAL);
+    expect(modelRefreshDiagnostics).not.toHaveBeenCalled();
+  });
+
+  it('logs a single controlled diagnostic without leaking secrets when reading stored headers throws during mutation', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    let storedHeaders: Record<string, string> | null = { 'X-Gateway-Auth': 'stored-secret-token' };
+    let readBehavior: () => Record<string, string> | null = () => (storedHeaders ? { ...storedHeaders } : null);
+    const storeCustomProviderHeaders = vi.fn((_providerId, _agent: AgentKind, value: Record<string, string>) => {
+      storedHeaders = { ...value };
+      return true;
+    });
+    const removeCustomProviderHeaders = vi.fn(() => {
+      storedHeaders = null;
+      return { success: true };
+    });
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderHeadersForMutation: vi.fn(() => readBehavior()),
+      storeCustomProviderHeaders,
+      removeCustomProviderHeaders,
+    }));
+    const config: CustomProviderConfig = {
+      id: 'header-read-diagnostics',
+      name: 'Header Read Diagnostics',
+      auth: { method: 'apiKey' },
+      runtimes: {
+        pi: {
+          baseUrl: 'https://gateway.example/v1',
+          wireProtocol: 'openai-chat',
+          models: [{ id: 'm', name: 'M' }],
+          headers: { 'X-Gateway-Auth': 'stored-secret-token' },
+        },
+      },
+    };
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config)).resolves.toEqual({ ok: true });
+    storeCustomProviderHeaders.mockClear();
+    removeCustomProviderHeaders.mockClear();
+
+    const cases: Array<{ error: unknown; expectedCode: string }> = [
+      { error: new Error('provider credential encryption is unavailable'), expectedCode: 'CREDENTIAL_ENCRYPTION_UNAVAILABLE' },
+      { error: new Error('existing provider header credentials are unreadable'), expectedCode: 'CREDENTIAL_FILE_UNREADABLE' },
+      { error: new Error('provider secret owner is unavailable'), expectedCode: 'CREDENTIAL_OWNER_UNAVAILABLE' },
+      {
+        error: Object.assign(new Error('raw-secret-leak: X-Gateway-Auth=stored-secret-token'), { code: 'EACCES' }),
+        expectedCode: 'EACCES',
+      },
+      { error: new Error('unexpected header X-Trace=incoming-secret-value'), expectedCode: 'UNKNOWN' },
+    ];
+
+    for (const { error, expectedCode } of cases) {
+      modelRefreshDiagnostics.mockClear();
+      readBehavior = () => { throw error; };
+      await expect(
+        harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+          ...config,
+          name: 'Should Not Save',
+          runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Trace': 'incoming-secret-value' } } },
+        }, {}, { source: 'manual-settings', mergeExistingHeaderAgents: ['pi'] }),
+      ).rejects.toThrow(/failed to read existing pi provider headers/);
+
+      expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+        'maker-ipc:provider',
+        'read existing custom provider headers failed',
+        {
+          operation: 'provider-headers-mutation',
+          stage: 'merge-existing-headers',
+          agent: 'pi',
+          code: expectedCode,
+        },
+      ]]);
+      const serialized = JSON.stringify(modelRefreshDiagnostics.mock.calls);
+      expect(serialized).not.toContain('stored-secret-token');
+      expect(serialized).not.toContain('incoming-secret-value');
+      expect(serialized).not.toContain('raw-secret-leak');
+      expect(serialized).not.toContain('X-Gateway-Auth');
+      expect(serialized).not.toContain('X-Trace');
+      expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
+      expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
+      expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
+      expect((await getCustomProvider(config.id))?.name).toBe('Header Read Diagnostics');
+    }
+
+    modelRefreshDiagnostics.mockClear();
+    readBehavior = () => { throw new Error('existing provider header credentials are unreadable'); };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-secret' } } },
+      }),
+    ).rejects.toThrow(/failed to read existing pi provider headers/);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'diff-existing-headers',
+        agent: 'pi',
+        code: 'CREDENTIAL_FILE_UNREADABLE',
+      },
+    ]]);
+
+    modelRefreshDiagnostics.mockClear();
+    let reads = 0;
+    readBehavior = () => {
+      reads += 1;
+      if (reads === 1) return { 'X-Gateway-Auth': 'stored-secret-token' };
+      throw Object.assign(new Error('disk-secret-leak'), { code: 'EIO' });
+    };
+    await expect(
+      harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+        ...config,
+        runtimes: { pi: { ...config.runtimes.pi!, headers: { 'X-Replace': 'replace-secret' } } },
+      }),
+    ).rejects.toThrow(/failed to read existing pi provider headers/);
+    expect(modelRefreshDiagnostics.mock.calls).toEqual([[
+      'maker-ipc:provider',
+      'read existing custom provider headers failed',
+      {
+        operation: 'provider-headers-mutation',
+        stage: 'stage-existing-headers',
+        agent: 'pi',
+        code: 'EIO',
+      },
+    ]]);
+    expect(JSON.stringify(modelRefreshDiagnostics.mock.calls)).not.toContain('disk-secret-leak');
+    expect(storeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect(removeCustomProviderHeaders).not.toHaveBeenCalled();
+    expect(storedHeaders).toEqual({ 'X-Gateway-Auth': 'stored-secret-token' });
   });
 
   it('accepts a model discovery receipt fetched with merged headers when saving with mergeExistingHeaderAgents', async () => {
