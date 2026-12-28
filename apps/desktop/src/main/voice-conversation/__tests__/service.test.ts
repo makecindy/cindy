@@ -1034,3 +1034,28 @@ it('keeps a manually woken call when dictation cancels the replacement ASR setup
   await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(3));
   await service.end(1);
 });
+
+it('retains the restored input when a cancelled wake fails after dictation resumes', async () => {
+  const { service, deps, provider } = fixture();
+  await service.start(1, selection);
+  await service.setCallSleeping(1, selection.callId, true);
+  let releaseProvider!: () => void;
+  deps.createProvider.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseProvider = () => resolve(provider);
+      }),
+  );
+  const waking = service.setCallSleeping(1, selection.callId, false);
+  await vi.waitFor(() => expect(deps.createProvider).toHaveBeenCalledTimes(2));
+  expect(await service.suspendForDictation()).toBe(true);
+  await service.resumeFromDictation();
+  expect(deps.createProvider).toHaveBeenCalledTimes(3);
+  releaseProvider();
+
+  await expect(waking).resolves.toEqual({ inputGeneration: expect.any(Number) });
+  expect(isVoiceConversationSleeping()).toBe(false);
+  expect(hasVoiceConversationLease()).toBe(true);
+  expect(deps.createProvider).toHaveBeenCalledTimes(3);
+  await service.end(1);
+});

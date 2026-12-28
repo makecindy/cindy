@@ -104,6 +104,23 @@ describe('WakeWordEngine', () => {
     expect(m.workers[0].posted.at(-1)).toEqual(expect.objectContaining({ op: 'init' }));
   });
 
+  it('reuses one initialized worker when the identical keyword file is rewritten after a pause', async () => {
+    const keywordsPath = path.join(dir, 'keywords.txt');
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot\n');
+    const engine = new WakeWordEngine(vi.fn(), vi.fn());
+    const starting = engine.start(spec, keywordsPath, 0.25);
+    const init = m.workers[0].posted[0] as { id: number };
+    m.workers[0].emit('message', { id: init.id, ok: true });
+    await starting;
+    engine.reset();
+    fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot\n');
+    await engine.start(spec, keywordsPath, 0.25);
+    expect(m.workers).toHaveLength(1);
+    expect(m.workers[0].posted).toHaveLength(2);
+    expect(m.workers[0].posted[1]).toMatchObject({ op: 'reset' });
+    engine.stop();
+  });
+
   it('posts a reset request to the active worker without restarting it', async () => {
     const keywordsPath = path.join(dir, 'keywords.txt');
     fs.writeFileSync(keywordsPath, 'HH AY1 @wake_bot\n');

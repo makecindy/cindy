@@ -236,7 +236,7 @@ describe('WakeWordService', () => {
     await vi.advanceTimersByTimeAsync(250);
 
     expect(service.getStatus()).toMatchObject({
-      enabled: false,
+      enabled: true,
       listening: false,
       phraseCount: 0,
       error: null,
@@ -262,6 +262,9 @@ describe('WakeWordService', () => {
     service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
     await vi.advanceTimersByTimeAsync(250);
     expect(service.getStatus()).toMatchObject({ listening: true, phraseCount: 1 });
+    const oldEpoch = service.getStatus().epoch;
+    const oldResets = m.engineResets;
+    service.authorizeWakeResume(oldEpoch);
     const engineStopsBefore = m.engineStops.length;
 
     m.dbClient = fakeDbClient(async () => {
@@ -277,7 +280,17 @@ describe('WakeWordService', () => {
     await vi.advanceTimersByTimeAsync(2000);
 
     expect(service.getStatus()).toMatchObject({ enabled: true, listening: true, phraseCount: 1 });
-    expect(m.engineStarts.length).toBe(1);
+    expect(m.engineStarts).toHaveLength(2);
+    expect(m.engineStarts[1]).toEqual(m.engineStarts[0]);
+    expect(m.engineStops).toHaveLength(engineStopsBefore);
+    expect(m.engineResets).toBe(oldResets + 1);
+    const epoch = service.getStatus().epoch;
+    expect(epoch).toBeGreaterThan(oldEpoch);
+    expect(service.isWakeResumeAuthorized(oldEpoch)).toBe(false);
+    service.feed({ pcm: new ArrayBuffer(4), epoch: oldEpoch });
+    expect(m.fedPcm).toHaveLength(0);
+    service.feed({ pcm: new ArrayBuffer(4), epoch });
+    expect(m.fedPcm).toHaveLength(1);
   });
 
   it('publishes unresolved phrases and zero phrase count before reporting no hotwords', async () => {
@@ -472,6 +485,30 @@ describe('WakeWordService', () => {
           (entry.payload as { enabled?: boolean }).enabled === true,
       ),
     ).toBe(true);
+  });
+
+  it.each(['resume', 'unlock-screen'])('keeps overlapping power and dictation pauses when %s arrives first', async (first) => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    service.applySettings({ ...getDefaultVoiceInputSettings(), wakeWordEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+    const epoch = service.getStatus().epoch;
+    service.authorizeWakeResume(epoch);
+    powerMonitor.emit('lock-screen');
+    powerMonitor.emit('suspend');
+    service.setPaused('dictation', true);
+    m.sent.length = 0;
+    powerMonitor.emit(first);
+    expect(service.getStatus().listening).toBe(false);
+    powerMonitor.emit(first === 'resume' ? 'unlock-screen' : 'resume');
+    expect(service.getStatus().listening).toBe(false);
+    service.setPaused('dictation', false);
+    powerMonitor.emit(first);
+    expect(service.getStatus().listening).toBe(true);
+    expect(service.getStatus().epoch).toBeGreaterThan(epoch);
+    expect(service.isWakeResumeAuthorized(epoch)).toBe(false);
+    expect(m.sent.filter((entry) => entry.channel === WAKE_WORD_CHANNELS.capture &&
+      (entry.payload as { enabled: boolean }).enabled)).toHaveLength(1);
   });
 
   it('omits user-configured wake phrases from detection logs', async () => {
@@ -1024,6 +1061,26 @@ describe('WakeWordService', () => {
     expect(m.sent.some((entry) => entry.channel === WAKE_WORD_CHANNELS.detected)).toBe(false);
     service.feed({ pcm: new ArrayBuffer(4), epoch: staleCapture.epoch });
     expect(m.fedPcm).toHaveLength(0);
+  });
+
+  it('recovers a transient interruption without reopening during a lock or after disable', async () => {
+    const service = new WakeWordService();
+    m.dbClient = fakeDbClient(async () => botRows);
+    const settings = { ...getDefaultVoiceInputSettings(), wakeWordEnabled: true };
+    service.applySettings(settings);
+    await vi.advanceTimersByTimeAsync(250);
+    const epoch = service.getStatus().epoch;
+    service.captureFailed('interrupted', epoch);
+    service.setPaused('screen-lock', true);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(service.getStatus().listening).toBe(false);
+    service.setPaused('screen-lock', false);
+    expect(service.getStatus()).toMatchObject({ listening: true, error: null });
+    expect(service.getStatus().epoch).toBeGreaterThan(epoch);
+    service.captureFailed('interrupted', service.getStatus().epoch);
+    service.applySettings({ ...settings, wakeWordEnabled: false });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(service.getStatus()).toMatchObject({ listening: false, enabled: false });
   });
 
   it('ignores capture errors from an earlier capture epoch', async () => {

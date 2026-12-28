@@ -412,6 +412,28 @@ it('ends a sleeping call through Main after the host rerenders without a new pre
   expect(document.querySelector('.companion-voice-toolbar')).toBeNull();
 });
 
+it('ignores a late teardown of a sleeping call after the host starts a replacement', async () => {
+  vi.useFakeTimers();
+  render(<MainWindow />);
+  await begin();
+  const deferred = Promise.withResolvers<Awaited<ReturnType<typeof end>>>();
+  vi.mocked(window.electronAPI.voiceConversation.end).mockImplementationOnce(() => deferred.promise);
+  await act(async () => {
+    await sendVoiceCallCommand({ type: 'end', sessionId: 'a', wakeEpoch: 7 });
+  });
+  await act(async () => {
+    await sendVoiceCallCommand({ type: 'end', sessionId: 'a' });
+  });
+  expect(await begin('b')).toBe(true);
+  await act(async () => {
+    deferred.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(vi.mocked(window.electronAPI.voiceConversation.publishCallStatus).mock.calls.at(-1)?.[0]).toMatchObject({
+    status: { open: true, sessionId: 'b' },
+  });
+});
+
 it('publishes a closed status while Main tears down a cross-buddy wake and restores it on refusal', async () => {
   render(<MainWindow />);
   await begin();

@@ -361,6 +361,8 @@ describe('WakeWordRuntime', () => {
     await act(async () => {
       wake.capture?.({ enabled: true, epoch: 9 });
     });
+    wake.engines[0].emitPcm(stale);
+    expect(wake.sendAudio).toHaveBeenCalledTimes(1);
     const fresh = new ArrayBuffer(4);
     wake.engines[1].emitPcm(fresh);
     expect(wake.sendAudio).toHaveBeenLastCalledWith(fresh, 9);
@@ -468,13 +470,17 @@ describe('WakeWordRuntime', () => {
     await act(async () => {
       wake.capture?.({ enabled: true, epoch: 1 });
     });
+    expect(wake.engines).toHaveLength(1);
+    await act(async () => {
+      wake.capture?.({ enabled: true, epoch: 2 });
+    });
     expect(wake.engines).toHaveLength(2);
     await act(async () => {
       wake.engines[1].resolveStart?.();
       await Promise.resolve();
     });
     await act(async () => {
-      wake.capture?.({ enabled: true, epoch: 1 });
+      wake.capture?.({ enabled: true, epoch: 2 });
     });
     expect(wake.engines).toHaveLength(2);
   });
@@ -848,6 +854,7 @@ describe('WakeWordRuntime', () => {
   });
 
   it('ends a sleeping call for another companion and starts the detected one after it closes', async () => {
+    vi.useFakeTimers();
     const otherSleeping = makeCallStatus('sleeping', {
       bot: { id: 'bot-2', name: '小红', kind: 'companion' },
       sessionId: 'session-2',
@@ -873,7 +880,13 @@ describe('WakeWordRuntime', () => {
       expect.objectContaining({ type: 'start' }),
     );
 
-    vi.mocked(useVoiceCallStatus).mockReturnValue(makeCallStatus('listening', { open: false }));
+    const closing = makeCallStatus('sleeping', { open: false, sessionId: 'session-2' });
+    vi.mocked(useVoiceCallStatus).mockReturnValue(closing);
+    vi.mocked(getVoiceCallStatus).mockReturnValue(closing);
+    await act(async () => { rerenderRuntime(view); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+    expect(sendVoiceCallCommand).toHaveBeenCalledTimes(1);
+    vi.mocked(useVoiceCallStatus).mockReturnValue(null);
     vi.mocked(getVoiceCallStatus).mockReturnValue(null);
     await act(async () => {
       rerenderRuntime(view);

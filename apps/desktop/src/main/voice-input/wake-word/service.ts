@@ -41,6 +41,8 @@ const log = createLogger('voice-wake-word');
 const SUPPORTED_PLATFORMS = new Set(['darwin-arm64', 'darwin-x64', 'win32-x64']);
 const REFRESH_DEBOUNCE_MS = 250;
 const DB_NOT_READY_RETRY_MS = 2_000;
+const CAPTURE_RETRY_MS = 2000;
+const CAPTURE_RETRY_COOLDOWN_MS = 30_000;
 const DETECTION_COOLDOWN_MS = 3000;
 const MAX_AUDIO_BYTES = 32_000;
 const MAX_DIAGNOSTIC_CHARS = 200;
@@ -108,6 +110,7 @@ export class WakeWordService {
   private generation = 0;
   private captureEpoch = 0;
   private wakeResumeEpoch: number | null = null;
+  private retryCaptureAfter = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
   private listeningListener: ((listening: boolean) => void) | null = null;
@@ -181,7 +184,12 @@ export class WakeWordService {
       });
       return;
     }
+    if (!this.isCaptureActive()) return;
     this.fail('microphone', message);
+    if (message === 'interrupted' && Date.now() >= this.retryCaptureAfter) {
+      this.retryCaptureAfter = Date.now() + CAPTURE_RETRY_COOLDOWN_MS;
+      this.scheduleRefresh(false, CAPTURE_RETRY_MS);
+    }
   }
 
   recordTiming(timing: WakeWordTiming): void {
@@ -278,8 +286,7 @@ export class WakeWordService {
     const sources = await this.readTargets();
     if (generation !== this.generation) return;
     if (sources === null) {
-      this.revokeWakeResume();
-      this.paused.add('db-not-ready');
+      this.setPaused('db-not-ready', true);
       this.targets.clear();
       this.updateStatus({
         enabled: true,
@@ -288,7 +295,6 @@ export class WakeWordService {
         unresolved: [],
         error: null,
       });
-      this.sendCapture(false);
       this.finishAccountResume(generation);
       this.scheduleRefresh(false, DB_NOT_READY_RETRY_MS);
       return;

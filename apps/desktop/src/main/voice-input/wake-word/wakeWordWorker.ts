@@ -47,9 +47,9 @@ function initialize(request: Extract<WakeWordWorkerRequest, { op: 'init' }>): vo
       debug: 0,
     },
     keywordsFile: request.keywordsPath,
-    maxActivePaths: 4,
+    maxActivePaths: 6,
     numTrailingBlanks: 1,
-    keywordsScore: 1.0,
+    keywordsScore: 0.8,
     keywordsThreshold: request.threshold,
   };
   const next = new (loadSherpa().KeywordSpotter)(config);

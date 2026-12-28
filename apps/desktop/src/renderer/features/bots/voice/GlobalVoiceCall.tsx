@@ -354,13 +354,13 @@ export function GlobalVoiceCallHost() {
       const controls = controlsRef.current;
       if (command.type === 'end' && command.wakeEpoch !== undefined) {
         const callId = hostedCallIdRef.current;
-        if (!callId) return false;
+        if (!callId || current.tearingDown) return false;
         setTearingDown(true);
         void window.electronAPI.voiceConversation
           .end(callId, command.wakeEpoch)
           .catch(() => false)
           .then((result) => {
-            if (hostedRef.current?.phase === 'closing') return;
+            if (hostedRef.current?.instanceId !== current.instanceId || hostedRef.current.phase === 'closing') return;
             if (result !== false) close();
             else setTearingDown(false);
           });

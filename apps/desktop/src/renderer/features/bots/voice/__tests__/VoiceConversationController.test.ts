@@ -1596,6 +1596,75 @@ describe('continuous wake dialogue', () => {
     f.controller.end();
   });
 
+  it('closes a revoked realtime wake even when cleanup arrives before the IPC rejection', async () => {
+    const f = fixture();
+    f.api.start.mockImplementationOnce(async ({ callId }) => {
+      f.emit({ type: 'ended' }, callId);
+      throw Object.assign(new Error('[VOICE_WAKE_REVOKED] revoked'), { code: 'VOICE_WAKE_REVOKED' });
+    });
+    await f.controller.start(realtime, true, true, 9);
+    expect(f.onAutoEnd).toHaveBeenCalledOnce();
+    expect(f.controller.getSnapshot().phase).toBe('idle');
+    expect(f.microphone.start).not.toHaveBeenCalled();
+  });
+
+  it('keeps the microphone closed when dictation finishes before a hotword wake is revoked', async () => {
+    const f = fixture(undefined, true);
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const pending = Promise.withResolvers<{ inputGeneration: number }>();
+    f.api.setCallSleeping.mockImplementationOnce(() => pending.promise);
+    f.controller.wake(9);
+    f.emit({ type: 'dictation-suspended', suspended: true }, 'call-1', 7);
+    f.emit({ type: 'dictation-suspended', suspended: false }, 'call-1', 8);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.microphone.start).toHaveBeenCalledTimes(1);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    pending.reject(Object.assign(new Error('[VOICE_WAKE_REVOKED] revoked'), { code: 'VOICE_WAKE_REVOKED' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    expect(f.microphone.start).toHaveBeenCalledTimes(1);
+    f.controller.end();
+  });
+
+  it.each([true, false])('restores one microphone when dictation overlaps wake (resume first=%s)', async (resumeFirst) => {
+    const f = fixture(undefined, true);
+    await f.controller.start(selection);
+    await vi.advanceTimersByTimeAsync(60_000);
+    const pending = Promise.withResolvers<{ inputGeneration: number }>();
+    f.api.setCallSleeping.mockImplementationOnce(() => pending.promise);
+    f.controller.wake();
+    f.emit({ type: 'dictation-suspended', suspended: true }, 'call-1', 7);
+    const resume = () => f.emit({ type: 'dictation-suspended', suspended: false }, 'call-1', 8);
+    if (resumeFirst) resume();
+    pending.resolve({ inputGeneration: 7 });
+    await vi.advanceTimersByTimeAsync(0);
+    if (!resumeFirst) {
+      expect(f.microphone.start).toHaveBeenCalledTimes(1);
+      resume();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.microphone.start).toHaveBeenCalledTimes(2);
+    expect(f.controller.getSnapshot().phase).toBe('listening');
+    f.controller.end();
+  });
+
+  it.each([true, false])('re-arms idle checks after recovery crosses the quiet deadline (continuous=%s)', async (continuous) => {
+    const f = fixture(undefined, continuous);
+    await f.controller.start(realtime);
+    await vi.advanceTimersByTimeAsync(59_999);
+    const restart = Promise.withResolvers<void>();
+    f.microphone.start.mockImplementationOnce(() => restart.promise);
+    f.createMicrophone.mock.calls[0][0]();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(f.createMicrophone).toHaveBeenCalledTimes(2);
+    restart.resolve();
+    await vi.advanceTimersByTimeAsync(60_001);
+    if (continuous) expect(f.controller.getSnapshot().phase).toBe('sleeping');
+    else expect(f.controller.getSnapshot().exitCountdown?.reason).toBe('idle');
+    f.controller.end();
+  });
+
   it('closes the hosted call when an automatic start is revoked', async () => {
     const f = fixture();
     f.api.start.mockRejectedValueOnce(

@@ -98,6 +98,7 @@ export class VoiceConversationController {
   private blocked = false;
   private suspendedForDictation = false;
   private sleeping = false;
+  private wakePending = false;
   private enabled = false;
   private tracker = new VoiceReplyTracker();
   private pendingInput: string | null = null;
@@ -126,7 +127,7 @@ export class VoiceConversationController {
   private resumingInput = false;
   private inputChange: Promise<void> = Promise.resolve();
   private pendingCapture: Promise<unknown> = Promise.resolve();
-  private micRecovering = false;
+  private micRecovering: symbol | null = null;
   private micRecoveryAttempts = 0;
   private micHealthySince = 0;
   private cancelMicRecovery?: () => void;
@@ -277,6 +278,7 @@ export class VoiceConversationController {
       !!this.callId &&
       !this.blocked &&
       !this.sleeping &&
+      !this.wakePending &&
       !this.suspendedForDictation &&
       !this.realtimeReconnecting &&
       !this.micRecovering &&
@@ -468,7 +470,7 @@ export class VoiceConversationController {
     this.sleeping = true;
     this.clearEntryCueGuard();
     this.cancelMicRecovery?.();
-    this.micRecovering = false;
+    this.micRecovering = null;
     this.pendingInput = null;
     this.tracker.interrupt();
     if (this.playback) {
@@ -524,6 +526,7 @@ export class VoiceConversationController {
     const current = () =>
       this.enabled && epoch === this.epoch && this.callId === callId && !this.blocked;
     this.sleeping = false;
+    this.wakePending = true;
     this.patch({ error: null, reconnecting: null });
     void (async () => {
       try {
@@ -532,29 +535,32 @@ export class VoiceConversationController {
             ? await this.deps.api.setCallSleeping(callId, false)
             : await this.deps.api.setCallSleeping(callId, false, wakeEpoch);
         if (!current() || this.sleeping) return;
+        this.wakePending = false;
+        this.inputGeneration = Math.max(this.inputGeneration, result.inputGeneration);
+        if (this.suspendedForDictation) return;
         this.patch({ phase: 'microphone' });
-        this.inputGeneration = result.inputGeneration;
         this.questionPending = this.deps.isQuestionPending?.() ?? false;
         const sync = this.deps.api.setRealtimeQuestion?.(callId, this.questionPending);
         if (sync) await sync.catch(() => undefined);
-        if (!current() || this.sleeping) return;
-        if (!this.state.muted) {
+        if (!current() || this.sleeping || this.suspendedForDictation) return;
+        if (!this.state.muted && !this.microphone) {
           const capturing = this.openMicrophone(epoch);
           this.pendingCapture = capturing.catch(() => undefined);
           try {
             await capturing;
           } catch {
-            if (current() && !this.sleeping) this.fail('microphone');
+            if (current() && !this.sleeping && !this.suspendedForDictation) this.fail('microphone');
             return;
           }
         }
-        if (!current() || this.sleeping) return;
+        if (!current() || this.sleeping || this.suspendedForDictation) return;
         this.resumeReply();
         this.setReplyPhase(null);
         this.updateMessages(this.latestMessages);
         log.info('voice mode woke from idle sleep', { callId });
       } catch (error) {
         if (!current() || this.sleeping) return;
+        this.wakePending = false;
         if (extractIpcError(error)?.code === 'VOICE_WAKE_REVOKED') {
           this.sleeping = true;
           this.patch({ phase: 'sleeping' });
@@ -596,7 +602,7 @@ export class VoiceConversationController {
           selection: VoiceCallSelection;
           sentencePlayback: boolean;
           openingGreeting: boolean;
-              wakeEpoch?: number;
+          wakeEpoch?: number;
         },
   ): Promise<void> {
     if (this.blocked || this.callId || this.state.phase === 'connecting') return;
@@ -611,7 +617,7 @@ export class VoiceConversationController {
     this.sleeping = false;
     const epoch = ++this.epoch;
     this.inputGeneration = 0;
-    this.micRecovering = false;
+    this.micRecovering = null;
     this.micRecoveryAttempts = 0;
     this.micHealthySince = 0;
     this.realtimeReconnecting = false;
@@ -664,7 +670,10 @@ export class VoiceConversationController {
         }
         if (event.type === 'ended') {
           if (this.state.phase === 'error') return;
-          if (this.state.phase === 'connecting' && localCompanionSpeech) {
+          if (
+            this.state.phase === 'connecting' &&
+            (localCompanionSpeech || (!config.remote && config.wakeEpoch !== undefined))
+          ) {
             endedDuringStart = true;
             return;
           }
@@ -1029,7 +1038,10 @@ export class VoiceConversationController {
       if (current())
         log.info('microphone ready', { callId: this.callId, elapsedMs: Date.now() - startedAt });
     } finally {
-      if (!current()) await mic.stop();
+      if (!current()) {
+        if (this.microphone === mic) this.microphone = null;
+        await mic.stop();
+      }
     }
   }
 
@@ -1145,8 +1157,10 @@ export class VoiceConversationController {
   }
 
   private async recoverMicrophone(epoch: number, stalledMic: Microphone): Promise<void> {
-    if (this.micRecovering) return;
+    if (this.micRecovering || this.microphone !== stalledMic) return;
+    const recovery = Symbol();
     const isStillLive = () =>
+      this.micRecovering === recovery &&
       this.enabled &&
       epoch === this.epoch &&
       !!this.callId &&
@@ -1154,8 +1168,11 @@ export class VoiceConversationController {
       !this.sleeping &&
       !this.suspendedForDictation &&
       !this.state.muted;
-    if (!isStillLive()) return;
-    this.micRecovering = true;
+    this.micRecovering = recovery;
+    if (!isStillLive()) {
+      this.micRecovering = null;
+      return;
+    }
     this.resetLevel();
     const delayMs = this.deps.micRecoveryDelayMs ?? MIC_RECOVERY_DEFAULT_DELAY_MS;
     if (this.microphone === stalledMic) this.microphone = null;
@@ -1203,7 +1220,10 @@ export class VoiceConversationController {
       }
       if (isStillLive()) this.fail('microphone');
     } finally {
-      this.micRecovering = false;
+      if (this.micRecovering === recovery) {
+        this.micRecovering = null;
+        this.refreshActivity();
+      }
     }
   }
 
@@ -1728,7 +1748,7 @@ export class VoiceConversationController {
     inputGeneration: number,
   ): void {
     if (!this.enabled || epoch !== this.epoch || !this.callId || this.blocked) return;
-    if (this.sleeping) {
+    if (this.sleeping || this.wakePending) {
       this.suspendedForDictation = suspended;
       this.inputGeneration = inputGeneration;
       return;
@@ -1740,7 +1760,7 @@ export class VoiceConversationController {
       this.clearEntryCueGuard();
       this.cancelCountdown('control', false);
       this.cancelMicRecovery?.();
-      this.micRecovering = false;
+      this.micRecovering = null;
       ++this.captureVersion;
       const mic = this.microphone;
       this.microphone = null;
@@ -1948,6 +1968,7 @@ export class VoiceConversationController {
     this.resetLevel();
     this.suspendedForDictation = false;
     this.sleeping = false;
+    this.wakePending = false;
     this.remoteMode = null;
     this.remoteSubmitRetainedText = false;
     this.realtimeInputs.clear();
@@ -1956,7 +1977,7 @@ export class VoiceConversationController {
     this.realtimeThinking = false;
     this.realtimeReconnecting = false;
     this.cancelMicRecovery?.();
-    this.micRecovering = false;
+    this.micRecovering = null;
     this.micRecoveryAttempts = 0;
     this.micHealthySince = 0;
     this.cancelCountdown('release', false);

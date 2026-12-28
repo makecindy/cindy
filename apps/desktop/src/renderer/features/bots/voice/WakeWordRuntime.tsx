@@ -107,7 +107,9 @@ export function WakeWordRuntime() {
       });
       pendingEngine = engine;
       engine.onPcm16k((chunk) => {
-        if (desiredRef.current) api.sendAudio(chunk.pcm16k, engineEpoch);
+        if (!disposed && myToken === token && desiredRef.current && captureEpoch === engineEpoch) {
+          api.sendAudio(chunk.pcm16k, engineEpoch);
+        }
       });
       try {
         await engine.start();
@@ -147,11 +149,13 @@ export function WakeWordRuntime() {
       void start(settingsDevice);
     };
     const unsubscribe = api.onCapture((command) => {
+      if (disposed || command.epoch < captureEpoch) return;
       captureCommandSeen = true;
+      const changedEpoch = captureEpoch !== command.epoch;
       captureEpoch = command.epoch;
       captureEpochRef.current = command.epoch;
       desiredRef.current = command.enabled;
-      if (!command.enabled) {
+      if (!command.enabled || changedEpoch) {
         attemptRef.current += 1;
         startAttemptRef.current = false;
         awaitingCloseRef.current = false;
@@ -168,7 +172,7 @@ export function WakeWordRuntime() {
     void api.getStatus().then((status) => {
       if (disposed || captureCommandSeen || !status.listening) return;
       captureEpoch = status.epoch;
-        captureEpochRef.current = status.epoch;
+      captureEpochRef.current = status.epoch;
       desiredRef.current = true;
       sync();
     });
@@ -186,6 +190,8 @@ export function WakeWordRuntime() {
     const api = window.electronAPI?.wakeWord;
     if (!api) return undefined;
     return api.onDetected((detection) => {
+      if (captureEpochRef.current &&
+          (captureEpochRef.current !== detection.epoch || !desiredRef.current)) return;
       const status = callStatusRef.current;
       const captureCurrent = () =>
         captureEpochRef.current === detection.epoch && desiredRef.current;
@@ -255,18 +261,17 @@ export function WakeWordRuntime() {
       startAttemptRef.current = false;
       setPending(null);
       toast.warning(t('bots.wakeWord.errors.noTarget'));
-    }, READY_TIMEOUT_MS);
+    }, awaitingCloseRef.current ? CONNECT_TIMEOUT_MS : READY_TIMEOUT_MS);
     return () => clearTimeout(timer);
   }, [pending, t]);
 
   useEffect(() => {
     if (!pending || !slot || startAttemptRef.current) return;
-    if (callStatus?.open) return;
+    if (callStatus?.open || (awaitingCloseRef.current && callStatus !== null)) return;
     startAttemptRef.current = true;
     const attemptId = attemptRef.current;
     const readyAt = Date.now();
     const detection = pending;
-    const switching = awaitingCloseRef.current;
     awaitingCloseRef.current = false;
     void (async () => {
       try {
@@ -283,20 +288,13 @@ export function WakeWordRuntime() {
           toast.warning(t('bots.wakeWord.errors.notConfigured'));
           return;
         }
-        let accepted = false;
-        const attempts = switching ? 30 : 1;
-        for (let attempt = 0; attempt < attempts; attempt += 1) {
-          if (attemptId !== attemptRef.current) return;
-          if (getVoiceCallStatus()?.open) break;
-          accepted = await sendVoiceCallCommand({
-            type: 'start',
-            sessionId: detection.sessionId,
-            bot: detection.bot,
-            wakeEpoch: detection.epoch,
-          }).catch(() => false);
-          if (accepted || !switching) break;
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
+        if (getVoiceCallStatus()?.open) return;
+        const accepted = await sendVoiceCallCommand({
+          type: 'start',
+          sessionId: detection.sessionId,
+          bot: detection.bot,
+          wakeEpoch: detection.epoch,
+        }).catch(() => false);
         if (attemptId !== attemptRef.current) return;
         const timing: WakeWordTiming = {
           botId: detection.bot.id,

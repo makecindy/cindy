@@ -97,6 +97,7 @@ type Call = {
   sleepTransition: Promise<unknown>;
   realtimeWakePromise?: Promise<void>;
   realtimeInitialDialing?: boolean;
+  dictationGeneration?: number;
   suspendedForDictation?: boolean;
   cancelRealtimeReconnect?: () => void;
   realtimeConnectionIdentity?: string;
@@ -1694,6 +1695,7 @@ export class VoiceConversationService {
     } else {
       ++call.inputGeneration;
       if (!call.suspendedForDictation) {
+        const dictationGeneration = call.dictationGeneration;
         try {
           await this.ensureSpeechInput(call);
         } catch (error) {
@@ -1703,14 +1705,15 @@ export class VoiceConversationService {
           }
           if (
             this.call === call &&
-            call.suspendedForDictation &&
+            call.dictationGeneration !== dictationGeneration &&
+            (call.suspendedForDictation || call.input || call.speechMuted) &&
             error instanceof Error &&
             error.message === 'input_ended'
           ) {
             this.deps.log?.info('call wake yielded to dictation', { callId: call.id });
-            return { inputGeneration: call.inputGeneration };
+          } else {
+            throw error;
           }
-          throw error;
         }
       }
     }
@@ -1764,6 +1767,7 @@ export class VoiceConversationService {
     if (typeof call.sender === 'string') return true;
     if (call.suspendedForDictation) return true;
     call.suspendedForDictation = true;
+    call.dictationGeneration = (call.dictationGeneration ?? 0) + 1;
     if (call.sleeping) {
       if (this.call === call && this.deps.owner() === call.owner) {
         this.deps.emit(call.sender, {
