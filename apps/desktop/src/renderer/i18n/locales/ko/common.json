@@ -20309,7 +20309,21 @@
       "jumpToSourceContext": "원래 위치로 이동",
       "followedUpBelow": "아래에서 추가 답변됨",
       "followUpSending": "추가 답변 전송 중…",
-      "addFollowUp": "추가 보충"
+      "addFollowUp": "추가 보충",
+      "restoredTitle": "재시작 전 질문 · {{count}}",
+      "restoredAskedAt": "{{time}}에 질문함",
+      "restoredStale": "이 질문은 이미 처리되었거나 더 이상 사용할 수 없습니다",
+      "restoredVerifyFailed": "지금은 이 질문을 확인하지 못했습니다. 다시 시도해 주세요.",
+      "restoredDismiss": "더 이상 알리지 않기",
+      "restoredDismissHint": "작업에 메시지를 보내지 않으며 카드는 채팅 기록에 남아 있습니다",
+      "restoredFollowUpDisclaimer": "재시작 전 질문입니다. 보낸 뒤 아직 유효한지는 작업이 판단합니다.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "이전",
+      "restoredNext": "다음",
+      "restoredExpand": "재시작 전 질문 펼치기",
+      "restoredCollapse": "재시작 전 질문 접기",
+      "restoredLoadFailed": "지금은 이 질문을 불러올 수 없습니다",
+      "restoredRetry": "다시 시도"
     },
     "planReviewBubble": {
       "title": "계획 검토",

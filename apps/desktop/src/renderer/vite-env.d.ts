@@ -2603,6 +2603,8 @@ interface ElectronAPI {
     selectSoundFile: () => Promise<{ ok: true; path: string | null; name: string | null }>;
     onSessionActivity: (cb: (list: AgentIslandSessionActivity[]) => void) => () => void;
     listRestoredAwaitingQuestions?: () => Promise<string[]>;
+    listRestoredQuestionCards?: (sessionId: string, options?: { verify?: boolean }) => Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null>;
+    dismissRestoredQuestions?: (sessionId: string, batch: string) => Promise<boolean>;
     onRestoredAwaitingQuestionsChanged?: (cb: () => void) => () => void;
   };
 
@@ -7663,7 +7665,7 @@ interface ElectronAPI {
       enqueue: (
         sessionId: string,
         item: import('../shared/agentInputQueue').AgentInputQueuedMessage,
-        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; restoredQuestion?: boolean },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       compact: (
         sessionId: string,
@@ -7677,6 +7679,7 @@ interface ElectronAPI {
           removeFromQueue?: boolean;
           touchUserSend?: boolean;
           expectedClearBoundaryMs?: number | null;
+          restoredQuestion?: boolean;
         },
       ) => Promise<boolean>;
       stop: (
