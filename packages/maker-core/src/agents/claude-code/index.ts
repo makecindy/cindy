@@ -2404,12 +2404,14 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (sequence <= through) unapprovedActions.delete(key);
       }
     };
-    const permissionActionKeys = (toolName: string, input: unknown, action: ReviewableAction): string[] => {
+    const permissionActionKeys = (toolName: string, input: unknown, action: ReviewableAction, boundPath?: string): string[] => {
       let identities: unknown[][];
-      if (action.kind === 'file-write' && action.path) {
+      if ((action.kind === 'file-write' || (action.kind === 'read' && action.scope === 'file')) && action.path) {
         const paths = (hosted ? hosted.pathPlatform ?? hosted.platform : process.platform) === 'win32' ? path.win32 : path.posix;
-        const target = paths.resolve(hosted?.workingDir ?? opts.workingDir, action.path);
-        const locations = hosted || opts.remoteHostId ? [target] : [target, locateOnHost(target)];
+        const cwd = hosted?.workingDir ?? opts.workingDir;
+        const requested = paths.resolve(cwd, action.path);
+        const executed = boundPath ? paths.resolve(cwd, boundPath) : requested;
+        const locations = hosted || opts.remoteHostId ? [requested, executed] : [requested, executed, locateOnHost(executed)];
         identities = [...new Set(locations)].map((location) => [action.kind, location]);
       } else if (action.kind === 'exec' && action.command) {
         identities = [[action.kind, action.command]];
@@ -2694,7 +2696,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       let reviewedWritePath: string | null | undefined;
       let executionInput = input;
       const normalizedAction = normalizeBuiltinToolForAutoReview(toolName, input);
-      const actionKeys = permissionActionKeys(toolName, input, normalizedAction);
       let oneTimeConfirmation = false;
       const mcpTarget = resolveMcpToolTarget(toolName, registeredMcpServerNames);
       const reviewInput = (mcpTarget && this.deps.getMcpToolApprovalEvidence?.({
@@ -2719,6 +2720,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         blockedPath: options.blockedPath,
       });
       executionInput = bindClaudeFileReadTarget(toolName, input, linkedReads, options.blockedPath);
+      const actionKeys = permissionActionKeys(toolName, input, normalizedAction, executionInput === input ? undefined : options.blockedPath);
       if (reviewPermissionMode === 'auto' || (mcpApprovalPolicy === 'auto-approve' && !turnPolicyForcePrompt)) {
         const writableRoots = [reviewWorkingDir, ...mutableWritableDirs].filter(
           (d): d is string => typeof d === 'string' && d.length > 0,
