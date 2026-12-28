@@ -772,7 +772,7 @@ it.each(["alone", "queued", "pending read"])("finishes a slow playback range whi
 
 it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice", "cancelled"])("recovers only a matching interrupted mobile stream once (%s)", async mode => {
   const delayed = mode === "near-end" || mode === "slow";
-  const size = delayed ? (64 + 192 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
+  const size = delayed ? (64 + 64 + 64 + 256) * 1024 + Number(mode === "slow") : 256 * 1024;
   const version = "a".repeat(64), abort = new AbortController();
   const ranges: unknown[] = [], progress: number[] = [];
   let disconnected = false, opens = 0;
@@ -795,7 +795,7 @@ it.each(["resume", "near-end", "slow", "changed", "revoked", "offline", "twice",
       }
       if (delayed && request.ticket === "b".repeat(36)) {
         if (request.offset === 65536) await new Promise(resolve => setTimeout(resolve, 14500));
-        if (request.offset === 196608) await new Promise(resolve => setTimeout(resolve, 15500));
+        if (request.offset >= 131072) await new Promise(resolve => setTimeout(resolve, 15500));
       }
       const remaining = size - (request.ticket === "b".repeat(36) ? 65536 : 0) - request.offset;
       return Buffer.alloc(Math.min(request.maxBytes, remaining), 7).toString("base64");
@@ -913,7 +913,7 @@ it.each([false, true])("downloads over the Agent-Net session when the computer o
 it.each([
   ["relay" as const, 2, null],
   ["direct" as const, 4, 10],
-  ["direct" as const, 1, 320],
+  ["direct" as const, 2, 320],
 ])("starts mobile stream-read on %s with %d blocks at %s ms RTT", async (routePath, expectedMaxInFlight, rtt) => {
   const off = installPeerStreamTransport(
     (device) => device === "device",
@@ -921,7 +921,7 @@ it.each([
     () => rtt,
   );
   const block = 256 * 1024;
-  const size = 5 * block;
+  const size = 8 * block;
   let activeReads = 0;
   let maxInFlight = 0;
   let gateOpen = false;
@@ -953,18 +953,16 @@ it.each([
     await Promise.resolve();
     expect(pendingReads.length).toBe(expectedMaxInFlight);
     if (rtt === 320) {
-      for (const expected of [2, 4]) {
-        pendingReads.shift()!();
-        await vi.waitFor(() => expect(pendingReads.length).toBe(expected));
-      }
+      pendingReads.shift()!();
+      await vi.waitFor(() => expect(pendingReads.length).toBe(6));
     }
     gateOpen = true;
     for (const release of pendingReads.splice(0)) release();
     const result = await download;
     expect(result).toMatchObject({ size, mimeType: "video/mp4" });
-    expect(maxInFlight).toBe(routePath === "direct" ? 4 : 2);
+    expect(maxInFlight).toBe(rtt === 320 ? 6 : expectedMaxInFlight);
     if (rtt === 320) {
-      expect(state.written.slice(0, 3)).toEqual([65536, 131072, 131072]);
+      expect(state.written.slice(0, 3)).toEqual([65536, 65536, 262144]);
       expect(state.written.reduce((sum, bytes) => sum + bytes, 0)).toBe(size);
       const reads = state.rpc.mock.calls.filter(([, , [r]]) => r.action === "stream-read");
       expect(reads.at(-1)?.[2][0]).toMatchObject({ offset: size, maxBytes: 1 });
@@ -1079,20 +1077,18 @@ it.each([
   }
 });
 
-it("ramps large relay downloads only after full pairs, starting over after a slow block", () => {
-  const window = createMediaReadWindow("relay", true);
-  expect(window.limit).toBe(2);
-  const limits = [1400, 1400, 1350, 1550, 1200, 1800, 1300, 2100, 1300, 1400]
-    .map(ms => { window.observe(ms); return window.limit; });
-  expect(limits).toEqual([2, 3, 3, 3, 3, 2, 2, 2, 2, 3]);
-  const unknown = createMediaReadWindow(null, true);
+it("keeps the playback window at two blocks when the path is unknown", () => {
+  const unknown = createMediaReadWindow(null);
   for (let i = 0; i < 8; i++) unknown.observe(300);
   expect(unknown.limit).toBe(2);
 });
 
-it.each([["image/jpeg", 4, 12], ["application/pdf", 2, 12], ["application/pdf", 3, 21]] as const)(
-  "bounds relay reads by file type and size and preserves ordered writes (%s, peak %i, %i blocks)",
-  async (mimeType, peak, count) => {
+it.each([
+  ["image/jpeg", 6, 12, 120], ["application/pdf", 6, 12, 120], ["application/pdf", 6, 21, 120],
+  ["image/jpeg", 2, 12, 5000], ["application/pdf", 2, 12, 5000], ["application/pdf", 2, 21, 5000],
+] as const)(
+  "bounds relay reads by measured speed and preserves ordered writes (%s, peak %i, %i blocks, %i ms)",
+  async (mimeType, peak, count, blockMs) => {
     const off = installPeerStreamTransport(() => true, () => "relay");
     const block = 256 * 1024;
     const size = count * block + 23;
@@ -1106,15 +1102,15 @@ it.each([["image/jpeg", 4, 12], ["application/pdf", 2, 12], ["application/pdf", 
       offsets.push(request.offset);
       if (request.offset === size) return "";
       max = Math.max(max, ++active);
-      await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? 80 : 120));
+      await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? blockMs * 2 / 3 : blockMs));
       active--;
       return Buffer.alloc(Math.min(request.maxBytes, size - request.offset)).toString("base64");
     });
     try {
       const pending = state.download("device", "cindy-file://unit/original");
-      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(blockMs / 2);
       expect(offsets).toEqual([0, block]);
-      await vi.advanceTimersByTimeAsync(1500);
+      await vi.advanceTimersByTimeAsync(count * blockMs);
       expect(await pending).toMatchObject({ size, mimeType });
       expect(max).toBe(peak);
       expect(offsets).toEqual([...Array.from({ length: count + 1 }, (_, i) => i * block), size]);
@@ -1143,7 +1139,7 @@ it.each(["", "AQ=="])("overlaps the EOF check with the last large relay blocks a
     await vi.advanceTimersByTimeAsync(100);
     if (eof) expect(await pending).toBeNull();
     else expect(await pending).toMatchObject({ size });
-    expect(eofAt).toEqual([13]);
+    expect(eofAt).toEqual([10]);
     expect(state.written).toEqual(Array(16).fill(block));
   } finally { off(); }
 });

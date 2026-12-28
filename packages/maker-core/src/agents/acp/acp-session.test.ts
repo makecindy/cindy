@@ -1161,6 +1161,97 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  it.each([{ inTurn: false }, { inTurn: true }])('shows a user message from another client without waiting for a reply (in turn: $inTurn)', async ({ inTurn }) => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      if (inTurn) {
+        await session.send({ type: 'user', content: 'local question' });
+        await vi.advanceTimersByTimeAsync(0);
+        agent.update({ sessionUpdate: 'user_message_chunk', messageId: 'echo', content: { type: 'text', text: 'local question' } });
+      }
+      agent.update({ sessionUpdate: 'user_message_chunk', messageId: 'remote', content: { type: 'text', text: 'remote question' } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.filter((event) => event.type === 'user_message')).toEqual([{
+        type: 'user_message',
+        data: { text: 'remote question', receivedAt: expect.any(Number), sourcePlugin: { pluginId: 'sample-plugin' } },
+        ...(inTurn ? {} : { turnScope: 'background' }),
+      }]);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a background user message whole when the previous turn left a flush timer behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      const remote = (messageId: string, text: string) =>
+        agent.update({ sessionUpdate: 'user_message_chunk', messageId, content: { type: 'text', text } });
+      await session.send({ type: 'user', content: 'local question' });
+      await vi.advanceTimersByTimeAsync(0);
+      remote('u1', 'first');
+      await vi.advanceTimersByTimeAsync(500);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      remote('u2', 'sec');
+      await vi.advanceTimersByTimeAsync(1_000);
+      remote('u2', 'ond');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : []))
+        .toEqual(['first', 'second']);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a message received just before a steer with the same text', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+    await session.send({ type: 'user', content: 'question' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'also this' } });
+    await session.steer({ type: 'user', content: 'also this' });
+    expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : [])).toEqual(['also this']);
+    await session.close();
+  });
+
+  it.each([
+    { outcome: 'injected', shown: ['also this'] },
+    { outcome: 'queued', shown: [] },
+  ])('treats matching text after the turn by how the steer was accepted ($outcome)', async ({ outcome, shown }) => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent({
+        handlers: {
+          initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } }),
+          '_session/steering': () => ({ outcome }),
+        },
+      });
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      await session.send({ type: 'user', content: 'question' });
+      await vi.advanceTimersByTimeAsync(0);
+      await session.steer({ type: 'user', content: 'also this' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.advanceTimersByTimeAsync(0);
+      agent.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'also this' } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : [])).toEqual(shown);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('recognizes a lone license warning split by an idle text flush', async () => {
     vi.useFakeTimers();
     try {

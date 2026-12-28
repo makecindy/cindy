@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Relatórios dos Workers",
+        "preview": "Pré-visualização",
+        "oneLine": "Uma linha"
+      },
       "userBubble": {
         "title": "Cor do meu balão de mensagem",
         "presets": "Cor",
@@ -15499,6 +15504,7 @@
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -20252,7 +20258,7 @@
       "setAsDefault": "Definir predefinição",
       "isolateOnDemand": "A pedido",
       "isolateNow": "De imediato",
-      "onDemandHint": "Comece já a conversar. Será criado um espaço separado quando a tarefa precisar do projeto.",
+      "onDemandHint": "Comece em modo só de leitura. Edições, compilações, testes, algumas consultas e ações no ambiente de trabalho podem exigir um espaço de trabalho.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora a ficar pronto. Recomendamos a criação a pedido.",
       "globalDefault": "Predefinição global",
@@ -21058,7 +21064,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
-    "worktreeCheckoutPending": "Checkout pendente. O ramo reservado {{branch}} será criado quando for feito o checkout do espaço de trabalho da tarefa. Até lá, as chamadas a extensões e o acesso externo são limitados. A ausência de uma ferramenta neste estado não permite diagnosticar a instalação da extensão, a autorização ou o estado do gateway.",
+    "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O ramo {{branch}} só será criado no checkout. O instantâneo só de leitura limita as chamadas a extensões e o acesso externo e bloqueia ações no ambiente de trabalho. Peça à Cindy para fazer o checkout e continuar aqui. A ausência de uma ferramenta não indica se a extensão está instalada e autorizada ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
