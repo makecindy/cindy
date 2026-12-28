@@ -1047,6 +1047,73 @@ function savedOwnHostServer(version: RouteVersion, networkId: string, rootPublic
     && r.networkId === networkId && r.rootPublicKey === rootPublicKey && !isLoopbackSharingServer(r.server);
   return state.vault.routes.find(match)?.server ?? state.vault.services?.find(match)?.server ?? null;
 }
+function parseOwnHostProviderListKey(key: string): {
+  prefix: string;
+  version: RouteVersion;
+  server: string;
+  networkId: string;
+  rootPublicKey: string;
+  suffix: '' | ':member';
+} | null {
+  const prefix = key.startsWith('/api/device-link/provider-shares/received[')
+    ? '/api/device-link/provider-shares/received'
+    : key.startsWith('/api/device-link/provider-shares[')
+      ? '/api/device-link/provider-shares'
+      : null;
+  if (!prefix) return null;
+  let body = key.slice(prefix.length);
+  let suffix: '' | ':member' = '';
+  if (body.endsWith(':member')) {
+    suffix = ':member';
+    body = body.slice(0, -':member'.length);
+  } else if (body.endsWith(':guest')) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+    const [version, server, networkId, rootPublicKey] = parsed;
+    if ((version !== 2 && version !== 3) || typeof server !== 'string' || typeof networkId !== 'string' || typeof rootPublicKey !== 'string') return null;
+    if (version === 3 && suffix !== ':member') return null;
+    if (version === 2 && suffix !== '') return null;
+    return { prefix, version, server, networkId, rootPublicKey, suffix };
+  } catch {
+    return null;
+  }
+}
+function migrateOwnHostProviderListCache(state: Session, networkId: string, rootPublicKey: string, nextServer: string): void {
+  const keys = new Set<string>([
+    ...state.lists.keys(),
+    ...state.providerListHealth.keys(),
+    ...state.unqueriedFailures.keys(),
+    ...state.unavailableProviderOrigins.keys(),
+    ...[...state.providerListReads].map(read => read.key),
+  ]);
+  for (const oldKey of keys) {
+    const parsed = parseOwnHostProviderListKey(oldKey);
+    if (!parsed || parsed.networkId !== networkId || parsed.rootPublicKey !== rootPublicKey || parsed.server === nextServer) continue;
+    const newKey = parsed.prefix + JSON.stringify([parsed.version, nextServer, parsed.networkId, parsed.rootPublicKey]) + parsed.suffix;
+    if (state.lists.has(oldKey)) {
+      if (!state.lists.has(newKey)) state.lists.set(newKey, state.lists.get(oldKey)!);
+      state.lists.delete(oldKey);
+    }
+    if (state.providerListHealth.has(oldKey)) {
+      if (!state.providerListHealth.has(newKey)) state.providerListHealth.set(newKey, state.providerListHealth.get(oldKey)!);
+      state.providerListHealth.delete(oldKey);
+    }
+    if (state.unqueriedFailures.has(oldKey)) {
+      if (!state.unqueriedFailures.has(newKey)) state.unqueriedFailures.set(newKey, state.unqueriedFailures.get(oldKey)!);
+      state.unqueriedFailures.delete(oldKey);
+    }
+    if (state.unavailableProviderOrigins.has(oldKey)) {
+      state.unavailableProviderOrigins.delete(oldKey);
+      state.unavailableProviderOrigins.add(newKey);
+    }
+    for (const read of state.providerListReads) {
+      if (read.key === oldKey) read.forgotten = true;
+    }
+  }
+}
 function selectAgentNetSharingRoute(kind: Kind, requirePublicUrl: boolean): SelectedSharingRoute | null {
   if (!isAgentNetActive()) return null;
   const api = currentAgentNetClient(); if (!api) return null;
@@ -1066,6 +1133,7 @@ function selectAgentNetSharingRoute(kind: Kind, requirePublicUrl: boolean): Sele
         } else {
           persistable = false;
         }
+        try { migrateOwnHostProviderListCache(owner(), api.certificate.networkId, api.rootPublicKey, server); } catch { }
       } else {
         server = address.replace(/\/+$/, '');
         const state = owner();
@@ -1084,6 +1152,7 @@ function selectAgentNetSharingRoute(kind: Kind, requirePublicUrl: boolean): Sele
             state.ephemeralRoutes.delete(ephemeralKey);
           }
         }
+        migrateOwnHostProviderListCache(state, api.certificate.networkId, api.rootPublicKey, server);
       }
     }
   }
@@ -1520,6 +1589,8 @@ export async function checkAgentNetProviderExecutor(
       if (!route.networkId.startsWith('account:')) {
         if (nonPersistableOrigin === null || originKey(route) !== nonPersistableOrigin) {
           rememberAgentNetSharingHost('provider-share', input.shareId, { ...route, hostDeviceId: result.ownerDeviceId });
+        } else {
+          rememberEphemeralRoute(state, { ...route, kind: 'provider-share', resourceId: input.shareId, hostDeviceId: result.ownerDeviceId, guest: undefined });
         }
       } else if (expectedGeneration !== undefined) {
         const candidate = { ...route, resourceId: input.shareId, hostDeviceId: result.ownerDeviceId };
@@ -1592,6 +1663,8 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
     }
     if (selectedInfo?.persistable) {
       rememberAgentNetSharingHost('provider-share', input.shareId, { ...selected, hostDeviceId: proof.hostDeviceId });
+    } else {
+      rememberEphemeralRoute(owner(), { ...selected, kind: 'provider-share', resourceId: input.shareId, hostDeviceId: proof.hostDeviceId, guest: undefined });
     }
   }
   return { delegation: proof, generation: executor.generation, expiresAt: executor.expiresAt,
@@ -2182,7 +2255,10 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       }
       if (!received && source.route && nonPersistableOriginKey !== null && listIdentityKey(source.route) === nonPersistableOriginKey) {
         for (const [ephemeralKey, ephemeralRoute] of [...state.ephemeralRoutes]) {
-          if (ephemeralRoute.kind === 'provider-share' && listIdentityKey(ephemeralRoute) === nonPersistableOriginKey && !ids.has(ephemeralRoute.resourceId)) {
+          if (ephemeralRoute.kind === 'provider-share'
+            && ephemeralRoute.hostDeviceId === getDeviceId()
+            && listIdentityKey(ephemeralRoute) === nonPersistableOriginKey
+            && !ids.has(ephemeralRoute.resourceId)) {
             state.ephemeralRoutes.delete(ephemeralKey);
           }
         }

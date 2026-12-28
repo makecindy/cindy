@@ -2383,9 +2383,17 @@ it('reads friend and official shares when the local self-hosted relay uses defau
   };
   const checked = await checkAgentNetProviderExecutor(executorInput);
   expect(checked?.active).toBe(true);
-  expect(agentNetSharingRoute('provider-share', executorInput.shareId)).toBeNull();
+  expect(agentNetSharingRoute('provider-share', executorInput.shareId)).toMatchObject({
+    server: 'http://127.0.0.1:3348',
+    hostDeviceId: peerOwner.deviceId,
+  });
+  const checkGuestPeer = providerShareGuestPeer(executorInput.shareId, executorInput.memberId, executorInput.guestDeviceId);
+  state.scopedTarget.mockReturnValue({ relayId: 'guest-relay-check', transportKey: guestIdentity.transportKey, delegation: checkSigned });
+  const checkMediaTarget = agentNetSharingMediaTarget(checkGuestPeer);
+  expect(checkMediaTarget?.api).toBe(state.api);
+  expect(agentNetSharingMediaClient(checkMediaTarget!.slot, localNet.bootstrap.networkId, checkGuestPeer)).toBe(state.api);
 
-  state.scopedTarget.mockReturnValue({ delegation: execProof });
+  state.scopedTarget.mockReturnValue({ relayId: 'guest-relay-proof', transportKey: guestIdentity.transportKey, delegation: execProof });
   const proofInput = {
     shareId: 'local-relay-proof-share',
     memberId: 'proof-member',
@@ -2393,15 +2401,26 @@ it('reads friend and official shares when the local self-hosted relay uses defau
     executorDeviceId: 'self-device',
   };
   expect(agentNetProviderExecutorProof(proofInput, execGeneration)?.active).toBe(true);
-  expect(agentNetSharingRoute('provider-share', proofInput.shareId)).toBeNull();
+  expect(agentNetSharingRoute('provider-share', proofInput.shareId)).toMatchObject({
+    server: 'http://127.0.0.1:3348',
+    hostDeviceId: peerOwner.deviceId,
+  });
+  const proofGuestPeer = providerShareGuestPeer(proofInput.shareId, proofInput.memberId, proofInput.guestDeviceId);
+  const proofMediaTarget = agentNetSharingMediaTarget(proofGuestPeer);
+  expect(proofMediaTarget?.api).toBe(state.api);
+  expect(agentNetSharingMediaClient(proofMediaTarget!.slot, localNet.bootstrap.networkId, proofGuestPeer)).toBe(state.api);
+  expect(() => agentNetSharingInvitation('provider-share', proofInput.shareId, 'Q'.repeat(43), 'cindy'))
+    .toThrow('AGENT_NET_PUBLIC_SHARING_URL_REQUIRED');
   state.scopedTarget.mockReturnValue(undefined);
-  expect(waitAgentNetProviderExecutorProof(proofInput, execGeneration)).toBeNull();
+  expect(waitAgentNetProviderExecutorProof({ ...proofInput, shareId: 'unpinned-unknown-share' }, execGeneration)).toBeNull();
 
   for (const cipher of state.files.values()) {
     expect(cipher).not.toContain('127.0.0.1');
     expect(cipher).not.toContain('localhost');
     expect(cipher).not.toContain('local-relay-owned-task');
     expect(cipher).not.toContain('local-relay-owned-share');
+    expect(cipher).not.toContain('local-relay-unpinned-exec');
+    expect(cipher).not.toContain('local-relay-proof-share');
   }
 
   await expect(providerShareApi.createLink({
@@ -2591,6 +2610,45 @@ it('resolves encrypted-media clients and captures outgoing boundary close for ep
     expect(cipher).not.toContain('127.0.0.1');
     expect(cipher).not.toContain('localhost');
     expect(cipher).not.toContain('local-media-and-close-task');
+  }
+});
+it('migrates loopback provider-share list cache without route conflicts when publishing an external URL even across relay restart', async () => {
+  const old = state.api;
+  state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: old.certificate.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: null } };
+  state.allowLegacy = false;
+
+  const ownedRow = {
+    shareId: 'local-upgrade-share', providerId: 'claude', providerLabel: 'Local Claude', hostDeviceId: 'self-device',
+    createdAt: '2026-12-01T00:00:00.000Z', requests: [], links: [], members: [],
+  };
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1' && parsed.pathname.endsWith('/provider-shares') && (!init?.method || init.method === 'GET')) {
+      return Response.json({ shares: [ownedRow] });
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  const beforePublish = await providerShareApi.listOwned();
+  expect(beforePublish.map(row => row.shareId)).toEqual(['local-upgrade-share']);
+  expect(agentNetSharingRoute('provider-share', 'local-upgrade-share')?.server).toBe('http://127.0.0.1:3348');
+
+  stopAgentNetSharing();
+  state.config.host.externalUrl = 'https://published.example.test';
+  const afterRestartPublish = await providerShareApi.listOwned();
+  expect(afterRestartPublish.map(row => row.shareId)).toEqual(['local-upgrade-share']);
+  expect(agentNetSharingRoute('provider-share', 'local-upgrade-share')?.server).toBe('https://published.example.test');
+  expect(providerShareSourceConfirmed(newProviderShareSource(), key => afterRestartPublish.authorityConfirmed?.(key) === true)).toBe(true);
+
+  state.config.host.externalUrl = 'https://republished.example.test';
+  const afterRepublish = await providerShareApi.listOwned();
+  expect(afterRepublish.map(row => row.shareId)).toEqual(['local-upgrade-share']);
+  expect(agentNetSharingRoute('provider-share', 'local-upgrade-share')?.server).toBe('https://republished.example.test');
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
   }
 });
 it('avoids duplicate origin conflicts when a previously published local relay clears its external address', async () => {
