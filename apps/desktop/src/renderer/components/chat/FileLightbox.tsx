@@ -27,7 +27,9 @@ import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import {
+  isChatFileRevealCandidate,
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
 } from '@/lib/chatAttachmentSave';
@@ -92,6 +94,9 @@ export function FileLightbox({
   const kind = attachmentPreviewKind(filePath);
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
+  const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));
+  const revealPath = local === filePath && isChatFileRevealCandidate(ctx.origin, { name, path: filePath })
+    ? filePath : null;
   const rereadLocal = useRef<(() => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
@@ -275,7 +280,7 @@ export function FileLightbox({
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
-              {local && !downloadOnly && (
+              {local && canOpen && (
                 <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
@@ -334,7 +339,7 @@ export function FileLightbox({
             <>
               {!unrenderable && (
                 <DropdownMenuItem
-                  disabled={!local || downloadOnly}
+                  disabled={!local || !canOpen}
                   onClick={() => {
                     if (!local) return;
                     if (isCindyPackage) {
@@ -348,19 +353,12 @@ export function FileLightbox({
                   {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
                 </DropdownMenuItem>
               )}
-              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
+              {unrenderable && local && canOpen && !isCindyPackage && canOpenSystemPreview() && (
                 <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
                   {t('ccAgent.workdirBrowse.systemPreview')}
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem
-                disabled={!local || downloadOnly}
-                onClick={() => {
-                  if (local) void revealFileInFolder(local, t);
-                }}
-              >
-                {t('chat.lightbox.openInExplorer')}
-              </DropdownMenuItem>
+              <ChatFileRevealItem key={revealPath} filePath={revealPath} />
             </>
           }
         />
@@ -368,6 +366,29 @@ export function FileLightbox({
     </FocusScope>
     </>,
     document.body,
+  );
+}
+
+function ChatFileRevealItem({ filePath }: { filePath: string | null }) {
+  const { t } = useTranslation();
+  const [allowed, setAllowed] = useState(false);
+  useEffect(() => {
+    if (!filePath || !window.electronAPI.canRevealChatFile) return;
+    let cancelled = false;
+    void window.electronAPI.canRevealChatFile(filePath).catch(() => false).then((result) => {
+      if (!cancelled) setAllowed(result === true);
+    });
+    return () => { cancelled = true; };
+  }, [filePath]);
+  return (
+    <DropdownMenuItem
+      disabled={!allowed}
+      onClick={() => {
+        if (allowed && filePath) void revealFileInFolder({ filePath, chatFile: true }, t);
+      }}
+    >
+      {t('chat.lightbox.openInExplorer')}
+    </DropdownMenuItem>
   );
 }
 

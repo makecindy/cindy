@@ -64,6 +64,7 @@ static const int64_t kContentRetryDelayNs = 300 * NSEC_PER_MSEC;
 static const int kStreamMaxRestarts = 3;
 static const int64_t kStreamRestartDelayNs = 350 * NSEC_PER_MSEC;
 static const int64_t kFirstFrameTimeoutNs = 2 * NSEC_PER_SEC;
+static const int kExitUserStopped = 6;
 
 typedef void (^H264PacketCallback)(NSData *annexB, uint8_t flags, uint32_t durationMs);
 
@@ -712,7 +713,8 @@ API_AVAILABLE(macos(12.3))
 @property(nonatomic, strong) dispatch_queue_t encodeQueue;
 @property(nonatomic, copy) void (^onSnapshot)(CVPixelBufferRef pixels);
 @property(nonatomic, copy) void (^onAudioPcm)(NSData *pcmData, uint32_t durationMs);
-@property(nonatomic, copy) void (^onStreamStopped)(void);
+@property(nonatomic, copy) void (^onStreamStopped)(BOOL userStopped);
+@property(nonatomic, copy) dispatch_block_t onFrameStopped;
 @property(nonatomic, copy) dispatch_block_t onFirstFrame;
 @property(atomic) BOOL retired;
 @property(nonatomic, assign) BOOL held;
@@ -744,6 +746,21 @@ static BOOL canRetryIdleKeyframe(BOOL pending, uintptr_t retrySubmission, unsign
 static int64_t retryDelayNs(int32_t fps, unsigned retries) {
   int32_t clampedFps = MAX(5, MIN(60, fps));
   return (NSEC_PER_SEC / clampedFps) << MIN(retries, 2u);
+}
+
+static BOOL isUserStoppedStreamError(NSError *error) {
+  if (@available(macOS 12.3, *)) {
+    NSError *current = error;
+    for (int depth = 0; current && depth < 4; depth++) {
+      if ([current.domain isEqualToString:SCStreamErrorDomain] &&
+          current.code == SCStreamErrorUserStopped) {
+        return YES;
+      }
+      id underlying = current.userInfo[NSUnderlyingErrorKey];
+      current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+    }
+  }
+  return NO;
 }
 
 @implementation H264ScreenOutput {
@@ -1003,7 +1020,8 @@ static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
         return;
       }
       if (st == SCFrameStatusStopped) {
-        if (self.onStreamStopped) self.onStreamStopped();
+        if (self.onFrameStopped) self.onFrameStopped();
+        else if (self.onStreamStopped) self.onStreamStopped(NO);
         return;
       }
     }
@@ -1041,8 +1059,9 @@ static NSData *extractAudioPcm48kStereo(CMSampleBufferRef sampleBuffer) {
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
   (void)stream;
-  (void)error;
-  if (self.onStreamStopped) self.onStreamStopped();
+  BOOL userStopped = isUserStoppedStreamError(error);
+  if (!userStopped && self.retired) return;
+  if (self.onStreamStopped) self.onStreamStopped(userStopped);
 }
 @end
 
@@ -1216,8 +1235,54 @@ static BOOL testCaptureRecovery(void) {
   return starts == 3 + kStreamMaxRestarts && exhausted == 1;
 }
 
+static BOOL testUserStoppedStreamDetection(void) {
+  if (isUserStoppedStreamError(nil)) return NO;
+  if (@available(macOS 12.3, *)) {
+    NSError *userStopped = [NSError errorWithDomain:SCStreamErrorDomain
+                                               code:SCStreamErrorUserStopped
+                                           userInfo:nil];
+    NSError *wrapped = [NSError errorWithDomain:@"test.wrapper"
+                                           code:1
+                                       userInfo:@{NSUnderlyingErrorKey: userStopped}];
+    NSError *internal = [NSError errorWithDomain:SCStreamErrorDomain
+                                            code:SCStreamErrorInternalError
+                                        userInfo:nil];
+    NSError *otherDomain = [NSError errorWithDomain:@"other.domain"
+                                               code:SCStreamErrorUserStopped
+                                           userInfo:nil];
+    if (!isUserStoppedStreamError(userStopped) || !isUserStoppedStreamError(wrapped) ||
+        isUserStoppedStreamError(internal) || isUserStoppedStreamError(otherDomain)) {
+      return NO;
+    }
+#if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
+    if (@available(macOS 15.0, *)) {
+      NSError *systemStopped = [NSError errorWithDomain:SCStreamErrorDomain
+                                                   code:SCStreamErrorSystemStoppedStream
+                                               userInfo:nil];
+      if (isUserStoppedStreamError(systemStopped)) return NO;
+    }
+#endif
+
+    H264ScreenOutput *out = [H264ScreenOutput new];
+    __block int userStops = 0, regularStops = 0, frameStops = 0;
+    out.onStreamStopped = ^(BOOL stoppedByUser) {
+      if (stoppedByUser) ++userStops;
+      else ++regularStops;
+    };
+    out.onFrameStopped = ^{ ++frameStops; };
+    [out stream:(SCStream *)nil didStopWithError:internal];
+    out.retired = YES;
+    [out stream:(SCStream *)nil didStopWithError:internal];
+    [out stream:(SCStream *)nil didStopWithError:userStopped];
+    out.onFrameStopped();
+    if (regularStops != 1 || userStops != 1 || frameStops != 1) return NO;
+  }
+  return YES;
+}
+
 static int runSelfTest(void) {
   if (!testCaptureRecovery()) return 15;
+  if (!testUserStoppedStreamDetection()) return 32;
   if (!isRecoverableEncodeStatus(kVTInvalidSessionErr) ||
       !isRecoverableEncodeStatus(kVTVideoEncoderMalfunctionErr) ||
       isRecoverableEncodeStatus(noErr) ||
@@ -1779,8 +1844,17 @@ int main(int argc, const char *argv[]) {
       retireStream = nil;
     };
 
+    __block atomic_int exitCode;
+    atomic_init(&exitCode, -1);
     void (^shutdown)(int) = ^(int code) {
-      if (atomic_exchange(&stopping, true)) return;
+      int expected = -1;
+      if (!atomic_compare_exchange_strong(&exitCode, &expected, code)) {
+        if (code == kExitUserStopped && expected == 5) {
+          atomic_compare_exchange_strong(&exitCode, &expected, kExitUserStopped);
+        }
+        return;
+      }
+      atomic_store(&stopping, true);
       dispatch_async(controlQueue, ^{
         if (cursorTimer) {
           dispatch_source_cancel(cursorTimer);
@@ -1791,12 +1865,12 @@ int main(int argc, const char *argv[]) {
         releasePowerAssertions();
         dispatch_group_notify(draining, encodeQueue, ^{
           [encoder flushAndInvalidate];
-          _exit(code);
+          _exit(atomic_load(&exitCode));
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC),
                        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
           releasePowerAssertions();
-          _exit(code);
+          _exit(atomic_load(&exitCode));
         });
       });
     };
@@ -1975,9 +2049,23 @@ int main(int argc, const char *argv[]) {
           out.onFirstFrame = ^{
             dispatch_async(controlQueue, ^{ [recovery firstFrame:thisGen]; });
           };
-          out.onStreamStopped = ^{
+          out.onStreamStopped = ^(BOOL userStopped) {
             dispatch_async(controlQueue, ^{
-              if (!atomic_load(&stopping)) [recovery restart:thisGen];
+              if (userStopped) {
+                shutdown(kExitUserStopped);
+                return;
+              }
+              if (atomic_load(&stopping)) return;
+              [recovery restart:thisGen];
+            });
+          };
+          out.onFrameStopped = ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), controlQueue, ^{
+              H264ScreenOutput *strongOut = weakOutput;
+              if (!atomic_load(&stopping) && strongOut && !strongOut.retired &&
+                  recovery.generation == thisGen) {
+                [recovery restart:thisGen];
+              }
             });
           };
 
@@ -1996,7 +2084,9 @@ int main(int argc, const char *argv[]) {
           if (@available(macOS 12.3, *)) {
             activeStream = stream;
             activeOutput = out;
-            retireStream = startH264Stream(stream, controlQueue, draining, out.onStreamStopped);
+            retireStream = startH264Stream(stream, controlQueue, draining, ^(NSError *err) {
+              if (out.onStreamStopped) out.onStreamStopped(isUserStoppedStreamError(err));
+            });
           }
         });
       }];
@@ -2052,7 +2142,7 @@ int main(int argc, const char *argv[]) {
               activeConfig.minimumFrameInterval = captureInterval(appliedFPS);
               if (activeStream && activeConfig) {
                 [activeStream updateConfiguration:activeConfig completionHandler:^(NSError *err) {
-                  if (err && out.onStreamStopped) out.onStreamStopped();
+                  if (err && out.onStreamStopped) out.onStreamStopped(isUserStoppedStreamError(err));
                 }];
               }
             }

@@ -5,7 +5,21 @@ import { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
 import { readByokCredential, readByokInferenceBase, readByokPluginDirectory, readReadyByokOrganization } from './byokCredentials.js';
 
 let refreshCredentials: () => Promise<unknown> = async () => false;
-const lastRefresh = new Map<string, number>();
+const lastRefresh = new Map<string, { session: string; at: number }>();
+
+export interface ByokMediaOwnerScope {
+  account: string;
+  session: string;
+}
+
+export function byokMediaOwnerScope(
+  session: { mode: string; dataOwnerId: string | null; generation: number },
+  boundaryPending: boolean,
+): ByokMediaOwnerScope | null {
+  if (boundaryPending || session.mode === 'signed-out' || !session.dataOwnerId) return null;
+  const account = `${session.mode}:${session.dataOwnerId}`;
+  return { account, session: `${account}:${session.generation}` };
+}
 
 export function setByokMediaRefresh(refresh: typeof refreshCredentials) {
   refreshCredentials = refresh;
@@ -49,9 +63,23 @@ export function byokMediaModels(provider: Provider): ProviderMediaRuntimeModel[]
   return byokMediaRuntimeModels(provider.id, provider.byokMediaModels);
 }
 
+const LEGACY_GENERATION_MATCH_LIMIT = 64;
+
+function byokMediaRevisionHash(
+  providerId: string,
+  connectionRevision: number,
+  baseUrl: string,
+  scopeKey: string,
+  organization: string,
+): string {
+  return 'byok-media:1:' + createHash('sha256').update(JSON.stringify([
+    providerId, connectionRevision, baseUrl, scopeKey, organization,
+  ])).digest('hex');
+}
+
 export function resolveByokMediaConnection(
   providerId: string, modelId: string, capability: MediaCapability, agent: AgentKind,
-  ownerScope: () => string | null,
+  ownerScope: () => ByokMediaOwnerScope | null,
   source: ByokMediaSource = installedSource,
 ): ProviderVideoConnection | null {
   const read = () => {
@@ -60,36 +88,55 @@ export function resolveByokMediaConnection(
     const directory = source.directory();
     const provider = directory.providers.find(item => item.id === providerId);
     const model = provider?.mediaModels?.find(item => item.id === modelId);
-    if (!scope || !organization || organization !== directory.organizationId || !provider || provider.upstreamAccess ||
+    if (!scope?.account || !scope.session || !organization || organization !== directory.organizationId || !provider || provider.upstreamAccess ||
         agent !== 'pi' || !model || !supportsMediaCapability(model.modalities, capability)) return null;
     const baseUrl = source.inferenceBase(providerId);
     const key = source.mediaKey(providerId);
     if (!baseUrl || !key) return null;
-    const revision = 'byok-media:1:' + createHash('sha256').update(JSON.stringify([
-      providerId, provider.connectionRevision, baseUrl, scope, organization,
-    ])).digest('hex');
-    return { baseUrl, revision, authorization: 'Bearer ' + key, protocol: model.nativeApi };
+    const revision = byokMediaRevisionHash(providerId, provider.connectionRevision, baseUrl, scope.account, organization);
+    return {
+      baseUrl, revision, account: scope.account, session: scope.session,
+      connectionRevision: provider.connectionRevision, organization,
+      authorization: 'Bearer ' + key, protocol: model.nativeApi,
+    };
   };
   const initial = read();
   if (!initial) return null;
-  const { baseUrl, revision, protocol } = initial;
+  const { baseUrl, revision, account, session, connectionRevision, organization, protocol } = initial;
   const headers = { Authorization: initial.authorization };
   const current = () => {
     const next = read();
-    if (!next || next.revision !== revision || next.protocol !== protocol) throw new Error('CONNECTION_CHANGED');
+    if (!next || next.revision !== revision || next.session !== session || next.protocol !== protocol) throw new Error('CONNECTION_CHANGED');
     return next;
   };
+  const matchesRevision = (persistedRevision: string): boolean => {
+    if (persistedRevision === revision) return true;
+    if (!persistedRevision.startsWith('byok-media:1:')) return false;
+    if (persistedRevision === byokMediaRevisionHash(providerId, connectionRevision, baseUrl, session, organization)) {
+      return true;
+    }
+    for (let generation = 0; generation <= LEGACY_GENERATION_MATCH_LIMIT; generation += 1) {
+      if (persistedRevision === byokMediaRevisionHash(
+        providerId, connectionRevision, baseUrl, `${account}:${generation}`, organization,
+      )) {
+        return true;
+      }
+    }
+    return false;
+  };
   return {
-    baseUrl, revision, headers,
+    baseUrl, revision, headers, matchesRevision,
     assertCurrent: () => { headers.Authorization = current().authorization; },
     onAuthRejected: async ({ status }) => {
       if (status !== 401) return false;
       const rejected = headers.Authorization;
       if (rejected === current().authorization) {
         const now = Date.now();
-        for (const [id, at] of lastRefresh) if (now - at >= 60_000 || now < at) lastRefresh.delete(id);
+        for (const [id, entry] of lastRefresh) {
+          if (entry.session !== session || now - entry.at >= 60_000 || now < entry.at) lastRefresh.delete(id);
+        }
         if (lastRefresh.has(revision)) return false;
-        lastRefresh.set(revision, now);
+        lastRefresh.set(revision, { session, at: now });
         await source.refresh();
       }
       headers.Authorization = current().authorization;

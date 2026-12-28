@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   evaluateAgainstBaseline,
   scanFileSource,
+  scanModelVocabulary,
   scanRepository,
 } from '../check-engineering-guards.mjs';
 
@@ -329,6 +330,21 @@ test('memoCustomComparatorPropCoverage catches omitted destructured props and al
   assert.equal(goodIgnored.filter((h) => h.rule === 'memoCustomComparatorPropCoverage').length, 0);
 });
 
+test('mobile render guards catch whole device-link subscriptions and inline screen options', () => {
+  const rulesOf = (file, code) => scanFileSource(file, code).map((h) => h.rule).filter((rule) => rule.startsWith('mobile'));
+  const page = `export function Page({ enabled }) {
+    const { invoke } = useDeviceLink();
+    return <Stack.Screen options={{ gestureEnabled: enabled }} />;
+  }`;
+  assert.deepEqual(rulesOf('apps/mobile/src/session/Page.tsx', page), ['mobileWholeDeviceLinkSubscription', 'mobileInlineScreenOptions']);
+  assert.deepEqual(rulesOf('apps/desktop/src/renderer/Page.tsx', page), []);
+  assert.deepEqual(rulesOf('apps/mobile/src/session/Page.tsx', `export function Page({ enabled }) {
+    const { invoke } = useDeviceLinkActions();
+    return <Stack.Screen options={stackGestureOptions(enabled)} />;
+  }`), []);
+  assert.deepEqual(rulesOf('apps/mobile/app/_layout.tsx', `export default () => <Stack.Screen name="settings" options={{ headerShown: false }} />;`), []);
+});
+
 test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlisted B-class files', () => {
   const bad = scanFileSource(
     'apps/desktop/src/main/someFeature.ts',
@@ -350,6 +366,39 @@ test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlis
     export function fatal() { return dialog.showMessageBoxSync({ message: 'fatal' }); }`,
   );
   assert.equal(syncCall.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+});
+
+test('noLocalModelVocabulary blocks hand-written vendor lists and family maps outside the model identity rules', () => {
+  const vendorList = scanModelVocabulary(
+    'apps/desktop/src/main/someFeature.ts',
+    `export const isOpenAi = (id: string) => /^(?:chatgpt|codex|openai|openai-codex)\\//.test(id);`,
+  );
+  assert.equal(vendorList.length, 1);
+  assert.equal(vendorList[0].line, 1);
+
+  const familyMap = scanModelVocabulary(
+    'apps/mobile/src/someFeature.ts',
+    `const families = {
+      moonshotai: 'kimi',
+      'z-ai': 'glm',
+      alibaba: 'qwen',
+      tencent: 'hunyuan',
+    };`,
+  );
+  assert.equal(familyMap.length, 1);
+  assert.equal(familyMap[0].line, 2);
+
+  const ordinaryAlternation = scanModelVocabulary(
+    'apps/desktop/src/renderer/someFeature.ts',
+    `const tiers = /^(?:low|medium|high|xhigh)$/; const isClaude = /^(?:anthropic\\/)?claude-/;`,
+  );
+  assert.equal(ordinaryAlternation.length, 0);
+
+  const allowlisted = scanModelVocabulary(
+    'packages/model-providers/src/providerBranding.ts',
+    `const logos = /^(?:chatgpt|codex|openai|openai-codex)$/;`,
+  );
+  assert.equal(allowlisted.length, 0);
 });
 
 test('noSignedBigintInodeComparison blocks relational comparisons of bigint inodes against 0n', () => {
@@ -422,4 +471,32 @@ test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destruc
     }`,
   );
   assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
+});
+
+test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package', (t) => {
+  const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length;
+  const forms = [
+    `import matter from 'gray-matter';`,
+    `import type { GrayMatterFile } from 'gray-matter';`,
+    `export { default } from 'gray-matter';`,
+    `import matter = require('gray-matter');`,
+    `const matter = require("gray-matter");`,
+    'const matter = await import(`gray-matter`);',
+    `const engines = requireDesktop('gray-matter/lib/engines');`,
+  ];
+  for (const source of forms) {
+    for (const file of ['apps/host/src/skills/demo.ts', 'packages/maker-core/src/demo.ts', 'apps/desktop/scripts/demo.mjs']) {
+      assert.equal(violations(file, source), 1, source);
+    }
+    assert.equal(violations('packages/frontmatter/src/index.js', source), 0);
+  }
+  assert.equal(violations('packages/maker-core/src/demo.ts', `import { parseFrontmatterDocument } from '@cindy/frontmatter';`), 0);
+
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [index, source] of forms.entries()) {
+    mkdirSync(path.join(root, `packages/demo${index}`), { recursive: true });
+    writeFileSync(path.join(root, `packages/demo${index}/index.ts`), `${source}\n`);
+  }
+  assert.equal(scanRepository(root).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length, forms.length);
 });

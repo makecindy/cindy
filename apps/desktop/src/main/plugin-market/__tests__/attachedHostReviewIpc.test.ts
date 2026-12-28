@@ -100,7 +100,7 @@ describe('attached Host review IPC', () => {
     vi.clearAllMocks();
   });
 
-  it('reads unfiltered pages from older Hosts only when the v2 channel is unsupported', async ({ onTestFinished }) => {
+  it('reads unfiltered pages from older Hosts only when filtered reviews are unsupported', async ({ onTestFinished }) => {
     const expose = vi.spyOn(contextBridge, 'exposeInMainWorld');
     const sendSync = vi.spyOn(ipcRenderer, 'sendSync').mockReturnValue({});
     onTestFinished(() => { expose.mockRestore(); sendSync.mockRestore(); });
@@ -109,22 +109,22 @@ describe('attached Host review IPC', () => {
     const invoke = vi.spyOn(ipcRenderer, 'invoke');
     onTestFinished(() => { invoke.mockRestore(); });
     const target = { pluginId: 'demo', serverRoot: 'https://plugins.cindy.invalid', ownerKey: 'owner', installedVersion: null };
-    const v2 = 'plugin-market:reviews:v2';
-    const unsupported = new Error(`Error invoking remote method '${v2}': Error: [UNSUPPORTED_CAPABILITY] Capability ${v2} is not supported in host client mode`);
+    const v3 = 'plugin-market:reviews:v3';
+    const unsupported = new Error(`Error invoking remote method '${v3}': Error: [UNSUPPORTED_CAPABILITY] Capability ${v3} is not supported in host client mode`);
     for (const cursor of [null, 'next']) {
       const page = { items: [], nextCursor: cursor ? null : 'next' };
       invoke.mockClear().mockRejectedValueOnce(unsupported).mockResolvedValueOnce(page);
       await expect(pluginMarket.reviews(target, cursor, true)).resolves.toBe(page);
-      expect(invoke.mock.calls).toEqual([[v2, target, cursor, true], ['plugin-market:reviews', target, cursor]]);
+      expect(invoke.mock.calls).toEqual([[v3, target, cursor, true], ['plugin-market:reviews', target, cursor]]);
     }
     const filtered = { items: [], textCount: 0, nextCursor: null };
     invoke.mockClear().mockResolvedValueOnce(filtered);
     await expect(pluginMarket.reviews(target, null, true)).resolves.toBe(filtered);
-    expect(invoke.mock.calls).toEqual([[v2, target, null, true]]);
+    expect(invoke.mock.calls).toEqual([[v3, target, null, true]]);
     for (const error of [new Error('[PERMISSION_DENIED] Access denied'), new Error('Host disconnected')]) {
       invoke.mockClear().mockRejectedValueOnce(error);
       await expect(pluginMarket.reviews(target, null, false)).rejects.toBe(error);
-      expect(invoke.mock.calls).toEqual([[v2, target, null, false]]);
+      expect(invoke.mock.calls).toEqual([[v3, target, null, false]]);
     }
   });
 
@@ -142,7 +142,7 @@ describe('attached Host review IPC', () => {
         message: `[UNSUPPORTED_CAPABILITY] ${channel} is served by the attached Host`,
       });
     }
-    expect(mocks.assertTrustedAppRendererEvent).toHaveBeenCalledTimes(4);
+    expect(mocks.assertTrustedAppRendererEvent).toHaveBeenCalledTimes(HOST_SERVED_REVIEW_CHANNELS.length);
     expect(mocks.service.reviewTarget).not.toHaveBeenCalled();
     expect(mocks.service.reviews).not.toHaveBeenCalled();
     expect(mocks.service.myReview).not.toHaveBeenCalled();

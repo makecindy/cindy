@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -6,6 +6,7 @@ import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
 import { SessionTaskMenu } from './SessionTaskMenu';
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -121,6 +122,7 @@ import {
 import { shouldPrefetchSessionOnPointerDown } from './sessionSwitchPrefetch';
 import { useCindyMakeActivity } from './useCindyMakeActivity';
 import { CINDY_MAKE_SESSION_SOURCE } from '../../../../shared/cindyMakeSession';
+import { isRestoredAwaitingQuestion, useRestoredAwaitingQuestions } from '@/lib/restoredAwaitingQuestions';
 
 let _scheduleIndexPromise: Promise<ScheduleSidebarIndexRun[]> | null = null;
 function loadScheduleSidebarIndexRunsCached(): Promise<ScheduleSidebarIndexRun[]> {
@@ -460,9 +462,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const canOpenTaskMenu = !navigationOnly || isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
-  const activityIso = inboxMode && session.status === 'archived'
-    ? getSessionArchivedActivityAt(session)
-    : getSessionListActivityAt(session);
+  const activityIso = !inboxMode
+    ? getSessionListActivityAt(session)
+    : session.status === 'archived'
+      ? getSessionArchivedActivityAt(session)
+      : getSessionInboxActivityAt(session);
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
   const infoPieces = buildSessionInfoPieces(
@@ -492,9 +496,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     : hasAttentionNotification ||
       orcaWorkerAttentionKind !== undefined ||
       remoteSchedule?.hasUnreadRun === true;
+  useRestoredAwaitingQuestions();
   const sessionActivity = projectSidebarSessionActivity({
     interruption: session,
     pendingIssueConfirm,
+    restoredAwaitingQuestion: !session.deviceLinkDeviceId && isRestoredAwaitingQuestion(session.id),
     sessionId: session.id,
     title: session.title,
     recordStatus: session.status,
@@ -620,7 +626,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ),
         })
       : displayTitle;
-  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =

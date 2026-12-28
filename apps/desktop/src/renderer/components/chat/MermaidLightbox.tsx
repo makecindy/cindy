@@ -2,7 +2,7 @@ import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { PlaintextEditor } from '@/components/markdown/PlaintextEditor';
 
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import {
   PREVIEW_PANEL_CLASS,
@@ -20,7 +20,7 @@ import { createPortal } from 'react-dom';
 import { Check, Copy, Minus, Pen, Plus, Maximize } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
-import { resolveExportBackground, svgToPngBlob } from '@/lib/rasterizeToImage';
+import { resolveExportBackground, svgToBlob, svgToPngBlob } from '@/lib/rasterizeToImage';
 import { blobToDataUrl } from '@/lib/annotationBurnIn';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
@@ -43,6 +43,7 @@ import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 interface MermaidLightboxProps {
   svg: string;
   source?: string;
+  menu?: ReactNode;
   onAnnotate?: () => void;
   onClose: () => void;
   forceModal?: boolean;
@@ -83,7 +84,7 @@ export function MermaidLightbox(props: MermaidLightboxProps) {
   return <MermaidLightboxContent {...props} />;
 }
 
-function MermaidLightboxContent({ svg, source, onAnnotate, onClose }: MermaidLightboxProps) {
+function MermaidLightboxContent({ svg, source, menu, onAnnotate, onClose }: MermaidLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [showSource, setShowSource] = useState(false);
@@ -340,13 +341,16 @@ function MermaidLightboxContent({ svg, source, onAnnotate, onClose }: MermaidLig
                   .saveMediaAs({ url: reader.result })
                   .catch(() => toast.error(t('chat.media.saveFailed')));
             };
-            reader.readAsDataURL(new Blob([svg], { type: 'image/svg+xml' }));
+            reader.readAsDataURL(svgToBlob(svg));
           }}
           menu={
             source ? (
-              <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
-                {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
-              </DropdownMenuItem>
+              <>
+                {menu}
+                <DropdownMenuItem onClick={() => setShowSource((value) => !value)}>
+                  {t(showSource ? 'attachmentPreview.rendered' : 'attachmentPreview.source')}
+                </DropdownMenuItem>
+              </>
             ) : undefined
           }
         />

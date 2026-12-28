@@ -715,6 +715,7 @@ it('projects a remote ACP selection for Group Cindy and retains the local built-
     providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
     model: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: 'auto',
     agentDeviceId: 'imac-1',
   });
@@ -745,6 +746,7 @@ it('projects a remote ACP selection for Group Cindy and retains the local built-
     providerId: 'acp-plugin:agy:agy',
     model: 'gemini-3-pro',
     effort: 'high',
+    fastMode: false,
     permissionMode: undefined,
   });
 });
@@ -756,7 +758,51 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
   expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedAppDefaultRoute: route, permissionMode: 'plan',
     lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'C:2', false)).toBe(true);
   expect(getGroupAssistantPluginSelection('C:2')).toEqual({
-    providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
+    providerId: route.providerId, model: route.model, effort: route.effort, fastMode: false, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
+  });
+});
+
+it('preserves local modelGroup when reconstructing an ACP app default route from selectedPluginEngine', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    },
+    selectedModelGroup: { type: 'route', id: 'acp-first' },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'acp-first',
+  });
+
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    },
+    selectedModelGroup: { type: 'route', id: 'remote-route', deviceId: 'other-mac' },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
   });
 });
 

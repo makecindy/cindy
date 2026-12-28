@@ -1218,6 +1218,96 @@ describe('remote task model caching and loading avoidance', () => {
     remountC.unmount();
   });
 
+  describe('remote project order subscriptions', () => {
+    const initial = {
+      authoritative: true, available: true, projectOrder: 'custom', manualProjectOrder: ['local:/a', 'local:/b'],
+    };
+    const reordered = { ...initial, manualProjectOrder: ['local:/b', 'local:/a'] };
+
+    it('reads changes made on the host while another machine was selected', async () => {
+      const invoke = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(reordered);
+      installElectronApi({ invoke });
+      const view = renderHook((ids: string[]) => useRemoteHostProjectOrders(ids), { initialProps: ['host'] });
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(initial));
+      view.rerender(['local']);
+      view.rerender(['host']);
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(reordered));
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the last custom order while refreshing and after a timeout', async () => {
+      let fail!: (error: Error) => void;
+      const invoke = vi.fn().mockResolvedValueOnce(reordered)
+        .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+      installElectronApi({ invoke });
+      const view = renderHook((ids: string[]) => useRemoteHostProjectOrders(ids), { initialProps: ['host'] });
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(reordered));
+      view.rerender(['local']);
+      view.rerender(['host']);
+      expect(view.result.current.orders.get('host')).toMatchObject(reordered);
+      await act(async () => { fail(new Error('timeout')); });
+      expect(view.result.current.orders.get('host')).toMatchObject(reordered);
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['success', 'missing channel'])('refreshes after a late apply reply (%s)', async (reply) => {
+      const original = { ...initial, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+      const latest = { ...original, manualProjectOrder: ['local:/c', 'local:/a', 'local:/b'] };
+      let finish!: () => void;
+      const invoke = vi.fn().mockResolvedValueOnce(original)
+        .mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finish = () => reply === 'success'
+            ? resolve({ ...reordered, ownerStamp: original.ownerStamp })
+            : reject(new Error('[CHANNEL_NOT_ALLOWED]'));
+        }))
+        .mockResolvedValue(latest);
+      installElectronApi({ invoke });
+      const view = renderHook((ids: string[]) => useRemoteHostProjectOrders(ids), { initialProps: ['host'] });
+      await waitFor(() => expect(view.result.current.orders.get('host')).toMatchObject(original));
+      const pending = view.result.current.apply('host', {
+        projectOrder: 'custom', manualProjectOrder: ['device:host:/b', 'device:host:/a'],
+      });
+      view.rerender(['local']);
+      await act(async () => {
+        finish();
+        await pending;
+      });
+      view.rerender(['host']);
+      await act(async () => {});
+      expect(view.result.current.orders.get('host')).toMatchObject(latest);
+      expect(invoke).toHaveBeenCalledTimes(3);
+    });
+
+    it('does not join a read started before the last sidebar subscriber left', async () => {
+      let finish!: (snapshot: typeof initial) => void;
+      const invoke = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+        .mockResolvedValue(reordered);
+      installElectronApi({ invoke });
+      const first = renderHook(() => useRemoteHostProjectOrders(['host']));
+      first.unmount();
+      const next = renderHook(() => useRemoteHostProjectOrders(['host']));
+      await act(async () => { finish(initial); });
+      expect(next.result.current.orders.get('host')).toMatchObject(reordered);
+      const menu = renderHook(() => useRemoteHostProjectOrders(['host']));
+      expect(menu.result.current.orders.get('host')).toMatchObject(reordered);
+      await act(async () => {});
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps sharing the read and snapshot while the sidebar remains mounted', async () => {
+      const invoke = vi.fn().mockResolvedValue(initial);
+      installElectronApi({ invoke });
+      const sidebar = renderHook(() => useRemoteHostProjectOrders(['host']));
+      const menu = renderHook(() => useRemoteHostProjectOrders(['host']));
+      await waitFor(() => expect(sidebar.result.current.orders.get('host')).toMatchObject(initial));
+      menu.unmount();
+      const reopened = renderHook(() => useRemoteHostProjectOrders(['host']));
+      expect(reopened.result.current.orders.get('host')).toMatchObject(initial);
+      await act(async () => {});
+      expect(invoke).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('useRemoteHostProjectOrders clears in-flight reads on peer reset and fences stale cache writes', async () => {
     let resolveStale!: (value: unknown) => void;
     let resolveFresh!: (value: unknown) => void;

@@ -37,14 +37,14 @@ it('reads the current live ACP task and a persisted child through get_session_ru
     readQueueBlock: async id => id === 'child'
       ? { code: 'NOT_FOUND', queuedMessageId: 'first', nextAction: 'list_session_queue' } : undefined,
     readAcpTask: async id => ['parent', 'child'].includes(id) ? {
-      model: 'saved', effort: 'high', permissionMode: 'ask',
+      model: 'saved', effort: 'high', fastMode: true, permissionMode: 'ask',
       providerId: id === 'parent' ? 'acp-plugin:_root__antigravity:agy' : 'invalid private value',
     } : null,
     readActivity: async id => ({
       ...await deps.getSessionActivitySnapshot(), sessionId: id,
       phase: id === 'parent' ? 'running' : 'completed', source: id === 'parent' ? 'live' : 'persisted',
     }),
-    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model' } : undefined,
+    live: id => id === 'parent' ? { ...live, agentKind: 'acp', model: 'running-model', getFastMode: () => 'ultrafast' } : undefined,
     readControl: async id => ({ runtimeGeneration: 4, fallbackEnabled: true,
       ...(id === 'parent' ? { contextTokens: 49152 } : {}) }),
     ownerGuard: () => () => true, readOther: service.getSessionRuntime,
@@ -59,10 +59,10 @@ it('reads the current live ACP task and a persisted child through get_session_ru
   try {
     expect(await query()).toMatchObject({ ok: true, session_id: 'parent', phase: 'running',
       turn_generation: 3, generation: 4, context_tokens: 49152, fallback_enabled: true, baseline: { model: 'saved' },
-      effective: { harness: 'acp', model: 'running-model', effort: 'high', provider_id: 'acp-plugin:_root__antigravity:agy' } });
+      effective: { harness: 'acp', model: 'running-model', effort: 'high', fast: 'ultrafast', provider_id: 'acp-plugin:_root__antigravity:agy' } });
     const child = await query('child');
     expect(child).toMatchObject({ ok: true, queue_block: { queuedMessageId: 'first' }, phase: 'completed', source: 'persisted',
-      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', provider_id: null } });
+      turn_generation: null, effective: { harness: 'acp', model: 'saved', effort: 'high', fast: true, provider_id: null } });
     expect(child).not.toHaveProperty('context_tokens');
     expect(await query('missing')).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
   } finally {
@@ -509,6 +509,36 @@ describe('session control domain service', () => {
         message: 'follow-up',
       }),
     ).toMatchObject({ senderBotId: 'bot-1', senderBotName: 'Cindy' });
+    expect(
+      sessionQueueOriginForDispatcher({
+        dispatcherSessionId: 'group-task',
+        dispatcherBot: { id: 'bot-1', name: 'Cindy' },
+        dispatcherGroupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-1', speakerName: 'Cindy',
+          threadRootId: 'root-1', replyAsTeammate: true },
+        message: 'follow-up',
+      }),
+    ).toEqual({
+      kind: 'session',
+      senderSessionId: 'group-task',
+      displayText: 'follow-up',
+      senderBotId: 'bot-1',
+      senderBotName: 'Cindy',
+      groupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-1', speakerName: 'Cindy',
+        threadRootId: 'root-1', replyAsTeammate: true },
+    });
+    expect(
+      sessionQueueOriginForDispatcher({
+        dispatcherSessionId: 'group-task',
+        dispatcherGroupReplyUnavailable: true,
+        message: 'follow-up',
+      }),
+    ).toMatchObject({ groupReplyUnavailable: true });
+    expect(
+      sessionQueueOriginForDispatcher({ dispatcherSessionId: 'caller', message: 'follow-up' }),
+    ).not.toHaveProperty('groupThread');
+    expect(
+      sessionQueueOriginForDispatcher({ dispatcherSessionId: 'caller', message: 'follow-up' }),
+    ).not.toHaveProperty('groupReplyUnavailable');
   });
 
   it('shares queue lifecycle while enforcing sender ownership and preserving identity', async () => {

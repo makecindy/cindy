@@ -41,7 +41,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     i18n: { language: 'zh-CN' },
   }),
 }));
-vi.mock('lucide-react-native', () => ({ Plus: () => null, Check: () => null, Users: () => null, ChevronDown: () => null }));
+vi.mock('lucide-react-native', () => ({ Plus: () => null, Check: () => null, Users: () => null, ChevronDown: () => null, BellOff: ({ testID, accessibilityLabel }: any) => el('span', { 'data-testid': testID, 'aria-label': accessibilityLabel }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = () => h.dark ? tokens.darkColors : tokens.lightColors;
@@ -181,7 +181,7 @@ describe('group row', () => {
     expect(byId('botGroups.item.mac.g-int')?.querySelector('[data-testid="botGroup.externalBadge"]')).toBeNull();
   });
 
-  it('never shows an error dot on group rows even for legacy error phase while preserving awaiting status', async () => {
+  it('never shows error or awaiting dots on group rows', async () => {
     const errored = row('mac', 'g-err', { timestamp: 10, preview: 'hi', teammateActivity: { phase: 'error' } });
     const awaiting = row('mac', 'g-wait', { timestamp: 9, preview: 'hi', teammateActivity: { phase: 'needs-interaction' } });
     await act(async () => root.render(el('div', null,
@@ -189,30 +189,77 @@ describe('group row', () => {
       el(BotGroupListRow, { key: awaiting.key, row: awaiting, online: true, last: true, onPress: () => {} }),
     )));
     expect(byId('botGroups.item.mac.g-err')?.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
-    expect(byId('botGroups.item.mac.g-wait')?.querySelector('[data-testid="teammate.status.awaiting"]')).not.toBeNull();
+    expect(byId('botGroups.item.mac.g-wait')?.querySelector('[data-testid="teammate.status.awaiting"]')).toBeNull();
   });
 
-  it('distinguishes @me blue count from ordinary neutral count and omits duplicate avatar unread dots', async () => {
+  it('aligns group notification modes with neutral count, @me blue count, muted icons, and zero gray avatar dots', async () => {
     const plain = {
       ...row('', 'g-plain', { timestamp: 10, preview: 'hi', lastReplyAt: 10 }),
       lastReplySequence: '10',
+      notificationMode: 'all' as const,
       chatUnread: { count: 3, mentioned: false, threadCount: 0, threadMentioned: false },
     };
     const mentioned = {
       ...row('', 'g-mention', { timestamp: 11, preview: '@me hi', lastReplyAt: 11 }),
       lastReplySequence: '11',
+      notificationMode: 'all' as const,
       chatUnread: { count: 2, mentioned: true, threadCount: 0, threadMentioned: false },
     };
+    const mentionsQuiet = {
+      ...row('', 'g-mentions-quiet', { timestamp: 12, preview: 'chat', lastReplyAt: 12 }),
+      lastReplySequence: '12',
+      notificationMode: 'mentions' as const,
+      chatUnread: { count: 4, mentioned: false, threadCount: 0, threadMentioned: false },
+    };
+    const mentionsPing = {
+      ...row('', 'g-mentions-ping', { timestamp: 13, preview: '@me ping', lastReplyAt: 13 }),
+      lastReplySequence: '13',
+      notificationMode: 'mentions' as const,
+      chatUnread: { count: 2, mentioned: true, threadCount: 0, threadMentioned: false },
+    };
+    const muted = {
+      ...row('', 'g-none', { timestamp: 14, preview: '@me muted', lastReplyAt: 14 }),
+      lastReplySequence: '14',
+      notificationMode: 'none' as const,
+      chatUnread: { count: 5, mentioned: true, threadCount: 0, threadMentioned: false },
+    };
+    const legacyUnread = row('mac', 'g-legacy', { timestamp: 15, preview: 'legacy', lastReplyAt: 15 });
     await act(async () => root.render(el('div', null,
       el(BotGroupListRow, { key: plain.key, row: plain, online: true, onPress: () => {} }),
-      el(BotGroupListRow, { key: mentioned.key, row: mentioned, online: true, last: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentioned.key, row: mentioned, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentionsQuiet.key, row: mentionsQuiet, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentionsPing.key, row: mentionsPing, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: muted.key, row: muted, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: legacyUnread.key, row: legacyUnread, online: true, last: true, onPress: () => {} }),
     )));
     const plainRow = byId('botGroups.item..g-plain')!;
     const mentionRow = byId('botGroups.item..g-mention')!;
+    const mentionsQuietRow = byId('botGroups.item..g-mentions-quiet')!;
+    const mentionsPingRow = byId('botGroups.item..g-mentions-ping')!;
+    const mutedRow = byId('botGroups.item..g-none')!;
+    const legacyRow = byId('botGroups.item.mac.g-legacy')!;
+
     expect(plainRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('3');
+    expect(plainRow.querySelector('[data-testid="companion.row.muted"]')).toBeNull();
     expect(plainRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
     expect(mentionRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('@ 2');
+    expect(mentionRow.querySelector('[data-testid="companion.row.muted"]')).toBeNull();
     expect(mentionRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(mentionsQuietRow.querySelector('[data-testid="companion.row.unread"]')).toBeNull();
+    expect(mentionsQuietRow.querySelector('[data-testid="companion.row.muted"]')?.getAttribute('aria-label')).toBe('groupChat.settings.notifications.mentions');
+    expect(mentionsQuietRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(mentionsPingRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('@ 2');
+    expect(mentionsPingRow.querySelector('[data-testid="companion.row.muted"]')).toBeNull();
+    expect(mentionsPingRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(mutedRow.querySelector('[data-testid="companion.row.unread"]')).toBeNull();
+    expect(mutedRow.querySelector('[data-testid="companion.row.muted"]')?.getAttribute('aria-label')).toBe('groupChat.settings.notifications.none');
+    expect(mutedRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(legacyRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
   });
 });
 

@@ -236,6 +236,47 @@ describe('sharedTask dispatch scope', () => {
     expect(() => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args })).toThrow('PERMISSION_DENIED');
     expect(() => assertSharedTaskInteractionResolveCurrent(capture(), args)).toThrow('PERMISSION_DENIED');
   });
+  describe('folder-scoped file edit grants', () => {
+    const editGrant = (...rules: Record<string, unknown>[]) => ({ type: 'addRules', behavior: 'allow', destination: 'session', rules });
+    const folder = { toolName: 'Edit', ruleContent: '//repo/app/\\[id\\]/**' };
+    const resolves = (toolName: string, suggestions: unknown[], permissionUpdates: unknown[]) => {
+      setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName, suggestions }));
+      const args = ['permission-1', { kind: 'permission', behavior: 'allow', permissionUpdates }];
+      return [
+        () => assertSharedTaskInvoke(capture(), { channel: 'maker:resolve-interaction', args }),
+        () => assertSharedTaskInteractionResolveCurrent(capture(), args),
+      ];
+    };
+
+    it.each(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])('accepts the host-provided folder grant for %s', (toolName) => {
+      const update = editGrant(folder, { toolName: 'Edit', ruleContent: '//real/app/**' });
+      for (const resolve of resolves(toolName, [update], [update])) expect(resolve).not.toThrow();
+    });
+
+    it.each([
+      ['a wider folder', editGrant({ toolName: 'Edit', ruleContent: '//repo/**' })],
+      ['an extra folder', editGrant(folder, { toolName: 'Edit', ruleContent: '//other/**' })],
+      ['every file', editGrant({ toolName: 'Edit' })],
+      ['a permission mode', { type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+    ])('rejects a guest who replaces the host grant with %s', (_label, update) => {
+      for (const resolve of resolves('Write', [editGrant(folder)], [update])) expect(resolve).toThrow('PERMISSION_DENIED');
+      for (const resolve of resolves('Write', [], [editGrant(folder)])) expect(resolve).toThrow('PERMISSION_DENIED');
+    });
+
+    it.each([
+      ['no folder', 'Write', editGrant({ toolName: 'Edit' })],
+      ['every folder', 'Write', editGrant({ toolName: 'Edit', ruleContent: '//**' })],
+      ['a wildcard folder', 'Write', editGrant({ toolName: 'Edit', ruleContent: '//repo/*/**' })],
+      ['a relative folder', 'Write', editGrant({ toolName: 'Edit', ruleContent: '/repo/**' })],
+      ['another tool in the same grant', 'Write', editGrant(folder, { toolName: 'Bash' })],
+      ['a saved setting', 'Write', { ...editGrant(folder), destination: 'userSettings' }],
+      ['a command request', 'Bash', editGrant(folder)],
+      ['a read request', 'Read', editGrant(folder)],
+      ['a plugin tool request', 'mcp__files__Write', editGrant(folder)],
+    ])('rejects %s even when suggested', (_label, toolName, update) => {
+      for (const resolve of resolves(toolName, [update], [update])) expect(resolve).toThrow('PERMISSION_DENIED');
+    });
+  });
   it('rejects a request that disappeared before consumption', () => {
     let active = true;
     setSharedTaskInteractionReader(() => active
@@ -409,26 +450,21 @@ describe('sharedTask dispatch scope', () => {
     ).toBe(true);
   });
 
-  it('rejects shared-task guests resolving owner-only cindy_memory confirmation cards', () => {
-    setSharedTaskInteractionReader(() => ({
-      sessionId: 'task',
-      kind: 'permission',
-      toolName: 'mcp__cindy_memory__call_tool',
-    }));
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'maker:resolve-interaction',
-      args: ['mem-1', { kind: 'permission', behavior: 'allow' }],
-    })).toThrow('PERMISSION_DENIED');
-
-    setSharedTaskInteractionReader(() => ({
-      sessionId: 'task',
-      kind: 'permission',
-      toolName: 'mcp:cindy_memory',
-    }));
-    expect(() => assertSharedTaskInvoke(capture(), {
-      channel: 'maker:resolve-interaction',
-      args: ['mem-2', { kind: 'permission', behavior: 'allow' }],
-    })).toThrow('PERMISSION_DENIED');
+  it('allows an authorized collaborator to resolve ordinary permission cards but rejects memory cards', () => {
+    const guest = capture();
+    const args = ['card', { kind: 'permission', behavior: 'allow' }];
+    expect(guest.authorize('approval.resolve')).toBe(true);
+    for (const toolName of ['Bash', 'mcp__cindy_memory__call_tool', 'mcp:cindy_memory']) {
+      setSharedTaskInteractionReader(() => ({ sessionId: 'task', kind: 'permission', toolName }));
+      const invoke = { channel: 'maker:resolve-interaction', args };
+      if (toolName === 'Bash') {
+        expect(() => assertSharedTaskInvoke(guest, invoke)).not.toThrow();
+        expect(() => assertSharedTaskInteractionResolveCurrent(guest, args)).not.toThrow();
+      } else {
+        expect(() => assertSharedTaskInvoke(guest, invoke)).toThrow('PERMISSION_DENIED');
+        expect(() => assertSharedTaskInteractionResolveCurrent(guest, args)).toThrow('PERMISSION_DENIED');
+      }
+    }
   });
 
   it('accepts optional videoCompat and reusable flags on shared-task media:fetch and rejects malformed values', () => {

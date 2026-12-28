@@ -12,7 +12,7 @@ import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer } from '@cindy/device-link';
-import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
+import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -62,6 +62,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
   deviceCapabilities: null as AgentCapabilities | null,
+  deviceProvidersError: null as string | null,
   renderRealModelSelector: false,
   renderRealGoalDialog: false,
   desktopCommands: new Set<DesktopCommandListener>(),
@@ -74,6 +75,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   processing: null as 'submitting' | 'refining' | null,
   ghosts: [] as InstalledGhost[],
   showPluginChoices: false,
+  hostClientMode: false,
   atEntries: [] as ComposerSuggestionEntry[],
   providerCall: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ updates: [] })),
   subscriptionAccounts: undefined as undefined | { sessionAccount: ReturnType<typeof vi.fn>; onChanged: () => () => void },
@@ -82,11 +84,15 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => h
 const roster = vi.hoisted(() => ({
   commands: null as null | readonly unknown[],
   onLoad: null as null | ((...args: unknown[]) => void),
+  loader: null as null | ((...args: unknown[]) => Promise<unknown[]>),
+  paletteCommands: [] as UnifiedCommand[],
+  paletteHistory: [] as string[][],
 }));
 vi.mock('@/lib/slashCommands', async (original) => {
   const actual = await original<typeof import('@/lib/slashCommands')>();
   return { ...actual, loadAllCommands: (...args: Parameters<typeof actual.loadAllCommands>) => {
     roster.onLoad?.(...args);
+    if (roster.loader) return roster.loader(...args) as ReturnType<typeof actual.loadAllCommands>;
     return roster.commands ? Promise.resolve([...roster.commands] as Awaited<ReturnType<typeof actual.loadAllCommands>>) : actual.loadAllCommands(...args);
   } };
 });
@@ -183,8 +189,12 @@ vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { 
     ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
       <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null;
 } }));
-vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
-  ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
+vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ commands = [], additionalCommands, onSelect }: { commands?: UnifiedCommand[]; additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => {
+  roster.paletteCommands = commands;
+  roster.paletteHistory.push(commands.map((command) => command.name));
+  return h.showPluginChoices
+    ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null;
+} }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
@@ -193,7 +203,7 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
-  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
+  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false, error: h.deviceProvidersError }),
   prefetchDeviceProviders: vi.fn(),
 }));
 vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
@@ -230,7 +240,7 @@ const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
   if (key === 'platform') return h.platform;
-  if (key === 'hostClientMode') return false;
+  if (key === 'hostClientMode') return h.hostClientMode;
   if (key === 'then') return undefined;
   if (String(key).startsWith('on')) return () => noOp;
   return new Proxy(() => Promise.resolve(undefined), { get: (_fn, nested) => Reflect.get(api, nested) });
@@ -242,7 +252,13 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+function resetToasts() {
+  toast.dismissAll();
+  getToastSnapshot().splice(0).forEach((item) => item.onClose?.());
+  expect(getToastSnapshot()).toEqual([]);
+}
+
+beforeEach(() => { resetToasts(); h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -2390,6 +2406,39 @@ it('reads the SSH Codex catalog only after the picker asks when another engine i
   expect(h.sshCodex?.status).toBe('ready');
 });
 
+it('commits local provider Claude Code model switches in an SSH session even when remote Codex fails and no live window is reported yet', async () => {
+  h.remoteStatus = 'error';
+  h.localProviders = [{
+    ...sshProvider(
+      'codeagent',
+      [
+        sshModel('codeagent/maas-qwen4-max-aliyun-codeagent', { name: 'Qwen4 Max' }),
+        sshModel('codeagent/claude-sonnet-4-6', { name: 'Claude Sonnet 4.6' }),
+      ],
+      'claude-code',
+    ),
+    name: 'Remote Codeagent',
+    source: 'user',
+  }];
+  h.setModel.mockResolvedValueOnce({ deferred: false });
+  render(<ChatInput {...props} sessionId="ssh-cc-cold-switch" runtimeAgentKind="claude-code" vendorKey="cc"
+    deviceLinkDeviceId={null} remoteHostId="builder" hideRuntimeControls={false}
+    initialModel="codeagent/maas-qwen4-max-aliyun-codeagent" initialProviderId="codeagent"
+    initialEffort="high" onSend={vi.fn()} />);
+  await waitFor(() => expect(h.selectProvider).toBeTypeOf('function'));
+  let applied: void | boolean = false;
+  await act(async () => {
+    applied = await h.selectProvider!('codeagent', 'codeagent/claude-sonnet-4-6', 'high', false);
+  });
+  expect(applied).toBe(true);
+  expect(h.setModel).toHaveBeenCalledTimes(1);
+  expect(h.setModel.mock.calls[0].slice(0, 3)).toEqual([
+    'ssh-cc-cold-switch',
+    'codeagent/claude-sonnet-4-6',
+    'codeagent',
+  ]);
+});
+
 it('shares picker retry with the draft selection and sends the recovered host model', async () => {
   h.remoteStatus = 'error';
   const onSend = vi.fn().mockResolvedValue(true);
@@ -2416,6 +2465,108 @@ it('shares picker retry with the draft selection and sends the recovered host mo
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][1]).toBe('recovered-model');
   expect(onSend.mock.calls[0][6]).toEqual(expect.objectContaining({ providerId: 'openai' }));
+});
+
+describe('new remote task while the other computer is busy', () => {
+  const model = sshModel('gpt-6-astra');
+  const ready = () => {
+    h.deviceProvidersError = null;
+    h.deviceProviders = [sshNativeCodexProvider([model])];
+  };
+  const draftProps = {
+    ...props, sessionId: undefined, hideRuntimeControls: false, initialModel: model.id,
+    initialProviderId: 'openai', initialEffort: 'high' as const,
+  };
+  beforeEach(() => {
+    h.deviceProviders = [];
+    h.deviceProvidersError = '[DEVICE_LINK_BUSY] busy';
+    h.deviceCapabilities = {
+      availableModels: [{ id: model.id, displayName: model.name, contextWindow: model.contextWindow,
+        efforts: ['low', 'high'], defaultEffort: 'high' }],
+      hasFastMode: false, effortLevels: [], permissionModes: [],
+    };
+  });
+  afterEach(() => {
+    h.deviceProviders = [];
+    h.deviceProvidersError = null;
+    h.deviceCapabilities = null;
+  });
+  const sendButton = () => screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+  const compose = async (view: ReturnType<typeof render>) => {
+    await waitFor(() => expect(view.container.querySelector('[contenteditable]')).not.toBeNull());
+    await act(async () => { h.editor!.commands.setContent('<p>Start remotely</p>'); });
+  };
+
+  it('waits after one click and sends the original text once the models and defaults arrive', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const reload = vi.fn();
+    const element = (status: 'loading' | 'ready' | 'error', error?: string) => <ChatInput {...draftProps}
+      onSend={onSend} remoteDraftDefaults={{ status, error, reload }} />;
+    const view = render(element('error', '[DEVICE_LINK_BUSY] busy'));
+    await compose(view);
+    expect(sendButton().disabled).toBe(false);
+    await act(async () => { fireEvent.click(sendButton()); });
+    expect(await screen.findByText('newChat.modelSelector.remoteSendWaiting')).toBeTruthy();
+    expect(sendButton().disabled).toBe(true);
+    expect(h.editor!.isEditable).toBe(false);
+    expect(reload).toHaveBeenCalled();
+    expect(getToastSnapshot()).toEqual([]);
+
+    vi.useFakeTimers();
+    ready();
+    await act(async () => { view.rerender(element('loading')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(onSend).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    await act(async () => { view.rerender(element('ready')); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe('Start remotely');
+    expect(onSend.mock.calls[0][1]).toBe(model.id);
+    await waitFor(() => expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull());
+    expect(getToastSnapshot()).toEqual([]);
+  });
+
+  it('keeps the text and does not send after cancelling', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(<ChatInput {...draftProps} onSend={onSend} />);
+    await compose(view);
+    await act(async () => { fireEvent.click(sendButton()); });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'newChat.modelSelector.remoteSendWaitingCancel' }));
+    });
+    vi.useFakeTimers();
+    ready();
+    await act(async () => { view.rerender(<ChatInput {...draftProps} onSend={onSend} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(h.editor!.getText()).toBe('Start remotely');
+    expect(h.editor!.isEditable).toBe(true);
+  });
+
+  it('still blocks sending when access was revoked', async () => {
+    h.deviceProvidersError = '[ACCESS_REVOKED] denied';
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(<ChatInput {...draftProps} onSend={onSend} />);
+    await compose(view);
+    expect(sendButton().disabled).toBe(true);
+    await act(async () => {
+      fireEvent.keyDown(view.container.querySelector('[contenteditable]')!, { key: 'Enter', code: 'Enter' });
+    });
+    await waitFor(() => expect(getToastSnapshot()).toHaveLength(1));
+    expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('hands a permanent defaults failure to the draft route instead of waiting', async () => {
+    ready();
+    const onSend = vi.fn().mockResolvedValue(false);
+    const view = render(<ChatInput {...draftProps} onSend={onSend}
+      remoteDraftDefaults={{ status: 'error', error: '[ACCESS_REVOKED] denied', reload: vi.fn() }} />);
+    await compose(view);
+    await act(async () => { fireEvent.click(sendButton()); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull();
+  });
 });
 
 it.each(['button', 'Enter', 'voice'] as const)(
@@ -4101,12 +4252,21 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
-function flushAllToasts() {
+it('closes toasts that lost their removal timers and frees their slots', () => {
+  const onClose = vi.fn();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  toast.dismissAll();
-  vi.advanceTimersByTime(400);
+  const stuck = ['first', 'second', 'third'].map((message) => toast.info(message, { onClose }));
+  stuck.forEach((id) => toast.dismiss(id));
   vi.useRealTimers();
-}
+  toast.info('queued');
+  expect(getToastSnapshot().map(({ message, exiting }) => [message, exiting])).toEqual([['third', true], ['second', true], ['first', true]]);
+  expect(onClose).not.toHaveBeenCalled();
+
+  resetToasts();
+  expect(onClose).toHaveBeenCalledTimes(3);
+  toast.info('visible');
+  expect(getToastSnapshot().map(({ message, exiting }) => [message, exiting])).toEqual([['visible', false]]);
+});
 
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
@@ -4121,7 +4281,6 @@ describe('permission mode shortcut feedback', () => {
   };
 
   function setupPermissionFeedbackHarness() {
-    flushAllToasts();
     h.deviceCapabilities = permissionCaps;
     h.t = (key: string, options?: Record<string, unknown>) => {
       if (key === 'newChat.chatInput.permissionSwitched') {
@@ -4211,7 +4370,6 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(pill().getAttribute('data-highlight-signal')).toBe('3');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4279,7 +4437,6 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('1');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4351,7 +4508,6 @@ describe('permission mode shortcut feedback', () => {
       expect(onModeChange).not.toHaveBeenCalled();
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4547,7 +4703,6 @@ describe('plan mode composer entries', () => {
   }
 
   beforeEach(() => {
-    flushAllToasts();
     unhandled.length = 0;
     process.on('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
@@ -4556,7 +4711,6 @@ describe('plan mode composer entries', () => {
     process.off('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = null;
     h.setPlanMode.mockReset();
-    flushAllToasts();
   });
 
   it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {
@@ -4620,5 +4774,226 @@ describe('plan mode composer entries', () => {
     expect(h.setPlanMode).not.toHaveBeenCalled();
     expect(errorToasts()).toEqual([]);
     expect(unhandled).toEqual([]);
+  });
+});
+
+describe('ChatInput real component slash command switch reuse and isolation', () => {
+  const makeSkill = (name: string): Extract<UnifiedCommand, { kind: 'agent-skill' }> => ({
+    kind: 'agent-skill',
+    name,
+    description: `${name} desc`,
+    source: 'skill',
+    scope: 'project',
+    enabled: true,
+  });
+
+  const openSlashPalette = async () => {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+  };
+
+  afterEach(() => {
+    roster.loader = null;
+    roster.onLoad = null;
+    roster.commands = null;
+    roster.paletteCommands = [];
+    roster.paletteHistory = [];
+    setDataOwnerGeneration(null);
+    h.hostClientMode = false;
+  });
+
+  it('reuses roster without clearing on same-dir same-engine switch, updates when active session differs, and clears on cross-dir, cross-engine, owner switch, or hostClientMode', async () => {
+    setDataOwnerGeneration('owner-alpha', 1);
+    const pending: Array<{ sessionId?: string; resolve: (cmds: UnifiedCommand[]) => void }> = [];
+    roster.loader = (...args: unknown[]) => new Promise((resolve) => {
+      const opts = args[2] as { sessionId?: string } | undefined;
+      pending.push({ sessionId: opts?.sessionId, resolve });
+    });
+
+    const base = {
+      ...props,
+      deviceLinkDeviceId: null,
+      initialWorkingDir: '/project-a',
+      runtimeAgentKind: 'claude-code' as const,
+      vendorKey: 'cc' as const,
+      onSend: vi.fn().mockResolvedValue(true),
+    };
+
+    const view = render(<ChatInput {...base} sessionId="same-dir-s1" />);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('project-a-deploy')]));
+    });
+    await openSlashPalette();
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toContain('project-a-deploy'));
+
+    roster.paletteHistory = [];
+    view.rerender(<ChatInput {...base} sessionId="same-dir-s2" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands.map((c) => c.name)).toContain('project-a-deploy');
+    expect(roster.paletteHistory.every((snapshot) => snapshot.includes('project-a-deploy'))).toBe(true);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('active-frozen-only')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['active-frozen-only']));
+
+    roster.paletteCommands = [];
+    view.rerender(<ChatInput {...base} sessionId="cross-dir-s3" initialWorkingDir="/project-b" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('project-b-lint')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['project-b-lint']));
+
+    roster.paletteCommands = [];
+    view.rerender(<ChatInput {...base} sessionId="cross-engine-s4" initialWorkingDir="/project-b" runtimeAgentKind="codex" vendorKey="codex" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('codex-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['codex-skill']));
+
+    roster.paletteCommands = [];
+    await act(async () => {
+      setDataOwnerGeneration('owner-beta', 2);
+    });
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('owner-beta-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['owner-beta-skill']));
+
+    roster.paletteCommands = [];
+    h.hostClientMode = true;
+    view.rerender(<ChatInput {...base} sessionId="host-client-s5" initialWorkingDir="/project-b" runtimeAgentKind="codex" vendorKey="codex" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('host-fresh-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['host-fresh-skill']));
+  });
+
+  it('continues Pi runtime retries when pending refreshes reuse the same command list', async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-pi-retry', 1);
+    const pendingSkill: UnifiedCommand = {
+      ...makeSkill('pi-runtime-skill'),
+      scope: 'repo',
+      runtimeStatus: 'discovered',
+    };
+    const readySkill: UnifiedCommand = {
+      ...pendingSkill,
+      runtimeStatus: 'loaded',
+    };
+    const calls: Array<{
+      opts: { onPiRuntimeStatus?: (status: 'pending' | 'loaded' | 'failed') => void };
+      resolve: (commands: UnifiedCommand[]) => void;
+    }> = [];
+    roster.loader = (...args: unknown[]) => new Promise((resolve) => {
+      calls.push({
+        opts: args[2] as typeof calls[number]['opts'],
+        resolve: resolve as (commands: UnifiedCommand[]) => void,
+      });
+    });
+    const flush = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    const settle = async (index: number, status: 'pending' | 'loaded', commands: UnifiedCommand[]) => {
+      await act(async () => {
+        calls[index]!.opts.onPiRuntimeStatus?.(status);
+        calls[index]!.resolve(commands);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    render(<ChatInput {...props} sessionId="pi-retry" deviceLinkDeviceId={null}
+      runtimeAgentKind="pi" vendorKey="pi" onSend={vi.fn().mockResolvedValue(true)} />);
+    expect(calls).toHaveLength(1);
+    await settle(0, 'pending', [pendingSkill]);
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await flush();
+    expect(calls).toHaveLength(2);
+
+    await settle(1, 'pending', [pendingSkill]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(249); });
+    expect(calls).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(calls).toHaveLength(3);
+
+    await settle(2, 'pending', [pendingSkill]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(499); });
+    expect(calls).toHaveLength(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(calls).toHaveLength(4);
+
+    await settle(3, 'loaded', [readySkill]);
+    const finalCommand = roster.paletteCommands[0];
+    expect(finalCommand?.kind).toBe('agent-skill');
+    expect(finalCommand?.kind === 'agent-skill' ? finalCommand.runtimeStatus : undefined).toBe('loaded');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(calls).toHaveLength(4);
+  });
+});
+
+describe('prediction IPC', () => {
+  afterEach(() => localStorage.removeItem('prompt-recommendation-enabled'));
+
+  it.each(['bot', 'desktop'].flatMap(source =>
+    ['fresh', 'reopen', 'drain', 'dispatch'].map(stage => ({ source, stage }))
+  ))('$source $stage accepts the predicted follow-up with Tab', async ({ source, stage }) => {
+    const { bridge, setup } = await import('./predictionBridge');
+    const sessionId = source + stage;
+    const messages = Array.from({ length: 100 }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: 'message ' + i,
+    }));
+    const initialWorkingDir = 'C:\\work';
+    await setup({ source, stage, messages, workingDir: initialWorkingDir });
+    h.platform = 'win32';
+    localStorage.setItem('prompt-recommendation-enabled', 'true');
+    const maker = new Proxy(api.maker, { get: (target, key) =>
+      key === 'predictNextPrompt' ? bridge.invoke : Reflect.get(target, key) });
+    window.electronAPI = new Proxy(api, { get: (target, key) => key === 'maker' ? maker : Reflect.get(target, key) });
+    vi.spyOn(makerChatStore, 'getPromptRecommendationCompletionStatus').mockReturnValue({
+      turnStoppedByUser: false, hasTerminalError: false, sideTask: false,
+      hasBackgroundAgentWork: false, hasAutoDrainingQueue: false,
+    });
+    const input = { ...companionProps(), sessionId, initialWorkingDir, messages, onSend: vi.fn(),
+      buddy: source === 'bot' ? { id: 'buddy', name: 'Buddy' } : undefined, showBuddyNewHint: source === 'bot' };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const reopened = stage === 'reopen';
+    const view = render(<ChatInput {...input} isStreaming={!reopened} completedReplyRevision={reopened ? 200 : null} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    if (!reopened) view.rerender(<ChatInput {...input} isStreaming={false} completedReplyRevision={200} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(bridge.invoke).toHaveBeenCalledTimes(stage === 'dispatch' || stage === 'drain' ? 2 : 1);
+    expect(bridge.routes).toContain('auto');
+    expect(screen.queryByText(bridge.text)).toBeTruthy();
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => {
+      h.editor!.view.dom.focus();
+      fireEvent.keyDown(h.editor!.view.dom, { key: 'Tab', code: 'Tab' });
+    });
+    expect(h.editor!.getText()).toBe(bridge.text);
+    expect(input.onSend).not.toHaveBeenCalled();
+    clearDraft(sessionId);
+    clearPromptRecommendationSession(sessionId);
   });
 });

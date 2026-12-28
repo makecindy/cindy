@@ -236,7 +236,7 @@ describe('mobile structured diagnostics wiring', () => {
       env.appStateListeners.forEach(listener => listener('background'));
       expect(update).toHaveBeenLastCalledWith('active>background', 'plugins', expect.any(String), expect.stringMatching(/^2[0-9u]{7}:\d+$/));
       const calls = update.mock.calls.length;
-      skew += 11_000;
+      skew += 2_500;
       wiring.setMobileDiagnosticsDeviceLinkStatus('stopped');
       expect(update).toHaveBeenCalledTimes(calls + 1);
       expect(update).toHaveBeenLastCalledWith('active>background', 'plugins', expect.any(String), expect.stringMatching(/^0[0-9u]{7}:\d+$/));

@@ -520,6 +520,29 @@ describe('cross-device send_to_session sender', () => {
       .toBe(false);
   });
 
+  it('marks an existing-task append from a host-verified group session as not replyable to the group', async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability')
+        return { ok: true, result: { taskActionVersion: 1, ordinaryCreateVersion: 1 } };
+      issued.push((args[0] as { taskActionReceipt: string }).taskActionReceipt);
+      return { ok: true, result: { ...accepted, wakeKind: (args[0] as { action?: string }).action === 'create' ? 'created' : 'queued',
+        targetSessionId: 's9' } };
+    });
+    const send = createRemoteSessionHandoff({ invoke, captureAccess: () => () => {} });
+    const wireSender = (call: number) => (invoke.mock.calls[call]![2][0] as { sender: Record<string, unknown> }).sender;
+    await send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi',
+      sender: async () => ({ sessionId: 'group-lane', sessionRole: 'group' }) });
+    expect(wireSender(1)).toMatchObject({ sessionId: 'group-lane', groupReplyUnavailable: true });
+    expect(wireSender(1)).not.toHaveProperty('sessionRole');
+    await send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi',
+      sender: async () => ({ sessionId: 'me' }) });
+    expect(wireSender(3)).not.toHaveProperty('groupReplyUnavailable');
+    await send({ deviceId: 'mbp', sessionId: 's9' }, { message: 'hi',
+      sender: async () => ({ sessionId: 'group-lane', sessionRole: 'group' }),
+      create: async () => ({ permissionMode: 'ask' }) });
+    expect(wireSender(5)).not.toHaveProperty('groupReplyUnavailable');
+  });
+
   it('stops before sending to an older target that would have to call this computer back', async () => {
     const s = oneWay({ taskActionVersion: 1 });
     expect(await s.send()).toEqual({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess: 'remote-control' });

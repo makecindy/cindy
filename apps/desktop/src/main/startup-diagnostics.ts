@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createLogger } from './logger';
 import { readProcessStartTimes } from './processIdentity';
+import { logLinuxInputMethodEnv } from './linuxInputMethodEnv';
 
 const log = createLogger('startup-diagnostics');
 
@@ -26,6 +27,8 @@ const BENIGN_FSYNC_ERROR_CODES = new Set([
   'EPERM',
 ]);
 const TRANSIENT_READ_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM', 'EAGAIN']);
+const WINDOWS_TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [20, 50, 100];
 
 let _sleepScratch: Int32Array | null = null;
 function defaultSleepSync(ms: number): void {
@@ -234,6 +237,24 @@ export class RunMarkerStore {
     return path.join(this.dir, `run-${this.pid}.json`);
   }
 
+  private renameMarkerIntoPlace(tmp: string): void {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(tmp, this.markerPath);
+        return;
+      } catch (err) {
+        if (
+          this.platform !== 'win32' ||
+          attempt >= WINDOWS_RENAME_RETRY_DELAYS_MS.length ||
+          !WINDOWS_TRANSIENT_RENAME_ERROR_CODES.has(extractErrnoCode(err))
+        ) {
+          throw err;
+        }
+        this.sleepSync(WINDOWS_RENAME_RETRY_DELAYS_MS[attempt]!);
+      }
+    }
+  }
+
   private persist(): void {
     if (!this.current) return;
     this.persistSeq += 1;
@@ -254,7 +275,7 @@ export class RunMarkerStore {
       const handle = fd;
       fd = null;
       fs.closeSync(handle);
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       syncDirBestEffort(this.dir, this.platform);
@@ -309,7 +330,7 @@ export class RunMarkerStore {
         tmpCreated = false;
         return;
       }
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       await syncDirBestEffortAsync(this.dir, this.platform);
@@ -650,9 +671,15 @@ export function formatAbnormalExitDiagnosis(
     `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
     `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
     `no graceful shutdown was recorded; ` +
-    `likely native crash, external kill, or main-process hang. ` +
-    `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
-    evidenceHint
+    `a heartbeat gap alone cannot distinguish a main-process hang, native crash, or external kill. ` +
+    `Check this PID's logs after lastHeartbeatAt for ` +
+    `"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ` +
+    evidenceHint +
+    (platform === 'linux'
+      ? ' On reproduction, record the Electron main process waitpid status from its parent to distinguish an exit code ' +
+        'from SIGKILL or a crash signal. During a freeze, attach GDB to the live main PID in a test environment ' +
+        'and run "thread apply all bt", then detach. Attaching pauses the process. Redact stacks before sharing.'
+      : '')
   );
 }
 
@@ -781,6 +808,7 @@ function scheduleReusedPidCheck(store: RunMarkerStore, stillRunning: PreviousRun
 
 export function initStartupDiagnostics(): void {
   if (_store) return;
+  logLinuxInputMethodEnv();
   try {
     crashReporter.start({ uploadToServer: false });
     log.info(`crashReporter started (local-only), dumps dir: ${app.getPath('crashDumps')}`);

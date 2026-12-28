@@ -193,6 +193,26 @@ test('Host session activity tracker keeps silent-stop continuation open, suppres
   }
 });
 
+test('Host Worker completion stays quiet and archive clears a Worker with no live activity', () => {
+  const emitted = [];
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    isOrcaWorker: id => id.startsWith('worker-'),
+    minIntervalMs: 0,
+  });
+  try {
+    const sessionId = 'worker-active';
+    tracker.handleEvent({ sessionId, event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId, event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId)?.attention, false);
+    const archivedId = 'worker-archived';
+    tracker.handleEvent({ type: 'session_changed', sessionId: archivedId, patch: { status: 'archived' } });
+    assert.deepEqual(emitted.at(-1), { sessionId: archivedId, phase: 'completed', compactDetail: '', attention: false });
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host session activity tracker handles silent-stop pending, turn_stopped, post-TTL archive, hydration, and stream coalescing', async () => {
   const emitted = [];
   let now = 20_000;

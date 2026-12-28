@@ -324,7 +324,8 @@ export function buildCodexUsageCard(
       }),
     );
   if (credits?.unlimited) details.push(t('todaySpend.codex.balanceUnlimited'));
-  else if (credits && !credits.hasCredits) details.push(t('todaySpend.codex.balanceDepleted'));
+  else if (credits && !credits.hasCredits && numericBalance !== 0)
+    details.push(t('todaySpend.codex.balanceDepleted'));
   else if (credits?.hasCredits && !hasBalance) details.push(t('todaySpend.codex.balanceAvailable'));
   if (resetSummary?.hasResetCreditCount)
     details.push(

@@ -85,7 +85,13 @@ vi.mock('@/lib/makerChatStore', () => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { seconds?: number }) => options?.seconds === undefined ? key : key + ' ' + options.seconds,
+    t: (key: string, options?: { seconds?: number; tool?: string; code?: string; keys?: string }) => {
+      if (options?.seconds !== undefined) return key + ' ' + options.seconds;
+      if (key.startsWith('logic.errors.toolUseLoopDetectedDetail') && options) {
+        return key + ' ' + (options.tool ?? options.code ?? options.keys ?? '');
+      }
+      return key;
+    },
     i18n: { language: 'en', exists: (key: string) => [
       'chat.remoteError.REMOTE_AGENT_GROUP_USAGE_LIMIT',
       'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE',
@@ -118,6 +124,36 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
 vi.mock('@/lib/toast', () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
+
+it.each(['live', 'tail', 'history'])('shows the ordered recovery stop alongside the original %s error', surface => {
+  const message = 'ACP session/prompt failed (-32603): Temporary upstream failure';
+  const modelGroupRecoveryStop = {
+    stop: 'candidates-exhausted',
+    candidates: [
+      { modelName: 'DeepSeek', reason: 'limited' },
+      { modelName: 'OpenCode', reason: 'retryLimit' },
+      { modelName: 'Go', reason: 'unavailable' },
+      { modelName: 'HY4', reason: 'limited' },
+    ],
+  } as const;
+  const retry = vi.fn();
+  const { rerender } = render(surface === 'live'
+    ? <ErrorBanner agentKind="acp" error={message} modelGroupRecoveryStop={modelGroupRecoveryStop} retryText="original" onRetry={retry} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} modelGroupRecoveryStop={modelGroupRecoveryStop} onContinue={retry} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} modelGroupRecoveryStop={modelGroupRecoveryStop} />);
+  expect(screen.getByText('modelGroups.recovery.exhausted')).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map(row => row.textContent)).toEqual([
+    '1. DeepSeek · modelGroups.why.limited', '2. OpenCode · modelGroups.recovery.retryLimit',
+    '3. Go · modelGroups.why.unavailable', '4. HY4 · modelGroups.why.limited',
+  ]);
+  fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+  expect(screen.getByText(message)).toBeTruthy();
+  rerender(<ErrorMessageCard message={message} modelGroupRecoveryStop={{ stop: 'recovery-budget-exhausted', budget: 'episode' }} />);
+  expect(screen.getByText('modelGroups.recovery.budget')).toBeTruthy();
+  expect(screen.queryByText('modelGroups.recovery.exhausted')).toBeNull();
+  expect(screen.queryByRole('listitem')).toBeNull();
+});
 
 describe('ErrorBanner OpenAI connection recovery', () => {
   it('offers model selection for an empty companion chain without leaking the refusal code', () => {
@@ -446,6 +482,54 @@ describe('ErrorBanner OpenAI connection recovery', () => {
         ? 'chat.errorBanner.messageNotSent' : 'chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(update
       ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
+  });
+
+  const mediaError = 'ACP session/prompt failed (-32603): mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+
+  it.each(['live', 'restored'])('offers a text continuation for an inline media error without resending the old prompt (%s)', async kind => {
+    const retry = vi.fn();
+    const resume = vi.fn(async () => {});
+    const props = { agentKind: 'acp' as const, sessionSource: 'desktop' as const, errorReason: 'acp-request-failed' };
+    render(kind === 'live'
+      ? <ErrorBanner {...props} error={mediaError} onRetry={retry} retryText="image prompt" onContinueAfterError={resume} />
+      : <ErrorTailErrorBanner {...props} errorText={mediaError} onContinue={resume} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.continueWithText' })); });
+    expect(resume).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it.each(['cc', 'codex', 'pi'] as const)('keeps the ordinary tail continuation after switching from ACP to %s', async agentKind => {
+    const resume = vi.fn(async () => {});
+    render(<ErrorTailErrorBanner agentKind={agentKind} sessionSource="desktop" errorText={mediaError}
+      errorReason="acp-request-failed" onContinue={resume} onDismiss={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.continueWithText' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' })); });
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
+  it('does not replay an unresolved or remote ACP media error through ordinary retry', () => {
+    const continuation = vi.fn(async () => {});
+    const props = { errorText: mediaError, onContinue: continuation, onDismiss: vi.fn() };
+    const { rerender } = render(<ErrorTailErrorBanner {...props} />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    rerender(<ErrorTailErrorBanner {...props} agentKind="acp" agentDeviceId="peer" sessionSource="desktop" />);
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.retry' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.continueWithText' })).toBeNull();
+    expect(continuation).not.toHaveBeenCalled();
+  });
+
+  it('explains inline media history without offering a local action for a remote task or rewriting quota errors', () => {
+    const { rerender } = render(<ErrorBanner agentKind="acp" sessionSource="desktop" agentDeviceId="peer"
+      error={mediaError} onContinueAfterError={vi.fn()} onRetry={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'chat.errorBanner.continueWithText' })).toBeNull();
+    rerender(<MemoryRouter><ErrorMessageCard message={mediaError} /></MemoryRouter>);
+    expect(screen.getByText('chat.errorBanner.acpInlineMediaLimit')).toBeTruthy();
+    rerender(<ErrorBanner agentKind="acp" sessionSource="desktop" error={mediaError} errorReason="acp-usage-limit" onRetry={vi.fn()} />);
+    expect(screen.queryByText('chat.errorBanner.acpInlineMediaLimit')).toBeNull();
   });
 
   it('localizes Antigravity executor missing-tool-step failures in ErrorBanner and keeps Retry enabled', () => {
@@ -1512,9 +1596,10 @@ describe('ErrorBanner OpenAI connection recovery', () => {
   });
 
   it('localizes tool-loop terminal errors and keeps guard details out of the copy', () => {
+    const raw = '上游模型 m 连续 3 次 Edit 调用因同类参数错误(missing_required_field)被拒';
     render(
       <ErrorBanner
-        error="tool_use_loop_detected: missing_required_field"
+        error={raw}
         errorReason="tool_use_loop_detected"
         toolLoop={{ kind: 'contract', count: 3 }}
         retryText="retry this turn"
@@ -1523,7 +1608,41 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     );
 
     expect(screen.getByText('logic.errors.toolUseLoopDetectedWithCount')).toBeTruthy();
-    expect(screen.queryByText('tool_use_loop_detected: missing_required_field')).toBeNull();
+    expect(screen.queryByText(raw)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(document.querySelector('pre')?.textContent).toBe(raw);
+  });
+
+  it('shows failed tool and invalid-args reason in expandable tool-loop details', () => {
+    render(
+      <ErrorBanner
+        error="tool_use_loop_detected: missing_required_field PRIVATE_RAW"
+        errorReason="tool_use_loop_detected"
+        toolLoop={{
+          kind: 'consecutive',
+          count: 4,
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'PRIVATE_HINT',
+            sessionId: 'PRIVATE_SESSION',
+          },
+        } as never}
+        retryText="retry this turn"
+        onRetry={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('logic.errors.toolUseLoopDetectedConsecutiveWithCount')).toBeTruthy();
+    expect(screen.queryByText(/mcp:cindy_helper:call_tool/)).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    const details = document.querySelector('pre')?.textContent ?? '';
+    expect(details).toContain('mcp:cindy_helper:call_tool');
+    expect(details).toContain('INVALID_ARGS');
+    expect(details).toContain('args');
+    expect(details).not.toContain('PRIVATE_');
+    expect(details).not.toContain('missing_required_field');
   });
 
   it('describes a detection-window loop count instead of calling it failures', () => {

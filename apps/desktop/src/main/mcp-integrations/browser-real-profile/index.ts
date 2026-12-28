@@ -21,6 +21,7 @@ export {
 } from './source.js';
 export {
   assertManagedBrowserStopped,
+  managedBrowserNeedsStopFromStatus,
   createBrowserProfileLifecycleQueue,
   managedConfigPatchBeforeStop,
   stopManagedBrowserForProfile,

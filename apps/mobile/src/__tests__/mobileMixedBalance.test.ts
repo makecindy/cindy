@@ -71,6 +71,24 @@ describe('手机上的混合余额', () => {
     });
   });
 
+  it.each([
+    { tier: 'max-5x', left: 85 }, { tier: 'team', left: 72 }, { tier: undefined, left: 91 }, { tier: 'Not A Tier', left: 91 },
+  ])('按共享方给的套餐档位给 Claude 共享席位加权，单个模型限额不拖低通用余量（$tier）', ({ tier, left }) => {
+    const seat = { state: 'ready', ...(tier ? { capacityTier: tier } : {}), windows: [
+      { kind: 'week', remainingPercent: 98, resetsAt: NOW + 24 * HOUR },
+      { kind: 'scoped', label: 'Fable', remainingPercent: 0, resetsAt: NOW + 24 * HOUR },
+    ] };
+    const sharedQuotaAccounts = collectSharedQuotaAccounts({ sharedQuotaAccounts: { [SHARE]: Array.from({ length: 10 }, () => seat) } });
+    const payload = payloadOf({ sourceRoutes: [{ id: 'all', name: 'Anthropic', sources: [
+      { providerId: 'anthropic' }, { providerId: 'anthropic', agentDeviceId: SHARE },
+    ] }] });
+    const pools = { '/anthropic': { accounts: [{ id: 'own', plan: 'max_20x', left: 20 }] } };
+    expect(build(payload, pools, {}, [], { sharedQuotaAccounts }).get(mixedBalanceKeyOfSourceRoute('all')))
+      .toMatchObject({ left, pool: { measuredMemberCount: 11 } });
+    const fable = build(payload, pools, {}, [], { sharedQuotaAccounts, model: { id: 'claude-fable-5-2', displayName: 'Fable 5.2' } });
+    expect(fable.get(mixedBalanceKeyOfSourceRoute('all'))!.left).toBeLessThan(10);
+  });
+
   it('同一分享在多模型路由里只算一次通用额度，独立窗口按模型匹配', () => {
     const sharedQuotaAccounts = collectSharedQuotaAccounts({ sharedQuotaAccounts: {
       [SHARE]: [{ state: 'ready', windows: [

@@ -12,6 +12,7 @@ import {
 export const HOST_ROUTINE_EVENTS_NOT_READY = 'Routine events are not ready on this Host yet; retry later';
 
 export interface HostPluginRoutineEventPorts {
+  onAccepted?(id: string): void;
   getGhost(id: string): InstalledGhost | null;
   isCurrent(ghost: InstalledGhost): boolean;
   isRunning(id: string): boolean;
@@ -47,7 +48,7 @@ export function createHostPluginRoutineEvents(ports: HostPluginRoutineEventPorts
         return Promise.resolve({ ok: false, message: HOST_ROUTINE_EVENTS_NOT_READY });
       }
       if (action === 'status') reported.add(installedGhostStoragePart(ghost));
-      return handleRoutineRequest(ghost, payload, () => !closed && isCurrent());
+      return handleRoutineRequest(ghost, payload, () => !closed && isCurrent(), ports.onAccepted);
     },
     start() {
       if (closed || releases.length) return;

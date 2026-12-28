@@ -1,8 +1,12 @@
+import { isAcpSpeedNotOfferedError } from '@cindy/maker-shared/error-redaction';
+import { assertStandardSpeedHonored, pluginEngineSelectionSpeed } from './pluginEngineSessionAdmission.js';
 import { landedModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type AgentKind, type Maker, type Session, type SessionMeta } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { modelSwitchNamesSuffix } from '../../shared/modelSwitchNames.js';
 import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
+import { hasFreshPendingHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
@@ -26,11 +30,11 @@ import { normalizeDeviceLinkSetModelWireArgs } from './setModelWireArgs.js';
 import { CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from '@cindy/device-link';
 import { resolveCurrentSetModelProviderId, resolveSetModelGuardProviderId, resolveExclusiveSetModelReroute } from '../maker-host/model-route-guard.js';
 import { readSshCodexModelList, assertSshCodexModel } from '../remote-ssh/codex-model-list.js';
-import { projectPendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { isExplicitAgentSwitchIntent, projectPendingAgentSwitchIntent, rememberExplicitAgentSelection } from './sessionAgentSwitchHandler.js';
 import { assertStoredLocalModelAvailable } from './modelRouteAdmission.js';
 import { closeRejectedRuntimeAndRestoreControlStores, applyRuntimeSetModelChange } from './runtimeSetModel.js';
 import { getSessionLastLiveUsage } from './sessionLastLiveUsage.js';
-import { describeMissingColdPiConnection, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
+import { describeMissingColdPiConnection, isMissingSavedCustomProvider, logColdPiRehydrationFailure, reportColdPiRehydrationFailure, ColdPiRehydrationError } from './coldPiRehydrationFailure.js';
 import { classifyColdPiRehydrationOutcome } from './coldPiRehydration.js';
 import { resolveVerifiedContextWindow } from '../maker-host/catalog-to-descriptors.js';
 import { resolveModelSwitchWindows, resolveFinalPiSwitchWindow, resolveModelSwitchContextTokens, describeModelWindowGateFailure } from './modelSwitchGateInput.js';
@@ -40,7 +44,7 @@ import { withSendToSessionLock } from './sendToSessionLock.js';
 import type { ModelWindowSwitchPreparationResult } from './contextOverflowRollover.js';
 import type { createContextOverflowRollover } from './contextOverflowRollover.js';
 import type { FallbackRouteProfile, SessionRuntimeAxisPatch, SessionRuntimeMutationSource, SessionRuntimeProfile, SessionRuntimeRouteChangeActor, SessionRuntimeRouteChangeAttribution } from './sessionRuntimeControl.js';
-import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchRegistry } from './sessionAgentSwitchHandler.js';
+import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchIntent, PendingAgentSwitchRegistry } from './sessionAgentSwitchHandler.js';
 import type { createSharedTaskSettingGuard } from './sharedTaskSetting.js';
 import {
   projectDeferredCredentialSwitchIntent,
@@ -153,7 +157,7 @@ export interface SessionRuntimeSelectionPorts {
   agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps;
   resolvePendingRuntimeAxisPatch: (sessionId: string, patch: SessionRuntimeAxisPatch) => Promise<SessionRuntimeAxisPatch>;
   rehydrateColdPiRuntimeForWindowVerification: ReturnType<typeof createColdPiRehydrationForWindowVerification>;
-  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null) => Promise<unknown>;
+  updateScheduledPreference: (sessionId: string, patch: ScheduledModelPreferencePatch | null, expectedBaseline?: string | null, repicked?: boolean) => Promise<unknown>;
   updateRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
   reconcileBotModelRoute: Pick<ReturnType<typeof createBotModelRouteReconciler>, 'acceptTaskChoice'>;
   log: Logger;
@@ -407,6 +411,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokens: sessions.contextTokens,
           contextWindow: sessions.contextWindow,
           lastTurnEndedAt: sessions.lastTurnEndedAt,
+          clearedAt: sessions.clearedAt,
           scheduledModelBaseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
@@ -511,9 +516,6 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (!engineElsewhere && !agentSwitchDeps.admitPluginEngineTarget) {
           throwIpcError('UNSUPPORTED_CAPABILITY', 'plugin engines are not available here');
         }
-        if (atomicSelection && atomicSelection.fastMode !== false) {
-          throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
-        }
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -524,22 +526,43 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               agentDeviceId: runtimeStatus.agentDeviceId, remoteHostId: runtimeStatus.remoteHostId,
             })
           : undefined;
+        const { explicit: speedExplicit, fastMode: requestedFastMode } = pluginEngineSelectionSpeed({
+          selection: atomicSelection, stored: runtimeStatus.fastMode ?? false, sameModel: model === runtimeStatus.model,
+          explicit: internalOptions.fastExplicit
+            ?? (internalOptions.source === 'user' && internalOptions.configStaged !== true ? undefined : false),
+        });
+        const speed = speedExplicit ? { fastMode: requestedFastMode } : { carriedFastMode: requestedFastMode };
+        const settleColdRemoteSpeed = async () => {
+          const admitRemote = agentSwitchDeps.admitRemotePluginEngineTarget;
+          if (!requestedFastMode || !admitRemote || (live && runtimeStatus.status === 'active')) return requestedFastMode;
+          try {
+            return (await admitRemote(runtimeStatus.agentDeviceId!, { providerId: runtimeStatus.providerId!, model, ...speed })).fastMode;
+          } catch (error) {
+            if (speedExplicit) throw error;
+            log.warn('plugin engine carried speed admission failed', { sessionId, stage: 'remote-admission', code: 'ACP_SPEED_ADMISSION_FAILED' });
+            return model === runtimeStatus.model && requestedFastMode;
+          }
+        };
         const target = engineElsewhere
           ? ((internalOptions.source === 'agent' || internalOptions.runtimeSource === 'agent') && agentSwitchDeps.admitRemotePluginEngineTarget
               ? await agentSwitchDeps.admitRemotePluginEngineTarget(runtimeStatus.agentDeviceId!, {
                   providerId: runtimeStatus.providerId,
                   model,
                   effort: atomicSelection?.effort,
+                  ...speed,
                 })
               : {
                   model: model.trim() ? model : PLUGIN_ENGINE_DEFAULT_MODEL,
                   effort: isPluginEngineEffort(atomicSelection?.effort) ? atomicSelection.effort : '',
+                  fastMode: await settleColdRemoteSpeed(),
                 })
           : await agentSwitchDeps.admitPluginEngineTarget!({
               providerId: runtimeStatus.providerId,
               model,
               effort: byokEffort ?? atomicSelection?.effort,
+              ...speed,
             });
+        if (speedExplicit) assertStandardSpeedHonored(requestedFastMode, target.fastMode);
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
         const effort = isPluginEngineEffort(target.effort) ? target.effort : undefined;
@@ -558,7 +581,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: runtimeStatus.providerId,
               model: target.model,
               effort: effort ?? null,
-              fastMode: false,
+              fastMode: target.fastMode,
             },
           });
           await broadcastSessionRuntimeProjection(sessionId).catch((error) => {
@@ -591,10 +614,33 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
           && target.model !== runtimeStatus.model;
         if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged) {
+          const previous = { model: live.model, effort: live.getEffort(), fastMode: live.getFastMode() ?? false };
           if (target.model === PLUGIN_ENGINE_DEFAULT_MODEL && live.capabilities?.switchModel?.supported === false) {
             if (effort && live.capabilities.effort?.supported) await live.setEffort(effort);
           } else {
             await live.setModel(target.model, effort ? { effort } : undefined);
+          }
+          if ((live.getFastMode() ?? false) !== target.fastMode) {
+            try {
+              await live.setFastMode(target.fastMode).catch((error: unknown) => {
+                if (speedExplicit || !isAcpSpeedNotOfferedError(error instanceof Error ? error.message : String(error))) throw error;
+                log.warn('plugin engine carried speed is not offered', { sessionId, stage: 'live-speed', code: 'ACP_SPEED_NOT_OFFERED' });
+                target.fastMode = live.getFastMode() ?? false;
+              });
+            } catch (error) {
+              try {
+                if (previous.model && live.model !== previous.model) {
+                  await live.setModel(previous.model, previous.effort ? { effort: previous.effort } : undefined);
+                } else if (previous.effort && live.getEffort() !== previous.effort) {
+                  await live.setEffort(previous.effort);
+                }
+                if ((live.getFastMode() ?? false) !== previous.fastMode) await live.setFastMode(previous.fastMode);
+              } catch {
+                log.warn('plugin engine selection rollback failed', { sessionId, stage: 'speed-rollback', code: 'ACP_SELECTION_ROLLBACK_FAILED' });
+                await withRehydrateCloseSuppressed(sessionId, () => makerPort.closeSessionIfCurrent(live, 'runtime-refresh'));
+              }
+              throw error;
+            }
           }
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
@@ -603,7 +649,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           if (!hostRoutedAcpModelChanged) {
             await applyModelChoicePermission();
           }
-          await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '' }, {
+          await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '', fastMode: target.fastMode }, {
             allowEmptyEffort: true, modelChoiceCommit: internalOptions.modelChoiceCommit,
           });
           if (hostRoutedAcpModelChanged && live) {
@@ -642,7 +688,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             return acceptSessionRuntimeMutation({
               sessionId, source: 'fallback', deferred: false, previousProfile: internalOptions.previousProfile,
               profile: { agentKind: 'acp', agentDeviceId: runtimeStatus.agentDeviceId, providerId: runtimeStatus.providerId,
-                model: target.model, effort: effort ?? null, fastMode: false },
+                model: target.model, effort: effort ?? null, fastMode: target.fastMode },
             });
           }
           return recordUserSessionRuntimeMutation(sessionId);
@@ -871,14 +917,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             : currentAgentDeviceId;
         const localProviderId = selectedProviderId
           ?? effectiveSourceIdForModel(runtimeProviders, null, model, currentAgentKind);
-        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberRemoteSelection?.()
+        const rememberLocalSelection = !!localProviderId && agentSwitchPending.canRememberLocalModel?.(runtimeStatus)
           && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId
           && !internalOptions.configStaged && !internalOptions.runtimeSource
           && !internalOptions.preserveModelGroupBinding && !internalOptions.modelGroupPickedKey
           && !internalOptions.applyingUnattendedSelection
           && (!internalOptions.routeChangeAttribution || internalOptions.routeChangeAttribution.by === 'user')
           && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner');
-        const intent = {
+        const intent: PendingAgentSwitchIntent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
           ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
           ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
@@ -900,6 +946,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
           ...(rememberLocalSelection ? { targetAgentDeviceId: null, providerId: localProviderId, rememberLocalSelection: true as const } : {}),
         };
+        if (!runtimeStatus.remoteHostId) rememberExplicitAgentSelection(agentSwitchPending, intent, currentAgentDeviceId);
         await agentSwitchPending.set(sessionId, intent, {
           beforeMutation: internalOptions.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,
         });
@@ -1063,11 +1110,33 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       const targetRouteProviderId = targetProviderId;
       let currentRuntimeModel = liveSessionBeforeRouteChange?.model ??
         internalOptions.previousPiRoute?.model ?? persistedSessionMeta?.model;
+      const rejectUnknownUsage: (message: string) => never = (message) => {
+        const code = localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN');
+        if (code !== 'MODEL_CONTEXT_USAGE_UNKNOWN') throwContextUsageUnknownError(code, message);
+        const nameFor = (id: string | undefined | null, provider: string | null) => {
+          if (!id) return undefined;
+          const source = provider ?? actualSourceIdForModel(runtimeProviders, null, id, currentAgentKind);
+          return findCatalogModel(runtimeProviders.find(p => p.id === source), id, currentAgentKind, { exact: true })?.name;
+        };
+        const names = modelSwitchNamesSuffix(
+          internalOptions.configStaged && !liveSessionBeforeRouteChange && !internalOptions.previousPiRoute
+            ? undefined
+            : nameFor(currentRuntimeModel, currentProviderId),
+          nameFor(model, targetRouteProviderId),
+        );
+        throwContextUsageUnknownError(code, message + names);
+      };
       let runtimeRouteChanged =
         currentRuntimeModel !== undefined &&
         (currentRuntimeModel !== model || currentProviderId !== targetRouteProviderId);
       const sessionContextWindowBudget = await readStoredSessionContextWindowBudget(sessionId);
       const piConfigurationRefresh = runtimeAgentKind === 'pi' && internalOptions.refreshPiConfiguration === true;
+      const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
+      const localWindowRebuild = modelSelectionOrigin === undefined &&
+        !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
+      const followingLocalPiRoute = piConfigurationRefresh && localWindowRebuild &&
+        internalOptions.routeChangeAttribution?.by === 'scheduler' && !internalOptions.applyingUnattendedSelection &&
+        !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && !isDeviceLinkInvoke();
       let piPreview = runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh) && liveSessionBeforeRouteChange
         ? await liveSessionBeforeRouteChange.previewModelSwitch?.(model, {
             providerId: targetRouteProviderId,
@@ -1108,16 +1177,27 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             targetRouteProviderId,
             'pi',
           );
+          const persistedColdPiContextTokens =
+            typeof runtimeStatus.contextTokens === 'number' &&
+            Number.isFinite(runtimeStatus.contextTokens) &&
+            runtimeStatus.contextTokens > 0
+              ? runtimeStatus.contextTokens
+              : 0;
+          const coldPiLastLiveContextTokens =
+            coldPiLastLiveUsage &&
+            (persistedColdPiContextTokens > 0 || (runtimeStatus.lastTurnEndedAt ?? 0) <= 0)
+              ? Math.max(coldPiLastLiveUsage.contextTokens, persistedColdPiContextTokens)
+              : null;
           const coldPiNeedsUnknownUsageCheck =
             (runtimeStatus.lastTurnEndedAt ?? 0) > 0 &&
-            (coldPiLastLiveUsage?.contextTokens ?? 0) <= 0 &&
+            (coldPiLastLiveContextTokens ?? 0) <= 0 &&
             !modelSwitchPreservesContextWindow(runtimeStatus.contextWindow, coldPiTargetContextWindow);
           const skipColdPiWindowVerification =
             !!runtimeStatus.sdkSessionId &&
             internalOptions.deviceLinkModelSelectionOrigin !== 'owner' &&
             !coldPiNeedsUnknownUsageCheck &&
             shouldSkipColdPiWindowRehydration({
-              contextTokens: coldPiLastLiveUsage?.contextTokens ?? null,
+              contextTokens: coldPiLastLiveContextTokens,
               targetContextWindow: coldPiTargetContextWindow,
             });
           if (skipColdPiWindowVerification) {
@@ -1150,13 +1230,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               logColdPiRehydrationFailure({ log }, coldPiFailureContext, error);
               coldPiRecoveryError = error;
               coldPiRehydrationFailed = true;
-              coldPiRouteWithoutLiveWindowCheck = true;
             }
             liveSessionBeforeRouteChange = maker.getSession(sessionId);
             const coldPiRehydrationOutcome = classifyColdPiRehydrationOutcome({
               rehydrationFailed: coldPiRehydrationFailed,
-              liveAfterBootstrap: liveSessionBeforeRouteChange !== undefined,
+              liveAfterBootstrap: !!liveSessionBeforeRouteChange,
             });
+            coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';
             if (coldPiRehydrationOutcome === 'fail-closed') {
               reportColdPiRehydrationFailure(
                 {
@@ -1173,8 +1253,10 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               currentRuntimeModel = liveSessionBeforeRouteChange.model;
               runtimeRouteChanged =
                 currentRuntimeModel !== model || currentProviderId !== targetRouteProviderId;
-              if (internalOptions.deviceLinkModelSelectionOrigin === 'owner' && runtimeRouteChanged) {
+              if ((modelSelectionOrigin === 'owner' && runtimeRouteChanged) ||
+                  (followingLocalPiRoute && !runtimeRouteChanged)) {
                 piPreview = await liveSessionBeforeRouteChange.previewModelSwitch?.(model, { providerId: targetRouteProviderId });
+                assertRuntimeOwnerCurrent();
               }
             }
           }
@@ -1186,13 +1268,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let verifiedPiContextTokens: number | undefined;
       let modelWindowContextNeedsProtection = false;
       let modelWindowRebuilt = false;
+      let verifiedScheduledPiRefresh = false;
       let ownerPiFinalWindow = false;
-      const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
       const allowRuntimeTargetWindow = ownerWindowRebuild && !runtimeStatus.orcaRole &&
         !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
-      const localWindowRebuild = modelSelectionOrigin === undefined &&
-        !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const unattendedWindowRebuild = internalOptions.applyingUnattendedSelection === true && localWindowRebuild;
       const resolveWindowForRoute = (
         agentKind: AgentKind,
@@ -1256,6 +1336,31 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
             'Pi cannot rebuild this task with an unverified target context window');
         }
+        const readStrictTargetWindow = (): number | null =>
+          lookupVerifiedContextWindow(
+            (_agentKind, modelId, pid) =>
+              sshCodexProviders
+                ? resolveVerifiedContextWindow({ providers: sshCodexProviders }, runtimeAgentKind, pid ?? 'openai', modelId)
+                : resolveWindowForRoute(runtimeAgentKind, modelId, pid, 'required'),
+            model,
+            targetRouteProviderId,
+            runtimeAgentKind,
+          );
+        const canRecoverMissingCustomConnection =
+          internalOptions.source === 'user' &&
+          internalOptions.configStaged !== true &&
+          internalOptions.runtimeSource !== 'agent' &&
+          internalOptions.applyingUnattendedSelection !== true &&
+          !runtimeStatus.remoteHostId &&
+          !runtimeStatus.orcaRole &&
+          !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead) &&
+          !rebuildLiveOrcaWorker &&
+          (localWindowRebuild || ownerWindowRebuild) &&
+          runtimeRouteChanged &&
+          !!runtimeStatus.sdkSessionId &&
+          typeof currentProviderId === 'string' &&
+          currentProviderId.length > 0 &&
+          currentProviderId !== targetRouteProviderId;
         let missingCurrentColdPiConnection: { category: string; detail: string } | null = null;
         if (
           runtimeAgentKind === 'pi' &&
@@ -1273,21 +1378,41 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           });
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
         }
-        const recoverMissingColdPiConnection =
-          missingCurrentColdPiConnection !== null &&
-          internalOptions.source === 'user' &&
-          internalOptions.configStaged !== true &&
-          currentProviderId !== targetRouteProviderId;
+        let recoveringMissingCustomConnection =
+          canRecoverMissingCustomConnection && missingCurrentColdPiConnection !== null;
+        if (
+          !recoveringMissingCustomConnection &&
+          canRecoverMissingCustomConnection &&
+          runtimeAgentKind === 'pi' &&
+          liveSessionBeforeRouteChange !== undefined &&
+          piPreview?.action === 'rebuild'
+        ) {
+          recoveringMissingCustomConnection = await isMissingSavedCustomProvider({
+            providerId: currentProviderId,
+            providers: runtimeProviders,
+            providerExists: customProviderExists,
+          });
+          assertRuntimeOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+        }
+        let strictRecoveryTargetWindow: number | null = recoveringMissingCustomConnection
+          ? readStrictTargetWindow()
+          : null;
+        if (recoveringMissingCustomConnection) {
+          targetContextWindow = strictRecoveryTargetWindow ?? undefined;
+        }
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
           !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
-          !recoverMissingColdPiConnection;
+          !recoveringMissingCustomConnection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&
             runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection
           ? describeModelWindowGateFailure({
               contextTokensKnown, verifiedCurrentWindow, targetContextWindow, runtimeAgentKind,
               model, targetRouteProviderId, rebuildLiveOrcaWorker, piPreview, allowRuntimeTargetWindow,
-              missingCurrentColdPiConnection: recoverMissingColdPiConnection,
+              missingCurrentColdPiConnection: recoveringMissingCustomConnection,
             })
           : null;
         if (windowGateFailure) {
@@ -1317,18 +1442,38 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             : 'Switch back to the previous model or switch models on the computer running this task.';
           throwIpcError('PRECONDITION_FAILED', `${message}. ${recoveryGuidance}`);
         }
+        const shrinkingWithUnknownUsage = runtimeRouteChanged && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 &&
+          contextTokens <= 0 && !modelSwitchPreservesContextWindow(
+            budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow,
+          );
+        let rebuildFreshSwitchHandoff = false;
+        if (shrinkingWithUnknownUsage && verifiedTargetWindow && !runtimeStatus.remoteHostId &&
+            !runtimeStatus.agentDeviceId && !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead)) {
+          rebuildFreshSwitchHandoff = await hasFreshPendingHandoff(
+            sessionId,
+            runtimeStatus.agentKind,
+            Math.max(runtimeStatus.lastTurnEndedAt ?? 0, runtimeStatus.clearedAt ?? 0),
+          );
+          assertRuntimeOwnerCurrent();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+        }
+        const inTurn = isSessionInTurn(sessionId);
+        verifiedScheduledPiRefresh = followingLocalPiRoute && !runtimeRouteChanged && !inTurn &&
+          piPreview?.action === 'hot' && piPreview.windowVerified &&
+          modelSwitchPreservesContextWindow(verifiedCurrentWindow, piPreview.targetContextWindow) &&
+          modelSwitchPreservesContextWindow(verifiedCurrentWindow, verifiedTargetWindow);
         const modelSwitchPlan = planUserRuntimeModelSwitch({
           agentKind: runtimeAgentKind ?? 'claude-code',
           model,
           providerId: targetRouteProviderId ?? null,
           currentFastMode: getSessionFastMode(sessionId),
           gate: {
-            inTurn: isSessionInTurn(sessionId),
+            inTurn,
             isRemote: !!runtimeStatus.remoteHostId || modelSelectionOrigin === 'scoped' ||
               (!ownerWindowRebuild && !internalOptions.applyingUserSelectionOnSend && isDeviceLinkInvoke()),
             agentKind: runtimeAgentKind,
-            runtimeRouteChanged: runtimeRouteChanged || piConfigurationRefresh,
-            verifiedTargetWindow,
+            runtimeRouteChanged: runtimeRouteChanged || (piConfigurationRefresh && !verifiedScheduledPiRefresh),
+            verifiedTargetWindow: recoveringMissingCustomConnection ? strictRecoveryTargetWindow : verifiedTargetWindow,
             verifiedCurrentWindow,
             contextTokensKnown,
             contextTokens,
@@ -1338,13 +1483,58 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         if (modelSwitchPlan.outcome === 'defer') {
           return deferLockedSelection();
         }
-        let forceMissingColdPiConnectionRebuild = false;
-        if (runtimeRouteChanged && runtimeStatus.sdkSessionId && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 && contextTokens <= 0 &&
-            !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow)) {
-          if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
-              (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
+        const zeroUsageWindowUnverified =
+          runtimeRouteChanged &&
+          !!runtimeStatus.sdkSessionId &&
+          (runtimeStatus.lastTurnEndedAt ?? 0) > 0 &&
+          contextTokens <= 0 &&
+          !modelSwitchPreservesContextWindow(budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow);
+        if (
+          !recoveringMissingCustomConnection &&
+          canRecoverMissingCustomConnection &&
+          runtimeAgentKind !== 'pi' &&
+          zeroUsageWindowUnverified
+        ) {
+          recoveringMissingCustomConnection = await isMissingSavedCustomProvider({
+            providerId: currentProviderId,
+            providers: runtimeProviders,
+            providerExists: customProviderExists,
+          });
+          assertRuntimeOwnerCurrent();
+          assertSharedTaskCurrent.admit();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+          if (recoveringMissingCustomConnection) {
+            strictRecoveryTargetWindow = readStrictTargetWindow();
+            targetContextWindow = strictRecoveryTargetWindow ?? undefined;
+          }
+        }
+        const hasVerifiedTargetWindow =
+          typeof strictRecoveryTargetWindow === 'number' && strictRecoveryTargetWindow > 0;
+        if (
+          recoveringMissingCustomConnection &&
+          !hasVerifiedTargetWindow &&
+          (modelWindowContextNeedsProtection || zeroUsageWindowUnverified)
+        ) {
+          const detailPrefix = missingCurrentColdPiConnection
+            ? `${missingCurrentColdPiConnection.detail}; `
+            : '';
+          throwIpcError(
+            'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
+            `${detailPrefix}target model has no verified context window. Choose a model with a known window, or configure its window and select it again.`,
+          );
+        }
+        let forceMissingCustomConnectionRebuild = false;
+        let recoveredPiUsageRequiresRebuild = false;
+        if (zeroUsageWindowUnverified && !rebuildFreshSwitchHandoff) {
+          const canProbePiLiveUsage =
+            internalOptions.applyingUserSelectionOnSend === true ||
+            internalOptions.source === 'fallback' ||
+            internalOptions.configStaged === true;
+          if (runtimeAgentKind === 'pi' && canProbePiLiveUsage &&
+              (piPreview?.action === 'hot' || piPreview?.action === 'refresh' ||
+                (piPreview?.action === 'rebuild' && internalOptions.source === 'user')) &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
-              contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
+              contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
             const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
@@ -1354,25 +1544,20 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
-                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
-              verifiedPiContextTokens = usage.totalTokens;
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
+                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) {
+              if (shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
+                verifiedPiContextTokens = usage.totalTokens;
+              } else if (internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true) {
+                recoveredPiUsageRequiresRebuild = true;
+              }
             }
           }
-          if (verifiedPiContextTokens === undefined) {
-            if (recoverMissingColdPiConnection && typeof targetContextWindow === 'number' && targetContextWindow > 0 &&
-                (localWindowRebuild || ownerWindowRebuild)) {
-              forceMissingColdPiConnectionRebuild = true;
-            } else if (recoverMissingColdPiConnection && missingCurrentColdPiConnection && !targetContextWindow) {
-              throwIpcError(
-                'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
-                `${missingCurrentColdPiConnection.detail}; target model has no verified context window. Choose a model with a known window, or configure its window and select it again.`,
-              );
+          if (verifiedPiContextTokens === undefined && !recoveredPiUsageRequiresRebuild) {
+            if (recoveringMissingCustomConnection && hasVerifiedTargetWindow) {
+              forceMissingCustomConnectionRebuild = true;
             } else {
-              throwContextUsageUnknownError(
-                localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
-                'current context usage is unknown and the target window cannot be verified to retain it',
-              );
+              rejectUnknownUsage('current context usage is unknown and the target window cannot be verified to retain it');
             }
           }
         }
@@ -1384,7 +1569,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (
           !ownerPiFinalWindow &&
-          (!modelSwitchPlan.skipRebuild || forceMissingColdPiConnectionRebuild) &&
+          (rebuildFreshSwitchHandoff || !modelSwitchPlan.skipRebuild || forceMissingCustomConnectionRebuild || recoveredPiUsageRequiresRebuild) &&
           typeof targetContextWindow === 'number' &&
           targetContextWindow > 0
         ) {
@@ -1400,19 +1585,22 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             preparation = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
               contextWindow: targetContextWindow!,
-              verifiedHandoffWindow: runtimeAgentKind ? resolveWindowForRoute(
+              verifiedHandoffWindow: resolveWindowForRoute(
                 runtimeAgentKind, model, targetRouteProviderId, 'required',
-              ) : null,
+              ),
               nextInputChars: internalOptions.nextInputChars,
               recheckTargetPressure: true,
+              ...(rebuildFreshSwitchHandoff ? { rebuildFreshSwitchHandoff: true } : {}),
               confirmedTargetPressure:
                 (internalOptions.source === 'user' &&
                   (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||
                 (modelSelectionOrigin === undefined && !isDeviceLinkInvoke() && confirmedContextWindow === targetContextWindow),
-              ...(recoverMissingColdPiConnection ? {
-                allowPersistedColdPiHandoff: true,
-                ...(forceMissingColdPiConnectionRebuild ? { forceRebuildWhenUsageUnknown: true } : {}),
-              } : {}),
+              ...(recoveringMissingCustomConnection && runtimeAgentKind === 'pi' && !liveSessionBeforeRouteChange
+                ? { allowPersistedColdPiHandoff: true }
+                : {}),
+              ...(forceMissingCustomConnectionRebuild
+                ? { forceRebuildWhenUsageUnknown: true }
+                : {}),
               onConfirmationRequired: (contextTokens) => {
                 confirmationContextTokens = contextTokens;
               },
@@ -1452,10 +1640,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               );
             }
             if (!confirmationContextTokens || confirmationContextTokens <= 0) {
-              throwContextUsageUnknownError(
-                localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
-                'verified model-window confirmation usage is unavailable',
-              );
+              rejectUnknownUsage('verified model-window confirmation usage is unavailable');
             }
             return {
               deferred: false,
@@ -1463,6 +1648,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               contextWindowConfirmationRequired: targetContextWindow,
               contextTokensForConfirmation: confirmationContextTokens,
             };
+          }
+          if (preparation === 'not-needed' && recoveredPiUsageRequiresRebuild) {
+            rejectUnknownUsage('recovered Pi usage requires a model-window handoff before switching');
           }
           if (preparation === 'busy') {
             return deferLockedSelection();
@@ -1721,9 +1909,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               assertSessionCloseSupported: (piTargetWindow) => {
-                if (verifiedPiContextTokens !== undefined) {
-                  throwContextUsageUnknownError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
-                    'Pi cannot verify the replacement window before retiring the current runtime');
+                if (verifiedPiContextTokens !== undefined || verifiedScheduledPiRefresh) {
+                  rejectUnknownUsage('Pi cannot verify the replacement window before retiring the current runtime');
                 }
                 if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
                 const usage = liveSessionBeforeRouteChange?.getUsageSnapshot?.();
@@ -1832,8 +2019,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               !shouldSkipColdPiWindowRehydration({ contextTokens: verifiedPiContextTokens, targetContextWindow: finalPiWindow }))) {
             await closeRejectedPiRuntime('final context window could not be verified to retain the current context');
             if (finalPiWindow !== undefined) {
-              throwContextUsageUnknownError(localModelWindowSwitchErrorCode('MODEL_CONTEXT_USAGE_UNKNOWN'),
-                'the final Pi window cannot safely retain the current context');
+              rejectUnknownUsage('the final Pi window cannot safely retain the current context');
             }
             throwIpcError(
               localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
@@ -1951,11 +2137,21 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           }
         }
         if (result.status === 'deferred' && internalOptions.modelChoiceCommit) return response;
+        const appliedToolModelChoice = result.status === 'applied' && internalOptions.source === 'agent' &&
+          routeExplicit && (runtimeAgentKind === 'claude-code' || runtimeAgentKind === 'codex') &&
+          !runtimeStatus.remoteHostId &&
+          currentProviderId === targetRouteProviderId && runtimeStatus.model !== model &&
+          isExplicitAgentSwitchIntent({
+            runtimeSource: internalOptions.source,
+            configStaged: internalOptions.configStaged,
+            routeChangeAttribution: internalOptions.routeChangeAttribution,
+          });
         let persistedRoute = result.persistedRoute === true;
         if (
           !persistedRoute &&
           (modelWindowRebuilt ||
             (runtimeAgentKind === 'pi' && (runtimeRouteChanged || piConfigurationRefresh)) ||
+            appliedToolModelChoice ||
             internalOptions.persistRenamedSessionModel === true ||
             internalOptions.persistRoute === true ||
             (internalOptions.source === 'user' && (isDeviceLinkInvoke() || atomicSelection)))

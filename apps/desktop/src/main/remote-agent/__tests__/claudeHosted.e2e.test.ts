@@ -268,7 +268,7 @@ describe.skipIf(!available)('remote agent with a real Claude Code', () => {
       fs.writeFileSync(path.join(project, '.env.production'), 'INVALID_FIXTURE=second');
     }
     const agent = new ClaudeCodeAgent(claudeDeps(route?.endpoint));
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: (kind) => kind === 'claude-code',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
@@ -1025,7 +1025,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       }
     };
     const makeHost = (provider: string, relay?: RemoteAgentGroupRelayDeps, label = provider, authorize?: (controller: string) => boolean) =>
-      createRemoteAgentHost({ runsRoot: path.join(caseRoot, `host-${label}`),
+      createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,  runsRoot: path.join(caseRoot, `host-${label}`),
       relaySwitchLog: captureSwitchLog,
       log: { info(message, fields) {
         if (label !== provider && message === 'remote agent run opened' && typeof fields?.runId === 'string') {
@@ -1041,7 +1041,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
       bindGuestProviderRoute: async () => ({ routeToken: 'fixture-guest-route', modelIds: [MODEL], release() {} }),
       captureOwner: activeOwnerScopeKey, isOwnerCurrent: owner => owner === activeOwnerScopeKey(),
       canSwitchLocalAccount: input => canSwitchHostedSubscriptionAccount(input.providerId, input.hostSessionId, input.model),
-      groupRelay: relay ?? createProviderGroupGuestRelay({ readGroup: () => null, scope: () => ({ router, externalLoad, isCurrent: () => true }),
+      groupRelay: relay ?? createProviderGroupGuestRelay({ readLocalReservePercent: () => 0,  readGroup: () => null, scope: () => ({ router, externalLoad, isCurrent: () => true }),
         connect: () => { throw new Error('Fixture has no remote member'); }, now: Date.now, log: { warn() {} } }),
     });
     const otherHost = orcaInput || relayQuota || relayCold ? makeHost(donor, undefined, 'executor') : undefined;
@@ -1822,7 +1822,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           try {
             if (reviewSetting === 'permission') {
               await commitSessionPermissionModeWith({
-                ...ports, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {},
+                ...ports, broadcastSessionPatched() {}, syncBotLinkedLanePermissions: async () => {}, onBotPermissionChanged() {},
               }, task, 'default');
             } else {
               await createSetSessionPlanMode({
@@ -2570,6 +2570,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             shouldApplyExclusiveProviderRerouteLive: () => false,
             terminalErrorText,
             remotePiNotFoundHint: vi.fn(),
+            describeAgentDevice: () => null,
             createMessage: vi.fn(), rewindPersistedUserMessageAfterClear: vi.fn(),
             getLocalCodexRuntime: sessionId => getSessionRuntimeStartOverride(sessionId, 'codex'),
             getSessionRowSnapshot, getSessionFsSnapshot: async () => ({ ...modes, planModeEnabled, workingDir: project, remoteHostId: null }),

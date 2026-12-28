@@ -4,6 +4,13 @@ import { readFileSync } from 'node:fs';
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
 
 describe('plugin review wire v1', () => {
+  it('marks a list entry only when the server explicitly identifies it as mine', () => {
+    const item = fixture.page.items[0];
+    const mine = { ...item, isMine: true };
+    const items = [item, mine, { ...item, isMine: 'true' }];
+    expect(parsePluginReviewsPage({ ...fixture.page, items }).items).toEqual([item, mine, item]);
+    expect(parsePluginReviewsPage({ ...fixture.page, items, textCount: 2 })).toMatchObject({ items: [item, mine, item], textCount: 2 });
+  });
   it('reads absent, star-only, replacement and withdrawal snapshots', () => {
     expect(parseMyPluginReview(fixture.unrated).review).toBeNull();
     expect(parsePluginReviewsPage(fixture.page).items[0].text).toBe('');

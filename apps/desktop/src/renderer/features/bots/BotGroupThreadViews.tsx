@@ -273,8 +273,9 @@ export function botGroupThreadShareLabel(share: BotGroupThreadShareView, t: (key
   return share.sharedByAuthor ? t(key('alsoSent')) : t(key('sharedReplyFrom'), { name: share.authorName });
 }
 
-export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, corner, resolveInlineAttachment, onOpenInlineAttachment }: {
+export function BotGroupThreadShareQuote({ share, members, attachments, onOpenThread, inset = false, richScope, sidebarSessionId, corner, resolveInlineAttachment, onOpenInlineAttachment }: {
   richScope?: string;
+  sidebarSessionId?: string;
   corner?: ReactNode;
   share: BotGroupThreadShareView; members: readonly BotGroupMemberView[]; attachments: ReactNode;
   onOpenThread?: () => void;
@@ -307,6 +308,7 @@ export function BotGroupThreadShareQuote({ share, members, attachments, onOpenTh
               {body ? <SessionQuickSendProvider value={null}>
                 <div data-selection-quote-body="" data-selection-quote-author={share.authorName || undefined}>
                 <MarkdownRenderer workingDir="" content={body} allowPrivilegedLinks={false}
+                  currentSessionId={sidebarSessionId}
                   resolveInlineAttachment={resolveInlineAttachment}
                   onOpenInlineAttachment={onOpenInlineAttachment}
                   preserveGroupMessageLines={share.authorKind === 'user'}

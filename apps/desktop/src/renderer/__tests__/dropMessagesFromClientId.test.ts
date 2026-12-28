@@ -48,7 +48,9 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { readUserMessageEditDraft, writeUserMessageEditDraft } from '@/lib/userMessageEditDrafts';
 
 let messageCreatedHandler: ((payload: unknown) => void) | null = null;
 let messageDeletedHandler: ((payload: unknown) => void) | null = null;
@@ -231,5 +233,32 @@ describe('makerChatStore.dropMessagesFromClientId', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it.each<[string, (sessionId: string) => void]>([
+    ['删除', (sessionId) => messageDeletedHandler?.({ sessionId, clientId: 'u2' })],
+    ['回退', (sessionId) => makerChatStore.dropMessagesFromClientId(sessionId, 'u2')],
+  ])('%s目标消息时只清理该消息的未提交修改', (_label, remove) => {
+    const sid = `edit-draft-${Math.random().toString(36).slice(2, 8)}`;
+    seedConversation(sid);
+    writeUserMessageEditDraft(sid, 'u1', 'keep', getDataOwnerGeneration());
+    writeUserMessageEditDraft(sid, 'u2', 'remove', getDataOwnerGeneration());
+
+    remove(sid);
+
+    expect(readUserMessageEditDraft(sid, 'u1')).toBe('keep');
+    expect(readUserMessageEditDraft(sid, 'u2')).toBeUndefined();
+  });
+
+  it('清除任务时只清理该任务的未提交修改', () => {
+    const sid = `edit-draft-${Math.random().toString(36).slice(2, 8)}`;
+    const otherSid = `${sid}-other`;
+    writeUserMessageEditDraft(sid, 'u1', 'remove', getDataOwnerGeneration());
+    writeUserMessageEditDraft(otherSid, 'u1', 'keep', getDataOwnerGeneration());
+
+    makerChatStore.purgeSession(sid);
+
+    expect(readUserMessageEditDraft(sid, 'u1')).toBeUndefined();
+    expect(readUserMessageEditDraft(otherSid, 'u1')).toBe('keep');
   });
 });

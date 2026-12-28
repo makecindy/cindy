@@ -163,6 +163,17 @@ describe('the Host reviews as the desktop reviews', () => {
     expect(requests.some(r => r.model === 'deepseek/deepseek-v4-flash')).toBe(true);
   });
 
+  it('retries a rejected single auxiliary decision on both launchers', async () => {
+    setChain(['litellm-deepseek-v4-flash']);
+    answer = body => body?.model === 'cindy/auto-review' ? { status: 403 } : {
+      status: 200,
+      content: recorded.filter(r => r.model === body?.model).length === 1 ? 'invalid' : '{"verdict":"block","reason":"fixture"}',
+    };
+    const { result, requests } = await both(side => side.auto(request()));
+    expect(result).toMatchObject({ verdict: 'block' });
+    expect(requests.filter(r => r.model === 'deepseek/deepseek-v4-flash')).toHaveLength(2);
+  });
+
   it('tool-loop review over the automatic chain', async () => {
     setChain(null); answer = () => ({ status: 200, content: 'STOP' });
     const { result, requests } = await both(loop);

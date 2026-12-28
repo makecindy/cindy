@@ -15,6 +15,7 @@ import type {
 import {
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
   AUTO_REVIEW_UNAVAILABLE_CODE,
+  getAutoReviewDelegateHardCeilingMs,
   type AutoReviewRequest,
 } from '../../shared/auto-review-decision.js';
 import type { PermissionMode } from '../../../types/common.js';
@@ -28,6 +29,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: sdkMock.query,
 }));
 
+import { createAsyncQueue } from '../../shared/async-queue.js';
 import { ClaudeCodeAgent } from '../index.js';
 
 it.each(['ask', 'auto', 'bypassPermissions'] as const)(
@@ -66,6 +68,7 @@ function noopLogger(): Logger {
 }
 
 function createDeps(options: {
+  logger?: Logger;
   authSource?: 'oauth' | 'api-key';
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   mcpProviderNames?: readonly string[];
@@ -81,7 +84,7 @@ function createDeps(options: {
     auth,
     runtimeConfig: {},
     binaryPath: process.execPath,
-    logger: noopLogger(),
+    logger: options.logger ?? noopLogger(),
     mcpProviders: (options.mcpProviderNames ?? []).map((name) => ({
       name,
       toClaudeSdkConfig: () => ({ type: 'stdio', command: 'true' }),
@@ -97,8 +100,11 @@ function createFakeQuery(
   rejectPermissionModeChange = false,
 ) {
   let initEmitted = false;
+  const messages = createAsyncQueue<unknown>();
   return {
+    emit: messages.push,
     [Symbol.asyncIterator]() {
+      const iterator = messages[Symbol.asyncIterator]();
       return {
         next: () => {
           if (!initEmitted && initMcpServerNames.length > 0) {
@@ -113,7 +119,7 @@ function createFakeQuery(
               },
             });
           }
-          return new Promise<IteratorResult<unknown>>(() => {});
+          return iterator.next();
         },
       };
     },
@@ -134,7 +140,7 @@ function createFakeQuery(
 type CanUseToolFn = (
   toolName: string,
   input: Record<string, unknown>,
-  options: { toolUseID: string; suggestions?: unknown[] },
+  options: { toolUseID: string; suggestions?: unknown[]; blockedPath?: string; description?: string },
 ) => Promise<{
   behavior: 'allow' | 'deny';
   message?: string;
@@ -150,6 +156,7 @@ async function makeTempDir(): Promise<string> {
 async function startSession(
   permissionMode: PermissionMode,
   options: {
+    logger?: Logger;
     providerId?: string;
     deviceHosted?: DeviceHostedSession;
     authSource?: 'oauth' | 'api-key';
@@ -182,6 +189,7 @@ async function startSession(
     reason: 'reviewed',
   }));
   const agent = new ClaudeCodeAgent(createDeps({
+    logger: options.logger,
     authSource: options.authSource,
     reviewAutoPermissionAction,
     mcpProviderNames: options.mcpProviderNames,
@@ -793,6 +801,111 @@ describe('Auto-review wiring: safe builtin tools auto-approve silently', () => {
   });
 });
 
+const canLink = await (async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-read-link-probe-'));
+  try {
+    await fs.symlink('target.txt', path.join(dir, 'link.txt'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+})();
+
+describe.skipIf(!canLink)('Auto-review wiring: reads are judged by their actual location', () => {
+  async function linkedWorkspace(options: Parameters<typeof startSession>[1] = {}, mode: PermissionMode = 'auto') {
+    const outsideFile = path.join(await fs.realpath(await makeTempDir()), 'outside.txt');
+    await fs.writeFile(outsideFile, 'outside');
+    const session = await startSession(mode, options);
+    await fs.writeFile(path.join(session.workingDir, 'inside.txt'), 'inside');
+    await fs.symlink('inside.txt', path.join(session.workingDir, 'inside-link.txt'));
+    await fs.symlink(outsideFile, path.join(session.workingDir, 'outside-link.txt'));
+    return { ...session, outsideFile, link: path.join(session.workingDir, 'outside-link.txt') };
+  }
+
+  it('reviews a linked Read with its actual path and executes that path', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, outsideFile, link } = await linkedWorkspace();
+    await expect(canUseTool('Read', { file_path: link, limit: 5 }, { toolUseID: 'read', blockedPath: outsideFile }))
+      .resolves.toEqual({ behavior: 'allow', updatedInput: { file_path: outsideFile, limit: 5 } });
+    expect(reviewedRequest(reviewAutoPermissionAction).action).toMatchObject({
+      kind: 'read', path: link, linkedReads: [{ path: link, resolvedPath: outsideFile }],
+    });
+    await handle.close();
+  });
+
+  it('resolves the actual path locally when the SDK does not supply one', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, outsideFile, link } = await linkedWorkspace({ reviewVerdict: 'block' });
+    await expect(canUseTool('Read', { file_path: link }, { toolUseID: 'read' })).resolves.toMatchObject({ behavior: 'deny' });
+    await expect(canUseTool('Bash', { command: 'cat outside-link.txt' }, { toolUseID: 'bash' })).resolves.toMatchObject({ behavior: 'deny' });
+    expect(reviewedRequest(reviewAutoPermissionAction, 1).action).toMatchObject({
+      kind: 'exec', linkedReads: [{ path: 'outside-link.txt', resolvedPath: outsideFile }],
+    });
+    await handle.close();
+  });
+
+  it('keeps the requested path when the actual location was only inferred locally', async () => {
+    const { handle, canUseTool, seen, outsideFile, link } = await linkedWorkspace({ reviewVerdict: 'ask' });
+    await canUseTool('Read', { file_path: link }, { toolUseID: 'read' });
+    expect(permissionRequests(seen)[0]).toMatchObject({
+      input: { file_path: link }, description: `${link} \u2192 ${outsideFile}`,
+    });
+    await handle.close();
+  });
+
+  it('keeps the Grep search root when the reported location belongs to its glob', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, workingDir } = await linkedWorkspace();
+    const target = path.join(await fs.realpath(await makeTempDir()), '.env');
+    await fs.writeFile(target, 'fixture');
+    await fs.symlink(target, path.join(workingDir, '.env'));
+    const input = { pattern: 'x', path: path.join(workingDir, 'src'), glob: '.env' };
+    for (const blockedPath of [undefined, target]) {
+      await expect(canUseTool('Grep', input, { toolUseID: 'grep', blockedPath })).resolves.toEqual({ behavior: 'allow', updatedInput: input });
+    }
+    expect(reviewedRequest(reviewAutoPermissionAction).action).toMatchObject({ linkedReads: [{ path: '.env', resolvedPath: target }] });
+    await fs.rm(path.join(workingDir, '.env'));
+    const next = path.join(path.dirname(target), 'next.env');
+    await fs.symlink(next, path.join(workingDir, '.env'));
+    await canUseTool('Grep', input, { toolUseID: 'grep-again' });
+    expect(reviewedRequest(reviewAutoPermissionAction, 1).action).toMatchObject({ linkedReads: [{ resolvedPath: next }] });
+    await handle.close();
+  });
+
+  it('keeps ordinary files and links that stay in the workspace silent', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, seen, workingDir } = await linkedWorkspace();
+    for (const name of ['inside.txt', 'inside-link.txt']) {
+      const input = { file_path: path.join(workingDir, name) };
+      await expect(canUseTool('Read', input, { toolUseID: name })).resolves.toEqual({ behavior: 'allow', updatedInput: input });
+      await expect(canUseTool('Bash', { command: `cat ${name}` }, { toolUseID: `cat-${name}` })).resolves.toMatchObject({ behavior: 'allow' });
+    }
+    expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
+    expect(permissionRequests(seen)).toHaveLength(0);
+    await handle.close();
+  });
+
+  it.each(['auto', 'ask'] as const)('shows the actual path on the confirmation card in %s', async (mode) => {
+    const { handle, canUseTool, seen, outsideFile, link } = await linkedWorkspace({ reviewVerdict: 'ask' }, mode);
+    await canUseTool('Read', { file_path: link }, { toolUseID: 'read', blockedPath: outsideFile, description: 'outside-link.txt' });
+    await canUseTool('Bash', { command: 'cat outside-link.txt' }, { toolUseID: 'bash', blockedPath: outsideFile, description: 'Show file' });
+    const [readCard, bashCard] = permissionRequests(seen);
+    expect(readCard).toMatchObject({ input: { file_path: outsideFile }, description: 'outside-link.txt' });
+    expect(bashCard).toMatchObject({
+      input: { command: 'cat outside-link.txt' }, description: `Show file\noutside-link.txt \u2192 ${outsideFile}`,
+    });
+    await handle.close();
+  });
+
+  it('still shows the actual path when the reviewer is unavailable', async () => {
+    const { handle, canUseTool, seen, outsideFile } = await linkedWorkspace({ reviewer: async () => { throw new Error('offline'); } });
+    await canUseTool('Bash', { command: 'cat outside-link.txt' }, { toolUseID: 'bash' });
+    const location = `outside-link.txt \u2192 ${outsideFile}`;
+    const [card] = permissionRequests(seen);
+    expect(card?.description?.startsWith(`${location}\n\n`)).toBe(true);
+    expect(card?.metadata).toMatchObject({ autoReviewUnavailable: true, imSourceDescription: location });
+    await handle.close();
+  });
+});
+
 describe('Auto-review wiring: lightweight reviewer controls gray actions', () => {
 
   it.each(['allow', 'ask'] as const)('invalidates old %s when identical text refers to a new attachment', async (verdict) => {
@@ -810,7 +923,11 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();
@@ -860,7 +977,9 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     const reviewer = vi.fn(() => new Promise<{ verdict: 'allow'; reason: string }>((resolve) => {
       resolveReview = resolve;
     }));
-    const { handle, canUseTool, seen } = await startSession('auto', { reviewer });
+    const logger = { ...noopLogger(), debug: vi.fn() };
+    logger.child = () => logger;
+    const { handle, canUseTool, seen } = await startSession('auto', { reviewer, logger });
 
     const pending = canUseTool('Write', { file_path: '/tmp/late-mode.conf' }, { toolUseID: 'late-ask' });
     await vi.waitFor(() => expect(reviewer).toHaveBeenCalledOnce());
@@ -869,6 +988,12 @@ describe('Auto-review wiring: lightweight reviewer controls gray actions', () =>
     await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
     expect(permissionRequests(seen)).toHaveLength(1);
     expect(permissionRequests(seen)[0]?.suggestions).toBeUndefined();
+    expect(logger.debug).toHaveBeenCalledWith('Claude tool approval', expect.objectContaining({
+      stage: 'review', modeBeforeReview: 'auto', modeAfterReview: 'ask', modeChanged: true,
+    }));
+    expect(logger.debug).toHaveBeenCalledWith('Claude tool approval', expect.objectContaining({
+      stage: 'handoff', reasonCategory: 'mode_changed',
+    }));
 
     let resolveFull: ((value: { verdict: 'allow'; reason: string }) => void) | undefined;
     const fullReviewer = vi.fn(() => new Promise<{ verdict: 'allow'; reason: string }>((resolve) => {
@@ -1337,4 +1462,500 @@ node --test .tests/cindy-contacts.test.mjs` };
     expect(seen).toEqual([]);
     expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
   } finally { await handle.close(); }
+});
+
+it('correlates repeated full-access and reviewed commands without logging approval inputs', async () => {
+  const logger = { ...noopLogger(), debug: vi.fn() };
+  logger.child = () => logger;
+  const { handle, canUseTool, seen, fakeQuery } = await startSession('bypassPermissions', {
+    logger,
+    reviewer: vi.fn()
+      .mockResolvedValue({ verdict: 'ask', reason: 'private-review-reason' }),
+  });
+  try {
+    const input = { command: 'wc -l private-file.txt', description: 'private-description' };
+    for (const id of ['private-owner-1', 'private-owner-2']) {
+      expect((await canUseTool('Bash', input, { toolUseID: id })).behavior).toBe('allow');
+    }
+    expect(seen).toHaveLength(0);
+    await handle.setPermissionMode!('auto');
+    await handle.send({ type: 'user', content: 'Count lines' }, {
+      turnPermissionPolicy: {
+        origin: { kind: 'im', channel: 'telegram' },
+        autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+        confirmationSurface: 'desktop',
+        forceConfirmToolCall: () => true,
+      },
+    });
+    expect((await canUseTool('Bash', input, { toolUseID: 'private-guest-1' })).behavior).toBe('allow');
+    expect((await canUseTool('Bash', input, { toolUseID: 'private-guest-2' })).behavior).toBe('allow');
+    expect(seen).toHaveLength(2);
+
+    const readRecords = () => logger.debug.mock.calls
+      .filter(([event]) => event === 'Claude tool approval')
+      .map(([, data]) => data);
+    const records = readRecords();
+    const calls = records.filter(record => record.stage === 'decision');
+    expect(calls.map(record => [record.mode, record.authority, record.outcome])).toEqual([
+      ['bypassPermissions', 'owner', 'allow'], ['bypassPermissions', 'owner', 'allow'],
+      ['auto', 'guest', 'allow'], ['auto', 'guest', 'allow'],
+    ]);
+    expect(new Set(calls.map(record => record.toolUseId)).size).toBe(4);
+    expect(records.filter(record => record.stage === 'review').map(record => record.outcome)).toEqual(['ask', 'ask']);
+    for (const call of calls.slice(2)) {
+      const linked = records.filter(record => record.toolUseId === call.toolUseId);
+      expect(linked.map(record => record.stage)).toEqual(['review', 'handoff', 'approval', 'decision']);
+      expect(linked[1].requestId).toBe(linked[2].requestId);
+    }
+    expect(JSON.stringify(records)).not.toMatch(/private-|wc -l|session-auto-review/);
+    expect(records.some(record => record.stage === 'execution')).toBe(false);
+    fakeQuery.emit({
+      type: 'user',
+      message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'private-guest-1', content: 'private-output' },
+        { type: 'tool_result', tool_use_id: 'private-guest-2', content: 'private-error', is_error: true },
+        { type: 'tool_result', tool_use_id: 'private-unapproved', content: 'private-denial', is_error: true },
+      ] },
+    });
+    await vi.waitFor(() => expect(readRecords().filter(record => record.stage === 'execution')).toEqual([
+      { stage: 'execution', toolUseId: calls[2].toolUseId, outcome: 'success' },
+      { stage: 'execution', toolUseId: calls[3].toolUseId, outcome: 'failure' },
+    ]));
+    expect(JSON.stringify(readRecords())).not.toMatch(/private-|wc -l|session-auto-review/);
+  } finally {
+    await handle.close();
+  }
+});
+
+
+it('records an unavailable review after the delegate deadline without recording execution', async () => {
+  const logger = { ...noopLogger(), debug: vi.fn() };
+  logger.child = () => logger;
+  let markReviewStarted!: () => void;
+  const reviewStarted = new Promise<void>(resolve => { markReviewStarted = resolve; });
+  const { handle, canUseTool } = await startSession('auto', {
+    logger,
+    reviewer: () => {
+      markReviewStarted();
+      return new Promise(() => {});
+    },
+    interactionResolver: async () => ({ kind: 'permission', behavior: 'deny', reason: 'private-denial' }),
+  });
+  vi.useFakeTimers();
+  try {
+    const pending = canUseTool('Bash', { command: 'npm install private-module' }, { toolUseID: 'private-timeout' });
+    await reviewStarted;
+    await vi.advanceTimersByTimeAsync(getAutoReviewDelegateHardCeilingMs());
+    expect((await pending).behavior).toBe('deny');
+    const records = logger.debug.mock.calls
+      .filter(([event]) => event === 'Claude tool approval')
+      .map(([, data]) => data);
+    expect(records.map(record => record.stage)).toEqual(['review', 'handoff', 'approval', 'decision']);
+    expect(records[0]).toMatchObject({ outcome: 'unavailable', reasonCategory: 'reviewer_unavailable', modeChanged: false });
+    expect(records[2]).toMatchObject({ outcome: 'deny', requestId: records[1].requestId });
+    expect(new Set(records.map(record => record.toolUseId)).size).toBe(1);
+    expect(JSON.stringify(records)).not.toMatch(/private-|npm install/);
+  } finally {
+    vi.useRealTimers();
+    await handle.close();
+  }
+});
+
+describe('Auto-review while Plan is armed for the next message', () => {
+  const channelTurn = {
+    turnPermissionPolicy: {
+      origin: { kind: 'im' as const, channel: 'telegram' as const, taskId: 'group-turn' },
+      confirmationSurface: 'channel' as const,
+      forceConfirmToolCall: () => false,
+    },
+  };
+
+  it('moves the running native Auto turn to Ask at once', async () => {
+    const { handle, fakeQuery, queryPermissionMode } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    expect(queryPermissionMode).toBe('auto');
+    await handle.send({ type: 'user', content: 'Inspect the project.' });
+    await handle.setPlanMode!(true);
+    await handle.setPermissionMode!('ask');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default']]);
+    await handle.close();
+  });
+
+  it('keeps routing the running channel turn to Cindy', async () => {
+    const { handle, preToolUse } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    await handle.send({ type: 'user', content: 'group request' }, channelTurn);
+    await handle.setPlanMode!(true);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    await handle.send({ type: 'user', content: 'plan it' }, channelTurn);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual([]);
+    await handle.close();
+  });
+
+  it('routes a channel turn to Cindy when Claude did not enter Plan', async () => {
+    const { handle, preToolUse, fakeQuery } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'plan it' }, { ...channelTurn, planMode: true });
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    await handle.close();
+  });
+
+  it('stays in an active plan when a model switch changes the Auto reviewer', async () => {
+    const { handle, fakeQuery } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    await handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    expect(handle.getAutoReviewOwner?.()).toBe('native');
+    await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan']]);
+    await handle.close();
+  });
+});
+
+describe('mode changes while Claude is entering Plan', () => {
+  const native = { providerId: 'anthropic', authSource: 'oauth' as const };
+  function holdPlanSwitch(fakeQuery: ReturnType<typeof createFakeQuery>) {
+    let succeed!: () => void;
+    let fail!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      succeed = resolve;
+      fail = () => reject(new Error('plan switch rejected'));
+    }));
+    return { succeed: () => succeed(), fail: () => fail() };
+  }
+  const moveToCindyReview = {
+    'model switch': (handle: AgentSessionHandle) => handle.setModel!('claude-opus-4-6', { providerId: 'xd' }),
+    'reviewer fallback': (handle: AgentSessionHandle) => handle.useCindyAutoReviewFallback!(),
+  };
+
+  it.each(['model switch', 'reviewer fallback'] as const)('applies a %s once entering Plan fails, before the message is sent', async (change) => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    await moveToCindyReview[change](handle);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce();
+    plan.fail();
+    await sending;
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['default']]);
+    await handle.close();
+  });
+
+  it('applies a model switch that lands while the mode is being restored', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    let restored!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { restored = resolve; }));
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    plan.fail();
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['auto']]));
+    await moveToCindyReview['model switch'](handle);
+    restored();
+    await sending;
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
+    await handle.close();
+  });
+
+  it('stays in Plan when entering succeeds after a model switch', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    await moveToCindyReview['model switch'](handle);
+    plan.succeed();
+    await sending;
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan']]);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it.each(['succeed', 'fail'] as const)('applies a model switch when Plan is cancelled before entering can %s', async (outcome) => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    await handle.setPlanMode!(false);
+    await moveToCindyReview['model switch'](handle);
+    plan[outcome]();
+    await arming;
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('default');
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('keeps Plan when it is cancelled and chosen again before the first attempt fails', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true).catch(() => undefined);
+    await handle.setPlanMode!(false);
+    await handle.setPlanMode!(true);
+    plan.fail();
+    await arming;
+    expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('plan');
+    await handle.close();
+  });
+
+  it('leaves Plan for an explicit normal message sent while entering', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true);
+    const sending = handle.send({ type: 'user', content: 'normal message' }, { planMode: false });
+    plan.succeed();
+    await Promise.all([arming, sending]);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['plan'], ['auto']]);
+    expect(handle.getPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it('asks Cindy before a tool runs while the reviewer change is waiting', async () => {
+    const { handle, fakeQuery, preToolUse } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const arming = handle.setPlanMode!(true);
+    await moveToCindyReview['model switch'](handle);
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual(['ask']);
+    plan.succeed();
+    await arming;
+    expect(await preToolUse('Bash', { command: 'npm test' })).toEqual([]);
+    await handle.close();
+  });
+
+  it('stops the Claude process when the mode cannot be restored, then rebuilds in Plan', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    await handle.setPlanMode!(true);
+    await handle.setPlanMode!(false);
+    fakeQuery.setPermissionMode.mockClear();
+    const plan = holdPlanSwitch(fakeQuery);
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('restore rejected'));
+    const arming = handle.setPlanMode!(true).catch((error: unknown) => error);
+    await moveToCindyReview['model switch'](handle);
+    plan.fail();
+    expect(await arming).toBeInstanceOf(Error);
+    expect(fakeQuery.close).toHaveBeenCalledOnce();
+
+    const next = createFakeQuery();
+    sdkMock.query.mockReturnValue(next);
+    await handle.send({ type: 'user', content: 'plan it' }, { planMode: true });
+    expect(sdkMock.query).toHaveBeenCalledTimes(2);
+    expect(next.setPermissionMode).toHaveBeenLastCalledWith('plan');
+    await handle.close();
+  });
+
+  it('does not send the message when the mode cannot be restored, and keeps Plan chosen for the retry', async () => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    await handle.send({ type: 'user', content: 'Inspect the project.' });
+    await handle.setPlanMode!(true);
+    fakeQuery.setPermissionMode
+      .mockRejectedValueOnce(new Error('plan switch rejected'))
+      .mockRejectedValueOnce(new Error('restore rejected'));
+    await expect(handle.send({ type: 'user', content: 'plan it' })).rejects.toThrow(/permission mode/i);
+    expect(fakeQuery.close).toHaveBeenCalledOnce();
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.isTurnRunning?.()).toBe(false);
+
+    const next = createFakeQuery();
+    sdkMock.query.mockReturnValue(next);
+    await handle.send({ type: 'user', content: 'plan it' });
+    expect(next.setPermissionMode).toHaveBeenLastCalledWith('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it.each(['abort', 'close'] as const)('keeps the reviewer in step after %s while entering', async (action) => {
+    const { handle, fakeQuery } = await startSession('auto', native);
+    const plan = holdPlanSwitch(fakeQuery);
+    const controller = new AbortController();
+    const sending = handle.send({ type: 'user', content: 'plan it' }, { planMode: true, signal: controller.signal })
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(fakeQuery.setPermissionMode).toHaveBeenCalledOnce());
+    await moveToCindyReview['model switch'](handle);
+    controller.abort();
+    await handle[action]();
+    plan.fail();
+    expect(await sending).toBeInstanceOf(Error);
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual(action === 'close' ? [['plan']] : [['plan'], ['default']]);
+    await handle.close();
+  });
+});
+
+it.each(['model switch', 'reviewer fallback'] as const)('confirms the mode again before the next message after a %s could not reach Claude', async (change) => {
+  for (const planMode of [false, true]) {
+    const { handle, fakeQuery } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('permission transport failed'));
+    if (change === 'model switch') await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    else await expect(handle.useCindyAutoReviewFallback!()).rejects.toThrow('permission transport failed');
+    await handle.send({ type: 'user', content: 'Next message.' }, { planMode });
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default'], [planMode ? 'plan' : 'default']]);
+    await handle.close();
+  }
+});
+
+describe('Plan selections made while a message is entering Plan', () => {
+  type FakeQuery = ReturnType<typeof createFakeQuery>;
+  const modes = (fakeQuery: FakeQuery) => (fakeQuery.setPermissionMode.mock.calls as unknown[][]).map(([mode]) => mode);
+  function hold(fakeQuery: FakeQuery) {
+    let settle!: { succeed: () => void; fail: () => void };
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settle = { succeed: resolve, fail: () => reject(new Error('mode switch rejected')) };
+    }));
+    return { succeed: () => settle.succeed(), fail: () => settle.fail() };
+  }
+  async function endTurn(handle: AgentSessionHandle, fakeQuery: FakeQuery) {
+    fakeQuery.emit({ type: 'result', subtype: 'success', result: 'ok' });
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+  }
+  async function begin(options: { armed?: boolean; running?: boolean } = {}) {
+    const { handle, fakeQuery } = await startSession('bypassPermissions');
+    const planEvents: unknown[] = [];
+    void (async () => {
+      for await (const event of handle.events()) if (event.type === 'plan_mode_changed') planEvents.push(event.data);
+    })();
+    await handle.send({ type: 'user', content: 'Inspect the project.' });
+    if (options.armed !== false) await handle.setPlanMode!(true);
+    if (!options.running) await endTurn(handle, fakeQuery);
+    const entry = hold(fakeQuery);
+    const controller = new AbortController();
+    const sending = handle.send({ type: 'user', content: 'Plan the change.' }, {
+      signal: controller.signal,
+      ...(options.armed === false ? { planMode: true } : {}),
+    });
+    void sending.catch(() => undefined);
+    await vi.waitFor(() => expect(modes(fakeQuery)).toEqual(['plan']));
+    return { handle, fakeQuery, planEvents, entry, controller, sending };
+  }
+
+  it.each([
+    { label: 'left alone', changes: [], outcome: 'succeed', armed: false, events: [{ enabled: false }] },
+    { label: 'turned off', changes: [false], outcome: 'succeed', armed: false, events: [] },
+    { label: 'chosen again', changes: [false, true], outcome: 'succeed', armed: true, events: [] },
+    { label: 'chosen again after several changes', changes: [false, true, false, true], outcome: 'succeed', armed: true, events: [] },
+    { label: 'finally turned off after several changes', changes: [false, true, false], outcome: 'succeed', armed: false, events: [] },
+    { label: 'left alone', changes: [], outcome: 'fail', armed: false, events: [{ enabled: false }] },
+    { label: 'chosen again', changes: [false, true], outcome: 'fail', armed: true, events: [] },
+  ] as const)('uses only its own selection when Plan is $label and entering can $outcome', async ({ changes, outcome, armed, events }) => {
+    const { handle, fakeQuery, planEvents, entry, sending } = await begin();
+    for (const enabled of changes) await handle.setPlanMode!(enabled);
+    entry[outcome]();
+    await sending;
+    expect(handle.getPlanMode?.()).toBe(armed);
+    await endTurn(handle, fakeQuery);
+    expect(planEvents).toEqual(events);
+    await handle.send({ type: 'user', content: 'Next message.' });
+    expect(modes(fakeQuery).at(-1)).toBe(armed ? 'plan' : 'bypassPermissions');
+    expect(handle.getExecutionPlanMode?.()).toBe(armed);
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('keeps a selection first made while an explicit plan message is entering Plan', async () => {
+    const { handle, fakeQuery, planEvents, entry, sending } = await begin({ armed: false });
+    await handle.setPlanMode!(true);
+    entry.succeed();
+    await sending;
+    await endTurn(handle, fakeQuery);
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(planEvents).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan the next step.' });
+    expect(modes(fakeQuery)).toEqual(['plan']);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it.each(['succeed', 'fail'] as const)('keeps the selection when the message is cancelled before entering can %s', async (outcome) => {
+    const { handle, fakeQuery, planEvents, entry, controller, sending } = await begin();
+    controller.abort();
+    entry[outcome]();
+    await expect(sending).rejects.toThrow('cancelled before acceptance');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.isTurnRunning?.()).toBe(false);
+    expect(planEvents).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(modes(fakeQuery).at(-1)).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('leaves Plan when an explicit plan message is cancelled after entering', async () => {
+    const { handle, fakeQuery, entry, controller, sending } = await begin({ armed: false });
+    controller.abort();
+    entry.succeed();
+    await expect(sending).rejects.toThrow('cancelled before acceptance');
+    await vi.waitFor(() => expect(modes(fakeQuery)).toEqual(['plan', 'bypassPermissions']));
+    await vi.waitFor(() => expect(handle.getExecutionPlanMode?.()).toBe(false));
+    await handle.close();
+  });
+
+  it.each([true, false])('keeps the message in Plan when the previous turn ends while entering (selected: %s)', async (armed) => {
+    const { handle, fakeQuery, entry, sending } = await begin({ armed, running: true });
+    await endTurn(handle, fakeQuery);
+    entry.succeed();
+    await sending;
+    await handle.setPermissionMode!('acceptEdits');
+    expect(modes(fakeQuery)).toEqual(['plan']);
+    await endTurn(handle, fakeQuery);
+    await vi.waitFor(() => expect(modes(fakeQuery)).toEqual(['plan', 'acceptEdits']));
+    await handle.close();
+  });
+
+  it('applies the reviewer chosen while a permission change was waiting', async () => {
+    const { handle, fakeQuery } = await startSession('ask', { providerId: 'anthropic', authSource: 'oauth' });
+    const change = hold(fakeQuery);
+    const changing = handle.setPermissionMode!('auto');
+    await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    change.succeed();
+    await changing;
+    expect(modes(fakeQuery)).toEqual(['auto', 'default']);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.close();
+  });
+
+  it('keeps pending requests under Ask when Full access is rejected', async () => {
+    const { handle, fakeQuery, canUseTool, seen } = await startSession('ask', {
+      interactionResolver: () => new Promise<InteractionDecision>(() => {}),
+    });
+    const pending = canUseTool('Bash', { command: 'npm test' }, { toolUseID: 'pending' });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('mode switch rejected'));
+    await expect(handle.setPermissionMode!('bypassPermissions')).rejects.toThrow('mode switch rejected');
+    await handle.close();
+    expect(await pending).toMatchObject({ behavior: 'deny' });
+  });
+
+  it.each(['initial', 'correction', 'restore'])('retains Ask after a failed permission update at %s', async (stage) => {
+    const { handle, fakeQuery } = await startSession('ask', { providerId: 'anthropic', authSource: 'oauth' });
+    const change = hold(fakeQuery);
+    const changing = handle.setPermissionMode!('auto');
+    await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    if (stage === 'initial') {
+      change.fail();
+    } else {
+      fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('mode switch rejected'));
+      if (stage === 'restore') fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('restore rejected'));
+      change.succeed();
+    }
+    await expect(changing).rejects.toThrow('mode switch rejected');
+    expect(modes(fakeQuery)).toEqual(stage === 'initial' ? ['auto', 'default'] : ['auto', 'default', 'default']);
+    expect(fakeQuery.close).toHaveBeenCalledTimes(stage === 'restore' ? 1 : 0);
+    const next = createFakeQuery();
+    sdkMock.query.mockReturnValue(next);
+    await handle.setModel!('claude-opus-4-6', { providerId: 'anthropic' });
+    await handle.send({ type: 'user', content: 'Continue.' });
+    expect(sdkMock.query.mock.calls.at(-1)?.[0].options.permissionMode).toBe('default');
+    expect(modes(fakeQuery).at(-1)).toBe('default');
+    expect(modes(next)).not.toContain('auto');
+    await handle.close();
+  });
+
+  it('stays in a Plan chosen while a permission change was waiting', async () => {
+    const { handle, fakeQuery } = await startSession('ask');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    fakeQuery.setPermissionMode.mockClear();
+    const change = hold(fakeQuery);
+    const changing = handle.setPermissionMode!('bypassPermissions');
+    await endTurn(handle, fakeQuery);
+    await handle.setPlanMode!(true);
+    change.succeed();
+    await changing;
+    expect(modes(fakeQuery).at(-1)).toBe('plan');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
 });
