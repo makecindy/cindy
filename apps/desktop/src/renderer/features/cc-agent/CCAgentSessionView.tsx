@@ -7841,6 +7841,7 @@ function CCAgentSessionContent({
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
               <WorktreeBaseStaleBanner
+                key={sessionId}
                 sessionId={sessionId}
                 busy={isStreaming || agentStatus.isRunning}
                 style={{ width: inputWidth }}

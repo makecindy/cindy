@@ -8,6 +8,7 @@ import type {
 } from '../../shared/worktreeBaseRefresh.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { createLogger } from '../logger.js';
+import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
 import { fetchRemoteBranchDetailed, NET_TOTAL_BUDGET_MS, resolveFreshSourceBranch } from './freshBase.js';
 import { gitExec, GitExecError, KILL_CLEANUP_BUDGET_MS } from './gitExec.js';
 import { withWorktreeResourceLock } from './resourceLock.js';
@@ -51,6 +52,61 @@ interface ResolvedRemoteTarget {
   remote: string;
   remoteBranch: string;
   targetRef: string;
+}
+
+function describeSafeErrorChain(err: unknown): {
+  codes: string[];
+  causeChain: Array<{
+    name?: string;
+    code?: string;
+    errno?: number;
+    syscall?: string;
+    message: string;
+  }>;
+} {
+  const codes: string[] = [];
+  const causeChain: Array<{
+    name?: string;
+    code?: string;
+    errno?: number;
+    syscall?: string;
+    message: string;
+  }> = [];
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current !== undefined && current !== null && !seen.has(current) && causeChain.length < 6) {
+    seen.add(current);
+    const record = typeof current === 'object' ? (current as Record<string, unknown>) : null;
+    const code = typeof record?.code === 'string' && record.code.trim() ? record.code.trim() : undefined;
+    const errno = typeof record?.errno === 'number' ? record.errno : undefined;
+    const syscall = typeof record?.syscall === 'string' && record.syscall.trim() ? record.syscall.trim() : undefined;
+    const name = current instanceof Error && current.name ? current.name : undefined;
+    const rawMessage = current instanceof Error ? current.message : String(current);
+    const message = sanitizeWorktreeErrorSummary(rawMessage, 200) || (code ?? name ?? 'unknown-error');
+    if (code && !codes.includes(code)) codes.push(code);
+    causeChain.push({
+      ...(name ? { name } : {}),
+      ...(code ? { code } : {}),
+      ...(errno !== undefined ? { errno } : {}),
+      ...(syscall ? { syscall } : {}),
+      message,
+    });
+    current = record?.cause;
+  }
+  return { codes, causeChain };
+}
+
+function classifyMergeDiagnosticCode(err: unknown): string {
+  if (err instanceof GitExecError) {
+    if (err.timedOut) return 'git-timeout';
+    if (err.aborted) return 'git-aborted';
+    if (typeof err.exitCode === 'number') return `git-exit-${err.exitCode}`;
+    if (typeof err.cause?.code === 'string' && err.cause.code.trim()) return err.cause.code.trim();
+    return 'git-exec-error';
+  }
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && code.trim()) return code.trim();
+  return 'merge-refused';
 }
 
 async function tryGit(args: readonly string[], cwd: string): Promise<string | null> {
@@ -309,6 +365,7 @@ export async function refreshWorktreeBaseForSession(
 
     const budgetMs = ports.fetchBudgetMs ?? NET_TOTAL_BUDGET_MS;
     const persistStale = async (nextStale: WorktreeBaseStaleInfo) => {
+      ports.assertWriteAllowed?.();
       const updated: WorktreeMeta = { ...meta, baseStale: nextStale };
       try {
         await saveMeta(sessionId, updated, {
@@ -318,14 +375,18 @@ export async function refreshWorktreeBaseForSession(
         });
         ports.onWorktreeChanged?.(sessionId);
       } catch (err) {
-        log.warn(
-          `[baseRefresh] failed to persist updated stale base for ${sessionId}:`,
-          err instanceof Error ? err.message : String(err),
-        );
+        ports.assertWriteAllowed?.();
+        log.warn('[baseRefresh] failed to persist updated stale base', {
+          sessionId,
+          operation: 'worktree:refresh-base',
+          stage: 'persist-stale-base',
+          ...describeSafeErrorChain(err),
+        });
       }
     };
     const clearStale = async () => {
       if (!meta.baseStale) return;
+      ports.assertWriteAllowed?.();
       const { baseStale: _cleared, ...nextMeta } = meta;
       await saveMeta(sessionId, nextMeta, {
         owner,
@@ -499,11 +560,14 @@ export async function refreshWorktreeBaseForSession(
         WRITE_GIT_OPTS,
       );
     } catch (err) {
-      log.warn(
-        `[baseRefresh] git merge --ff-only refused for ${sessionId}:`,
-        err instanceof GitExecError ? err.stderr : String(err),
-      );
       const afterClean = await inspectStrictCleanState(meta.path);
+      log.warn('[baseRefresh] git merge --ff-only refused', {
+        sessionId,
+        operation: 'worktree:refresh-base',
+        stage: 'merge-ff-only',
+        diagnosticCode: classifyMergeDiagnosticCode(err),
+        afterClean,
+      });
       return blocked(afterClean === 'clean' ? 'not-fast-forward' : afterClean, {
         targetRef: target.targetRef,
         remoteCommit,
@@ -523,5 +587,5 @@ export async function refreshWorktreeBaseForSession(
       updatedCommits: counts?.behind,
       targetRef: target.targetRef,
     };
-  });
+  }, undefined, ports.assertWriteAllowed);
 }

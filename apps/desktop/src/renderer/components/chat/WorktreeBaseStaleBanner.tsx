@@ -127,8 +127,12 @@ export function WorktreeBaseStaleBanner({
   const [retrying, setRetrying] = useState(false);
   const generationRef = useRef(0);
 
-  useLayoutEffect(() => () => {
-    generationRef.current += 1;
+  useLayoutEffect(() => {
+    setRetrying(false);
+    setBlocked(null);
+    return () => {
+      generationRef.current += 1;
+    };
   }, [sessionId]);
 
   useEffect(() => {

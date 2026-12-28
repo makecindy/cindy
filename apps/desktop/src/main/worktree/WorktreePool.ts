@@ -7,7 +7,7 @@ import { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 
-import { gitExec, KILL_CLEANUP_BUDGET_MS } from './gitExec';
+import { gitExec } from './gitExec';
 import { fetchRemoteBranchDetailed, NET_TOTAL_BUDGET_MS } from './freshBase';
 import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh.js';
 import { isWorktreeDirty } from './dirty';
@@ -93,9 +93,13 @@ export async function acquireWorktree(
           const rawBaseStale = req.baseStale ?? poolFetchStale ?? undefined;
           let resolvedBaseStale = rawBaseStale;
           if (rawBaseStale && !rawBaseStale.baseCommit) {
-            const headCommit = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], entry.meta.path)
-              .then((out) => out.stdout.trim())
-              .catch(() => undefined);
+            let headCommit: string | undefined;
+            try {
+              const out = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], entry.meta.path);
+              headCommit = out?.stdout?.trim() || undefined;
+            } catch {
+              headCommit = undefined;
+            }
             if (headCommit) {
               resolvedBaseStale = { ...rawBaseStale, baseCommit: headCommit };
             }
@@ -192,7 +196,7 @@ async function resetWorktree(
       baseRepo,
       'origin',
       remoteBranch,
-      NET_TOTAL_BUDGET_MS - KILL_CLEANUP_BUDGET_MS,
+      NET_TOTAL_BUDGET_MS,
       `refs/remotes/origin/${remoteBranch}`,
     );
     if (fetchResult.outcome !== 'fetched') {

@@ -186,4 +186,43 @@ describe('WorktreeBaseStaleBanner', () => {
     await waitFor(() => expect(mocks.baseStatus).toHaveBeenCalledTimes(2));
     expect(screen.queryByTestId('worktree-base-stale-banner')).toBeNull();
   });
+
+  it('resets retrying state when switching sessions while a retry request is still in flight', async () => {
+    let resolveFirst: ((value: unknown) => void) | undefined;
+    mocks.refreshBase
+      .mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 'up-to-date',
+        targetRef: 'refs/remotes/origin/main',
+      });
+
+    const view = mount({ sessionId: 'sess-a' });
+    fireEvent.click(await screen.findByText('chat.worktreeBaseStaleBanner.retryAction'));
+    expect(await screen.findByText('chat.worktreeBaseStaleBanner.retrying')).toBeTruthy();
+
+    view.rerender(
+      <Tooltip.Provider>
+        <WorktreeBaseStaleBanner sessionId="sess-b" busy={false} />
+      </Tooltip.Provider>,
+    );
+
+    const retryBtnB = (await screen.findByText('chat.worktreeBaseStaleBanner.retryAction')).closest('button')!;
+    expect(retryBtnB.disabled).toBe(false);
+
+    resolveFirst?.({
+      ok: false,
+      status: 'fetched-not-fast-forwarded',
+      blockedReason: 'dirty',
+      targetRef: 'refs/remotes/origin/main',
+    });
+
+    fireEvent.click(retryBtnB);
+    await waitFor(() => expect(mocks.refreshBase).toHaveBeenCalledWith('sess-b'));
+    await waitFor(() => expect(screen.queryByTestId('worktree-base-stale-banner')).toBeNull());
+  });
 });

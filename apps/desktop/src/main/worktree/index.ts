@@ -412,6 +412,15 @@ export function registerWorktreeIpc(
     if (id.length > 512) {
       throwIpcError('INVALID_PARAMS', 'Invalid sessionId');
     }
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    if (!owner || !stamp.dataOwnerId || stamp.dataOwnerId !== owner.userId || isAppSessionBoundaryPending()) {
+      return { state: 'fresh' as const };
+    }
+    const meta = worktreeStore.get(id);
+    if (meta?.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId !== stamp.dataOwnerId) {
+      return { state: 'fresh' as const };
+    }
     return getWorktreeBaseStatusForSession(id);
   });
 
@@ -424,8 +433,40 @@ export function registerWorktreeIpc(
     if (id.length > 512) {
       throwIpcError('INVALID_PARAMS', 'Invalid sessionId');
     }
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    if (!owner || !stamp.dataOwnerId || stamp.dataOwnerId !== owner.userId || isAppSessionBoundaryPending()) {
+      throwIpcError('PRECONDITION_FAILED', 'Account session boundary is changing');
+    }
+    const assertWriteAllowed = () => {
+      const currentOwner = getCurrentDbClientSnapshot();
+      const currentStamp = getActiveDataOwnerPushStamp();
+      if (
+        isAppSessionBoundaryPending()
+        || currentOwner !== owner
+        || !currentStamp.dataOwnerId
+        || currentStamp.dataOwnerId !== stamp.dataOwnerId
+        || currentStamp.ownerGeneration !== stamp.ownerGeneration
+      ) {
+        throwIpcError('PRECONDITION_FAILED', 'Account session changed during worktree base refresh');
+      }
+    };
+    const initialMeta = worktreeStore.get(id);
+    if (
+      initialMeta?.ownerStamp?.dataOwnerId
+      && initialMeta.ownerStamp.dataOwnerId !== stamp.dataOwnerId
+    ) {
+      return {
+        ok: false as const,
+        status: 'fetched-not-fast-forwarded' as const,
+        blockedReason: 'no-worktree' as const,
+      };
+    }
     return refreshWorktreeBaseForSession(id, {
+      captureOwnerStamp: () => stamp,
+      assertWriteAllowed,
       isTurnRunning: async (targetId) => {
+        assertWriteAllowed();
         const meta = worktreeStore.get(targetId);
         if (!meta) return false;
         const runningPaths = await readRunningSessionPaths();

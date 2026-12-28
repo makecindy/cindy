@@ -148,6 +148,25 @@ describe('resolveFreshSourceBranch', () => {
     });
   });
 
+  it('fetch 成功且本地默认分支与远端提交一致 → 不误报 local-ahead，使用远端 ref', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'ls-remote --symref origin HEAD') return 'ref: refs/heads/main\tHEAD\nabc123\tHEAD';
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      if (key === 'merge-base --is-ancestor refs/remotes/origin/main main') return '';
+      if (key === 'merge-base --is-ancestor main refs/remotes/origin/main') return '';
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'main');
+    expect(res).toEqual({
+      sourceBranch: 'refs/remotes/origin/main',
+      fetched: true,
+      reason: undefined,
+    });
+  });
+
   it('fetch 成功且本地默认分支未领先（落后/分叉）→ 仍用刚 fetch 的远端 ref', async () => {
     mocks.impl = (args) => {
       const key = args.join(' ');

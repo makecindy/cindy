@@ -274,4 +274,51 @@ describe('baseRefreshCore git integration', () => {
     expect(f.getStored()?.baseStale?.baseCommit).toBe(f.v1Commit);
     expect(f.onWorktreeChanged).toHaveBeenCalledWith('sess-1');
   });
+
+  it('aborts before git fast-forward when account write guard fails mid-refresh', async () => {
+    const f = await createWorktreeFixture();
+    let allowWrites = true;
+    const assertWriteAllowed = vi.fn(() => {
+      if (!allowWrites) {
+        throw new Error('account boundary changed');
+      }
+    });
+    const isTurnRunning = vi.fn(() => {
+      allowWrites = false;
+      return false;
+    });
+
+    await expect(
+      refreshWorktreeBaseForSession('sess-1', { ...f.ports, assertWriteAllowed, isTurnRunning }),
+    ).rejects.toThrow('account boundary changed');
+
+    expect(await runGit(f.baseRepo, ['rev-parse', 'refs/remotes/origin/main'])).toBe(f.v2Commit);
+    expect(await runGit(f.wtDir, ['rev-parse', 'HEAD'])).toBe(f.v1Commit);
+    expect(f.getStored()?.baseStale?.code).toBe('network');
+  });
+
+  it('preserves fetch-failed result even when persisting stale metadata throws a chained error', async () => {
+    const f = await createWorktreeFixture();
+    await runGit(f.baseRepo, [
+      'remote',
+      'set-url',
+      'origin',
+      'https://demo-user:ghp_SecretToken1234567890@127.0.0.1:1/demo/repo.git',
+    ]);
+    const ioCause = Object.assign(new Error('disk full at /var/demo/worktrees.json'), {
+      code: 'ENOSPC',
+      syscall: 'write',
+    });
+    const wrapperError = Object.assign(new Error('atomic backup failed'), { cause: ioCause });
+
+    const result = await refreshWorktreeBaseForSession('sess-1', {
+      ...f.ports,
+      fetchBudgetMs: 6_000,
+      saveMeta: async () => {
+        throw wrapperError;
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe('fetch-failed');
+  });
 });

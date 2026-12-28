@@ -222,7 +222,8 @@ async function resolveFreshSourceBranchUncached(
     if (fetched) {
       if (
         fallback === defaultBranch &&
-        (await tryGit(['merge-base', '--is-ancestor', remoteRef, fallback], baseRepo)) !== null
+        (await tryGit(['merge-base', '--is-ancestor', remoteRef, fallback], baseRepo)) !== null &&
+        (await tryGit(['merge-base', '--is-ancestor', fallback, remoteRef], baseRepo)) === null
       ) {
         return {
           sourceBranch: fallback,
