@@ -507,6 +507,7 @@ async function codexOrPiBoundaryFixture(
     switchContent?: Record<string, unknown>;
     rebuildContent?: Record<string, unknown>;
     replayedAssistantAfterBoundary?: boolean;
+    hiddenTurnAfterBoundary?: 'completed' | 'incomplete';
   },
 ) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
@@ -546,6 +547,40 @@ async function codexOrPiBoundaryFixture(
       null,
       null,
     );
+    if (opts.hiddenTurnAfterBoundary) {
+      insert.run(
+        'u-hidden',
+        'u-hidden',
+        'source',
+        'user',
+        JSON.stringify({ text: '自动重试图片消息' }),
+        3300,
+        null,
+        JSON.stringify({ autoResume: true }),
+      );
+      if (opts.hiddenTurnAfterBoundary === 'completed') {
+        insert.run(
+          'a-hidden',
+          'a-hidden',
+          'source',
+          'assistant',
+          JSON.stringify('自动重试完成回复'),
+          3600,
+          null,
+          agentKind === 'codex'
+            ? JSON.stringify({
+                turnCompleted: true,
+                nativeForkAnchor: {
+                  agentKind: 'codex',
+                  kind: 'turn',
+                  sdkSessionId: 'source-native',
+                  id: 'turn-hidden-1',
+                },
+              })
+            : null,
+        );
+      }
+    }
   } else {
     insert.run(
       'b1',
@@ -761,6 +796,34 @@ for (const agentKind of ['codex', 'pi'] as const) {
         consumed: true,
       },
       replayedAssistantAfterBoundary: false,
+    });
+    await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.sdk(), 'source-native');
+  });
+
+  for (const withConversation of [true, false] as const) {
+    test(`${agentKind} host rewind keeps native rollback after completed hidden turn following agent_switch (withConversation=${withConversation})`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+        withConversation,
+        hiddenTurnAfterBoundary: 'completed',
+      });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 1);
+      assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+      if (agentKind === 'codex') {
+        assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-hidden-1');
+      }
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 0);
+    });
+  }
+
+  test(`${agentKind} host native-only rewind still refuses when hidden turn after agent_switch has no completed output`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+      withConversation: false,
+      hiddenTurnAfterBoundary: 'incomplete',
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);

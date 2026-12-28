@@ -1264,4 +1264,176 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     expect(pending).toContain('触发溢出的问题');
     expect(pending).not.toContain('主线首条可见消息');
   });
+
+  it.each([
+    { agent: 'codex', kind: 'auto-resume' },
+    { agent: 'pi', kind: 'auto-resume' },
+    { agent: 'codex', kind: 'ui-trigger' },
+    { agent: 'pi', kind: 'ui-trigger' },
+  ] as const)(
+    '$agent: keeps native rollback when a completed $kind hidden turn precedes target after agent_switch',
+    async ({ agent, kind }) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切换前历史背景' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切换前历史回答') });
+      insertMessage({
+        id: 'switch-1',
+        role: 'agent_switch',
+        createdAt: 3000,
+        content: JSON.stringify({
+          fromAgentKind: 'cc',
+          toAgentKind: agent,
+          fromSdkSessionId: 'cc-old',
+          handoff: 'switch handoff',
+          consumed: true,
+        }),
+      });
+      insertMessage(
+        kind === 'auto-resume'
+          ? {
+              id: 'hidden-retry',
+              role: 'user',
+              createdAt: 3500,
+              content: JSON.stringify({ text: '自动重试图片问题', images: [{ path: '/tmp/retry.png' }], files: [] }),
+              agentMeta: JSON.stringify({ autoResume: true }),
+            }
+          : {
+              id: 'hidden-trigger',
+              role: 'user',
+              createdAt: 3500,
+              content: '[UI_ACTION_TRIGGER] The previous turn errored partway through.',
+            },
+      );
+      insertMessage({
+        id: 'hidden-asst',
+        role: 'assistant',
+        createdAt: 4000,
+        content: JSON.stringify('隐藏轮次已完成回复'),
+        agentMeta: agent === 'codex'
+          ? JSON.stringify({
+              turnCompleted: true,
+              nativeForkAnchor: {
+                agentKind: 'codex',
+                kind: 'turn',
+                sdkSessionId: 'codex-thread-live',
+                id: 'turn-hidden-1',
+              },
+            })
+          : null,
+      });
+      insertMessage({ id: 'u2', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '下一条可见消息' }) });
+      insertMessage({ id: 'a2', role: 'assistant', createdAt: 6000, content: JSON.stringify('下一条可见回复') });
+
+      await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      if (agent === 'codex') {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+          tailTurnsToDrop: 1,
+          lastTurnId: 'turn-hidden-1',
+        });
+      } else {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      }
+      const sessionRow = await client.drizzle.select().from(sessions).get();
+      expect(sessionRow?.sdkSessionId).not.toBeNull();
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$0: still rebuilds when an auto-resume hidden turn after agent_switch has no completed native output',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切换前主线上下文' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切换前主线结论') });
+      insertMessage({
+        id: 'switch-1',
+        role: 'agent_switch',
+        createdAt: 3000,
+        content: JSON.stringify({
+          fromAgentKind: 'cc',
+          toAgentKind: agent,
+          fromSdkSessionId: 'cc-old',
+          handoff: 'switch handoff',
+          consumed: true,
+        }),
+      });
+      insertMessage({
+        id: 'hidden-retry',
+        role: 'user',
+        createdAt: 3500,
+        content: JSON.stringify({ text: '未完成的自动重试' }),
+        agentMeta: JSON.stringify({ autoResume: true }),
+      });
+      insertMessage({
+        id: 'failed-retry-asst',
+        role: 'assistant',
+        createdAt: 3600,
+        content: JSON.stringify('失败采样'),
+        agentMeta: JSON.stringify({ failedSamplingAttempt: true }),
+      });
+      insertMessage({ id: 'u2', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '切换后首条可见消息' }) });
+
+      await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+      const pending = await findPendingAgentHandoff('sess-1');
+      expect(pending).toContain('切换前主线上下文');
+      expect(pending).toContain('切换前主线结论');
+      expect(pending).not.toContain('切换后首条可见消息');
+    },
+  );
+
+  it('pi: still rebuilds when only subagent rows lie between agent_switch and the first visible user message', async () => {
+    fakeSession.agentKind = 'pi';
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切换前主线任务' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切换前主线进展') });
+    insertMessage({
+      id: 'switch-1',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({
+        fromAgentKind: 'cc',
+        toAgentKind: 'pi',
+        fromSdkSessionId: 'cc-old',
+        handoff: 'switch handoff',
+        consumed: true,
+      }),
+    });
+    insertMessage({
+      id: 'subagent-user',
+      role: 'user',
+      createdAt: 3500,
+      content: JSON.stringify({ text: '子代理输入' }),
+      agentMeta: JSON.stringify({ parentToolUseId: 'toolu_subagent_1' }),
+    });
+    insertMessage({
+      id: 'subagent-asst',
+      role: 'assistant',
+      createdAt: 3600,
+      content: JSON.stringify('子代理输出'),
+      agentMeta: JSON.stringify({ parentToolUseId: 'toolu_subagent_1' }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '切换后主线首条消息' }) });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('切换前主线任务');
+    expect(pending).toContain('切换前主线进展');
+    expect(pending).not.toContain('切换后主线首条消息');
+  });
 });

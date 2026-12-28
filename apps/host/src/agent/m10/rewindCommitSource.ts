@@ -6,6 +6,7 @@ import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb
 import {
   buildNativeContextReset,
   isIntactNativeRelocationBoundary,
+  isMainThreadUserRow,
   isNativeTurnOutputRow,
   loadRewindContext,
   type RewindOrchestrationPorts,
@@ -72,7 +73,7 @@ function readAnchor(db: Database.Database, session: Task, clientId: string): Anc
 function nativePlan(db: Database.Database, session: Session, anchor: Anchor): NativePlan {
   const rows = db.prepare(`SELECT id, client_id AS clientId, role,
     CASE WHEN role IN ('agent_switch', 'user', 'assistant') THEN content ELSE '' END AS content,
-    CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.consumed') = 'true' THEN 1 ELSE 0 END AS rebuildConsumed,
+    CASE WHEN role IN ('agent_switch', 'context_rebuild') AND json_valid(content) AND json_type(content, '$.consumed') = 'true' THEN 1 ELSE 0 END AS boundaryConsumed,
     CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.sourceUserClientId') = 'text' THEN json_extract(content, '$.sourceUserClientId') ELSE NULL END AS rebuildSourceUserClientId,
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
@@ -80,7 +81,7 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor): Na
     ORDER BY created_at, rowid`).all(session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & {
       id: string;
       clientId: string;
-      rebuildConsumed: number;
+      boundaryConsumed: number;
       rebuildSourceUserClientId: string | null;
     })[];
   const index = rows.findIndex(row => row.id === anchor.id);
@@ -109,11 +110,18 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor): Na
     const liveSdkSessionId = nativeId(session.sdkSessionId) ?? undefined;
     const hasReplayedSourceTurnAfter =
       boundary.role === 'context_rebuild' &&
-      boundary.rebuildConsumed === 1 &&
+      boundary.boundaryConsumed === 1 &&
       typeof boundary.rebuildSourceUserClientId === 'string' &&
       boundary.rebuildSourceUserClientId.length > 0 &&
       afterBoundary.some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
-    if (hasPriorUser && !hasVisibleUserAfter && !hasReplayedSourceTurnAfter) {
+    const hiddenUserIndex =
+      boundary.boundaryConsumed === 1
+        ? afterBoundary.findIndex(row => row.role === 'user' && isMainThreadUserRow(row))
+        : -1;
+    const hasCompletedHiddenTurnAfter =
+      hiddenUserIndex >= 0 &&
+      afterBoundary.slice(hiddenUserIndex + 1).some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
+    if (hasPriorUser && !hasVisibleUserAfter && !hasReplayedSourceTurnAfter && !hasCompletedHiddenTurnAfter) {
       return unsupported();
     }
   }

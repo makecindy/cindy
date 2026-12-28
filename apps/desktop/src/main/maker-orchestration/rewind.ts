@@ -95,6 +95,11 @@ export function isIntactNativeRelocationBoundary(row: { role: string; content: s
   }
 }
 
+export function isMainThreadUserRow(row: { agentMeta: string | null }): boolean {
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  return !(meta && hasSubagentParent({ agentMeta: meta }));
+}
+
 export function isNativeTurnOutputRow(
   row: { role: string; content: string; agentMeta: string | null },
   liveSdkSessionId?: string,
@@ -150,7 +155,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
       rowid: messageRowid,
       role: messages.role,
       createdAt: messages.createdAt,
-      consumed: sql<number>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.consumed') = 'true' THEN 1 ELSE 0 END`,
+      consumed: sql<number>`CASE WHEN ${messages.role} IN ('agent_switch', 'context_rebuild') AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.consumed') = 'true' THEN 1 ELSE 0 END`,
       sourceUserClientId: sql<string | null>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.sourceUserClientId') = 'text' THEN json_extract(${messages.content}, '$.sourceUserClientId') ELSE NULL END`,
     })
     .from(messages)
@@ -174,6 +179,8 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
 
   const usersAfterBoundary = await db
     .select({
+      rowid: messageRowid,
+      createdAt: messages.createdAt,
       clientId: messages.clientId,
       content: messages.content,
       agentMeta: messages.agentMeta,
@@ -193,7 +200,8 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
           and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
         ),
       ),
-    );
+    )
+    .orderBy(asc(messages.createdAt), asc(messageRowid));
   if (
     usersAfterBoundary.some((row) =>
       isEditableVisibleUserRow({
@@ -207,12 +215,18 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     return false;
   }
 
-  if (
+  const earliestHiddenMainThreadUser = usersAfterBoundary.find((row) => isMainThreadUserRow(row));
+  const hasConsumedSourceReplay =
     latestBoundary.role === 'context_rebuild' &&
     latestBoundary.consumed === 1 &&
     typeof latestBoundary.sourceUserClientId === 'string' &&
-    latestBoundary.sourceUserClientId.length > 0
-  ) {
+    latestBoundary.sourceUserClientId.length > 0;
+  const outputStart = hasConsumedSourceReplay
+    ? { createdAt: latestBoundary.createdAt, rowid: latestBoundary.rowid }
+    : latestBoundary.consumed === 1 && earliestHiddenMainThreadUser
+      ? { createdAt: earliestHiddenMainThreadUser.createdAt, rowid: earliestHiddenMainThreadUser.rowid }
+      : null;
+  if (outputStart) {
     const replayOutputs = await db
       .select({
         role: messages.role,
@@ -226,8 +240,8 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
           isNull(messages.rewindAt),
           sql`${messages.role} IN ('assistant', 'tool_use', 'tool_result', 'thinking')`,
           or(
-            gt(messages.createdAt, latestBoundary.createdAt),
-            and(eq(messages.createdAt, latestBoundary.createdAt), gt(messageRowid, latestBoundary.rowid)),
+            gt(messages.createdAt, outputStart.createdAt),
+            and(eq(messages.createdAt, outputStart.createdAt), gt(messageRowid, outputStart.rowid)),
           ),
           or(
             lt(messages.createdAt, target.createdAt),
