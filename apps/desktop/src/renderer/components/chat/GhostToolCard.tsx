@@ -841,10 +841,11 @@ function GhostCardCanvas({
           const delivery = formDelivery.current;
           const ignoreFailedEdit = mailSubmit
             || (!isDataOwnerGenerationCurrent(formDeliveryOwner.current) && isDataOwnerIdCurrent(formDeliveryOwner.current));
-          void delivery.then(async ok => {
+          void delivery.then(async (ok): Promise<{ ok: boolean; pending?: true; blocked?: true }> => {
             if (!ignoreFailedEdit && !ok) return { ok: false };
             if (sessionId && await pendingGhostCardFormDelivery(sessionId, ignoreFailedEdit ? deliveryKey : undefined) === false) return { ok: false };
             if (!isFormOwnerCurrent(owner)) return { ok: false };
+            if (formInvalidRef.current) return { ok: false, blocked: true };
             const entry = getGhostCardSnapshot().byCallId.get(activeCallId);
             const latest = entry?.status === 'ready' ? readGhostCardForm(entry.html) : null;
             const values = latest && entry?.status === 'ready' && readGhostCardFormChange(entry.html) === formState.current.key
@@ -857,7 +858,7 @@ function GhostCardCanvas({
             }
             return result;
           }).then(result => {
-            if (!result.ok && !result.pending && canReportForm(owner))
+            if (!result.ok && !result.pending && !result.blocked && canReportForm(owner))
               toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
             finish(result.ok);
           }).catch(() => {

@@ -1868,6 +1868,17 @@ it('shows an error, blocks sending stale body on oversized or NUL mail edits, an
   await act(async () => { sendButton.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
   expect(dispatch).not.toHaveBeenCalled();
 
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText('subject'), { target: { value: 'Draft subject while body too long' } });
+  });
+  const barrier = pendingGhostCardFormDelivery('mail-limit-session');
+  expect(barrier === undefined ? true : await barrier).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][1]).toBe(`mail:change:${key}`);
+  expect(dispatch.mock.calls[0][3]).toMatchObject({ subject: 'Draft subject while body too long' });
+  expect(screen.getByRole('alert').textContent).toBe('chat.ghostCall.mailBodyTooLong');
+  dispatch.mockClear();
+
   run.textContent = 'Shortened body';
   await act(async () => { fireEvent.input(run); });
   expect(screen.queryByRole('alert')).toBeNull();

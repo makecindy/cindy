@@ -654,7 +654,7 @@ function CardControls({
         (mail.pendingSend && [`mail:cancel:${mail.key}`, `mail:now:${mail.key}`].includes(action.id)) ||
         (mail.state === 'sending' && !!mail.cancelLabel && action.id === `mail:cancel:${mail.key}`)
       ))) ||
-      (action.submit && (!form || Object.keys(invalidFieldsRef.current).length > 0)) ||
+      (action.submit && (!form || (!passive && Object.keys(invalidFieldsRef.current).length > 0))) ||
       status !== "online" ||
       !focusedRef.current ||
       AppState.currentState !== "active"
@@ -691,6 +691,13 @@ function CardControls({
     try {
       if (!passive && action.submit) {
         await changeQueue.current;
+        if (Object.keys(invalidFieldsRef.current).length > 0) {
+          if (valid()) {
+            endClick();
+            sending.current = false;
+          }
+          return false;
+        }
         if (unconfirmedChange.current)
           throw new Error("CARD_FORM_SYNC_FAILED");
       }

@@ -2544,3 +2544,55 @@ it('blocks mobile send when serialized HTML exceeds 64,000 characters and allows
   expect(sendButton().disabled).toBe(false);
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
+
+it('allows passive subject autosave without blocking chat delivery while HTML body is invalid, yet still blocks Send', async () => {
+  const dispatch = vi.fn(async (_input: { actionId: string; input: { formChange?: boolean; formValues: Record<string, string> } }) => ({ effects: [] }));
+  h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+    if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+    if (args[0].actionId === 'open-interaction') return { result: { pageId: 'mail-passive-page' } };
+    return { result: { confirms: [] } };
+  });
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const key = '12345678-1234-1234-1234-123456789140';
+  const fields = [
+    ...['to', 'cc', 'bcc'].map(name => ({ name, label: name, value: '', kind: 'hidden' as const })),
+    { name: 'subject', label: 'Subject', value: 'Old subject' },
+    { name: 'body', label: 'body', value: 'Original', kind: 'hidden' as const },
+    { name: 'bodyHtml', label: 'HTML', kind: 'mail-html' as const, value: '<p>Original</p>' },
+  ];
+  await act(async () => root.render(createElement(PluginCardActions, {
+    deviceId: 'device', sessionId: 's-passive-guard', callId: 'mail-passive-guard',
+    data: {
+      pluginId: 'mail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+      items: [{ id: `mail:send:${key}`, label: 'Send', disabled: false, submit: true, primary: true }],
+      mail: { key, accountId: 'a', draftId: 'd', from: 'sender@example.test', fields, state: 'draft', status: 'Draft', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+    },
+  })));
+  const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+  const subjectInput = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Subject"]')!;
+  const message = (data: unknown) => h.web.onMessage({ nativeEvent: { data: JSON.stringify(data) } });
+
+  await act(async () => {
+    message({ type: 'mail-text-error', documentId: 0, id: '0', error: 'tooLong' });
+  });
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(subjectInput, 'Updated subject');
+    subjectInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const barrier = pendingGhostCardFormDelivery(JSON.stringify(['device', 's-passive-guard']));
+  expect(barrier === undefined ? true : await barrier).toBe(true);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][0].actionId).toBe(`mail:change:${key}`);
+  expect(dispatch.mock.calls[0][0].input.formChange).toBe(true);
+  expect(dispatch.mock.calls[0][0].input.formValues.subject).toBe('Updated subject');
+
+  dispatch.mockClear();
+  expect(container.textContent).toContain('plugins.mailBodyTooLong');
+  expect(sendButton().disabled).toBe(true);
+  await act(async () => { sendButton().click(); });
+  expect(dispatch).not.toHaveBeenCalled();
+});
