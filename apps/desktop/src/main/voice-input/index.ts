@@ -2786,8 +2786,8 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
-    const modeAfterProviderResolution = resolveOfflineVoiceInputMode();
-    if (modeAfterProviderResolution === 'blocked') {
+    const modeAfterProviderResolutionDuringProviders = resolveOfflineVoiceInputMode();
+    if (modeAfterProviderResolutionDuringProviders === 'blocked') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_start');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
@@ -2821,7 +2821,7 @@ export function registerVoiceInputIpc(): void {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
     }
-    if (modeAfterProviderResolution === 'always' && offlineMode !== 'always') {
+    if (modeAfterProviderResolutionDuringProviders === 'always' && offlineMode !== 'always') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return { ok: false, error: 'Voice input mode changed while starting.' };
@@ -3115,7 +3115,15 @@ export function registerVoiceInputIpc(): void {
         ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
         : undefined,
       recoveryErrorMessage: alwaysLocal
-        ? () => (getLocalAsrService().isReady() ? undefined : VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE)
+        ? (error) => {
+          const modelReady = getLocalAsrService().isReady();
+          log.warn('local-only ASR stop failed', {
+            stage: 'stop',
+            modelReady,
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+          return modelReady ? undefined : VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE;
+        }
         : (voiceContext ? getVoiceInputRateLimitMessage : undefined),
       logger,
       callbacks: {
