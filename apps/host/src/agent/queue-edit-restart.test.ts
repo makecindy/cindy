@@ -14,7 +14,7 @@ function seed(dir: string) {
     db.exec(`CREATE TABLE agent_input_queue_snapshots(session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER);
       CREATE TABLE sessions(id TEXT PRIMARY KEY, status TEXT, archived_at INTEGER, cleared_at INTEGER,
         active_turn_started_at INTEGER, last_turn_ended_at INTEGER, provider_id TEXT);
-      CREATE TABLE messages(client_id TEXT, session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT);`);
+      CREATE TABLE messages(client_id TEXT, session_id TEXT, created_at INTEGER, role TEXT, rewind_at INTEGER, content TEXT, agent_meta TEXT);`);
     for (const id of ['save', 'cancel', 'plain', 'fault', 'multi-live', 'multi-restart']) {
       db.prepare("INSERT INTO sessions(id, status) VALUES (?, 'active')").run(id);
       const item = { clientId: 'head', text: 'A', persistedContent: '{"text":"A"}', model: 'test', effort: '',

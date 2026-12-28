@@ -23,6 +23,7 @@ import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferen
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { isValidJsonString } from '../../shared/messageContentShape.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 
 import type {
@@ -2172,7 +2173,9 @@ export function createMakerHookSessionRunner(
       const userMessageContent =
         imageRefs.length > 0 || fileRefs.length > 0
           ? { text: userText, images: imageRefs, files: fileRefs }
-          : userText;
+          : isValidJsonString(userText)
+            ? { text: userText }
+            : userText;
 
       const turnChangeAnchorClientId = req.worktreeContinuation?.inputId ?? req.inputClientId ?? randomUUID();
       let turnChangeSetStarted = false;
