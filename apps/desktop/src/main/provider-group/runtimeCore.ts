@@ -377,7 +377,7 @@ export function createProviderGroupRuntime(ports: ProviderGroupRuntimePorts): Pr
       now: () => Date.now(),
       mono: () => performance.now(),
     });
-    const externalLoad = createProviderGroupExternalLoad({ now: () => performance.now() });
+    const externalLoad = createProviderGroupExternalLoad({ now: () => performance.now(), wallNow: () => Date.now() });
     const applicationLoad = createLocalAgentLoadRegistry();
     const router = createProviderGroupRouter({
       prepareGroup: (...args) => ports.prepareGroup(...args),

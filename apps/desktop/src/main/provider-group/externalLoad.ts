@@ -22,6 +22,7 @@ export interface ProviderGroupExternalLoad {
 interface LeaseSet {
   seq: number;
   at: number;
+  wallAt: number;
   entries: readonly ProviderGroupRemoteLease[];
 }
 
@@ -33,16 +34,16 @@ interface Provisional {
   until: number;
 }
 
-export function createProviderGroupExternalLoad(deps: { now(): number }): ProviderGroupExternalLoad {
+export function createProviderGroupExternalLoad(deps: { now(): number; wallNow?(): number }): ProviderGroupExternalLoad {
   const leases = new Map<string, LeaseSet>();
   const provisional = new Map<string, Provisional>();
   const relays = new Set<{ providerId: string; memberKey: string; running: boolean; pending: boolean }>();
   const provisionalKey = (controller: string, sessionId: string) => `${controller}\u0000${sessionId}`;
 
-  function liveLeases(controller: string): LeaseSet | null {
+  function liveLeases(controller: string, now: number, wallNow: number): LeaseSet | null {
     const set = leases.get(controller);
     if (!set) return null;
-    if (deps.now() - set.at > PROVIDER_GROUP_LEASE_TTL_MS) {
+    if (Math.max(now - set.at, wallNow - set.wallAt) > PROVIDER_GROUP_LEASE_TTL_MS) {
       if (set.entries.length) leases.set(controller, { ...set, entries: [] });
       return null;
     }
@@ -57,12 +58,13 @@ export function createProviderGroupExternalLoad(deps: { now(): number }): Provid
 
   function load(providerId: string, memberKey: string) {
     const now = deps.now();
+    const wallNow = deps.wallNow?.() ?? now;
     sweepProvisional(now);
     let count = 0;
     let pending = 0;
     const reported = new Set<string>();
     for (const controller of leases.keys()) {
-      const set = liveLeases(controller);
+      const set = liveLeases(controller, now, wallNow);
       if (!set) continue;
       for (const lease of set.entries) {
         reported.add(provisionalKey(controller, lease.sessionId));
@@ -134,7 +136,8 @@ export function createProviderGroupExternalLoad(deps: { now(): number }): Provid
         }
         if (oldestKey !== null) leases.delete(oldestKey);
       }
-      leases.set(controller, { seq, at: deps.now(), entries: [...entries] });
+      const at = deps.now();
+      leases.set(controller, { seq, at, wallAt: deps.wallNow?.() ?? at, entries: [...entries] });
       for (const [key, entry] of provisional) {
         if (entry.controller === controller && entries.some((lease) => lease.sessionId === entry.sessionId)) {
           provisional.delete(key);

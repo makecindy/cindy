@@ -257,6 +257,24 @@ describe('provider group runtime', () => {
     expect(router.running('anthropic', 'local')).toBe(0);
   });
 
+  it('expires remote leases across owner suspend without reviving stale snapshots on clock rollback', () => {
+    vi.useFakeTimers();
+    owner = 'lease-suspended-owner';
+    const { externalLoad, router } = getProviderGroupOwnerScope();
+    const entries = [{ sessionId: 's1', providerId: 'anthropic', memberKey: 'local' }];
+    const start = Date.now();
+    externalLoad.replaceLeases('laptop', 1, entries);
+    vi.setSystemTime(start + PROVIDER_GROUP_LEASE_TTL_MS);
+    expect(router.running('anthropic', 'local')).toBe(1);
+    vi.setSystemTime(start + PROVIDER_GROUP_LEASE_TTL_MS + 1);
+    expect(router.running('anthropic', 'local')).toBe(0);
+    vi.setSystemTime(start);
+    expect(externalLoad.replaceLeases('laptop', 1, entries)).toBe(false);
+    expect(router.running('anthropic', 'local')).toBe(0);
+    expect(externalLoad.replaceLeases('laptop', 2, entries)).toBe(true);
+    expect(router.running('anthropic', 'local')).toBe(1);
+  });
+
   it('keeps an assignment on the account it started with, even after switching accounts', () => {
     owner = 'owner-c';
     const scope = getProviderGroupOwnerScope();
