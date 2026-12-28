@@ -10706,6 +10706,8 @@
         "manageAction": "Administrar",
         "manageAria": "Administrar {{name}}",
         "oauthAuthorizationExpired": "La autorización venció: es necesario volver a conectar",
+        "oauthReconnectSuggested": "Es posible que debas volver a conectar la cuenta",
+        "oauthReconnectSuggestedInSource": "Es posible que debas volver a conectar la cuenta en {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {
@@ -19849,7 +19851,6 @@
       "steerNotSent": "Mensaje no enviado. La incorporación a la tarea no está disponible temporalmente; se conservó tu borrador.",
       "credentialSwitchApplied": "El cambio de proveedor de modelo ya está en vigor.",
       "credentialSwitchFailed": "No se pudo cambiar el proveedor de modelos. Vuelve a elegir el modelo.",
-      "sharedAntigravityMemoryHint": "Antigravity compartido no accede automáticamente a la memoria local del proyecto. Para usarla, cambia a un modelo local compatible con la memoria de Cindy.",
       "credentialSwitchKeptSettings": "No se completó el cambio. La tarea seguirá usando la configuración anterior.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversación ya usa {{used}}: aproximadamente el {{pct}}% de la capacidad de {{total}} del nuevo modelo",

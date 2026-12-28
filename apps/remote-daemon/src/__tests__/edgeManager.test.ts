@@ -24,13 +24,14 @@ import {
   type Envelope,
 } from '@cindy/device-link';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
-import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
+import { DaemonApiChannel, type DaemonApiResponse } from '../bridgeAuth.js';
+import { openDaemonApi, RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
 import {
   RemoteDaemonEdgeManager,
   type RevocableEdgeCredentialStore,
 } from '../edge/edgeManager.js';
-import type { RemoteDaemonEdgeConfig } from '../protocol.js';
+import type { DaemonStatusSnapshot, RemoteDaemonEdgeConfig } from '../protocol.js';
 import type { PlatformDesktopAdapter } from '../remoteDesktopService.js';
 
 interface TestRelay {
@@ -820,11 +821,16 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(startPayload.ok).toBe(true);
 
     bridge.prepareForAppUpgrade('2.1.0');
-    const cliBridge = bridge;
-    await vi.waitFor(async () => expect((await cliBridge.fetchStatus()).upstream.upgrading).toBe(true));
-    bridge.disconnect();
-    bridge = null;
-    await vi.waitFor(async () => expect((await cliBridge.fetchStatus()).upstream.attached).toBe(false));
+    const observer = await openDaemonApi(daemonRoot);
+    try {
+      const upstream = async () => ((await observer.request('/api/status')).body as DaemonStatusSnapshot).upstream;
+      await vi.waitFor(async () => expect((await upstream()).upgrading).toBe(true));
+      bridge.disconnect();
+      bridge = null;
+      await vi.waitFor(async () => expect((await upstream()).attached).toBe(false));
+    } finally {
+      observer.close();
+    }
 
     const hbPromise = relay.nextFrame((e) => e.kind === 'invoke-result' && e.id === 'cli-rd-hb');
     relay.send({
@@ -1277,13 +1283,11 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
 
   it('durable revoke commits once across lost response and rejects a late revision or superseded window', async () => {
     const { client, store, config, connect, manager } = await diskFixture();
-    const send = globalThis.fetch;
-    let replay!: () => Promise<Response>;
-    const lost = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (...args) => {
-      const [url, init] = args;
-      replay = () => send(url, { ...init, signal: undefined });
-      const response = await replay();
-      await response.text();
+    const observer = await openDaemonApi(path.join(tmpRoot, 'revoke'));
+    let replay!: () => Promise<DaemonApiResponse>;
+    const lost = vi.spyOn(DaemonApiChannel.prototype, 'request').mockImplementationOnce(async (route, options) => {
+      replay = () => observer.request(route, options);
+      await replay();
       throw new Error('response lost');
     });
     try {
@@ -1302,6 +1306,7 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
     expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'failed' });
     expect(await next.revokeEdgeAndWait('logout', { receipt: true })).toEqual({ status: 'confirmed' });
     expect(store.clear).toHaveBeenCalledTimes(2);
+    observer.close();
   });
 
   it('durable revoke never confirms a disconnected upstream or a store that fails silently', async () => {
@@ -1350,18 +1355,18 @@ describe('RemoteDaemonEdgeManager (Scheme B-精简) & production CLI edge startu
 
   it('durable revoke bounds the wait on missing replies and does not send an unscoped fallback', async () => {
     const { client } = await diskFixture();
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort());
+    const request = vi.spyOn(DaemonApiChannel.prototype, 'request').mockRejectedValueOnce(new Error('REMOTE_DAEMON_REQUEST_TIMEOUT'));
     const legacy = vi.spyOn(client, 'revokeEdge');
     try {
       expect(await client.revokeEdgeAndWait('logout')).toMatchObject({ status: 'failed', reason: 'unconfirmed' });
-      expect(timeout).toHaveBeenCalledWith(2000);
+      expect(request).toHaveBeenCalledWith('/api/edge/revoke', expect.objectContaining({ timeoutMs: 2000 }));
       expect(legacy).not.toHaveBeenCalled();
-    } finally { timeout.mockRestore(); legacy.mockRestore(); }
+    } finally { request.mockRestore(); legacy.mockRestore(); }
   });
 
   it('durable revoke fails closed on marker failure and never treats a non-success response as confirmation', async () => {
     const { client, store, journal, manager } = await diskFixture();
-    const failed = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const failed = vi.spyOn(DaemonApiChannel.prototype, 'request').mockResolvedValueOnce({ status: 503, body: null });
     try {
       expect(await client.revokeEdgeAndWait('logout', { receipt: true })).toMatchObject({ status: 'failed' });
     } finally { failed.mockRestore(); }

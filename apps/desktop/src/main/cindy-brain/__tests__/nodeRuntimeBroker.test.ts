@@ -2480,12 +2480,14 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
   });
 
   it.each([
-    ['NETWORK', 'INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试'],
-    ['REFRESH_FAILED', 'INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试'],
-    ['NO_ACCOUNT', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
-    ['AUTH_EXPIRED', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权'],
-    ['HOST_INJECTION_REQUIRED', 'HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts'],
-  ] as const)('OAuth %s 保留安全错误语义、不启动 Worker 或回退静态凭据', async (error, errorCode, message) => {
+    ['NETWORK', 'INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试', {}],
+    ['REFRESH_FAILED', 'INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试', {}],
+    ['REFRESH_FAILED', 'INTERNAL', '此账号可能需要重新连接，请到主界面侧边栏「插件」的本插件详情页重新连接，也可稍后重试', { reauthorizationSuggested: true }],
+    ['REFRESH_FAILED', 'INTERNAL', '此账号可能需要重新连接，请在提供该账号的插件中操作，也可稍后重试', { reauthorizationSuggested: true, reused: true }],
+    ['NO_ACCOUNT', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权', {}],
+    ['AUTH_EXPIRED', 'PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权', {}],
+    ['HOST_INJECTION_REQUIRED', 'HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts', {}],
+  ] as const)('OAuth %s 保留安全错误语义、不启动 Worker 或回退静态凭据', async (error, errorCode, message, suggestion) => {
     const ghost = fakeGhost();
     ghost.manifest.network = { hosts: ['example.test'], secrets: [{
       key: 'mail_account', label: 'Mail', source: 'oauth',
@@ -2498,7 +2500,7 @@ describe('nodeRuntimeBroker · 权限与协议', () => {
     const spawnProcess = vi.fn();
     const readSecret = vi.fn();
     const resolveOauthSecret = vi.fn(async () => ({
-      ok: false as const, error,
+      ok: false as const, error, ...suggestion,
       detail: 'https://example.test/token?private=diagnostic-placeholder',
       accessToken: 'test-redaction-placeholder-token',
     }));

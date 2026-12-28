@@ -31967,6 +31967,9 @@ describe('session-running retry ownership', () => {
       },
       compact: async () => { await h.coordinator.compact(sid, makeItem('compact', 'ignored').createOpts); await flush(); },
       wait: async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await flush(); },
+      waitMinutes: async (minutes: number) => {
+        for (let i = 0; i < minutes; i += 1) { vi.advanceTimersByTime(60_000); await flush(); }
+      },
       sent: () => h.sendToAgent.mock.calls.map(call => String((call[1] as { content: unknown }).content)),
     };
   }
@@ -32210,7 +32213,7 @@ describe('session-running retry ownership', () => {
     await t.finish();
     await t.wait(1_000);
     t.idle();
-    await t.wait(45 * 60_000);
+    await t.waitMinutes(45);
     expect(t.sent()).toEqual(['a', 'b']);
     t.h.setRunning(false);
     t.h.setObservedCurrentTurnTerminal({ kind: 'error', generation: 2, message: 'stalled', reason: info.reason });

@@ -1038,6 +1038,14 @@ function forward(
   }
   const upstreamReq = reqFn(upstreamOptions);
   const upstreamStartedAt = Date.now();
+  let receivedBytes = 0;
+  let lastChunkBytes = 0;
+  let lastChunkAt: number | null = null;
+  const recordUpstreamChunk = (chunk: Buffer, bytes: number): void => {
+    receivedBytes = bytes;
+    lastChunkBytes = chunk.length;
+    lastChunkAt = Date.now();
+  };
   if (forwardLifecycle?.onStart) {
     notifyForwardLifecycle(() => forwardLifecycle.onStart?.());
   }
@@ -1098,6 +1106,10 @@ function forward(
       reqId,
       method,
       path: upstreamPathname,
+      bytes: receivedBytes,
+      lastChunkBytes,
+      lastChunkAt,
+      elapsedMs: Date.now() - upstreamStartedAt,
       ...(responseStreamDiagnostics?.() ?? {}),
     });
     upstreamReq.destroy(new Error('client aborted before response completed'));
@@ -1163,7 +1175,10 @@ function forward(
       const abortRecovery = (): void => recoveryAbort.abort();
       clientRes.once('close', abortRecovery);
       const early413Chunks: Buffer[] = [];
-      upstreamRes.on('data', (chunk: Buffer) => early413Chunks.push(chunk));
+      upstreamRes.on('data', (chunk: Buffer) => {
+        recordUpstreamChunk(chunk, receivedBytes + chunk.length);
+        early413Chunks.push(chunk);
+      });
       upstreamRes.once('error', () => undefined);
       upstreamRes.resume();
       setImmediate(() => upstreamReq.destroy());
@@ -1259,6 +1274,7 @@ function forward(
           return;
         }
         bufferedBytes += chunk.length;
+        recordUpstreamChunk(chunk, bufferedBytes);
         chunks.push(chunk);
       };
       const onEnd = async () => {
@@ -1548,8 +1564,6 @@ function forward(
       }
     };
 
-    let lastChunkBytes = 0;
-    let lastChunkAt: number | null = null;
     const failStreamingResponse = (
       reason: 'error' | 'aborted' | 'close',
       rawError?: unknown,
@@ -1626,7 +1640,7 @@ function forward(
     const STREAM_GATE_PENDING_CAP_BYTES = 64 * 1024;
     const STREAM_GATE_INFERRED_EVENT_CAP_BYTES = 8 * 1024 * 1024;
     const SSE_EVENT_MARKER_RE = /(^|\r?\n)(event|data):/;
-    const SSE_PREFIX_RE = /^(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
+    const SSE_PREFIX_RE = /^(?:(?::[^\r\n]*|id:[^\0\r\n]*|retry: ?[0-9]+)?\r?\n)*(?:event|data):/;
     const SSE_DATA_FIELD_RE = /(?:^|\r?\n)data:/;
     const streamGateDecoder = gateStreamValidity && !isCompressed && (isSse || canInferSse)
       ? new TextDecoder()
@@ -1777,8 +1791,7 @@ function forward(
     upstreamRes.on('data', (chunk: Buffer) => {
       if (upstreamResponseTerminal !== null) return;
       totalBytes += chunk.length;
-      lastChunkBytes = chunk.length;
-      lastChunkAt = Date.now();
+      recordUpstreamChunk(chunk, totalBytes);
       observerData(chunk);
       scanChunkForTerminalSseEvent(chunk);
       if (collectErrBody && errBufBytes < ERROR_RESPONSE_DUMP_MAX_BYTES) {
