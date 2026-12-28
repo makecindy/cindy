@@ -2546,6 +2546,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             const imSession = getImMaker().getSession(sessionId);
             if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
             const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
+            if (!policy) throw new Error('FEISHU_GUEST_POLICY_UNAVAILABLE');
             return withImTurnPermissions({ session: imSession, policy }, dispatch);
           }
           if (sharedTaskAuthor) {
@@ -3119,7 +3120,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   const status = replacement?.getStatus?.();
                   const replacementLive = replacement != null && !replacement.hasStartedClosing?.()
                     && status !== 'closed' && status !== 'error';
-                  if (guardReplacement && !replacementResult.accepted && !replacementEvidence.handedToTransport) throw err;
+                  const cancelledRun = runId && !replacementResult.accepted
+                    && replacementResult.reason === 'cancelled-before-dispatch'
+                    && (schedulerRunSignal?.aborted || reconnectInput.wasStopped?.());
+                  if (guardReplacement && !replacementResult.accepted && !cancelledRun
+                    && !replacementEvidence.handedToTransport) throw err;
                   if (replacementResult.accepted) {
                     replacementSettled = replacementLive && deps.getSession(sessionId) === replacement;
                     if (!replacementSettled) {
@@ -3145,16 +3150,17 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 );
                 throw failure;
               }
-              if (guardReplacement && (!replacementEvidence.handedToTransport || replacementEvidence.failure?.kind === 'not-written')) {
-                if (reopenOffer && !reconnectInput.wasStopped?.()) reconnectInput.signal.throwIfAborted();
-                throw err;
-              }
               if (runId && !replacementDispatching) {
                 if (schedulerRunSignal?.aborted) return cancelledBeforeDispatch();
                 if (reconnectInput.wasStopped?.()) {
                   stopped = true;
                   return cancelledBeforeDispatch();
                 }
+              }
+              if (guardReplacement && !(runId && error instanceof SnapshotOperationDeadlineError)
+                && (!replacementEvidence.handedToTransport || replacementEvidence.failure?.kind === 'not-written')) {
+                if (reopenOffer && !reconnectInput.wasStopped?.()) reconnectInput.signal.throwIfAborted();
+                throw err;
               }
               if (error instanceof SnapshotOperationDeadlineError) failure = error;
               reconnectInput.signal.throwIfAborted();

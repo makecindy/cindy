@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "Indisponível"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Relatórios dos Workers",
+        "preview": "Prévia",
+        "oneLine": "Uma linha"
+      },
       "userBubble": {
         "title": "Cor do balão das minhas mensagens",
         "presets": "Cor",
@@ -15022,6 +15027,12 @@
       "terminateConfirmDescription": "Isso força a parada do processo de Agent. Todas as tarefas que usam este processo serão interrompidas; envie outra mensagem em uma tarefa afetada para iniciar um Agent novamente.",
       "terminated": "Processo {{name}} interrompido",
       "terminateFailed": "Não foi possível interromper este processo — ele pode já ter sido encerrado. A lista será atualizada na próxima amostragem.",
+      "running": "Em execução",
+      "idle": "Ocioso",
+      "shared": "Serviços compartilhados",
+      "openSession": "Abrir tarefa",
+      "unavailable": "Tarefa indisponível",
+      "trend": "Picos em 5 min",
       "sessionDetail": "Tarefa: {{title}}",
       "processCount_many": "Árvore de processos: {{count}} processos"
     }
@@ -15499,6 +15510,7 @@
       "hideFailed": "Não foi possível ocultar ou mostrar o amigo.",
       "moreActions": "Mais ações para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares quando recolhido",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15624,6 +15636,7 @@
       "keepMine": "Manter minhas alterações",
       "saveFailed": "Não salvo",
       "unsavedTitle": "Alterações não salvas",
+      "draftRestored": "Alterações não salvas restauradas",
       "unsavedDescription": "Sair descartará estas alterações na memória.",
       "discard": "Descartar alterações",
       "continueEditing": "Continuar editando"
@@ -17023,6 +17036,7 @@
       "permissionDenied": "Falta permissão para ler ou salvar este item. Corrija as permissões e tente novamente.",
       "setupDeferred": "Continue o login e a verificação na conversa com o amigo.",
       "automationInvalid": "Não foi possível converter a definição da automação; ela não foi criada.",
+      "backgroundServiceUnsupported": "Ainda indisponível no modo de serviço em segundo plano: importar amigos de outros apps",
       "itemFailed": "Este item está incompleto. Tente novamente ou veja os detalhes da importação.",
       "chatPartial": "Seu amigo foi criado, mas parte do conteúdo não foi totalmente salva. Os itens abaixo ainda precisam de atenção; os demais conteúdos e a conversa continuam disponíveis.",
       "imBotOwnerMissing": "Nenhum ID de usuário do proprietário foi encontrado. Conclua a conexão deste bot na página Plataformas de mensagens do amigo.",
@@ -20250,7 +20264,7 @@
       "setAsDefault": "Definir padrão",
       "isolateOnDemand": "Sob demanda",
       "isolateNow": "Imediatamente",
-      "onDemandHint": "Comece a conversar agora. Um espaço separado será criado quando a tarefa precisar do projeto.",
+      "onDemandHint": "Comece no modo somente leitura. Edições, compilações, testes, algumas consultas e ações na área de trabalho podem exigir um espaço de trabalho.",
       "immediateHint": "Prepare um espaço separado antes de iniciar a tarefa.",
       "slowProjectHint": "Este projeto demora para ficar pronto. Recomendamos a criação sob demanda.",
       "globalDefault": "Padrão global",
@@ -21056,7 +21070,7 @@
       "enablePlugin": "Ativar plugin",
       "dismissTitle": "Fechar aviso de falha anterior"
     },
-    "worktreeCheckoutPending": "Checkout pendente. O branch reservado {{branch}} será criado ao fazer checkout do espaço de trabalho da tarefa. Até lá, as chamadas de plugins e o acesso externo são limitados. A ausência de uma ferramenta nesse estado não permite diagnosticar a instalação do plugin, a autorização ou o estado do gateway.",
+    "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O branch {{branch}} só será criado no checkout. O snapshot somente leitura limita as chamadas de plugins e o acesso externo e bloqueia ações na área de trabalho. Peça à Cindy para fazer checkout e continuar aqui. A ausência de uma ferramenta não indica se o plugin está instalado e autorizado ou se o gateway funciona.",
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
@@ -25815,6 +25829,8 @@
       "usageDiagnosisAgentDescription": "Isso cria uma nova tarefa e preenche o campo de entrada com estatísticas e índices de transcrições. Não será enviado automaticamente.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Mecanismo de plugin",
       "usageDiagnosisCancel": "Cancelar",
       "usageCurrentCount": "Versão atual, 30 dias",
       "usageTotalCount": "Últimos 30 dias",

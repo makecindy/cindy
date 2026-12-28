@@ -1,5 +1,4 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
-import { lstat, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -21,13 +20,18 @@ import {
   type GitReviewRemoteOpArgs,
   type GitReviewRemoteOpResult,
 } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
+import {
+  createGuestReviewVisibility,
+  filterGuestReviewFileDiff as filterSharedGuestReviewFileDiff,
+  recountReviewStatus,
+  type GuestReviewVisibility,
+} from '../../../desktop/src/main/git-review/guestReviewCore.js';
 import { summarizeDiffEntries } from '../../../desktop/src/shared/gitReviewCapped.js';
 import type {
   FileDiff,
   ReviewCappedDiffData,
   ReviewData,
   ReviewFileDiffData,
-  ReviewFileDiffRequest,
   ReviewScope,
   ReviewStatus,
 } from '../../../desktop/src/shared/gitReviewWire.js';
@@ -338,108 +342,38 @@ export function throwGuestReviewError(error: unknown, signal: AbortSignal): neve
   throwIpcError(code, GUEST_REVIEW_READ_ERROR);
 }
 
-export interface GuestReviewVisibility {
-  allowsPath(relPath: string): Promise<boolean>;
-  allowsFile(file: Pick<FileDiff, 'path' | 'oldPath'>): Promise<boolean>;
-}
+export {
+  canGuestReadReviewFileDiff, filterGuestReviewStatus, type GuestReviewVisibility,
+} from '../../../desktop/src/main/git-review/guestReviewCore.js';
 
 export async function openGuestReviewVisibility(
   scope: ReviewScope,
   options?: { profileDir?: string; ownerId?: string | null },
 ): Promise<GuestReviewVisibility> {
-  if (!scope.repoRoot || scope.source === 'remote') {
-    return {
-      allowsPath: async () => true,
-      allowsFile: async () => true,
-    };
-  }
-  const homeRaw = homedir();
-  const expandHome = (dir: string) => dir.replace(/^~(?=$|[\\/])/, homeRaw);
-  const anchorRaw = scope.workingDir ?? scope.workdir ?? scope.repoRoot;
-  const [root, repoRoot, home, profiles] = await Promise.all([
-    resolveRealTarget(path.resolve(expandHome(anchorRaw))),
-    resolveRealTarget(path.resolve(expandHome(scope.repoRoot))),
-    resolveRealTarget(homeRaw),
-    resolveKnownProfileDirs(options?.profileDir),
-  ]);
-  const ownerId = options?.ownerId !== undefined ? options.ownerId : getActiveAppSession().dataOwnerId;
-  const homes = [homeRaw, home].map(foldProfilePath);
-  const always = [
-    ...getSensitiveMediaBlocklist().filter(entry => !homes.includes(foldProfilePath(entry))),
-    ...SYSTEM_ALIASES,
-  ];
-  const around = profiles.filter(profile => isProfileWorkspaceDir(profile, root, ownerId));
-  const kept = [...always, ...profiles.filter(profile => !around.includes(profile))];
-  const inRoot = matchInsidePaths([root]);
-  const inRepo = matchInsidePaths([repoRoot]);
-  const inKept = matchInsidePaths(kept);
-  const inAround = matchInsidePaths(around);
-  const foldedRepoRoot = foldProfilePath(repoRoot);
-  const hides = (file: string) =>
-    OWN_SHARE?.test(file) === true || inKept(file) || (inAround(file) && !inRoot(file));
-  const cache = new Map<string, Promise<boolean>>();
-
-  const allowsPath = (relPath: string): Promise<boolean> => {
-    const existing = cache.get(relPath);
-    if (existing) return existing;
-    const pending = (async () => {
-      if (!relPath || relPath.includes('\0')) return false;
-      const normalized = process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath;
-      const lexical = path.resolve(repoRoot, normalized);
-      if (foldProfilePath(lexical) === foldedRepoRoot || !inRepo(lexical)) return false;
-      if (hides(lexical)) return false;
-      try {
-        const real = await resolveRealTarget(lexical);
-        if (hides(real)) return false;
-        if (inRepo(real)) return true;
-        if (process.platform === 'win32') return false;
-        const parentReal = await resolveRealTarget(path.dirname(lexical));
-        if (!inRepo(parentReal)) return false;
-        const entry = await lstat(lexical, { bigint: true });
-        if (!entry.isSymbolicLink()) return false;
-        try {
-          const target = await stat(real, { bigint: true });
-          return target.isFile();
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ENOENT';
-        }
-      } catch {
-        return false;
-      }
-    })();
-    cache.set(relPath, pending);
-    return pending;
-  };
-
-  const allowsFile = async (file: Pick<FileDiff, 'path' | 'oldPath'>): Promise<boolean> => {
-    if (!(await allowsPath(file.path))) return false;
-    if (file.oldPath && !(await allowsPath(file.oldPath))) return false;
-    return true;
-  };
-
-  return { allowsPath, allowsFile };
-}
-
-function recomputeReviewStatusCounts(status: ReviewStatus): ReviewStatus {
-  status.stagedCount = status.files.filter(file => file.sources.includes('staged')).length;
-  status.unstagedCount = status.files.filter(file => file.sources.includes('unstaged')).length;
-  status.untrackedCount = status.files.filter(file => file.isUntracked).length;
-  status.unmergedCount = status.files.filter(file => file.isUnmerged).length;
-  status.dirty = status.stagedCount + status.unstagedCount > 0;
-  return status;
-}
-
-async function filterAsync<T>(items: readonly T[], predicate: (item: T) => Promise<boolean>): Promise<T[]> {
-  const allowed = await Promise.all(items.map(predicate));
-  return items.filter((_, index) => allowed[index]);
-}
-
-export async function filterGuestReviewStatus(
-  status: ReviewStatus,
-  visibility: GuestReviewVisibility,
-): Promise<ReviewStatus> {
-  status.files = await filterAsync(status.files, file => visibility.allowsFile(file));
-  return recomputeReviewStatusCounts(status);
+  return createGuestReviewVisibility(scope, {
+    resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: false,
+    async openPlaces({ repoRoot, workingDir, workdir }) {
+      const homeRaw = homedir();
+      const realDir = (dir: string) => resolveRealTarget(path.resolve(dir.replace(/^~(?=$|[\\/])/, homeRaw)));
+      const [root, realRepoRoot, home, profiles] = await Promise.all([
+        realDir(workingDir ?? workdir ?? repoRoot), realDir(repoRoot), resolveRealTarget(homeRaw), resolveKnownProfileDirs(options?.profileDir),
+      ]);
+      const ownerId = options?.ownerId !== undefined ? options.ownerId : getActiveAppSession().dataOwnerId;
+      const homes = [homeRaw, home].map(foldProfilePath);
+      const always = [
+        ...getSensitiveMediaBlocklist().filter(entry => !homes.includes(foldProfilePath(entry))),
+        ...SYSTEM_ALIASES,
+      ];
+      const around = profiles.filter(profile => isProfileWorkspaceDir(profile, root, ownerId));
+      const inRoot = matchInsidePaths([root]);
+      const inKept = matchInsidePaths([...always, ...profiles.filter(profile => !around.includes(profile))]);
+      const inAround = matchInsidePaths(around);
+      return {
+        repoRoot: realRepoRoot,
+        hides: file => OWN_SHARE?.test(file) === true || inKept(file) || (inAround(file) && !inRoot(file)),
+      };
+    },
+  });
 }
 
 async function filterCappedDiffData(
@@ -486,7 +420,7 @@ export async function filterGuestReviewDiffs(
     diffs.unstaged.filter((diff, index) => unstagedAllowed[index] && !hiddenPaths.has(diff.path)));
   if (hiddenPaths.size > 0) {
     status.files = status.files.filter(file => !hiddenPaths.has(file.path));
-    recomputeReviewStatusCounts(status);
+    recountReviewStatus(status);
   }
   return diffs.capped
     ? {
@@ -503,20 +437,9 @@ export async function filterGuestReviewDiffs(
       };
 }
 
-export async function canGuestReadReviewFileDiff(
-  request: Pick<ReviewFileDiffRequest, 'path' | 'oldPath'>,
-  visibility: GuestReviewVisibility,
-): Promise<boolean> {
-  return visibility.allowsFile({ path: request.path, oldPath: request.oldPath ?? null });
-}
-
 export async function filterGuestReviewFileDiff(
-  result: ReviewFileDiffData,
-  request: Pick<ReviewFileDiffRequest, 'path' | 'oldPath'>,
-  visibility: GuestReviewVisibility,
+  ...args: Parameters<typeof filterSharedGuestReviewFileDiff>
 ): Promise<ReviewFileDiffData> {
-  if (!result.diff) return result;
-  const allowed = (await visibility.allowsFile(result.diff))
-    && (await canGuestReadReviewFileDiff(request, visibility));
-  return { ...result, diff: allowed ? withoutRawDiffErrors([result.diff])[0]! : null };
+  const shown = await filterSharedGuestReviewFileDiff(...args);
+  return shown.diff ? { ...shown, diff: withoutRawDiffErrors([shown.diff])[0]! } : shown;
 }

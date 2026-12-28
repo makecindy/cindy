@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "暫不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 回報",
+        "preview": "預覽",
+        "oneLine": "僅一行"
+      },
       "userBubble": {
         "title": "我的訊息氣泡顏色",
         "presets": "顏色",
@@ -14768,6 +14773,12 @@
       "terminateConfirmDescription": "將強制終止該 Agent 處理程序，使用該處理程序的所有任務都會中斷；之後在任一受影響任務裡繼續發訊息，即可按需重新啟動 Agent。",
       "terminated": "已終止 {{name}} 處理程序",
       "terminateFailed": "無法終止該處理程序，它可能已自行退出；列表會隨下一次取樣自動更新",
+      "running": "執行中",
+      "idle": "閒置",
+      "shared": "共用服務",
+      "openSession": "開啟任務",
+      "unavailable": "無法開啟任務",
+      "trend": "近 5 分鐘峰值",
       "sessionDetail": "任務：{{title}}"
     }
   },
@@ -15236,6 +15247,7 @@
       "hideFailed": "未能變更夥伴的隱藏狀態",
       "moreActions": "{{name}} 的更多操作",
       "viewIcons": "頭像",
+      "viewCompact": "精簡列表",
       "showCollapsedTeammateAvatars": "收起時顯示頭像",
       "sectionExpand": "展開夥伴",
       "showLess": "收起",
@@ -15361,6 +15373,7 @@
       "keepMine": "保留我的修改",
       "saveFailed": "沒有儲存成功",
       "unsavedTitle": "尚有未儲存的修改",
+      "draftRestored": "已還原未儲存的修改",
       "unsavedDescription": "離開後會捨棄這次對記憶的修改。",
       "discard": "捨棄修改",
       "continueEditing": "繼續編輯"
@@ -16738,6 +16751,7 @@
       "permissionDenied": "沒有權限讀取或儲存此項，修復權限後可重試。",
       "setupDeferred": "可在夥伴對話中繼續登入與驗證。",
       "automationInvalid": "自動化定義無法轉換，尚未建立。",
+      "backgroundServiceUnsupported": "背景服務模式下暫不支援從其他應用程式匯入夥伴",
       "itemFailed": "此項未完成，可重試或查看匯入詳情。",
       "chatPartial": "夥伴已建立，但部分資料未完整儲存。以下項目仍需處理；其他內容和對話可以正常使用。",
       "imBotOwnerMissing": "沒找到已繫結使用者的 ID，請到夥伴的「訊息平台」頁把這個機器人連上。",
@@ -19898,7 +19912,7 @@
       "setAsDefault": "設為預設",
       "isolateOnDemand": "按需建立",
       "isolateNow": "立即建立",
-      "onDemandHint": "先開始對話，需要操作專案時再建立獨立工作區。",
+      "onDemandHint": "先使用唯讀快照。編輯、建置、測試、部分查詢和桌面操作可能需要建立工作區。",
       "immediateHint": "開始任務前先準備好獨立工作區。",
       "slowProjectHint": "這個專案準備較慢，建議按需建立。",
       "globalDefault": "全域預設",
@@ -20712,7 +20726,7 @@
       "enablePlugin": "啟用插件",
       "dismissTitle": "關閉歷史失敗提示"
     },
-    "worktreeCheckoutPending": "工作區等待簽出。正式簽出時才會建立預留分支 {{branch}}。簽出前，插件呼叫和外部存取受限。此時缺少工具入口，無法據此判斷插件是否已安裝、是否已獲授權或閘道是否正常。",
+    "worktreeCheckoutPending": "工作區 {{workspace}} 等待簽出。簽出時才會建立分支 {{branch}}。唯讀快照限制插件呼叫和外部存取，暫不支援桌面操作。可在本任務中請 Cindy 簽出後繼續。僅憑工具缺失無法判斷插件是否已安裝、已授權或閘道是否正常。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
@@ -25324,6 +25338,8 @@
       "usageDiagnosisAgentDescription": "會建立一個新任務，並把統計資訊和對話索引填入輸入框，不會自動傳送。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "插件引擎",
       "usageDiagnosisCancel": "取消",
       "usageCurrentCount": "當前版本 30 天",
       "usageTotalCount": "近 30 天使用",

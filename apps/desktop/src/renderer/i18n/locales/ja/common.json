@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "利用不可"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker の報告",
+        "preview": "プレビュー",
+        "oneLine": "1 行のみ"
+      },
       "userBubble": {
         "title": "自分のメッセージの吹き出しの色",
         "presets": "カラー",
@@ -14768,6 +14773,12 @@
       "terminateConfirmDescription": "この Agent プロセスを強制終了します。このプロセスを使用しているすべてのタスクが中断されます。影響を受けたタスクでメッセージを送信すると、必要に応じて Agent を再起動できます。",
       "terminated": "{{name}} プロセスを終了しました",
       "terminateFailed": "プロセスを終了できませんでした。すでに終了している可能性があります。リストは次回のサンプリングで自動的に更新されます",
+      "running": "実行中",
+      "idle": "待機中",
+      "shared": "共有サービス",
+      "openSession": "タスクを開く",
+      "unavailable": "タスクを開けません",
+      "trend": "直近 5 分の最大値",
       "sessionDetail": "タスク：{{title}}"
     }
   },
@@ -15236,6 +15247,7 @@
       "hideFailed": "仲間の表示・非表示を変更できませんでした。",
       "moreActions": "{{name}} のその他の操作",
       "viewIcons": "アバター",
+      "viewCompact": "コンパクトリスト",
       "showCollapsedTeammateAvatars": "折りたたみ時にアバターを表示",
       "sectionExpand": "仲間を展開",
       "showLess": "折りたたむ",
@@ -15361,6 +15373,7 @@
       "keepMine": "自分の変更を残す",
       "saveFailed": "保存できませんでした",
       "unsavedTitle": "未保存の変更があります",
+      "draftRestored": "保存されていない変更を復元しました",
       "unsavedDescription": "移動すると、このメモリへの変更は破棄されます。",
       "discard": "変更を破棄",
       "continueEditing": "編集を続ける"
@@ -16738,6 +16751,7 @@
       "permissionDenied": "読み取りまたは保存の権限がありません。権限を修正して再試行してください。",
       "setupDeferred": "仲間とのチャットでログインと確認を続けられます。",
       "automationInvalid": "自動化の定義を変換できず、作成されていません。",
+      "backgroundServiceUnsupported": "バックグラウンドサービスモードでは、他のアプリからの仲間のインポートはまだ使えません",
       "itemFailed": "この項目は未完了です。再試行するか詳細を確認してください。",
       "chatPartial": "仲間は作成されましたが、一部の情報は完全に保存されていません。以下の項目は対応が必要です。他の情報とチャットは利用できます。",
       "imBotOwnerMissing": "オーナーのユーザー ID が見つかりませんでした。仲間の「メッセージプラットフォーム」ページでこのボットを接続してください。",
@@ -19898,7 +19912,7 @@
       "setAsDefault": "既定にする",
       "isolateOnDemand": "必要時に作成",
       "isolateNow": "今すぐ作成",
-      "onDemandHint": "すぐに会話を始め、プロジェクトの操作が必要になった時点で専用の作業環境を作成します。",
+      "onDemandHint": "読み取り専用で開始します。編集、ビルド、テスト、一部の照会、デスクトップ操作には作業領域が必要な場合があります。",
       "immediateHint": "タスク開始前に専用の作業環境を準備します。",
       "slowProjectHint": "準備に時間がかかるため、必要時の作成をおすすめします。",
       "globalDefault": "全体の既定値",
@@ -20713,7 +20727,7 @@
       "enablePlugin": "プラグインを有効にする",
       "dismissTitle": "過去の失敗通知を閉じる"
     },
-    "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
+    "worktreeCheckoutPending": "作業領域 {{workspace}} はチェックアウト待ちです。ブランチ {{branch}} はチェックアウト時に作成されます。読み取り専用のスナップショットではプラグイン呼び出しと外部アクセスが制限され、デスクトップ操作はできません。このタスクで Cindy にチェックアウトして続けるよう依頼できます。ツールが表示されないだけでは、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
@@ -25324,6 +25338,8 @@
       "usageDiagnosisAgentDescription": "新しいタスクを作成し、統計情報と会話インデックスを入力欄に入れます。自動送信はしません。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "プラグインエンジン",
       "usageDiagnosisCancel": "キャンセル",
       "usageCurrentCount": "現行版 30 日間",
       "usageTotalCount": "直近 30 日",

@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "暫不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 所報",
+        "preview": "預覽",
+        "oneLine": "僅一行"
+      },
       "userBubble": {
         "title": "君訊氣泡之色",
         "presets": "色",
@@ -14768,6 +14773,12 @@
       "terminateConfirmDescription": "將強制終止此 Agent 處理程序，凡用之差事皆將中斷；其後於任一受累差事中再遣訊，即可按需重啟 Agent。",
       "terminated": "{{name}} 處理程序已止",
       "terminateFailed": "不能終止此處理程序，或已自行退出；列表將隨下次取樣自更",
+      "running": "行中",
+      "idle": "閒置",
+      "shared": "共用之務",
+      "openSession": "啟差事",
+      "unavailable": "差事不可啟",
+      "trend": "近 5 分鐘之峰",
       "sessionDetail": "差事：{{title}}"
     }
   },
@@ -15236,6 +15247,7 @@
       "hideFailed": "同伴隱顯未能更易",
       "moreActions": "{{name}} 之餘事",
       "viewIcons": "頭像",
+      "viewCompact": "密列",
       "showCollapsedTeammateAvatars": "收時示頭像",
       "sectionExpand": "展同伴",
       "showLess": "收",
@@ -15361,6 +15373,7 @@
       "keepMine": "存我所改",
       "saveFailed": "未能存",
       "unsavedTitle": "尚有未存之改",
+      "draftRestored": "已復未存之修改",
       "unsavedDescription": "離此則棄此番於記憶之改。",
       "discard": "棄所改",
       "continueEditing": "續修"
@@ -16738,6 +16751,7 @@
       "permissionDenied": "無權柄讀取或儲存此項，修復權柄後可再試。",
       "setupDeferred": "可於同伴言談中續行登門與驗證。",
       "automationInvalid": "自運之定義不能轉換，尚未建立。",
+      "backgroundServiceUnsupported": "後臺服務之時，暫不可自他應用納入同伴",
       "itemFailed": "此項未竟，可再試並覽納入詳情。",
       "chatPartial": "同伴已立，然部分資料未全存。下列各項仍須處置；其餘內容與言談皆可照常用之。",
       "imBotOwnerMissing": "未得已繫使用者之 ID，請往同伴之「傳訊之所」頁接此機器人。",
@@ -19898,7 +19912,7 @@
       "setAsDefault": "設為預設",
       "isolateOnDemand": "需時乃建",
       "isolateNow": "即建",
-      "onDemandHint": "先交談，及需用專案，乃建獨立工作區。",
+      "onDemandHint": "先閱唯讀快照。若編輯、建置、測試、外查或操控桌面，或須建工作區。",
       "immediateHint": "先備獨立工作區，再啟任務。",
       "slowProjectHint": "此專案備之甚久，宜需時乃建。",
       "globalDefault": "諸案通例",
@@ -20704,7 +20718,7 @@
       "enablePlugin": "啟法器",
       "dismissTitle": "闔往昔未成之示"
     },
-    "worktreeCheckoutPending": "工作區待檢出。及正式檢出，始建所預留之分支 {{branch}}。未檢出時，法器呼叫及外部存取皆受限。此時工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
+    "worktreeCheckoutPending": "工作區 {{workspace}} 待檢出，屆時始建分支 {{branch}}。唯讀快照限法器呼叫及外訪，亦不可操控桌面。可於本差事請 Cindy 檢出而續辦。工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
@@ -25324,6 +25338,8 @@
       "usageDiagnosisAgentDescription": "將新開一差事，以統計資訊與言談索引填入輸入框，不自遣。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "法器引擎",
       "usageDiagnosisCancel": "罷",
       "usageCurrentCount": "今版 30 日",
       "usageTotalCount": "近 30 日用",

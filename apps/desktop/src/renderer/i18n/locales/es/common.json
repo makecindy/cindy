@@ -2780,6 +2780,11 @@
       "deviceUnavailable": "No disponible"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Informes de Workers",
+        "preview": "Vista previa",
+        "oneLine": "Una línea"
+      },
       "userBubble": {
         "title": "Color de burbuja de mi mensaje",
         "presets": "Color",
@@ -15022,6 +15027,12 @@
       "terminateConfirmDescription": "Esto fuerza la detención del proceso de Agent. Se interrumpirán todas las tareas que usen este proceso; envía otro mensaje en una tarea afectada para iniciar un Agent de nuevo.",
       "terminated": "Se detuvo el proceso {{name}}",
       "terminateFailed": "No se pudo detener este proceso; es posible que ya haya terminado. La lista se actualizará con el próximo muestreo.",
+      "running": "En curso",
+      "idle": "Inactivo",
+      "shared": "Servicios compartidos",
+      "openSession": "Abrir tarea",
+      "unavailable": "Tarea no disponible",
+      "trend": "Picos en 5 min",
       "sessionDetail": "Tarea: {{title}}",
       "processCount_many": "Árbol de procesos: {{count}} procesos"
     }
@@ -15499,6 +15510,7 @@
       "hideFailed": "No se pudo ocultar ni mostrar el amigo.",
       "moreActions": "Otras acciones para {{name}}",
       "viewIcons": "Avatares",
+      "viewCompact": "Lista compacta",
       "showCollapsedTeammateAvatars": "Mostrar avatares al contraer",
       "sectionExpand": "Expandir amigos",
       "showLess": "Mostrar menos",
@@ -15624,6 +15636,7 @@
       "keepMine": "Mantener mis cambios",
       "saveFailed": "No guardado",
       "unsavedTitle": "Cambios sin guardar",
+      "draftRestored": "Cambios sin guardar restaurados",
       "unsavedDescription": "Si sales, se descartarán estos cambios en el recuerdo.",
       "discard": "Descartar cambios",
       "continueEditing": "Seguir editando"
@@ -17023,6 +17036,7 @@
       "permissionDenied": "Falta el permiso para leer o guardar este elemento. Corrige los permisos y luego vuelve a intentarlo.",
       "setupDeferred": "Continúe con el inicio de sesión y la verificación en el chat de amigos.",
       "automationInvalid": "No se pudo convertir la definición de la automatización, así que no se creó.",
+      "backgroundServiceUnsupported": "Aún no disponible en el modo de servicio en segundo plano: importar amigos desde otras apps",
       "itemFailed": "Este elemento no se completó. Vuelve a intentarlo o consulta los detalles de la importación.",
       "chatPartial": "Se creó su amigo, pero parte del contenido no se guardó por completo. Los siguientes puntos todavía necesitan atención; otros contenidos y chat permanecen disponibles.",
       "imBotOwnerMissing": "No se encontró ningún ID de usuario propietario. Termine de conectar este bot en la página de plataformas de mensajería del amigo.",
@@ -20250,7 +20264,7 @@
       "setAsDefault": "Usar siempre",
       "isolateOnDemand": "Bajo demanda",
       "isolateNow": "De inmediato",
-      "onDemandHint": "Empieza a chatear. Se creará un espacio independiente cuando la tarea necesite el proyecto.",
+      "onDemandHint": "Empieza en modo de solo lectura. Editar, compilar, probar, hacer ciertas consultas o controlar el escritorio puede requerir un espacio de trabajo.",
       "immediateHint": "Se preparará un espacio independiente antes de iniciar la tarea.",
       "slowProjectHint": "Este proyecto tarda en prepararse. Recomendamos crearlo bajo demanda.",
       "globalDefault": "Opción predeterminada global",
@@ -21056,7 +21070,7 @@
       "enablePlugin": "Activar complemento",
       "dismissTitle": "Cerrar aviso de error anterior"
     },
-    "worktreeCheckoutPending": "Extracción pendiente. La rama reservada {{branch}} se creará al extraer el espacio de trabajo de la tarea. Hasta entonces, las llamadas a complementos y el acceso externo son limitados. La ausencia de una herramienta en este estado no permite diagnosticar la instalación, la autorización ni el estado de la puerta de enlace.",
+    "worktreeCheckoutPending": "El espacio {{workspace}} está pendiente de extracción. La rama {{branch}} se creará al extraerlo. La instantánea de solo lectura limita las llamadas a complementos y el acceso externo e impide controlar el escritorio. Pide a Cindy que extraiga el espacio y continúe aquí. La ausencia de herramientas no indica si el complemento está instalado o autorizado ni si la puerta de enlace funciona.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",
@@ -25815,6 +25829,8 @@
       "usageDiagnosisAgentDescription": "Esto crea una nueva tarea y completa la entrada con estadísticas e índices de transcripciones. No se enviará automáticamente.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Motor de complemento",
       "usageDiagnosisCancel": "Cancelar",
       "usageCurrentCount": "Versión actual, 30 días",
       "usageTotalCount": "Últimos 30 días",
