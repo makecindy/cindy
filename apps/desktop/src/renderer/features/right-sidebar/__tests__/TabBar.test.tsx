@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import type { ReactElement } from 'react';
 import type { RenderOptions } from '@testing-library/react';
 import { act, cleanup, fireEvent, render as testingRender, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Sortable, { type SortableEvent } from 'sortablejs';
 import type { ComponentProps } from 'react';
 
@@ -27,6 +27,7 @@ import { TabStrip } from '../TabBar';
 import { requestRevealSessionTab } from '../globalTabs';
 import { TabGroupHostProvider } from '../tabGroupHost';
 import { unregisterTabKind } from '../registry';
+import { _resetStore, getBucket, importTabSnapshot, removeTabLocally } from '../store';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import type { TabState } from '../types';
 
@@ -179,8 +180,62 @@ describe('TabStrip context menu · popped-out windows', () => {
 afterEach(() => cleanup());
 
 describe('TabStrip 本机项目 PDF', () => {
-  it('缩窄或再次打开时显示当前标签，不干扰手动滚动、其他任务或远程文件', async () => {
+  beforeAll(async () => {
     await import('../plugins/file-browser');
+  });
+  afterAll(() => unregisterTabKind('file-browser'));
+  afterEach(() => _resetStore());
+
+  const host = {
+    sessionId: 's', workdir: '/project', isMac: false, sidebarCollapsed: false, hasRailChromeActions: false,
+  };
+  const pdfTab = (id: string, selectedFilePath: string): TabState => ({
+    id, kind: 'file-browser', state: { selectedFilePath },
+  });
+  const pdfStrip = (tabs: TabState[], activeTabId: string | null, remoteHostId: string | null = null) => (
+    <TabGroupHostProvider value={{ ...host, remoteHostId }}>
+      <TabStrip
+        sessionId={host.sessionId}
+        tabs={tabs}
+        activeTabId={activeTabId}
+        onActivate={vi.fn()}
+        onClose={(id) => removeTabLocally(host.sessionId, id)}
+        onReorder={vi.fn()}
+        creationMenu={{ items: [], select: vi.fn() }}
+      />
+    </TabGroupHostProvider>
+  );
+
+  it('同名 PDF 显示各自目录，关闭另一签后去掉目录，根目录文件始终无后缀', () => {
+    const east = pdfTab('east', '东段/A.pdf');
+    const setTabs = (tabs: TabState[]) => {
+      importTabSnapshot({ sessionId: host.sessionId, tabs, activeTabId: null, persistable: false });
+    };
+    const strip = () => {
+      const { tabs, activeTabId } = getBucket(host.sessionId);
+      return pdfStrip(tabs, activeTabId);
+    };
+    setTabs([east, pdfTab('west', '西段/A.pdf')]);
+    const view = render(strip());
+    expect(screen.getAllByText('A.pdf')).toHaveLength(2);
+    expect(pillFor('东段').dataset.tabPill).toBe('east');
+    expect(pillFor('西段').dataset.tabPill).toBe('west');
+
+    fireAux(pillFor('西段'), 1);
+    view.rerender(strip());
+    expect(pillFor('A.pdf').dataset.tabPill).toBe('east');
+    expect(screen.queryByText('东段')).toBeNull();
+    expect(screen.queryByText('西段')).toBeNull();
+
+    setTabs([east, pdfTab('root', 'A.pdf')]);
+    view.rerender(strip());
+    expect(pillFor('东段').dataset.tabPill).toBe('east');
+    const rootTitle = screen.getByRole('button', { name: 'A.pdf' });
+    expect(rootTitle.closest<HTMLElement>('[data-tab-pill]')?.dataset.tabPill).toBe('root');
+    expect(screen.queryByTitle('A.pdf')).toBeNull();
+  });
+
+  it('缩窄或再次打开时显示当前标签，不干扰手动滚动、其他任务或远程文件', () => {
     const resize = new Map<Element, () => void>();
     vi.stubGlobal('ResizeObserver', class {
       constructor(private readonly notify: () => void) {}
@@ -190,22 +245,8 @@ describe('TabStrip 本机项目 PDF', () => {
         for (const [element, notify] of resize) if (notify === this.notify) resize.delete(element);
       }
     });
-    const host = {
-      sessionId: 's', workdir: '/project', isMac: false, sidebarCollapsed: false, hasRailChromeActions: false,
-    };
-    const strip = (active: string | null, path = 'A.pdf', remoteHostId: string | null = null) => (
-      <TabGroupHostProvider value={{ ...host, remoteHostId }}>
-        <TabStrip
-          sessionId="s"
-          tabs={[{ id: 'a', kind: 'file-browser', state: { selectedFilePath: path } }]}
-          activeTabId={active}
-          onActivate={vi.fn()}
-          onClose={vi.fn()}
-          onReorder={vi.fn()}
-          creationMenu={{ items: [], select: vi.fn() }}
-        />
-      </TabGroupHostProvider>
-    );
+    const strip = (active: string | null, path = 'A.pdf', remoteHostId: string | null = null) =>
+      pdfStrip([pdfTab('a', path)], active, remoteHostId);
     try {
       const view = render(strip(null));
       const container = screen.getByTestId('right-sidebar-tab-strip').firstElementChild as HTMLElement;
@@ -248,7 +289,6 @@ describe('TabStrip 本机项目 PDF', () => {
       expect(resize.has(container)).toBe(false);
     } finally {
       vi.unstubAllGlobals();
-      unregisterTabKind('file-browser');
     }
   });
 });
