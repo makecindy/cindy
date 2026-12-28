@@ -101,6 +101,7 @@ export interface ResponseObserverCtx {
   readonly outboundHeaders?: Readonly<Record<string, string>>;
   readonly responseHeaders: Readonly<Record<string, string>>;
   readonly requestBody: Buffer;
+  readonly requestMeta?: { readonly model?: string; readonly requestServiceTier?: string };
 }
 
 export interface ResponseObserverSink {

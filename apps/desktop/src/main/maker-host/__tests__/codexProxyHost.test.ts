@@ -9877,10 +9877,8 @@ describe('codex proxy host', () => {
       status: 200,
       requestHeaders: { 'thread-id': 'thread-1' },
       responseHeaders: { 'content-type': 'application/json' },
-      requestBody: Buffer.from(JSON.stringify({
-        model: 'gpt-5.5',
-        service_tier: 'priority',
-      })),
+      requestMeta: { model: 'gpt-5.5', requestServiceTier: 'priority' },
+      requestBody: Buffer.from('{"model":"old","service_tier":"old"}'),
     });
     sink?.onData?.(Buffer.from(JSON.stringify({
       id: 'resp_123',

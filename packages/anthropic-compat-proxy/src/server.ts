@@ -917,6 +917,10 @@ interface DeltaForward {
   resolve: NonNullable<ProxyOptions['resolveDeltaContext']>;
   route: RoutingDecision | null;
   retried: boolean;
+  fence?: {
+    generation: number;
+    validate: (ctx: Parameters<NonNullable<ProxyOptions['resolveDeltaContext']>>[0]) => boolean;
+  };
 }
 
 interface ForwardClient {
@@ -1028,60 +1032,79 @@ async function sendForward(
   const upstreamPath = upstreamQuery ? `${upstreamPathname}?${upstreamQuery}` : upstreamPathname;
 
   let delta: DeltaDispatch | undefined;
-  let validateDeltaContext: (() => boolean) | undefined;
-  if (deltaForward && requestContext && deltaRetryMode !== 'cooldown' &&
+  const context = deltaForward && requestContext ? {
+    request: requestContext,
+    route: deltaForward.route,
+    upstreamBase: formatUpstreamBase(actualTarget),
+    headers: actualHeaders,
+  } : undefined;
+  const validateDeltaContext = context && deltaForward
+    ? () => deltaForward.fence?.validate(context) ?? false
+    : undefined;
+  const rejectStaleDispatch = () => {
+    notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));
+    respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch context changed'));
+  };
+  if (deltaForward?.fence && !validateDeltaContext?.()) {
+    rejectStaleDispatch();
+    return;
+  }
+
+  let requestMeta: ReturnType<typeof requestModelHint> | undefined;
+  const readRequestMeta = () => {
+    try { return requestModelHint(body!); }
+    catch { return {}; }
+  };
+  if (responseObserver && method === 'POST' && upstreamPathname.endsWith('/responses')) {
+    requestMeta = readRequestMeta();
+  }
+  if (context && deltaForward && deltaRetryMode !== 'cooldown' &&
     !hasDuplicateDeltaCredentials(Object.keys(headerOverride ?? {})) &&
     canSendDelta(method, upstreamPath, actualHeaders, body)) {
-    const context = {
-      request: requestContext,
-      route: deltaForward.route,
-      upstreamBase: formatUpstreamBase(actualTarget),
-      headers: actualHeaders,
-    };
-    const readDeltaContext = () => {
-      try { return deltaForward.resolve(context); }
+    const resolve = deltaForward.resolve;
+    const readDeltaContext = (ctx: typeof context) => {
+      try { return resolve(ctx); }
       catch { return null; }
     };
-    const managed = readDeltaContext();
-    let model: string | undefined;
-    const eligible = managed && managedDeltaRoute(context.upstreamBase, managed.endpoint, actualHeaders, managed.credential)
-      ? managed : null;
-    if (eligible) {
-      try { model = requestModelHint(body).model; }
-      catch { }
-    }
-    if (eligible && model) {
-      const managed = eligible;
-      const generation = requestDeltas.selectGateway(managed.gateway, managed.credential);
-      validateDeltaContext = () => {
-        const current = readDeltaContext();
-        return requestDeltas.isCurrentGeneration(generation) && !!current &&
-          current.gateway === managed.gateway && current.credential === managed.credential &&
-          current.endpoint === managed.endpoint && current.identity === managed.identity;
-      };
-      delta = await requestDeltas.prepare({
-        ...managed, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
-        forceFull: deltaForward.retried,
-      }, generation);
-      try {
-        if (beforeRetry && !(await beforeRetry())) {
-          notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));
+    const managed = readDeltaContext(context);
+    if (managed && managedDeltaRoute(context.upstreamBase, managed.endpoint, actualHeaders, managed.credential)) {
+      const model = (requestMeta ??= readRequestMeta()).model;
+      if (model) {
+        if (!deltaForward.fence) {
+          const generation = requestDeltas.selectGateway(managed.gateway, managed.credential);
+          deltaForward.fence = {
+            generation,
+            validate: ctx => {
+              const current = readDeltaContext(ctx);
+              return requestDeltas.isCurrentGeneration(generation) && !!current &&
+                current.gateway === managed.gateway && current.credential === managed.credential &&
+                current.endpoint === managed.endpoint && current.identity === managed.identity &&
+                managedDeltaRoute(ctx.upstreamBase, managed.endpoint, ctx.headers, managed.credential);
+            },
+          };
+        }
+        delta = await requestDeltas.prepare({
+          ...managed, upstream: context.upstreamBase, path: upstreamPathname, query: upstreamQuery, model, body,
+          forceFull: deltaForward.retried,
+        }, deltaForward.fence.generation);
+        try {
+          if (beforeRetry && !(await beforeRetry())) {
+            notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-rejected'));
+            return;
+          }
+        } catch {
+          notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-error'));
+          respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch revalidation failed'));
           return;
         }
-      } catch {
-        notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('retry-error'));
-        respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch revalidation failed'));
-        return;
-      }
-      if (clientRes.destroyed || clientRes.writableEnded) return;
-      if (!validateDeltaContext()) {
-        notifyForwardLifecycle(() => forwardLifecycle?.onFailure?.('request-error'));
-        respondRoutingFailure(clientRes, logger, reqId, 503, 'dispatch revalidation failed', new Error('dispatch context changed'));
-        return;
       }
     }
   }
   if (clientRes.destroyed || clientRes.writableEnded) return;
+  if (deltaForward?.fence && !validateDeltaContext?.()) {
+    rejectStaleDispatch();
+    return;
+  }
 
   if (delta && !requestDeltas.markSent(delta)) delta = undefined;
   const bodyBytes = body.length;
@@ -1667,6 +1690,7 @@ async function sendForward(
           outboundHeaders: actualHeaders,
           responseHeaders: flattenResponseHeaders(upstreamRes.headers),
           requestBody: pendingBody ?? Buffer.alloc(0),
+          requestMeta,
         };
         observerSink = responseObserver(observerContext) ?? null;
         releaseObserverBody = () => { observerContext.requestBody = Buffer.alloc(0); };
@@ -1799,7 +1823,7 @@ async function sendForward(
     const commitStreamResponse = (): void => {
       if (streamGateCommitted || upstreamFailureHandled || clientAborted || clientRes.destroyed) return;
       let responseBodyTransform: Transform | null = null;
-      const releaseStreamBody = !!validateDeltaContext && status >= 200 && status < 300 && (isSse || gateStreamValidity);
+      const releaseStreamBody = !!deltaForward?.fence && status >= 200 && status < 300 && (isSse || gateStreamValidity);
       if (releaseStreamBody) releaseObserverBody?.();
       releaseObserverBody = undefined;
       if (transformResponse && status >= 200 && status < 300) {
@@ -2154,7 +2178,7 @@ async function sendForward(
   }
 }
 
-function requestModelHint(body: Buffer): { model?: string } {
+function requestModelHint(body: Buffer): { model?: string; requestServiceTier?: string } {
   const whitespace = (byte: number) => byte === 32 || byte === 9 || byte === 10 || byte === 13;
   const stringEnd = (start: number): number => {
     let end = body.indexOf(34, start + 1);
@@ -2167,20 +2191,20 @@ function requestModelHint(body: Buffer): { model?: string } {
     throw new SyntaxError('Unterminated JSON string');
   };
   let depth = 0;
-  let model: string | undefined;
+  const values: Record<string, string | undefined> = {};
   for (let offset = 0; offset < body.length; offset++) {
     const byte = body[offset];
     if (byte === 34) {
       const end = stringEnd(offset);
-      if (depth === 1 && end - offset <= 32) {
+      if (depth === 1 && end - offset <= 80) {
         let colon = end + 1;
         while (whitespace(body[colon])) colon++;
         if (body[colon] === 58) {
-          const key = body.toString('utf8', offset, end + 1);
-          if (key === '"model"' || (key.includes('\\') && JSON.parse(key) === 'model')) {
+          const key = JSON.parse(body.toString('utf8', offset, end + 1)) as string;
+          if (key === 'model' || key === 'service_tier' || key === 'serviceTier') {
             let value = colon + 1;
             while (whitespace(body[value])) value++;
-            model = body[value] === 34 ? JSON.parse(body.toString('utf8', value, stringEnd(value) + 1)) as string : undefined;
+            values[key] = body[value] === 34 ? JSON.parse(body.toString('utf8', value, stringEnd(value) + 1)) as string : undefined;
           }
         }
       }
@@ -2188,7 +2212,8 @@ function requestModelHint(body: Buffer): { model?: string } {
     } else if (byte === 123 || byte === 91) depth++;
     else if (byte === 125 || byte === 93) depth--;
   }
-  return model === undefined ? {} : { model };
+  const serviceTier = values.service_tier || values.serviceTier;
+  return { ...(values.model === undefined ? {} : { model: values.model }), ...(serviceTier ? { requestServiceTier: serviceTier } : {}) };
 }
 
 export interface ReplaySourceStoreOptions {

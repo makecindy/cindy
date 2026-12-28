@@ -1406,7 +1406,6 @@ async function disposeAnthropicCompatProxy(): Promise<void> {
   _handle = null;
   _unsubscribeDeltaReset?.();
   _unsubscribeDeltaReset = undefined;
-  if (h) clearManagedRequestDeltas();
   const starting = _startPromise;
   const stop = Promise.resolve().then(async () => {
     await starting;

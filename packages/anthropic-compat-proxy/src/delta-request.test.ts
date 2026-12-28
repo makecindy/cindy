@@ -86,6 +86,19 @@ async function dispatch(store: RequestDeltaStore, input: Parameters<RequestDelta
 }
 
 describe('delta request scope', () => {
+  it('queues comparisons from six concurrent sessions instead of sending five full bodies', async () => {
+    const store = new RequestDeltaStore();
+    const large = Buffer.from(JSON.stringify({ input: 'x'.repeat(18_000_000) }));
+    const sessions = Array.from({ length: 6 }, (_, index) => ({ ...context, identity: String(index), body: large }));
+    for (const input of sessions) {
+      const seed = (await dispatch(store, input))!;
+      store.settle(seed, large, 200, version());
+    }
+    const results = await Promise.all(sessions.map(input => dispatch(store, input)));
+    expect(results.map(result => result?.sentDelta)).toEqual(Array(6).fill(true));
+    store.clear();
+  });
+
   it('requires matching credentials across differently cased final header names', () => {
     expect(managedDeltaRoute(gateway, gateway, { Authorization: 'Bearer second', 'x-api-key': 'first' }, 'first')).toBe(false);
     expect(managedDeltaRoute(gateway, gateway, { Authorization: 'Bearer first', 'X-API-Key': 'first' }, 'first')).toBe(true);

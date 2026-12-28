@@ -11,6 +11,9 @@ const MAX_CACHE_ENTRIES = 64;
 const COMPARE_SLICE_BYTES = 64 * 1024;
 const MIN_SAVINGS_BYTES = 1024;
 const YIELD_SLICE_MS = 8;
+const MAX_COMPARISON_WAIT_MS = 200;
+const MAX_QUEUED_COMPARISONS = 16;
+const OTHER_CREDENTIAL_HEADERS = new Set(['api-key', 'x-litellm-api-key', 'x-goog-api-key', 'ocp-apim-subscription-key']);
 const PREFIX = Buffer.from([0, 0x44, 0x45, 0x4c, 0x54, 0x41, 0x31, 0x0a]);
 const PATHS = new Set(['/v1/responses', '/responses', '/v1/messages', '/v1/chat/completions', '/chat/completions']);
 const VERSION = /^1\.([1-9][0-9]{0,12})\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/;
@@ -42,7 +45,8 @@ export function managedDeltaRoute(upstream: string, endpoint: string, headers: R
     const selected = new URL(upstream);
     const current = new URL(endpoint);
     const names = Object.keys(headers);
-    if (!credential || /[\s,]/.test(credential) || hasDuplicateDeltaCredentials(names)) return false;
+    if (!credential || /[\s,]/.test(credential) || hasDuplicateDeltaCredentials(names) ||
+      names.some(name => OTHER_CREDENTIAL_HEADERS.has(name.toLowerCase()))) return false;
     const authorization = names.find(name => name.toLowerCase() === 'authorization');
     const apiKey = names.find(name => name.toLowerCase() === 'x-api-key');
     return selected.origin === current.origin &&
@@ -153,6 +157,7 @@ export class RequestDeltaStore {
   private credentialScope = '';
   private cooldownUntil = 0;
   private comparing = false;
+  private readonly comparisonQueue: Array<{ deadline: number; finish: (acquired: boolean) => void }> = [];
   private expiryTimer?: NodeJS.Timeout;
 
   constructor(private readonly maxBytes = MAX_CACHE_BYTES, private readonly maxEntries = MAX_CACHE_ENTRIES,
@@ -196,23 +201,61 @@ export class RequestDeltaStore {
       session: randomBytes(16).toString('base64url'), confirmedSequence: 0, expiresAt: now + TTL_MS,
     };
     this.touch(scope, state);
-    const base = state.base;
     const headers: Record<string, string> = { 'x-delta-accept': '1', 'x-delta-session': state.session };
-    const dispatch: DeltaDispatch = { scope, session: state.session, generation, sequence: 0, baseSequence: base?.sequence, sentDelta: false, headers };
-    if (input.forceFull || !base || this.comparing) return dispatch;
-    this.comparing = true;
+    const dispatch: DeltaDispatch = { scope, session: state.session, generation, sequence: 0, baseSequence: state.base?.sequence, sentDelta: false, headers };
+    if (input.forceFull || !state.base) return dispatch;
+    const lease = this.acquireComparison();
+    if (!(typeof lease === 'boolean' ? lease : await lease)) return dispatch;
     try {
+      const current = this.current(dispatch);
+      if (!current || this.now() < this.cooldownUntil) return;
+      const base = current.base;
+      dispatch.baseSequence = base?.sequence;
+      if (!base || base.expiresAt <= this.now()) return dispatch;
       const delta = await encodeRequestDelta(base.body, input.body, base.version);
       if (!this.current(dispatch) || this.now() < this.cooldownUntil) return;
-      if (delta && state.base === base && base.expiresAt > this.now()) {
+      if (delta && current.base === base && base.expiresAt > this.now()) {
         dispatch.headers['x-delta-base'] = delta.metadata;
         dispatch.wireBody = delta.body;
         dispatch.sentDelta = true;
       }
       return dispatch;
     } finally {
-      this.comparing = false;
+      this.releaseComparison();
     }
+  }
+
+  private acquireComparison(): boolean | Promise<boolean> {
+    if (!this.comparing) {
+      this.comparing = true;
+      return true;
+    }
+    if (this.comparisonQueue.length >= MAX_QUEUED_COMPARISONS) return false;
+    return new Promise(resolve => {
+      const entry = {
+        deadline: performance.now() + MAX_COMPARISON_WAIT_MS,
+        finish: (acquired: boolean) => {
+          clearTimeout(timeout);
+          resolve(acquired);
+        },
+      };
+      const timeout = setTimeout(() => {
+        const index = this.comparisonQueue.indexOf(entry);
+        if (index !== -1) this.comparisonQueue.splice(index, 1);
+        entry.finish(false);
+      }, MAX_COMPARISON_WAIT_MS);
+      this.comparisonQueue.push(entry);
+    });
+  }
+
+  private releaseComparison(): void {
+    while (this.comparisonQueue.length) {
+      const entry = this.comparisonQueue.shift()!;
+      const acquired = performance.now() < entry.deadline;
+      entry.finish(acquired);
+      if (acquired) return;
+    }
+    this.comparing = false;
   }
 
   markSent(dispatch: DeltaDispatch): boolean {

@@ -196,6 +196,26 @@ for (const change of ['key', 'account', 'Pi re-registration']) {
   });
 }
 
+test('closing one host proxy preserves another proxy’s managed delta session', { timeout: TEST_TIMEOUT_MS }, async t => {
+  t = lifoCleanup(t);
+  const env = await fixture(t, 'delta-dispose-isolation');
+  const other = await env.start();
+  const active = await env.start();
+  const input = { model: 'claude-sonnet-4-5', max_tokens: 8, messages: [{ role: 'user', content: randomBytes(800_000).toString('base64') }] };
+  env.tasks.set('sdk-active', 'task-active');
+  const send = () => post(active, { 'x-api-key': GATEWAY_KEY, 'x-claude-code-session-id': 'sdk-active' }, input);
+  const seed = await send();
+  assert.equal(seed.status, 200);
+  await seed.text();
+  const session = env.requests.at(-1).headers['x-delta-session'];
+  assert.ok(session);
+  await other.close();
+  const resumed = await send();
+  assert.equal(resumed.status, 200);
+  await resumed.text();
+  assert.equal(env.requests.at(-1).headers['x-delta-session'], session);
+});
+
 test('the public provider placeholder is not an inbound credential on the Host', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const env = await fixture(t, 'claude-proxy-placeholder');

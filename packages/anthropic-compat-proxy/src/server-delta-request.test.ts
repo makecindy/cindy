@@ -253,6 +253,16 @@ describe('managed delta HTTP forwarding', () => {
     expect(onFailure).toHaveBeenCalledExactlyOnceWith('request-error', undefined);
   });
 
+  it('provides response observers with the metadata of the final outbound Responses body', async () => {
+    const observed = vi.fn();
+    const { post } = await setup([], () => ({
+      transformRequest: [value => ({ ...value as object, model: 'rewritten', metadata: { service_tier: 'nested' }, serviceTier: 'priority' })],
+      responseObserver: ctx => { observed(ctx.requestMeta); },
+    }));
+    expect((await post(body('turn'))).status).toBe(200);
+    expect(observed).toHaveBeenCalledExactlyOnceWith({ model: 'rewritten', requestServiceTier: 'priority' });
+  });
+
   it('uses the transformed body for transmission and keeps the complete body for observers', async () => {
     const observed: string[] = [];
     const { post, calls, executed } = await setup([], () => ({
@@ -295,6 +305,40 @@ describe('managed delta HTTP forwarding', () => {
       expect(executed).toEqual([body('seed'), body('turn')]);
       expect((await post(body('next'))).status).toBe(200);
       expect(calls[3].headers['x-delta-accept']).toBe(cooling ? undefined : '1');
+    },
+  );
+
+  it('reports invalid outbound headers on the one permitted miss fallback', async () => {
+    let outgoing: Record<string, string> | undefined;
+    const { post, calls, executed } = await setup([{}, {
+      rejectDelta: 'miss',
+      beforeReply: () => { outgoing!['x-fixture'] = 'invalid\nheader'; },
+    }], () => ({
+      routingTransform: () => { outgoing = {}; return { headerOverride: outgoing }; },
+    }));
+    await (await post(body('seed'))).text();
+    const response = await post(body('turn'));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ error: { code: 'upstream_dispatch_failed' } });
+    expect(calls).toHaveLength(2);
+    expect(executed).toEqual([body('seed')]);
+  });
+
+  it('rejects delta negotiation for case-variant duplicate auth in route overrides before Node merges them', async () => {
+    const { post, calls } = await setup([], () => ({
+      routingTransform: () => ({ headerOverride: { authorization: 'Bearer fixture-key', Authorization: 'Bearer fixture-key' } }),
+    }));
+    expect((await post(body('duplicate'))).status).toBe(200);
+    expect(deltaHeaders(calls[0].headers)).toEqual([]);
+  });
+
+  it.each(['Api-Key', 'X-LiteLLM-Api-Key', 'X-Goog-Api-Key', 'Ocp-Apim-Subscription-Key'])(
+    'skips delta when %s introduces another credential', async name => {
+      const { post, calls } = await setup([], () => ({
+        routingTransform: () => ({ headerOverride: { [name]: 'another-fixture' } }),
+      }));
+      expect((await post(body('credential'))).status).toBe(200);
+      expect(deltaHeaders(calls[0].headers)).toEqual([]);
     },
   );
 
@@ -416,6 +460,37 @@ describe('managed delta HTTP forwarding', () => {
     expect(await res.text()).toBe('{"error":"business"}');
     expect(calls).toHaveLength(2);
   });
+
+  it.each([413, 400, 422].flatMap(status => ['key', 'gateway', 'Pi registration'].map(change => [status, change] as const)))(
+    'blocks %i business recovery after changing %s', async (status, change) => {
+      let key = 'fixture-key';
+      let gateway: string | undefined;
+      let registration = 'original';
+      const recovered = () => Buffer.from(change === 'gateway' ? '{"model":"fixture-model","input":"short"}' : body('ok'));
+      const { post, calls } = await setup([{}, {
+        status, result: 'applied', text: '{"error":"request too large"}',
+        beforeReply: () => {
+          if (change === 'key') key = 'replacement';
+          if (change === 'gateway') gateway = 'http://127.0.0.1:1';
+          if (change === 'Pi registration') registration = 'replacement';
+        },
+      }], upstream => ({
+        resolveDeltaContext: () => ({ gateway: gateway ?? upstream, endpoint: gateway ?? upstream, credential: key, identity: registration }),
+        oversizedRequestRecovery: () => async () => recovered(),
+        requestSizeRetry: async () => recovered(),
+        recoveryRules: [{ id: 'fixture', statusCodes: [422], enabled: () => true, matches: () => true, strip: recovered }],
+      }));
+      await (await post(body('seed'))).text();
+      expect((await post(body('turn'))).status).toBe(503);
+      expect(calls).toHaveLength(2);
+      expect(calls[1].headers['x-delta-base']).toBeDefined();
+      if (change === 'Pi registration') {
+        expect((await post(body('ok'))).status).toBe(200);
+        expect(calls[2].wire.toString()).toBe(body('ok'));
+        expect(calls[2].headers['x-delta-base']).toBeUndefined();
+      }
+    },
+  );
 
   it.each([413, 400, 422])('keeps the existing %i recovery independent of protocol retry', async status => {
     const recovered = async () => Buffer.from(body('ok'));
