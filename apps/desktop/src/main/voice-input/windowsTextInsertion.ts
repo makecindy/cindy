@@ -569,7 +569,7 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
         }
       });
 
-      child.on('error', (error) => {
+      const onHelperError = (error: unknown) => {
         const err = error instanceof Error ? error : new Error(String(error));
         if (!settled) {
           settleStart(() => {
@@ -579,8 +579,12 @@ class PowerShellWindowsHelperTransport implements WindowsHelperTransport {
         } else {
           this.teardownChild(err.message, child);
         }
-      });
+      };
 
+      child.on('error', onHelperError);
+      child.stdin.on('error', () => {
+        onHelperError(new Error('Windows text insertion helper stdin failed.'));
+      });
       child.on('exit', (code, signal) => {
         const reason = `Windows text insertion helper exited (code=${String(code)}, signal=${String(signal)}).`;
         if (!settled) {
