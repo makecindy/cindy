@@ -915,7 +915,7 @@ export async function recordXaiSubscriptionUsageSnapshot(snapshot: unknown): Pro
       creditUsagePercent: incoming.creditUsagePercent ?? current.creditUsagePercent ?? null,
       resetsAt: incoming.resetsAt ?? current.resetsAt ?? null,
       productUsage: incoming.productUsage ?? current.productUsage ?? [],
-      prepaidBalance: incoming.prepaidBalance ?? current.prepaidBalance ?? null,
+      prepaidBalance: incoming.prepaidBalance ?? null,
       source: incoming.source ?? current.source ?? null,
       updatedAt: incoming.updatedAt ?? current.updatedAt ?? null,
       accountFingerprint: incoming.accountFingerprint ?? current.accountFingerprint ?? null,

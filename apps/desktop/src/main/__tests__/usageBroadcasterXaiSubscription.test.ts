@@ -117,6 +117,31 @@ describe('xai subscription snapshot hydration', () => {
     });
   });
 
+  it('only reports prepaid balances observed alongside the latest Grok usage', async () => {
+    const broadcaster = await import('../usageBroadcaster');
+    mocks.queryOne.mockResolvedValue(null);
+    const now = Date.UTC(2026, 11, 4, 12);
+    const weekly = { accountFingerprint: 'bbbb', creditUsagePercent: 20, resetsAt: now / 1000 + 86_400 };
+    await broadcaster.recordXaiSubscriptionUsageSnapshot({
+      ...weekly, planLabel: 'SuperGrok', prepaidBalance: 12, updatedAt: now - 3_600_000,
+    });
+    const readings = [
+      [{}, null],
+      [{ prepaidBalance: null }, null],
+      [{ prepaidBalance: 0 }, 0],
+      [{ prepaidBalance: 12 }, 12],
+      [{ prepaidBalance: null }, null],
+      [{}, null],
+    ] as const;
+    for (const [offset, [balance, expected]] of readings.entries()) {
+      const updatedAt = now + offset * 60_000;
+      await broadcaster.recordXaiSubscriptionUsageSnapshot({ ...weekly, ...balance, updatedAt });
+      await expect(broadcaster.readXaiSubscriptionUsageSnapshot()).resolves.toMatchObject({
+        ...weekly, planLabel: 'SuperGrok', prepaidBalance: expected, updatedAt,
+      });
+    }
+  });
+
   it('lets a reset to 0% overwrite a previously exhausted weekly percent', async () => {
     const broadcaster = await import('../usageBroadcaster');
     mocks.queryOne.mockResolvedValue(null);
