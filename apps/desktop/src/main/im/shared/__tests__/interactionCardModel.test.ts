@@ -385,8 +385,7 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(imDecisions).toEqual(hookDecisions);
 
     expect(hook.card.body).toContain('Bash');
-    expect(hook.card.body).toContain('echo ');
-    expect(hook.card.body.length).toBeLessThan(800);
+    expect(hook.card.body).toContain(`\n\`\`\`\n${PERMISSION_RICH.input.command}\n\`\`\``);
     expect(im.body).toContain('echo ');
     expect(im.body).not.toContain('"command"');
     expect(im.body!.length).toBeLessThan(1000);

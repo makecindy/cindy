@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../i18n.desktop';
 
+import { layoutTelegramCard } from '@cindy/im';
 import type { InteractionRequest } from '@cindy/maker-core';
 
 import {
@@ -166,7 +167,7 @@ describe('composeInteractionCard', () => {
       toolName: 'Write',
       input: { content: 'x'.repeat(5000) },
     })!;
-    expect(huge.card.body.length).toBeLessThan(700);
+    expect(huge.card.body.length).toBeLessThan(750);
   });
 
   it('permission: 多文件改动先列全文件，并写明没显示的字数', () => {
@@ -209,6 +210,53 @@ describe('composeInteractionCard', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('permission 卡片完整、原样显示操作内容', () => {
+  const compose = (command: string, extra: Partial<Extract<InteractionRequest, { kind: 'permission' }>> = {}) =>
+    composeInteractionCard({ kind: 'permission', requestId: 'int-full', toolName: 'Bash', input: { command }, ...extra })!;
+  const ids = (composed: ReturnType<typeof compose>) => composed.card.buttons.map((button) => button.id);
+
+  it.each([
+    ['多行', 'first-line arg\nsecond-line'],
+    ['格式符号', 'echo `date` **a** _b_ [c](https://example.com) # d'],
+    ['实体符号', 'cat <in.txt && echo "&amp;" > out.txt'],
+    ['超过原预览上限', `${'printf line;\n'.repeat(120)}echo last`],
+  ])('%s：整段放在代码块里，排版后与原文一致，可以批准', (_name, command) => {
+    const composed = compose(command);
+    expect(composed.card.body.endsWith(`\n\`\`\`\n${command}\n\`\`\``)).toBe(true);
+    expect(ids(composed)).toEqual(['perm:allow', 'perm:always', 'perm:deny']);
+    const { html } = layoutTelegramCard(composed.card);
+    const shown = html.slice(html.indexOf('<pre><code>') + 11, html.lastIndexOf('</code></pre>'));
+    expect(shown.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')).toBe(command);
+  });
+
+  it.each([
+    ['内容太长', 'x'.repeat(5000), {}],
+    ['转义后太长', '&'.repeat(1500), {}],
+    ['说明太长', 'ls', { description: '说明'.repeat(2500) }],
+    ['说明排版后太长', 'ls', { description: '`a` '.repeat(400) }],
+    ['自带代码块标记', 'cat <<EOF\n```\ntext\nEOF', {}],
+  ])('%s：不能批准，提示去 Cindy 处理，仍可拒绝', async (_name, command, extra) => {
+    const composed = compose(command, extra);
+    expect(ids(composed)).toEqual(['perm:deny']);
+    expect([...composed.decisions.keys()]).toEqual(['perm:deny']);
+    expect(composed.card.body).toContain('请在 Cindy 中查看完整内容并处理');
+    expect(composed.card.body.match(/```/g)).toHaveLength(2);
+
+    const pending = registerHookInteraction({ interactionId: 'int-full', composed, onFallback: vi.fn() });
+    expect(resolveHookInteraction('int-full', 'perm:allow')).toBe(false);
+    expect(resolveHookInteraction('int-full', 'perm:always')).toBe(false);
+    expect(resolveHookInteraction('int-full', 'perm:deny')).toBe(true);
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny', reason: 'user_denied' });
+  });
+
+  it('说明里的代码块标记不影响后面的操作内容', () => {
+    const composed = compose('ls -la\npwd', { description: '说明\n```' });
+    expect(composed.card.body.match(/```/g)).toHaveLength(2);
+    expect(composed.card.body.endsWith('\n```\nls -la\npwd\n```')).toBe(true);
+    expect(ids(composed)).toContain('perm:allow');
   });
 });
 

@@ -18212,6 +18212,7 @@
           "allowOnce": "Einmal erlauben",
           "alwaysAllowForSession": "Für diese Aufgabe immer erlauben",
           "deny": "Ablehnen",
+          "permissionIncomplete": "Der vollständige Inhalt dieser Aktion wird hier nicht angezeigt. Prüfe ihn in Cindy und antworte dort.",
           "permissionTimeout": "Zeitüberschreitung beim Warten auf die Freigabe. Die Berechtigungsanfrage wurde abgelehnt."
         },
         "run": {

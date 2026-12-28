@@ -18158,6 +18158,7 @@
           "allowOnce": "Izinkan sekali",
           "alwaysAllowForSession": "Selalu izinkan untuk tugas ini",
           "deny": "tolak",
+          "permissionIncomplete": "Isi lengkap tindakan ini tidak ditampilkan di sini. Periksa dan tanggapi di Cindy.",
           "permissionTimeout": "Waktu menunggu izin habis. Permintaan izin ini ditolak."
         },
         "run": {

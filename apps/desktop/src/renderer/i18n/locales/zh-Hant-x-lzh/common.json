@@ -18088,6 +18088,7 @@
           "allowOnce": "許一次",
           "alwaysAllowForSession": "此差事恆許",
           "deny": "拒",
+          "permissionIncomplete": "此處未盡錄所行之事，請於 Cindy 中覽其全文而決之。",
           "permissionTimeout": "候授權逾時，已拒此權柄之請"
         },
         "run": {
