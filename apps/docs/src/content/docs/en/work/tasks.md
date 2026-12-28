@@ -13,6 +13,9 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/right-sidebar/plugins/review"
@@ -53,6 +56,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/ProgressDisclosure.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
@@ -99,6 +104,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
 2. Open the branch menu in a Git project. Turn off **New separate copy** to use the current directory and its uncommitted edits. Turn it on to select a local branch or a remote branch fetched on this computer, such as `origin/feature/example`. On a phone, check **worktree**, then tap the branch name on the left.
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
+
+For long-running work across projects, see [Coordinate tasks across projects](/docs/en/work/parallel-tasks/) to learn how to report results, review them and take over unfinished work.
+
+On desktop, the input box is centered by default in a new chat. To keep it at the bottom before and after sending your first message, choose **Bottom** under **Settings → Appearance → New chat input position**. Task suggestions or setup instructions appear above the input box. Scroll to see them in a smaller window.
 
 When starting a local task on desktop, Cindy remembers the model you choose. If the saved model is unavailable, choose another available model below the input box to update the default for future tasks. When selecting a model from Recent, its historical reasoning effort applies only to the current task.
 
@@ -152,6 +161,8 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 On desktop or mobile, open **Settings → Appearance → Worker reports** and select **One line** to show only the sender row for each report. Failed reports still show a red warning. Select the sender to expand or collapse the full report. Choose **Preview** to restore the default. Each device saves its own choice.
 
 On the computer you assign work from, open **Settings → General → Collaboration → Default model for remote Workers**. Choose a model and reasoning effort in the same picker. New Workers sent to other computers use these defaults, including when Cindy assigns the work. The computer running each Worker chooses the provider. Existing tasks stay as they are, and you can override the model for a single assignment. Select **Automatic** to clear the default.
+
+When you archive a remote Worker, it keeps its team slot until Cindy can confirm that the run has stopped on the computer providing the model under the same account. If the computer running the Worker has turned off control, open **Settings → Remote Connection → My devices** there. Find the provider computer named in the message and check **I can → Control it**. If access was denied, check remote control permissions on the provider computer. If the account changed on the computer running the Worker, check that both computers use the same account. Retry archiving once access is restored. If the Worker is starting or still running, try again later.
 
 If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
@@ -232,6 +243,12 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
 
+## Collapse a long update
+
+On desktop, once the assistant finishes a long update and continues with a tool or another reply, click **Collapse** above the update. Click **Show full message** to read it in place. Updates start expanded, and the final reply stays visible. If the task stops with the update as the only reply, Cindy shows it in full.
+
+Cindy remembers collapsed updates when you switch tasks. Jumping to a message expands it. Restarting the app resets updates to their expanded state.
+
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
@@ -278,6 +295,10 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
 
 On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
+
+## What if a group message stays gray?
+
+If a gray message in a desktop group chat says delivery hasn’t been confirmed yet, keep the message and avoid resending it. You can check the same group or topic on your phone to see whether the message has appeared. Its absence alone doesn’t mean delivery failed. If the message says an earlier message couldn’t be sent, check the earlier message for details.
 
 ## Start a thread from a message
 

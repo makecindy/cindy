@@ -737,6 +737,13 @@ describe("cindy_helper MCP server", () => {
       expect(listed.tools).toEqual(expect.arrayContaining([
         expect.objectContaining({ name: 'create_shared_task_invitation' }), expect.objectContaining({ name: 'get_shared_task_state' }),
       ]));
+      const invitation = (listed.tools as Array<{ name: string; description: string }>)
+        .find(tool => tool.name === 'create_shared_task_invitation');
+      expect.soft(invitation?.description).toContain('Guest messages cannot trigger Worker assignments');
+      const product = await call('get_capabilities', { key: 'self-management' });
+      expect.soft(product).toMatchObject({
+        capability: { detail: expect.stringContaining('访客消息不能触发 Worker 派活') },
+      });
       expect(await call('create_shared_task_invitation')).toMatchObject({ ok: true, sessionId: 'current-task', sharedTaskId: 'share', invitationLink });
       expect(sharedTask).toHaveBeenLastCalledWith(context, 'invite');
       expect(await call('get_shared_task_state')).toMatchObject({ ok: true, sharedTaskId: 'share' });
@@ -2683,11 +2690,12 @@ describe('cindy_helper groups progressive tools', () => {
       listThreads: vi.fn(async input => ({ ok: true as const, echoed: input })),
       sendMessage: vi.fn(async input => ({ ok: true as const, echoed: input })),
       replyThread: vi.fn(async input => ({ ok: true as const, echoed: input })),
+      setAvatar: vi.fn(async input => ({ ok: true as const, echoed: input })),
       setReaction: vi.fn(async input => ({ ok: true as const, echoed: input })),
     };
   }
 
-  it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 8 operations', async () => {
+  it('discovers groups tools lazily without inline schemas, preserves remote companion access, and routes all 9 operations', async () => {
     const groupChat = makeGroupCallbacks();
     const ctx: LiziMcpSessionContext = {
       agentKind: 'codex',
@@ -2720,6 +2728,7 @@ describe('cindy_helper groups progressive tools', () => {
         'send_group_message',
         'reply_group_thread',
         'set_group_reaction',
+        'set_group_avatar',
       ]);
       for (const tool of listed.tools) {
         expect(tool.inputSchema).toBeUndefined();
@@ -2733,6 +2742,10 @@ describe('cindy_helper groups progressive tools', () => {
 
       const call = async (name: string, args: Record<string, unknown>) =>
         parsePayload(await client.callTool({ name: 'call_tool', arguments: { name, args } }));
+      const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+      expect(await call('set_group_avatar', { image })).toMatchObject({
+        ok: true, echoed: { callerSessionId: 'session-alpha', image },
+      });
 
       expect(await call('list_groups', { query: '产品', include_archived: true })).toMatchObject({
         ok: true,

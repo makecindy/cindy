@@ -1,3 +1,7 @@
+import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch';
+import { recordUserSessionRuntimeAxisMutation } from '../sessionRuntimeControl';
+import { ACP_SPEED_NOT_OFFERED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport, type AgentEvent, type Maker, type Session } from '@cindy/maker-core';
 import type { Schedule } from '@cindy/maker-scheduler';
@@ -604,19 +608,25 @@ describe('remembering a local model', () => {
   );
 });
 
-describe('automatic selection with unknown usage on a phone send', () => {
+describe('pending selection with unknown usage at send', () => {
   const automatic = { targetAgentKind: 'pi' as const, providerId: 'openai', model: target,
     sameAgentSelection: true, fastMode: false, configStaged: true };
 
-  async function phoneFixture(origin: 'automatic' | 'user' | 'agent' = 'automatic') {
+  async function usageFixture(origin: 'automatic' | 'user' | 'agent' | 'tool' = 'automatic') {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
     const { id } = f.row;
     Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
     Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
     const { configStaged: _automatic, ...explicit } = automatic;
-    await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
-      : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    if (origin === 'tool') {
+      await f.select(id, target, 'openai', undefined, { effort: null, fastMode: false }, {
+        source: 'user', runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason: 'explicit' },
+      });
+    } else {
+      await f.pendingSwitches.set(id, origin === 'automatic' ? { ...automatic }
+        : origin === 'agent' ? { ...explicit, runtimeSource: 'agent' } : explicit);
+    }
     const selectSameAgentModel = vi.fn(createSelectSameAgentModel({
       applySessionRuntimeSelection: (task, next, source, selection, options) =>
         f.select(task, next, source, undefined, selection, options),
@@ -630,8 +640,14 @@ describe('automatic selection with unknown usage on a phone send', () => {
       send: () => phone(() => applyPendingAgentSwitchIfIdle(deps, id)) };
   }
 
-  it('lets the next phone send through after one failed send without replaying or switching', async () => {
-    const f = await phoneFixture();
+  it.each(['phone', 'desktop'] as const)('delivers a retried %s input once on the original model after rejecting a switch', async entry => {
+    const mobile = entry === 'phone';
+    const f = await usageFixture(mobile ? 'automatic' : 'tool');
+    const invoke = mobile ? f.phone : <T,>(run: () => T) => run();
+    if (!mobile) {
+      expect((await f.choices.read(f.id))?.choice.kind).toBe('manual');
+      f.pendingSwitches.forget(f.id);
+    }
     const outcomes: { controller: string | undefined; error: unknown }[] = [];
     const delivered = vi.fn();
     const coordinator = new AgentInputCoordinator({
@@ -653,22 +669,25 @@ describe('automatic selection with unknown usage on a phone send', () => {
       getSdkSessionId: async () => 'native-history', emitProjection: vi.fn(), touchUserSend: async () => {},
       createUserMessage: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
     });
-    const { enqueue } = createInputEnqueueHarness(coordinator, { mobile: true, controllerDeviceId: 'phone' });
-    const clientId = 'phone-input';
-    await f.phone(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
+    const { enqueue } = createInputEnqueueHarness(coordinator, mobile ? { mobile, controllerDeviceId: 'phone' } : { remote: false });
+    const clientId = `${entry}-input`;
+    await invoke(() => enqueue({}, f.id, { clientId, text: 'hello', persistedContent: 'hello', model: current,
       effort: '', permissionMode: 'default', workingDir: '/fixture',
       chatMessage: { clientId, role: 'user', content: 'hello', createdAt: new Date(0).toISOString() },
       createOpts: { agentKind: 'pi', model: current, workingDir: '/fixture' },
     } as Parameters<typeof enqueue>[2]));
     await vi.waitFor(() => expect(coordinator.getProjection(f.id).recovery).toMatchObject({ kind: 'queue-head', clientId }));
-    expect(outcomes).toEqual([{ controller: 'phone', error: expect.objectContaining({ code: 'PRECONDITION_FAILED',
-      message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }) }]);
+    expect(outcomes).toEqual([{ controller: mobile ? 'phone' : undefined, error: expect.objectContaining(mobile
+      ? { code: 'PRECONDITION_FAILED',
+        message: '[PRECONDITION_FAILED] current context usage is unknown and the target window cannot be verified to retain it' }
+      : { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' }) }]);
     expect(Reflect.ownKeys(outcomes[0]!.error as object).sort()).toEqual(['code', 'message', 'stack']);
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
+    expect(await f.choices.read(f.id)).toBeNull();
     expect(f.onPendingSwitchChanged).toHaveBeenLastCalledWith(f.id, null);
     expect(delivered).not.toHaveBeenCalled();
 
-    await f.phone(() => coordinator.retryLastError(f.id, clientId));
+    await invoke(() => coordinator.retryLastError(f.id, clientId));
     await vi.waitFor(() => expect(delivered).toHaveBeenCalledExactlyOnceWith(clientId));
     expect(outcomes).toHaveLength(2);
     expect(f.selectSameAgentModel).toHaveBeenCalledOnce();
@@ -677,8 +696,8 @@ describe('automatic selection with unknown usage on a phone send', () => {
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 
-  it.each(['user', 'agent'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
-    const f = await phoneFixture(origin);
+  it.each(['user', 'agent', 'tool'] as const)('keeps the %s choice when phone usage is unknown', async origin => {
+    const f = await usageFixture(origin);
     const staged = f.pendingSwitches.get(f.id);
     await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(f.pendingSwitches.get(f.id)).toBe(staged);
@@ -689,15 +708,15 @@ describe('automatic selection with unknown usage on a phone send', () => {
     'app session changed during runtime selection; request dropped',
     'current context usage is unknown and the target window cannot be verified to retain it',
   ])('keeps an automatic choice after an unidentified precondition failure (%s)', async message => {
-    const f = await phoneFixture();
+    const f = await usageFixture();
     const staged = f.pendingSwitches.get(f.id);
     f.selectSameAgentModel.mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', message));
     await expect(f.send()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(f.pendingSwitches.get(f.id)).toBe(staged);
   });
 
-  it.each(['phone', 'desktop'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
-    const f = await phoneFixture();
+  it.each(['phone', 'desktop', 'desktop-tool'] as const)('keeps a user choice still being saved when a %s send fails', async entry => {
+    const f = await usageFixture(entry === 'desktop-tool' ? 'tool' : 'automatic');
     const select = f.selectSameAgentModel.getMockImplementation()!;
     const next = { targetAgentKind: 'pi' as const, providerId: 'openai', model: current, sameAgentSelection: true,
       targetAgentDeviceId: null, rememberLocalSelection: true as const };
@@ -721,7 +740,7 @@ describe('automatic selection with unknown usage on a phone send', () => {
   });
 
   it('still applies an automatic choice when earlier usage is available', async () => {
-    const f = await phoneFixture();
+    const f = await usageFixture();
     Object.assign(f.row, { contextTokens: 147_988 });
     await f.send();
     expect(f.pendingSwitches.get(f.id)).toBeUndefined();
@@ -1104,7 +1123,9 @@ describe('busy ACP session runtime deferral and settlement', () => {
   function setupBusyAcp(options: {
     providerId: string;
     initialModel: string;
+    remote?: { offered: readonly FastMode[]; live?: true };
     onLiveSetModel?: (model: string, opts?: { effort?: unknown }) => Promise<void>;
+    onLiveSetFastMode?: (fastMode: FastMode) => Promise<void>;
   }) {
     const id = 'acp-busy-session';
     let inTurn = true;
@@ -1113,7 +1134,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
       source: 'desktop',
       status: 'active',
       agentKind: 'acp',
-      agentDeviceId: null as string | null,
+      agentDeviceId: (options.remote ? 'studio' : null) as string | null,
       model: options.initialModel,
       providerId: options.providerId,
       effort: 'medium',
@@ -1127,20 +1148,30 @@ describe('busy ACP session runtime deferral and settlement', () => {
       if (options.onLiveSetModel) await options.onLiveSetModel(model, opts);
       live.model = model;
     });
+    let liveFastMode: FastMode = false;
+    const setFastMode = vi.fn(async (next: FastMode) => {
+      if (options.onLiveSetFastMode) await options.onLiveSetFastMode(next);
+      liveFastMode = next;
+    });
     const live = {
       id,
       agentKind: 'acp' as const,
       model: options.initialModel,
       isTurnRunning: () => inTurn,
       setModel,
+      setEffort: vi.fn(async () => {}),
+      getEffort: () => row.effort,
+      getFastMode: () => liveFastMode,
+      setFastMode,
     };
     const closeSessionIfCurrent = vi.fn(async () => true);
     const persistSessionFields = vi.fn(async (_sid: string, patch: Partial<typeof row>) => {
       Object.assign(row, patch);
     });
-    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown }) => ({
+    const admitPluginEngineTarget = vi.fn((target: { providerId: string; model: string; effort?: unknown; fastMode?: FastMode; carriedFastMode?: FastMode }) => ({
       model: target.model,
       effort: typeof target.effort === 'string' ? target.effort : '',
+      fastMode: target.fastMode ?? target.carriedFastMode ?? false,
       permissionMode: 'ask',
       engineName: 'Plugin Engine',
     }));
@@ -1150,6 +1181,11 @@ describe('busy ACP session runtime deferral and settlement', () => {
       getSessionRow: vi.fn(async () => ({ ...row })),
       getLiveSession: () => live,
       admitPluginEngineTarget,
+      admitRemotePluginEngineTarget: vi.fn(async (_deviceId: string, target: { fastMode?: FastMode; carriedFastMode?: FastMode }) => {
+        if (target.fastMode && !options.remote?.offered.includes(target.fastMode)) throw new Error('[ACP_SPEED_UNAVAILABLE]');
+        const speed = target.fastMode ?? target.carriedFastMode ?? false;
+        return { fastMode: options.remote?.offered.includes(speed) ? speed : false };
+      }),
       pendingSwitches,
       onPendingSwitchChanged: vi.fn(),
       closeSession: vi.fn(),
@@ -1159,7 +1195,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const handleSetModel = createHandleSetModel(() => ({
       maker: {
-        getSession: () => live,
+        getSession: () => options.remote && !options.remote.live ? undefined : live,
         getSessionMeta: async () => row,
         closeSession: vi.fn(),
         closeSessionIfCurrent,
@@ -1223,7 +1259,7 @@ describe('busy ACP session runtime deferral and settlement', () => {
           model: row.model,
           providerId: row.providerId,
           effort: (row.effort || null) as 'medium' | 'high' | null,
-          fastMode: false,
+          fastMode: row.fastMode,
         },
       })),
       readUsableAgentDeviceProviders: vi.fn(async () => [] as never),
@@ -1242,12 +1278,16 @@ describe('busy ACP session runtime deferral and settlement', () => {
       row,
       live,
       setModel,
+      setFastMode,
       closeSessionIfCurrent,
       persistSessionFields,
       admitPluginEngineTarget,
       pendingSwitches,
       switchDeps,
       writer,
+      log,
+      applySelection: (model: string, selection: { effort: 'high'; fastMode: FastMode; taskChoice?: true }, source: 'user' | 'fallback' = 'user') =>
+        handleSetModel(id, model, options.providerId, undefined, selection, source === 'user' ? { source } : { source, fastExplicit: false }),
       setBusy: (busy: boolean) => { inTurn = busy; },
       settleTurnEnd: async () => {
         settlePendingSessionRuntimeControl(id, 'event:done');
@@ -1296,9 +1336,86 @@ describe('busy ACP session runtime deferral and settlement', () => {
     expect(f.setModel).toHaveBeenCalledTimes(1);
     expect(f.setModel).toHaveBeenCalledWith('gemini-4-carbon', { effort: 'high' });
     expect(f.persistSessionFields).toHaveBeenCalledTimes(1);
-    expect(f.persistSessionFields).toHaveBeenCalledWith(f.id, { model: 'gemini-4-carbon', effort: 'high' }, expect.any(Object));
+    expect(f.persistSessionFields).toHaveBeenCalledWith(f.id, { model: 'gemini-4-carbon', effort: 'high', fastMode: false }, expect.any(Object));
     expect(f.closeSessionIfCurrent).not.toHaveBeenCalled();
     expect(getPendingSessionRuntimeMutation(f.id)).toBeNull();
+  });
+
+  it.each([true, 'ultrafast'] as const)('applies a deferred ACP model before its %s speed and saves both', async (fastMode) => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    expect(await f.writer({
+      targetSessionId: f.id, expectedGeneration: 0, patch: { model: 'model-b', fastMode },
+    })).toMatchObject({ ok: true, status: 'deferred', pendingMutation: { profile: { model: 'model-b', fastMode } } });
+
+    f.setBusy(false);
+    await f.settleTurnEnd();
+
+    expect(f.setFastMode).toHaveBeenCalledExactlyOnceWith(fastMode);
+    expect(f.setModel.mock.invocationCallOrder[0]!).toBeLessThan(f.setFastMode.mock.invocationCallOrder[0]!);
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode });
+  });
+
+  it('restores the previous ACP model and saves nothing when the engine rejects the speed', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:example:engine',
+      initialModel: 'model-a',
+      onLiveSetFastMode: async () => { throw new Error('[ACP_SPEED_UNAVAILABLE] rejected'); },
+    });
+    f.setBusy(false);
+    await expect(f.applySelection('model-b', { effort: 'high', fastMode: true }))
+      .rejects.toThrow('[ACP_SPEED_UNAVAILABLE] rejected');
+    expect(f.setModel.mock.calls.map(([model]) => model)).toEqual(['model-b', 'model-a']);
+    expect(f.persistSessionFields).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: 'model-a', fastMode: false });
+  });
+
+  it('keeps the saved speed when a phone changes only the thinking level', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    f.setBusy(false);
+    await f.live.setFastMode('ultrafast');
+    f.row.fastMode = 'ultrafast' as never;
+    await f.applySelection('model-a', { effort: 'high', fastMode: false, taskChoice: true });
+    expect(f.row).toMatchObject({ effort: 'high', fastMode: 'ultrafast' });
+    expect(f.live.getFastMode()).toBe('ultrafast');
+  });
+
+  it('keeps a speed changed while a model switch waits for the turn to end', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a' });
+    await f.live.setFastMode(true);
+    f.row.fastMode = true as never;
+    expect(await f.writer({ targetSessionId: f.id, expectedGeneration: 0, patch: { model: 'model-b' } }))
+      .toMatchObject({ status: 'deferred', pendingMutation: { profile: { fastMode: true } } });
+    const resolvePending = createResolvePendingRuntimeAxisPatch({ log: f.log } as unknown as Parameters<typeof createResolvePendingRuntimeAxisPatch>[0]);
+    const pendingPatch = await resolvePending(f.id, { fastMode: false });
+    expect(pendingPatch).toEqual({ fastMode: false });
+    recordUserSessionRuntimeAxisMutation(f.id, { fastMode: false }, pendingPatch);
+    await f.live.setFastMode(false);
+    f.row.fastMode = false;
+    f.setBusy(false);
+    await f.settleTurnEnd();
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: false });
+    expect(f.live.getFastMode()).toBe(false);
+  });
+
+  it('switches a running remote task to a model without its carried speed', async () => {
+    const f = setupBusyAcp({
+      providerId: 'acp-plugin:example:engine', initialModel: 'model-a', remote: { offered: [false], live: true },
+      onLiveSetFastMode: async () => { throw new Error(`${ACP_SPEED_NOT_OFFERED_MESSAGE} Fast speed for the selected model.`); },
+    });
+    f.setBusy(false);
+    await f.applySelection('model-b', { effort: 'high', fastMode: true }, 'fallback');
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: false });
+    await expect(f.applySelection('model-c', { effort: 'high', fastMode: true })).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: false });
+  });
+
+  it('checks a speed with the engine computer before saving it on a task that is not running', async () => {
+    const f = setupBusyAcp({ providerId: 'acp-plugin:example:engine', initialModel: 'model-a', remote: { offered: [false, true] } });
+    f.setBusy(false);
+    await f.applySelection('model-b', { effort: 'high', fastMode: true });
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: true });
+    await expect(f.applySelection('model-c', { effort: 'high', fastMode: 'ultrafast' })).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(f.row).toMatchObject({ model: 'model-b', fastMode: true });
   });
 
   it('defers host-routed ACP model updates while busy without closing the live session and closes once at turn end', async () => {

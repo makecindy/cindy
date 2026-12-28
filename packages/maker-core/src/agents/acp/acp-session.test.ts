@@ -32,6 +32,7 @@ import {
   AcpResumeUnavailableError,
   isAcpAttachmentPathInsideCwd,
   openAcpSession,
+  AcpSpeedUnavailableError,
   type AcpSession,
   type OpenAcpSessionOptions,
 } from './session.js';
@@ -687,6 +688,119 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpAccountError);
     expect((failure as AcpAccountError).message).toMatch(/^\[SUBSCRIPTION_ACCOUNT_LIMITED\]/);
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
+  });
+
+  it.each(['mcp-client(custom_docs): initial connection or tool synchronization failed', 'MCP server "custom_docs": connection failed', "MCP server 'custom_docs': unable to initialize"])('identifies a configured MCP without exposing RPC details (%s)', async (details) => {
+    const warn = vi.fn();
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error; Authorization: Bearer test-redaction-placeholder'), {
+        code: -32603, data: { details: `${details}; https://example.invalid/private?token=test-redaction-placeholder` },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['custom_docs', '文档工具']]),
+      logger: { ...silentLogger, warn },
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: 'AcpRpcError', method: 'session/new', code: -32603 });
+    expect(String(failure)).toContain('MCP server "文档工具"');
+    expect(String(failure)).toContain('initialize or sync tools');
+    expect(String(failure)).toContain('External tools');
+    expect(String(failure)).not.toMatch(/https?:|test-redaction-placeholder/);
+    expect(failure).not.toHaveProperty('cause');
+    expect((failure as { data?: unknown }).data).toBeUndefined();
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/https?:|test-redaction-placeholder|文档工具/);
+    expect(warn).toHaveBeenCalledWith('acp: MCP session setup failed', { code: -32603, reason: 'mcp-setup-failed' });
+    expect(JSON.stringify(agent.sent)).not.toContain('文档工具');
+    expect(agent.closedByClient).toBe(true);
+    expect(agent.methods()).toEqual(['initialize', 'session/new']);
+  });
+
+  it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND', 'authentication failed'])('keeps MCP setup labels out of network recovery (%s)', async (displayName) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'MCP server "custom_docs": connection failed' },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['custom_docs', displayName]]),
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: 'AcpRpcError', code: -32603 });
+    expect((failure as Error).message).toContain(`MCP server "${displayName}"`);
+    expect(isNetworkishErrorMessage((failure as Error).message)).toBe(false);
+  });
+
+  it.each([
+    undefined, null, {}, 'Unknown model custom_docs',
+    'MCP client: Unknown model custom_docs',
+    'mcp-client(custom_docs_extra): connection failed', 'mcp-client(custom_docs.other): connection failed',
+    'mcp-client(not_sent): connection failed', 'MCP server "custom_docs": connection failed; MCP server "cindy": connection failed',
+    'MCP server "custom_docs" connected successfully; Unknown model requested_model',
+    'MCP server "custom_docs": connected successfully; model initialization failed',
+    'MCP server "custom_docs": see tool settings; connection failed for requested_model',
+    'mcp-client(custom_docs): ' + 'x'.repeat(2000),
+  ])('keeps unattributable MCP diagnostics on the original fallback (%j)', async (details) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), { code: -32603, data: { details } }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: ['custom_docs', 'cindy'].map(name => ({ type: 'http', name, url: 'http://localhost/mcp', headers: [] })),
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ message: 'ACP session/new failed (-32603): Internal error' });
+    expect((failure as { data?: unknown }).data).toEqual(details === undefined ? {} : { details });
+  });
+
+  it.each([
+    { kind: 'auth-required', expected: 'AcpAuthRequiredError' },
+    { kind: 'usage-limit', expected: 'AcpAccountError' },
+    { kind: 'network-error', expected: 'AcpNetworkError' },
+  ])('preserves $kind classification before MCP attribution', async ({ kind, expected }) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'mcp-client(custom_docs): connection failed', _meta: { cindy: { kind } } },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+    }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ name: expected });
+  });
+
+  it('preserves unclassified network retries and excludes MCPs not sent to the engine', async () => {
+    for (const supported of [true, false]) {
+      const agent = createFakeAgent({
+        agentCapabilities: { mcpCapabilities: { http: supported } },
+        handlers: { 'session/new': () => { throw Object.assign(new Error(supported ? 'connect ECONNREFUSED' : 'Internal error'), {
+          code: -32603, data: { details: 'mcp-client(custom_docs): connection failed' },
+        }); } },
+      });
+      const failure = await open(agent, {
+        mcpServers: [{ type: 'http', name: 'custom_docs', url: 'http://localhost/mcp', headers: [] }],
+      }).catch((error: Error) => error);
+      expect(String(failure)).toContain(supported ? 'connect ECONNREFUSED' : 'Internal error');
+      expect((failure as { data?: unknown }).data).toEqual({ details: 'mcp-client(custom_docs): connection failed' });
+    }
+  });
+
+  it.each(['https://example.invalid/private', 'Authorization: Bearer test-redaction-placeholder', 'name\n', 'x'.repeat(65)])('does not display unsafe configured MCP labels (%j)', async (displayName) => {
+    const agent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'mcp-client(cindy): connection failed' },
+      }); } },
+    });
+    const failure = await open(agent, {
+      mcpServers: [{ type: 'http', name: 'cindy', url: 'http://localhost/mcp', headers: [] }],
+      mcpServerDisplayNames: new Map([['cindy', displayName]]),
+    }).catch((error: Error) => error);
+    expect(String(failure)).toContain('MCP server "cindy"');
+    expect(String(failure)).not.toContain(displayName);
+    expect(String(failure)).not.toContain('External tools');
   });
 
   it('keeps the failing model in a classified resume error and prompt turn signals', async () => {
@@ -3508,6 +3622,121 @@ describe('AcpSession stop and failure', () => {
   });
 });
 
+describe('AcpSession speed', () => {
+  type SpeedId = 'standard' | 'fast' | 'ultrafast';
+  const speedAgent = (
+    speedsOf: Record<string, readonly SpeedId[]>,
+    { reject, ignore = false, option = { id: 'speed', category: 'speed' } }: {
+      reject?: string; ignore?: boolean; option?: { id: string; category?: string };
+    } = {},
+  ) => {
+    let model = Object.keys(speedsOf)[0]!;
+    let speed: SpeedId = speedsOf[model]![0] ?? 'standard';
+    const build = () => [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: Object.keys(speedsOf).map((value) => ({ value, name: value })) },
+      ...(speedsOf[model]!.length > 0 ? [{ ...option, name: 'Speed', type: 'select', currentValue: speed,
+        options: speedsOf[model]!.map((value) => ({ value, name: value })) }] : []),
+    ];
+    const agent = createFakeAgent({ handlers: {
+      'session/new': () => ({ sessionId: 'sess-1', configOptions: build() }),
+      'session/set_config_option': (params) => {
+        if (params.configId === 'model') {
+          model = String(params.value);
+          speed = speedsOf[model]![0] ?? 'standard';
+        } else {
+          if (reject) throw new Error(reject);
+          if (!ignore) speed = params.value as SpeedId;
+        }
+        return { configOptions: build() };
+      },
+    } });
+    const changes = () => agent.sent.filter((message) => message.method === 'session/set_config_option')
+      .map((message) => [(message.params as AcpRecord).configId, (message.params as AcpRecord).value]);
+    return { agent, changes };
+  };
+
+  it.each([
+    [['standard', 'fast'], true, false],
+    [['standard', 'fast', 'ultrafast'], true, true],
+    [['standard', 'ultrafast'], false, true],
+  ] as const)('reports exactly the speeds the active model offers: %j', async (speeds, fast, ultrafast) => {
+    const { session } = await open(speedAgent({ active: speeds, other: ['standard'] }).agent);
+    expect(session.capabilities.hasFastMode).toBe(true);
+    expect(session.capabilities.availableModels).toMatchObject([
+      { id: 'active', supportsFastMode: fast, supportsUltrafastMode: ultrafast, speeds },
+      { id: 'other', supportsFastMode: false, supportsUltrafastMode: false, speedsUnknown: true },
+    ]);
+    expect(session.getFastMode()).toBe(false);
+  });
+
+  it('treats an engine without a speed option as standard only', async () => {
+    const { agent, changes } = speedAgent({ plain: [] });
+    const { session } = await open(agent, { fastMode: false });
+    expect(session.capabilities.hasFastMode).toBe(false);
+    expect(session.capabilities.availableModels[0]).not.toHaveProperty('speeds');
+    await session.setFastMode(false);
+    await expect(session.setFastMode(true)).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+    expect(changes()).toEqual([]);
+  });
+
+  it('starts on the requested model before its speed and switches later in the same order', async () => {
+    const { agent, changes } = speedAgent({ slow: ['standard'], quick: ['standard', 'fast', 'ultrafast'] });
+    const { session } = await open(agent, { model: 'quick', fastMode: 'ultrafast' });
+    expect(changes()).toEqual([['model', 'quick'], ['speed', 'ultrafast']]);
+    expect(session.getFastMode()).toBe('ultrafast');
+    await session.setFastMode(true);
+    expect(session.getFastMode()).toBe(true);
+    await session.setFastMode(false);
+    expect(changes().slice(2)).toEqual([['speed', 'fast'], ['speed', 'standard']]);
+    await session.setFastMode(false);
+    expect(changes()).toHaveLength(4);
+  });
+
+  it('matches the speed category first and falls back to the option id', async () => {
+    const byCategory = speedAgent({ model: ['standard', 'fast'] }, { option: { id: 'tempo', category: 'speed' } });
+    await (await open(byCategory.agent)).session.setFastMode(true);
+    expect(byCategory.changes()).toEqual([['tempo', 'fast']]);
+    const byId = speedAgent({ model: ['standard', 'fast'] }, { option: { id: 'speed' } });
+    await (await open(byId.agent)).session.setFastMode(true);
+    expect(byId.changes()).toEqual([['speed', 'fast']]);
+  });
+
+  it('reports what the engine offers when a saved speed stops the start, so the next start can settle', async () => {
+    const error = await open(speedAgent({ base: ['standard'] }).agent, { fastMode: true }).catch((cause: unknown) => cause);
+    const failed = error instanceof AcpSpeedUnavailableError ? error : (error as Error).cause;
+    expect(failed).toBeInstanceOf(AcpSpeedUnavailableError);
+    expect((failed as AcpSpeedUnavailableError).startCapabilities?.availableModels[0]).not.toHaveProperty('speeds');
+  });
+
+  it('still starts on the engine default when a saved model with a faster speed is gone', async () => {
+    const { agent, changes } = speedAgent({ base: ['standard'] });
+    const { session } = await open(agent, { model: 'retired', fastMode: true });
+    expect(session.model).toBe('base');
+    expect(session.getFastMode()).toBe(false);
+    expect(changes().filter(([id]) => id === 'speed')).toEqual([]);
+  });
+
+  it('surfaces a speed the model does not offer without asking the engine', async () => {
+    const { agent, changes } = speedAgent({ model: ['standard', 'ultrafast'] });
+    const { session } = await open(agent);
+    await expect(session.setFastMode(true)).rejects.toMatchObject({ name: 'AcpSpeedUnavailableError', why: 'not-offered' });
+    expect(changes()).toEqual([]);
+    await expect(open(speedAgent({ model: ['standard'] }).agent, { fastMode: true })).rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+  });
+
+  it.each([
+    ['rejects', { reject: 'Quota does not include fast' }, 'Quota does not include fast'],
+    ['ignores', { ignore: true }, 'did not switch to Fast speed'],
+  ] as const)('surfaces a request the engine %s at start and in the session', async (_label, behavior, message) => {
+    const { session } = await open(speedAgent({ model: ['standard', 'fast'] }, behavior).agent);
+    await expect(session.setFastMode(true)).rejects.toThrow(message);
+    expect(session.getFastMode()).toBe(false);
+    await expect(open(speedAgent({ model: ['standard', 'fast'] }, behavior).agent, { fastMode: true }))
+      .rejects.toThrow('[ACP_SPEED_UNAVAILABLE]');
+  });
+});
+
 describe('AcpSession model and effort', () => {
   const configOptions = [
     {
@@ -4781,6 +5010,39 @@ describe('Cindy system context snapshot over ACP', () => {
 });
 
 describe('AcpAgent (the acp engine)', () => {
+  it('keeps bridge display labels local and retries with the same MCP configuration after setup recovers', async () => {
+    const fail = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      handlers: { 'session/new': () => { throw Object.assign(new Error('Internal error'), {
+        code: -32603, data: { details: 'mcp-client(custom_docs): initial connection or tool synchronization failed' },
+      }); } },
+    });
+    const recovered = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const endpoints = [fail, recovered];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => endpoints.shift()!.transport },
+      preparePiExtraSpawnConfig: async () => ({ mcpBridge: { token: 'fixture-bridge-token', servers: [
+        { name: 'custom_docs', displayName: '文档工具', url: 'http://localhost/mcp' },
+      ] } }),
+    });
+    const opts = { workingDir: '/w', model: '', providerId: 'acp-plugin:fixture:agent' };
+    await expect(engine.startSession(opts)).rejects.toThrow('MCP server "文档工具"');
+    expect(fail.closedByClient).toBe(true);
+    expect(fail.prompts).toHaveLength(0);
+    const handle = await engine.startSession(opts);
+    expect(recovered.sent.find(message => message.method === 'session/new')?.params)
+      .toEqual(fail.sent.find(message => message.method === 'session/new')?.params);
+    expect(JSON.stringify([...fail.sent, ...recovered.sent])).not.toContain('文档工具');
+    await handle.send({ type: 'user', content: 'Reply without tools' });
+    await vi.waitFor(() => expect(recovered.prompts).toHaveLength(1));
+    recovered.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered reply' } });
+    recovered.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
   it('passes only the task-scoped Cindy HTTP bridge and omits external MCP credentials', () => {
     expect(acpMcpServersFromBridge({
       mcpBridge: { token: 'tok', servers: [

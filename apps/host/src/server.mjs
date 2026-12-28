@@ -56,7 +56,7 @@ import {
   validateCaptureTrafficStreams,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
-import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
+import { desktopUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
 import { runHostRequest } from './agent/profile-hold.ts';
 import { webRosterEvent } from './plugins/web-roster.ts';
@@ -379,6 +379,7 @@ export function createHostServer(input) {
   let stopFlight;
   const ownerRequests = new Set();
   const documentStreams = new Map();
+  let nativeEventStreams = 0;
   const retireStreams = () => { for (const stream of documentStreams.values()) stream.retire(); };
   let logoutFlight;
   let logoutGeneration = 0;
@@ -859,7 +860,7 @@ export function createHostServer(input) {
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
         const pluginAppCall = ['plugin-ui:views', 'plugin-ui:actions'].some(name => url.pathname === hostIpcPath(name)) && isTrustedNativeClient();
-        const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
+        const body = await readJson(request, desktopUploadLimit(url.pathname, isTrustedNativeClient)
           ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
             : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
@@ -1349,6 +1350,14 @@ export function createHostServer(input) {
           documentStreams.set(streamId, stream);
           response.once('close', disconnectStream);
         }
+        let countedNativeStream = native;
+        if (countedNativeStream) nativeEventStreams += 1;
+        const releaseNativeStream = () => {
+          if (!countedNativeStream) return;
+          countedNativeStream = false;
+          nativeEventStreams -= 1;
+        };
+        response.once('close', releaseNativeStream);
         const keepAlive = setInterval(() => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { onRevokeStream?.(); response.end(); return; }
@@ -1356,6 +1365,7 @@ export function createHostServer(input) {
         }, 15_000);
         const revoke = deps.webAuth.onRevoke(() => { onRevokeStream?.(); response.end(); });
         request.on('close', () => {
+          releaseNativeStream();
           onDisconnectStream?.();
           disconnectSearch?.();
           disconnectGitWatch?.();
@@ -1513,7 +1523,8 @@ export function createHostServer(input) {
     unsubscribeSessions?.();
     unsubscribeWindowKey?.();
   });
-  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests });
+  const hasNativeClient = () => nativeEventStreams > 0 || documentStreams.size > 0 || platformSockets.clients.size > 0;
+  return Object.assign(server, { stopAccepting, freezeOwnerRequests, pauseOwnerRequests, resumeOwnerRequests, hasNativeClient });
 }
 
 async function readJson(request, limit = 1024 * 1024) {

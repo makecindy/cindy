@@ -1,3 +1,4 @@
+import { inheritedSessionSpeed } from '../../shared/pluginEngines.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -378,7 +379,7 @@ export function createDedicatedScheduleSessionProvisioner(
     let sessionModel: SessionOpenBody['model'] = sourceRow.model;
     let sessionProviderId: SessionOpenBody['providerId'] = sourceRow.providerId;
     let sessionEffort: string | undefined = sourceRow.effort || undefined;
-    let sessionFastMode: boolean | 'ultrafast' = normalizedAgentKind === 'acp' ? false : (sourceRow.fastMode ?? false);
+    let sessionFastMode: boolean | 'ultrafast' = sourceRow.fastMode ?? false;
     let sessionAgentDeviceId: string | undefined = sourceRow.agentDeviceId || undefined;
     let preparedModelGroup: ModelGroupStartPrepared | null = null;
 
@@ -403,7 +404,7 @@ export function createDedicatedScheduleSessionProvisioner(
         sessionModel = route.model;
         sessionProviderId = route.providerId;
         sessionEffort = route.effort || undefined;
-        sessionFastMode = route.agentKind === 'acp' ? false : (route.fastMode ?? false);
+        sessionFastMode = route.fastMode ?? false;
         sessionAgentDeviceId = route.agentDeviceId || undefined;
       } else if (request.modelRoute?.model?.trim()) {
         const rawFallbackKind = request.modelRoute.agentKind === 'claude-code'
@@ -417,7 +418,7 @@ export function createDedicatedScheduleSessionProvisioner(
         sessionModel = request.modelRoute.model.trim();
         sessionProviderId = request.modelRoute.providerId?.trim() || null;
         sessionEffort = request.modelRoute.effort || undefined;
-        sessionFastMode = fallbackKind === 'acp' ? false : (request.modelRoute.fastMode ?? false);
+        sessionFastMode = request.modelRoute.fastMode ?? false;
         sessionAgentDeviceId = request.modelRoute.agentDeviceId === undefined
           ? (sourceRow.agentDeviceId || undefined)
           : (request.modelRoute.agentDeviceId.trim() || undefined);
@@ -430,7 +431,7 @@ export function createDedicatedScheduleSessionProvisioner(
       model: sessionModel,
       providerId: sessionProviderId,
       effort: sessionEffort,
-      fastMode: sessionFastMode,
+      ...inheritedSessionSpeed(sessionAgentKind, sessionFastMode),
       permissionMode: inheritedPermissionMode,
       workspaceKind,
       projectDir: project.projectDir,

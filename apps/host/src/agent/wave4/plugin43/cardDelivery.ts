@@ -44,13 +44,14 @@ export interface CardDeliveryPorts extends Pick<Host, 'cards' | 'current' | 'get
   publish(change: CardActionPendingChange): void;
 }
 
+type CardActivity = Parameters<NonNullable<ConstructorParameters<typeof GhostCardService>[0]['onActivity']>>[0];
 interface Run { source: InstalledGhost; signal: AbortSignal; generation?: object }
 interface Grant { id: string; session: string; generation: object; expires: number }
 
 export function createCardDelivery(host: Host) {
   const runs = new Map<string, Run>();
   const grants = new Map<string, Grant>();
-  const activities = new Map<string, { id: string; stop(): void }>();
+  const activities = new Map<string, { id: string; working: boolean; stop(): void }>();
   let closed = false;
   let receiver: CardReceiver | undefined;
   let unmount: (() => void) | undefined;
@@ -69,6 +70,22 @@ export function createCardDelivery(host: Host) {
     for (const [token, grant] of grants) if (grant.id === id) grants.delete(token);
     try { receiver?.retire(id, run.generation); }
     finally { for (const activity of activities.values()) if (activity.id === id) activity.stop(); }
+  }
+
+  function own(key: string, id: string, working: boolean) {
+    const stop = () => {
+      if (activities.get(key)?.stop !== stop) return;
+      activities.delete(key);
+      tracker.end(key);
+    };
+    activities.set(key, { id, working, stop });
+    return stop;
+  }
+
+  function noteCardUpdate({ callId, ghostId, sessionId, state }: CardActivity) {
+    if (state === 'done') activities.get(callId)?.stop();
+    else if (state === 'working' && sessionId) own(callId, ghostId, true);
+    tracker.noteCardUpdate(callId, sessionId, state, ghostId);
   }
 
   function starting(ghost: InstalledGhost) {
@@ -167,13 +184,13 @@ export function createCardDelivery(host: Host) {
       },
       activity(key, session, id) {
         if (!generation(id)) throw new Error('PLUGIN_CARD_UNAVAILABLE');
-        const stop = () => {
-          if (activities.get(key)?.stop !== stop) return;
-          activities.delete(key);
-          tracker.end(key);
-        };
-        activities.get(key)?.stop();
-        activities.set(key, { id, stop });
+        const previous = activities.get(key);
+        if (previous?.working && tracker.isActive(key)) {
+          tracker.begin(key, session, id);
+          return () => {};
+        }
+        previous?.stop();
+        const stop = own(key, id, false);
         tracker.begin(key, session, id);
         return stop;
       },
@@ -237,6 +254,8 @@ export function createCardDelivery(host: Host) {
     hasReceiver: () => Boolean(receiver),
     busy: (id: string) => tracker.hasActivityForRuntime(id),
     sessionBusy: (sessionId: string) => tracker.isSessionBusy(sessionId),
+    anySessionBusy: () => tracker.anySessionBusy(),
+    noteCardUpdate,
     activeCount: () => tracker.activeCount(),
   };
 }

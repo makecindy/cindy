@@ -13,6 +13,9 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
@@ -57,6 +60,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/ProgressDisclosure.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
@@ -103,6 +108,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
 2. 在 Git 项目里，打开分支菜单。如果希望直接使用当前目录和未提交的改动，关闭 **新建独立副本**。打开这个开关，可以选择本地分支或已获取的远端分支，例如 `origin/feature/example`。在手机上，勾选 **worktree**，再点左侧的分支名。
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
+
+跨项目跟进长期工作时，参见[协调多个并行任务](/docs/zh-cn/work/parallel-tasks/)，了解怎样交件、核收和接手未完成的工作。
+
+桌面端的新建对话输入框默认居中。要让输入框在发送第一条消息前后都留在底部，请在 **设置 → 外观 → 新建对话输入框位置** 选择 **底部**。任务建议或首次使用引导会出现在输入框上方，空间不足时可以滚动查看。
 
 桌面本机新建任务时，Cindy 会记住你主动选择的模型。如果已保存的模型不可用，在输入框下方选择其他可用模型，即可更新之后新建任务使用的默认模型。从「最近」选择模型时，历史推理强度仅用于当前任务。
 
@@ -156,6 +165,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在电脑或手机上打开 **设置 → 外观 → Worker 汇报**，选择 **仅一行**，每条汇报就只显示发送方一行。异常终止的汇报仍有红色警告标记。点发送方可展开全文，再点一次收起。选回 **预览** 即可恢复默认显示。每台设备分别保存选择。
 
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
+
+归档跨电脑 Worker 时，如果无法确认同账号供应电脑上的运行已停止，Worker 会继续占用团队名额。若提示 Worker 所在电脑已关闭控制，请在这台电脑的 **设置 → 远程连接 → 我的设备** 中找到提示里的供应电脑，检查 **我可以 → 控制它**。若提示未获准访问，请在供应电脑上检查远程控制权限。若提示 Worker 所在电脑的账号已变更，请确认两台电脑登录同一账号。恢复访问后重试归档。如果 Worker 正在启动或仍在运行，请稍后重试。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
 
@@ -239,6 +250,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 
 在桌面端本地任务中，打开排队消息的菜单，选择**合并到上一条**。只有相邻消息可以一起发送时才会显示这个选项。对异步提问的补答会单独排队，连续合并也不会跨过补答。
 
+## 收起任务中的长段说明
+
+在桌面端，助手写完一段较长的说明并继续调用工具或回复时，可以点这段文字上方的「收起」，再点「展开全文」原处查看。说明默认展开，最终答复始终可见。如果任务停止时这段文字是唯一的答复，它会恢复显示。
+
+切换任务再回来时，Cindy 会记住收起状态。跳转到这条消息会展开原文。重启应用后，文字默认展开。
+
 ## 回到之前的一轮提问
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
@@ -287,6 +304,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 群聊消息一直灰显怎么办
+
+桌面端群聊中，如果灰色消息下方提示「尚未确认送达」，请保留这条消息，先别重复发送。你可以在手机上查看同一个群或话题，核对消息是否已经出现。暂时看不到消息也不能确定发送失败。如果看到「前面的消息未能发出」，先查看前一条失败消息的提示。
 
 ## 从一条消息开始话题
 

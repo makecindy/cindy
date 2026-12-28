@@ -123,9 +123,11 @@ import {
   supportsPluginEngineHostProvider,
 } from '../../../shared/pluginEngines';
 import {
+  pluginEngineQuickSpeed,
   PluginEngineSessionPanel,
   usePluginEngineChoiceLabel,
   usePluginEngineEffortLabel,
+  usePluginEngineSpeedLabel,
   type PluginEnginePendingSelection,
   type PluginEngineSessionPickerProps,
   type PluginEnginesPickerProps,
@@ -136,7 +138,9 @@ import {
   findPluginEngineForDisplay,
   pluginEngineModelName,
   boundByokPluginEffort,
+  pluginEngineSpeedField,
   resolvePluginEngineEffort,
+  resolvePluginEngineFastMode,
   type PluginEngineChoice,
 } from '@/lib/pluginEngineSelection';
 import { parsePluginEngineProviderId } from '../../../shared/pluginEngineProviderId';
@@ -1929,8 +1933,7 @@ function ModelSelectorContentView({
           usage: provider ? { provider, scope: { deviceId: homeDeviceId ?? null } } : null,
         };
       }
-      const deviceName =
-        remoteAgentDevices?.find((device) => device.deviceId === location)?.name || location;
+      const deviceName = deviceDisplayName(location, remoteAgentDevices?.find((device) => device.deviceId === location)?.name);
       if (isProviderShareAgentDeviceId(location)) return { kind: 'running', deviceName, usage: null };
       const provider = remoteDeviceCatalogs
         .get(location)
@@ -4378,6 +4381,7 @@ export function ModelSelector({
   const { t, i18n } = useTranslation();
   const pluginEngineChoiceLabel = usePluginEngineChoiceLabel();
   const pluginEngineEffortLabel = usePluginEngineEffortLabel();
+  const pluginEngineSpeedLabel = usePluginEngineSpeedLabel();
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
@@ -5142,6 +5146,9 @@ export function ModelSelector({
     const boundEffort = effortForBoundRoute(engine, providerId, modelId, requested);
     return boundEffort ? boundEffort.effort : resolvePluginEngineEffort(engine, modelId, requested, purpose);
   };
+  const resolveTriggerSpeed = (
+    engine: PluginEngineChoice | null | undefined, providerId: string, modelId: string, requested: unknown,
+  ) => !pluginEngineHostProviderIdFromProviderId(providerId) && resolvePluginEngineFastMode(engine, modelId, requested);
   const triggerEngine: {
     name: string;
     engine: PluginEngineChoice | null;
@@ -5149,6 +5156,7 @@ export function ModelSelector({
     providerId: string;
     modelId: string;
     effort: PluginEngineEffort | null;
+    fastMode: boolean | 'ultrafast';
     pending?: boolean;
   } | null = pluginEnginePending
     ? {
@@ -5158,6 +5166,7 @@ export function ModelSelector({
         providerId: pluginEnginePending.providerId,
         modelId: pluginEnginePending.modelId,
         effort: resolveTriggerEffort(pluginEnginePending.engine, pluginEnginePending.providerId, pluginEnginePending.modelId, pluginEnginePending.effort),
+        fastMode: resolveTriggerSpeed(pluginEnginePending.engine, pluginEnginePending.providerId, pluginEnginePending.modelId, pluginEnginePending.fastMode),
         pending: true,
       }
     : pluginEngineSession && !shownModelGroupRow
@@ -5170,6 +5179,8 @@ export function ModelSelector({
         effort: pluginEngineSession.engine
           ? resolveTriggerEffort(pluginEngineSession.engine, pluginEngineSession.providerId, pluginEngineSession.modelId, pluginEngineSession.effort, 'session')
           : (pluginEngineSession.resolvedEffort ?? null),
+        fastMode: !!pluginEngineSession.speedConfigurable
+          && resolveTriggerSpeed(pluginEngineSession.engine, pluginEngineSession.providerId, pluginEngineSession.modelId, pluginEngineSession.fastMode),
       }
     : (() => {
         const active = shownModelGroupRow ? null : pluginEngines?.active;
@@ -5187,6 +5198,8 @@ export function ModelSelector({
           effort: configurationEnabled === true
             ? resolveTriggerEffort(engine, active.providerId, active.modelId, active.effort)
             : null,
+          fastMode: configurationEnabled === true && !!pluginEngines?.speedConfigurable
+            && resolveTriggerSpeed(engine, active.providerId, active.modelId, active.fastMode),
         };
       })();
   const triggerEngineEffortLabel = triggerEngine?.effort
@@ -5195,6 +5208,8 @@ export function ModelSelector({
   const triggerEngineFullEffortLabel = triggerEngine?.effort
     ? modelEffortLabel(t, null, triggerEngine.effort)
     : null;
+  const triggerEngineSpeedLabel = triggerEngine?.fastMode ? pluginEngineSpeedLabel(triggerEngine.fastMode) : null;
+  const shownTriggerFast = triggerEngine ? triggerEngine.fastMode : triggerFastOn;
   const triggerHostProviderId = pluginEngineHostProviderIdFromProviderId(triggerEngine?.providerId);
   const hostModelName = triggerEngine && triggerHostProviderId
     ? hostRoutedPluginEngineModelName(providers, triggerEngine.engine, triggerHostProviderId, triggerEngine.modelId)
@@ -5224,6 +5239,7 @@ export function ModelSelector({
           : triggerEngine.name,
         triggerEngineModelLabel,
         triggerEngineFullEffortLabel,
+        triggerEngineSpeedLabel,
         (triggerEngineIsDraftRoute || (!!activeManagedRouteName && !triggerEngine.pending)) ? agentDeviceLabel : null,
       ].filter(Boolean).join(' · ')
     : activePluginModel
@@ -5237,7 +5253,7 @@ export function ModelSelector({
     ? triggerEngine.pending
       ? t('newChat.modelSelector.trigger.pendingAria', {
           agent: triggerEngine.name,
-          model: [triggerEngineModelLabel, triggerEngineFullEffortLabel]
+          model: [triggerEngineModelLabel, triggerEngineFullEffortLabel, triggerEngineSpeedLabel]
             .filter(Boolean).join(' · '),
         })
       : t('newChat.modelSelector.trigger.aria', { model: triggerTitle })
@@ -5307,7 +5323,7 @@ export function ModelSelector({
       modelLabelContent,
       effort,
       effortLabel,
-      triggerFastOn,
+      triggerFastOn: shownTriggerFast,
       fallbackBadge: fallbackOption?.badge,
       triggerEngineProviderId: triggerEngine?.engine?.providerId,
       triggerEngineName: triggerEngine?.name,
@@ -5617,20 +5633,31 @@ export function ModelSelector({
     const lang = resolvedTranslationLanguage(i18n);
     if (triggerEngine) {
       const engine = triggerEngine.engine;
-      if (!engine || !triggerEngine.effort || !triggerEngineEffortLabel) return null;
+      if (!engine) return null;
       const session = !pluginEnginePending && pluginEngineSession ? pluginEngineSession : null;
       const byokEffort = effortForBoundRoute(engine, triggerEngine.providerId, triggerEngine.modelId);
       const row = byokEffort
         ?? pluginEngineModelRows(engine, triggerEngine.modelId, session ? 'session' : 'new-task')
         .find((item) => item.id === triggerEngine.modelId);
+      const speedConfigurable = (session ?? pluginEngines)?.speedConfigurable === true;
+      const speedRow = speedConfigurable && row && 'speeds' in row ? row : null;
+      const speedShown = (speedRow?.speeds?.length ?? 0) > 1;
+      const shortcutLabel = triggerEngineEffortLabel ?? (speedShown ? pluginEngineSpeedLabel(triggerEngine.fastMode) : null);
+      if (!shortcutLabel) return null;
       const adjust = pluginEngines?.onSelectEffort ?? pluginEngines?.onSelect;
-      if (!row || row.efforts.length < (effortField ? 1 : 2) || !(session || adjust)) return null;
+      if (!row || (row.efforts.length < (effortField ? 1 : 2) && !speedShown) || !(session || adjust)) return null;
       const modelId = triggerEngine.modelId;
       const providerId = byokEffort ? triggerEngine.providerId : engine.providerId;
+      const attachedDraftRoute = () => (activeSourceRouteName && effectiveTriggerModelGroup && modelGroups
+        ? attachedSourceRouteForPluginEngine(modelGroups.config, effectiveTriggerModelGroup, {
+            providerId, modelId, deviceId: engine.deviceId,
+          })
+        : null);
       return {
         kind: 'engine' as const,
-        label: triggerEngineEffortLabel,
-        title: triggerEngineFullEffortLabel ?? triggerEngineEffortLabel,
+        label: shortcutLabel,
+        title: [triggerEngineFullEffortLabel ?? shortcutLabel, triggerEngineEffortLabel ? triggerEngineSpeedLabel : null]
+          .filter(Boolean).join(' · '),
         efforts: row.efforts,
         effort: triggerEngine.effort,
         recommended: row.defaultEffort ?? null,
@@ -5641,17 +5668,12 @@ export function ModelSelector({
           if (session) {
             return session.onSelectEffort ? session.onSelectEffort(value) : session.onSelectModel(modelId, value);
           }
-          const verifiedRoute = activeSourceRouteName && effectiveTriggerModelGroup && modelGroups
-            ? attachedSourceRouteForPluginEngine(modelGroups.config, effectiveTriggerModelGroup, {
-                providerId,
-                modelId,
-                deviceId: engine.deviceId,
-              })
-            : null;
+          const verifiedRoute = attachedDraftRoute();
           if (pluginEngines?.onSelectEffort) {
             const applied = pluginEngines.onSelectEffort({
               providerId, modelId, effort: value,
               ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+              ...pluginEngineSpeedField(speedRow, triggerEngine.fastMode),
             });
             return applyDraftRouteTaskEffort(
               applied,
@@ -5662,12 +5684,29 @@ export function ModelSelector({
           const applied = adjust!({
             providerId, modelId, effort: value,
             ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+            ...pluginEngineSpeedField(speedRow, triggerEngine.fastMode),
           });
           return verifiedRoute && modelGroups?.onAttach
             ? applyDraftSourceRouteAttach(applied, verifiedRoute.id, modelGroups.onAttach, value)
             : applied;
         },
-        speed: null,
+        speed: pluginEngineQuickSpeed(speedRow, triggerEngine.fastMode, (fastMode) => {
+          if (session) {
+            return session.onSelectSpeed ? session.onSelectSpeed(fastMode)
+              : session.onSelectModel(modelId, triggerEngine.effort ?? undefined, fastMode);
+          }
+          if (pluginEngines?.onSelectSpeed) return pluginEngines.onSelectSpeed(fastMode);
+          const effort = pluginEngines?.active?.effort;
+          const verifiedRoute = pluginEngines?.onSelectEffort ? null : attachedDraftRoute();
+          const applied = adjust!({
+            providerId, modelId, fastMode,
+            ...(effort ? { effort } : {}),
+            ...(engine.deviceId ? { deviceId: engine.deviceId } : {}),
+          });
+          return verifiedRoute && modelGroups?.onAttach
+            ? applyDraftSourceRouteAttach(applied, verifiedRoute.id, modelGroups.onAttach, modelGroups.taskEffort?.value ?? undefined)
+            : applied;
+        }),
       };
     }
     if (activePluginModel) return null;
@@ -6020,6 +6059,18 @@ export function ModelSelector({
                 {triggerEngineEffortLabel}
               </span>
             </>
+          )}
+          {triggerEngine.fastMode && showTriggerTailContent && !splitEffortTrigger && (
+            <SpeedIcon
+              mode={triggerEngine.fastMode}
+              size={isCreateAgentVariant ? 11 : dense ? 12 : 13}
+              className={cn(
+                'ml-0.5 shrink-0',
+                isCreateAgentVariant
+                  ? 'text-[var(--create-agent-control-icon)]'
+                  : 'text-[var(--composer-pill-icon)]',
+              )}
+            />
           )}
         </>
       ) : activePluginModel ? (
@@ -6494,7 +6545,7 @@ export function ModelSelector({
               dense={dense}
               disabled={switching || disabled}
               engineMarkNode={engineMarkNode}
-              triggerFastOn={triggerFastOn}
+              triggerFastOn={shownTriggerFast}
               onOpenPopover={() => {
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
                 if (deviceId && !providersOverride && !providersOverrideState && !pluginEngineSessionActive) {
