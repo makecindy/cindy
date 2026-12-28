@@ -78,6 +78,13 @@ export function insertPromptIntoEditor(
   chain.insertContent(opts.text).run();
 }
 
+export interface InitialComposerSubmit {
+  storageKey: string;
+  text: string;
+  attachmentIds: string[];
+  take: () => boolean;
+}
+
 export interface ComposerSubmitRequest {
   storageKey: string;
   attachmentUrl: string;

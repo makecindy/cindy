@@ -2630,6 +2630,45 @@ it('preserves pending editor input when the removed project references are clear
   }
 });
 
+it.each(['accepted', 'rejected', 'edited'] as const)('submits only the original side chat question once: %s', async outcome => {
+  const key = 'side-draft-' + outcome;
+  const text = '/clear this example';
+  const file = { id: 'shot', name: 'shot.png', path: 'clipboard://shot', ext: '.png',
+    size: 16, category: 'image' as const, url: 'image:shot', mimeType: 'image/png' };
+  const onSend = vi.fn().mockResolvedValue(outcome === 'accepted');
+  const initialSubmit = { storageKey: key, text, attachmentIds: [file.id], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [file] });
+  const input = { ...props, sessionId: 'side-child', draftKey: key, onSend, initialSubmit,
+    initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const,
+    attachmentState: { ...attachments, hasAttachments: true, attachments: [file] } };
+  const view = render(<ChatInput {...input} disabled />);
+  try {
+    await waitFor(() => expect(h.editor?.getText()).toBe(text));
+    expect(onSend).not.toHaveBeenCalled();
+    if (outcome === 'edited') act(() => { h.editor!.commands.setContent('<p>new text</p>'); });
+    view.rerender(<ChatInput {...input} />);
+    await waitFor(() => expect(initialSubmit.take).toHaveBeenCalled());
+    if (outcome === 'edited') {
+      expect(onSend).not.toHaveBeenCalled();
+      expect(h.editor!.getText()).toBe('new text');
+    } else {
+      await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+      expect(onSend.mock.calls[0][0]).toBe(text);
+      expect(onSend.mock.calls[0][4]).toEqual([file]);
+      expect(onSend.mock.calls[0][6]).toMatchObject({ literalText: true, slashCommandRanges: [] });
+      if (outcome === 'rejected') {
+        await waitFor(() => expect(h.editor!.getText().trim()).toBe(text));
+        expect(getComposerDraft(key)?.attachments.map(item => item.id)).toEqual([file.id]);
+      }
+      view.rerender(<ChatInput {...input} />);
+      expect(onSend).toHaveBeenCalledOnce();
+    }
+  } finally {
+    view.unmount();
+    clearDraft(key);
+  }
+});
+
 it.each(['metadata', 'disabled'] as const)('retains screenshot submission until %s is ready', async gate => {
   const key = `screenshot-wait-${gate}`;
   const onSend = vi.fn().mockResolvedValue(true);

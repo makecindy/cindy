@@ -335,6 +335,7 @@ function AttachedSideChat({ state, ctx, active, shellVisible = true }: TabKindBo
           sessionIdProp={effectiveSessionId}
           sessionSnapshotProp={effectiveSnapshot}
           draftKeyProp={effectiveDraftKey}
+          initialSubmit={pending?.status === 'ready' ? pending.initialSubmit : undefined}
           awaitingSessionCreation={awaitingSessionCreation}
           creationFailed={creationFailed}
           onPendingSendStateChange={pending ? handlePendingSendStateChange : undefined}

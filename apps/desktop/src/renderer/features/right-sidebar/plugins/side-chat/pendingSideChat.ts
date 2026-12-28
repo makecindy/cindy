@@ -3,6 +3,7 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import type { InitialComposerSubmit } from '@/lib/composerActionsBus';
 import type { Session } from '@/lib/ccAgent.types';
 
 export type PendingSideChatStatus = 'creating' | 'ready' | 'failed' | 'cancelled';
@@ -18,6 +19,7 @@ export interface PendingSideChatRecord {
   errorMessage?: string;
   hasTransferredAttachments: boolean;
   hasQueuedSend: boolean;
+  initialSubmit?: InitialComposerSubmit;
   onRetry?: () => void;
   ownerGeneration: DataOwnerGeneration;
 }
@@ -124,6 +126,7 @@ export function failPendingSideChat(tabId: string, errorMessage: string, childSe
   const next: PendingSideChatRecord = {
     ...current,
     status: 'failed',
+    initialSubmit: undefined,
     errorMessage,
     childSession: childSession ?? current.childSession,
   };
@@ -145,11 +148,19 @@ export function markPendingSideChatRetrying(tabId: string): PendingSideChatRecor
   return next;
 }
 
+export function takeSideChatInitialSubmit(tabId: string, draftKey: string): boolean {
+  const current = getPendingSideChat(tabId);
+  if (current?.status !== 'ready' || current.draftKey !== draftKey || !current.initialSubmit) return false;
+  records.set(tabId, { ...current, initialSubmit: undefined });
+  emit();
+  return true;
+}
+
 export function setPendingSideChatQueuedSend(tabId: string, queued: boolean): boolean {
   const current = getPendingSideChat(tabId);
   if (!current || current.status === 'cancelled') return false;
   if (current.hasQueuedSend !== queued) {
-    records.set(tabId, { ...current, hasQueuedSend: queued });
+    records.set(tabId, { ...current, hasQueuedSend: queued, initialSubmit: undefined });
     emit();
   }
   return true;

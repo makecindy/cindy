@@ -53,6 +53,7 @@ import {
   registerPendingSideChat,
   removePendingSideChat,
   resolvePendingSideChat,
+  takeSideChatInitialSubmit,
 } from '../plugins/side-chat/pendingSideChat';
 
 export interface SideChatTabPlacement {
@@ -509,6 +510,7 @@ export async function openSideChatTab(
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
     creationPromise = makerApiForSticky(sessionId).createSideChat(sessionId);
     void creationPromise.catch(() => undefined);
+    const prompt = options.prompt?.trim();
     const registerForTab = (tabId: string) => {
       registeredTabId = tabId;
       registerPendingSideChat({
@@ -520,6 +522,12 @@ export async function openSideChatTab(
         status: 'creating',
         childSession: null,
         hasTransferredAttachments,
+        initialSubmit: prompt && !options.quote ? {
+          storageKey: draftKey,
+          text: prompt,
+          attachmentIds: options.attachments?.map(file => file.id) ?? [],
+          take: () => takeSideChatInitialSubmit(tabId, draftKey),
+        } : undefined,
         onRetry: () => {
           retryPendingSideChatCreation(sessionId, tabId);
         },

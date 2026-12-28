@@ -315,6 +315,7 @@ import { ackErrorAlertHandled } from '@/lib/errorAlertAck';
 import { cleanupRemovedCachedImage, useAttachments } from '@/hooks/useAttachments';
 import { useCCSessionActions, useCCSessionById } from '@/hooks/useCCSessions';
 import { SessionContentHeaderRegistration } from './SessionContentHeader';
+import type { InitialComposerSubmit } from '@/lib/composerActionsBus';
 import { LinkedSideChatOrigin } from './LinkedSideChatOrigin';
 import { resolveSessionInterruptCandidate } from './sessionInterruptBannerModel';
 import { useSessionBinding } from '@/hooks/useSessionBinding';
@@ -723,6 +724,7 @@ interface CCAgentSessionViewProps {
   sidebarTargetSessionId?: string;
   disableAutofocus?: boolean;
   focusComposerOnOpen?: boolean;
+  initialSubmit?: InitialComposerSubmit;
   shortcutFocusKey?: string;
   readOnly?: boolean;
   botMentions?: readonly ComposerBotMention[];
@@ -1118,6 +1120,7 @@ function CCAgentSessionContent({
   sidebarTargetSessionId,
   disableAutofocus = false,
   focusComposerOnOpen = false,
+  initialSubmit,
   shortcutFocusKey,
   readOnly: readOnlyProp = false,
   botMentions,
@@ -8157,6 +8160,7 @@ function CCAgentSessionContent({
                   onPermissionModeDidChange={handlePermissionModeDidChange}
                   attachmentState={attachmentState}
                   draftKey={composerDraftKey}
+                  initialSubmit={initialSubmit}
                   externalDragOver={isDragOver}
                   onComposerDropHandled={resetFullAreaDragState}
                   vendorKey={normalizeDbAgentKind(displayAgentKind)}
