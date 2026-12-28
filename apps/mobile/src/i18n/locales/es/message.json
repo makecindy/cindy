@@ -239,6 +239,7 @@
     "expandRow": "Expandir {{label}}",
     "statusRunning": "En ejecución",
     "statusCompleted": "Completado",
+    "statusResultUnknown": "Resultado desconocido",
     "statusFailed": "Fallido",
     "statusStopped": "Detenido",
     "statusBackgroundTaskFailed": "La tarea en segundo plano falló",

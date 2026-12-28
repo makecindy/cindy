@@ -169,6 +169,7 @@ export interface NormalizedRemoteMessage {
   botStartedTasks?: readonly MobileBotStartedTask[];
   orcaDispatchEvidence?: OrcaDispatchEvidence;
   toolSettled?: boolean;
+  piToolResultUnconfirmed?: true;
   toolInputProjection?: MobileToolInputProjection;
   agentTaskStatus?: AgentTaskTerminalStatus;
   isTurnFinalAssistant?: boolean;
@@ -332,6 +333,7 @@ export function normalizeRemoteMessages(
   });
 
   const repeatedReceipts = repeatedToolReceipts(ordered, toolResultPairing.toolNameByUseId);
+  const confirmedPiToolResultUses = collectConfirmedPiToolResultUses(ordered);
   const result: NormalizedRemoteMessage[] = [];
   for (const message of ordered) {
     if (message.role === 'tool_result') continue;
@@ -430,6 +432,8 @@ export function normalizeRemoteMessages(
         createdAt: message.createdAt,
         settledAt: receipt ? receipt.at : toolResultPairing.resultCreatedAtFor(message, tool),
         toolSettled: receipt ? receipt.settled : toolResultPairing.hasResultFor(message, tool),
+        ...(message.agentMeta?.piToolResultUnconfirmed === true && !confirmedPiToolResultUses.has(message)
+          ? { piToolResultUnconfirmed: true } : {}),
         ...(toolInputProjection ? { toolInputProjection } : {}),
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
       });
@@ -837,6 +841,28 @@ function uncachedToolResultContentToPreview(content: unknown): string {
   return i18n.t('message.renderer.toolResultCompacted', {
     size: formatToolResultCompactionBytes(compacted.originalBytes),
   });
+}
+
+function collectConfirmedPiToolResultUses(rows: readonly RemoteMessage[]): Set<RemoteMessage> {
+  const confirmed = new Set<RemoteMessage>();
+  if (!rows.some(row => row.role === 'tool_use' && row.agentMeta?.piToolResultUnconfirmed === true)) return confirmed;
+  const candidateByIdentity = new Map<string, RemoteMessage | null>();
+  for (const row of rows) {
+    if (row.role !== 'tool_use' && row.role !== 'tool_result') continue;
+    const id = row.toolUseId || readString(readRecord(row.content)?.toolUseId);
+    if (!id) continue;
+    const key = JSON.stringify([row.sessionId, readString(row.agentMeta?.parentUuid), id]);
+    if (row.role === 'tool_use') {
+      const candidate = !candidateByIdentity.has(key) && row.agentMeta?.piToolResultUnconfirmed === true
+        ? row : null;
+      candidateByIdentity.set(key, candidate);
+    } else {
+      const candidate = candidateByIdentity.get(key);
+      if (candidate) confirmed.add(candidate);
+      candidateByIdentity.set(key, null);
+    }
+  }
+  return confirmed;
 }
 
 interface ReusedToolPresentation {

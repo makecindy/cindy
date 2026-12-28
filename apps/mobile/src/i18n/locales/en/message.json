@@ -239,6 +239,7 @@
     "expandRow": "Expand {{label}}",
     "statusRunning": "Running",
     "statusCompleted": "Completed",
+    "statusResultUnknown": "Result unknown",
     "statusFailed": "Failed",
     "statusStopped": "Stopped",
     "statusBackgroundTaskFailed": "Background command failed",

@@ -8,7 +8,8 @@ import { composerDocumentFromSerializedMessage } from '@/session/composerDocumen
 import { buildMobileMessageCopyText } from '@/session/messageActions';
 import { normalizeRemoteMessages } from '@/session/messageNormalize';
 import { isShareableMessage } from '@/session/shareSelectionStore';
-import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
+import { buildMobileMessageRenderItems, scopeUnsettledToolsToActiveTail } from '@/session/messageRenderModel';
+import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
 import * as messageMarkdown from '@/session/messageMarkdown';
 import {
   MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES,
@@ -32,6 +33,104 @@ function parsesOf(calls: readonly unknown[][], texts: ReadonlySet<unknown>): num
 }
 
 describe('normalizeRemoteMessages', () => {
+  describe('host-marked Pi tool result uncertainty', () => {
+    const use = (id: string, toolUseId: string, marker?: unknown) => message({
+      id, role: 'tool_use', toolUseId, content: { toolName: 'Read', input: {} },
+      agentMeta: marker === undefined ? null : { piToolResultUnconfirmed: marker },
+    });
+    const receipt = (id: string, toolUseId: string, content: string, isError?: boolean) => message({
+      id, role: 'tool_result', toolUseId, content,
+      agentMeta: isError === undefined ? null : { toolResultIsError: isError },
+    });
+    const normalize = (rows: RemoteMessage[]) => normalizeRemoteMessages(rows, { preserveSourceOrder: true });
+    const summarize = (rows: RemoteMessage[]) => normalize(rows).filter(row => row.kind === 'tool')
+      .map(row => [row.piToolResultUnconfirmed, row.toolSettled, row.toolResultIsError]);
+
+    it('keeps an explicit unknown marker; never infers it from a missing result', () => {
+      expect(summarize([use('a', 'c1', true)])).toEqual([[true, false, undefined]]);
+      expect(summarize([use('b', 'c2')])).toEqual([[undefined, false, undefined]]);
+      expect(summarize([use('c', 'c3', false)])).toEqual([[undefined, false, undefined]]);
+      expect(summarize([use('d', 'c4', 'true')])).toEqual([[undefined, false, undefined]]);
+    });
+
+    it('clears uncertainty on matching empty, nonempty, or error receipts', () => {
+      const pending = use('a', 'c1', true);
+      expect(summarize([pending, receipt('r', 'c1', '')])).toEqual([[undefined, true, undefined]]);
+      expect(summarize([pending, receipt('r', 'c1', 'returned')])).toEqual([[undefined, true, undefined]]);
+      expect(summarize([pending, receipt('r', 'c1', 'failed', true)])).toEqual([[undefined, true, true]]);
+    });
+
+    it('does not use adjacency or a previous reused ID as proof of a marked result', () => {
+      const old = use('old', 'same');
+      const oldReceipt = receipt('r1', 'same', 'returned');
+      const pending = use('pending', 'same', true);
+      expect(summarize([pending, receipt('r2', 'different', 'legacy neighbor')]))
+        .toEqual([[true, true, undefined]]);
+      expect(summarize([old, oldReceipt, pending])).toEqual([
+        [undefined, true, undefined], [true, false, undefined],
+      ]);
+      expect(summarize([old, oldReceipt, pending, receipt('r2', 'same', '')])).toEqual([
+        [undefined, true, undefined], [true, true, undefined],
+      ]);
+      expect(summarize([old, receipt('legacy', 'different', 'legacy neighbor'), pending, receipt('late', 'same', '')]))
+        .toEqual([[undefined, true, undefined], [true, true, undefined]]);
+      expect(summarize([use('first-marked', 'same', true), oldReceipt, pending, receipt('late', 'same', '')]))
+        .toEqual([[undefined, true, undefined], [true, true, undefined]]);
+      expect(summarize([use('first-marked', 'same', true), pending, oldReceipt]))
+        .toEqual([[true, false, undefined], [true, false, undefined]]);
+      expect(summarize([old, oldReceipt, use('second', 'same'), receipt('r2', 'same', ''), pending, receipt('r3', 'same', 'returned')]))
+        .toEqual([[undefined, true, undefined], [undefined, true, undefined], [true, true, undefined]]);
+      expect(summarize([oldReceipt, pending, receipt('late', 'same', '')]))
+        .toEqual([[true, true, undefined]]);
+      expect(summarize([old, pending, oldReceipt])).toEqual([
+        [undefined, false, undefined], [true, false, undefined],
+      ]);
+      expect(summarize([oldReceipt, pending])).toEqual([[true, true, undefined]]);
+      expect(summarize([pending, { ...oldReceipt, agentMeta: { parentUuid: 'other' } }]))
+        .toEqual([[true, true, undefined]]);
+      const withParent = { ...pending, agentMeta: { piToolResultUnconfirmed: true, parentUuid: 'A' } };
+      expect(summarize([withParent, { ...oldReceipt, agentMeta: { parentUuid: 'A' } }]))
+        .toEqual([[undefined, true, undefined]]);
+      expect(summarize([pending, { ...oldReceipt, toolUseId: null, content: { toolUseId: 'same', text: 'returned' } }]))
+        .toEqual([[undefined, true, undefined]]);
+    });
+
+    it('tracks only matching parent and session identities, and does not inherit unrelated orphan evidence', () => {
+      const a = use('a', 'same', true);
+      const b = use('b', 'same', true);
+      const ra = receipt('ra', 'same', '');
+      const rb = receipt('rb', 'same', 'returned');
+      const inParent = (row: RemoteMessage, parentUuid: string): RemoteMessage => ({
+        ...row, agentMeta: { ...row.agentMeta, parentUuid },
+      });
+      expect(summarize([inParent(a, 'A'), inParent(b, 'B'), inParent(rb, 'B'), inParent(ra, 'A')]))
+        .toEqual([[undefined, true, undefined], [undefined, true, undefined]]);
+      const inSession = (row: RemoteMessage, sessionId: string): RemoteMessage => ({ ...row, sessionId });
+      expect(summarize([inSession(a, 's0'), b, rb, inSession(ra, 's0')]))
+        .toEqual([[undefined, true, undefined], [undefined, true, undefined]]);
+      expect(summarize([inParent(ra, 'other'), b, rb])).toEqual([[undefined, true, undefined]]);
+      expect(summarize([inSession(ra, 's0'), b, rb])).toEqual([[undefined, true, undefined]]);
+    });
+
+    it('preserves the visual marker when history is settled and reconciles marker changes', () => {
+      const rows = normalize([
+        message({ id: 'u', role: 'user', content: 'hello' }),
+        use('p', 'c1', true),
+        message({ id: 'a', role: 'assistant', content: 'stopped' }),
+        message({ id: 'u2', role: 'user', content: 'next turn' }),
+      ]);
+      const pending = rows.find(row => row.key === 'p')!;
+      scopeUnsettledToolsToActiveTail(rows);
+      expect(pending.toolSettled).toBe(true);
+      expect(pending.piToolResultUnconfirmed).toBe(true);
+      const before = [{ type: 'tool_group' as const, key: 'group', tools: [pending] }];
+      const cleared = { ...pending, piToolResultUnconfirmed: undefined };
+      const after = [{ type: 'tool_group' as const, key: 'group', tools: [cleared] }];
+      const next = reconcileMobileMessageRenderItems(before, after);
+      expect(next[0]).not.toBe(before[0]);
+      expect(next[0]).toMatchObject({ tools: [cleared] });
+    });
+  });
   it('keeps sequential repeated tool IDs attached to their own ordinary step', () => {
     const use = (id: string, name: string) => message({
       id, role: 'tool_use', toolUseId: 'call_1', content: { toolName: name, input: {} },
