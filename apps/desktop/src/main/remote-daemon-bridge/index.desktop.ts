@@ -38,12 +38,14 @@ import {
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
 import {
+  describeWindowsTaskMigrationFailure,
   type InstallServiceOptions,
   installDaemonSupervisor,
   installPlatformService,
   installSupervisorRuntime,
   migrateWindowsDaemonTask,
   restartPlatformService,
+  wasWindowsTaskMigrationFailureLogged,
   spawnDetachedCurrentDaemon,
 } from '../../../../remote-daemon/src/service/serviceManager.js';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
@@ -421,7 +423,10 @@ export async function ensureAndAttachIndependentRemoteDaemon(options: DesktopBri
     if (process.platform === 'win32' && options.registerService && bundled && options.authorized) {
       await migrateWindowsDaemonTask({
         daemonRoot: rootDir, brandSlug: options.serviceName, release: bundled, authorized: options.authorized,
-      }).catch(() => log.warn('could not update the Windows remote desktop task action'));
+      }).catch(error => {
+        if (wasWindowsTaskMigrationFailureLogged(error)) return;
+        log.warn('could not update the Windows remote desktop task action', describeWindowsTaskMigrationFailure(error));
+      });
     }
     return true;
   };

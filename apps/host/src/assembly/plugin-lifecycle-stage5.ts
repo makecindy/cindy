@@ -7,10 +7,11 @@ import { bindLocalShareInstall, type LocalShareReceiver } from './plugin-local-s
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
 import { selectMarketRemoval } from '../../../desktop/src/main/plugin-market/marketRemovalCore.js';
 import { marketSourceSelection, ownerMarketSources } from '../../../desktop/src/main/plugin-market/marketLifecycleCore.js';
+import type { MarketSourceSelection } from '../../../desktop/src/main/host-window-adapters/marketSourcePickWindowCore.js';
 import { MarketSourceStore } from '../../../desktop/src/main/plugin-market/sources/store.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
 import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -394,6 +395,14 @@ export function createHostPluginLifecycle(env: LifecycleEnvironment) {
     },
     addSource(payload: unknown, peer?: () => void) {
       return changeSources(sources => sources.addSource(marketSourceSelection(payload)), peer);
+    },
+    async addPickedSource(selected: MarketSourceSelection) {
+      const verify = () => {
+        const stat = statSync(selected.path, { bigint: true, throwIfNoEntry: false });
+        if (!stat?.isDirectory() || String(stat.dev) !== selected.dev || String(stat.ino) !== selected.ino)
+          throwIpcError('PRECONDITION_FAILED', 'Plugin source folder changed; choose it again');
+      };
+      return changeSources(sources => sources.addSource({ source: selected.path }), verify);
     },
     refreshSource(name: unknown) {
       return changeSources(sources => sources.refreshSource(requireString(name, 'name')));

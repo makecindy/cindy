@@ -10,6 +10,7 @@ import { createAutoPermissionReviewer } from '../../../desktop/src/main/maker-ho
 import { createToolLoopReviewer } from '../../../desktop/src/main/maker-host/tool-loop-reviewer.js';
 import type { createAnthropicResponsesBridgeHost } from '../../../desktop/src/main/maker-host/anthropicResponsesBridgeHostCore.js';
 import { hostOutbound } from '../outbound.mjs';
+import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
 import { createHostAuxiliaryModelChain } from './auxiliary-model-chain.js';
 import type { HostAuxiliaryModels } from './auxiliary-models.js';
 import type { createHostProviderConfig } from './provider-config.js';
@@ -57,6 +58,8 @@ export function createHostAutoReview(options: {
     : hostOutbound.outboundUndiciFetch;
   const oneShot = createOneShotCandidates({
     createUsageRecorder: createAuxiliaryUsageRecorder,
+    readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
+      readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent),
     readClaudeApiKey: () => options.gateway?.credential || null,
     getChatgptBridgeAuth: (...args) => bridge().getChatgptBridgeAuth(...args),
     getChatgptBridgeAuthForDispatch: (...args) => bridge().getChatgptBridgeAuthForDispatch(...args),

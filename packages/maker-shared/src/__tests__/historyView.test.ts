@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView, resolveHistoryToolName } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { withToolProcessMedia } from '../toolProcessMedia.js';
-import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type DeferredHistoryWork, type HistoryMessageSource } from '../historyView.js';
+import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type DeferredHistoryWork, type HistoryMessageSource, type HistoryViewPage } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
   return { id: String(id), clientId: `c${id}`, role, content,
@@ -377,7 +377,7 @@ it('does not bind subagent detail fetching to a desktop summary-only enclosing g
   expect(details).not.toHaveBeenCalled();
   view.setActive(false);
 });
-import type { DeferredHistoryWork, HistoryViewPage } from '../historyView.js';
+
 const ungroupedStructure = {
   placeholder: (summary: import('../historyView.js').HistoryWorkSummary) => ({ ...row(1, 'thinking', ''),
     clientId: summary.anchorClientId ?? summary.key.slice(5) }),

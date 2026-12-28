@@ -15,6 +15,7 @@ import {
   type StartGhostOauthFlowOptions,
 } from './ghostOauthFlow.js';
 import { tokenBrokerIssuesClientId } from './ghostOauthBroker.js';
+import { credentialErrorCode } from '../secrets/ghostSecretStoreCore.js';
 import {
   changedBuiltinOauthClientSecretKeys,
   ghostSecretInjectHosts,
@@ -536,7 +537,8 @@ export class GhostOauthAccountManager {
         retryPending = true;
         this.deps.logger?.warn?.('ghost oauth client migration recovery read failed', { ghostId: instanceKey,
           secretKey: secret.key,
-          error: error instanceof Error ? error.message : String(error),
+          stage: 'accounts-read',
+          code: credentialErrorCode(error),
         });
         continue;
       }
@@ -1636,8 +1638,8 @@ export class GhostOauthAccountManager {
     } catch (err) {
       this.deps.logger?.warn('ghost oauth 展示名/头像回填失败(不影响令牌获取)', { ghostId: instanceKey,
         secretKey,
-        accountId,
-        err: String(err),
+        stage: 'identity-backfill',
+        code: credentialErrorCode(err),
       });
     }
   }

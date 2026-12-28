@@ -566,6 +566,27 @@ describe('attached SSH links listed above the current directory', () => {
     expect(listRemoteDir.mock.calls).toEqual([['audit', root + '/linked']]);
   });
 
+  it('keeps the grant when adding a listed link whose name ends in a space', async () => {
+    const { tree, statRemotePath, listRemoteDir, props } = await browseTree();
+    tree[root]!.push({ name: 'alias ', kind: 'symlink' }, { name: 'alias', kind: 'dir' });
+    await submit(root, 'refresh');
+    const path = root + '/alias ';
+    await submit(path);
+    await submit(path + '/inner', 'refresh');
+    await submit(path, 'add');
+    expect(toast.error).toHaveBeenCalledTimes(3);
+    expect(toast.error).toHaveBeenLastCalledWith('newChat.addRemoteProject.toast.addFailed');
+    expect(statRemotePath.mock.calls).toEqual([['audit', root, 'select-project']]);
+    expect(listRemoteDir).toHaveBeenCalledTimes(2);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(props.onProjectAdded).not.toHaveBeenCalled();
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe(path);
+    expect(screen.getByText('src')).toBeTruthy();
+    await submit(src);
+    expect(screen.getByText('inner')).toBeTruthy();
+    expect(statRemotePath.mock.calls.slice(1)).toEqual([['audit', src]]);
+  });
+
   it('asks the host again once its parent is listed with a regular directory in its place', async () => {
     const { tree, statRemotePath, listRemoteDir, props } = await browseTree();
     await openSrc();

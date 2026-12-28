@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
+import { buildWecomTemplateCard } from '@cindy/im';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
@@ -452,6 +453,28 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
+  it('hides always-allow on IM and Hook cards for one-time ACP permission requests', () => {
+    const request: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'acp-permission-once',
+      metadata: {
+        permissionScope: 'once',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow', kind: 'allow_always' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:deny']);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:deny']);
+    expect(hook?.decisions.has('perm:always')).toBe(false);
+    expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
+  });
+
   it('offers always-allow only for Forge plugin install requests carrying the Forge suggestion', () => {
     const forgeRequest: PermissionRequest = {
       kind: 'permission',
@@ -666,5 +689,30 @@ describe('权限卡写明没有显示完的内容', () => {
     for (const toolName of ['mcp__db__run', 'custom_tool']) {
       expect(render(request(toolName, { sql: 'x'.repeat(3000) }))).toMatch(/还有 2\d{3} 个字没有显示/);
     }
+  });
+});
+
+describe('企业微信授权卡片原样显示命令', () => {
+  const build = (command: string) => {
+    const request: PermissionRequest = { kind: 'permission', requestId: 'req-wecom', toolName: 'Bash', input: { command } };
+    return buildWecomTemplateCard(cards.buildPermissionCard(request), 'card');
+  };
+
+  it.each([
+    'rm -rf **/dist/**',
+    'echo `cat token.txt`',
+    'python tools/__main__.py',
+    'echo "[完成]($(date))"',
+    'cat <<E\n```\n**a**\n```\nE',
+  ])('卡片上的命令与实际执行的一致 %#', (command) => {
+    expect(build(command).card.sub_title_text?.endsWith(`\n${command}`)).toBe(true);
+  });
+
+  it.each([
+    ['文字消息', `echo ${'x'.repeat(3000)} **end**`],
+    ['文件', `echo ${'x'.repeat(3000)} \`\`\` **end**`],
+  ])('卡片放不下时用%s给出完整命令', (_name, command) => {
+    const built = build(command);
+    expect(built.verbatimFileText ?? built.longBodyMarkdown).toContain(command);
   });
 });

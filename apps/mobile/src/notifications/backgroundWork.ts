@@ -29,4 +29,8 @@ export const beginExpiringBackgroundWork = defaultAdapter.beginExpiringBackgroun
 
 export const supportsExpiringBackgroundWork = defaultAdapter.supportsExpiringBackgroundWork;
 
+export const supportsContinuedWork = defaultAdapter.supportsContinuedWork;
+
+export const beginContinuedWork = defaultAdapter.beginContinuedWork;
+
 export const getNativeForegroundState = defaultAdapter.getNativeForegroundState;
