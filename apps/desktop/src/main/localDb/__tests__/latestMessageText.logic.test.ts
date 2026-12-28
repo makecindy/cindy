@@ -284,4 +284,20 @@ describe('selectRecentTitleMessages', () => {
       '方案定三条。',
     ]);
   });
+
+  it('skips persisted compactBoundary divider rows when selecting title material', () => {
+    const rows = [
+      row('user', 1, '排查跨设备压缩提示'),
+      row('assistant', 2, 'unexpected text', {
+        compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+        turnCompleted: true,
+      }),
+      row('assistant', 3, '已确认原因', { turnCompleted: true }),
+    ];
+
+    expect(selectRecentTitleMessages(rows, 4).map((message) => message.text)).toEqual([
+      '排查跨设备压缩提示',
+      '已确认原因',
+    ]);
+  });
 });

@@ -2,7 +2,14 @@ import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import { describe, expect, it, vi } from 'vitest';
 
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
-import { EMPTY_SESSION_STATE, handleStreamEvent, type ChatMessage } from '@/lib/makerChatStore';
+import {
+  EMPTY_SESSION_STATE,
+  handleStreamEvent,
+  makerChatStore,
+  mapServerMessages,
+  type ChatMessage,
+} from '@/lib/makerChatStore';
+import type { Message } from '@/lib/ccAgent.types';
 
 const SESSION_ID = 'compact-boundary-session';
 
@@ -827,5 +834,83 @@ describe('handleStreamEvent compact boundary identity', () => {
       vi.useRealTimers();
       remoteProjectsStore.removeDevice('remote-host');
     }
+  });
+
+  it('deduplicates live compact_boundary with persisted DB rows in both orders and uses host createdAt', () => {
+    const persistId = 'compact:acp-auto-1';
+    const liveEvent = {
+      sessionId: SESSION_ID,
+      type: 'compact_boundary' as const,
+      persistId,
+      data: { trigger: 'auto' as const, preTokens: 524080, postTokens: 58565 },
+    };
+    const dbRow: Message = {
+      id: 'db-compact-1',
+      clientId: persistId,
+      sessionId: SESSION_ID,
+      role: 'assistant',
+      content: '',
+      toolUseId: null,
+      agentMeta: {
+        compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+      },
+      createdAt: '2026-12-28T06:33:23.000Z',
+    };
+
+    const afterLive = handleStreamEvent(EMPTY_SESSION_STATE, liveEvent);
+    expect(afterLive.messages).toHaveLength(1);
+    expect(afterLive.messages[0]).toMatchObject({
+      clientId: persistId,
+      systemCardType: 'compact',
+      systemCardData: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+    });
+    expect(afterLive.messages[0].isLocalSystemCard).toBeUndefined();
+
+    const mappedDb = mapServerMessages([dbRow]);
+    expect(mappedDb).toHaveLength(1);
+    expect(mappedDb[0]).toMatchObject({
+      id: 'db-compact-1',
+      clientId: persistId,
+      systemCardType: 'compact',
+      systemCardData: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+      createdAt: '2026-12-28T06:33:23.000Z',
+    });
+
+    const mergedAfterLive = makerChatStore.__mergeMessagesForTest(mappedDb, afterLive.messages);
+    expect(mergedAfterLive).toHaveLength(1);
+    expect(mergedAfterLive[0]).toMatchObject({
+      id: 'db-compact-1',
+      clientId: persistId,
+      createdAt: '2026-12-28T06:33:23.000Z',
+      systemCardType: 'compact',
+    });
+
+    const dbFirstState = { ...EMPTY_SESSION_STATE, messages: mappedDb };
+    const afterLateLive = handleStreamEvent(dbFirstState, liveEvent);
+    expect(afterLateLive).toBe(dbFirstState);
+    expect(afterLateLive.messages).toHaveLength(1);
+    expect(afterLateLive.messages[0].createdAt).toBe('2026-12-28T06:33:23.000Z');
+  });
+
+  it('marks unpersisted legacy-host compact_boundary as local card and clears the flag if persisted later', () => {
+    const afterLegacyLive = handleStreamEvent(EMPTY_SESSION_STATE, compactEvent('legacy-1'));
+    expect(afterLegacyLive.messages[0].isLocalSystemCard).toBe(true);
+
+    const mappedDb = mapServerMessages([{
+      id: 'db-legacy-1',
+      clientId: 'compact:legacy-1',
+      sessionId: SESSION_ID,
+      role: 'assistant',
+      content: '',
+      toolUseId: null,
+      agentMeta: {
+        compactBoundary: { boundaryId: 'legacy-1', trigger: 'auto', preTokens: 100, postTokens: 20 },
+      },
+      createdAt: '2026-12-28T06:33:23.000Z',
+    }]);
+    const merged = makerChatStore.__mergeMessagesForTest(mappedDb, afterLegacyLive.messages);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].id).toBe('db-legacy-1');
+    expect(merged[0].isLocalSystemCard).toBeUndefined();
   });
 });

@@ -3616,6 +3616,8 @@ function retireGeneratedStreamingFallback(sessionId: string): void {
 function isPersistedAssistantMessage(message: RemoteMessage): boolean {
   return message.role === 'assistant'
     && message.agentMeta?.isStreaming !== true
+    && !message.agentMeta?.compactBoundary
+    && message.systemCardType !== 'compact'
     && !isGeneratedStreamingClientId(message.id)
     && !isGeneratedStreamingClientId(message.clientId)
     && Boolean(message.id || message.clientId);
@@ -7361,12 +7363,21 @@ export const remoteSessionStore = {
     }
     if (type === 'compact_boundary') {
       const data = isRecord(event.data) ? event.data : {};
+      const normalizedPersistId = persistId?.trim();
       const boundaryId = readString(data, 'boundaryId');
-      const clientId = boundaryId
-        ? `mobile-system-compact:${boundaryId}`
-        : `mobile-system-compact:fallback:${compactBoundaryFingerprint(data)}`;
+      const liveId = normalizedPersistId
+        ? `mobile-system-compact:${normalizedPersistId}`
+        : boundaryId
+          ? `mobile-system-compact:${boundaryId}`
+          : `mobile-system-compact:fallback:${compactBoundaryFingerprint(data)}`;
+      const clientId = normalizedPersistId || liveId;
+      const persistedClientId = normalizedPersistId ?? (boundaryId ? `compact:${boundaryId}` : undefined);
       const existing = messages.get(sessionId) ?? [];
-      if (existing.some((message) => messageKey(message) === clientId)) {
+      if (existing.some((message) =>
+        messageKey(message) === liveId
+        || message.clientId === clientId
+        || (persistedClientId !== undefined && message.clientId === persistedClientId)
+      )) {
         if (textFlushed || reconnectCleared) emit();
         return;
       }
@@ -7391,7 +7402,7 @@ export const remoteSessionStore = {
       messages.set(sessionId, normalizeMessages([
         ...nextMessages,
         {
-          id: clientId,
+          id: liveId,
           clientId,
           sessionId,
           role: 'assistant',

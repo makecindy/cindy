@@ -980,6 +980,7 @@ function isSyntheticAssistantRow(
         if (
           Boolean(meta.pluginModelRoute) ||
           Boolean(meta.contextRebuild) ||
+          Boolean(meta.compactBoundary) ||
           Boolean(meta.modelChange) ||
           Boolean(meta.taskMove) ||
           Boolean(meta.mcpApp) ||

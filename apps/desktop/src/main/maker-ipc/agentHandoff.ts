@@ -1160,6 +1160,7 @@ export function isHostInternalAssistantMeta(meta: Record<string, unknown> | null
     || meta.mcpApp
     || meta.modelChange
     || meta.contextRebuild
+    || meta.compactBoundary
     || meta.taskMove
     || meta.sessionImport
     || meta.systemCardType

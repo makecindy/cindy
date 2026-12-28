@@ -67,6 +67,7 @@ function isInternalTitleAssistant(meta: Record<string, unknown> | null): boolean
     meta.goalCompletion !== undefined ||
     meta.cindyMakeCompletion !== undefined ||
     meta.goalNotice !== undefined ||
+    meta.compactBoundary !== undefined ||
     meta.reviewRun !== undefined ||
     meta.scheduleSkip !== undefined ||
     isBotCollaborationCardRow(meta)

@@ -4877,6 +4877,7 @@ describe('Codex native boundary helpers skip synthetic assistant cards', () => {
   it.each([
     ['pluginModelRoute', '', { pluginModelRoute: { pluginName: '专家', outcome: 'routed', modelName: 'Auto' } }],
     ['contextRebuild', '', { contextRebuild: { reason: 'context-overflow' } }],
+    ['compactBoundary', '', { compactBoundary: { trigger: 'auto', preTokens: 100, postTokens: 20 } }],
     ['modelChange', '', { modelChange: { fromModel: 'gpt-5', toModel: 'gpt-5.4' } }],
     ['mcpApp', '', { mcpApp: true }],
     ['systemCardType', '', { systemCardType: 'context' }],

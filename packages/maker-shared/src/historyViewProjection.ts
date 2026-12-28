@@ -324,7 +324,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     ));
     const plainAssistant = !nested && row.role === 'assistant' && typeof row.content === 'string'
       && !meta?.botCollaboration && !meta?.botDirectMessage && !meta?.voiceCall
-      && !meta?.systemCardType && !meta?.goalCompletion && !meta?.goalNotice && !meta?.reviewRun && !meta?.pluginModelRoute;
+      && !meta?.systemCardType && !meta?.compactBoundary && !meta?.goalCompletion && !meta?.goalNotice && !meta?.reviewRun && !meta?.pluginModelRoute;
     return { type: 'source', row, activity, archivable: activity || (
       plainAssistant && !isDeliveryProseText(row.content as string)
     ) };
@@ -489,7 +489,11 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     isSealedAnswer: (item) => item.type === 'source' && completesHistoryTurn(item.row),
     canPrependToAnswer: (item) => item.type !== 'source'
       || (item.row.agentMeta as Record<string, unknown> | null | undefined)?.assistantPhase !== 'commentary',
-    isCompactBoundary: (item) => item.type === 'source' && item.row.role === 'system',
+    isCompactBoundary: (item) => item.type === 'source' && (
+      item.row.role === 'system'
+      || (item.row.role === 'assistant'
+        && Boolean((item.row.agentMeta as Record<string, unknown> | null | undefined)?.compactBoundary))
+    ),
     isActivity: (item): item is SourceItem<T> => item.type === 'source' && item.activity,
     isArchivable: (item): item is SourceItem<T> => item.type === 'source' && item.archivable,
     foldAnswerTail: false,

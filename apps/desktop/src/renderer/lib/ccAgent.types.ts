@@ -171,6 +171,8 @@ export interface CcMeta {
 
   contextRebuild?: ContextRebuildMeta;
 
+  compactBoundary?: CompactBoundaryMeta;
+
   cindyMakeCompletion?: import('../../shared/cindyMakeSession').CindyMakeCompletionMeta;
 
   reviewRun?: ReviewRunMeta;
@@ -363,6 +365,15 @@ export interface ContextRebuildMeta {
   reason: string;
   handoff?: string;
   handoffCoverage?: HandoffCoverage;
+}
+
+export interface CompactBoundaryMeta {
+  boundaryId?: string;
+  trigger: 'manual' | 'auto';
+  preTokens?: number;
+  postTokens?: number;
+  contextWindow?: number;
+  durationMs?: number;
 }
 
 export interface Message {

@@ -6143,6 +6143,7 @@ function hydratePersistedMessage(
   }
   if (persisted.remoteRowsTrimmed !== true) delete hydrated.remoteRowsTrimmed;
   delete hydrated.isPendingPersist;
+  if (persisted.isLocalSystemCard !== true) delete hydrated.isLocalSystemCard;
   if (persisted.payloadCompacted !== true && !preservedExistingContent) delete hydrated.payloadCompacted;
   return shallowEqualChatMessage(existing, hydrated) ? existing : hydrated;
 }
@@ -7922,10 +7923,17 @@ export function handleStreamEvent(
         contextWindow?: number;
         durationMs?: number;
       };
+      const persistId =
+        typeof event.persistId === 'string' && event.persistId ? event.persistId : undefined;
       const boundaryId =
         typeof data.boundaryId === 'string' && data.boundaryId ? data.boundaryId : undefined;
       let clientId: string;
-      if (boundaryId) {
+      if (persistId) {
+        clientId = persistId;
+        if (state.messages.some((message) => message.clientId === clientId)) {
+          return state;
+        }
+      } else if (boundaryId) {
         clientId = `compact:${boundaryId}`;
         if (state.messages.some((message) => message.clientId === clientId)) {
           return state;
@@ -7960,7 +7968,7 @@ export function handleStreamEvent(
             content: '',
             isStreaming: false,
             systemCardType: 'compact',
-            isLocalSystemCard: true,
+            ...(persistId ? {} : { isLocalSystemCard: true }),
             systemCardData: data as unknown as Record<string, unknown>,
             createdAt,
           },
@@ -21358,6 +21366,17 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),
         },
+      };
+    }
+    const compactBoundary = m.role === 'assistant' ? m.agentMeta?.compactBoundary : undefined;
+    if (compactBoundary && typeof compactBoundary === 'object') {
+      return {
+        clientId: m.clientId,
+        role: 'assistant' as const,
+        content: '',
+        isStreaming: false,
+        systemCardType: 'compact' as const,
+        systemCardData: { ...compactBoundary },
       };
     }
     if (m.role === 'agent_switch') {

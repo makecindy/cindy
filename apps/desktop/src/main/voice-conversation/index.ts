@@ -312,7 +312,7 @@ export function registerVoiceConversationIpc(deps: {
       if (!row?.agentMeta) return '';
       const meta = JSON.parse(row.agentMeta);
       if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || !isTopLevelTitleAssistant(meta) ||
-          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
+          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType || meta.compactBoundary) return '';
       const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
       return richAnswerText(stripGoalVerdictBlock(body));
     },

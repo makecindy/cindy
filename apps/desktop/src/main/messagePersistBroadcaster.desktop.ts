@@ -104,6 +104,7 @@ export const {
   resetTurnPersistState,
   onStandaloneTextEvent,
   onEngineUserMessage,
+  onCompactBoundaryEvent,
   onAssistantTextEvent,
   promotePluginProgress,
   flushAssistantBlock,

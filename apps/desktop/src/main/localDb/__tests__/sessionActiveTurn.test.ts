@@ -1642,6 +1642,32 @@ describe('sessionActiveTurn', () => {
     expect((await getRecoveryContextSnapshot('s-markers', 'user')).progressCount).toBe(2);
   });
 
+  it('excludes empty compactBoundary dividers from retry progress and checkpoint counts', async () => {
+    const { hasAssistantProgressAfterMessage, getRecoveryContextSnapshot } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    await seedSession(client, 's-compact-marker');
+    const insert = (id: string, role: string, content: string, meta: string | null) => client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [id, id, 's-compact-marker', role, JSON.stringify(content), meta, 1000],
+    );
+    const compactMeta = JSON.stringify({
+      compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+    });
+    await insert('u-1', 'user', 'Continue', null);
+    await insert('cb-1', 'assistant', '', compactMeta);
+    expect(await hasAssistantProgressAfterMessage('s-compact-marker', 'u-1')).toBe(false);
+    expect(await getRecoveryContextSnapshot('s-compact-marker', 'u-1')).toMatchObject({
+      progressCount: 0,
+      recentProgress: [],
+    });
+    await insert('a-1', 'assistant', 'Done after compact', null);
+    expect(await hasAssistantProgressAfterMessage('s-compact-marker', 'u-1')).toBe(true);
+    expect(await getRecoveryContextSnapshot('s-compact-marker', 'u-1')).toMatchObject({
+      progressCount: 1,
+      recentProgress: [{ role: 'assistant', summary: 'Done after compact' }],
+    });
+  });
+
   it.each([
     {},
     { toModel: 'next', modelOnly: true },

@@ -39,6 +39,7 @@ export function persistSessionStreamEventCore(
     enqueueDurableWrite,
     flushAssistantBlock,
     onAssistantTextEvent,
+    onCompactBoundaryEvent,
     onAssistantAttemptFailure,
     onAssistantSamplingAccepted,
     onAgentTaskUpdateEvent,
@@ -203,6 +204,15 @@ export function persistSessionStreamEventCore(
         text?: unknown;
         durationMs?: unknown;
       },
+      eventAgentMeta,
+    );
+  } else if (event.type === 'compact_boundary') {
+    if (event.turnScope !== 'background') {
+      flushAssistantBlock(session.id, eventAgentMeta);
+    }
+    persistId = onCompactBoundaryEvent?.(
+      session.id,
+      event.data,
       eventAgentMeta,
     );
   }

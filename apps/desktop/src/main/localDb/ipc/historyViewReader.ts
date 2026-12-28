@@ -113,7 +113,8 @@ function firstId<T extends HistoryMessageSource>(item: HistoryViewItem<T>): stri
 function isHistoryPageBoundary(row: HistoryMessageSource): boolean {
   if (row.role === 'user') return !isSteerUserRow(row);
   if (row.role === 'system') return true;
-  const meta = row.agentMeta as { parentUuid?: unknown; turnCompleted?: unknown } | null;
+  const meta = row.agentMeta as { parentUuid?: unknown; turnCompleted?: unknown; compactBoundary?: unknown } | null;
+  if (row.role === 'assistant' && !meta?.parentUuid && meta?.compactBoundary) return true;
   return row.role === 'assistant' && !meta?.parentUuid && meta?.turnCompleted === true
     && typeof row.content === 'string' && isDeliveryProseText(row.content);
 }

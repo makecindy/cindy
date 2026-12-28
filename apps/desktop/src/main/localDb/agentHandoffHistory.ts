@@ -198,6 +198,9 @@ function parseRawHistoryRow(r: {
   if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
     return null;
   }
+  if (agentMeta && typeof agentMeta.compactBoundary === 'object' && agentMeta.compactBoundary) {
+    return null;
+  }
   if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
     return null;
   }

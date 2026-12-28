@@ -2958,6 +2958,51 @@ describe('remoteSessionStore', () => {
     }
   });
 
+  it('deduplicates live compact_boundary with persisted DB rows via persistId in both orders', () => {
+    const persistId = 'compact:acp-1';
+    const dbCompact = {
+      ...messageAt('db-compact-row', 's1', '2026-01-01T00:00:05.000Z'),
+      clientId: persistId,
+      role: 'assistant' as const,
+      content: '',
+      agentMeta: {
+        compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+      },
+    };
+
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'compact_boundary',
+      data: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+    }, persistId);
+    const liveOnly = remoteSessionStore.getMessages('s1');
+    expect(liveOnly).toHaveLength(1);
+    expect(liveOnly[0]).toMatchObject({
+      id: `mobile-system-compact:${persistId}`,
+      clientId: persistId,
+      systemCardType: 'compact',
+    });
+
+    remoteSessionStore.appendMessage('s1', dbCompact);
+    const afterDbEcho = remoteSessionStore.getMessages('s1');
+    expect(afterDbEcho).toHaveLength(1);
+    expect(afterDbEcho[0]).toMatchObject({
+      id: 'db-compact-row',
+      clientId: persistId,
+      createdAt: '2026-01-01T00:00:05.000Z',
+      agentMeta: {
+        compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+      },
+    });
+
+    const versionBeforeLateLive = remoteSessionStore.getMessageVersion();
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'compact_boundary',
+      data: { trigger: 'auto', preTokens: 524080, postTokens: 58565 },
+    }, persistId);
+    expect(remoteSessionStore.getMessages('s1')).toHaveLength(1);
+    expect(remoteSessionStore.getMessageVersion()).toBe(versionBeforeLateLive);
+  });
+
   it('does not finish a live turn when a background compact_boundary arrives', () => {
     remoteSessionStore.setMessages('s1', [{
       ...messageAt('live-after-idle-compact', 's1', '2026-01-01T00:00:01.000Z'),

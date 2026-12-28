@@ -529,6 +529,22 @@ export function normalizeRemoteMessages(
         });
         continue;
       }
+      const compactBoundary = readRecord(message.agentMeta?.compactBoundary);
+      if (compactBoundary) {
+        result.push({
+          key: messageNormalizeKey(message),
+          source: message,
+          kind: 'system',
+          role: message.role,
+          label: 'system:compact',
+          body: '',
+          systemCardType: 'compact',
+          systemCardData: compactBoundary,
+          align: 'agent',
+          createdAt: message.createdAt,
+        });
+        continue;
+      }
     }
 
     if (message.role === 'assistant') {
