@@ -2308,3 +2308,23 @@ it('shows Forge plugin always-allow on owner mobile cards and hides it for share
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).toBeNull();
 });
+
+it.each([
+  ['a recursive delete', 'rm -rf dist', true],
+  ['a later line', 'echo a\ngit push', true],
+  ['a wrapped command', "/bin/zsh -lc 'rm -rf dist'", true],
+  ['an ordinary command', "/bin/zsh -lc 'git status'", false],
+] as const)('asks twice only for high-risk commands: %s', async (_label, command, highRisk) => {
+  const suggestions = [{ destination: 'session', rules: [{ toolName: 'Bash' }] }];
+  remoteSessionStore.setPendingInteractions('s1', [{
+    request: { kind: 'permission', requestId, toolName: 'Bash', input: { command, cwd: '/repo' }, suggestions },
+  }]);
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-testid="interaction.permission.riskWarning"]') !== null).toBe(highRisk);
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]') === null).toBe(highRisk);
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await click('interaction.permission.allowOnceButton');
+  expect(resolveInteraction).toHaveBeenCalledTimes(highRisk ? 0 : 1);
+  if (highRisk) await click('interaction.permission.allowOnceButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, { kind: 'permission', behavior: 'allow' });
+});

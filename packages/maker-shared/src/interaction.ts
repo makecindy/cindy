@@ -1,10 +1,12 @@
 import { formatCommandArguments } from './commandDisplay.js';
+import { isHighRiskShellCommand } from './commandRisk.js';
 import { findInlineCodeRanges } from './mathMarkdown.js';
 import { permissionPreviewText, type PermissionFileChange } from './permissionPreview.js';
 import { describeSessionPermissionScope } from './permissionSuggestionScope.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
 export * from './permissionPreview.js';
+export { isHighRiskShellCommand } from './commandRisk.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
 export interface InteractionRequestLike {
@@ -1405,11 +1407,10 @@ export function permissionRiskSummary(
   request: InteractionRequestLike,
   localizer?: PresentationLocalizer,
 ): string | null {
-  const action = describePermissionAction(permissionToolName(request), permissionInput(request));
-  if (action.kind !== 'command') return null;
-  const command = action.preview.trim();
-  if (!command) return null;
-  if (!isHighRiskShellCommand(command)) return null;
+  const input = permissionInput(request);
+  if (describePermissionAction(permissionToolName(request), input).kind !== 'command') return null;
+  const commands = [input.command, input.cmd].map(formatCommandArguments);
+  if (!commands.some((command) => command !== null && isHighRiskShellCommand(command))) return null;
   return presentationText(localizer, 'interaction.presentation.permission.risk', '这个命令可能修改系统、仓库或外部服务状态。允许前请确认你信任当前任务和命令内容。');
 }
 
@@ -1512,11 +1513,6 @@ export function buildPermissionDecision(
       ? opts.permissionUpdates
       : undefined,
   };
-}
-
-function isHighRiskShellCommand(command: string): boolean {
-  return /(^|[;&|]\s*)(sudo|rm\s+-[^\n;|&]*r|git\s+reset\s+--hard|git\s+push|curl\b[^\n|]*\|\s*(sh|bash)|wget\b[^\n|]*\|\s*(sh|bash)|chmod\s+-R|chown\s+-R|pkill|killall)\b/i
-    .test(command);
 }
 
 export function normalizeAskQuestionResponder(value: unknown): AskQuestionResponder | undefined {

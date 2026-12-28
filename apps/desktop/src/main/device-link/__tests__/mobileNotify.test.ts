@@ -274,6 +274,9 @@ describe('buildPermissionAlert', () => {
   it.each([
     ['放不进通知的操作', request('Bash', { command: `echo ${'x'.repeat(NOTIFY_BODY_MAX_LENGTH)}` })],
     ['高风险命令(卡片上要二次确认)', request('Bash', { command: 'git push origin main' })],
+    ['递归删除', request('Bash', { command: 'rm -rf dist' })],
+    ['后续行里的高风险命令', request('Bash', { command: 'echo a\ngit push' })],
+    ['外层包了 shell 的高风险命令', request('Bash', { command: "/bin/zsh -lc 'rm -rf dist'", cwd: '/repo' })],
     ['原始 MCP 参数', request('mcp__srv__tool', { a: 1 })],
     ['认不出的工具', request('SomethingElse', { a: 1 })],
     ['不是权限请求', { kind: 'ask_user_question', requestId: 'req-1', questions: [] }],
