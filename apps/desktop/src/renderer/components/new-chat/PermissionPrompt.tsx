@@ -26,6 +26,7 @@ import { Kbd } from '@/components/ui/kbd';
 import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
 import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
+import { useCardInputDeviceActions } from './useCardInputDeviceActions';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
 import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
@@ -38,7 +39,9 @@ interface PermissionPromptProps {
   companion?: BotChatIdentity | null;
   allowPersistentGrant?: boolean;
   keyboardShortcutsEnabled?: boolean;
+  showShortcutHints?: boolean;
   onRespond: (result: CCAgentPermissionResult) => void;
+  inputDeviceActionsEnabled?: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -120,9 +123,11 @@ const initialInteraction = { pointerId: null as number | null, spaceDown: false,
 export function PermissionPrompt({
   permission,
   onRespond,
+  inputDeviceActionsEnabled = false,
   companion,
   allowPersistentGrant = true,
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
+  showShortcutHints = true,
 }: PermissionPromptProps) {
   const { t } = useTranslation();
   const deviceList = useDeviceLinkDeviceList();
@@ -259,13 +264,13 @@ export function PermissionPrompt({
   }, [onRespond, submitting]);
 
   useEffect(() => {
-    if (!keyboardShortcutsEnabled) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' && e.key !== 'Escape') return;
       if (e.repeat) {
         if (e.target instanceof Element && cardRef.current?.contains(e.target)) e.preventDefault();
         return;
       }
+      if (!keyboardShortcutsEnabled) return;
       const shortcutKind =
         e.key === 'Escape' ? 'dismiss' : e.ctrlKey || e.metaKey ? 'modifiedActivate' : 'activate';
       if (shouldCardShortcutYield(e, shortcutKind, cardRef.current)) return;
@@ -284,6 +289,13 @@ export function PermissionPrompt({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny]);
+
+  useCardInputDeviceActions({
+    enabled: inputDeviceActionsEnabled,
+    cardRef,
+    onApprove: handleAllowOnce,
+    onDecline: handleDeny,
+  });
 
   return (
     <div
@@ -426,9 +438,9 @@ export function PermissionPrompt({
           className={secondaryActionClass}
         >
           <span>{t(isMcpUrl ? 'newChat.permissionPrompt.mcpCancel' : isMediaDownload ? 'newChat.mediaDownload.defer' : 'agentIsland.native.deny')}</span>
-          <Kbd>
+          {showShortcutHints && <Kbd>
             Esc
-          </Kbd>
+          </Kbd>}
         </Button>
 
         {canAlwaysAllowForgePlugin && (
@@ -448,12 +460,14 @@ export function PermissionPrompt({
               <span className="min-w-0 truncate">
                 {t('newChat.permissionPrompt.alwaysAllowForgePlugin')}
               </span>
-              <Kbd className="shrink-0">
-                Ctrl
-              </Kbd>
-              <Kbd className="-ml-1 shrink-0">
-                Enter
-              </Kbd>
+              {showShortcutHints && <>
+                <Kbd className="shrink-0">
+                  Ctrl
+                </Kbd>
+                <Kbd className="-ml-1 shrink-0">
+                  Enter
+                </Kbd>
+              </>}
             </Button>
           </Tip>
         )}
@@ -483,12 +497,14 @@ export function PermissionPrompt({
                   ? t('newChat.permissionPrompt.alwaysAllowScoped', { scope: allowScope })
                   : t('agentIsland.native.alwaysAllowForSession')}
               </span>
-              <Kbd className="shrink-0">
-                Ctrl
-              </Kbd>
-              <Kbd className="-ml-1 shrink-0">
-                Enter
-              </Kbd>
+              {showShortcutHints && <>
+                <Kbd className="shrink-0">
+                  Ctrl
+                </Kbd>
+                <Kbd className="-ml-1 shrink-0">
+                  Enter
+                </Kbd>
+              </>}
             </Button>
           </Tip>
         )}
@@ -503,9 +519,9 @@ export function PermissionPrompt({
           className={allowActionClass}
         >
           <span>{t(isFirstInstall ? 'settings.ghosts.installConsent.confirmInstall' : showInstallSummary ? 'settings.ghosts.contribution.viewDetails' : isMcpUrl ? 'newChat.permissionPrompt.mcpComplete' : isMediaDownload ? 'newChat.mediaDownload.allow' : 'agentIsland.native.allowOnce')}</span>
-          <Kbd tone="onSolid">
+          {showShortcutHints && <Kbd tone="onSolid">
             Enter
-          </Kbd>
+          </Kbd>}
         </Button>
       </div>
     </div>

@@ -13,6 +13,7 @@ import type {
 } from '../../shared/pluginUsage.js';
 import { PluginUsageBuckets } from './buckets.js';
 import type { PluginUsageReporting } from './reportingCore.js';
+import { receiptTime } from './sendScheduler.js';
 import { PluginRosterRanking, rosterUsageCutoff, ROSTER_USAGE_SQL, type RosterUsageRow } from './rosterRankingCore.js';
 
 const MAX_AWAITING_OUTCOMES = 4096;
@@ -50,6 +51,9 @@ export class PluginUsageService {
       const scope = () => !this.stopped && deps.isCurrent() ? reporting.scope() : null;
       this.reporter = new PluginUsageBuckets({
         scope,
+        scheduler: reporting.scheduler,
+        fixedBucketWindow: reporting.fixedBucketWindow,
+        sendBatch: reporting.sendBatch,
         resolveEncoding: reporting.resolveEncoding,
         send: reporting.send,
       });
@@ -186,6 +190,7 @@ export class PluginUsageService {
     check?: () => void,
   ): void {
     const target = admission === null ? null : this.deps.reporting?.target(handle.identity);
+    const time = target ? receiptTime(occurredAt, this.now()) : undefined;
     void this.enqueue(async () => {
       check?.();
       const refreshed = await this.tx({
@@ -211,7 +216,7 @@ export class PluginUsageService {
         const key = observeOutcome && (entryKind === 'tool' || entryKind === 'execution') &&
           this.awaitingOutcomes.size < MAX_AWAITING_OUTCOMES ? this.outcomeKey(handle, callId) : undefined;
         const report = this.reporter.add(admission, handle.subjectId, target, handle.identity.releaseId, occurredAt,
-          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); });
+          entryKind, source, undefined, key === undefined ? undefined : () => { this.awaitingOutcomes.delete(key); }, time);
         if (key !== undefined && report) this.awaitingOutcomes.set(key, { subjectId: handle.subjectId, report });
       }
       const current = this.handles.get(handle.identity.ghostId);
