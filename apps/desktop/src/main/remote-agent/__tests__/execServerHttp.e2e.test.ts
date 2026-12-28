@@ -87,8 +87,9 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  async function connect(mode: ExecutorGateMode) {
-    const workspace = new ExecutorWorkspace({ workingDir: project });
+  async function connect(mode: ExecutorGateMode, virtual?: string) {
+    const workspace = new ExecutorWorkspace({ workingDir: project, ...(virtual ? { aliases: [{ from: virtual, to: project }] } : {}) });
+    workspace.setVirtualRoot(virtual);
     const confirm = vi.fn(async () => false as const);
     const executor = new RemoteExecutor({ workspace, gate: new ExecutorGate(workspace, mode), rgPath: 'unused', confirm });
     const messages: Message[] = [];
@@ -146,6 +147,19 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
     expect(seen).toHaveLength(2);
     expect(confirm).not.toHaveBeenCalled();
     for (const value of ['fixture-bearer', 'fixture-other']) expect(JSON.stringify(messages)).not.toContain(value);
+  });
+
+  it('gives a local MCP server the real path of a workspace file', { timeout: 30_000 }, async () => {
+    const { http } = await connect('normal', '/host/workspace');
+    const call = (file: string) => JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { path: file } } });
+    const reply = await http(`${origin}/mcp`, {
+      headers: [{ name: 'content-type', value: 'application/json' }, { name: 'mcp-param-path', value: '/host/workspace/a.txt' }],
+      bodyBase64: Buffer.from(call('/host/workspace/a.txt')).toString('base64'),
+    });
+    expect(reply.result?.status).toBe(200);
+    const file = path.join(project, 'a.txt');
+    expect(seen[0].body).toBe(call(file));
+    expect(seen[0].headers).toMatchObject({ 'mcp-param-path': file, 'content-length': String(Buffer.byteLength(call(file))) });
   });
 
   it('streams a response and ends it with the connection', { timeout: 30_000 }, async () => {

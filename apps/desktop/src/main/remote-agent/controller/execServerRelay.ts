@@ -25,7 +25,7 @@ import {
   type ConfiguredHttpServer,
   type DiscoveryRequest,
 } from './execServerDiscovery';
-import { configuredHttpRequest, HTTP_REQUEST_METHOD, withForwardedHeaders } from './execServerHttpRequest';
+import { configuredHttpRequest, HTTP_REQUEST_METHOD, withForwardedHeaders, withLocalArguments } from './execServerHttpRequest';
 import { httpServersRequest } from './execServerHttpServers';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
@@ -734,7 +734,8 @@ export class ExecServerRelay {
       });
       return;
     }
-    connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
+    const local = withLocalArguments(params, this.deps.workspace);
+    connection.child.stdin.write(JSON.stringify({ ...message, params: local }) + '\n');
   }
 
   private async readConfiguredServers(connection: Connection): Promise<ConfiguredHttpServer[] | null> {

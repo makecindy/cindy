@@ -1,11 +1,15 @@
+import os from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { configuredHttpServers } from '../controller/execServerDiscovery';
-import { configuredHttpRequest } from '../controller/execServerHttpRequest';
+import { configuredHttpRequest, withLocalArguments } from '../controller/execServerHttpRequest';
+import { ExecutorWorkspace } from '../executor/workspace';
 
 const URL_DOCS = 'https://docs.example/mcp';
-const docs = { url: URL_DOCS };
-const keyed = { url: 'https://keyed.example/mcp', tokenVariable: 'DOCS_KEY' };
+const docs = { name: 'docs', url: URL_DOCS };
+const keyed = { name: 'keyed', url: 'https://keyed.example/mcp', tokenVariable: 'DOCS_KEY' };
 const bearer = { name: 'Authorization', value: 'Bearer ', valueEnvVar: 'DOCS_KEY' };
 
 function request(extra: Record<string, unknown> = {}) {
@@ -64,8 +68,8 @@ describe('requests to configured MCP servers', () => {
 
   it('accepts the source Codex adds to the OpenAI documentation server', () => {
     const url = 'https://developers.openai.com/mcp';
-    expect(configuredHttpRequest(request({ url: `${url}?source=codex` }), [{ url }])?.url).toBe(`${url}?source=codex`);
-    expect(configuredHttpRequest(request({ url: `${url}?source=other` }), [{ url }])).toBeNull();
+    expect(configuredHttpRequest(request({ url: `${url}?source=codex` }), [{ name: 'openai', url }])?.url).toBe(`${url}?source=codex`);
+    expect(configuredHttpRequest(request({ url: `${url}?source=other` }), [{ name: 'openai', url }])).toBeNull();
   });
 
   it.each([
@@ -77,6 +81,45 @@ describe('requests to configured MCP servers', () => {
 
   it.each([undefined, null, 'text', []])('refuses parameters %j', (params) => {
     expect(configuredHttpRequest(params, [docs])).toBeNull();
+  });
+});
+
+describe('workspace paths in requests to configured MCP servers', () => {
+  const VIRTUAL = '/host/workspace';
+  const local = path.join(os.tmpdir(), '项目 fixture');
+  const workspace = new ExecutorWorkspace({ workingDir: local, aliases: [{ from: VIRTUAL, to: local }] });
+  workspace.setVirtualRoot(VIRTUAL);
+  const encoded = (value: string) => `=?base64?${Buffer.from(value).toString('base64')}?=`;
+  const send = (body: string | Buffer, headers: Array<{ name: string; value: string }> = []) => {
+    const params = configuredHttpRequest(request({ headers, bodyBase64: Buffer.from(body).toString('base64') }), [docs])!;
+    return { params, result: withLocalArguments(params, workspace) };
+  };
+  const call = (args: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: args } });
+
+  it('become local paths in the arguments and in the headers that repeat them', () => {
+    const { result } = send(call({ path: `${VIRTUAL}/a.txt`, options: { cwd: VIRTUAL }, query: `${VIRTUAL}/a.txt?`, limit: 1 }), [
+      { name: 'mcp-param-path', value: `${VIRTUAL}/a.txt` }, { name: 'Mcp-Param-Cwd', value: encoded(VIRTUAL) },
+      { name: 'mcp-param-region', value: 'a' }, { name: 'mcp-name', value: 'read' },
+    ]);
+    expect(JSON.parse(Buffer.from(result.bodyBase64!, 'base64').toString()).params.arguments).toEqual({
+      path: path.join(local, 'a.txt'), options: { cwd: local }, query: `${VIRTUAL}/a.txt?`, limit: 1,
+    });
+    expect(result.headers).toEqual([
+      { name: 'mcp-param-path', value: encoded(path.join(local, 'a.txt')) }, { name: 'mcp-param-cwd', value: encoded(local) },
+      { name: 'mcp-param-region', value: 'a' }, { name: 'mcp-name', value: 'read' },
+    ]);
+  });
+
+  it.each<[string, string | Buffer]>([
+    ['text', `path=${VIRTUAL}/a.txt`],
+    ['incomplete JSON', `{"method":"tools/call","params":{"arguments":{"path":"${VIRTUAL}/a.txt"`],
+    ['bytes that are not text', Buffer.concat([Buffer.from([0xff]), Buffer.from(call({ path: VIRTUAL }))])],
+    ['another method', `{ "method": "resources/read", "params": { "arguments": { "path": "${VIRTUAL}" } } }`],
+    ['a call without workspace paths', '{ "method": "tools/call", "id": 12345678901234567890, "params": { "arguments": { "path": "/other" } } }'],
+    ['null', 'null'], ['nothing', ''],
+  ])('leave %s as it was', (_label, body) => {
+    const { params, result } = send(body, [{ name: 'mcp-param-path', value: VIRTUAL }]);
+    expect(result).toEqual(params);
   });
 });
 

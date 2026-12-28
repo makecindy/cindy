@@ -1,4 +1,6 @@
+import type { ExecutorWorkspace } from '../executor/workspace';
 import type { ConfiguredHttpServer } from './execServerDiscovery';
+import { mapMcpRequestBody } from './mcpArguments';
 
 export const HTTP_REQUEST_METHOD = 'http/request';
 export const FORWARD_RESPONSE_HEADERS: ReadonlySet<string> = new Set(['content-type', 'mcp-session-id', 'mcp-protocol-version']);
@@ -9,6 +11,8 @@ const HEADER_NAMES = new Set([
   'mcp-session-id', 'mcp-protocol-version', 'mcp-method', 'mcp-name',
 ]);
 const PARAMETER_HEADER_PREFIX = 'mcp-param-';
+const ENCODED_HEADER_VALUE = /^=\?base64\?(.*)\?=$/;
+const PLAIN_HEADER_VALUE = /^[!-~](?:[ -~]*[!-~])?$/;
 const MAX_BODY_CHARS = Math.ceil((8 * 1024 * 1024) / 3) * 4;
 const OPENAI_DOCS_URL = 'https://developers.openai.com/mcp';
 
@@ -50,10 +54,41 @@ export function withForwardedHeaders(result: Record<string, unknown>): Record<st
   return { ...result, headers };
 }
 
+interface HttpRequestParams {
+  method: unknown;
+  url: string;
+  headers: Array<Record<string, string>>;
+  bodyBase64: string | null;
+  timeoutMs: unknown;
+  redirectPolicy: 'stop';
+  requestId: string;
+  streamResponse: boolean;
+}
+
+function localHeaderValue(value: string, changes: ReadonlyMap<string, string>): string {
+  const encoded = ENCODED_HEADER_VALUE.exec(value)?.[1];
+  const local = changes.get(encoded === undefined ? value : Buffer.from(encoded, 'base64').toString('utf8'));
+  if (local === undefined) return value;
+  return PLAIN_HEADER_VALUE.test(local) && !ENCODED_HEADER_VALUE.test(local)
+    ? local : `=?base64?${Buffer.from(local, 'utf8').toString('base64')}?=`;
+}
+
+export function withLocalArguments(params: HttpRequestParams, workspace: ExecutorWorkspace): HttpRequestParams {
+  if (params.bodyBase64 === null) return params;
+  const changes = new Map<string, string>();
+  const body = Buffer.from(params.bodyBase64, 'base64');
+  const mapped = mapMcpRequestBody(body, workspace, undefined, changes);
+  if (mapped === body) return params;
+  const headers = params.headers.map((header) => (
+    header.name.startsWith(PARAMETER_HEADER_PREFIX) ? { ...header, value: localHeaderValue(header.value, changes) } : header
+  ));
+  return { ...params, headers, bodyBase64: mapped.toString('base64') };
+}
+
 export function configuredHttpRequest(
   value: unknown,
   servers: readonly ConfiguredHttpServer[],
-): Record<string, unknown> | null {
+): HttpRequestParams | null {
   const params = (value ?? {}) as Record<string, unknown>;
   const { method, bodyBase64 = null, timeoutMs = null, requestId, streamResponse = false } = params;
   const requested = requestedHeaders(params.headers ?? []);
