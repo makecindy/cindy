@@ -167,6 +167,7 @@ import {
   buildAllSessionActivitySnapshots,
   readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
+  canResolveOnAgentIsland,
   closeAgentIslandSessionPreservingUnread,
   completeAgentIslandSessionWithoutAttention,
   createAgentIslandUserPromptRollbackToken,
@@ -652,6 +653,7 @@ export class AgentIslandService {
       log.warn('Agent Island permission action ignored: request not found', { requestId, action: action.action });
       return;
     }
+    if (!canResolveOnAgentIsland(entry.request)) return;
     if (!this.permissionResolver) {
       log.warn('Agent Island permission action ignored: resolver not registered', { requestId, action: action.action });
       return;
@@ -1217,6 +1219,8 @@ export class AgentIslandService {
     this.hydratedManualUnreadScopeKey = null;
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
+    this.handoffPendingQuestions = null;
+    this.unreadHandoffWritten = false;
     this.restoredQuestionChecks.clear();
     this.stopRestoredQuestionDbWaits();
     this.restoredQuestionClaims.clear();
@@ -1915,8 +1919,11 @@ export class AgentIslandService {
     const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
+    this.handoffPendingQuestions = null;
+    this.unreadHandoffWritten = false;
     this.restoredQuestionChecks.clear();
     this.stopRestoredQuestionDbWaits();
+    this.restoredQuestionClaims.clear();
     for (const { sessionId, questions } of handoff.awaitingQuestions) {
       if (this.archivedSessionIds.has(sessionId) || !questions?.length) continue;
       this.checkRestoredQuestions(sessionId, questions);

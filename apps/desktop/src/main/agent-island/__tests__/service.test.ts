@@ -950,6 +950,34 @@ describe('AgentIslandService native publishing', () => {
     service.resetRuntimeState();
   });
 
+  it('keeps group avatar requests pending for the in-chat preview after queued approvals', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
+    syncEnabledForTest(service, publish);
+    const resolver = vi.fn(() => true);
+    service.setPermissionResolver(resolver);
+    const meta = { sessionId: 'lane' };
+    handleInteractionRequestForTest(service, meta, {
+      kind: 'permission', requestId: 'first', toolName: 'Bash', input: { command: 'pwd' },
+    });
+    handleInteractionRequestForTest(service, meta, {
+      kind: 'permission', requestId: 'avatar', toolName: 'cindy.group.avatar',
+      description: 'Change group picture · Product', input: { preview: 'data:image/jpeg;base64,YQ==' },
+    });
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.permissionAction?.requestId).toBe('first');
+    service.handleInteractionDismissed('lane', 'first');
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'permission', attention: true,
+      detail: 'Change group picture · Product', permissionAction: null,
+    });
+    service.handlePermissionAction({ requestId: 'avatar', action: 'allow' });
+    service.handlePermissionAction({ requestId: 'avatar', action: 'allowForSession' });
+    expect(resolver).not.toHaveBeenCalled();
+    expect(service.handleInteractionDismissedByRequestId('avatar')).toBe(true);
+    service.resetRuntimeState();
+  });
+
   it('keeps group lane approvals but lets chat unread own the successful reply reminder', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
@@ -10773,6 +10801,70 @@ describe('async questions handed off across a restart', () => {
     }
   });
 
+  const handoffAwaiting = (dir: string) => (readdirSync(dir, { recursive: true }) as string[])
+    .filter((name) => name.endsWith('completed-unread-handoff.json'))
+    .flatMap((name) => (JSON.parse(readFileSync(path.join(dir, name), 'utf8')) as { awaitingQuestions?: { sessionId: string }[] }).awaitingQuestions ?? [])
+    .map((entry) => entry.sessionId);
+
+  it('keeps the unanswered cards when the handoff is written twice in one account with a reload in between', async () => {
+    const dir = await quitAsking({ asking: false, unread: true });
+    const service = await restart(dir);
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which month?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    registerAwaitingQuestionSource(() => [{ sessionId: 's1', minutes: 120, questions: [card('q2')] }]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    service.getForegroundTaskActivity();
+    service.handleSessionAttentionCleared('s1', 'passive');
+    handOffCompletedUnread();
+    expect(handoffAwaiting(dir)).toEqual(['s1']);
+  });
+
+  it('builds the next account its own card list after an account switch and leaves the earlier account handoff to restore', async () => {
+    const dirA = mkdtempSync(path.join(tmpdir(), 'island-question-a-'));
+    const dirB = mkdtempSync(path.join(tmpdir(), 'island-question-b-'));
+    storageDirs.push(dirA, dirB);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    let scope = { userDataDir: dirA, ownerId: 'owner-a' };
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: vi.fn(() => true) },
+      playSoundWithoutHelper: vi.fn(),
+      getManualUnreadStorageScope: () => scope,
+    });
+    service.setEnabled(false);
+    service.getForegroundTaskActivity();
+    service.handleUserPrompt(meta, 'plan the report');
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q1', questions: [{ question: 'Which week?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(meta, doneEvent());
+    registerAwaitingQuestionSource(() => [{ sessionId: 's1', minutes: 120, questions: [card('q1')] }]);
+    handOffCompletedUnread();
+    expect(handoffAwaiting(dirA)).toEqual(['s1']);
+
+    service.resetRuntimeState();
+    scope = { userDataDir: dirB, ownerId: 'owner-b' };
+    service.getForegroundTaskActivity();
+    const metaB = { sessionId: 's2', agentKind: 'codex' as const };
+    service.handleUserPrompt(metaB, 'plan the budget');
+    handleInteractionRequestForTest(service, metaB, { kind: 'ask_user_question', requestId: 'q2', questions: [{ question: 'Which quarter?' }], delivery: 'async' } as InteractionRequest);
+    service.handleAgentEvent(metaB, doneEvent());
+    registerAwaitingQuestionSource(() => [{ sessionId: 's2', minutes: 120, questions: [card('q2')] }]);
+    service.handleSessionAttentionCleared('s2', 'passive');
+    expect(handoffAwaiting(dirB)).toEqual([]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    expect(handoffAwaiting(dirB)).toEqual(['s2']);
+    expect(handoffAwaiting(dirA)).toEqual(['s1']);
+
+    service.resetRuntimeState();
+    scope = { userDataDir: dirA, ownerId: 'owner-a' };
+    service.getForegroundTaskActivity();
+    await settleAsyncReads();
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+  });
+
   it('changes nothing when no question was restored', async () => {
     const service = await restart(await quitAsking({ asking: false }));
     const changed = vi.fn();
@@ -10956,6 +11048,34 @@ describe('async questions handed off across a restart', () => {
     const phoneOrDesktop = (outcome: 'sent' | 'refused', accept: (id: string) => void, id: string) => {
       if (outcome === 'sent') accept(id);
     };
+
+    it('forgets answers still being prepared under the previous storage scope once the scope changes', async () => {
+      const dirA = await quitAsking();
+      const dirB = await quitAsking();
+      let scope = { userDataDir: dirA, ownerId: 'test-owner' };
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: vi.fn(() => true) },
+        playSoundWithoutHelper: vi.fn(),
+        getManualUnreadStorageScope: () => scope,
+      });
+      service.setEnabled(false);
+      const hydrate = async () => {
+        service.getForegroundTaskActivity();
+        await settleAsyncReads();
+        service.getForegroundTaskActivity();
+        await settleAsyncReads();
+      };
+      await hydrate();
+      expect(cardIds(service)).toEqual(['card-q1']);
+      service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'earlier'), () => false, true);
+
+      scope = { userDataDir: dirB, ownerId: 'test-owner' };
+      await hydrate();
+      expect(cardIds(service)).toEqual(['card-q1']);
+      expect(() => service.claimRestoredQuestionFollowUp('s1', followUp('q1', 'later'), () => false, true)).not.toThrow();
+    });
 
     it('refuses the later answer while the earlier one is still being sent', async () => {
       const w = await world();

@@ -2724,6 +2724,11 @@
         "width": "内容之宽",
         "hint": "以对谈两旁留白之外为准。栏狭则自调。"
       },
+      "draftInputPosition": {
+        "label": "新谈输入框之位",
+        "center": "居中",
+        "bottom": "居下"
+      },
       "selectionMenuPlacement": {
         "label": "选中文字时之菜单位置",
         "auto": "自适",
@@ -4944,6 +4949,7 @@
         "deleteConfirm": {
           "title": "删供方乎？",
           "description": "删之，则 Cindy 不复能用「{{name}}」。历史讯仍留，日后可重增。",
+          "sharedDescription": "删之，则 Cindy 不复能用「{{name}}」。历史讯仍留，日后可重增。所分享于人者亦随之而止，重增之后须再分享。",
           "confirm": "删",
           "cancel": "罢"
         },
@@ -5626,6 +5632,7 @@
         "deleteFromCindy": "自 Cindy 移除",
         "deleteConfirmTitle": "自 Cindy 移除 Ollama？",
         "deleteConfirmBody": "唯移除 Cindy 中之连接。Ollama 中已取下之模型仍存磁盘，服务亦不止。",
+        "deleteConfirmSharedBody": "唯移除 Cindy 中之连接。Ollama 中已取下之模型仍存磁盘，服务亦不止。所分享于人者亦随之而止，重增之后须再分享。",
         "deleteModel": "删此模型",
         "deleteModelConfirmTitle": "删 {{name}}？",
         "deleteModelConfirmBody": "将自此机删去已取下之模型卷帙，Cindy 中亦一并移除。如有所需，可再取下。",
@@ -15696,6 +15703,7 @@
         "failed": "未遣出",
         "edit": "修",
         "editBlocked": "输入框中尚有内容，先遣出或清空，再修此讯",
+        "awaitingConfirmation": "尚未确知已达，勿重发。",
         "waitingForFailed": "前讯未能遣出，此讯方俟。"
       },
       "quote": {
@@ -16107,6 +16115,8 @@
         "readersFailed": "未能载入阅者",
         "readersHeading": "已阅",
         "readersOfTotal": "已阅 {{read}}/{{total}}",
+        "readersUnreadHeading": "未阅",
+        "readersRelevantNote": "仅示提及、与议及群司",
         "readerUnknown": "不明成员",
         "invite": "邀入群议",
         "groupCreated": "群议已立",
@@ -19844,7 +19854,8 @@
       "unavailable": "暂不可用",
       "engineMissing": "供此引擎之法器已停用或卸除",
       "worktreeUnsupported": "法器引擎尚不能于 worktree 中新建差事，请先取消勾选 worktree 再发",
-      "modelChangeFailed": "未能易模型"
+      "modelChangeFailed": "未能易模型",
+      "speedChangeFailed": "未能易速"
     },
     "workspaceCapsule": {
       "popoverTitle": "役务工坊",
@@ -20503,6 +20514,7 @@
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
+      "acpSpeedUnavailable": "法器引擎不能以所选之速行此模型。另择其速，再试。",
       "targetModelWindowUnverified": "所易型号之窗口未能验。请复择原型号，或择窗口已验之型号，再试遣之。",
       "remoteModelCatalogStale": "远端模型目录已旧。请复择原型号，或俟目录更新，再试遣之。",
       "remoteModelCatalogUnchecked": "远端模型目录未能查验。请复择原型号，或择窗口已验之型号，再试遣之。",
@@ -23356,6 +23368,7 @@
         "menuSave": "存之",
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已为外部所改，自动保存已暂停。确认后可亲手存之以覆盖。",
+        "accessAcl": "无法保留原档案的存取权限。请复制草稿，检查档案权限和 ACL 工具后重试。",
         "targetChanged": "档案指向已变更，目前的草稿仍保留在编辑器中。请先复制草稿，再重新开启档案",
         "notUtf8": "档案并非 UTF-8 编码，保存将损坏原文，故未写入。请只复制新增之文，再用支持原编码的编辑器修改",
         "tableMenu": {
@@ -25071,6 +25084,7 @@
       "descriptionOutsideWorkdir": "下列路径在今差事之工作目录外。许之，今之工具可读写此处。",
       "descriptionOutsideRead": "下列路径在今差事之工作目录外。许之，今之工具可读此处。",
       "descriptionOutsideWrite": "下列路径在今差事之工作目录外。许之，今之工具可写此处。",
+      "sshLocalFiles": "此乃 SSH 差事。下列路径在运行 Cindy 之机，不在远程主机。",
       "dirMeta": "{{count}} 卷 · {{size}}",
       "directory": "目录",
       "allowDirs": "并许此诸卷所在之目录(本差事内同目录之媒体卷不复询问)",
@@ -29711,6 +29725,16 @@
       "routeSettings": "路由之设",
       "customEffort": "自定",
       "restoreCustomEffort": "复归自定"
+    },
+    "recovery": {
+      "exhausted": "组中无可接续之模型。可易模型再试。",
+      "budget": "自复已达其限，遂止切换。可手动再试。",
+      "retryLimit": "此源重试已达其限",
+      "visited": "此轮已试",
+      "failed": "请求未成",
+      "auth": "须再登录",
+      "refused": "模型拒此请",
+      "location": "此务不可用此处"
     },
     "why": {
       "expiringQuota": "限额尚余 {{left}}%，{{reset}} 重设，故先用之",

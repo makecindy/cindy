@@ -10030,7 +10030,7 @@ describe('session-agent-switch handoff injection', () => {
       permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default' };
     const row = { id, status: 'active', source: 'bot', agentKind: 'acp', model: 'old',
       providerId: engine.providerId, sdkSessionId: 'plugin-history', effort: '', fastMode: false };
-    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model,
+    const runtime = { ...createSession({ id, agentKind: 'acp' }), model: row.model, getEffort: () => null, getFastMode: () => false,
       setModel: vi.fn(async (model: string) => { runtime.model = model; }) };
     const pending = createPendingAgentSwitchRegistry();
     const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'fixture-owner',

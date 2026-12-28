@@ -9,13 +9,15 @@ import {
   hasChannelQuestionRoute,
   hasTelegramQuestionRoute,
   inheritTelegramQuestionRetry,
+  ownerDirectImOrigin,
   telegramQuestionAnswerOrigin,
   telegramQuestionOrigin,
 } from '../telegramQuestionReply';
 import { queuedDeviceInputOrigin, stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { SendOrigin } from '@cindy/maker-core';
-import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
+import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from '../asyncQuestionInput';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
 import { expect, it, vi } from 'vitest';
 import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
@@ -49,7 +51,7 @@ function harness() {
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
     noteAsyncQuestionReplyClientId, noteUserAnswer,
   });
-  return { coordinator, build, noteAsyncQuestionReplyClientId, noteUserAnswer, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
+  return { session, coordinator, build, noteAsyncQuestionReplyClientId, noteUserAnswer, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
 
@@ -67,6 +69,52 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
   expect(h.noteUserAnswer).toHaveBeenCalledWith('task', expect.stringMatching(/^question-reply:answered:q1:/));
+});
+
+type AnswerSource = 'desktop window' | 'phone' | 'channel card' | 'shared-task guest';
+const taskOrigins: Record<string, () => SendOrigin | null> = {
+  'desktop': () => null,
+  'IM owner private chat': () => ownerDirectImOrigin({ kind: 'user', surface: 'im' }),
+  'IM group chat': () => ({ kind: 'user', surface: 'im' }),
+  'IM guest': () => guestImQuestionOrigin(),
+  'Telegram private chat': () => telegramQuestionOrigin(() => {}),
+  'Telegram group chat': () => telegramQuestionOrigin(() => {}, undefined, { group: true }),
+  'Feishu official private chat': () => channelQuestionAnswerOrigin({ kind: 'user' }, () => {}, true),
+  'Feishu official group chat': () => channelQuestionAnswerOrigin({ kind: 'user' }, () => {}, false),
+};
+const ownerPrivateChats = new Set(['IM owner private chat', 'Telegram private chat', 'Feishu official private chat']);
+
+async function answerFrom(source: AnswerSource, origin: SendOrigin | null) {
+  const session = { id: 'task', getTurnGeneration: () => 3, getCurrentTurnOrigin: () => null } as Record<string, unknown>;
+  const noteUserAnswer = vi.fn();
+  const delivered = vi.fn();
+  const run = createAsyncQuestionInputDispatcher({
+    maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
+    inputCoordinator: {
+      ensureQueueRestored: async () => {}, isExecutionPaused: () => false, getProjection: () => ({ queuePaused: false }),
+      getGeneration: () => 1, getInputAbortSignal: () => new AbortController().signal, isPausedForUncertainDelivery: () => false,
+      steerControlInput: async () => 'queued', enqueue: vi.fn(), resume: vi.fn(),
+    } as never,
+    buildSessionControlInputItem: (async (params: { message: string }) => ({ ...params, text: params.message, createOpts: { workingDir: '/repo' } })) as never,
+    noteAsyncQuestionReplyClientId: delivered, noteUserAnswer,
+  });
+  const answer = () => run(session as never, 'Answer', new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin);
+  session.submitAsyncQuestionAnswer = answer;
+  const decision = { kind: 'ask_user_question', answers: { 'Q?': 'Answer' } } as never;
+  if (source === 'desktop window') await submitIpcQuestionAnswer(session as never, 'q1', decision, true);
+  else if (source === 'phone') await runDeviceLinkInvokeContext({ controllerDeviceId: 'own-phone', channel: 'maker', controllerPlatform: 'ios' }, answer);
+  else if (source === 'shared-task guest') await runDeviceLinkInvokeContext({ controllerDeviceId: 'guest-phone', channel: 'maker', controllerPlatform: 'ios',
+    sharedTask: { isCurrent: () => true, authorize: () => true, author: { sessionId: 'task', sharedTaskId: 'shared' } } as never }, answer);
+  else await answer();
+  expect(delivered).toHaveBeenCalledTimes(1);
+  return noteUserAnswer.mock.calls.length > 0;
+}
+
+it.each((['desktop window', 'phone', 'channel card', 'shared-task guest'] as const).flatMap(source => Object.keys(taskOrigins)
+  .filter(task => !(source === 'channel card' && task === 'desktop'))
+  .map(task => [source, task, source === 'shared-task guest' ? false : source === 'channel card' ? ownerPrivateChats.has(task) : true] as const),
+))('clears the restored reminder for an answer from the %s to a task started from %s: %s', async (source, task, clears) => {
+  expect(await answerFrom(source, taskOrigins[task]())).toBe(clears);
 });
 
 it('tracks the owner\'s answer for its task before delivery, and never a guest IM answer', async () => {

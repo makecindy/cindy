@@ -11384,10 +11384,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       );
       if (sameRunningEngine) {
         const effort = selection.effort ?? null;
+        const fastMode = selection.modelId === currentSession.model ? currentSession.fastMode ?? false : false;
         const applied = await runControlAction(async () => {
           if (currentSession.agentSwitchIntent || currentSession.pluginEngineSwitchIntent) {
             const switchResult = await maker.switchSessionAgent(
-              sessionId, 'acp', selection.modelId, selection.providerId, effort ?? '', false,
+              sessionId, 'acp', selection.modelId, selection.providerId, effort ?? '', fastMode,
               targetDeviceId !== null || currentPluginEngineIsRemote ? { agentDeviceId: targetDeviceId } : undefined,
             );
             if (isAgentSwitchSuperseded(switchResult)) {
@@ -11395,7 +11396,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               return false;
             }
           }
-          const setResult = await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode: false });
+          const setResult = await maker.setModel(sessionId, selection.modelId, undefined, { effort, fastMode });
           if (isModelSetSuperseded(setResult)) {
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
@@ -17013,7 +17014,8 @@ function SessionComposerInput({
   const voiceSendProcessing = useMobileVoiceProcessingIndicator(
     voiceSendPending && !voiceBubbleShown ? 'submitting' : 'idle',
   ).showProcessing;
-  const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
+  const composerPlaceholder = holdToTalk.available && !composerFocused
+    && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
   const voiceSettingsActionVisible = holdToTalk.notice

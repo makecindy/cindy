@@ -2810,6 +2810,11 @@
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens do chat. Painéis estreitos se ajustam automaticamente."
       },
+      "draftInputPosition": {
+        "label": "Posição do campo de entrada em novas conversas",
+        "center": "Centro",
+        "bottom": "Embaixo"
+      },
       "selectionMenuPlacement": {
         "label": "Posição do menu de seleção de texto",
         "auto": "Automático",
@@ -5076,6 +5081,7 @@
         "deleteConfirm": {
           "title": "Excluir provedor?",
           "description": "A Cindy não usará mais “{{name}}”. O histórico de mensagens será mantido, e você poderá adicionar o provedor novamente depois.",
+          "sharedDescription": "A Cindy não usará mais “{{name}}”. O histórico de mensagens será mantido, e você poderá adicionar o provedor novamente depois. O compartilhamento com outras pessoas também será encerrado, e você precisará compartilhar de novo depois de adicioná-lo outra vez.",
           "confirm": "Excluir",
           "cancel": "Cancelar"
         },
@@ -5765,6 +5771,7 @@
         "deleteFromCindy": "Remover do Cindy",
         "deleteConfirmTitle": "Remover Ollama do Cindy?",
         "deleteConfirmBody": "Isso remove apenas a conexão com o Cindy. Os modelos já baixados no Ollama permanecem no disco, e o serviço continua em execução.",
+        "deleteConfirmSharedBody": "Isso remove apenas a conexão com o Cindy. Os modelos já baixados no Ollama permanecem no disco, e o serviço continua em execução. O compartilhamento com outras pessoas também será encerrado, e você precisará compartilhar de novo depois de adicioná-lo outra vez.",
         "deleteModel": "Excluir este modelo",
         "deleteModelConfirmTitle": "Excluir {{name}}?",
         "deleteModelConfirmBody": "Isso exclui os arquivos baixados do modelo deste computador e os remove do Cindy. Você pode baixar o modelo novamente depois.",
@@ -15964,6 +15971,7 @@
         "failed": "Não enviado",
         "edit": "Editar",
         "editBlocked": "Envie ou limpe o conteúdo do campo de entrada antes de editar esta mensagem.",
+        "awaitingConfirmation": "A entrega ainda não foi confirmada. Não reenvie a mensagem.",
         "waitingForFailed": "Não foi possível enviar uma mensagem anterior. Esta mensagem está aguardando."
       },
       "quote": {
@@ -16388,6 +16396,8 @@
         "readersFailed": "Não foi possível carregar quem leu",
         "readersHeading": "Lida",
         "readersOfTotal": "Lida {{read}}/{{total}}",
+        "readersUnreadHeading": "Não lida",
+        "readersRelevantNote": "Exibindo menções, participantes e admins",
         "readerUnknown": "Membro desconhecido",
         "invite": "Convidar para o grupo",
         "groupCreated": "Conversa em grupo criada",
@@ -20196,7 +20206,8 @@
       "unavailable": "Indisponível",
       "engineMissing": "O plugin que fornece este mecanismo está desativado ou foi desinstalado.",
       "worktreeUnsupported": "Os mecanismos de plugins ainda não conseguem iniciar tarefas em uma Worktree. Desative a Worktree para enviar.",
-      "modelChangeFailed": "Não foi possível trocar o modelo"
+      "modelChangeFailed": "Não foi possível trocar o modelo",
+      "speedChangeFailed": "Não foi possível alterar a velocidade"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espaço da tarefa",
@@ -20848,6 +20859,7 @@
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "acpSpeedUnavailable": "O mecanismo do plugin não consegue executar este modelo na velocidade selecionada. Escolha outra velocidade e tente novamente.",
       "targetModelWindowUnverified": "Não foi possível verificar a janela de contexto do modelo de destino. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
       "remoteModelCatalogStale": "O catálogo remoto de modelos está desatualizado. Escolha o modelo anterior ou aguarde a atualização do catálogo e tente enviar novamente.",
       "remoteModelCatalogUnchecked": "Não foi possível consultar o catálogo remoto de modelos. Escolha o modelo anterior ou um com janela de contexto verificada e tente enviar novamente.",
@@ -23836,6 +23848,7 @@
         "menuSave": "Salvar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
+        "accessAcl": "Não foi possível manter as permissões do arquivo. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
         "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
         "tableMenu": {
@@ -25556,6 +25569,7 @@
       "descriptionOutsideWorkdir": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá ler ou gravar nele.",
       "descriptionOutsideRead": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá ler nele.",
       "descriptionOutsideWrite": "O caminho abaixo está fora do diretório de trabalho desta tarefa. Se você permitir, a ferramenta atual poderá gravar nele.",
+      "sshLocalFiles": "Esta é uma tarefa SSH. Estes caminhos estão no computador que executa o Cindy, não no host remoto.",
       "dirMeta": "{{count}} arquivos · {{size}}",
       "directory": "Diretório",
       "allowDirs": "Permitir também suas pastas (arquivos de mídia nas mesmas pastas não pedirão autorização novamente nesta tarefa)",
@@ -30310,6 +30324,16 @@
       "routeSettings": "Configurar rota",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Voltar ao personalizado"
+    },
+    "recovery": {
+      "exhausted": "Nenhum modelo deste grupo pode assumir a tarefa. Tente outro modelo.",
+      "budget": "A recuperação automática atingiu o limite de tentativas e parou de trocar de modelo. Você pode tentar de novo manualmente.",
+      "retryLimit": "Limite de tentativas atingido para esta fonte",
+      "visited": "Já foi testado neste turno",
+      "failed": "Falha na solicitação",
+      "auth": "Entre novamente",
+      "refused": "O modelo recusou a solicitação",
+      "location": "Esta tarefa não pode usar este local"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",

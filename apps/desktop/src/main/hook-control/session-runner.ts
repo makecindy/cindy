@@ -2268,7 +2268,7 @@ export function createMakerHookSessionRunner(
                   const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
                     ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
                     : undefined;
-                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu');
+                  const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu' && req.laneKind !== 'group');
                   await req.onQuestion!(question, { ...controls, answer(decision) {
                     controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
                   } });
@@ -2425,7 +2425,7 @@ export function createMakerHookSessionRunner(
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
-          if (outcome.dispatched && ownerHookSource === 'feishu' && !req.worktreeContinuation) {
+          if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {
             try { getAgentIslandService()?.noteAcceptedUserInput(session.id); } catch (err) { log.warn(`restored question reminder update failed: ${String(err)}`); }
           }
           if (!outcome.dispatched) {

@@ -977,6 +977,9 @@ function PermissionCard({
   const suggestions = sessionScopedPermissionSuggestions(item.request.suggestions);
   const requestId = readRequestId(item);
   const [armedDecision, setArmedDecision] = useState<'allow-once' | 'always-allow' | 'trust-share' | null>(null);
+  const avatar = item.request.toolName === 'cindy.group.avatar';
+  const preview = (item.request.input as { preview?: unknown } | undefined)?.preview;
+  const [loadedAvatar, setLoadedAvatar] = useState<string | null>(null);
   const isPluginInstall = item.request.toolName === 'cindy.plugin.install';
   const sharedProviderTrust = allowTrustShare && !isPluginInstall ? presentation.sharedProviderTrust ?? null : null;
   const installInput = isPluginInstall
@@ -1061,13 +1064,14 @@ function PermissionCard({
   const allowButton = (
     <ResolveButton
       key="allow"
-      disabled={installSourceUnverified && (isFirstInstall || !installSummary)}
+      disabled={(avatar && (!requestId || loadedAvatar !== requestId)) || (installSourceUnverified && (isFirstInstall || !installSummary))}
       accessibilityLabel={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnceAccessibility')}
       armed={armedDecision === 'allow-once'}
       busy={busy}
       confirmLabel={t('interaction.permission.allowOnceConfirm')}
       label={t(isFirstInstall ? 'interaction.permission.install' : installSummary ? 'interaction.companion.details' : isMcpUrl ? 'interaction.permission.mcpComplete' : 'interaction.permission.allowOnce')}
-      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once', buildPermissionDecision('allow'))}
+      onPress={() => installSummary && !isFirstInstall ? setShowInstallDetails(true) : requestDecision('allow-once',
+        buildPermissionDecision('allow', avatar ? { updatedInput: { groupAvatarPreview: requestId } } : undefined))}
       requestId={requestId}
       touchStyle={resolveButtonLayoutStyle(touchLayout, 'primary', companion)}
       testID="interaction.permission.allowOnceButton"
@@ -1095,7 +1099,13 @@ function PermissionCard({
         onPress={() => { void Linking.openURL(url).catch((error) => onError(formatRemoteError(error))); }}>
         {url}
       </Text> : null}
-      {installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
+      {avatar ? <>
+        {!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null}
+        {typeof preview === 'string' && preview.startsWith('data:image/jpeg;base64,') && (
+          <Image key={requestId} source={{ uri: preview }} accessibilityLabel={presentation.description ?? permissionState.title}
+            style={{ width: 112, height: 112, borderRadius: radius.pill }} onLoad={() => setLoadedAvatar(requestId)} />
+        )}
+      </> : installSummary ? <Text style={styles.body}>{presentation.description?.split('\n', 1)[0]}</Text> : isMcpUrl ? (!companion && presentation.description ? <Text style={styles.body}>{presentation.description}</Text> : null) : <PermissionEvidence
         input={displayRequest.input}
         armed={armedDecision === 'allow-once' || armedDecision === 'always-allow'}
         presentation={presentation}
