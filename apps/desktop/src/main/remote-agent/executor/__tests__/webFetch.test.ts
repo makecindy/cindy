@@ -122,6 +122,7 @@ describe('htmlToText', () => {
     ].join('');
     const page = '<html><head><title>Guide</title></head><body>Article</body></html>';
     expect(htmlToText(doctype + page, undefined, true)).toEqual({ title: 'Guide', text: 'Article' });
+    expect(htmlToText('<!DOCTYPE html SYSTEM "a>b<script>"><p>Article</p>', undefined, true).text).toBe('Article');
   });
 
   it('ends HTML bogus comments and doctypes at the first greater-than sign', () => {
@@ -314,6 +315,32 @@ describe('htmlToText', () => {
     expect(htmlToText('<math><mtext><p><button>x</p><mglyph><textarea><!--</textarea></mglyph></button></p></mtext></math><p>Article</p>').text).toBe('Article');
   });
 
+  it('tracks foreign ancestors when closing misnested integration points', () => {
+    for (const page of [
+      '<math><mrow><mtext></mrow><script/></math><p>Article</p>',
+      '<math><mrow><mtext><span>a</span></mrow><script/></math><p>Article</p>',
+      '<math><mrow><script>x</mrow><script/></math><p>Article</p>',
+      '<svg><g><foreignObject></g><script/></svg><p>Article</p>',
+      '<svg><g><foreignObject><template>secret</g>still</template></foreignObject></g></svg><p>Article</p>',
+      '<math><mrow><mtext><mrow></mrow><textarea><!--</textarea></mtext></mrow></math><p>Article</p>',
+    ]) {
+      expect(htmlToText(page).text).toBe('Article');
+    }
+  });
+
+  it('implicitly closes headings and list items inside HTML integration points', () => {
+    for (const body of [
+      '<h1>a<h2>b</h2>',
+      '<h1>a<h2>b</h1>',
+      '<li><span>a<li>b</li>',
+      '<dd><span>a<dt>b</dt>',
+    ]) {
+      expect(htmlToText(`<math><mtext>${body}<mglyph><script/></mglyph></mtext></math><p>Article</p>`).text).toBe('Article');
+    }
+    expect(htmlToText('<math><mtext><h1><table><tr><td>a</h2><mglyph><textarea><!--</textarea></mglyph></td></tr></table></h1></mtext></math><p>Article</p>').text).toBe('Article');
+    expect(htmlToText('<math><mtext><li><ul><li>a</li></ul><mglyph><textarea><!--</textarea></mglyph></li></mtext></math><p>Article</p>').text).toBe('Article');
+  });
+
   it('leaves foreign content only for font tags with presentation attributes', () => {
     for (const attributes of ['color=red', 'FACE="serif"', 'size', "id='x' size=3"]) {
       const page = `<svg><font ${attributes}><textarea><!--</textarea></font></svg><p>Article</p>`;
@@ -392,6 +419,9 @@ describe('htmlToText', () => {
       '<math><mtext><p><button>' + '<div>'.repeat(80_000),
       fill('<svg><desc><desc></desc><textarea><!--</textarea></desc></svg>'),
       '<svg><desc>' + '<desc>'.repeat(40_000) + '</x>'.repeat(60_000),
+      fill('<math><mrow><mtext></mrow><script/></math>'),
+      fill('<math><mtext><h1>a<h2>b</h2><mglyph><script/></mglyph></mtext></math>'),
+      '<svg>' + '<g>'.repeat(60_000) + '</x>'.repeat(60_000),
       fill('<svg><font color=red><textarea><!--</textarea>'),
       '<plaintext>' + fill('<script>&amp;'),
       fill('<svg><foreignObject data-x=y/><![CDATA[<!--]]></foreignObject></svg>'),

@@ -285,6 +285,9 @@ type DirectRule = 'math-text' | 'annotation-xml';
 interface ChildNode {
   name: string;
   pInScope?: ChildNode;
+  headingInScope?: ChildNode;
+  liInScope?: ChildNode;
+  dtInScope?: ChildNode;
   parent?: ChildNode;
   previous?: ChildNode;
 }
@@ -292,9 +295,11 @@ interface ChildNode {
 interface Opening {
   name: string;
   start: number;
+  ownSpace: Namespace;
   children: Namespace;
   direct?: DirectRule;
   trackChildren?: boolean;
+  htmlBarrier?: Opening;
   childTop?: ChildNode;
   childLatest?: Map<string, ChildNode>;
   parent?: Opening;
@@ -310,8 +315,18 @@ const HTML_VOID_ELEMENTS = new Set([
   'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'hr',
   'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr',
 ]);
-const BUTTON_SCOPE_BARRIERS = new Set([
-  'applet', 'button', 'caption', 'html', 'marquee', 'object', 'table', 'td', 'th', 'template',
+const SCOPE_BARRIERS = new Set([
+  'applet', 'caption', 'html', 'marquee', 'object', 'table', 'td', 'th', 'template',
+]);
+const HEADINGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
+const HTML_SPECIAL_BARRIERS = new Set([
+  'applet', 'area', 'article', 'aside', 'base', 'basefont', 'bgsound', 'blockquote', 'body', 'br', 'button',
+  'caption', 'center', 'col', 'colgroup', 'details', 'dir', 'dl', 'embed', 'fieldset', 'figcaption', 'figure',
+  'footer', 'form', 'frame', 'frameset', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'hr',
+  'html', 'iframe', 'img', 'input', 'keygen', 'link', 'listing', 'main', 'marquee', 'menu', 'meta', 'nav',
+  'noembed', 'noframes', 'noscript', 'object', 'ol', 'param', 'plaintext', 'pre', 'script', 'search', 'section',
+  'select', 'source', 'style', 'summary', 'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead',
+  'title', 'tr', 'track', 'ul', 'wbr', 'xmp',
 ]);
 const P_CLOSERS = new Set([
   'address', 'article', 'aside', 'blockquote', 'center', 'dd', 'details', 'dialog', 'dir', 'div', 'dl', 'dt',
@@ -350,11 +365,25 @@ function popOpening(current: Opening, latest: Map<string, Opening>): Opening | u
 
 function pushChild(owner: Opening, name: string): void {
   const latest = owner.childLatest ?? (owner.childLatest = new Map());
-  const pInScope = owner.children === 'html' && !BUTTON_SCOPE_BARRIERS.has(name)
-    ? owner.childTop?.pInScope
-    : undefined;
-  const node: ChildNode = { name, pInScope, parent: owner.childTop, previous: latest.get(name) };
-  if (owner.children === 'html' && name === 'p') node.pInScope = node;
+  const prev = owner.childTop;
+  const htmlMode = owner.children === 'html';
+  const scopeBarrier = SCOPE_BARRIERS.has(name);
+  const specialBarrier = HTML_SPECIAL_BARRIERS.has(name);
+  const node: ChildNode = {
+    name,
+    pInScope: htmlMode && !scopeBarrier && name !== 'button' ? prev?.pInScope : undefined,
+    headingInScope: htmlMode && !scopeBarrier ? prev?.headingInScope : undefined,
+    liInScope: htmlMode && !specialBarrier && name !== 'dd' && name !== 'dt' ? prev?.liInScope : undefined,
+    dtInScope: htmlMode && !specialBarrier && name !== 'li' ? prev?.dtInScope : undefined,
+    parent: prev,
+    previous: latest.get(name),
+  };
+  if (htmlMode) {
+    if (name === 'p') node.pInScope = node;
+    else if (HEADINGS.has(name)) node.headingInScope = node;
+    else if (name === 'li') node.liInScope = node;
+    else if (name === 'dd' || name === 'dt') node.dtInScope = node;
+  }
   owner.childTop = node;
   latest.set(name, node);
 }
@@ -475,8 +504,11 @@ function dropHidden(html: string, xhtml: boolean): string {
       kept = html.length;
       break;
     }
-    if (!closing && !xhtml && currentSpace === 'html' && top?.childTop?.pInScope && P_CLOSERS.has(name)) {
-      popChildThrough(top, top.childTop.pInScope);
+    if (!closing && !xhtml && currentSpace === 'html' && top?.childTop) {
+      if (name === 'li' && top.childTop.liInScope) popChildThrough(top, top.childTop.liInScope);
+      else if ((name === 'dd' || name === 'dt') && top.childTop.dtInScope) popChildThrough(top, top.childTop.dtInScope);
+      if (top.childTop?.pInScope && P_CLOSERS.has(name)) popChildThrough(top, top.childTop.pInScope);
+      if (top.childTop && HEADINGS.has(name) && HEADINGS.has(top.childTop.name)) popChild(top);
     }
     if (!closing && !xhtml && currentSpace === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
@@ -490,32 +522,43 @@ function dropHidden(html: string, xhtml: boolean): string {
       continue;
     }
     if (closing) {
-      if (currentSpace === 'html' && name === 'p' && top?.trackChildren) {
+      if (currentSpace === 'html' && top?.trackChildren && name === 'p') {
         if (top.childTop?.pInScope) popChildThrough(top, top.childTop.pInScope);
+      } else if (currentSpace === 'html' && top?.trackChildren && HEADINGS.has(name)) {
+        if (top.childTop?.headingInScope) popChildThrough(top, top.childTop.headingInScope);
       } else if (top?.childLatest?.has(name)) {
         popChildTo(top, name);
       } else {
         const opening = latest.get(name);
-        if (opening) {
+        const foreignEndBlocked = !xhtml
+          && opening !== undefined
+          && !HIDDEN_ELEMENTS.has(name)
+          && opening.ownSpace !== 'html'
+          && (top?.ownSpace === 'html' || top?.childTop !== undefined || opening.htmlBarrier !== top?.htmlBarrier);
+        if (opening && !foreignEndBlocked) {
+          let truncated = false;
           while (top) {
             const current: Opening = top;
             top = popOpening(current, latest);
+            if (HIDDEN_ELEMENTS.has(current.name)) {
+              output.length = current.start;
+              truncated = true;
+            }
             if (current === opening) break;
           }
-          if (HIDDEN_ELEMENTS.has(name)) {
-            output.length = opening.start;
-            output.push(' ');
-          }
+          if (truncated) output.push(' ');
           continue;
         }
         if (HIDDEN_ELEMENTS.has(name)) continue;
       }
     } else {
+      const foreignElement = !xhtml && currentSpace !== 'html';
       const integration = !xhtml && isHtmlIntegrationPoint(currentSpace, name, encoding);
       const mathAnnotation = !xhtml && currentSpace === 'math' && name === 'annotation-xml' && !integration;
-      if (HIDDEN_ELEMENTS.has(name) || integration || mathAnnotation || foreignRoot) {
+      if (HIDDEN_ELEMENTS.has(name) || integration || mathAnnotation || foreignRoot || foreignElement) {
         if (!empty) {
-          const children: Namespace = integration ? 'html' : foreignRoot ?? currentSpace;
+          const ownSpace: Namespace = foreignRoot ?? currentSpace;
+          const children: Namespace = integration ? 'html' : ownSpace;
           const direct: DirectRule | undefined = !xhtml && currentSpace === 'math'
             ? MATH_TEXT_POINTS.has(name)
               ? 'math-text'
@@ -523,8 +566,21 @@ function dropHidden(html: string, xhtml: boolean): string {
                 ? 'annotation-xml'
                 : undefined
             : undefined;
-          const trackChildren = !xhtml && (integration || mathAnnotation || (children === 'html' && Boolean(top?.trackChildren)));
-          top = { name, children, direct, trackChildren, start: output.length, parent: top, previous: latest.get(name) };
+          const trackChildren = !xhtml && (integration || (children === 'html' && Boolean(top?.trackChildren)));
+          const htmlBarrier = ownSpace === 'html' ? undefined : top?.ownSpace === 'html' ? top : top?.htmlBarrier;
+          const opening: Opening = {
+            name,
+            ownSpace,
+            children,
+            direct,
+            trackChildren,
+            htmlBarrier,
+            start: output.length,
+            parent: top,
+            previous: latest.get(name),
+          };
+          if (ownSpace === 'html') opening.htmlBarrier = opening;
+          top = opening;
           latest.set(name, top);
         }
         continue;
