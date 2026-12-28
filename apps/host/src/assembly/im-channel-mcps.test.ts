@@ -416,6 +416,7 @@ test('cindy_wechat on Host enforces channel scope, guest denial, outside-workdir
     expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
   }> = [];
   let beforeWechatSend: (() => void) | null = null;
+  let afterWechatSend: (() => void) | null = null;
   const fakeWechat: HostWechatImLike = {
     getActivePeerIdForSession: (id) => (id === 'sess-1' ? 'peer-active' : null),
     getMostRecentPeerId: async () => 'peer-recent',
@@ -423,6 +424,7 @@ test('cindy_wechat on Host enforces channel scope, guest denial, outside-workdir
       beforeWechatSend?.();
       opts?.assertCurrent?.();
       sentTexts.push({ peerId, text });
+      afterWechatSend?.();
       return { messageId: 'wx-msg-1' };
     },
     sendFile: async (peerId, absPath, _displayName, opts) => {
@@ -439,6 +441,7 @@ test('cindy_wechat on Host enforces channel scope, guest denial, outside-workdir
         }
       }
       sentFiles.push({ peerId, absPath, expectedFileIdentity: opts?.expectedFileIdentity });
+      afterWechatSend?.();
       return { ok: true, messageId: 'wx-file-1' };
     },
   };
@@ -554,6 +557,16 @@ test('cindy_wechat on Host enforces channel scope, guest denial, outside-workdir
   assert.equal(heldRes.isError, true);
   assert.equal(sentTexts.length, 2);
   beforeWechatSend = null;
+  h.setHold(null);
+
+  const wxCountBeforePostHold = sentTexts.length;
+  afterWechatSend = () => {
+    h.setHold({ holder: 'desktop', reason: 'profile-handed-over' } as unknown as ProfileHold);
+  };
+  const postHoldWx = await conn.callTool('call_tool', { name: 'send_message_to_user', args: { text: 'delivered then held' } });
+  assert.equal(postHoldWx.isError, false, postHoldWx.raw);
+  assert.equal(sentTexts.length, wxCountBeforePostHold + 1);
+  afterWechatSend = null;
   h.setHold(null);
   releaseOwner();
 });
@@ -759,6 +772,19 @@ test('cindy_telegram_bot on Host enforces active scope, guest/owner-only pin/del
   h.setSharedGuest(false);
   releaseGroup();
 
+  const releaseOwnerGroup = beginChannelToolScope({
+    sessionId: 'sess-1',
+    sessionInstanceId: 'inst-1',
+    scope: { ...groupScope, requesterIsOwner: true },
+  });
+  const ownerOtherTopic = await conn.callTool('call_api', {
+    method: 'sendLocation',
+    params: { chat_id: '-100', message_thread_id: 99, latitude: 1, longitude: 2 },
+  });
+  assert.equal(ownerOtherTopic.isError, false, ownerOtherTopic.raw);
+  assert.equal(tg.calls.at(-1)?.params.message_thread_id, 99);
+  releaseOwnerGroup();
+
   let beforeCallHook: (() => void) | null = null;
   let beforeSendMediaHook: (() => void) | null = null;
   let beforeDownloadHook: (() => void) | null = null;
@@ -799,23 +825,25 @@ test('cindy_telegram_bot on Host enforces active scope, guest/owner-only pin/del
   assert.equal((await conn.callTool('delete_message', { message_id: '5' })).isError, false);
 
   const echoesBefore = tgOwner.echoes.length;
+  const callsBeforePostHold = tgOwner.calls.length;
   beforeCallHook = () => {
     h.setHold({ holder: 'desktop', reason: 'profile-handed-over' } as unknown as ProfileHold);
   };
-  const heldSend = await conn.callTool('send_text', { text: 'held mid-flight' });
-  assert.equal(heldSend.isError, true);
-  assert.equal(heldSend.body.errorCode, 'HOST_HOLD');
+  const heldAfterDelivery = await conn.callTool('send_text', { text: 'delivered then held' });
+  assert.equal(heldAfterDelivery.isError, false, heldAfterDelivery.raw);
+  assert.equal(tgOwner.calls.length, callsBeforePostHold + 1);
   assert.equal(tgOwner.echoes.length, echoesBefore);
   beforeCallHook = null;
   h.setHold(null);
 
+  const callsBeforeReleaseAfterDelivery = tgOwner.calls.length;
   beforeCallHook = () => {
     h.setHold({ holder: 'desktop', reason: 'profile-handed-over' } as unknown as ProfileHold);
     h.setHold(null);
   };
-  const holdThenReleaseTg = await conn.callTool('send_text', { text: 'held and released mid-flight' });
-  assert.equal(holdThenReleaseTg.isError, true);
-  assert.equal(holdThenReleaseTg.body.errorCode, 'CALLER_CHANGED');
+  const holdThenReleaseAfterDelivery = await conn.callTool('send_text', { text: 'delivered then held and released' });
+  assert.equal(holdThenReleaseAfterDelivery.isError, false, holdThenReleaseAfterDelivery.raw);
+  assert.equal(tgOwner.calls.length, callsBeforeReleaseAfterDelivery + 1);
   assert.equal(tgOwner.echoes.length, echoesBefore);
   beforeCallHook = null;
 
@@ -883,9 +911,21 @@ test('cindy_telegram_bot on Host enforces active scope, guest/owner-only pin/del
   releaseReply();
 });
 
-test('bindHostProfileServices.tools wires live profileHold into imChannels and blocks calls started while held', async (t) => {
-  t.after(() => resetChannelToolScopeForTests());
-  const h = createHarness();
+test('bindHostProfileServices.tools wires live profileHold into imChannels and all 3 MCPs refuse immediately when held', async (t) => {
+  const discord = await createFakeDiscordIm();
+  t.after(async () => {
+    resetChannelToolScopeForTests();
+    await discord.im.dispose();
+  });
+  const h = createHarness({ vendorOptions: { source: 'telegram', telegramChatId: '123' } });
+  const wechatSent: string[] = [];
+  const fakeWechat: HostWechatImLike = {
+    getActivePeerIdForSession: () => 'peer-1',
+    getMostRecentPeerId: async () => 'peer-1',
+    sendText: async (_peerId, text) => { wechatSent.push(text); return { messageId: 'm1' }; },
+    sendFile: async () => ({ ok: true, messageId: 'f1' }),
+  };
+  const fakeTg = createFakeTelegramTransport();
   let holdReason: ProfileHold | null = 'profile-in-use-by-desktop';
   const services = bindHostProfileServices({
     profileHoldReason: () => holdReason,
@@ -911,14 +951,55 @@ test('bindHostProfileServices.tools wires live profileHold into imChannels and b
       isBoundaryPending: h.ports.isBoundaryPending,
       loadSessionRow: h.ports.loadSessionRow,
       authorizePath: h.ports.authorizePath,
+      getWechatIm: () => fakeWechat,
+      getPersonalDiscordIm: (check) => { check(); return { im: discord.im, assertCurrent: check }; },
       getPluginRegistry: h.pluginRegistry,
     },
   });
   assert.ok(hostTools.imChannelCaller);
-  assert.throws(
-    () => hostTools.imChannelCaller!.captureHostBoundary(),
-    (err: unknown) => err instanceof HostImCallerError && err.code === 'HOST_HOLD',
-  );
+  const wxProvider = hostTools.providers.find((p) => p.name === 'cindy_wechat')!;
+  const dcProvider = hostTools.providers.find((p) => p.name === 'cindy_discord')!;
+  const tgProvider = hostTools.providers.find((p) => p.name === 'cindy_telegram_bot')!;
+  const wxConn = await connectProvider(wxProvider, h.context);
+  const dcConn = await connectProvider(dcProvider, h.context);
+  const tgConn = await connectProvider(tgProvider, h.context);
+  t.after(async () => {
+    await wxConn.close();
+    await dcConn.close();
+    await tgConn.close();
+  });
+
+  const wxHeld = await wxConn.callTool('call_tool', { name: 'send_message_to_user', args: { text: 'blocked' } });
+  assert.equal(wxHeld.isError, true);
+  assert.equal(wechatSent.length, 0);
+
+  const dcHeld = await dcConn.callTool('call_tool', { name: 'send_message', args: { lane: 'g/10/20/30', text: 'blocked' } });
+  assert.equal(dcHeld.isError, true);
+  assert.equal(dcHeld.body.errorCode, 'DISCORD_CALLER_CHANGED');
+  assert.equal(discord.restCalls.length, 0);
+
+  const releaseTg = beginChannelToolScope({
+    sessionId: 'sess-1',
+    sessionInstanceId: 'inst-1',
+    scope: {
+      channel: 'telegram',
+      im: fakeTg,
+      botId: '999',
+      laneUserId: '123',
+      chatId: '123',
+      threadId: '',
+      chatKind: 'direct',
+      requesterIsOwner: true,
+      triggerMessageId: '5',
+      companion: false,
+    },
+  });
+  const tgHeld = await tgConn.callTool('send_text', { text: 'blocked' });
+  assert.equal(tgHeld.isError, true);
+  assert.equal(tgHeld.body.errorCode, 'NO_ACTIVE_TELEGRAM_SCOPE');
+  assert.equal(fakeTg.calls.length, 0);
+  releaseTg();
+
   holdReason = null;
   hostTools.imChannelCaller!.captureHostBoundary().assertCurrent();
 });

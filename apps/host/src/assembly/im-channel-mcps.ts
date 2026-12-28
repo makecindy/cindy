@@ -191,7 +191,6 @@ export function createHostImChannelMcpProviders(ports: HostImChannelMcpPorts): {
             const { messageId } = await access.im.sendText(peerId, text, {
               assertCurrent: access.assertCurrent,
             });
-            access.assertCurrent();
             return { ok: true, messageId };
           } catch (error) {
             if (error instanceof HostImCallerError) {
@@ -245,7 +244,6 @@ export function createHostImChannelMcpProviders(ports: HostImChannelMcpPorts): {
               assertCurrent: access.assertCurrent,
               expectedFileIdentity,
             });
-            access.assertCurrent();
             if (!result.ok) {
               wechatLogger.warn(
                 'sendFile failed target=...%s reason=%s',

@@ -4321,6 +4321,20 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
     await expect(
       im.sendMedia('111', { kind: 'document', absPath: path.join(tmpDir, 'missing.bin') }),
     ).rejects.toThrow('NOT_FOUND');
+
+    const postSendFile = path.join(tmpDir, 'post-send.png');
+    fs.writeFileSync(postSendFile, 'png-bytes');
+    const callsBeforePostHold = api.calls.length;
+    const assertAfterSend = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => {
+      throw new Error('HOST_HOLD');
+    });
+    const delivered = await im.sendMedia('111', {
+      kind: 'photo',
+      absPath: postSendFile,
+      assertCurrent: assertAfterSend,
+    });
+    expect(delivered.messageId).toBeTruthy();
+    expect(api.calls.length).toBe(callsBeforePostHold + 1);
   });
 
   it('downloadFile: getFile + 直链下载落盘, 同名自动加序号, 超限拒绝', async () => {
@@ -4362,6 +4376,31 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
         im.downloadFile('f1', racedDest, 'escape.txt', { allowedRootDir: workRoot }),
       ).rejects.toThrow('PERMISSION_DENIED');
       expect(fs.readdirSync(outside)).toEqual([]);
+
+      const swapRoot = path.join(tmpDir, 'swap-root');
+      const swapOutside = path.join(tmpDir, 'swap-outside');
+      const swapBackup = path.join(tmpDir, 'swap-backup');
+      fs.mkdirSync(swapRoot, { recursive: true });
+      fs.mkdirSync(swapOutside, { recursive: true });
+      const victimFile = path.join(swapOutside, 'victim.txt');
+      fs.writeFileSync(victimFile, 'keep-me');
+      const swapDest = path.join(swapRoot, 'telegram-downloads');
+      vi.stubGlobal('fetch', async () => new Response(Buffer.from('payload')));
+      let guardCalls = 0;
+      await expect(
+        im.downloadFile('f1', swapDest, 'victim.txt', {
+          allowedRootDir: swapRoot,
+          assertCurrent: () => {
+            guardCalls += 1;
+            if (guardCalls === 5) {
+              fs.renameSync(swapDest, swapBackup);
+              fs.symlinkSync(swapOutside, swapDest, process.platform === 'win32' ? 'junction' : 'dir');
+              throw new Error('HOST_HOLD');
+            }
+          },
+        }),
+      ).rejects.toThrow('HOST_HOLD');
+      expect(fs.readFileSync(victimFile, 'utf8')).toBe('keep-me');
     } finally {
       vi.unstubAllGlobals();
     }

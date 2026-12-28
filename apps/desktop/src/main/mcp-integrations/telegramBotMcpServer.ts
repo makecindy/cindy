@@ -71,6 +71,15 @@ function denied(error: string) {
   return result({ ok: false, errorCode: 'PERMISSION_DENIED', error }, true);
 }
 
+function stillCurrent(assertCurrent: () => void): boolean {
+  try {
+    assertCurrent();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function failure(err: unknown, method: string) {
   if (err instanceof TelegramApiError) {
     return result(
@@ -315,8 +324,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           ...(disable_notification ? { disable_notification: true } : {}),
           ...reply,
         });
-        assertCurrent();
-        echoOutbound(scope, text, sent);
+        if (stillCurrent(assertCurrent)) echoOutbound(scope, text, sent);
         return result(sentPayload(scope, sent));
       } catch (err) {
         return failure(err, 'sendMessage');
@@ -428,7 +436,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           ...(caption ? { caption } : {}),
           ...(reply_to_message_id ? { replyToMessageId: reply_to_message_id } : {}),
         });
-        assertCurrent();
         return result({ ok: true, messageId: sent.messageId, kind, ...(absPath ? { file: path.basename(absPath) } : {}) });
       } catch (err) {
         return failure(err, TELEGRAM_OUTBOUND_MEDIA[kind as keyof typeof TELEGRAM_OUTBOUND_MEDIA]?.method ?? 'sendMedia');
@@ -462,8 +469,9 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           ...(correct_option_id !== undefined ? { correct_option_id } : {}),
           ...reply,
         });
-        assertCurrent();
-        echoOutbound(scope, `[投票] ${question}\n${options.map((o) => `• ${o}`).join('\n')}`, sent);
+        if (stillCurrent(assertCurrent)) {
+          echoOutbound(scope, `[投票] ${question}\n${options.map((o) => `• ${o}`).join('\n')}`, sent);
+        }
         return result(sentPayload(scope, sent));
       } catch (err) {
         return failure(err, 'sendPoll');
@@ -491,7 +499,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           reaction: value ? [{ type: 'emoji', emoji: value }] : [],
           ...(is_big ? { is_big: true } : {}),
         });
-        assertCurrent();
         return result({ ok: true, message_id: target, emoji: value || null });
       } catch (err) {
         return failure(err, 'setMessageReaction');
@@ -549,7 +556,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           assertCurrent,
           allowedRootDir: workDirReal,
         });
-        assertCurrent();
         return result({ ok: true, absPath: saved.absPath, fileName: saved.fileName, size: saved.size });
       } catch (err) {
         return failure(err, 'getFile');
@@ -595,7 +601,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           message_id: target,
           ...(!unpin && disable_notification ? { disable_notification: true } : {}),
         });
-        assertCurrent();
         return result({ ok: true, message_id: target, pinned: !unpin });
       } catch (err) {
         return failure(err, method);
@@ -618,7 +623,6 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       if (target === null) return result({ ok: false, errorCode: 'INVALID_MESSAGE_ID' }, true);
       try {
         await apiOf(scope, assertCurrent).call('deleteMessage', { chat_id: scope.chatId, message_id: target });
-        assertCurrent();
         return result({ ok: true, message_id: target, deleted: true });
       } catch (err) {
         return failure(err, 'deleteMessage');
@@ -651,7 +655,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
           return denied(`${key} 只能是当前对话(${scope.chatId}); 要操作别的 chat 请在私聊里由绑定用户发起。`);
         }
       }
-      if (scope.threadId && !ownerDm && /^(send|copy|forward)[A-Z]/.test(method)) {
+      if (scope.threadId && !scope.requesterIsOwner && /^(send|copy|forward)[A-Z]/.test(method)) {
         if (input.message_thread_id !== undefined && String(input.message_thread_id) !== scope.threadId) {
           return denied(`message_thread_id 只能是当前话题(${scope.threadId})。`);
         }
@@ -660,15 +664,18 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       if (input.chat_id === undefined && method !== 'getMe' && !/^(get|set|delete)My[A-Z]/.test(method)) {
         const target = scope.im.resolveSendTarget(scope.laneUserId);
         input.chat_id = target.chat_id;
-        if (target.message_thread_id !== undefined && /^(send|copy|forward)[A-Z]/.test(method)) {
+        if (
+          target.message_thread_id !== undefined
+          && input.message_thread_id === undefined
+          && /^(send|copy|forward)[A-Z]/.test(method)
+        ) {
           input.message_thread_id = target.message_thread_id;
         }
       }
       try {
         const api = apiOf(scope, assertCurrent);
         const value = await api.call<unknown>(method, input);
-        assertCurrent();
-        if (/^(send|copy|forward)[A-Z]/.test(method) && String(input.chat_id) === scope.chatId) {
+        if (stillCurrent(assertCurrent) && /^(send|copy|forward)[A-Z]/.test(method) && String(input.chat_id) === scope.chatId) {
           const text = typeof input.text === 'string' ? input.text : typeof input.caption === 'string' ? input.caption : `[${method}]`;
           if (Array.isArray(value)) {
             for (const item of value) echoOutbound(scope, text, item);

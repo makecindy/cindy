@@ -20,8 +20,7 @@ let latestGraph: ReturnType<typeof createHostAgentGraph> | null = null;
 let probeServer: http.Server | null = null;
 
 function ensureProbeServer(): void {
-  if (probeServer || !process.env.CINDY_TEST_IM_MCP_PROBE_FILE) return;
-  const probeFile = process.env.CINDY_TEST_IM_MCP_PROBE_FILE;
+  if (probeServer || process.env.CINDY_TEST_IM_MCP_PROBE !== '1') return;
   probeServer = http.createServer((req, res) => {
     if (req.method !== 'POST' || req.url !== '/run') {
       res.writeHead(404).end();
@@ -44,7 +43,7 @@ function ensureProbeServer(): void {
   probeServer.listen(0, '127.0.0.1', () => {
     const addr = probeServer?.address();
     if (addr && typeof addr === 'object') {
-      void fs.writeFile(probeFile, JSON.stringify({ port: addr.port }), 'utf8');
+      process.send?.({ type: 'cindy-im-mcp-probe-ready', port: addr.port });
     }
   });
   probeServer.unref();

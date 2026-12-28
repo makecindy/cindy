@@ -25,18 +25,6 @@ const probeLoader = fileURLToPath(
   new URL('../test-support/real-host-im-mcp-probe-loader.ts', import.meta.url),
 );
 
-async function waitForFile(filePath: string, timeoutMs = 30_000): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (fs.existsSync(filePath)) {
-      const content = fs.readFileSync(filePath, 'utf8').trim();
-      if (content) return content;
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`Timed out waiting for ${filePath}`);
-}
-
 test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy_telegram_bot, exposes wechat toolset, and executes tool list/call against fake channels', { timeout: 240_000 }, async (context) => {
   const t = lifoCleanup(context);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-im-mcps-')));
@@ -46,12 +34,11 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   await prepareLocalProfileSession(profileDir);
 
-  const probeFile = path.join(root, 'im-mcp-probe.json');
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
   const env = buildIsolatedHostEnv(profileDir, {
     CINDY_HOST_WINDOW_IPC: '1',
-    CINDY_TEST_IM_MCP_PROBE_FILE: probeFile,
+    CINDY_TEST_IM_MCP_PROBE: '1',
   });
 
   const child = spawn(
@@ -69,27 +56,31 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   let logs = '';
   child.stdout?.on('data', (chunk) => { logs = (logs + chunk.toString('utf8')).slice(-8000); });
   child.stderr?.on('data', (chunk) => { logs = (logs + chunk.toString('utf8')).slice(-8000); });
+  let resolveProbePort: ((port: number) => void) | null = null;
+  const probePortPromise = new Promise<number>((resolve) => { resolveProbePort = resolve; });
   child.on('message', (packet: unknown) => {
-    if (
-      packet
-      && typeof packet === 'object'
-      && (packet as { type?: string }).type === 'cindy-window-ready-v1'
-      && typeof (packet as { instanceId?: string }).instanceId === 'string'
-    ) {
+    if (!packet || typeof packet !== 'object') return;
+    const msg = packet as { type?: string; instanceId?: string; port?: number };
+    if (msg.type === 'cindy-window-ready-v1' && typeof msg.instanceId === 'string') {
       child.send?.({
         type: 'cindy-window-key-v1',
-        instanceId: (packet as { instanceId: string }).instanceId,
+        instanceId: msg.instanceId,
         spki,
       });
+    } else if (msg.type === 'cindy-im-mcp-probe-ready' && typeof msg.port === 'number') {
+      resolveProbePort?.(msg.port);
     }
   });
   const exited = once(child, 'exit');
   exited.catch(() => undefined);
   t.after(async () => {
-    if (child.exitCode === null) {
-      await requestHostStop(profileDir).catch(() => {});
-      await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
-      if (child.exitCode === null) child.kill('SIGKILL');
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        await requestHostStop(profileDir);
+      } catch {
+        child.kill('SIGTERM');
+      }
+      await exited;
     }
   });
 
@@ -150,7 +141,7 @@ test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy
   assert.ok(wechatEntry, JSON.stringify(pluginsList.body.result));
   assert.equal(wechatEntry.available, true, JSON.stringify(wechatEntry));
 
-  const { port } = JSON.parse(await waitForFile(probeFile)) as { port: number };
+  const port = await probePortPromise;
   const probeRes = await fetch(`http://127.0.0.1:${port}/run`, { method: 'POST' });
   const probe = (await probeRes.json()) as {
     ok: boolean;

@@ -310,8 +310,12 @@ function ensureSafeDownloadDir(
   if (allowedRootDir) {
     const rootReal = fs.realpathSync(allowedRootDir);
     const resolvedDest = path.resolve(destDir);
-    const rel = path.relative(rootReal, resolvedDest);
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    const withinRel = (base: string): string | null => {
+      const r = path.relative(base, resolvedDest);
+      return r === '..' || r.startsWith(`..${path.sep}`) || path.isAbsolute(r) ? null : r;
+    };
+    const rel = withinRel(rootReal) ?? withinRel(path.resolve(allowedRootDir));
+    if (rel === null) {
       throw new Error('PERMISSION_DENIED');
     }
     let current = rootReal;
@@ -1546,8 +1550,15 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         ...(caption && captionAllowed ? { caption } : {}),
       });
     }
-    input.assertCurrent?.();
-    this.recordOwnEcho(userId, caption, sent, [echoName]);
+    let canEcho = true;
+    if (input.assertCurrent) {
+      try {
+        input.assertCurrent();
+      } catch {
+        canEcho = false;
+      }
+    }
+    if (canEcho) this.recordOwnEcho(userId, caption, sent, [echoName]);
     return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
   }
 
@@ -1603,16 +1614,19 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       }
     }
     if (fd === null) throw new Error('DOWNLOAD_FAILED');
+    let unlinkSafe = true;
+    let openedStat: fs.BigIntStats | null = null;
     try {
+      openedStat = fs.fstatSync(fd, { bigint: true });
       const postDir = fs.lstatSync(safeDir.dirPath, { bigint: true });
-      const fdStat = fs.fstatSync(fd, { bigint: true });
       if (
         postDir.isSymbolicLink()
         || !postDir.isDirectory()
         || postDir.dev !== safeDir.dev
         || postDir.ino !== safeDir.ino
-        || !fdStat.isFile()
+        || !openedStat.isFile()
       ) {
+        unlinkSafe = false;
         throw new Error('PERMISSION_DENIED');
       }
       opts?.assertCurrent?.();
@@ -1620,7 +1634,23 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     } catch (err) {
       try { fs.closeSync(fd); } catch {}
       fd = null;
-      try { fs.unlinkSync(candidate); } catch {}
+      if (unlinkSafe && openedStat) {
+        try {
+          const cleanupDir = fs.lstatSync(safeDir.dirPath, { bigint: true });
+          const cleanupCand = fs.lstatSync(candidate, { bigint: true });
+          if (
+            !cleanupDir.isSymbolicLink()
+            && cleanupDir.isDirectory()
+            && cleanupDir.dev === safeDir.dev
+            && cleanupDir.ino === safeDir.ino
+            && !cleanupCand.isSymbolicLink()
+            && cleanupCand.dev === openedStat.dev
+            && cleanupCand.ino === openedStat.ino
+          ) {
+            fs.unlinkSync(candidate);
+          }
+        } catch {}
+      }
       throw err;
     }
     fs.closeSync(fd);
