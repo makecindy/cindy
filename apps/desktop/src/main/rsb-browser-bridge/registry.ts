@@ -25,6 +25,7 @@ export interface TabRegistryOptions {
 
 export type PinChangeListener = (tabId: string, pinned: boolean) => void;
 export type AutomationFeedbackListener = (event: RsbBrowserAutomationFeedbackEvent) => void;
+export type AutomationControlLease = (() => void) & { isActive?: () => boolean };
 
 export class TabRegistry {
   private readonly previewOpeners = new WeakMap<WebContents, TabRecord>();
@@ -249,7 +250,7 @@ export class TabRegistry {
     return true;
   }
 
-  acquireAutomationControlLease(tabId: string): () => void {
+  acquireAutomationControlLease(tabId: string): AutomationControlLease {
     const token = Symbol(tabId);
     const leases = this.automationControlLeases.get(tabId) ?? new Set<symbol>();
     leases.add(token);
@@ -259,7 +260,7 @@ export class TabRegistry {
       this.fireAutomationFeedback({ kind: 'control-state', tabId, active: true });
     }
     let active = true;
-    return () => {
+    const release: AutomationControlLease = () => {
       if (!active) return;
       active = false;
       const current = this.automationControlLeases.get(tabId);
@@ -271,6 +272,8 @@ export class TabRegistry {
         this.fireAutomationFeedback({ kind: 'control-state', tabId, active: false });
       }
     };
+    release.isActive = () => active && (this.automationControlLeases.get(tabId)?.has(token) ?? false);
+    return release;
   }
 
   emitAutomationCursor(tabId: string, cursor: RsbBrowserAutomationCursorEvent): void {

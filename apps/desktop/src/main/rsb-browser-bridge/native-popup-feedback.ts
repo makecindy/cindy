@@ -11,9 +11,13 @@ export interface NativePopupFeedbackTarget {
   feedbackCursor: RsbBrowserAutomationCursorEvent | null;
   feedbackCssKey: string | null;
   feedbackGeneration: number;
+  feedbackSuspendCount: number;
 }
 
+export const NATIVE_POPUP_CURSOR_IDLE_MS = 2_400;
+
 const OVERLAY_ROOT_ID = '__cindy-rsb-agent-feedback__';
+const SUSPEND_EXEC_TIMEOUT_MS = 250;
 
 const NATIVE_POPUP_FEEDBACK_CSS = `
 #${OVERLAY_ROOT_ID} {
@@ -157,6 +161,11 @@ const NATIVE_POPUP_FEEDBACK_CSS = `
     forced-color-adjust: none !important;
   }
 }
+@media print {
+  #${OVERLAY_ROOT_ID} {
+    display: none !important;
+  }
+}
 `;
 
 function readValidZoomFactor(target: unknown): number | null {
@@ -206,6 +215,7 @@ function buildMountScript(cursor: RsbBrowserAutomationCursorEvent | null): strin
       root.appendChild(glow);
       host.appendChild(root);
     }
+    root.style.removeProperty('display');
     const existingLayer = root.querySelector('.__cindy-rsb-agent-cursor-layer__');
     if (!cfg.cursor) {
       if (existingLayer) existingLayer.remove();
@@ -264,6 +274,33 @@ function buildMountScript(cursor: RsbBrowserAutomationCursorEvent | null): strin
   })()`;
 }
 
+function buildHideScript(): string {
+  const id = JSON.stringify(OVERLAY_ROOT_ID);
+  return `new Promise((resolve) => {
+    const root = document.getElementById(${id});
+    if (!root) {
+      resolve(false);
+      return;
+    }
+    root.style.setProperty('display', 'none', 'important');
+    if (typeof requestAnimationFrame === 'function') {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve(true);
+      };
+      const fallback = setTimeout(done, 32);
+      requestAnimationFrame(() => {
+        clearTimeout(fallback);
+        done();
+      });
+      return;
+    }
+    resolve(true);
+  })`;
+}
+
 function buildClearCursorScript(): string {
   const id = JSON.stringify(OVERLAY_ROOT_ID);
   return `(() => {
@@ -291,6 +328,25 @@ function safeExecuteScript(wc: WebContents, script: string): void {
   }
 }
 
+async function safeExecuteScriptBounded(wc: WebContents, script: string): Promise<void> {
+  if (wc.isDestroyed()) return;
+  const exec = (wc as unknown as { executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown> }).executeJavaScript;
+  if (typeof exec !== 'function') return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.resolve(exec.call(wc, script, false)).catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SUSPEND_EXEC_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 function safeRemoveCss(wc: WebContents, key: string): void {
   if (wc.isDestroyed()) return;
   const remove = (wc as unknown as { removeInsertedCSS?: (cssKey: string) => Promise<void> }).removeInsertedCSS;
@@ -302,10 +358,36 @@ function safeRemoveCss(wc: WebContents, key: string): void {
 }
 
 const cssInsertInFlight = new WeakMap<NativePopupFeedbackTarget, number>();
+const cursorIdleTimers = new WeakMap<NativePopupFeedbackTarget, ReturnType<typeof setTimeout>>();
+
+function clearCursorIdleTimer(record: NativePopupFeedbackTarget): void {
+  const existing = cursorIdleTimers.get(record);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    cursorIdleTimers.delete(record);
+  }
+}
+
+export function scheduleNativePopupCursorIdleClear(record: NativePopupFeedbackTarget): void {
+  clearCursorIdleTimer(record);
+  const timer = setTimeout(() => {
+    cursorIdleTimers.delete(record);
+    clearNativePopupFeedbackCursor(record);
+  }, NATIVE_POPUP_CURSOR_IDLE_MS);
+  (timer as { unref?: () => void }).unref?.();
+  cursorIdleTimers.set(record, timer);
+}
 
 export function applyNativePopupFeedback(record: NativePopupFeedbackTarget): void {
   const wc = record.webContents;
-  if (!record.feedbackControlled || record.crash !== null || wc.isDestroyed()) return;
+  if (
+    !record.feedbackControlled
+    || record.feedbackSuspendCount > 0
+    || record.crash !== null
+    || wc.isDestroyed()
+  ) {
+    return;
+  }
   const generation = record.feedbackGeneration;
   if (record.feedbackCssKey === null && cssInsertInFlight.get(record) !== generation) {
     const insert = (wc as unknown as { insertCSS?: (css: string) => Promise<string> }).insertCSS;
@@ -350,21 +432,30 @@ export function applyNativePopupFeedback(record: NativePopupFeedbackTarget): voi
   safeExecuteScript(wc, buildMountScript(scaledCursor));
 }
 
-export function resetNativePopupFeedbackCssKey(record: NativePopupFeedbackTarget): void {
+export function resetNativePopupFeedbackForNavigation(record: NativePopupFeedbackTarget): void {
+  clearCursorIdleTimer(record);
   record.feedbackGeneration += 1;
+  record.feedbackCursor = null;
   record.feedbackCssKey = null;
   cssInsertInFlight.delete(record);
 }
 
 export function clearNativePopupFeedbackCursor(record: NativePopupFeedbackTarget): void {
+  clearCursorIdleTimer(record);
   record.feedbackCursor = null;
-  if (!record.feedbackControlled || record.crash !== null || record.webContents.isDestroyed()) {
+  if (
+    !record.feedbackControlled
+    || record.feedbackSuspendCount > 0
+    || record.crash !== null
+    || record.webContents.isDestroyed()
+  ) {
     return;
   }
   safeExecuteScript(record.webContents, buildClearCursorScript());
 }
 
 export function clearNativePopupFeedback(record: NativePopupFeedbackTarget): void {
+  clearCursorIdleTimer(record);
   record.feedbackGeneration += 1;
   record.feedbackControlled = false;
   record.feedbackCursor = null;
@@ -375,5 +466,24 @@ export function clearNativePopupFeedback(record: NativePopupFeedbackTarget): voi
   safeExecuteScript(record.webContents, buildRemoveScript());
   if (cssKey) {
     safeRemoveCss(record.webContents, cssKey);
+  }
+}
+
+export async function suspendNativePopupFeedback(record: NativePopupFeedbackTarget): Promise<void> {
+  record.feedbackSuspendCount += 1;
+  if (
+    record.feedbackSuspendCount === 1
+    && record.feedbackControlled
+    && record.crash === null
+    && !record.webContents.isDestroyed()
+  ) {
+    await safeExecuteScriptBounded(record.webContents, buildHideScript());
+  }
+}
+
+export function resumeNativePopupFeedback(record: NativePopupFeedbackTarget): void {
+  record.feedbackSuspendCount = Math.max(0, record.feedbackSuspendCount - 1);
+  if (record.feedbackSuspendCount === 0) {
+    applyNativePopupFeedback(record);
   }
 }

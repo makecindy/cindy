@@ -59,7 +59,9 @@ import {
   hasActiveRsbNativePopupSurfaces,
   isRsbNativePopupWebContentsId,
   registerRsbNativePopupSurfaceIpc,
+  withRsbNativePopupFeedbackSuspended,
 } from '../native-popup-surfaces';
+import { NATIVE_POPUP_CURSOR_IDLE_MS } from '../native-popup-feedback';
 
 function makeContents(id: number) {
   const contents = new EventEmitter() as EventEmitter & {
@@ -442,6 +444,7 @@ describe('main-owned RSB native popup surfaces', () => {
     }
     expect(popup.insertCSS).toHaveBeenCalledTimes(1);
     expect(popup.insertCSS.mock.calls[0][0]).toContain('__cindy-rsb-agent-feedback__');
+    expect(popup.insertCSS.mock.calls[0][0]).toContain('@media print');
     expect(popup.executeJavaScript).toHaveBeenCalledTimes(1);
 
     for (const listener of feedbackListeners) {
@@ -461,10 +464,22 @@ describe('main-owned RSB native popup surfaces', () => {
     await Promise.resolve();
     await Promise.resolve();
 
+    let hiddenBeforeCapture = false;
+    await withRsbNativePopupFeedbackSuspended(42, async () => {
+      const hideScript = popup.executeJavaScript.mock.calls.at(-1)?.[0] as string;
+      hiddenBeforeCapture = hideScript.includes("setProperty('display', 'none', 'important')");
+      return 'captured';
+    });
+    expect(hiddenBeforeCapture).toBe(true);
+    const restoredScript = popup.executeJavaScript.mock.calls.at(-1)?.[0] as string;
+    expect(restoredScript).toContain('"x":300');
+
     popup.emit('did-start-navigation', {}, 'https://accounts.example.test/next', false, true);
     popup.emit('dom-ready');
     expect(popup.insertCSS).toHaveBeenCalledTimes(2);
     const navCssResolve = resolveCss!;
+    const navReinjectScript = popup.executeJavaScript.mock.calls.at(-1)?.[0] as string;
+    expect(navReinjectScript).toContain('"cursor":null');
 
     for (const listener of feedbackListeners) {
       listener({ kind: 'cursor-clear', tabId: 'tab-popup' });
@@ -480,5 +495,46 @@ describe('main-owned RSB native popup surfaces', () => {
     await Promise.resolve();
     expect(popup.removeInsertedCSS).toHaveBeenCalledWith('css-key-stale');
     expect(popup.executeJavaScript.mock.calls.at(-1)?.[0]).toContain('root.remove()');
+  });
+
+  it('auto-clears native popup cursor after idle timeout while keeping glow active', async () => {
+    vi.useFakeTimers();
+    const feedbackListeners = new Set<(event: unknown) => void>();
+    const feedbackRegistry = {
+      ...registry,
+      isAutomationControlled: vi.fn(() => true),
+      onAutomationFeedback: vi.fn((listener: (event: unknown) => void) => {
+        feedbackListeners.add(listener);
+        return () => feedbackListeners.delete(listener);
+      }),
+    };
+    registerRsbNativePopupSurfaceIpc(feedbackRegistry as never);
+
+    const host = makeContents(1);
+    const popup = makeContents(43) as ReturnType<typeof makeContents> & {
+      insertCSS: ReturnType<typeof vi.fn>;
+      removeInsertedCSS: ReturnType<typeof vi.fn>;
+      executeJavaScript: ReturnType<typeof vi.fn>;
+    };
+    popup.insertCSS = vi.fn(async () => 'css-idle');
+    popup.removeInsertedCSS = vi.fn(async () => undefined);
+    popup.executeJavaScript = vi.fn(async () => undefined);
+
+    electronMocks.windows.set(host, makeWindow());
+    const surfaceId = createRsbNativePopupSurface(host as never, popup as never)!;
+    const claim = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!;
+    await claim({ sender: host }, { surfaceId, sessionId: 'session-a', tabId: 'tab-idle' });
+
+    for (const listener of feedbackListeners) {
+      listener({
+        kind: 'cursor',
+        tabId: 'tab-idle',
+        cursor: { x: 40, y: 60, action: 'click', pressed: false, seq: 1 },
+      });
+    }
+    vi.advanceTimersByTime(NATIVE_POPUP_CURSOR_IDLE_MS);
+
+    expect(popup.executeJavaScript.mock.calls.at(-1)?.[0]).toContain('__cindy-rsb-agent-cursor-layer__');
+    expect(popup.removeInsertedCSS).not.toHaveBeenCalled();
   });
 });

@@ -18,7 +18,10 @@ vi.mock('../../browser-recipes/writer.desktop.js', () => ({ writeUserRecipe: vi.
 vi.mock('../../browser-recipes/experience.js', () => ({ browserExperienceStore: () => ({}) }));
 vi.mock('../browser-backend/rsb-webview-backend.js', () => ({ RsbWebviewBackend: vi.fn() }));
 vi.mock('../../rsb-browser-bridge/index.js', () => ({ getRsbBrowserBridge: vi.fn() }));
-vi.mock('../../rsb-browser-bridge/native-popup-surfaces.js', () => ({ getRsbNativePopupOwnerWebContents: vi.fn(() => null) }));
+vi.mock('../../rsb-browser-bridge/native-popup-surfaces.js', () => ({
+  getRsbNativePopupOwnerWebContents: vi.fn(() => null),
+  withRsbNativePopupFeedbackSuspended: vi.fn((_id: number, fn: () => unknown) => fn()),
+}));
 
 async function loadDesktop() {
   // reset-modules: Each scenario starts a new desktop process; quitting is irreversible.

@@ -3525,4 +3525,82 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
 
     await backend.dispose();
   });
+
+  it('reacquires automation control lease after registry release and suspends native feedback on capture/pdf', async () => {
+    const wc1 = withDestroyedLifecycle(fakeWc({ url: 'https://first.test' }));
+    const wc2 = withDestroyedLifecycle(fakeWc({ url: 'https://reattached.test' }));
+    Object.assign(wc1, { id: 301 });
+    Object.assign(wc2, { id: 302 });
+    const wcById = new Map<number, WebContents>([
+      [301, wc1 as unknown as WebContents],
+      [302, wc2 as unknown as WebContents],
+    ]);
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => wcById.get(id) ?? null,
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 301 });
+
+    const suspendedIds: number[] = [];
+    const events: unknown[] = [];
+    realRegistry.onAutomationFeedback((event) => events.push(event));
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      withNativePopupFeedbackSuspended: async (webContentsId, body) => {
+        suspendedIds.push(webContentsId);
+        return body();
+      },
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const firstShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+    } as never);
+    expect(firstShot.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+    expect(suspendedIds).toEqual([301]);
+
+    realRegistry.release('t1');
+    expect(realRegistry.isAutomationControlled('t1')).toBe(false);
+    realRegistry.report({ sessionId: 's1', tabId: 't1', webContentsId: 302 });
+
+    const secondShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+    } as never);
+    expect(secondShot.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t1')).toBe(true);
+    expect(suspendedIds).toEqual([301, 302]);
+
+    const pdfRes = await backend.call({
+      action: 'pdf',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+    } as never);
+    expect(pdfRes.ok).toBe(true);
+    expect(suspendedIds).toEqual([301, 302, 302]);
+
+    await backend.call({
+      action: 'act',
+      __mcpSessionId: 's1',
+      targetId: 't1',
+      request: { kind: 'clickCoords', x: 32, y: 48 },
+    } as never);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        kind: 'cursor',
+        tabId: 't1',
+        cursor: expect.objectContaining({ x: 32, y: 48, action: 'click', pressed: true }),
+      }),
+    );
+
+    await backend.dispose();
+  });
 });

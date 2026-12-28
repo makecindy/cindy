@@ -268,3 +268,28 @@ for (const frozen of [false, true]) for (const probe of [false, true]) {
     assert.equal(dispatched, 0);
   });
 }
+
+test('embedded backend forwards clearSessionMarks on closeSession when attached and skips when detached', async t => {
+  const gate = createPlatformClientHandoff({ assertCurrent() {} });
+  t.after(() => gate.close());
+  const ops = [];
+  const identity = { id: 'executor', pid: 42 };
+  gate.attach({ ...identity, canDetach: async () => true, resume: async () => true,
+    call: async op => { ops.push(op); return { ok: true, tabs: [] }; } });
+  const f = await fixture(t, 'rsb-webview', gate);
+  const client = await f.client('task-marks');
+  assert.equal((await tabs(client)).isError, false);
+  await f.tools.closeSession('task-marks');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(
+    ops.filter(op => op.method === 'browser.clearSessionMarks'),
+    [{ method: 'browser.clearSessionMarks', sessionId: 'task-marks' }],
+  );
+
+  await gate.prepare(identity);
+  gate.detach(identity);
+  await f.tools.closeSession('task-detached');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(gate.status().waiting, 0);
+  assert.equal(ops.filter(op => op.method === 'browser.clearSessionMarks').length, 1);
+});

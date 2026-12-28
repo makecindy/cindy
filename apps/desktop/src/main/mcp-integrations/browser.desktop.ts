@@ -10,7 +10,10 @@ import { browserExperienceStore } from '../browser-recipes/experience.js';
 import * as writer from '../browser-recipes/writer.desktop.js';
 import { RsbWebviewBackend } from './browser-backend/rsb-webview-backend.js';
 import { getRsbBrowserBridge } from '../rsb-browser-bridge/index.js';
-import { getRsbNativePopupOwnerWebContents } from '../rsb-browser-bridge/native-popup-surfaces.js';
+import {
+  getRsbNativePopupOwnerWebContents,
+  withRsbNativePopupFeedbackSuspended,
+} from '../rsb-browser-bridge/native-popup-surfaces.js';
 import { getActiveRsbSessionId, setActiveRsbSessionId } from '../rsb-browser-bridge/active-session.js';
 import type { AdditionalListHost } from '../rsb-browser-bridge/renderer-bridge.js';
 import type { RsbBrowserBridgeTabOp } from '../../shared/rsbBrowserBridge.js';
@@ -29,12 +32,23 @@ export function setMainWindowAccessorForBackend(accessor: typeof mainWindowAcces
 export function setAdditionalListHostsAccessorForBackend(accessor: typeof additionalListHostsAccessor) { additionalListHostsAccessor = accessor; }
 export function setEnsureHostForBackend(impl: typeof ensureHost) { ensureHost = impl; }
 export function setIsDetachedForBackend(impl: typeof isDetached) { isDetached = impl; }
+const liveEmbeddedBackends = new Set<RsbWebviewBackend>();
 export function createDesktopEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>) {
-  return new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
+  const backend = new RsbWebviewBackend({ registry: getRsbBrowserBridge(),
     getActiveSessionId: () => getActiveRsbSessionId(), artifactRoot: () => nodePath.join(app.getPath('temp'), 'cindy-browser-artifacts'),
     getNativePopupOwnerWebContents: getRsbNativePopupOwnerWebContents,
+    withNativePopupFeedbackSuspended: withRsbNativePopupFeedbackSuspended,
     readClipboardText: () => clipboard.readText(),
     resolveUploadRoots, bridge: { getHostWebContents: op => mainWindowAccessor(op), getAdditionalListHostsForSession: id => additionalListHostsAccessor(id), ensureHost: id => ensureHost(id), isDetached: () => isDetached(), logger }, logger });
+  liveEmbeddedBackends.add(backend);
+  if (typeof backend?.dispose === 'function') {
+    const dispose = backend.dispose.bind(backend);
+    backend.dispose = () => {
+      liveEmbeddedBackends.delete(backend);
+      return dispose();
+    };
+  }
+  return backend;
 }
 const createDesktopRuntime = () => createBrowserRuntime({ tempDir: () => app.getPath('temp'), deviceName: () => deviceName(), settings,
   recipes: { ...loader, ...writer }, secretIo: genericOAuthSecretIo,
@@ -63,7 +77,12 @@ export const setUserBrowserPageControlProvider: DesktopRuntime['setUserBrowserPa
   runtime?.setUserBrowserPageControlProvider(...args);
 };
 export const clearUserBrowserMarksForSession: DesktopRuntime['clearUserBrowserMarksForSession'] = id => runtime?.clearUserBrowserMarksForSession(id);
-export const clearEmbeddedBrowserMarksForSession: DesktopRuntime['clearEmbeddedBrowserMarksForSession'] = id => runtime?.clearEmbeddedBrowserMarksForSession(id);
+export const clearEmbeddedBrowserMarksForSession: DesktopRuntime['clearEmbeddedBrowserMarksForSession'] = id => {
+  runtime?.clearEmbeddedBrowserMarksForSession(id);
+  for (const backend of [...liveEmbeddedBackends]) {
+    backend?.clearSessionMarks?.(id);
+  }
+};
 export const disposeBrowserRuntime = () => {
   disposed = true;
   return runtime?.disposeBrowserRuntime() ?? Promise.resolve();

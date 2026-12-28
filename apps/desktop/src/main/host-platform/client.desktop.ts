@@ -254,6 +254,9 @@ export function connectHostPlatformClient(
           return true;
         case 'browser.probe':
           await browser.probeControl(op.probe); return true;
+        case 'browser.clearSessionMarks':
+          if (typeof op.sessionId !== 'string' || !op.sessionId) throw Error('PLATFORM_OPERATION_INVALID');
+          browser.clearSessionMarks(op.sessionId); return true;
         default: throw Error('PLATFORM_OPERATION_INVALID');
       }
     };

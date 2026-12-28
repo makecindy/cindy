@@ -49,6 +49,7 @@ export interface RegisterRsbBrowserBridgeOptions {
   registry: TabRegistry;
   getHostWebContents: () => WebContents | null;
   getNativePopupOwnerWebContents?: (webContentsId: number) => WebContents | null;
+  withNativePopupFeedbackSuspended?: <T>(webContentsId: number, body: () => Promise<T>) => Promise<T>;
   captureTimeoutMs?: number;
   logger: IpcLogger;
 }
@@ -62,7 +63,13 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
   }
   registered = true;
 
-  const { registry, getHostWebContents, getNativePopupOwnerWebContents, logger } = opts;
+  const {
+    registry,
+    getHostWebContents,
+    getNativePopupOwnerWebContents,
+    withNativePopupFeedbackSuspended,
+    logger,
+  } = opts;
 
   const resolveOwner = (target: WebContents): WebContents | null => {
     const webviewHost = (
@@ -179,9 +186,13 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
 
     let image: Electron.NativeImage;
     try {
+      const capture = () => target.capturePage();
       image = await runWebContentsOpWithGuard(
         target,
-        () => target.capturePage(),
+        () =>
+          withNativePopupFeedbackSuspended
+            ? withNativePopupFeedbackSuspended(target.id, capture)
+            : capture(),
         {
           label: 'capturePage',
           timeoutMs: opts.captureTimeoutMs ?? RSB_CAPTURE_PAGE_TIMEOUT_MS,
@@ -333,11 +344,28 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
         })
       : () => undefined;
 
+  const unsubscribeReport =
+    typeof registry.onReport === 'function'
+      ? registry.onReport((record) => {
+          if (!registry.isAutomationControlled?.(record.tabId)) return;
+          const target = registry.getWebContentsByTabId(record.tabId);
+          const owner = target ? resolveOwner(target) : null;
+          if (!owner || owner.isDestroyed()) return;
+          lastFeedbackOwner.set(record.tabId, owner);
+          owner.send(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+            kind: 'control-state',
+            tabId: record.tabId,
+            active: true,
+          });
+        })
+      : () => undefined;
+
   logger.info('RSB browser bridge IPC handlers registered');
 
   return () => {
     unsubscribe();
     unsubscribeFeedback();
+    unsubscribeReport();
     lastFeedbackOwner.clear();
     watchdog.stop();
   };

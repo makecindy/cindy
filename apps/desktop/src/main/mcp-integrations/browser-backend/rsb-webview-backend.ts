@@ -10,7 +10,10 @@ import {
   sanitizeLogicalBrowserTab,
   type RsbBrowserLogicalTab,
 } from '../../../shared/rsbBrowserBridge.js';
-import type { TabRegistry } from '../../rsb-browser-bridge/registry.js';
+import type {
+  AutomationControlLease,
+  TabRegistry,
+} from '../../rsb-browser-bridge/registry.js';
 import { dispatchTabOp } from '../../rsb-browser-bridge/renderer-bridge.js';
 import type { RendererBridgeOptions } from '../../rsb-browser-bridge/renderer-bridge.js';
 import { runWebContentsOpWithGuard } from '../../rsb-browser-bridge/webContentsGuard.js';
@@ -56,6 +59,7 @@ export interface RsbWebviewBackendOptions {
   pdfTimeoutMs?: number;
   controlIdleMs?: number;
   getNativePopupOwnerWebContents?: (webContentsId: number) => WebContents | null;
+  withNativePopupFeedbackSuspended?: <T>(webContentsId: number, body: () => Promise<T>) => Promise<T>;
   platform?: NodeJS.Platform;
   readClipboardText?: () => string;
 }
@@ -168,7 +172,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   private readonly controlledTabBySession = new Map<string, string>();
   private readonly inFlightControlByTab = new Map<string, number>();
   private readonly idleClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly tabControlLeases = new Map<string, () => void>();
+  private readonly tabControlLeases = new Map<string, AutomationControlLease>();
   private controlGeneration = 0;
   private cursorSeq = 0;
   private readonly lifecycleAbort = new AbortController();
@@ -804,7 +808,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     return this.withControlledTabPin(req, tabId, async () => {
       const image = await runWebContentsOpWithGuard(
         resolved.wc,
-        () => resolved.wc.capturePage(),
+        () => this.withFeedbackSuspended(resolved.wc.id, () => resolved.wc.capturePage()),
         {
           label: 'capturePage',
           timeoutMs,
@@ -835,7 +839,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     return this.withControlledTabPin(req, tabId, async () => {
       const pdf = await runWebContentsOpWithGuard(
         resolved.wc,
-        () => resolved.wc.printToPDF({}),
+        () => this.withFeedbackSuspended(resolved.wc.id, () => resolved.wc.printToPDF({})),
         {
           label: 'printToPDF',
           timeoutMs,
@@ -1328,19 +1332,36 @@ export class RsbWebviewBackend implements BrowserBackend {
     return this.opts.getNativePopupOwnerWebContents?.(wc.id) ?? null;
   }
 
+  private withFeedbackSuspended<T>(webContentsId: number, body: () => Promise<T>): Promise<T> {
+    if (typeof this.opts.withNativePopupFeedbackSuspended === 'function') {
+      return this.opts.withNativePopupFeedbackSuspended(webContentsId, body);
+    }
+    return body();
+  }
+
   private ensureTabRegistryControl(tabId: string): void {
-    if (this.disposing || this.tabControlLeases.has(tabId)) return;
+    if (this.disposing) return;
+    const existing = this.tabControlLeases.get(tabId);
+    if (existing) {
+      const stillValid =
+        typeof existing.isActive === 'function'
+          ? existing.isActive()
+          : (this.opts.registry.isAutomationControlled?.(tabId) ?? true);
+      if (stillValid) return;
+      this.tabControlLeases.delete(tabId);
+    }
     if (typeof this.opts.registry.acquireAutomationControlLease === 'function') {
       this.tabControlLeases.set(tabId, this.opts.registry.acquireAutomationControlLease(tabId));
       return;
     }
     this.opts.registry.setAutomationControl?.(tabId, true);
     let active = true;
-    this.tabControlLeases.set(tabId, () => {
+    const release: AutomationControlLease = () => {
       if (!active) return;
       active = false;
       this.opts.registry.setAutomationControl?.(tabId, false);
-    });
+    };
+    this.tabControlLeases.set(tabId, release);
   }
 
   private releaseTabRegistryControl(tabId: string): void {
@@ -1487,7 +1508,9 @@ export class RsbWebviewBackend implements BrowserBackend {
   }
 
   private emitTabCursor(tabId: string, signal: RsbAutomationCursorSignal): void {
-    if (this.disposing || !this.tabControlLeases.has(tabId)) return;
+    if (this.disposing) return;
+    const lease = this.tabControlLeases.get(tabId);
+    if (!lease || lease.isActive?.() === false) return;
     this.opts.registry.emitAutomationCursor?.(tabId, {
       ...signal,
       seq: (this.cursorSeq += 1),

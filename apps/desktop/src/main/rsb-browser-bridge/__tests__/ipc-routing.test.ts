@@ -233,4 +233,30 @@ describe('RSB browser bridge ownership routing', () => {
     });
     vi.mocked(webContents.fromId).mockReset();
   });
+
+  it('replays active control-state when a previously controlled tab reports its guest later', () => {
+    const owner = { id: 8, send: vi.fn(), isDestroyed: () => false };
+    const mockGuest = { ...fakeGuest(8), hostWebContents: owner, once: vi.fn() };
+    vi.mocked(webContents.fromId).mockReturnValue(mockGuest as unknown as WebContents);
+    const registry = new TabRegistry({
+      lookupWebContents: webContents.fromId,
+      logger: { info: vi.fn(), warn: vi.fn() },
+    });
+    register(registry);
+
+    registry.acquireAutomationControlLease('tab-restored');
+    expect(owner.send).not.toHaveBeenCalled();
+
+    handler(RSB_BROWSER_BRIDGE_REPORT_CHANNEL)(
+      { sender: owner },
+      { sessionId: 's1', tabId: 'tab-restored', webContentsId: 108 },
+    );
+
+    expect(owner.send).toHaveBeenCalledWith(RSB_BROWSER_BRIDGE_AUTOMATION_FEEDBACK_CHANNEL, {
+      kind: 'control-state',
+      tabId: 'tab-restored',
+      active: true,
+    });
+    vi.mocked(webContents.fromId).mockReset();
+  });
 });
