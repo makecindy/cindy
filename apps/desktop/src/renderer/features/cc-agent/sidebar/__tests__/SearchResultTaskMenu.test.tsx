@@ -61,7 +61,7 @@ vi.mock('@/lib/conversationSearchService', () => ({
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     i18n: { language: 'en' },
-    t: (key: string) => key.split('.').at(-1) ?? key,
+    t: (key: string) => key === 'chat.sideChat.title' ? 'sideChat' : (key.split('.').at(-1) ?? key),
   }),
 }));
 
@@ -288,6 +288,7 @@ describe('SearchResultTaskMenu', () => {
       'title',
       'moveToProject',
       'exportShare',
+      'sideChat',
       'openInNewWindowopenInNewWindowShortcutMac',
       'archived',
       'delete',
@@ -526,6 +527,7 @@ describe('SearchResultTaskMenu', () => {
       'rename',
       'muteNotifications',
       'moveToProject',
+      'sideChat',
       'openInNewWindow',
       'archived',
       'delete',

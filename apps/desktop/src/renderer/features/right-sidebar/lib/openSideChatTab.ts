@@ -1,5 +1,4 @@
 import { makerApiForSticky } from '@/lib/makerTransport';
-import { getBotProfiles } from '@/features/bots/botStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -41,6 +40,12 @@ import { getActiveGlobalTabId, isSidebarSessionActive, requestRevealSessionTab, 
 import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
+import {
+  canOpenSideChat,
+  sideChatRestoreUnavailableKey,
+  sideChatUnavailableKey,
+  type SideChatUnavailableKey,
+} from './sideChatEligibility';
 import {
   buildPreviewSideChatSession,
   cancelPendingSideChat,
@@ -209,58 +214,12 @@ export function retryPendingSideChatCreation(parentSessionId: string, tabId: str
   return true;
 }
 
-export type SideChatUnavailableKey =
-  | 'chat.sideChat.sharedTaskUnavailable'
-  | 'chat.sideChat.mainTaskOnly'
-  | 'chat.sideChat.archivedTask'
-  | 'chat.sideChat.failed';
-
-type SideChatSource = Partial<Pick<Session, 'source' | 'status' | 'companion' | 'deviceLinkDeviceId'>>;
-
-function sideChatShapeUnavailableKey(
-  session: SideChatSource | null | undefined,
-  deviceId?: string | null,
-): SideChatUnavailableKey | null {
-  if (isSharedTaskPeer(deviceId ?? '') || isSharedTaskPeer(session?.deviceLinkDeviceId ?? '')) {
-    return 'chat.sideChat.sharedTaskUnavailable';
-  }
-  if (!session) return 'chat.sideChat.failed';
-  if (session.source === 'side-chat' || session.source === 'review'
-    || (session.source === 'bot' && (session.companion?.role !== 'canonical' || session.companion.channel))) {
-    return 'chat.sideChat.mainTaskOnly';
-  }
-  return null;
-}
-
-export function sideChatRestoreUnavailableKey(
-  session: SideChatSource | null | undefined,
-  deviceId?: string | null,
-): SideChatUnavailableKey | null {
-  const shapeKey = sideChatShapeUnavailableKey(session, deviceId);
-  if (shapeKey) return shapeKey;
-  if (session!.status === 'archived') return 'chat.sideChat.archivedTask';
-  return session!.status === 'active' ? null : 'chat.sideChat.failed';
-}
-
-export function sideChatUnavailableKey(
-  session: SideChatSource | null | undefined,
-  deviceId?: string | null,
-): SideChatUnavailableKey | null {
-  const shapeKey = sideChatShapeUnavailableKey(session, deviceId);
-  if (shapeKey) return shapeKey;
-  if (session!.source === 'bot' && !deviceId && !session!.deviceLinkDeviceId) {
-    const profile = getBotProfiles().find(bot => bot.id === session!.companion!.id);
-    if (profile && (profile.status !== 'active' || Boolean(profile.hiddenAt))) {
-      return 'chat.sideChat.mainTaskOnly';
-    }
-  }
-  if (session!.status === 'archived') return 'chat.sideChat.archivedTask';
-  return session!.status === 'active' ? null : 'chat.sideChat.failed';
-}
-
-export function canOpenSideChat(session: SideChatSource | null | undefined): boolean {
-  return sideChatUnavailableKey(session) === null;
-}
+export {
+  canOpenSideChat,
+  sideChatRestoreUnavailableKey,
+  sideChatUnavailableKey,
+  type SideChatUnavailableKey,
+};
 
 export function restoreSideChatTabs(sessionId: string, isActive: () => boolean = () => true): Promise<void> {
   const deviceId = getStickySessionDeviceId(sessionId) ?? null;
@@ -430,12 +389,23 @@ export async function reopenLinkedSideChat(
 
 export async function openSideChatTab(
   sessionId: string,
-  options: { prompt?: string; attachments?: AttachedFile[]; quote?: string; placement?: SideChatTabPlacement } = {},
+  options: {
+    prompt?: string;
+    attachments?: AttachedFile[];
+    quote?: string;
+    placement?: SideChatTabPlacement;
+    deviceId?: string | null;
+  } = {},
 ): Promise<boolean> {
-  const deviceId = getStickySessionDeviceId(sessionId) ?? null;
+  const deviceId = options.deviceId !== undefined
+    ? options.deviceId
+    : (getStickySessionDeviceId(sessionId) ?? null);
   if (isSharedTaskPeer(deviceId ?? '')) {
     toast.info(i18n.t('chat.sideChat.sharedTaskUnavailable'));
     return false;
+  }
+  if (deviceId) {
+    remoteProjectsStore.pinSessionOrigin(deviceId, sessionId);
   }
   const parentSession = resolveLocalParentSession(sessionId, deviceId);
   if (parentSession) {

@@ -1002,4 +1002,17 @@ describe('side chat task entry', () => {
     expect(getActiveGlobalTabId()).toBeNull();
     expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
   });
+
+  it('pins explicit remote device origin before creating a side chat from an unvisited task menu', async () => {
+    mocks.device = null;
+    expect(await openSideChatTab('remote-parent', { deviceId: 'dev-remote' })).toBe(true);
+    expect(mocks.pin).toHaveBeenCalledWith('dev-remote', 'remote-parent');
+    expect(mocks.add).toHaveBeenCalledWith(
+      'remote-parent',
+      'side-chat',
+      { sessionId: null, deviceId: 'dev-remote' },
+      expect.any(Object),
+    );
+    expect(mocks.reveal).toHaveBeenCalledWith('open', { sessionId: 'remote-parent', userInitiated: true });
+  });
 });
