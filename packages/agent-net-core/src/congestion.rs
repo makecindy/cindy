@@ -1389,6 +1389,7 @@ impl Bbr {
         self.mode = Mode::ProbeBw;
         let calm_rounds = self.round_loss_ppm.iter().all(|&loss| loss < SKIP_CALM_MAX_LOSS_PPM);
         self.cycle_index = if self.small_window() && self.window_limited && calm_rounds { 2 } else { 1 };
+        self.probe_base_bw = 0;
         if PROBE_CYCLE[self.cycle_index] < 1000 {
             self.start_calm_watch();
         } else {
@@ -1553,5 +1554,19 @@ mod tests {
         assert_eq!(bbr.cycle_index, PROBE_VERDICT_PHASE);
         assert_eq!(bbr.probe_streak, 0);
         assert!(!bbr.calm_watch);
+    }
+
+    #[test]
+    fn entering_probe_bw_without_a_probe_never_credits_a_paid_probe() {
+        let mut bbr = probing_bbr();
+        bbr.probe_base_bw = 5_000_000;
+        bbr.btl_bw = 9_000_000;
+        bbr.enter_probe_bw(1_000);
+        assert_eq!(bbr.probe_base_bw, 0);
+        bbr.cycle_index = PROBE_VERDICT_PHASE - 1;
+        bbr.queued_probes = 0;
+        bbr.probe_streak = 0;
+        bbr.advance_cycle(2_000, true);
+        assert_eq!((bbr.cycle_index, bbr.probe_streak), (PROBE_VERDICT_PHASE, 0));
     }
 }

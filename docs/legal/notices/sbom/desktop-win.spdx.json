@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-win",
-  "documentNamespace": "https://cindy.app/spdx/desktop-win/b649f48c3b99808818a0395ecaf536d305faa168028d005f51b74e47efaafb10",
+  "documentNamespace": "https://cindy.app/spdx/desktop-win/42648e184494477710bf14f08e1aad25479624f071a0dfc70fc860406671986f",
   "creationInfo": {
     "created": "2026-12-26T15:43:57Z",
     "creators": [
@@ -53,8 +53,8 @@
     },
     {
       "name": "Cindy agent-net WebAssembly core",
-      "SPDXID": "SPDXRef-Package-d37113971e59c9c3",
-      "versionInfo": "sha256:7730f63bbdbd3f60503fad8a1e0b62a836fa80104ef104b5128f61cc257da8d9",
+      "SPDXID": "SPDXRef-Package-47b40d3c58d11567",
+      "versionInfo": "sha256:e8997e2d977de0c23e925b65d08644528933a295ef768be2060d5ef50443c8fb",
       "downloadLocation": "https://github.com/makecindy/cindy/tree/main/packages/agent-net-core",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
@@ -21335,7 +21335,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-d37113971e59c9c3"
+      "relatedSpdxElement": "SPDXRef-Package-47b40d3c58d11567"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
