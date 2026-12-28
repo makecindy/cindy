@@ -2130,6 +2130,18 @@ export class AgentIslandService {
     return true;
   }
 
+  showsRestoredAwaiting(sessionId: string, phase: unknown): boolean {
+    return this.restoredAwaitingQuestions.has(sessionId) && phase !== 'running' && phase !== 'needs-interaction';
+  }
+
+  private withRestoredAwaiting(list: readonly AgentIslandSessionActivity[]): AgentIslandSessionActivity[] {
+    return list.map((activity) => {
+      if (!this.showsRestoredAwaiting(activity.sessionId, activity.phase)) return activity;
+      const { completionToken: _completionToken, ...rest } = activity;
+      return { ...rest, phase: 'needs-interaction', attention: true };
+    });
+  }
+
   listRestoredAwaitingQuestions(): string[] {
     return this.restoredAwaitingRows(Date.now()).map(({ sessionId }) => sessionId);
   }
@@ -2316,7 +2328,7 @@ export class AgentIslandService {
   replaySessionActivity(emit?: (payload: SessionActivityPayload) => void, sessionId?: string): void {
     this.ensureManualUnreadHydrated();
     this.sessionActivityRelay.replay(
-      this.silencedRelayHolds.apply(this.buildSessionActivityPayload()),
+      this.withRestoredAwaiting(this.silencedRelayHolds.apply(this.buildSessionActivityPayload())),
       emit,
       sessionId,
     );
@@ -2919,7 +2931,7 @@ export class AgentIslandService {
 
   private emitSessionActivityToRenderer(): void {
     const payload = this.buildSessionActivityPayload();
-    this.sessionActivityRelay.publish(this.silencedRelayHolds.apply(payload));
+    this.sessionActivityRelay.publish(this.withRestoredAwaiting(this.silencedRelayHolds.apply(payload)));
     this.emitSessionActivityTransitions(payload, Date.now());
     this.notifySessionActivityConsumer(this.buildProcessLocalActivityPayload(payload));
     const windows = BrowserWindow.getAllWindows().filter(

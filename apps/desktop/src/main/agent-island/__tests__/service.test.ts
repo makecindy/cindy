@@ -10865,6 +10865,124 @@ describe('async questions handed off across a restart', () => {
     expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
   });
 
+  describe('what the phone is told about a task that still has restored cards', () => {
+    const twoCards: QuestionSource = () => [{ sessionId: 's1', minutes: 120, questions: [card('q1'), card('q2')] }];
+    const lastPush = () => mocks.tapWindowBroadcast.mock.calls
+      .filter(([channel, payload]) => channel === SESSION_ACTIVITY_CHANNEL && (payload as { sessionId?: string }).sessionId === 's1')
+      .map(([, payload]) => payload as { phase: string; attention: boolean; completionToken?: string }).at(-1);
+    const answer = (service: AgentIslandService, requestId: string) => {
+      const clientId = followUp(requestId);
+      service.claimRestoredQuestionFollowUp('s1', clientId, () => false, true);
+      service.noteUserInput('s1', clientId);
+      service.noteInputAccepted('s1', clientId);
+    };
+    const pushedAfterReplay = (service: AgentIslandService) => {
+      const replayed: Array<{ phase: string; attention: boolean }> = [];
+      service.replaySessionActivity((payload) => { replayed.push(payload as never); }, 's1');
+      return replayed.at(-1);
+    };
+
+    it('shows the run while it runs and goes back to waiting once the turn for one answered card ends', async () => {
+      const service = await restart(await quitAsking({ source: twoCards }));
+      answer(service, 'q1');
+      expect(cardIds(service)).toEqual(['card-q2']);
+      service.handleUserPrompt(meta, followUp('q1'));
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'running' }), { timeout: 3_000 });
+      service.handleAgentEvent(meta, textEvent('Week 12 it is.', true));
+      service.handleAgentEvent(meta, doneEvent());
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true }), { timeout: 3_000 });
+      expect(lastPush()?.completionToken).toBeUndefined();
+      expect(pushedAfterReplay(service)).toMatchObject({ phase: 'needs-interaction', attention: true });
+    });
+
+    it('tells the phone the task is completed only once the last restored card is answered', async () => {
+      const service = await restart(await quitAsking({ source: twoCards }));
+      answer(service, 'q1');
+      service.handleUserPrompt(meta, followUp('q1'));
+      service.handleAgentEvent(meta, doneEvent());
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction' }), { timeout: 3_000 });
+      answer(service, 'q2');
+      expect(cardIds(service)).toEqual([]);
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'completed' }), { timeout: 3_000 });
+      expect(pushedAfterReplay(service)).toMatchObject({ phase: 'completed' });
+    });
+
+    async function endTurnLeavingOneCard(sounds?: { native: ReturnType<typeof vi.fn>; helper: ReturnType<typeof vi.fn> }) {
+      const service = await restart(await quitAsking({ source: twoCards }), sounds);
+      answer(service, 'q1');
+      service.handleUserPrompt(meta, followUp('q1'));
+      service.handleAgentEvent(meta, textEvent('Week 12 it is.', true));
+      service.handleAgentEvent(meta, doneEvent());
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true }), { timeout: 3_000 });
+      return service;
+    }
+
+    it('answers the last card of a task already read without a new unread dot, sound or notification', async () => {
+      const sounds = { native: vi.fn(() => true), helper: vi.fn() };
+      const service = await endTurnLeavingOneCard(sounds);
+      service.handleSessionAttentionCleared('s1', 'explicit');
+      sounds.native.mockClear();
+      sounds.helper.mockClear();
+      const pushesBefore = mocks.tapWindowBroadcast.mock.calls.length;
+      answer(service, 'q2');
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'completed', attention: false }), { timeout: 3_000 });
+      expect(mocks.tapWindowBroadcast.mock.calls.slice(pushesBefore).every(([channel]) => channel === SESSION_ACTIVITY_CHANNEL)).toBe(true);
+      expect(sounds.native).not.toHaveBeenCalled();
+      expect(sounds.helper).not.toHaveBeenCalled();
+      expect(service.getForegroundTaskActivity()).toMatchObject({ waitingCount: 0, unreadCount: 0 });
+    });
+
+    it('keeps the unread result of the turn once the cards are answered without the task being read', async () => {
+      const service = await endTurnLeavingOneCard();
+      answer(service, 'q2');
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'completed', attention: true }), { timeout: 3_000 });
+      expect(lastPush()?.completionToken).toEqual(expect.any(String));
+      expect(service.getForegroundTaskActivity()).toMatchObject({ waitingCount: 0, unreadCount: 1 });
+    });
+
+    it.each(['dismissed', 'own message'] as const)('settles the phone on the real state once the cards are %s', async (how) => {
+      const service = await endTurnLeavingOneCard();
+      if (how === 'dismissed') {
+        expect(service.dismissRestoredQuestions('s1', service.listRestoredQuestions('s1')!.batch)).toBe(true);
+      } else {
+        service.noteUserInput('s1', 'user-typed');
+        service.noteInputAccepted('s1', 'user-typed');
+      }
+      expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'completed', attention: true }), { timeout: 3_000 });
+      expect(pushedAfterReplay(service)).toMatchObject({ phase: 'completed', attention: true });
+    });
+
+    it('settles the phone on the real state once the remaining card expires', async () => {
+      const dir = await quitAsking({ source: () => [{ sessionId: 's1', minutes: 1, questions: [card('q1'), card('q2')] }] });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const service = await restart(dir);
+        answer(service, 'q1');
+        service.handleUserPrompt(meta, followUp('q1'));
+        service.handleAgentEvent(meta, doneEvent());
+        vi.advanceTimersByTime(2_000);
+        expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true });
+        vi.advanceTimersByTime(61_000);
+        expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+        expect(lastPush()).toMatchObject({ phase: 'completed', attention: true });
+        expect(pushedAfterReplay(service)).toMatchObject({ phase: 'completed', attention: true });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the waiting state after an automatic run ends on a task with restored cards', async () => {
+      const service = await restart(await quitAsking({ source: twoCards }));
+      const origin = { kind: 'scheduler', scheduleId: 'daily', runId: 'auto-1' } as unknown as AgentEvent['turnOrigin'];
+      service.handleUserPrompt(meta, 'daily check', { origin });
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'running' }), { timeout: 3_000 });
+      service.handleAgentEvent(meta, { ...doneEvent(), turnOrigin: origin });
+      await vi.waitFor(() => expect(lastPush()).toMatchObject({ phase: 'needs-interaction', attention: true }), { timeout: 3_000 });
+      expect(cardIds(service)).toEqual(['card-q1', 'card-q2']);
+    });
+  });
+
   it('changes nothing when no question was restored', async () => {
     const service = await restart(await quitAsking({ asking: false }));
     const changed = vi.fn();

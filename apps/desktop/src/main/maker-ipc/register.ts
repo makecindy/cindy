@@ -29244,7 +29244,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (row.activityPhase !== 'needs-interaction') continue;
         const current = sessionsList[index];
-        if (!current || current.activityPhase === 'needs-interaction') continue;
+        if (!current || !activityService?.showsRestoredAwaiting(row.sessionId, current.activityPhase)) continue;
         const { activityCompletionToken: _completionToken, ...existing } = current;
         sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
       }
