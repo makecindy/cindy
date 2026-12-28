@@ -1885,15 +1885,17 @@ function restoreShellReadingNewlines(value: string): string {
 function readNestedShellText(command: string): string {
   const source = normalizeDollarQuotes(command);
   const spans = /\\[\s\S]|\$\$|\$?'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?/g;
+  const rewrite = (text: string): string => text.replace(spans, (span) => (span.startsWith('"')
+    ? span.replace(/\\(?:\n|([$`"\\]))/g, (_escape, char?: string) => (char ? `"'${char}'"` : ''))
+    : span));
   let out = '';
   let cursor = 0;
   for (const { text } of splitExecutableSegments(source)) {
     const start = source.indexOf(text, cursor);
-    out += source.slice(cursor, start) + (runsNestedShell(tokenize(text))
-      ? text.replace(spans, (span) => (span.startsWith('"')
-        ? span.replace(/\\(?:\n|([$`"\\]))/g, (_escape, char?: string) => (char ? `"'${char}'"` : ''))
-        : span))
-      : text);
+    const tokens = tokenize(text);
+    const rewritten = runsNestedShell(tokens) && programName(tokens[0] ?? '') !== 'find'
+      ? rewrite(text) : text;
+    out += source.slice(cursor, start) + rewritten;
     cursor = start + text.length;
   }
   return out + source.slice(cursor);
@@ -5030,7 +5032,9 @@ function shellReadingReadsDotenv(
       addNestedPayload(rawTokens.slice(1).join(' '));
     }
     if (executableName(rawTokens[0] ?? '') === 'find') {
-      for (const { argv } of findExecCommands(rawTokens)) addNestedPayload(shellQuoteArgvForReview(argv));
+      for (const { argv } of findExecCommands(rawTokens)) {
+        if (runsNestedShell(argv)) addNestedPayload(shellQuoteArgvForReview(argv));
+      }
     }
     const hasGitInvocationText = /\bgit(?:\.exe)?(?:-credential[\w-]*)?\b/i.test(segment);
     const hasNestedGitInvocation = [...nestedCredentialPayloads]
@@ -6132,9 +6136,21 @@ function xargsUnreadableTextMayExecute(tokens: readonly string[]): boolean {
 function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
   const program = tokens[0] ?? '';
   if (hasUndecodedText(program)) return true;
-  if (programName(program) === 'xargs') return xargsUnreadableTextMayExecute(tokens);
-  if (!DELETE_COMMANDS.has(programName(program))) return false;
-  if (programName(program) !== 'find') return tokens.some(hasUndecodedText);
+  const bin = programName(program);
+  if (bin === 'rm') {
+    let optionsEnded = false;
+    for (const token of tokens.slice(1)) {
+      if (!optionsEnded && token === '--') {
+        optionsEnded = true;
+        continue;
+      }
+      if (!optionsEnded && hasUndecodedText(token)) return true;
+    }
+    return false;
+  }
+  if (bin === 'xargs') return xargsUnreadableTextMayExecute(tokens);
+  if (!DELETE_COMMANDS.has(bin)) return false;
+  if (bin !== 'find') return tokens.some(hasUndecodedText);
   for (let index = 1; index < tokens.length; index += 1) {
     if (hasUndecodedText(tokens[index] ?? '')
       && !FIND_PATTERN_FLAGS.has((tokens[index - 1] ?? '').toLowerCase())) return true;

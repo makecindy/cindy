@@ -207,6 +207,29 @@ describe('shell quoted text', () => {
     expect(classifyShellCommand(command, roots)).toBe('prompt');
   });
 
+  it('does not upgrade a non-recursive rm target after --', () => {
+    const command = S`rm -- $'file\x20name'`;
+    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })).toBeNull();
+    expect(classifyShellCommand(command, roots)).not.toBe('prompt-each-time');
+  });
+
+  it.each([
+    S`rm $'\x2dr' -- file`,
+    S`rm $'\x2drecursive' file`,
+  ])('keeps an unreadable recursive rm option protected in %s', (command) => {
+    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })).toBeDefined();
+  });
+
+  it('only expands the find action that really runs a shell', () => {
+    const searchThenShell = S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'true' \;`;
+    const shellReadsCredential = S`find notes.txt -exec grep -e "\\.ssh" {} \; -exec sh -c 'cat .env' \;`;
+    expect(classifyShellCommand(searchThenShell, roots)).toBe('prompt');
+    expect(shellCommandReadsCredentials(shellReadsCredential, roots, {
+      gitContentRead: () => false,
+      gitConfigRead: () => false,
+    })).toBe(true);
+  });
+
   it.each([
     S`find . -exec sh -c 'rm -rf ~' \;`,
     S`find . -exec env bash -c 'rm -rf ~' \;`,
