@@ -1688,6 +1688,7 @@ describe('gitExec dubious-ownership safe.directory', () => {
   });
 
   it('completes ownership repair and retry within the shared deadline', async () => {
+    setPlatform('linux');
     const { calls, cbs } = installSequenceMock();
     mocks.withCrossProcessLock.mockImplementation(async (_lp, _opts, task) => {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1755,6 +1756,7 @@ describe('gitExec dubious-ownership safe.directory', () => {
   });
 
   it('首次 dubious ownership → 幂等加入 safe.directory 后重试一次', async () => {
+    setPlatform('linux');
     const { calls, cbs } = installSequenceMock();
 
     const p = gitExec(['status'], '/repo');
@@ -1778,6 +1780,7 @@ describe('gitExec dubious-ownership safe.directory', () => {
   });
 
   it('路径已在 safe.directory 中 → 不重复 --add, 直接重试原命令', async () => {
+    setPlatform('linux');
     const { calls, cbs } = installSequenceMock();
 
     const p = gitExec(['status'], '/repo');
@@ -1792,6 +1795,21 @@ describe('gitExec dubious-ownership safe.directory', () => {
     cbs[2](null, 'ok', '');
     await expect(p).resolves.toEqual({ stdout: 'ok', stderr: '' });
     expect(calls.some((a) => a.includes('--add'))).toBe(false);
+  });
+
+  it('trusts exactly the reported network share on Windows', async () => {
+    setPlatform('win32');
+    const { calls, cbs } = installSequenceMock();
+    const pending = gitExec(['status'], '//server/share/repo');
+    cbs[0](new Error('boom'), '', "fatal: detected dubious ownership in repository at '//server/share/repo'");
+    await flushDeep();
+    cbs[1](null, '//server/share\n%(prefix)///server/share/other\n', '');
+    await flushDeep();
+    expect(calls[2]).toEqual(['config', '--global', '--add', 'safe.directory', '%(prefix)///server/share/repo']);
+    cbs[2](null, '', '');
+    await flushDeep();
+    cbs[3](null, 'ok', '');
+    await expect(pending).resolves.toEqual({ stdout: 'ok', stderr: '' });
   });
 
   it('--get-all 读取失败(非「键不存在」) → 不 --add, 原错误上抛', async () => {

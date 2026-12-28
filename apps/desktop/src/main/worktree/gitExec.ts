@@ -808,7 +808,7 @@ async function readGlobalSafeDirectories(opts?: SafeDirectoryGitOpts): Promise<s
   }
 }
 
-export async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
+async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeDirectoryGitOpts): Promise<void> {
   const configArgs = ['config', '--global', 'safe.directory'];
   const remaining = remainingDeadlineMs(opts?.deadlineAtMs, configArgs);
   await withCrossProcessLock(
@@ -825,6 +825,34 @@ export async function ensureGlobalSafeDirectory(targetPath: string, opts?: SafeD
       await execFileOnce(['config', '--global', '--add', 'safe.directory', normalized], undefined, opts);
     },
   );
+}
+
+const confirmationRequired = new Set<string>();
+
+function repositoryKey(repository: string): string {
+  const spelling = normalizeSafeDirectorySpelling(repository);
+  return process.platform === 'win32' ? spelling.toLowerCase() : spelling;
+}
+
+export function requireRepositoryConfirmation(repository: string): void {
+  confirmationRequired.add(repositoryKey(repository));
+}
+
+export async function saveConfirmedRepository(repository: string, opts?: SafeDirectoryGitOpts): Promise<void> {
+  await ensureGlobalSafeDirectory(repository, opts);
+  confirmationRequired.delete(repositoryKey(repository));
+}
+
+export async function canTrustWithoutConfirmation(repository: string, opts?: SafeDirectoryGitOpts): Promise<boolean> {
+  if (confirmationRequired.has(repositoryKey(repository))) return false;
+  return isManagedWorktreeOfTrustedRepository(repository, async (repo) => {
+    try {
+      return (await execFileOnce(['rev-parse', '--git-common-dir'], repo, opts)).stdout;
+    } catch (cause) {
+      if (cause instanceof GitExecError && cause.exitCode !== null) return null;
+      throw cause;
+    }
+  });
 }
 
 export async function gitExec(
@@ -887,16 +915,8 @@ export async function gitExec(
         timeoutMs: opts?.timeoutMs, deadlineAtMs: opts?.deadlineAtMs, signal: opts?.signal,
         avoidMacGitInstallPrompt: opts?.avoidMacGitInstallPrompt,
       };
-      const readCommonDir = async (repo: string) => {
-        try {
-          return (await execFileOnce(['rev-parse', '--git-common-dir'], repo, repairOptions)).stdout;
-        } catch (cause) {
-          if (cause instanceof GitExecError && cause.exitCode !== null) return null;
-          throw cause;
-        }
-      };
       try {
-        if (await isManagedWorktreeOfTrustedRepository(dubiousPath, readCommonDir)) {
+        if (await canTrustWithoutConfirmation(dubiousPath, repairOptions)) {
           await ensureGlobalSafeDirectory(dubiousPath, repairOptions);
           return await execute();
         }

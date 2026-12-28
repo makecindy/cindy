@@ -143,6 +143,34 @@ describe('worktrees that Cindy manages', () => {
     expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
   });
 
+  it('are not asked about when they can already be trusted automatically', async () => {
+    const repo = createRepository('repo');
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'calm-lake'));
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    await expect(resolveRepositoryTrust(worktree)).resolves.toEqual({ status: 'settled' });
+    await expect(detectCwd(worktree)).resolves.toMatchObject({ isGitRepo: true, currentBranch: 'calm-lake' });
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+  });
+
+  it('stay untrusted after the user was asked, until the user agrees', async () => {
+    const repo = createRepository('repo');
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'quiet-hill'));
+    actAsAnotherAccount();
+    const asked = await resolveRepositoryTrust(worktree);
+    if (asked.status !== 'confirm') throw new Error('Expected a confirmation');
+
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    await expect(detectCwd(worktree)).resolves.toMatchObject({ isGitRepo: false, dubiousOwnership: true });
+    await expect(gitExec(['status', '--porcelain'], worktree)).rejects.toMatchObject({ exitCode: 128 });
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+
+    await expect(resolveRepositoryTrust(worktree)).resolves.toEqual(asked);
+    await expect(resolveRepositoryTrust(worktree, asked.repository)).resolves.toEqual({ status: 'trusted' });
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+  });
+
   it('are left alone outside the managed folder or when they belong to another repository', async () => {
     const repo = createRepository('repo');
     const other = createRepository('other');

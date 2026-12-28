@@ -293,7 +293,7 @@ test('Host treats a repository of another account as an ordinary folder and neve
   await drizzle(db).insert(recentWorkdirs).values({ path: otherRepo, lastUsedAt: 1 });
   const globalConfig = path.join(root, 'global.gitconfig');
   fs.writeFileSync(globalConfig, '');
-  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
+  const overrides = { GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1', GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' };
   for (const [name, value] of Object.entries(overrides)) {
     const previous = process.env[name];
     process.env[name] = value;

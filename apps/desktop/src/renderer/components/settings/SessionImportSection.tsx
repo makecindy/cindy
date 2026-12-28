@@ -21,7 +21,7 @@ import {
   X,
 } from 'lucide-react';
 
-import { askRepositoryTrust } from '@/lib/repositoryTrust';
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { emitRefresh } from '@/lib/sessionsBus';
@@ -859,6 +859,7 @@ function ImportJobPanel({
   const finished = items.filter((it) => it.status !== 'queued' && it.status !== 'running').length;
   const count = (s: ImportItemView['status']) => items.filter((it) => it.status === s).length;
 
+  const askTrust = useAskRepositoryTrust();
   const relocate = useCallback(async (item: ImportItemView) => {
     if (!item.sessionId) return;
     try {
@@ -866,14 +867,14 @@ function ImportJobPanel({
         ? await window.electronAPI.dialog.showOpenDirectory({ writableGrantScope: item.sessionId })
         : await window.electronAPI.showOpenDirectoryDialog();
       if (!picked?.path || ('canceled' in picked ? picked.canceled : !picked.success)) return;
-      await askRepositoryTrust(picked.path);
+      if (!(await askTrust(picked.path))) return;
       await window.electronAPI.localDb.sessionImport.relocate(item.sessionId, picked.path);
       setRelocated((prev) => new Set(prev).add(item.key));
       emitRefresh();
     } catch {
       toast.error(t('settings.sessionImport.result.relocateFailed'));
     }
-  }, [t]);
+  }, [askTrust, t]);
 
   const row = (it: ImportItemView) => (
     <JobRow

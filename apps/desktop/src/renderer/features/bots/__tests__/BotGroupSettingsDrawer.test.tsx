@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotGroupSummary } from '../../../../shared/botGroupChat';
 import { BotGroupSettingsDrawer } from '../BotGroupSettingsDrawer';
 import { BotsFeatureLayout } from '../BotsFeatureLayout';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { installRepositoryTrustPrompt } from '@/lib/repositoryTrust';
 import { registerBotGroupMemberMention } from '../botGroupTextInput';
 
 const nativeAbortController = transferableAbortController();
@@ -188,6 +190,53 @@ describe('BotGroupSettingsDrawer 分工 settings', () => {
       expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'g1', projectDir: '/Users/me/cindy-site' }),
     );
     expect(mocks.showOpenDirectory).toHaveBeenCalledWith(undefined);
+  });
+
+  describe('when the chosen folder needs a trust decision', () => {
+    const choose = () => fireEvent.click(screen.getByRole('button', { name: /projectDirCh(oose|ange)$/ }));
+    let answer!: (trusted: boolean) => void;
+    const confirmTrust = vi.fn();
+    let uninstall: () => void;
+
+    beforeEach(() => {
+      confirmTrust.mockReset().mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+      uninstall = installRepositoryTrustPrompt({ confirm: confirmTrust, reportFailure: vi.fn() });
+      Object.assign(window.electronAPI, {
+        worktreeRepositoryTrust: vi.fn(async () => ({ status: 'confirm', repository: '/Users/me/cindy-site' })),
+      });
+    });
+    afterEach(() => uninstall());
+
+    it('asks again for the folder that is already selected without saving it again', async () => {
+      mocks.groups = [group({ projectDir: '/Users/me/cindy-site' })];
+      renderDrawer();
+      choose();
+      await waitFor(() => expect(confirmTrust).toHaveBeenCalledExactlyOnceWith('/Users/me/cindy-site'));
+      await act(async () => answer(false));
+      expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+      choose();
+      await waitFor(() => expect(confirmTrust).toHaveBeenCalledTimes(2));
+      await act(async () => answer(false));
+    });
+
+    it.each(['closed settings', 'changed account'] as const)('does not save after the user %s', async (change) => {
+      const view = renderDrawer();
+      choose();
+      await waitFor(() => expect(confirmTrust).toHaveBeenCalledOnce());
+      if (change === 'closed settings') view.unmount();
+      else act(() => setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId));
+      await act(async () => answer(false));
+      expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+    });
+
+    it('saves a new folder after the decision', async () => {
+      renderDrawer();
+      choose();
+      await waitFor(() => expect(confirmTrust).toHaveBeenCalledOnce());
+      expect(mocks.updateBotGroup).not.toHaveBeenCalled();
+      await act(async () => answer(false));
+      expect(mocks.updateBotGroup).toHaveBeenCalledWith({ groupId: 'g1', projectDir: '/Users/me/cindy-site' });
+    });
   });
 
   it('does nothing when the picker is cancelled', async () => {

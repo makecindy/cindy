@@ -4,7 +4,7 @@ import { ArrowLeft, AtSign, Copy, Folder, Plus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { matchPath, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
-import { askRepositoryTrust } from '@/lib/repositoryTrust';
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -286,8 +286,10 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
     setProjectDirError(failure);
   };
 
+  const askTrust = useAskRepositoryTrust();
   const chooseProjectDir = async () => {
     if (busy) return;
+    const owner = getDataOwnerGeneration();
     const dialog = window.electronAPI?.dialog;
     if (typeof dialog?.showOpenDirectory !== 'function') {
       setProjectDirError(t('bots.groupChat.settings.projectDirSaveFailed'));
@@ -304,11 +306,11 @@ function BotGroupSettingsBody({ group, onMentionMember }: { group: BotGroupSumma
       setProjectDirError(t('bots.groupChat.settings.projectDirSaveFailed'));
       return;
     }
-    if (!picked || picked === group.projectDir) {
+    const current = picked !== null && await askTrust(picked) && isDataOwnerGenerationCurrent(owner);
+    if (!picked || !current || picked === group.projectDir) {
       setBusy(null);
       return;
     }
-    await askRepositoryTrust(picked);
     await setProjectDir(picked);
   };
 

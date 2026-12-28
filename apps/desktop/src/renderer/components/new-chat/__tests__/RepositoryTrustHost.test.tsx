@@ -6,6 +6,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }));
 const translate = (key: string) => key;
 
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { FolderPickerPopover } from '../FolderPickerPopover';
 import { RepositoryTrustHost } from '../RepositoryTrustHost';
 
@@ -54,4 +55,12 @@ it('saves the shown repository and then opens the folder when trusted', async ()
   await act(async () => { fireEvent.click(screen.getByText('newChat.repositoryTrust.confirm')); });
   await waitFor(() => expect(onSelect).toHaveBeenCalledOnce());
   expect(invoke).toHaveBeenLastCalledWith({ cwd: '/mnt/shared/app', confirmedRepository: '/mnt/shared' });
+});
+
+it('does not open the folder when the account changed while asking', async () => {
+  const onSelect = await chooseFolder();
+  act(() => setDataOwnerGeneration(getDataOwnerGeneration().dataOwnerId));
+  await act(async () => { fireEvent.click(screen.getByText('newChat.repositoryTrust.decline')); });
+  await act(async () => { await Promise.resolve(); });
+  expect(onSelect).not.toHaveBeenCalled();
 });

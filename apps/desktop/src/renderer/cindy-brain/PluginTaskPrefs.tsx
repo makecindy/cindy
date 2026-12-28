@@ -1,4 +1,4 @@
-import { askRepositoryTrust } from '@/lib/repositoryTrust';
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { ErrorNotice } from '@/components/ui/error-notice';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -228,10 +228,11 @@ export function PluginTaskPrefs({
     ? t('settings.ghosts.detail.errandPrefs.followAuxiliary', { model: auxiliaryModelLabel })
     : t('settings.ghosts.detail.errandPrefs.followAuxiliaryUnset');
 
+  const askTrust = useAskRepositoryTrust();
   const pickWorkingDir = async (): Promise<void> => {
     const result = await window.electronAPI.showOpenDirectoryDialog();
     if (!result.canceled && result.path) {
-      await askRepositoryTrust(result.path);
+      if (!(await askTrust(result.path))) return;
       await save({ ...config, workingDir: result.path });
     }
   };

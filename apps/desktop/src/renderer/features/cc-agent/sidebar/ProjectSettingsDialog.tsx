@@ -808,6 +808,7 @@ export function ProjectSettingsDialog({
                                 setRemoteBrowse('main');
                                 return;
                               }
+                              const epoch = formEpoch.current;
                               try {
                                 const result = await window.electronAPI.dialog.showOpenDirectory({
                                   projectGrantScope,
@@ -817,6 +818,7 @@ export function ProjectSettingsDialog({
                                 if (
                                   result.success &&
                                   result.path &&
+                                  epoch === formEpoch.current &&
                                   isDataOwnerGenerationCurrent(owner)
                                 ) {
                                   if (localImport) setImportParent(result.path);

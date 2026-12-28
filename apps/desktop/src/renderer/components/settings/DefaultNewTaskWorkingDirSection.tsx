@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Folder, RotateCcw } from 'lucide-react';
 
-import { askRepositoryTrust } from '@/lib/repositoryTrust';
+import { useAskRepositoryTrust } from '@/hooks/useAskRepositoryTrust';
 import { Button } from '@/components/ui/button';
 import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { isDataOwnerIdCurrent, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -20,6 +20,7 @@ export function DefaultNewTaskWorkingDirSection({ ownerId }: { ownerId: string |
   const path = useDefaultNewTaskWorkingDir(ownerId);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const askTrust = useAskRepositoryTrust();
 
   const update = async (action: 'choose' | 'clear') => {
     if (!ownerId || pending.current) return;
@@ -34,8 +35,7 @@ export function DefaultNewTaskWorkingDirSection({ ownerId }: { ownerId: string |
       }
       const result = await window.electronAPI.showOpenDirectoryDialog();
       if (result.canceled || !result.path) return;
-      await askRepositoryTrust(result.path);
-      if (!isDataOwnerIdCurrent(owner)) return;
+      if (!(await askTrust(result.path)) || !isDataOwnerIdCurrent(owner)) return;
       setDefaultNewTaskWorkingDir(ownerId, result.path);
     } catch {
       toast.error(t('settings.defaultNewTaskWorkingDir.failed'));
