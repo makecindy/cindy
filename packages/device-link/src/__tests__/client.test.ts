@@ -16138,6 +16138,67 @@ describe('直连优先、中继兜底(Device Link direct path)', () => {
     return { relay, host, phone, pump, received, open, output, dropPush };
   }
 
+  it('drains an in-memory relay backlog once in order after the receiver reconnects', async () => {
+    vi.useFakeTimers();
+    const { relay, host, phone, pump, received, open } = makeGuardedRelayPair();
+    try {
+      await open();
+      relay.disconnect('phone');
+      host.sendInvokeResult('phone', 'offline-read', { ok: true, result: 'x'.repeat(100 * 1024) });
+      const pending = Array.from({ length: 14 }, (_, index) => ({
+        channel: 'ordinary', payload: { index },
+      }));
+      for (const item of pending) host.sendPush('phone', item.channel, item.payload);
+      await pump();
+      expect(received).toHaveLength(0);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(15);
+      await vi.advanceTimersByTimeAsync(100);
+      await pump();
+      const reopening = phone.openLink('desktop', { controllerName: 'Phone', protocolVersion: 1, appVersion: '1' });
+      await pump();
+      await reopening;
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(received).toEqual(pending);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      await vi.advanceTimersByTimeAsync(TRANSPORT_RETRY_INTERVAL_MS);
+      await pump();
+      expect(received).toEqual(pending);
+    } finally {
+      host.stop();
+      phone.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('acknowledges the first contiguous recovery push without the regular batch timer', async () => {
+    vi.useFakeTimers();
+    const { host, phone, pump, received, open } = makeGuardedRelayPair();
+    try {
+      await open();
+      phone.restartConnection('system-resume');
+      await pump();
+      const reopened = phone.openLink('desktop', { controllerName: 'Phone', protocolVersion: 1, appVersion: '1' });
+      await pump();
+      await reopened;
+      host.sendPush('phone', 'ordinary', 'first');
+      await pump();
+      expect(received).toEqual([{ channel: 'ordinary', payload: 'first' }]);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      host.sendPush('phone', 'ordinary', 'second');
+      await pump();
+      expect(host.getReliableSendQueueDepth('phone')).toBe(1);
+      await vi.advanceTimersByTimeAsync(TRANSPORT_DELAYED_ACK_MS);
+      await pump();
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      expect(received).toHaveLength(2);
+    } finally {
+      host.stop();
+      phone.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['delivered', 'lost', 'mixed'])('preserves guarded relay retries on direct attach (%s)', async scenario => {
     vi.useFakeTimers();
     const { relay, host, phone, pump, received, open, output, dropPush } = makeGuardedRelayPair();

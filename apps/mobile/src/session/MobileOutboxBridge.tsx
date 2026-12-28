@@ -163,6 +163,9 @@ export function MobileOutboxBridge() {
       latest.current.link.getConnectionEpoch?.(deviceId)
       ?? latest.current.link.getConnectionState?.(deviceId).connectionEpoch
       ?? latest.current.link.connectionEpoch;
+    const peerRecoveries = new Map<string, number>();
+    const readGeneration = (deviceId: string) =>
+      `${connectionEpochFor(deviceId)}:${peerRecoveries.get(deviceId) ?? 0}`;
     const learnProjection = (r: DurableOutboxRecord, projection: unknown, epoch: number) => {
       if (!projection || typeof projection !== 'object') return;
       const value = projection as { inputDeliveryVersion?: unknown; clearBoundaryMs?: unknown };
@@ -189,6 +192,7 @@ export function MobileOutboxBridge() {
       isCurrent,
       guard,
       invoke: (deviceId, channel, args, options) => latest.current.link.invoke(deviceId, channel, args, options),
+      readGeneration,
       readSession: (record) => maker(record).getSession(record.item.sessionId),
       takeSeededSession: (record) => {
         const epoch = connectionEpochFor(record.deviceId);
@@ -323,6 +327,7 @@ export function MobileOutboxBridge() {
       },
       sessionPolicy,
       connectionEpoch: connectionEpochFor,
+      readGeneration,
       projection: async (r, fresh) => {
         return invokeOwned(r, fresh ? { noResultCache: true } : undefined)<DeliveryProjection>(
           r.deviceId,
@@ -628,6 +633,7 @@ export function MobileOutboxBridge() {
       const activeWork = records.some(needsReconciliation);
       if (!activeWork && !records.some(record => record.state === 'host-owned' && record.historyConfirmed
         && !record.retrySafe && !record.historyAnchor && !isDurableOutboxUnsent(record))) return;
+      peerRecoveries.set(deviceId, (peerRecoveries.get(deviceId) ?? 0) + 1);
       delivery.wake(deviceId);
       if (activeWork) run();
     });

@@ -770,9 +770,13 @@ describe('resending a missing remote input after explicit confirmation', () => {
       epoch++;
       return empty();
     });
-    await createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch }).run();
-    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' });
+    const delivery = createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch });
+    await delivery.run();
+    await vi.waitFor(() =>
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', historyConfirmation: 'unconfirmed' }));
+    expect(deps.projection).toHaveBeenCalledTimes(2);
     expect(deps.enqueue).not.toHaveBeenCalled();
+    delivery.stop();
   });
 
   it('accepts late delivery evidence arriving during the retry check', async () => {
@@ -5999,5 +6003,215 @@ describe('voice text polished after release', () => {
     expect(retired.creation.hostCreateStarted).toBeUndefined();
     expect(retired.creation.atomicEnqueueStarted).toBeUndefined();
     expect(cancelledCreationDraft(record).creation.atomicEnqueueStarted).toBeUndefined();
+  });
+});
+
+describe('outbox reconnect across transport epochs', () => {
+  it.each(['socket', 'peer'] as const)('retires only the replaced %s read, ignoring a late removed receipt', async mode => {
+    const { store, deps } = await setup();
+    const old = deferred<DeliveryProjection>();
+    let epoch = 1;
+    const ids: string[] = [];
+    const projectionRead = vi.fn(async (r: DurableOutboxRecord) =>
+      epoch === 1 ? old.promise : projection(r.item.clientId));
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      connectionEpoch: () => mode === 'socket' ? epoch : 1,
+      readGeneration: mode === 'peer' ? () => '1:' + epoch : undefined,
+      projection: projectionRead,
+      enqueue: async r => {
+        ids.push(r.item.clientId);
+        return projection(r.item.clientId, 'accepted');
+      },
+    });
+    for (const key of ['a', 'b', 'c']) await store.add(message(key));
+    const running = delivery.run();
+    await vi.waitFor(() => expect(projectionRead).toHaveBeenCalledOnce());
+    delivery.wake('mac-a');
+    await delivery.run();
+    expect(projectionRead).toHaveBeenCalledOnce();
+    epoch++;
+    delivery.wake('mac-b');
+    await delivery.run();
+    expect(projectionRead).toHaveBeenCalledOnce();
+    delivery.wake('mac-a');
+    delivery.wake('mac-a');
+    await delivery.run();
+    try {
+      await vi.waitFor(async () => {
+        await delivery.run();
+        expect(ids).toEqual(['a', 'b', 'c']);
+      }, { timeout: 350, interval: 5 });
+    } finally {
+      old.resolve(projection('a', 'removed'));
+      await running;
+    }
+    expect(ids).toEqual(['a', 'b', 'c']);
+    expect(store.getSnapshot().map(r => r.state)).toEqual(['host-owned', 'host-owned', 'host-owned']);
+    delivery.stop();
+  });
+
+  it('preserves a pending write across wakes, even when the reply arrives on the old epoch', async () => {
+    const { store, deps } = await setup();
+    await store.add(message());
+    const reply = deferred<DeliveryProjection>();
+    let epoch = 1;
+    deps.enqueue.mockImplementationOnce(() => reply.promise);
+    const delivery = createDurableOutboxDelivery({ ...deps, connectionEpoch: () => epoch });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+    epoch++;
+    delivery.wake();
+    await delivery.run();
+    delivery.wake('mac-a');
+    await delivery.run();
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    reply.resolve(projection('id-1', 'accepted'));
+    await running;
+    expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    delivery.stop();
+  });
+
+  it.each(['socket', 'peer'] as const)('retires a stalled requested resend projection when the %s link recovers', async mode => {
+    const { store, deps } = await setup();
+    await store.add({
+      ...message(),
+      state: 'failed',
+      historyConfirmation: 'requested',
+      retrySafe: false,
+      enqueueStarted: true,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage,
+    });
+    deps.history.mockRejectedValue(Object.assign(new Error('[NOT_FOUND] Message does not exist'), { code: 'NOT_FOUND' }));
+    const stalled = deferred<DeliveryProjection>();
+    let epoch = 1;
+    const projectionRead = vi.fn((r: DurableOutboxRecord, _fresh?: boolean) =>
+      projectionRead.mock.calls.length === 1
+        ? stalled.promise
+        : Promise.resolve({
+          ...EMPTY_INPUT_PROJECTION,
+          ...projection(r.item.clientId, 'unknown'),
+          sessionId: r.item.sessionId,
+        }));
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      connectionEpoch: () => mode === 'socket' ? epoch : 1,
+      readGeneration: mode === 'peer' ? () => `1:${epoch}` : undefined,
+      projection: projectionRead,
+    });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(projectionRead).toHaveBeenCalledOnce());
+    expect(projectionRead.mock.calls[0]?.[1]).toBe(true);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    epoch++;
+    delivery.wake('mac-a');
+    try {
+      await vi.waitFor(async () => {
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+        expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+      }, { timeout: 350, interval: 5 });
+    } finally {
+      stalled.resolve(projection('id-1', 'removed'));
+      await running;
+    }
+    expect(projectionRead).toHaveBeenCalledTimes(2);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    delivery.stop();
+  });
+
+  it.each(['socket', 'peer'] as const)('retires a stalled retry-safe resend projection when the %s link recovers', async mode => {
+    const { store, deps } = await setup();
+    await store.add({
+      ...message(),
+      state: 'queued',
+      retryAfterConfirmedMiss: true,
+      retrySafe: true,
+      enqueueStarted: true,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage,
+    });
+    const stalled = deferred<DeliveryProjection>();
+    let epoch = 1;
+    const projectionRead = vi.fn((r: DurableOutboxRecord, _fresh?: boolean) =>
+      projectionRead.mock.calls.length === 1
+        ? stalled.promise
+        : Promise.resolve({
+          ...EMPTY_INPUT_PROJECTION,
+          ...projection(r.item.clientId, 'unknown'),
+          sessionId: r.item.sessionId,
+        }));
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      connectionEpoch: () => mode === 'socket' ? epoch : 1,
+      readGeneration: mode === 'peer' ? () => `1:${epoch}` : undefined,
+      projection: projectionRead,
+    });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(projectionRead).toHaveBeenCalledOnce());
+    expect(projectionRead.mock.calls[0]?.[1]).toBe(true);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    epoch++;
+    delivery.wake('mac-a');
+    try {
+      await vi.waitFor(async () => {
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+        expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+      }, { timeout: 350, interval: 5 });
+    } finally {
+      stalled.resolve(projection('id-1', 'removed'));
+      await running;
+    }
+    expect(projectionRead).toHaveBeenCalledTimes(2);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    delivery.stop();
+  });
+
+  it('retires a stalled non-retry-safe resend projection checked through delivery confirmation', async () => {
+    const { store, deps } = await setup();
+    await store.add({
+      ...message(),
+      state: 'queued',
+      retryAfterConfirmedMiss: true,
+      retrySafe: false,
+      enqueueStarted: true,
+      prepared: { clientId: 'id-1' } as QueuedRemoteMessage,
+    });
+    deps.history.mockRejectedValue(Object.assign(new Error('[NOT_FOUND] Message does not exist'), { code: 'NOT_FOUND' }));
+    const stalled = deferred<DeliveryProjection>();
+    let epoch = 1;
+    const projectionRead = vi.fn((r: DurableOutboxRecord, _fresh?: boolean) =>
+      projectionRead.mock.calls.length === 1
+        ? stalled.promise
+        : Promise.resolve({
+          ...EMPTY_INPUT_PROJECTION,
+          ...projection(r.item.clientId, 'unknown'),
+          sessionId: r.item.sessionId,
+        }));
+    const delivery = createDurableOutboxDelivery({
+      ...deps,
+      connectionEpoch: () => epoch,
+      projection: projectionRead,
+    });
+    const running = delivery.run();
+    await vi.waitFor(() => expect(projectionRead).toHaveBeenCalledOnce());
+    expect(projectionRead.mock.calls[0]?.[1]).toBe(true);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    epoch++;
+    delivery.wake('mac-a');
+    try {
+      await vi.waitFor(async () => {
+        await delivery.run();
+        expect(deps.enqueue).toHaveBeenCalledOnce();
+        expect(store.getSnapshot()[0]?.state).toBe('host-owned');
+      }, { timeout: 350, interval: 5 });
+    } finally {
+      stalled.resolve(projection('id-1', 'removed'));
+      await running;
+    }
+    expect(projectionRead).toHaveBeenCalledTimes(2);
+    expect(deps.enqueue).toHaveBeenCalledOnce();
+    delivery.stop();
   });
 });

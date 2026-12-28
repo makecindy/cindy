@@ -811,6 +811,7 @@ interface ReceiveStreamState {
   unackedMessages?: number;
   unackedBytes?: number;
   unackedNonPush?: boolean;
+  ackFirstAfterResume?: boolean;
 }
 
 type InvokeAttempt =
@@ -4843,7 +4844,7 @@ export class DeviceLinkClient {
         this.isReceiveStreamActive(src, streamId, stream)
         && (!sentAck || stream.lastDeliveredSeq !== lastAckSentSeq)
       ) {
-        if (delayAck && !stream.unackedNonPush && (stream.unackedMessages ?? 0) > 0) {
+        if (delayAck && !stream.ackFirstAfterResume && !stream.unackedNonPush && (stream.unackedMessages ?? 0) > 0) {
           this.scheduleDelayedAck(src, streamId, stream);
         } else {
           this.sendTransportAck(src, streamId, stream.lastDeliveredSeq);
@@ -7314,6 +7315,7 @@ export class DeviceLinkClient {
     const settleDelayed = (): void => {
       const stream = peer?.receive.get(streamId);
       if (!stream || ackSeq < stream.lastDeliveredSeq) return;
+      if (stream.unackedMessages) stream.ackFirstAfterResume = false;
       if (stream.delayedAckTimer) {
         clearTimeout(stream.delayedAckTimer);
         this.delayedAckTimers.delete(stream.delayedAckTimer);
@@ -7545,9 +7547,23 @@ export class DeviceLinkClient {
       if (frames === 0) return;
       peer.lastDuplicateOpenRepairSeq = head.seq;
       peer.lastDuplicateOpenRepairAt = this.monotonicNow();
-      if (head.seq < throughSeq) peer.confirmedGapRepair = { awaitingSeq: head.seq, throughSeq };
       this.noteRecoveryFrames(peer, frames);
-      this.log.debug(`device-link confirmed gap repair dst=${shortDeviceRef(dst)} seq=${head.seq} frames=${frames}`);
+      if (head.seq < throughSeq) peer.confirmedGapRepair = { awaitingSeq: head.seq, throughSeq };
+      const next = peer.pending.get(head.seq + 1);
+      if (peer.acceptsAckV2 && !isScopedPeer(dst) && frames < this.recoveryPassBudget()
+        && next?.sent && next.seq <= throughSeq && next.attempts < this.timing.transportMaxRetryAttempts
+        && head.envelope.kind === 'push' && next.envelope.kind === 'push'
+        && !head.sendGuard && !next.sendGuard && head.path === 'relay' && next.path === 'relay'
+        && head.bytes + next.bytes <= TRANSPORT_DELAYED_ACK_BYTES
+        && this.estimateReliableFrameCount(next) === 1 && !this.shouldHoldRecoverySend(peer, 1)) {
+        const sent = this.sendReliableFrames(peer, next);
+        if (sent > 0) {
+          peer.lastDuplicateOpenRepairSeq = next.seq;
+          peer.confirmedGapRepair = next.seq < throughSeq ? { awaitingSeq: next.seq, throughSeq } : null;
+          this.noteRecoveryFrames(peer, sent);
+        }
+      }
+      this.log.debug(`device-link confirmed gap repair dst=${shortDeviceRef(dst)} seq=${head.seq} through=${peer.lastDuplicateOpenRepairSeq}`);
     } catch (err) {
       this.log.debug(`device-link confirmed gap repair deferred dst=${shortDeviceRef(dst)}`, err);
     }
@@ -8091,6 +8107,9 @@ export class DeviceLinkClient {
       if (peer.pending.size > 0) this.ensureRetryTimer(dst);
       this.logRecoverySend(dst, peer, 'link-replay', true);
       return;
+    }
+    if (resume.enterRecovery && peer.remoteStreamId && !isScopedPeer(dst)) {
+      this.getReceiveStream(peer, peer.remoteStreamId, peer.remoteBaseSeq).ackFirstAfterResume = true;
     }
     peer.lastReplayEpoch = this.connEpoch;
     peer.lastReplayRemoteStreamId = peer.remoteStreamId;

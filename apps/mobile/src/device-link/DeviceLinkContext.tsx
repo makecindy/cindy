@@ -2315,7 +2315,19 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         });
       }
     });
+    const resetPeers = new Set<string>();
+    const offRecoveredStream = routed.onPeerStreamAccepted(deviceId => {
+      if (!resetPeers.has(deviceId)) return;
+      const generation = routed.getPeerLinkGeneration(deviceId);
+      queueMicrotask(() => {
+        if (disposed || !scopeCurrent() || clientRef.current !== client
+          || generation !== routed.getPeerLinkGeneration(deviceId) || !routed.isLinkReady(deviceId)
+          || !resetPeers.delete(deviceId)) return;
+        notifyPeerDeliveryRecovery(deviceId);
+      });
+    });
     const recoverPeerTransport = (deviceId: string) => {
+      if (!isScopedPeer(deviceId)) resetPeers.add(deviceId);
       forgetMobilePrReadSupportForDevice(deviceId);
       resetRemoteProjectOrderPushFence(deviceId);
       suspendRemoteProjectAliases(deviceId);
@@ -2568,8 +2580,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           }
           bumpAvailabilityVersion();
         }
-        if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
-        else catalogRefresh.cancel(deviceId);
+        if (reason === 'transport-timeout') {
+          if (!isScopedPeer(deviceId)) resetPeers.add(deviceId);
+          catalogRefresh.suspend(deviceId);
+        } else {
+          resetPeers.delete(deviceId);
+          catalogRefresh.cancel(deviceId);
+        }
         resetRemoteProjectOrderPushFence(deviceId);
         resetMobilePrPushOwnerFence(deviceId);
         suspendRemoteProjectAliases(deviceId);
@@ -2954,6 +2971,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       offPresence();
       offPeerPath();
       offPeerTransportReset();
+      offRecoveredStream();
       offStatus();
       offScopedStatus(); stopSharing();
       offCrossAccountStatus();
