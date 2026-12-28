@@ -933,6 +933,13 @@ export class GhostSubscriptionGateway {
     });
   }
 
+  hasPendingHook(ghostId: string): boolean {
+    for (const pending of this.pendingHooks.values()) {
+      if (pending.ghostId === ghostId) return true;
+    }
+    return false;
+  }
+
   dropGhost(ghostId: string): void {
     const entry = this.entries.get(ghostId);
     if (entry) {

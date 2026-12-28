@@ -249,7 +249,7 @@ export interface DesktopControllerDeps {
     options?: { transient?: boolean },
   ): Promise<string | void>;
   clipboardContent?(
-    action: 'copy' | 'paste',
+    action: 'copy' | 'paste' | 'clear',
     content: RemoteClipboardContent | undefined,
     isCurrent: () => boolean,
     options?: { sync?: boolean; version?: string },

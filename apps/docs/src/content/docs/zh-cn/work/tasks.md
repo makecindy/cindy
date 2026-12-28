@@ -10,6 +10,9 @@ sources:
   - "apps/desktop/src/renderer/features/bots/CompanionShadowBanner.tsx"
   - "apps/desktop/src/renderer/features/bots/RemoteBotSessionView.tsx"
   - "apps/desktop/src/renderer/features/bots/companionHomeNotice.ts"
+  - "apps/desktop/src/renderer/features/bots/BotGroupChatView.tsx"
+  - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
+  - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
@@ -104,6 +107,8 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 3. 在任务里查看结果，再在同一任务发送修改意见。对于有多步验收条件的工作，可以给出明确目标，例如「直到这三个测试都通过」。
 
 跨项目跟进长期工作时，参见[协调多个并行任务](/docs/zh-cn/work/parallel-tasks/)，了解怎样交件、核收和接手未完成的工作。
+
+桌面端的新建对话输入框默认居中。要让输入框在发送第一条消息前后都留在底部，请在 **设置 → 外观 → 新建对话输入框位置** 选择 **底部**。任务建议或首次使用引导会出现在输入框上方，空间不足时可以滚动查看。
 
 桌面本机新建任务时，Cindy 会记住你主动选择的模型。如果已保存的模型不可用，在输入框下方选择其他可用模型，即可更新之后新建任务使用的默认模型。从「最近」选择模型时，历史推理强度仅用于当前任务。
 
@@ -287,6 +292,10 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 群聊消息一直灰显怎么办
+
+桌面端群聊中，如果灰色消息下方提示「尚未确认送达」，请保留这条消息，先别重复发送。你可以在手机上查看同一个群或话题，核对消息是否已经出现。暂时看不到消息也不能确定发送失败。如果看到「前面的消息未能发出」，先查看前一条失败消息的提示。
 
 ## 从一条消息开始话题
 
