@@ -36,7 +36,7 @@ import type { NavigateFunction } from 'react-router-dom';
 import { addTab, closeTab, ensureHydrated, getBucket, patchTabState, setActiveTab, subscribe } from '../store';
 import { mergeSidebarWindowBack } from './mergeSidebarWindowBack';
 import { requestRightSidebarVisibility } from './sidebarCommands';
-import { getActiveGlobalTabId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
+import { getActiveGlobalTabId, getActiveSidebarSessionId, isSidebarSessionActive, requestRevealSessionTab, setActiveGlobalTabId } from '../globalTabs';
 import { DEFAULT_TAB_GROUP, getGroupActiveTabId, getTabGroup, setGroupActiveTabId, type TabGroupId } from '../tabGroups';
 import { isTabPoppedOut } from '@/lib/sidebarTabWindowState';
 import { hydrateSideChatState } from '../plugins/side-chat/state';
@@ -405,12 +405,31 @@ export async function openSideChatTab(
   const deviceId = options.deviceId !== undefined
     ? options.deviceId
     : (getStickySessionDeviceId(sessionId) ?? null);
+  const owner = getDataOwnerGeneration();
+  const globalTabAtRequest = getActiveGlobalTabId();
   if (isSharedTaskPeer(deviceId ?? '')) {
     toast.info(i18n.t('chat.sideChat.sharedTaskUnavailable'));
     return false;
   }
+  if (deviceId && getStickySessionDeviceId(sessionId) === undefined) {
+    try {
+      await ensureHydrated(sessionId);
+    } catch (error) {
+      toast.error(formatSideChatOpenError(error));
+      return false;
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+  }
   const knownDeviceId = getStickySessionDeviceId(sessionId);
   if (options.deviceId !== undefined && knownDeviceId !== undefined && knownDeviceId !== deviceId) {
+    toast.info(i18n.t('chat.sideChat.failed'));
+    return false;
+  }
+  if (
+    deviceId &&
+    knownDeviceId === undefined &&
+    (getActiveSidebarSessionId() === sessionId || getBucket(sessionId).tabs.length > 0)
+  ) {
     toast.info(i18n.t('chat.sideChat.failed'));
     return false;
   }
@@ -432,7 +451,6 @@ export async function openSideChatTab(
       return false;
     }
   }
-  const owner = getDataOwnerGeneration();
   const draftKey = createPendingSideChatDraftKey();
   const hasTransferredAttachments = Boolean(options.attachments?.length);
   let registeredTabId: string | null = null;
@@ -509,7 +527,6 @@ export async function openSideChatTab(
       });
     };
     const initialGroupId = options.placement?.groupId ?? DEFAULT_TAB_GROUP;
-    const initialGlobalTabId = getActiveGlobalTabId();
     const initialGroupActiveTabId = getGroupActiveTabId(initialGroupId, sessionId);
     const revealForTab = (tabId: string) => {
       pendingReveal.tabId = tabId;
@@ -521,6 +538,7 @@ export async function openSideChatTab(
       if (
         (options.activateTargetSession ?? isSidebarSessionActive(sessionId)) &&
         globalTabId &&
+        globalTabId === globalTabAtRequest &&
         getTabGroup(globalTabId) === groupId &&
         !isTabPoppedOut(globalTabId)
       ) {
@@ -541,7 +559,7 @@ export async function openSideChatTab(
     if (!pendingReveal.tabId) {
       const groupId = options.placement?.groupId ?? getTabGroup(tab.id);
       if (
-        getActiveGlobalTabId() === initialGlobalTabId &&
+        getActiveGlobalTabId() === globalTabAtRequest &&
         getGroupActiveTabId(groupId, sessionId) === initialGroupActiveTabId
       ) {
         revealForTab(tab.id);

@@ -154,6 +154,27 @@ describe('side chat task entry', () => {
     expect(mocks.reveal).toHaveBeenCalledWith('open', { sessionId: 'parent', userInitiated: true });
   });
 
+  it.each(['active local parent', 'existing local sidebar bucket'])('rejects an ambiguous remote parent with an %s before pinning or creating', async state => {
+    if (state === 'active local parent') {
+      setActiveSidebarSessionId('parent');
+    } else {
+      mocks.tabs = [{ id: 'local-tab', kind: 'chat', state: { sessionId: 'parent' } }];
+    }
+
+    expect(await openSideChatTab('parent', {
+      deviceId: 'execution-host',
+      parentSession: { id: 'parent', deviceLinkDeviceId: 'execution-host' } as Session,
+    })).toBe(false);
+
+    expect(mocks.pin).not.toHaveBeenCalled();
+    expect(mocks.createRemote).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.tabs).toEqual(state === 'existing local sidebar bucket'
+      ? [{ id: 'local-tab', kind: 'chat', state: { sessionId: 'parent' } }]
+      : []);
+    expect(mocks.info).toHaveBeenCalledWith('chat.sideChat.failed');
+  });
+
   it('pins and caches the remote child before binding its tab while keeping the quote draft', async () => {
     mocks.device = 'execution-host';
     const child = { id: 'child', source: 'side-chat', model: 'test-model', workingDir: '/work' };
@@ -875,6 +896,24 @@ describe('side chat task entry', () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it('preserves a newer global plugin selection made before adding a side chat to another task', async () => {
+    const initialGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setActiveGlobalTabId(initialGlobal.id);
+    setActiveSidebarSessionId('other-task');
+
+    let resolveWindow!: (state: { detached: boolean }) => void;
+    mocks.getWindow.mockReturnValueOnce(new Promise(resolve => { resolveWindow = resolve; }));
+
+    const openPromise = openSideChatTab('parent', { activateTargetSession: true });
+    await vi.waitFor(() => expect(mocks.getWindow).toHaveBeenCalledTimes(1));
+    const newerGlobal = addGlobalPluginTab('plugin-right-alt', { groupId: 'right' })!;
+    setActiveGlobalTabId(newerGlobal.id);
+    resolveWindow({ detached: false });
+
+    expect(await openPromise).toBe(true);
+    expect(getActiveGlobalTabId()).toBe(newerGlobal.id);
   });
 
   it('restores a cleared global plugin tab on addTab failure only when the user stayed on the optimistic tab', async () => {
