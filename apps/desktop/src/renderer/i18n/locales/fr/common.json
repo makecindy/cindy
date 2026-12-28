@@ -15027,6 +15027,12 @@
       "terminateConfirmDescription": "Cette action force l'arrêt du processus de l'Agent. Toutes les tâches qui utilisent ce processus seront interrompues ; envoyez un nouveau message dans une tâche concernée pour relancer un Agent.",
       "terminated": "Processus {{name}} arrêté",
       "terminateFailed": "Impossible d'arrêter ce processus : il s'est peut-être déjà terminé. La liste sera actualisée au prochain relevé.",
+      "running": "En cours",
+      "idle": "Inactif",
+      "shared": "Services partagés",
+      "openSession": "Ouvrir la tâche",
+      "unavailable": "Tâche indisponible",
+      "trend": "Pics sur 5 min",
       "sessionDetail": "Tâche : {{title}}",
       "processCount_many": "Arborescence : {{count}} processus"
     }
@@ -19843,7 +19849,6 @@
       "steerNotSent": "Message non envoyé. La réorientation est temporairement indisponible ; votre brouillon a été conservé.",
       "credentialSwitchApplied": "Le changement de fournisseur de modèles est désormais effectif.",
       "credentialSwitchFailed": "Échec du changement de fournisseur de modèles. Choisissez à nouveau le modèle.",
-      "sharedAntigravityMemoryHint": "Antigravity partagé n’accède pas automatiquement à la mémoire locale du projet. Pour l’utiliser, choisissez un modèle local compatible avec la mémoire de Cindy.",
       "credentialSwitchKeptSettings": "Le changement n’a pas abouti. La tâche continuera d’utiliser ses paramètres précédents.",
       "modelSwitchContextGuard": {
         "warnToast": "Cette conversation utilise déjà {{used}}, soit environ {{pct}} % de la capacité de {{total}} du nouveau modèle",
@@ -24070,6 +24075,17 @@
     "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
     "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
     "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
+    "runNotification": {
+      "failed": "Notification non envoyée ({{channel}}). {{reason}}",
+      "unknown": "Livraison incertaine ({{channel}}). Vérifiez la conversation.",
+      "feishu": "Feishu",
+      "wecom": "groupe WeCom",
+      "NO_OWNER": "Le bot n’a pas encore de destinataire. Écrivez-lui d’abord dans Feishu.",
+      "CONNECTION": "Le bot n’est pas connecté.",
+      "OFF": "Les notifications de groupe sont désactivées ou l’URL du bot manque.",
+      "FAILED": "Une erreur est survenue lors de l’envoi.",
+      "code": "La demande a été refusée ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Exécution silencieuse. Aucun envoi.",
       "boundConversation": "Conversation Feishu liée à {{name}}",
@@ -24498,7 +24514,6 @@
         "silentRunTooltip": "En exécution silencieuse, les résultats réussis ne sont par défaut ni notifiés ni envoyés automatiquement à Feishu, WeCom ou aux groupes. Si le prompt de la tâche demande une notification dans certaines conditions, l'IA peut demander une notification. Les échecs restent notifiés selon les réglages de notification ; une même erreur peut ne pas être signalée à nouveau tant qu'elle n'est pas résolue.",
         "finishSendToFeishu": "Envoyer le résultat à FeishuBot",
         "finishSendToWecomGroup": "Envoyer le résultat au groupe WeCom",
-        "hostChatNotifyPaused": "Le service d’arrière-plan de Cindy n’envoie pas encore de messages Feishu ou WeCom. Les automatisations continuent de s’exécuter comme prévu",
         "configWecomGroup": "Configurer les notifications du groupe WeCom",
         "configFeishu": "Configurer FeishuBot",
         "finishSendToGroup": "Envoyer au groupe Cindy",
@@ -25058,6 +25073,7 @@
       "urlUnavailable": "L'adresse de réception n'est pas disponible pour le moment.",
       "unsupportedFormat": "Cette version ne prend pas en charge le format de cet expéditeur.",
       "quotaNotifyTitle": "Limite de réceptions Webhook atteinte",
+      "skippedBacklog": "Ces événements sont arrivés avant la fin de la mise à niveau et n’ont pas été exécutés.",
       "quotaExhausted": "Les {{limit}} réceptions Webhook du jour sont épuisées. Reprise à {{time}}. D'ici là, les événements externes ne déclencheront pas de tâches. Les exécutions planifiées et la consommation des modèles ne sont pas affectées.",
       "signedOut": "Connectez-vous à votre compte Cindy pour reprendre la réception. Vos réglages sont conservés.",
       "serviceUnavailable": "La réception Webhook n'est pas disponible dans cet environnement.",
@@ -26480,7 +26496,6 @@
       "schedulePluginEngineUnsupported": "Cet appareil ne peut pas encore exécuter d’automatisations avec un moteur de plugin",
       "scheduleScriptCapabilityUnsupported": "Cet appareil ne peut pas encore exécuter de scripts d’automatisation qui lancent des tâches ou lisent les réglages",
       "schedulePluginAccountUnsupported": "Cet appareil ne peut pas encore exécuter l’automatisation de ce plugin",
-      "scheduleEventTriggerUnsupported": "Cet appareil ne peut pas encore lancer d’automatisations à partir d’un webhook ou d’un changement de PR",
       "scheduleLegacyRoutineUnsupported": "Cet appareil ne peut pas encore exécuter les routines d’amis d’une version antérieure",
       "schedulePluginNotReady": "Le plugin chargé de vérifier cette automatisation n’était pas prêt : cette exécution n’a pas démarré",
       "hostProfileInUseByDesktop": "Ces données sont utilisées par l’application de bureau Cindy qui s’exécute seule. Quittez-la, puis renvoyez le message.",

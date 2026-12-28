@@ -128,7 +128,7 @@ async function fixture(t: TestContext, opts: {
   const execution: HostPluginTaskExecutionPorts = { capture: () => () => {}, tasks, sessionCreated() {} };
   const controls = opts.runtime || opts.updateSession ? {
     ...(opts.updateSession ? { archive: createHostPluginTaskControls({
-      sessionControl: () => opts.runtime!,
+      sessionControl: () => ({ ...opts.runtime!, async applyPendingAgentSwitch() {} }),
       pendingSwitch: () => undefined,
       runtimeProfiles: async () => null,
       updateSession: () => opts.updateSession!,
@@ -194,6 +194,7 @@ function fakeRuntime(f: () => Awaited<ReturnType<typeof fixture>>, hooks: { befo
   const mutation = (id: string) => (pending.has(id) ? { profile: pending.get(id) } : null);
   const runtime: HostPluginTaskRuntimeControl = {
     readPendingSwitch: id => switches.get(id) as never,
+    async applyPendingSwitch() {},
     async readRuntimeProfiles(id) {
       if (!['cc', 'codex', 'pi'].includes(f().row(id).agent_kind)) return null;
       return { effective: effective(id), pendingMutation: mutation(id) } as never;
