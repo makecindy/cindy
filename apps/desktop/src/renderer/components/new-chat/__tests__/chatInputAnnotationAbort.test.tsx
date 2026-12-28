@@ -2488,6 +2488,32 @@ it.each(['stay', 'switch', 'discard', 'settle'])('keeps a folder with its draft 
   expect(getDraft(pending)?.text ?? null).toBeNull();
 });
 
+it.each(['being classified', 'queued'])('keeps text typed before a folder that is still %s arrives', async (state) => {
+  const classified = Promise.withResolvers<{ kind: 'directory' }>();
+  const sessionShare = { classifyPath: () => classified.promise };
+  window.electronAPI = Object.create(api, { localDb: { value: Object.create(api.localDb, { sessionShare: { value: sessionShare } }) } });
+  const page = renderReferenceComposer({ sessionId: referenceA });
+  await page.settleTimers();
+  if (state === 'being classified') await page.dropUnclassified();
+  await page.type('$other freshly typed');
+  expect(shownReferences()).toEqual([]);
+  if (state === 'being classified') {
+    await act(async () => classified.resolve({ kind: 'directory' }));
+    await page.settleTimers();
+  } else {
+    await page.show({ sessionId: referenceA, hidden: true });
+    page.queue();
+    await page.show({ sessionId: referenceA });
+  }
+  const references = state === 'queued' ? queuedReferences : ['/controller/docs'];
+  expect(h.editor!.state.doc.textContent.trim()).toBe('$other freshly typed');
+  expect(shownReferences()).toEqual(references);
+  await page.show({ sessionId: referenceA, hidden: true });
+  await page.show({ sessionId: referenceA });
+  expect(h.editor!.state.doc.textContent.trim()).toBe('$other freshly typed');
+  expect(shownReferences()).toEqual(references);
+});
+
 it('keeps references with the draft still on screen while the next page is being prepared', async () => {
   const { promise, resolve } = Promise.withResolvers<void>();
   const gate = { opened: false, promise };
