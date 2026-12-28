@@ -323,6 +323,126 @@ it('resets the restored transform button and keeps independent notes through the
   expect(notesButton.getAttribute('aria-busy')).toBe('true');
 });
 
+it.each(['resolve', 'reject', 'first call pending'] as const)('keeps a restored transform reset when the next outcome is %s', async outcome => {
+  let report!: IntersectionObserverCallback;
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(callback: IntersectionObserverCallback) { report = callback; }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('crypto', webcrypto);
+  setDataOwnerGeneration('owner');
+  const contributions: GhostHostUiContribution[] = [{ id: 'inspect', title: 'Translate', icon: 'languages',
+    iconOnly: true, tool: 'inspect', position: 'message.actions', messageAccess: 'transform' }];
+  installed.ghosts = [{ enabled: true, dir: '/fixture', approvedMessageActions: messageActionApproval({ contributions }),
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'transform', name: 'Transform',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'inspect', description: 'Inspect' }], mcpApps: {
+        ui: { resources: [], tools: { inspect: { visibility: ['app'] } } }, host: { contributions },
+      } } }];
+  const target = { sessionId: 'review-r1', clientId: 'reply' };
+  const surface = new PluginMessageSurface(target.sessionId, target.clientId, 'Original',
+    () => [{ id: '0.0', text: 'Original', kind: 'paragraph' }], true);
+  const { container } = render(<PluginUiProvider><MessageActionContext.Provider value={surface}>
+    <div data-message-client-id={target.clientId}>
+      <PluginMessageBody surface={surface}><RestoreScenarioReply /></PluginMessageBody>
+      <PluginUiSlot position="message.actions" role="assistant" {...target} />
+    </div>
+  </MessageActionContext.Provider></PluginUiProvider>);
+  const row = container.querySelector('[data-message-client-id]')!;
+  await act(async () => {
+    report([{ target: row, isIntersecting: true }] as IntersectionObserverEntry[], {} as IntersectionObserver);
+  });
+  const calls = () => invoke.mock.calls.filter(([, input]) => input.op === 'plugin-action').map(([, input]) =>
+    input as { instanceId: string; input: { version: string } });
+  const clickTranslate = () => fireEvent.click(screen.getByRole('button', { name: 'Translate' }));
+  let finishFirst!: (value: object) => void;
+  if (outcome === 'first call pending') {
+    const firstReply = new Promise<object>(resolve => { finishFirst = resolve; });
+    invoke.mockImplementation((_session, input) => input.op === 'native-interest'
+      ? Promise.resolve({ updates: host.subscribe('renderer:1', input.epoch, input.entries) })
+      : firstReply);
+  }
+  clickTranslate();
+  await waitFor(() => expect(calls()).toHaveLength(1));
+  const [{ instanceId, input: { version } }] = calls();
+  const interest = { instanceId, id: 'inspect', ...target };
+  host.subscribe('review-retained-reader', '1', [interest]);
+  try {
+    await act(async () => {
+      expect(host.publish(instanceId, interest.id, target, () => ({ title: 'Old title', disabled: true,
+        message: { version, busy: true, items: [{ block: '0.0', position: 'replace', text: 'Old translation' }] },
+      }))).toBe(true);
+    });
+    expect(screen.getByText('Old translation')).toBeTruthy();
+    const old = screen.getByRole<HTMLButtonElement>('button', { name: 'Old title' });
+    expect(old.disabled).toBe(true);
+    if (outcome === 'first call pending') expect(old.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'pluginUi.restoreOriginal' }));
+    expect(screen.getByText('Original')).toBeTruthy();
+    if (outcome === 'first call pending') {
+      const restored = screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' });
+      expect(restored.disabled).toBe(false);
+      expect(restored.getAttribute('aria-busy')).toBe('false');
+      let finishSecond!: (value: object) => void;
+      const secondReply = new Promise<object>(resolve => { finishSecond = resolve; });
+      invoke.mockImplementation((_session, input) => input.op === 'native-interest'
+        ? Promise.resolve({ updates: host.subscribe('renderer:1', input.epoch, input.entries) })
+        : secondReply);
+      clickTranslate();
+      await waitFor(() => expect(calls()).toHaveLength(2));
+      expect(restored.disabled).toBe(true);
+      expect(restored.getAttribute('aria-busy')).toBe('true');
+      await act(async () => { finishFirst({}); });
+      expect(restored.disabled).toBe(true);
+      expect(restored.getAttribute('aria-busy')).toBe('true');
+      await act(async () => { finishSecond({}); });
+      expect(restored.disabled).toBe(false);
+      expect(restored.getAttribute('aria-busy')).toBe('false');
+      return;
+    }
+    if (outcome === 'reject') {
+      await act(async () => {
+        expect(host.publish(instanceId, interest.id, target, () => ({ title: 'Old title', disabled: true,
+          message: { version, busy: false, items: [{ block: '0.0', position: 'replace', text: 'Old translation' }] },
+        }))).toBe(true);
+      });
+      expect(screen.getByText('Original')).toBeTruthy();
+    }
+    const retained = host.snapshot('review-retained-reader', interest);
+    expect(retained?.title).toBe('Old title');
+    let settle!: () => void;
+    const reply = new Promise((resolve, reject) => {
+      settle = () => outcome === 'resolve' ? resolve({}) : reject(new Error('fixture tool failed'));
+    });
+    invoke.mockImplementation((_session, input) => input.op === 'native-interest'
+      ? Promise.resolve({ updates: host.subscribe('renderer:1', input.epoch, input.entries) })
+      : reply);
+    clickTranslate();
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    expect(calls()[1].input.version).toBe(version);
+    await act(async () => { settle(); });
+    expect(screen.getByText('Original')).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' }).disabled).toBe(false);
+    const setVisibility = async (state: DocumentVisibilityState) => act(async () => {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await setVisibility('hidden');
+    expect(host.snapshot('renderer:1', interest)).toBeUndefined();
+    await setVisibility('visible');
+    expect(host.snapshot('renderer:1', interest)).toBe(retained);
+    expect(screen.getByText('Original')).toBeTruthy();
+    expect(screen.queryByText('Old translation')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Old title' })).toBeNull();
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Translate' }).disabled).toBe(false);
+    expect(calls()).toHaveLength(2);
+  } finally {
+    host.release('review-retained-reader');
+  }
+});
+
 function RestoreScenarioReply() {
   const layout = useContext(MessageLayoutContext);
   const replaced = layout?.get('0.0')?.has('replace');
