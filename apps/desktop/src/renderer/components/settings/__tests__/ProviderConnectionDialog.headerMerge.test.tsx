@@ -55,18 +55,20 @@ function createIsolatedProviderHarness(
   }
 
   const headerService = createCustomProviderHeaderService({
-    readCustomProviderHeadersForMutation: (_providerId, agent) =>
-      storedHeaders.has(agent) ? { ...storedHeaders.get(agent)! } : null,
-    removeCustomProviderHeaders: (_providerId, agent) => {
-      storedHeaders.delete(agent);
+    readCustomProviderHeadersForMutation: (_providerId: string, agent: string) => {
+      const key = agent as AgentKind;
+      return storedHeaders.has(key) ? { ...storedHeaders.get(key)! } : null;
+    },
+    removeCustomProviderHeaders: (_providerId: string, agent: string) => {
+      storedHeaders.delete(agent as AgentKind);
       return { success: true };
     },
-    storeCustomProviderHeaders: (_providerId, agent, value) => {
-      storedHeaders.set(agent, { ...value });
+    storeCustomProviderHeaders: (_providerId: string, agent: string, value: Record<string, string>) => {
+      storedHeaders.set(agent as AgentKind, { ...value });
       return true;
     },
     listCustomProviders: async () => [structuredClone(stored)],
-    updateCustomProvider: async (_id, next) => {
+    updateCustomProvider: async (_id: string, next: CustomProviderConfig) => {
       stored = structuredClone(next);
       return structuredClone(next);
     },
@@ -84,22 +86,27 @@ function createIsolatedProviderHarness(
       prepareCodexCustomProviderHostChange: async () => {},
       finalizeCodexCustomProviderHostChange: async () => {},
       cancelCodexCustomProviderHostChange: () => {},
-      readCustomProviderKeyForMutation: (_providerId, agent) => storedKeys.get(agent) ?? null,
-      storeCustomProviderKey: (_providerId, agent, value) => {
+      readCustomProviderKeyForMutation: (_providerId: string, agent: AgentKind) =>
+        storedKeys.get(agent) ?? null,
+      storeCustomProviderKey: (_providerId: string, agent: AgentKind, value: string) => {
         storedKeys.set(agent, value);
         return true;
       },
-      removeCustomProviderKey: (_providerId, agent) => {
+      removeCustomProviderKey: (_providerId: string, agent: AgentKind) => {
         storedKeys.delete(agent);
         return { success: true };
       },
-      readCustomProviderHeadersForMutation: (_providerId, agent) =>
+      readCustomProviderHeadersForMutation: (_providerId: string, agent: AgentKind) =>
         storedHeaders.has(agent) ? { ...storedHeaders.get(agent)! } : null,
-      storeCustomProviderHeaders: (_providerId, agent, value) => {
+      storeCustomProviderHeaders: (
+        _providerId: string,
+        agent: AgentKind,
+        value: Record<string, string>,
+      ) => {
         storedHeaders.set(agent, { ...value });
         return true;
       },
-      removeCustomProviderHeaders: (_providerId, agent) => {
+      removeCustomProviderHeaders: (_providerId: string, agent: AgentKind) => {
         storedHeaders.delete(agent);
         return { success: true };
       },
