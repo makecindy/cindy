@@ -870,6 +870,9 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   if (typeof item.imChannel === 'string' && item.imChannel.trim()) {
     session.imChannel = truncateText(item.imChannel.trim());
   }
+  if (typeof item.sideChatCount === 'number' && Number.isSafeInteger(item.sideChatCount) && item.sideChatCount >= 0) {
+    session.sideChatCount = item.sideChatCount;
+  }
   if (item.sideChatPromoted === true) session.sideChatPromoted = true;
   session.companion = parseTaskCompanion(item.companion);
   session.taskTeammate = parseTaskTeammate(item.taskTeammate);

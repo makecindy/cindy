@@ -64,17 +64,25 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             if (row.pendingLocalCreation && row.source === 'side-chat' && row.parentSessionId === sessionId
               && (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId)) localIds.add(row.id);
           }
+          if (hostIds) {
+            const count = new Set([...hostIds, ...localIds]).size;
+            putCachedSideChats(cacheScope, deviceId, sessionId, { confirmedHostIds: [...hostIds], count });
+            setSnapshot({ deviceId, sessionId, owner, confirmedHostIds: hostIds, count });
+            if (hostIds.size && maker.getSession) {
+              void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
+            }
+            return;
+          }
           setSnapshot(previous => {
             const sameTask = previous?.deviceId === deviceId && previous.sessionId === sessionId && previous.owner === owner;
             const cached = !sameTask && owner.accountKey.trim() && !owner.switching
               ? getCachedSideChats(deviceId, sessionId)
               : null;
-            const confirmedHostIds = hostIds
-              ?? (sameTask
-                ? previous.confirmedHostIds
-                : cached?.confirmedHostIds
-                  ? new Set(cached.confirmedHostIds)
-                  : undefined);
+            const confirmedHostIds = sameTask
+              ? previous.confirmedHostIds
+              : cached?.confirmedHostIds
+                ? new Set(cached.confirmedHostIds)
+                : undefined;
             const cachedForCount = confirmedHostIds || !owner.accountKey.trim() || owner.switching
               ? null
               : (cached ?? getCachedSideChats(deviceId, sessionId));
@@ -82,17 +90,8 @@ export function useSideChatCount({ deviceId, sessionId, maker, owner, enabled, r
             const count = confirmedHostIds
               ? new Set([...confirmedHostIds, ...localIds]).size
               : Math.max(knownCount ?? 0, new Set([...(cachedForCount?.rows.map(row => row.id) ?? []), ...localIds]).size);
-            if (hostIds) {
-              putCachedSideChats(cacheScope, deviceId, sessionId, {
-                confirmedHostIds: [...hostIds],
-                count,
-              });
-            }
             return { deviceId, sessionId, owner, confirmedHostIds, count };
           });
-          if (hostIds?.size && maker.getSession) {
-            void loadSideChatRows({ deviceId, parentId: sessionId, hostIds, maker: { getSession: maker.getSession } });
-          }
         }
       });
     };

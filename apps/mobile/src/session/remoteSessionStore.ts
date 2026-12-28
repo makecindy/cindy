@@ -1965,6 +1965,7 @@ const SESSION_USAGE_FIELDS = new Set([
   'contextWindow',
 ]);
 const SESSION_METADATA_FIELDS = new Set([
+  'sideChatCount',
   ...SESSION_USAGE_FIELDS,
   'title',
   'updatedAt',
@@ -2801,6 +2802,7 @@ function preserveSessionRuntimeFields(
   if (!local) return fresh;
   let next = fresh;
   for (const key of [
+    'sideChatCount',
     'companion',
     'taskTeammate',
     'agentSwitchIntent',
@@ -7477,6 +7479,13 @@ export const remoteSessionStore = {
   onSessionRemoved(listener: (deviceId: string, sessionId: string) => void): () => void {
     sessionRemovalListeners.add(listener);
     return () => { sessionRemovalListeners.delete(listener); };
+  },
+
+  setSideChatCount(deviceId: string, parentId: string, count: number): void {
+    const parent = sessionById(parentId);
+    if (!parent?.deviceLinkDeviceId || parent.sideChatCount === count
+      || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
+    this.applySessionPatch(parent.deviceLinkDeviceId, parentId, { sideChatCount: count });
   },
 
   addRunningSideChat(deviceId: string, row: RemoteSession): void {

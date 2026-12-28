@@ -1138,7 +1138,7 @@ export function registerSessionIpc(
           assertCurrent: () => assertSessionReadOwnerCurrent(ownerScope),
           async read(size, cursor, pins) {
             const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, {
-              cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true,
+              cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true, includeSideChatCount: true,
             }));
             scheduleSessionListProjectionBackfill(rows);
             return rows;

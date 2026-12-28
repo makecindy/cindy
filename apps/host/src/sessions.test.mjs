@@ -282,6 +282,8 @@ test('Host task pages continue older tasks with a cursor for mobile pagination',
   insert.run('task-b', 2, null);
   insert.run('task-c', 3, null);
   insert.run('task-pin', 0, 10);
+  sqlite.exec(`INSERT INTO sessions (id,source,status,created_at,updated_at,parent_session_id,side_chat_promoted)
+    VALUES ('question','side-chat','active',0,4,'task-a',0)`);
   const first = await readHostSessionList(db, {
     limit: 2, status: 'active', options: { includePinned: true, taskPage: true },
   });
@@ -291,6 +293,8 @@ test('Host task pages continue older tasks with a cursor for mobile pagination',
     limit: 2, status: 'active', options: { taskPage: true, before: first.nextCursor },
   });
   assert.deepEqual(second.sessions.map(row => row.id), ['task-a']);
+  assert.equal(second.sessions[0].sideChatCount, 1);
+  assert.equal(first.sessions[0].sideChatCount, 0);
   assert.equal(second.nextCursor, null);
   await assert.rejects(
     readHostSessionList(db, { limit: 2, status: 'active', options: { taskPage: true, before: { id: '', updatedAt: 1 } } }),

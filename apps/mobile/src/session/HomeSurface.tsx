@@ -6927,6 +6927,10 @@ function HomeSessionRowInner({
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
   const runningSideChats = useRunningSideChatIds(projectDeviceId ?? '', group || remoteDisconnected ? '' : item.session.id).length;
+  const total = (item.session as RemoteSession).sideChatCount;
+  const sideChatCount = !group && typeof total === 'number' && Number.isSafeInteger(total) && total >= runningSideChats ? total : 0;
+  const showSideChats = sideChatCount > 0 || runningSideChats > 0;
+  const sideChatColor = runningSideChats ? colors.statusAccent : colors.textSecondary;
   const highlightSidebarSelection = useHomeActiveSelectionValue(selection => selection.highlightSidebarSelection === true);
   const active = useHomeActiveSelectionValue(selection => isSessionRowActive(selection, {
     sessionId: item.session.id,
@@ -6998,7 +7002,9 @@ function HomeSessionRowInner({
   };
   const groupRowOpensPrimary = !!group && (attention || rightStatus === 'error') && !groupExpanded;
   const accessibilityTitle = [item.title, pluginName,
-    runningSideChats ? t('session.sideChat.running', { count: runningSideChats }) : undefined,
+    sideChatCount && runningSideChats ? t('session.sideChat.runningSummary', { count: sideChatCount, running: runningSideChats })
+      : sideChatCount ? t('session.sideChat.summary', { count: sideChatCount })
+      : runningSideChats ? t('session.sideChat.running', { count: runningSideChats }) : undefined,
     sharedRole === 'owned' ? t('sharedTask.roleHost') : undefined]
     .filter(Boolean).join(', ');
   const attributedTo = !group && taskTeammate
@@ -7119,7 +7125,7 @@ function HomeSessionRowInner({
           <View style={[styles.sessionTitleRow, groupChevronVisible && styles.sessionTitleRowGroupHit]}>
             <View style={[styles.sessionTitleCluster, groupChevronVisible && styles.sessionTitleClusterGroupHit]}>
               <Text
-                style={[styles.sessionTitle, !runningSideChats && !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
+                style={[styles.sessionTitle, !showSideChats && !groupChevronVisible && !item.session.tags?.length && styles.sessionTitleFill]}
                 ellipsizeMode="tail"
                 numberOfLines={1}
                 testID={titleTestIDPrefix === 'deviceDetail.sessionRowTitle'
@@ -7128,9 +7134,13 @@ function HomeSessionRowInner({
               >
                 {item.title}
               </Text>
-              {runningSideChats > 0 ? (
-                <MessagesSquare accessible={false} size={iconSize.md} color={colors.statusAccent} strokeWidth={iconStroke.regular}
-                  testID={`home.sideChatRunning.${item.session.id}`} />
+              {showSideChats ? (
+                <View style={styles.sideChatIndicator} testID={`home.sideChats.${item.session.id}`}>
+                  <MessagesSquare accessible={false} size={iconSize.md} color={sideChatColor} strokeWidth={iconStroke.regular} />
+                  {sideChatCount > 0 ? (
+                    <Text numberOfLines={1} style={[styles.sideChatCount, { color: sideChatColor }]}>{sideChatCount}</Text>
+                  ) : null}
+                </View>
               ) : null}
               <TaskTagDots tags={item.session.tags} surfaceColor={colors.surface} />
             </View>
@@ -7784,6 +7794,8 @@ function useHomeStyles(scope?: WallpaperScope) {
 const makeWallpaperStyles = (colors: ThemeColors, reading: ReadingLayout) => makeStyles(colors, reading, 'transparent');
 const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: string = colors.surface) => StyleSheet.create({
   ...homeListStyles(colors, reading, listSurface),
+  sideChatIndicator: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  sideChatCount: { fontSize: typeScale.caption, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   safeArea: { flex: 1, backgroundColor: listSurface },
   pressed: mobileInteractionStyles.pressed,
   disabled: { opacity: 0.45 },

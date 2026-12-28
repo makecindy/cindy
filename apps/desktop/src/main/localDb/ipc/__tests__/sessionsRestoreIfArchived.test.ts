@@ -520,10 +520,27 @@ describe('account device task pages', () => {
     const channel = 'local-db:sessions:list';
     return runDeviceLinkInvokeContext({ controllerDeviceId, channel }, () =>
       h.handlers.get(channel)!({}, limit, 'active', { fresh: true, taskPage: true, ...options })) as Promise<{
-        sessions: Array<{ id: string; updatedAt: string }>;
+        sessions: Array<{ id: string; updatedAt: string; sideChatCount?: number }>;
         nextCursor: { id: string; updatedAt: number } | null;
       }>;
   }
+
+  it('counts active and archived side chats for each listed parent, excluding promoted and deleted children', async () => {
+    h.sqlite!.exec(`
+      INSERT INTO sessions (id,status,source,created_at,updated_at,pinned_at,parent_session_id,side_chat_promoted) VALUES
+        ('main','active','desktop',1,2,1,NULL,0),
+        ('empty','active','desktop',1,1,NULL,NULL,0),
+        ('first','active','side-chat',1,3,NULL,'main',0),
+        ('past','archived','side-chat',1,4,NULL,'main',0),
+        ('gone','deleted','side-chat',1,5,NULL,'main',0),
+        ('public','active','side-chat',1,6,NULL,'main',1),
+        ('fork','active','desktop',1,7,NULL,'main',0)
+    `);
+    const result = await page({ includePinned: true });
+    expect(result.sessions.find(row => row.id === 'main')?.sideChatCount).toBe(2);
+    expect(result.sessions.find(row => row.id === 'empty')?.sideChatCount).toBe(0);
+    expect(result.sessions.some(row => row.id === 'first')).toBe(false);
+  });
 
   it('continues across tied timestamps without skipping rows or using an appended pin as the cursor', async () => {
     const insert = h.sqlite!.prepare("INSERT INTO sessions (id,status,source,created_at,updated_at,list_preview,list_message_count,pinned_at) VALUES (?,'active','desktop',1,?,'cached',0,?)");

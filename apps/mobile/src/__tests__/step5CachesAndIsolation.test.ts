@@ -600,6 +600,24 @@ describe('Step 5 caches and account/relay isolation', () => {
   });
 
   describe('sideChatsCache', () => {
+    it('keeps the latest page total across detail reads, partial rows and local drafts until a confirmed refresh', () => {
+      const parent = makeSession({ id: 'parent-1', deviceLinkDeviceId: 'dev-1' });
+      const child = makeSession({ id: 'side-1', deviceLinkDeviceId: 'dev-1', source: 'side-chat', parentSessionId: parent.id });
+      const scope = captureSideChatsCacheScope();
+      const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [parent]);
+      putCachedSideChats(scope, 'dev-1', parent.id, { confirmedHostIds: [child.id, 'side-2'], count: 2 });
+      expect(total()).toBe(2);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 3 }]);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [parent]);
+      upsertCachedSideChatRow('dev-1', parent.id, child);
+      upsertCachedSideChatRow('dev-1', parent.id, { ...child, id: 'draft', pendingLocalCreation: true });
+      removeCachedSideChatRow('dev-1', parent.id, 'draft');
+      expect(total()).toBe(3);
+      remoteSessionStore.setDeviceSessions('dev-1', 'Mac Studio', [{ ...parent, sideChatCount: 0 }]);
+      expect(total()).toBe(0);
+    });
+
     it('hydrates from remoteSessionStore, syncs optimistic upsert/remove, and clears on auth and relay switches', () => {
       const parent = makeSession({ id: 'parent-1', deviceLinkDeviceId: 'dev-1', title: 'Main Task' });
       const childFromStore = makeSession({
@@ -630,13 +648,19 @@ describe('Step 5 caches and account/relay isolation', () => {
         parentSessionId: 'parent-1',
         title: 'Follow-up',
       });
+      const total = () => remoteSessionStore.getHomeSessions().find(row => row.id === parent.id)?.sideChatCount;
+      expect(total()).toBe(1);
       upsertCachedSideChatRow('dev-1', 'parent-1', created);
+      expect(total()).toBe(2);
       expect(getCachedSideChats('dev-1', 'parent-1')?.rows.map((r) => r.id)).toEqual(['side-1', 'side-2']);
       expect(getCachedSideChats('dev-1', 'parent-1')?.count).toBe(2);
 
       removeCachedSideChatRow('dev-1', 'parent-1', 'side-1');
       expect(getCachedSideChats('dev-1', 'parent-1')?.rows.map((r) => r.id)).toEqual(['side-2']);
       expect(getCachedSideChats('dev-1', 'parent-1')?.count).toBe(1);
+      expect(total()).toBe(1);
+      removeCachedSideChatRow('dev-1', 'parent-1', 'side-2');
+      expect(total()).toBe(0);
 
       remoteSessionStore.clear();
       setActiveSelfHostedRelay(RELAY_A);

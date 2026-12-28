@@ -240,6 +240,17 @@ describe('mobileHomeListCache', () => {
     expect(saved.devices.map(({ deviceId }: { deviceId: string }) => deviceId)).toEqual(['offline-device']);
   });
 
+  it('retains confirmed side chat totals offline and ignores invalid or missing counts', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('known', 'mac', { sideChatCount: 3 }),
+      makeSession('bad', 'mac', { sideChatCount: -1 }),
+      makeSession('old', 'mac'),
+    ]);
+    const [cached] = await getCachedHomeListSnapshot(USER_ID);
+    expect(Object.fromEntries(cached.sessions.map(row => [row.id, row.sideChatCount])))
+      .toStrictEqual({ known: 3, bad: undefined, old: undefined });
+  });
+
   it('retains lane ownership, creator avatars and snooze deadlines across cold starts', async () => {
     const { getCachedHomeListSnapshot, cacheHomeListSnapshot } = await import('@/session/mobileHomeListCache');
     const companion = { id: 'cindy-default', role: 'routine' };

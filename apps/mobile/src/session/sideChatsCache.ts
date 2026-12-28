@@ -237,6 +237,7 @@ export function putCachedSideChats(
     count,
     updatedAt: now,
   });
+  if (hostIds) remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, hostIds.size);
 }
 
 export function upsertCachedSideChatRow(
@@ -266,6 +267,9 @@ export function upsertCachedSideChatRow(
     count: Math.max(nextRows.length, existing?.confirmedHostIds ? nextIds.size : 0, existing?.count ?? 0),
     updatedAt: Date.now(),
   });
+  if (existing?.confirmedHostIds && nextIds.size !== existing.confirmedHostIds.length) {
+    remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, nextIds.size);
+  }
 }
 
 export function removeCachedSideChatRow(
@@ -288,9 +292,12 @@ export function removeCachedSideChatRow(
     rows: nextRows,
     parent: existing.parent,
     confirmedHostIds: nextConfirmed,
-    count: existing.count !== undefined ? Math.max(0, nextRows.length) : undefined,
+    count: existing.count !== undefined ? Math.max(nextConfirmed?.length ?? 0, nextRows.length) : undefined,
     updatedAt: Date.now(),
   });
+  if (nextConfirmed && nextConfirmed.length !== existing.confirmedHostIds?.length) {
+    remoteSessionStore.setSideChatCount(normalizedDevice, normalizedParent, nextConfirmed.length);
+  }
 }
 
 export const sideChatsCache = {

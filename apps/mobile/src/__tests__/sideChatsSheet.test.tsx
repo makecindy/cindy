@@ -23,6 +23,7 @@ const summaryStore = vi.hoisted(() => ({
 }));
 vi.mock('../session/remoteSessionStore', () => ({ remoteSessionStore: {
   getSessions: () => summaryStore.rows,
+  setSideChatCount: vi.fn(),
   subscribe: (listener: () => void) => { summaryStore.listeners.add(listener); return () => summaryStore.listeners.delete(listener); },
   registerReseedHandler: (deviceId: string, listener: () => void) => {
     let handlers = summaryStore.reseed.get(deviceId);

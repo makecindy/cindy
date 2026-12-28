@@ -72,6 +72,7 @@ export interface RemoteSession {
   source?: string | null;
   imChannel?: string | null;
   sideChatPromoted?: true;
+  sideChatCount?: number;
   companion?: import("./teammateTaskSource").TaskCompanion;
   taskTeammate?: import("./teammateTaskSource").TaskTeammate | null;
   orcaLeadSessionId?: string;

@@ -68,6 +68,7 @@ const LATEST_MSG_ROLE_SQL = sql<string | null>`(
 )`.as('latest_message_role');
 
 export interface SessionListRow {
+  sideChatCount?: number;
   archivedSchedule?: { id: string; name: string } | null;
   session: typeof sessions.$inferSelect;
   messageCount: number;
@@ -224,6 +225,7 @@ export async function selectOrdinarySessionListRows(
     statusFilter: 'active' | 'archived' | null;
     includePinned?: boolean;
     separatePinned?: boolean;
+    includeSideChatCount?: boolean;
     includePluginSession?: boolean;
     before?: { updatedAt: number; id: string };
     ids?: readonly string[];
@@ -237,9 +239,9 @@ export async function selectOrdinarySessionListRows(
   );
   const isSilent = createSilentGroupRunLookup();
   const windowFilter = query.separatePinned ? and(where, isNull(sessions.pinnedAt)) : where;
-  const rows = await selectSessionListRows(db, windowFilter, query.cap, query.before, query.includePluginSession, isSilent);
+  const rows = await selectSessionListRows(db, windowFilter, query.cap, query.before, query.includePluginSession, isSilent, query.includeSideChatCount);
   if (query.includePinned) {
-    const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent);
+    const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent, query.includeSideChatCount);
     const seen = new Set(rows.map(row => row.session.id));
     for (const row of pinnedRows) {
       if (seen.has(row.session.id)) continue;
@@ -265,6 +267,7 @@ export async function selectSessionListRows(
   before?: { updatedAt: number; id: string },
   includePluginSession = false,
   isSilent = createSilentGroupRunLookup(),
+  includeSideChatCount = false,
 ): Promise<SessionListRow[]> {
   if (before) where = and(where, sql`(${sessions.updatedAt} < ${before.updatedAt}
     OR (${sessions.updatedAt} = ${before.updatedAt} AND ${sessions.id} < ${before.id}))`);
@@ -280,6 +283,14 @@ export async function selectSessionListRows(
     .with(picked)
     .select({
       ...sessionReadSelection(includePluginSession),
+      ...(includeSideChatCount ? {
+        sideChatCount: sql<number>`(
+          SELECT count(*) FROM sessions child
+          WHERE child.parent_session_id = ${OUTER_SESSION_ID_SQL}
+            AND child.source = 'side-chat' AND child.side_chat_promoted = 0
+            AND child.status IN ('active', 'archived')
+        )`.as('side_chat_count'),
+      } : {}),
       orcaLeadSessionId: sql<string | null>`CASE WHEN sessions.orca_role = 'worker' THEN (
         SELECT t.lead_session_id FROM orca_workers w JOIN orca_teams t ON t.id = w.team_id
         WHERE w.session_id = ${OUTER_SESSION_ID_SQL} AND t.status = 'active'
