@@ -100,6 +100,16 @@ describe('Escape in a companion topic', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the topic if focus moved into the draft during the keydown', () => {
+    const onClose = openTopic();
+    const action = screen.getByText('Reply action');
+    const draft = screen.getByRole('textbox', { name: 'Reply draft' });
+    action.addEventListener('keydown', () => draft.focus(), { once: true });
+    pressEscape(action);
+    expect(document.activeElement).toBe(draft);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it.each(['composition', 'idle'])('keeps the topic for Escape in the real composer editor (%s)', phase => {
     function Composer() {
       const root = useRef<HTMLDivElement>(null);

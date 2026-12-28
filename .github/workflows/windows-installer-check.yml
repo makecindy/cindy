@@ -1,0 +1,48 @@
+name: Windows installer check
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/resources/*.nsh'
+      - 'apps/desktop/scripts/check-windows-installer.mjs'
+      - 'apps/desktop/scripts/fixtures/installer-directory-check.nsi'
+      - 'apps/desktop/scripts/fixtures/installer-host-stop-check.nsi'
+      - '.github/workflows/windows-installer-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Windows x64 dependencies
+        shell: pwsh
+        run: |
+          pnpm.cmd config set --location=project --json supportedArchitectures '{\"os\":[\"win32\"],\"cpu\":[\"x64\"],\"libc\":[\"glibc\"]}'
+
+      - name: Install desktop dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter desktop
+
+      - name: Compile installer and run native NSIS checks
+        run: node apps/desktop/scripts/check-windows-installer.mjs --arch x64

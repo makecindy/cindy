@@ -40,7 +40,7 @@ import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostCom
 import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
-import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { findHostIpcEntry, type HostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
@@ -1237,6 +1237,7 @@ import {
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
+  resetAgentPrewarmerForOwnerBoundary,
   collectAgentInputQueueScanTexts,
   flushPluginTaskLifecycle,
   createAutomationUserTurnGitBaselineHooks,
@@ -2186,6 +2187,12 @@ function installHostClientMode(): boolean {
   const delegatedIpcDeps: HostDelegatedIpcDeps = { client: hostClient, ipcMain,
     readOwner: () => { const state = authManager.getAuthState(); return { dataOwnerId: state.dataOwnerId, ownerGeneration: state.ownerGeneration }; },
     forwardProjectWrite: (client, event, input) => forwardProjectWrite(client, event, input, projectWindowOwnerStamp),
+    createWindowTask: async (event, body) => {
+      const entry = findHostIpcEntry('local-db:sessions:create:v2');
+      const document = capturePickerDocument?.(event.sender, event);
+      if (!entry || !document) throwIpcError('PRECONDITION_FAILED', 'Task creation requires an active window');
+      return invokeWithWorktreeProgress(event, entry, [body], document);
+    },
     assertTrusted: assertTrustedAppRendererEvent,
     readOwnerStamp: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     relaunchActivity: relaunchActivityPolicy,
@@ -2295,6 +2302,17 @@ function installHostClientMode(): boolean {
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
   const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
+  const invokeWithWorktreeProgress = async (event: Electron.IpcMainInvokeEvent, entry: HostIpcEntry, args: readonly unknown[],
+    document: { id: string; signal: AbortSignal }) => {
+    const waiting = worktreeCreates.get(document.id) ?? { sender: event.sender, signal: document.signal, count: 0 };
+    waiting.count++;
+    worktreeCreates.set(document.id, waiting);
+    try {
+      return await ipcProxy.invoke(entry, args, document);
+    } finally {
+      if (--waiting.count === 0) worktreeCreates.delete(document.id);
+    }
+  };
   let hostAppearanceConnectionId = 0;
   const hostThemeSelection = createHostThemeSelectionController();
   const hostWindowZoom = createHostWindowZoomController();
@@ -2852,16 +2870,7 @@ function installHostClientMode(): boolean {
           authorize: selection => ipcProxy.invoke(entry, [selection], document),
         });
       }
-      if (entry.channel === 'worktree:create') {
-        const waiting = worktreeCreates.get(document.id) ?? { sender: event.sender, signal: document.signal, count: 0 };
-        waiting.count++;
-        worktreeCreates.set(document.id, waiting);
-        try {
-          return await ipcProxy.invoke(entry, args, document);
-        } finally {
-          if (--waiting.count === 0) worktreeCreates.delete(document.id);
-        }
-      }
+      if (entry.channel === 'worktree:create') return invokeWithWorktreeProgress(event, entry, args, document);
       const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
         || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
         || entry.channel === 'skillhub:install';
@@ -4362,6 +4371,7 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     clearWorkingDirectoryRecoveryForOwnerBoundary();
     disposeRemoteStartupRecoveriesForOwnerBoundary();
     stopOrcaRemoteWorkersForOwnerBoundary();
+    resetAgentPrewarmerForOwnerBoundary();
     const releaseEndedSuppression = beginSessionTurnEndedSuppression();
     try {
       try {
@@ -12314,7 +12324,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }, hostClientMode);
   initLogUploadService();
   initStructuredDiagnosticsService();
-  initCrashDiagnosisService();
+  initCrashDiagnosisService(hostClientMode);
   initPerformanceTraceService(() => mainWindowRef);
   if (getActiveAppSession().mode === 'local') {
     void warmStaleProcessProvenance().catch(() => {});
@@ -12327,7 +12337,7 @@ async function initializeReadyDesktop(): Promise<void> {
   setTimeout(() => {
     prewarmMacComputerPermissionGuideHelper();
   }, 3_000);
-  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef });
+  initUpdateService({ hostClientMode, getMainWindow: () => mainWindowRef, currentOwnerId: () => projectWindowOwnerStamp().dataOwnerId });
   if (!hostClientMode) initHeartbeatService();
   let updateRelaunchRemoteBusy = false;
   setUsageWidgetSnapshotReader(readUsageWidgetSnapshot);

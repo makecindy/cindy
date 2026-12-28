@@ -61,6 +61,7 @@ export interface AgentIslandPermissionActionSnapshot {
 
 export interface AgentIslandSessionActivity
   extends Omit<SessionActivitySnapshot, 'phase' | 'interactionKind'> {
+  isTurnRunning?: boolean;
   completionToken?: string;
   completionNotification?: 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
@@ -778,6 +779,7 @@ export function computeAgentIslandContentHeight(input: {
 
 export const AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL = 'agent-island:session-snapshots';
 export const AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL = 'agent-island:restored-awaiting-questions';
+export const AGENT_ISLAND_RESTORED_QUESTION_CARDS_CHANNEL = 'agent-island:restored-question-cards';
 export const AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL = 'agent-island:set-visible-session';
 export const AGENT_ISLAND_CONSUME_ENTRY_ALERT_CHANNEL = 'agent-island:consume-entry-alert';
 export const AGENT_ISLAND_SET_ENABLED_CHANNEL = 'agent-island:set-enabled';

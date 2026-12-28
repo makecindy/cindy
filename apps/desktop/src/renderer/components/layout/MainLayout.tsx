@@ -817,7 +817,7 @@ function MainLayoutContent() {
         : deviceId
         ? Promise.resolve(remoteBotRouteForSession(readRemoteBots().filter(bot => bot.deviceId === deviceId), sessionId, true)?.route
           ?? `/cc-agent/${encodeURIComponent(sessionId)}`)
-        : resolveSessionRoute(sessionId, remoteSession);
+        : resolveSessionRoute(sessionId, remoteSession, { messageClientId });
       void route.then((target) => {
         if (!isLatest()) return;
         if (deviceId && target !== '/cc-agent') {
@@ -852,12 +852,12 @@ function MainLayoutContent() {
       return () => isDataOwnerGenerationCurrent(owner);
     },
     isRemoteDevice: async (deviceId) => deviceId !== await window.electronAPI.getDeviceId(),
-    readKnownBotRoute: (sessionId) => botRouteForOwnedSession(getBotProfiles(), sessionId)
+    readKnownBotRoute: (sessionId, messageClientId) => botRouteForOwnedSession(getBotProfiles(), sessionId, messageClientId)
       ?? remoteBotRouteForSession(cloudRemoteBots(getCompanionCloudSnapshot(), readRemoteBots()), sessionId, true),
-    resolveBotRoute: (sessionId) => resolveBotRouteForSessionEntry(sessionId, {
+    resolveBotRoute: (sessionId, messageClientId) => resolveBotRouteForSessionEntry(sessionId, {
       readProfiles: getBotProfiles,
       loadProfiles: ensureBotProfilesLoaded,
-    }),
+    }, messageClientId),
     openBotRoute: (route, islandEntryId, messageClientId, sessionId) => {
       if (messageClientId && sessionId) {
         sessionEntryDepsRef.current.navigate(route, { state: {

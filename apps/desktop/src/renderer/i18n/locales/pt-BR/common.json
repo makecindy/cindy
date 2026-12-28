@@ -914,7 +914,7 @@
       "detailNote": "O Agent é executado no computador de {{name}} ou em outro computador providenciado por {{name}}, usando o login e a cota dessa pessoa. O conteúdo da conversa e os arquivos lidos pelo Agent passam pelo computador de {{name}} e são salvos no computador que executa a tarefa. Para usar, selecione-o na lista de modelos ao iniciar uma tarefa.",
       "credentialConsent": {
         "label": "Confiar em {{name}}",
-        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, assim como seus próprios provedores. Aplica-se apenas a este computador.",
+        "description": "Quando ativado, as tarefas que usam este compartilhamento não pedem mais confirmação antes de ler chaves ou outras informações confidenciais, e projetos comuns podem usar a memória local do projeto (sem memórias pessoais ou de outros projetos). Aplica-se apenas a este computador.",
         "ariaLabel": "Confiar em {{name}} ({{provider}})",
         "writeFailed": "Não foi possível salvar a configuração de confiança"
       },
@@ -1431,6 +1431,9 @@
     "windowsmismatch": "O serviço registrado não corresponde a esta versão da Cindy.",
     "windowsrefused": "O serviço está em execução, mas não aceitou a conexão.",
     "windowsinstallRequired": "É preciso preparar os componentes da tela de bloqueio.",
+    "windowsRegistered": "A área de trabalho remota está desativada. O serviço de controle da tela de bloqueio continua instalado.",
+    "windowsPersistentHint": "Com a aprovação do administrador, o serviço inicia com o Windows. A autorização deste usuário é mantida após reinicializações e atualizações de rotina do Cindy. Você pode remover o serviço a qualquer momento.",
+    "windowsPersistentReady": "Este usuário do Windows continua autorizado após reinicializações e atualizações de rotina. Remova o serviço para revogar a autorização.",
     "windowsSessionHint": "A autorização do administrador vale apenas enquanto a Cindy estiver em execução. Autorize novamente após reiniciar ou atualizar a Cindy.",
     "windowsunavailable": "Não foi possível verificar o controle da tela de bloqueio. Verifique novamente.",
     "windowsEnable": "Autorizar",
@@ -1572,6 +1575,8 @@
       "routeRelay": "Retransmissão",
       "connectionRouteHint": "Auto acompanha as condições da rede. Troque para Retransmissão se a conexão direta entre regiões travar.",
       "connectionRouteRelayUnavailable": "Nenhuma retransmissão está configurada nesta rede. Retornando para conexão direta.",
+      "floatingWindow": "Janela flutuante",
+      "restoreWindow": "Restaurar janela",
       "fullscreen": "Tela cheia",
       "exitFullscreen": "Sair da tela cheia",
       "fps": "Taxa de quadros",
@@ -11528,6 +11533,7 @@
         "heroUsage": "Usos totais",
         "heroWeeklyUsage": "Chamadas em 7 dias",
         "heroWeeklyUsageExplanation": "Chamadas às funções do plugin registradas pela Cindy em todas as versões nos últimos 7 dias, incluindo chamadas automáticas e com falha.",
+        "pendingUpdate": "A versão {{value}} foi baixada. Para evitar interrupções, o plugin será atualizado automaticamente assim que você terminar de usá-lo.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",
@@ -11868,6 +11874,8 @@
         "managingDeviceCaption": "Gerenciando remotamente",
         "managingCloudCaption": "Gerenciando o Cloud Cindy",
         "managingDescription": "As alterações são salvas neste computador.",
+        "accountReconnect": "Talvez seja necessário reconectar a conta em {{device}}",
+        "accountReconnectInSource": "Talvez seja necessário reconectar a conta em {{device}}, no plugin que a fornece",
         "viewingTarget": "Instalado em {{device}}",
         "unsupported": "A versão do Cindy em {{device}} ainda não oferece suporte ao gerenciamento remoto. Você pode ver os plugins instalados aqui. Para instalar, atualizar, desinstalar, ativar, desativar ou configurar plugins e gerenciar configurações de projetos, atualize o Cindy nesse computador.",
         "refresh": "Atualizar plugins",
@@ -11942,7 +11950,17 @@
         "anonymousAuthor": "Usuário anônimo",
         "noReviews": "Ainda não há avaliações",
         "publicName": "Será publicado como {{name}}",
-        "signIn": "Entre na sua conta para avaliar este plugin."
+        "signIn": "Entre na sua conta para avaliar este plugin.",
+        "mood1": "Não curti",
+        "mood2": "Pode melhorar",
+        "mood3": "Razoável",
+        "mood4": "Muito bom",
+        "mood5": "Excelente",
+        "prompt1": "O que deu errado ou atrapalhou seu uso?",
+        "prompt2": "O que ficou confuso ou poderia funcionar melhor?",
+        "prompt3": "No geral está ok — o que poderia ficar ainda melhor?",
+        "prompt4": "O que mais chamou atenção e o que você ainda espera?",
+        "prompt5": "Qual é o seu jeito favorito de usar?"
       },
       "usage": {
         "downloadExplanation": "Total acumulado de solicitações de URLs de download. Cada URL de pacote emitida com sucesso conta uma vez, incluindo atualizações, reinstalações e novas tentativas que solicitam uma nova URL. Não é uma contagem de instalações concluídas.",
@@ -16396,6 +16414,8 @@
         "readersFailed": "Não foi possível carregar quem leu",
         "readersHeading": "Lida",
         "readersOfTotal": "Lida {{read}}/{{total}}",
+        "readersUnreadHeading": "Não lida",
+        "readersRelevantNote": "Exibindo menções, participantes e admins",
         "readerUnknown": "Membro desconhecido",
         "invite": "Convidar para o grupo",
         "groupCreated": "Conversa em grupo criada",
@@ -19945,7 +19965,7 @@
       "sessionApprovalHint": "Dispensa novas confirmações de credenciais nesta tarefa. Alterar o modo de permissão, o modo de planejamento ou sair do Cindy exige confirmação novamente.",
       "trustHint": "Confiar em {{name}} para não perguntar sempre",
       "trustHintWithProvider": "Confiar em {{name}} ({{provider}}) para não perguntar sempre",
-      "trustScope": "Aplica-se apenas a este compartilhamento neste computador. Você pode desativar em Configurações → Provedores.",
+      "trustScope": "Também permite usar a memória local do projeto em projetos comuns (memórias pessoais continuam isoladas). Aplica-se apenas a este compartilhamento neste computador; você pode desativar em Configurações → Provedores.",
       "trustAction": "Confiar e permitir"
     },
     "mediaDownload": {
@@ -20444,6 +20464,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Muitas solicitações de voz. Aguarde um momento e tente novamente.",
+    "localModelUnavailable": "O modelo de reconhecimento neste computador não está disponível. Baixe-o novamente nas configurações de voz ou desative “Sempre reconhecer neste computador”.",
     "status": {
       "listening": "Entrada por voz",
       "submitting": "Finalizando",
@@ -20608,7 +20629,21 @@
       "jumpToSourceContext": "Ir para a pergunta original",
       "followedUpBelow": "Respondido abaixo",
       "followUpSending": "Enviando resposta…",
-      "addFollowUp": "Complementar"
+      "addFollowUp": "Complementar",
+      "restoredTitle": "Perguntas de antes de reiniciar · {{count}}",
+      "restoredAskedAt": "Perguntado {{time}}",
+      "restoredStale": "Esta pergunta já foi tratada ou não está mais disponível",
+      "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+      "restoredDismiss": "Parar de lembrar",
+      "restoredDismissHint": "Nenhuma mensagem é enviada à tarefa; os cartões continuam no histórico do chat",
+      "restoredFollowUpDisclaimer": "Pergunta de antes de reiniciar. A tarefa vai verificar se sua resposta ainda vale.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Próxima",
+      "restoredExpand": "Mostrar perguntas de antes de reiniciar",
+      "restoredCollapse": "Ocultar perguntas de antes de reiniciar",
+      "restoredLoadFailed": "Não foi possível carregar esta pergunta agora",
+      "restoredRetry": "Tentar novamente"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
@@ -21106,6 +21141,54 @@
         "unknown": "Erro desconhecido"
       },
       "dismissTitle": "Agora não"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Não foi possível buscar a base mais recente “{{target}}” por erro de rede; usando a cópia local.",
+        "auth": "Não foi possível buscar a base mais recente “{{target}}” porque a autenticação Git falhou; usando a cópia local.",
+        "timeout": "A busca da base mais recente “{{target}}” atingiu o tempo limite; usando a cópia local.",
+        "notOnRemote": "A branch base “{{target}}” não existe mais no remoto; usando a cópia local.",
+        "localAhead": "Este worktree partiu de uma branch local à frente de “{{target}}” para manter os commits não enviados.",
+        "noDefaultBranch": "Não foi possível resolver a branch padrão do remoto; usando a branch local.",
+        "unknown": "Não foi possível buscar a base mais recente “{{target}}”; usando a cópia local."
+      },
+      "hints": {
+        "network": "Verifique rede, proxy ou VPN para o remoto e tente novamente.",
+        "auth": "Atualize as credenciais Git ou chaves SSH deste repositório e tente novamente.",
+        "timeout": "O remoto não respondeu a tempo. Tente novamente quando a conexão estiver estável.",
+        "notOnRemote": "Confirme se a branch remota foi removida ou renomeada, ou escolha outra branch base.",
+        "localAhead": "Continue trabalhando ou envie os commits locais; tente novamente quando o remoto estiver alinhado.",
+        "noDefaultBranch": "Verifique a conexão remota e a branch padrão e tente novamente.",
+        "unknown": "Confira o resumo sanitizado do erro do Git e tente novamente."
+      },
+      "fetchedNotFastForwardedTitle": "“{{target}}” foi atualizado, mas este worktree não sofreu fast-forward automático.",
+      "blocked": {
+        "dirty": "O workspace tem alterações não confirmadas ou arquivos não rastreados; foi mantido intacto para evitar sobrescrita.",
+        "unmerged": "O workspace tem conflitos de merge não resolvidos; foi mantido intacto.",
+        "gitOperationInProgress": "Há uma operação Git em andamento (merge, rebase ou cherry-pick); foi mantido intacto.",
+        "localCommits": "Esta branch do worktree já tem commits locais; não foi feito fast-forward automático.",
+        "diverged": "Esta branch divergiu da base remota; não foi feito fast-forward automático.",
+        "detachedHead": "Este worktree está em HEAD destacado; não foi feito fast-forward automático.",
+        "branchChanged": "Este worktree mudou para outra branch; não foi feito fast-forward automático.",
+        "pendingCheckout": "Este worktree ainda aguarda checkout; conclua o checkout antes de sincronizar a base.",
+        "backgroundCheckout": "O checkout em segundo plano ainda está em andamento; aguarde e tente novamente.",
+        "busy": "Há um turno em execução neste worktree; aguarde terminar e tente novamente.",
+        "noRemote": "Nenhuma branch base remota foi encontrada para este worktree.",
+        "notFastForward": "A branch atual não pode fazer fast-forward para a base remota.",
+        "noWorktree": "Esta tarefa não possui mais um worktree gerenciado ativo.",
+        "statusCheckFailed": "Não foi possível verificar o estado do workspace; foi mantido intacto por segurança."
+      },
+      "retryAction": "Tentar novamente",
+      "retrying": "Tentando novamente…",
+      "retryTitle": "Buscar novamente a base remota e fazer fast-forward se o worktree estiver limpo e sem commits locais",
+      "retryDisabledBusy": "Aguarde o turno atual terminar antes de tentar novamente",
+      "retryInvokeFailed": "Falha ao tentar buscar novamente a base do worktree.",
+      "updated": "Worktree atualizado por fast-forward para “{{target}}”.",
+      "updatedWithCount": "Worktree atualizado por fast-forward para “{{target}}” (+{{count}} commits).",
+      "upToDate": "A base “{{target}}” já está atualizada.",
+      "showDetails": "Ver erro do Git",
+      "hideDetails": "Ocultar erro do Git",
+      "dismissTitle": "Dispensar aviso"
     },
     "media": {
       "clickToZoom": "Clique para ampliar",
@@ -22872,6 +22955,11 @@
         "tokens": "Total de tokens",
         "cost": "Custo total"
       },
+      "unmergedChanges": {
+        "label": "Não mesclado",
+        "uncommitted": "Há alterações sem commit",
+        "unmerged": "Com commit, mas ainda não mesclado na branch de destino"
+      },
       "dateGroup": {
         "today": "Hoje",
         "yesterday": "Ontem",
@@ -23832,6 +23920,7 @@
         "menuSave": "Salvar",
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O arquivo foi alterado no disco. O salvamento automático foi pausado; salve manualmente para sobrescrever.",
+        "accessAcl": "Não foi possível manter as permissões do arquivo. Copie o rascunho, verifique as permissões e as ferramentas de ACL e tente novamente.",
         "targetChanged": "O arquivo agora aponta para outro local. Seu rascunho continua no editor. Copie-o antes de reabrir o arquivo.",
         "notUtf8": "O arquivo não está codificado em UTF-8, por isso não foi salvo para evitar danificar o conteúdo. Copie apenas o texto que você adicionou e edite o arquivo em um editor compatível com a codificação dele.",
         "tableMenu": {
@@ -26456,6 +26545,11 @@
     "noEvents": "Nenhum evento ainda. Crie uma tarefa e envie uma mensagem para ver o fluxo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Nenhum pedido seu cobre esta etapa.",
+      "guestNoRequest": "Outra pessoa iniciou isto, e a mensagem não diz o que fazer.",
+      "guestMemory": "Outra pessoa quer ler ou alterar sua memória salva."
+    },
     "toasts": {
       "googleConnected": "Google conectado",
       "codexConnected": "Conta ChatGPT conectada",

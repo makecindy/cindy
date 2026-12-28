@@ -399,9 +399,9 @@ export async function openDmThreadTab(opts: {
   if (existing) {
     const existingState = hydrateDmThreadTabState(existing.state);
     const deviceChanged = existingState.deviceId !== initialState.deviceId;
-    let saved: Promise<void> | undefined;
+    let stateWrite: Promise<void> | undefined;
     if (focusPatch || opts.threadSessionId || opts.title || deviceChanged) {
-      saved = patchTabState(sessionId, existing.id, (current) => {
+      stateWrite = patchTabState(sessionId, existing.id, (current) => {
         const prev = hydrateDmThreadTabState(current);
         if (prev.deviceId !== initialState.deviceId) return initialState;
         return {
@@ -414,33 +414,25 @@ export async function openDmThreadTab(opts: {
         };
       });
     }
-    if (deviceChanged || detached || isTabPoppedOut(existing.id) || isSidebarTabWindow() || getActiveGlobalTabId() !== null) {
-      await saved;
+    if (deviceChanged || isSidebarTabWindow() || isTabPoppedOut(existing.id) || detached || getActiveGlobalTabId() !== null) {
+      await stateWrite;
       if (!isCurrent()) return existing.id;
     }
-    if (isTabPoppedOut(existing.id)) {
-      if (isSidebarTabWindow() && isTabHostedHere(existing.id)) {
-        requestRevealSessionTab(sessionId, existing.id);
-        return existing.id;
-      }
+    if (isSidebarTabWindow() && isTabHostedHere(existing.id)) {
+      requestRevealSessionTab(sessionId, existing.id);
+    } else if (isTabPoppedOut(existing.id)) {
       await focusPoppedOutTopicTab(existing.id, focusPatch);
-      return existing.id;
-    }
-    if (isSidebarTabWindow()) {
-      if (isTabHostedHere(existing.id)) {
-        requestRevealSessionTab(sessionId, existing.id);
-      } else {
-        await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
+    } else if (isSidebarTabWindow()) {
+      await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
+    } else {
+      const activation = setActiveTab(sessionId, existing.id, undefined, markRollback);
+      if (!detached) {
+        if (existing.id === bucket.activeTabId && pendingPluginSelection) reveal();
+        else revealOptimistically();
       }
-      return existing.id;
+      await Promise.all([stateWrite, trackActivation(activation)]);
+      revealAfterActivation(existing.id);
     }
-    const activated = setActiveTab(sessionId, existing.id, undefined, markRollback);
-    if (!detached) {
-      if (existing.id === bucket.activeTabId && pendingPluginSelection) reveal();
-      else revealOptimistically();
-    }
-    await Promise.all([saved, trackActivation(activated)]);
-    revealAfterActivation(existing.id);
     return existing.id;
   }
 
