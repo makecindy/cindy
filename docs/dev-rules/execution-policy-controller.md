@@ -1,7 +1,7 @@
 # 统一执行策略控制器（Execution Policy Controller）
 
 > **读取时机**：修改任何任务权限判定、IM 渠道/官方 Hook/云群聊/Msg（Peer Inbox）/插件 IM/共享任务/远程供应商分享的准入或工具限制、跨会话派发授权或自动审核快捷放行之前
-> **适用路径**：`packages/maker-shared/src/executionPolicy.ts`、`apps/desktop/src/main/policy/**`、`apps/desktop/src/main/im/**/permissionPolicy.ts`、`apps/desktop/src/main/im/shared/{channelToolPolicy,turnRunner,messageHandler}.ts`、`apps/desktop/src/main/peer-inbox/peerInboxTurn.ts`、`apps/desktop/src/main/maker-ipc/{taskActionHost,taskActionInput,botGroupToolAuthorizationCore,queuedInputOrigin,messageSourceNote}.ts`、`apps/desktop/src/main/mcp-integrations/{imOutboundMcpServer,mcp-providers}.ts`、`apps/desktop/src/main/remote-agent/host/providerAccess.ts`、`packages/maker-core/src/agents/shared/auto-review-decision.ts`
+> **适用路径**：`packages/maker-shared/src/executionPolicy.ts`、`apps/desktop/src/main/policy/**`、`apps/desktop/src/main/im/**/permissionPolicy.ts`、`apps/desktop/src/main/im/shared/{channelToolPolicy,turnRunner,messageHandler}.ts`、`apps/desktop/src/main/peer-inbox/peerInboxTurn.ts`、`apps/desktop/src/main/maker-ipc/{taskActionHost,taskActionInput,botGroupToolAuthorizationCore,queuedInputOrigin,messageSourceNote}.ts`、`apps/desktop/src/main/mcp-integrations/{imOutboundMcpServer,mcp-providers}.ts`、`apps/desktop/src/main/remote-agent/host/providerAccess.ts`、`packages/maker-core/src/agents/shared/auto-review-decision.ts`、`apps/desktop/src/main/maker-host/auto-permission-reviewer.ts`
 
 ## 一、核心原则：严格二分「本账号自用区」与「对外接待区」
 
@@ -23,12 +23,13 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 
 本控制器通过只读适配器接管所有既有外部入口配置，**不修改 SQLite schema、`bot_session_links.route_key` 格式、既有 JSON 配置文件或跨端 wire 协议**：
 
-- **自建 IM Bot（7 平台）**：`adaptImBotToExecutionSubject` 读取 `imChatSettings` 与 `speaker.isOwner`。
+- **自建 IM Bot（7 平台）**：`adaptImBotToExecutionSubject` 读取 `imChatSettings` 与 `speaker.isOwner`。渠道适配器只上报事实（`isCompanionBot`），权限上限（`permissionModeCap`）与「完全访问」能否免确认（`attachTurnPolicy`）由 `turnRunner.ts` 经 `evaluateImBotTurn` 读取，渠道不得自行判断。已挂确认策略但没有上限的轮次，在「完全访问」下按 `ATTACHED_TURN_POLICY_MODE_CAP` 临时降档。
 - **官方 IM Hook**：`adaptImHookToExecutionSubject` 读取已认证用户状态。
 - **云群聊**：`adaptCloudGroupToExecutionSubject` 只读解析 `group:<id>:access:(owner|chat|tools):<rev>[:policy:(ro|auto|full)]` 及 `GroupToolAuthority.mode`；`effectiveBotLanePermissionMode` 委托至 `effectiveBotLanePermissionModeFromPolicy`。
 - **Msg / Peer Inbox**：`adaptPeerInboxToExecutionSubject` 读取 `PeerInboxSettings.arrival` 并固定归类为 `peer-inbox` 外部主体。
 - **插件 IM**：`adaptPluginImToExecutionSubject` 只读解析 `im:plugin:<id>:(guest|owner):<hash>[:mode]` 与 `ownerPaired` / `allowGroupPluginTools`。
 - **共享任务**：`adaptSharedTaskToExecutionSubject` 区分宿主本人轮次与共享访客轮次（`guest-memory-only`）。房主开启「允许访客委派工作到其他任务」后，当前访客轮次仅可通过 `cindy_helper.send_to_session` 使用 `crossSession` 权限，仍需通过任务权限和派发检查。`taskActions` 保持拒绝。派发前复核轮次与开关，已排队的消息投递前复核开关，不复用房主的持久化授权。
+- **自动审核**：发起人是否属于外部由 `isExternalAutoReviewRequester` 统一判断，引擎与审核器经 `adaptAutoReviewToExecutionSubject` + `evaluateAutoReviewPolicy` 读取结论。访客的文字照常交给审核模型，但标为 `userIntentAuthority: 'guest'`，不构成本人授权；访客读写记忆由 `confirmMemoryAccess` 要求确认。审核提示词里的身份规则取自 `AUTO_REVIEW_REQUESTER_RULES`。
 - **远程供应商分享**：`adaptProviderShareToExecutionSubject` 区分同账号远程控制（`self`）与跨账号供应商分享访客（`provider-share-guest`）；使用第三方分享供应商的本机凭证提示由 `evaluateCredentialBoundary` 统一判定。
 
 ## 四、CI 机械门禁
@@ -37,7 +38,9 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 - 直接在对象字面量中构造 `forceConfirmToolCall`；
 - 直接导入或引用 `channelForceConfirm*`、`channelGuestForceConfirm*`、`sharedTaskGuestForceConfirmToolCall`、`createSharedTaskGuestMemoryTurnPolicy`；
 - 直接调用 `checkDestructiveToolCall`、`checkChannelDestructiveToolCall`、`buildDestructiveDenyMessage`（`turnRunner.ts` 仅允许在控制器判定 `shouldHardDenyChannelDestructive(...) === true` 时调用）；
-- 绕过控制器伪造 `SUBJECT_SEAL`。
+- 绕过控制器伪造 `SUBJECT_SEAL`；
+- 在 IM 渠道、官方 Hook 与审核器里按发起人身份（访客／伙伴／本人）写死权限档，或自行判断「完全访问」能否免确认；
+- 在控制器以外用 `requesterAuthority` 与 `'guest'`／`'unknown'` 比较来划分内外部。
 
 新增任何外部渠道、插件入口或工具权限边界时，必须先在 `packages/maker-shared/src/executionPolicy.ts` 注册对应适配器并补齐黄金兼容矩阵单测，禁止绕开控制器自建一套拦截逻辑。
 

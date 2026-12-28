@@ -900,7 +900,7 @@
       "detailNote": "Agent 於 {{name}} 之機，或 {{name}} 所排之他機上執行，所用乃彼之登入與限額。言談內容與 Agent 所讀之檔案內容，將經 {{name}} 之機，並存於實際執行差事之機。新開差事時於模型列表中擇之即可用。",
       "credentialConsent": {
         "label": "信 {{name}}",
-        "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，與用自家供方無異。僅及此機。",
+        "description": "啟之，則用此分享之差事讀金鑰等敏感資訊時，不再彈出確認，且許常項用本機專案記憶（不含個人及他項記憶）。僅及此機。",
         "ariaLabel": "信 {{name}}（{{provider}}）",
         "writeFailed": "信任之設未能存"
       },
@@ -1401,6 +1401,9 @@
     "windowsmismatch": "所錄服務與今版不合。",
     "windowsrefused": "服務尚行，未納此連。",
     "windowsinstallRequired": "須先備鎖屏控制元件。",
+    "windowsRegistered": "遠端桌面已閉，鎖屏操控服務猶存。",
+    "windowsPersistentHint": "管理員允之，服務隨 Windows 啟。此 Windows 使用者重啟或尋常更新後，授權猶效，可隨時移除服務。",
+    "windowsPersistentReady": "此 Windows 使用者已獲授權，重啟或尋常更新後猶效。移除服務即可撤權。",
     "windowsSessionHint": "管理員之許可僅限此番執行。重啟或更新 Cindy 後須再授權。",
     "windowsunavailable": "未能確認鎖屏控制狀態，請再查。",
     "windowsEnable": "准而啟之",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中繼",
       "connectionRouteHint": "自動依網路情形擇路；跨境直連滯澀時可改走中繼。",
       "connectionRouteRelayUnavailable": "今網路未設中繼，已自退為直連。",
+      "floatingWindow": "懸窗",
+      "restoreWindow": "復原窗",
       "fullscreen": "滿屏",
       "exitFullscreen": "出滿屏",
       "fps": "幀率",
@@ -11342,6 +11347,7 @@
         "heroUsage": "總用次",
         "heroWeeklyUsage": "近七日呼叫",
         "heroWeeklyUsageExplanation": "近七日 Cindy 所記各版法器功能呼叫之數，含自動呼叫及執行未成者。",
+        "pendingUpdate": "新版 {{value}} 已備。插件方用，俟閒自更，以免中斷。",
         "heroInstalledVersion": "已裝版本",
         "heroListedVersion": "已刊版本",
         "heroLatestUpdate": "最近更新",
@@ -11682,6 +11688,8 @@
         "managingDeviceCaption": "方遙理",
         "managingCloudCaption": "方理雲端 Cindy",
         "managingDescription": "變更將存於此機。",
+        "accountReconnect": "帳號或須於「{{device}}」重新連線",
+        "accountReconnectInSource": "帳號或須重新連線，請於「{{device}}」供此帳號之法器中為之",
         "viewingTarget": "「{{device}}」已納之法器",
         "unsupported": "「{{device}}」之 Cindy 版本尚不支援遠端管理。今可觀其已納之法器；若欲安裝、升級、解除安裝、啟用、停用、設定或理案，請先於彼機更新 Cindy。",
         "refresh": "重整法器",
@@ -11755,7 +11763,17 @@
         "anonymousAuthor": "匿名使用者",
         "noReviews": "尚無評價",
         "publicName": "將署 {{name}} 公之",
-        "signIn": "登入即可評此法器。"
+        "signIn": "登入即可評此法器。",
+        "mood1": "殊不好用",
+        "mood2": "尚待改進",
+        "mood3": "差強人意",
+        "mood4": "頗為順手",
+        "mood5": "大善",
+        "prompt1": "何處窒礙難行？願聞其詳…",
+        "prompt2": "何處未盡人意？不妨直言…",
+        "prompt3": "大致尚可，何處猶可精進？",
+        "prompt4": "最喜其何處？尚有何期許？",
+        "prompt5": "最妙之用安在？不妨薦與眾人"
       },
       "usage": {
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
@@ -16115,6 +16133,8 @@
         "readersFailed": "未能載入閱者",
         "readersHeading": "已閱",
         "readersOfTotal": "已閱 {{read}}/{{total}}",
+        "readersUnreadHeading": "未閱",
+        "readersRelevantNote": "僅示提及、與議及群司",
         "readerUnknown": "不明成員",
         "invite": "邀入群議",
         "groupCreated": "群議已立",
@@ -19611,7 +19631,7 @@
       "sessionApprovalHint": "此差事其後之憑證操作不再額外確認；切換權柄模式、計畫模式或退出 Cindy 後須再確認。",
       "trustHint": "信 {{name}}，此後不復逐次彈出",
       "trustHintWithProvider": "信 {{name}}（{{provider}}），此後不復逐次彈出",
-      "trustScope": "僅及此機之此分享，隨時可於「規制 → 模型供方」閉之。",
+      "trustScope": "並許常項用本機專案記憶（不含個人記憶）。僅及此機之此分享，隨時可於「規制 → 模型供方」閉之。",
       "trustAction": "信任並准許"
     },
     "mediaDownload": {
@@ -20088,6 +20108,7 @@
   "voiceInputOverlay": {
     "useOriginal": "用原文",
     "rateLimited": "聲請過頻，請稍候再試。",
+    "localModelUnavailable": "本機辨識模型無法使用，請在語音設定中重新下載，或關閉「恆以此機辨識」。",
     "status": {
       "listening": "方聽聲",
       "submitting": "方確認",
@@ -20754,6 +20775,54 @@
         "unknown": "未知之謬"
       },
       "dismissTitle": "暫不復"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "網路阻滯，未能取遠端新基「{{target}}」，暫沿本機舊本。",
+        "auth": "Git 憑證失驗，未能取遠端新基「{{target}}」，暫沿本機舊本。",
+        "timeout": "取遠端新基「{{target}}」逾時，暫沿本機舊本。",
+        "notOnRemote": "遠端已無「{{target}}」分支，暫沿本機舊本。",
+        "localAhead": "本機分支已先於遠端「{{target}}」，故依本機立樹以存未推之提交。",
+        "noDefaultBranch": "未能辨遠端預設分支，暫沿本機分支。",
+        "unknown": "未能取遠端新基「{{target}}」，暫沿本機舊本。"
+      },
+      "hints": {
+        "network": "請查網路與 Proxy 後重試。",
+        "auth": "請核驗或更新儲存庫憑證及 SSH 金鑰後重試。",
+        "timeout": "遠端應答遲緩，待網路穩妥後再試。",
+        "notOnRemote": "請核實遠端分支是否已刪改，或改擇他支。",
+        "localAhead": "可逕續當前工作，待遠端追齊後再試快進。",
+        "noDefaultBranch": "請核查遠端連通與預設分支後重試。",
+        "unknown": "可展視去敏錯誤摘要，排障後重試。"
+      },
+      "fetchedNotFastForwardedTitle": "遠端「{{target}}」已取新，未自動快進。",
+      "blocked": {
+        "dirty": "工作區尚有未提交之改動或未錄檔案，免覆舊物，仍存原貌。",
+        "unmerged": "工作區尚有未解合併衝突，仍存原貌。",
+        "gitOperationInProgress": "工作區正行合併或變基諸事，仍存原貌。",
+        "localCommits": "此支已有本機新提交，免改史跡，未自動快進。",
+        "diverged": "此支已與遠端分途，未自動快進。",
+        "detachedHead": "工作區處游離 HEAD，未自動快進。",
+        "branchChanged": "工作區已易他支，未自動快進。",
+        "pendingCheckout": "此 worktree 尚待檢出，請先檢出再同步。",
+        "backgroundCheckout": "此 worktree 正於背景檢出，候畢再試。",
+        "busy": "任務方行，候本輪畢再試。",
+        "noRemote": "未覓得此 worktree 所對遠端基線。",
+        "notFastForward": "此支無以快進至遠端新基。",
+        "noWorktree": "此差事現無受管 worktree 可更。",
+        "statusCheckFailed": "未能核驗工作區潔淨與否，為保無虞未自動快進。"
+      },
+      "retryAction": "重試",
+      "retrying": "重試中…",
+      "retryTitle": "復取遠端新基；若工作區潔淨且無新提交則自動快進",
+      "retryDisabledBusy": "任務方行，候畢再試",
+      "retryInvokeFailed": "復取基線未成。",
+      "updated": "已取並快進至最新「{{target}}」。",
+      "updatedWithCount": "已取並快進至最新「{{target}}」（進 {{count}} 提交）。",
+      "upToDate": "基線「{{target}}」本已最新。",
+      "showDetails": "視 Git 錯誤",
+      "hideDetails": "隱 Git 錯誤",
+      "dismissTitle": "掩此示"
     },
     "media": {
       "clickToZoom": "點以放大",
@@ -23352,6 +23421,7 @@
         "menuSave": "存之",
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已為外部所改，自動儲存已暫停。確認後可親手存之以覆蓋。",
+        "accessAcl": "無法保留原檔案的存取權限。請複製草稿，檢查檔案權限和 ACL 工具後重試。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
         "notUtf8": "檔案並非 UTF-8 編碼，保存將損壞原文，故未寫入。請只複製新增之文，再用支援原編碼的編輯器修改",
         "tableMenu": {
@@ -25950,6 +26020,11 @@
     "noEvents": "尚無事件。新開差事並遣訊，以觀其流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "未見君於此步之明命。",
+      "guestNoRequest": "發起者非君，其言亦未明所求。",
+      "guestMemory": "他人欲閱改君所存之記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已相通",
       "codexConnected": "ChatGPT 名籍已相通",

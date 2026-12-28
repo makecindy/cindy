@@ -27,6 +27,8 @@ type Transfer = {
   selection: boolean;
   version?: string;
   content?: RemoteClipboardContent;
+  sync?: true;
+  clear?: true;
 };
 type ClipboardPorts = Required<
   Pick<DesktopControllerDeps, 'clipboard' | 'clipboardContent' | 'clipboardVersion' | 'stopClipboardVersion'>
@@ -109,7 +111,7 @@ export function exchange(
         state = 'transfer';
         child.stdin.write(JSON.stringify(request) + '\n');
       } else if (state === 'transfer' && output === 'commit\n') {
-        if (!request.content && !(request.textOnly && request.selection))
+        if (!request.content && !request.clear && !(request.textOnly && request.selection))
           return fail(unavailable, ['reply', 'INVALID_REPLY']);
         output = '';
         state = 'commit';
@@ -216,7 +218,7 @@ export function createWindowsClipboard(
       else if (value.error === unavailable || value.error === failed) reportOnce('transfer', 'NATIVE_FAILURE');
       throw new Error(known ? String(value.error) : unavailable);
     }
-    if (!request.content) return parseClipboardContent(reply);
+    if (!request.content && !request.clear) return parseClipboardContent(reply);
     if (!('version' in value) || typeof value.version !== 'string' || !/^\d{1,10}$/.test(value.version)) {
       reportOnce('reply', 'INVALID_REPLY');
       throw new Error(failed);
@@ -284,6 +286,8 @@ export function createWindowsClipboard(
             selection: action === 'copy' && !options?.sync,
             content,
             version: options?.version,
+            ...(options?.sync ? { sync: true as const } : {}),
+            ...(action === 'clear' ? { clear: true as const } : {}),
           },
           isCurrent,
           !!options?.sync,
