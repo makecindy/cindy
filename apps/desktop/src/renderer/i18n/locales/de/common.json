@@ -20409,7 +20409,21 @@
       "jumpToSourceContext": "Zur ursprünglichen Frage springen",
       "followedUpBelow": "Unten nachträglich beantwortet",
       "followUpSending": "Antwort wird gesendet…",
-      "addFollowUp": "Weiter ergänzen"
+      "addFollowUp": "Weiter ergänzen",
+      "restoredTitle": "Fragen vor dem Neustart · {{count}}",
+      "restoredAskedAt": "Gefragt {{time}}",
+      "restoredStale": "Diese Frage wurde bereits bearbeitet oder ist nicht mehr verfügbar",
+      "restoredVerifyFailed": "Diese Frage konnte gerade nicht geprüft werden. Bitte erneut versuchen.",
+      "restoredDismiss": "Nicht mehr erinnern",
+      "restoredDismissHint": "Es wird keine Nachricht an die Aufgabe gesendet; die Karten bleiben im Chatverlauf",
+      "restoredFollowUpDisclaimer": "Vor dem Neustart gefragt. Die Aufgabe prüft, ob deine Antwort noch passt.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Zurück",
+      "restoredNext": "Weiter",
+      "restoredExpand": "Fragen vor dem Neustart anzeigen",
+      "restoredCollapse": "Fragen vor dem Neustart ausblenden",
+      "restoredLoadFailed": "Diese Frage kann gerade nicht geladen werden",
+      "restoredRetry": "Erneut versuchen"
     },
     "planReviewBubble": {
       "title": "Planprüfung",
@@ -22676,6 +22690,11 @@
       "taskInfoTip": {
         "tokens": "Tokens gesamt",
         "cost": "Gesamtkosten"
+      },
+      "unmergedChanges": {
+        "label": "Nicht gemergt",
+        "uncommitted": "Enthält nicht committete Änderungen",
+        "unmerged": "Committet, aber noch nicht in den Ziel-Branch gemergt"
       },
       "dateGroup": {
         "today": "Heute",

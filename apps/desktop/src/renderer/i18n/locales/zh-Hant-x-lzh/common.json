@@ -20300,7 +20300,21 @@
       "jumpToSourceContext": "尋原處",
       "followedUpBelow": "下方已補答",
       "followUpSending": "方遣補答…",
-      "addFollowUp": "續補"
+      "addFollowUp": "續補",
+      "restoredTitle": "重啟前之問 · {{count}}",
+      "restoredAskedAt": "問於 {{time}}",
+      "restoredStale": "此問已處置或已失效",
+      "restoredVerifyFailed": "暫未核得，請再試",
+      "restoredDismiss": "勿復提醒",
+      "restoredDismissHint": "不致書於任務，卡仍存於言錄",
+      "restoredFollowUpDisclaimer": "重啟前之問，既呈則由任務自斷其可否。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "前一",
+      "restoredNext": "後一",
+      "restoredExpand": "展重啟前之問",
+      "restoredCollapse": "收重啟前之問",
+      "restoredLoadFailed": "此問暫不可讀",
+      "restoredRetry": "再試"
     },
     "planReviewBubble": {
       "title": "審方略",
@@ -22526,6 +22540,11 @@
       "taskInfoTip": {
         "tokens": "累計 Token",
         "cost": "累計費用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有改而未提交",
+        "unmerged": "已提交，未合入目標主分支"
       },
       "dateGroup": {
         "today": "今日",

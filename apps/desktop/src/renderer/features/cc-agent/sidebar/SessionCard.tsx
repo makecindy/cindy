@@ -53,6 +53,7 @@ import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import { buildSessionInfoPieces, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
 import { useTaskInfoWorktree, type SessionWorktreeInfo } from './sessionWorktreeInfo';
+import { useSessionUnmerged } from './useSessionUnmerged';
 import { useWorktreeCreation } from '@/lib/worktreeCreationStore';
 import type { SessionPrRef } from '@/lib/gitContext.types';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
@@ -426,17 +427,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const cardPrRefs = usePrRefsForSession(session.id);
   const cardInfoPrRef = taskInfoFields.includes('pr') ? cardPrRefs[0] : undefined;
   const cardInfoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
-  const cardInfoPieces = buildSessionInfoPieces(
-    session,
-    taskInfoFields,
-    activityIso,
-    t,
-    cardInfoPrRef != null,
-    cardInfoWorktree != null,
-  );
   const showCardRightStatus = inPinnedSection && rightStatusKind !== 'time';
-  const hasCardInfoMeta =
-    cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null;
   const { registerPrConsumer } = usePrActions();
   const wantsPrInfo = registerPrInfo && taskInfoFields.includes('pr');
   const remoteDeviceId = session.deviceLinkDeviceId;
@@ -460,6 +451,22 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const [shareExportOpen, setShareExportOpen] = useState(false);
   const confirmPillRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const unmerged = useSessionUnmerged(session, cardRef, {
+    enabled: taskInfoFields.includes('unmerged'),
+    hasPrRef: cardPrRefs.length > 0,
+    isRunning: leftIconRunning,
+  });
+  const cardInfoPieces = buildSessionInfoPieces(
+    session,
+    taskInfoFields,
+    activityIso,
+    t,
+    cardInfoPrRef != null,
+    cardInfoWorktree != null,
+    unmerged != null,
+  );
+  const hasCardInfoMeta =
+    cardInfoPieces.length > 0 || cardInfoPrRef != null || cardInfoWorktree != null;
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
     usePointerNavigationFocus(cardRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
@@ -843,6 +850,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     sourceLabel,
     hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
     followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+    unmerged,
   };
 
   return (

@@ -20309,7 +20309,21 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方补答",
       "followUpSending": "补答发送中…",
-      "addFollowUp": "继续补充"
+      "addFollowUp": "继续补充",
+      "restoredTitle": "重启前的问题 · {{count}}",
+      "restoredAskedAt": "提问于 {{time}}",
+      "restoredStale": "这个问题已处理或已失效",
+      "restoredVerifyFailed": "暂时没核对成功，请重试",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
+      "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一张",
+      "restoredNext": "下一张",
+      "restoredExpand": "展开重启前的问题",
+      "restoredCollapse": "收起重启前的问题",
+      "restoredLoadFailed": "暂时读不到这个问题",
+      "restoredRetry": "重试"
     },
     "planReviewBubble": {
       "title": "计划审阅",
@@ -22526,6 +22540,11 @@
       "taskInfoTip": {
         "tokens": "累计 Token",
         "cost": "累计费用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的改动",
+        "unmerged": "已提交，还没有合入目标主分支"
       },
       "dateGroup": {
         "today": "今天",

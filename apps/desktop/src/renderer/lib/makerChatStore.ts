@@ -25,6 +25,7 @@ import { chatRemoteErrorGuidanceKey } from './autoReviewUnavailableGuidance';
 import { sharedTaskRecoveryReason } from '../../shared/sharedTaskRecovery';
 import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
+  isRestoredQuestionAlreadyAnswered,
   asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, codexImportUserContentForDisplay, formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
@@ -18480,9 +18481,11 @@ async function followUpExpiredAskUser(
     requestId?: string;
     questions: AskUserQuestionItem[];
     answers: Record<string, string>;
+    restored?: boolean;
   },
 ): Promise<boolean> {
   if (!sessionId || !params.questions.length) return false;
+  const restoredOpts = params.restored ? { restoredQuestion: true } : {};
   const state = getOrCreateState(sessionId);
   if (params.requestId && allPendingQuestions(state).some((q) => q.requestId === params.requestId)) {
     selectAskUserQuestion(sessionId, params.requestId);
@@ -18536,6 +18539,7 @@ async function followUpExpiredAskUser(
       const steered = await operation.api.input.steer(sessionId, queued, {
         touchUserSend: true,
         ...getRemoteInputClearBoundaryOpts(sessionId),
+        ...restoredOpts,
       });
       if (steered === true) return true;
       if (steered !== false) throw new Error('Follow-up receipt unavailable');
@@ -18544,6 +18548,7 @@ async function followUpExpiredAskUser(
     let projection = await operation.api.input.enqueue(sessionId, queued, {
       sendAtMs: Date.now(),
       ...getRemoteInputClearBoundaryOpts(sessionId),
+      ...restoredOpts,
     });
     if (!current()) return false;
     if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)
@@ -18554,7 +18559,9 @@ async function followUpExpiredAskUser(
     applyInputProjectionOperationResponse(sessionId, operation, projection);
     return true;
   } catch (error) {
-    if (current()) {
+    if (current() && params.restored && isRestoredQuestionAlreadyAnswered(error)) {
+      toast.info(i18n.t('chat.askUserQuestion.restoredStale'));
+    } else if (current()) {
       log.warn('Expired question follow-up was not confirmed', error);
       toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
     }
