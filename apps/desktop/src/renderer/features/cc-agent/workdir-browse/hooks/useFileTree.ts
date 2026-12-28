@@ -735,6 +735,23 @@ function parentPath(relPath: string): string {
   return slashIdx < 0 ? ROOT_KEY : relPath.slice(0, slashIdx);
 }
 
+function fileDeleted(store: FileTreeStore, relPath: string): void {
+  if (stores.get(store.key) !== store || isRevoked(store.deviceId)) return;
+  const parent = parentPath(relPath);
+  store.tokens.set(parent, (store.tokens.get(parent) ?? 0) + 1);
+  const active = store.inFlight.get(parent);
+  if (active) active.trailingScheduled = false;
+  queueEventRefresh(store, relPath);
+  const siblings = store.snapshot.entries.get(parent);
+  if (!siblings) return;
+  const remaining = siblings.filter(entry => entry.relPath !== relPath || entry.type !== 'file');
+  if (remaining.length === siblings.length) return;
+  const entries = new Map(store.snapshot.entries);
+  entries.set(parent, remaining);
+  store.snapshot = { ...store.snapshot, entries };
+  emit(store);
+}
+
 function addDocModeAncestors(
   store: FileTreeStore,
   parent: string,
@@ -1049,7 +1066,7 @@ export function useFileTree({
   hideMetaFiles = true,
   docMode = false,
   showIgnoredDirs = false,
-}: UseFileTreeOptions): UseFileTreeReturn {
+}: UseFileTreeOptions): UseFileTreeReturn & { onFileDeleted: (relPath: string) => void } {
   const revoked = useSyncExternalStore(revokedDevicesStore.subscribe, () => isRevoked(deviceId));
   const revealReconnectEpoch = useDeviceLinkReconnectEpoch(enabled ? deviceId ?? undefined : undefined);
   const [deviceRevealSupported, setDeviceRevealSupported] = useState<boolean | null>(null);
@@ -1140,6 +1157,9 @@ export function useFileTree({
     if (reader.store.deviceId) ensureWatch(reader.store);
     return refresh(reader.store);
   }, [reader]);
+  const onFileDeleted = useCallback((relPath: string) => {
+    if (reader.store) fileDeleted(reader.store, relPath);
+  }, [reader]);
   const expandToPathCb = useCallback(
     (relPath: string, kind?: 'file' | 'directory', refreshTarget?: boolean) =>
       reader.store ? expandToPath(reader.store, relPath, kind, refreshTarget) : Promise.resolve(),
@@ -1159,8 +1179,9 @@ export function useFileTree({
       toggleFolder: toggleFolderCb,
       collapseAll: collapseAllCb,
       refresh: refreshCb,
+      onFileDeleted,
       expandToPath: expandToPathCb,
     }),
-    [snapshot, deviceId, deviceRevealSupported, options, toggleFolderCb, collapseAllCb, refreshCb, expandToPathCb, workdir, remoteHostId],
+    [snapshot, deviceId, deviceRevealSupported, options, toggleFolderCb, collapseAllCb, refreshCb, onFileDeleted, expandToPathCb, workdir, remoteHostId],
   );
 }
