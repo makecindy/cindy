@@ -473,6 +473,62 @@ describe('useWechatBot', () => {
     expect(__testing.getCache().channelSettings).toMatchObject({ companionBotId: 'bot-1', longTaskProcessingNotice: false });
   });
 
+  it.each(['setLongTaskProcessingNotice', 'setSyncDesktopReplies'] as const)(
+    'keeps both saved switches when %s returns its full snapshot last', async (delayed) => {
+      const { api } = installWechatApi();
+      const { result } = renderHook(() => useWechatBot());
+      await waitFor(() => expect(result.current.channelSettings).not.toBeNull());
+      const initial = result.current.channelSettings!;
+      const noticeFirst = delayed === 'setLongTaskProcessingNotice';
+      const reply = Promise.withResolvers<WechatChannelSettingsState>();
+      api[delayed].mockReturnValueOnce(reply.promise);
+
+      let pending!: Promise<boolean>;
+      act(() => {
+        pending = noticeFirst
+          ? result.current.setLongTaskProcessingNotice(false)
+          : result.current.setSyncDesktopReplies(true);
+      });
+      await act(async () => {
+        const saved = noticeFirst
+          ? await result.current.setSyncDesktopReplies(true)
+          : await result.current.setLongTaskProcessingNotice(false);
+        expect(saved).toBe(true);
+      });
+      await act(async () => {
+        reply.resolve(noticeFirst
+          ? { ...initial, longTaskProcessingNotice: false }
+          : { ...initial, syncDesktopReplies: true });
+        expect(await pending).toBe(true);
+      });
+
+      const expected = { ...initial, syncDesktopReplies: true, longTaskProcessingNotice: false };
+      expect(result.current.channelSettings).toEqual(expected);
+      expect(__testing.getCache().channelSettings).toEqual(expected);
+    },
+  );
+
+  it('keeps a newer settings push after the notice was saved and changed again before its reply', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true));
+    const saved = { ...result.current.channelSettings!, longTaskProcessingNotice: false };
+    const latest = { ...saved, workingDir: 'D:/new', syncDesktopReplies: true, longTaskProcessingNotice: true };
+    const reply = Promise.withResolvers<WechatChannelSettingsState>();
+    api.setLongTaskProcessingNotice.mockReturnValueOnce(reply.promise);
+
+    await act(async () => {
+      const pending = result.current.setLongTaskProcessingNotice(false);
+      pushSettings(saved);
+      pushSettings(latest);
+      reply.resolve(saved);
+      expect(await pending).toBe(true);
+    });
+
+    expect(result.current.channelSettings).toEqual(latest);
+    expect(__testing.getCache().channelSettings).toEqual(latest);
+  });
+
   it('keeps newer switch pushes when a toggle response returns a legacy snapshot', async () => {
     const { api, pushSettings } = installWechatApi();
     const initial: WechatChannelSettingsState = {

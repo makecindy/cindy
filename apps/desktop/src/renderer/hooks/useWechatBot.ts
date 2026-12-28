@@ -49,6 +49,7 @@ export interface UseWechatBotReturn {
 }
 
 type WechatBotApi = Window['electronAPI']['wechatBot'];
+type WechatSwitch = 'syncDesktopReplies' | 'longTaskProcessingNotice';
 
 function preserveWechatSwitches(
   next: WechatChannelSettingsState,
@@ -90,12 +91,23 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const [isUpdatingCompanion, setIsUpdatingCompanion] = useState(false);
   const pushVersionRef = useRef(0);
   const settingsVersionRef = useRef(0);
+  const switchPushVersionsRef = useRef({ syncDesktopReplies: 0, longTaskProcessingNotice: 0 });
   const syncDesktopRepliesBusyRef = useRef(false);
   const longTaskProcessingNoticeBusyRef = useRef(false);
   const companionBusyRef = useRef(false);
-  const applyChannelSettings = useCallback((next: WechatChannelSettingsState) => {
+  const applyChannelSettings = useCallback((
+    next: WechatChannelSettingsState,
+    toggle?: { field: WechatSwitch; enabled: boolean; version: number },
+  ) => {
+    // 新推送优先于回包里的同名字段。旧接口缺字段时仍需用本次保存的值补齐。
+    if (toggle && next[toggle.field] !== undefined && switchPushVersionsRef.current[toggle.field] > toggle.version) {
+      return;
+    }
+    const settingsChanged = toggle && settingsVersionRef.current !== toggle.version;
+    settingsVersionRef.current += 1;
     setChannelSettings((previous) => {
-      const merged = preserveWechatSwitches(next, previous);
+      const base = settingsChanged && previous ? previous : preserveWechatSwitches(next, previous);
+      const merged = toggle ? { ...base, [toggle.field]: next[toggle.field] ?? toggle.enabled } : base;
       if (!override) cachedChannelSettings = merged;
       return merged;
     });
@@ -112,12 +124,13 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     });
     const unsubscribeSettings = api().onChannelSettingsChange?.((settings) => {
       if (cancelled || !isDataOwnerIdCurrent(owner)) return;
-      settingsVersionRef.current += 1;
-      setChannelSettings((previous) => {
-        const next = preserveWechatSwitches(settings, previous);
-        if (!override) cachedChannelSettings = next;
-        return next;
-      });
+      applyChannelSettings(settings);
+      if (settings.syncDesktopReplies !== undefined) {
+        switchPushVersionsRef.current.syncDesktopReplies = settingsVersionRef.current;
+      }
+      if (settings.longTaskProcessingNotice !== undefined) {
+        switchPushVersionsRef.current.longTaskProcessingNotice = settingsVersionRef.current;
+      }
     });
     const initialPushVersion = pushVersionRef.current;
     const initialSettingsVersion = settingsVersionRef.current;
@@ -148,7 +161,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       unsubscribe();
       unsubscribeSettings?.();
     };
-  }, [owner, override]);
+  }, [applyChannelSettings, owner, override]);
 
   const authorize = useCallback(async (): Promise<boolean> => {
     if (isAuthorizing) return false;
@@ -229,15 +242,13 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     const setter = api().setSyncDesktopReplies;
     if (!setter) return false;
     const requestOwner = getDataOwnerGeneration();
+    const version = settingsVersionRef.current;
     syncDesktopRepliesBusyRef.current = true;
     setIsUpdatingSyncDesktopReplies(true);
     try {
       const raw = await setter(enabled);
       if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
-      settingsVersionRef.current += 1;
-      applyChannelSettings(
-        raw.syncDesktopReplies === undefined ? { ...raw, syncDesktopReplies: enabled } : raw,
-      );
+      applyChannelSettings(raw, { field: 'syncDesktopReplies', enabled, version });
       return true;
     } catch {
       log.error('failed to update personal WeChat desktop reply sync');
@@ -258,6 +269,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     };
     if (!setter) return unsupported();
     const requestOwner = getDataOwnerGeneration();
+    const version = settingsVersionRef.current;
     longTaskProcessingNoticeBusyRef.current = true;
     setIsUpdatingLongTaskProcessingNotice(true);
     try {
@@ -266,10 +278,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       if (raw.longTaskProcessingNotice === undefined && channelSettings.longTaskProcessingNotice === undefined) {
         return unsupported();
       }
-      settingsVersionRef.current += 1;
-      applyChannelSettings(
-        raw.longTaskProcessingNotice === undefined ? { ...raw, longTaskProcessingNotice: enabled } : raw,
-      );
+      applyChannelSettings(raw, { field: 'longTaskProcessingNotice', enabled, version });
       return true;
     } catch (error) {
       if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
@@ -294,7 +303,6 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
         ? await api().setCompanion(botId, options)
         : await api().setCompanion(botId);
       if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
-      settingsVersionRef.current += 1;
       applyChannelSettings(raw);
       return true;
     } catch {
