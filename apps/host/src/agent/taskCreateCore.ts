@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -6,7 +7,7 @@ import { createUserSession, type UserSessionCreatePorts } from '../../../desktop
 import { WritableDirectoryPickerGrantError } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { requireObject, requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { statWorkingDirectory } from '../../../desktop/src/main/workdir-probe-host/index.js';
-import { hostPrimaryRepository, type HostWorktreeWritePorts } from '../ipc-bindings/worktree-lifecycle.js';
+import { hostPrimaryRepository, type HostWorktreeWritePorts, worktreeLifecycleIpcBindings } from '../ipc-bindings/worktree-lifecycle.js';
 import { captureNewTaskDirectories, getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import { throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
 import { assertCreateRemoteTargetSupported, remoteTargetKindOf } from './remoteTargetCore.js';
@@ -61,6 +62,19 @@ export function createHostTaskCreate(ports: HostTaskCreatePorts) {
   };
 }
 
+const CREATION_KEY = 'window-task-';
+const creating = new Map<string, Promise<unknown>>();
+
+export async function reclaimUnfinishedWindowTasks(writes: HostWorktreeWritePorts): Promise<void> {
+  await Promise.allSettled(creating.values());
+  const caller = { caller: 'local', owner: writes.readOwnerStamp(), signal: new AbortController().signal } as const;
+  const discard = worktreeLifecycleIpcBindings({ writes })['worktree:discard-precreated'];
+  for (const { sessionId, recoveryKey } of await writes.getLifecycle().listAll(caller.owner)) {
+    if (!recoveryKey?.startsWith(CREATION_KEY) || creating.has(recoveryKey)) continue;
+    await Promise.resolve(discard([{ sessionId, recoveryKey }], caller)).catch(() => undefined);
+  }
+}
+
 export async function createHostWindowTask(ports: {
   writes: HostWorktreeWritePorts;
   createSession: HostRuntimeSessionCreatePorts['serverDeps']['createSession'];
@@ -75,7 +89,8 @@ export async function createHostWindowTask(ports: {
   const scope = captureHostWorktreeWrite(writes, { owner: caller.owner });
   const assertRequest = () => { signal.throwIfAborted(); scope.assertWriteAllowed(); };
   assertRequest();
-  return ports.createSession(body, {
+  const recoveryKey = CREATION_KEY + randomUUID();
+  const running = ports.createSession(body, {
     assertCurrent: scope.assertWriteAllowed, beforeInsert: assertRequest, didInsert() {},
     window: {
       authorizeWritableDirs(dirs) {
@@ -94,7 +109,7 @@ export async function createHostWindowTask(ports: {
           if (await lifecycle.getForSession(id, caller.owner))
             throwIpcError('PRECONDITION_FAILED', 'The task already has a worktree');
           const baseRepo = await hostPrimaryRepository(writes, request, caller, async root => root);
-          return lifecycle.createWorktree({ ...request, baseRepo }, { awaitFullCheckout: true, refreshDefaultSource: true,
+          return lifecycle.createWorktree({ ...request, baseRepo, recoveryKey }, { awaitFullCheckout: true, refreshDefaultSource: true,
             deferDbSync: true, signal, assertCurrent, assertWriteAllowed: scope.assertWriteAllowed, ...(onProgress ? { onProgress } : {}) });
         },
         discard: (sessionId, managedPath, canRemove) => writes.getLifecycle().discardPrecreatedWorktree(sessionId, managedPath,
@@ -103,4 +118,6 @@ export async function createHostWindowTask(ports: {
       onWorktreeCreateProgress: (sessionId, progress) => writes.publishProgress?.({ sessionId, progress, document }, caller.owner),
     },
   });
+  creating.set(recoveryKey, running);
+  try { return await running; } finally { creating.delete(recoveryKey); }
 }

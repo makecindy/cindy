@@ -25,7 +25,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { getForSession, type CreateWorktreeOptions } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
-import { createHostTaskCreate } from '../agent/taskCreateCore.js';
+import { createHostTaskCreate, reclaimUnfinishedWindowTasks } from '../agent/taskCreateCore.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -36,10 +36,13 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createWebAuth } from '../web-auth.mjs';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { wireWorktrees } from './wiring/worktrees.js';
 
 const CREATE = 'local-db:sessions:create';
 const CREATE_WINDOW = 'local-db:sessions:create:v2';
-const ENGINE = { agentKind: 'acp', providerId: 'acp-plugin:sample:sample', workspaceKind: 'project' };
+const LOCAL = { title: undefined, remoteHostId: undefined, agentDeviceId: undefined };
+const CODE = { ...LOCAL, agentKind: 'claude-code', workspaceKind: 'project' };
+const ENGINE = { ...LOCAL, agentKind: 'acp', providerId: 'acp-plugin:sample:sample', workspaceKind: 'project' };
 
 async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
@@ -102,11 +105,14 @@ async function fixture(context: TestContext) {
     await hooks.created?.(args[1]!);
     return result;
   } };
+  const writable = new Set<() => void>();
+  const { worktreeWrites } = wireWorktrees({
+    profileDir: profile, taskWriteAdmission: admission, getWorktreeLifecycle: () => observed, eventHub: events,
+    profileWritableListeners: writable, agentGraph: null, hostLog: { warn() {} }, inputQueue: {},
+    ownerBoundary: { onStop() {} }, profileHolds: { subscribe() {} },
+  } as never);
   const ctx = testAssemblyContext({
-    profileDir: profile, assertWritable: admission.assertWritable, localDbAdmission: admission,
-    worktreeWrites: { ...admission, getLifecycle: () => observed, hasLiveSession: () => false,
-      publishProgress: (payload: object, ownerStamp: object) =>
-        events.publish({ type: 'plugin_push', channel: 'worktree:create-progress', payload, ownerStamp }) },
+    profileDir: profile, assertWritable: admission.assertWritable, localDbAdmission: admission, worktreeWrites,
     runtimeCreatePorts: () => ({ serverDeps: { createSession: attempt } }),
   });
   const instanceId = randomUUID(), token = randomUUID();
@@ -179,7 +185,9 @@ async function fixture(context: TestContext) {
     branches: git('branch', '--format=%(refname:short)').trim(),
   });
   return { root, repo, git, db: db.db, state, hooks, route, createSession, connect, post, folder, rows, residue, published, attempts,
-    hold() { state.held = true; state.generation++; } };
+    reclaim: () => reclaimUnfinishedWindowTasks(worktreeWrites),
+    hold() { state.held = true; state.generation++; },
+    resume() { state.held = false; for (const listener of writable) listener(); } };
 }
 
 const CLEAN = { rows: 0, registered: null, trees: 0, directories: [], branches: 'main' };
@@ -191,7 +199,7 @@ test('a window creates a task with the folders its picker just recorded, and onl
   const { window } = await f.connect();
   const page = window(), id = randomUUID();
   const dirs = [f.folder('notes'), f.folder('assets')];
-  const body = { id, agentKind: 'claude-code', workspaceKind: 'project', workingDir: f.repo, writableDirs: dirs };
+  const body = { id, ...CODE, workingDir: f.repo, writableDirs: dirs };
   await assert.rejects(page.create(body), reselect);
   await page.pick(id, dirs[0]);
   await assert.rejects(page.create(body), reselect);
@@ -210,7 +218,7 @@ test('folder records of another task, window or account never authorize a creati
   const f = await fixture(context);
   const { window } = await f.connect();
   const page = window(), other = window(), id = randomUUID(), dir = f.folder('notes');
-  const body = { id, agentKind: 'claude-code', workspaceKind: 'project', workingDir: f.repo, writableDirs: [dir] };
+  const body = { id, ...CODE, workingDir: f.repo, writableDirs: [dir] };
   await page.pick(randomUUID(), dir);
   await assert.rejects(page.create(body), reselect);
   await other.pick(id, dir);
@@ -228,7 +236,7 @@ test('a failed creation spends the record and choosing the folder again succeeds
   const f = await fixture(context);
   const { window } = await f.connect();
   const page = window(), id = randomUUID(), dir = f.folder('notes');
-  const body = { id, agentKind: 'claude-code', workspaceKind: 'project', workingDir: f.repo, writableDirs: [dir] };
+  const body = { id, ...CODE, workingDir: f.repo, writableDirs: [dir] };
   f.db.exec(refuseRows);
   await page.pick(id, dir);
   await assert.rejects(page.create(body));
@@ -248,7 +256,7 @@ test('web and phone requests keep refusing folders and plugin worktrees', { time
   const { window } = await f.connect();
   const page = window(), id = randomUUID(), dir = f.folder('notes');
   await page.pick(id, dir);
-  const folders = { id, agentKind: 'claude-code', workspaceKind: 'project', workingDir: f.repo, writableDirs: [dir] };
+  const folders = { id, ...CODE, workingDir: f.repo, writableDirs: [dir] };
   const worktree = { id, ...ENGINE, workingDir: f.repo, localPluginWorktree: { name: 'plugin-tree', sourceBranch: 'main' } };
   for (const body of [folders, worktree]) {
     const direct = await f.post('/api/sessions/create', body);
@@ -269,6 +277,7 @@ test('a plugin engine task is created inside its own new worktree and its page s
   const page = window(), id = randomUUID(), dir = f.folder('notes');
   await page.pick(id, dir);
   const body = { id, ...ENGINE, workingDir: f.repo, writableDirs: [dir], localPluginWorktree: { name: 'plugin-tree', sourceBranch: 'main' } };
+  f.hooks.created = async () => { f.resume(); };
   const row = await page.create(body);
   assert.equal(row.id, id);
   assert.equal(row.worktreePath, row.workingDir);
@@ -279,6 +288,7 @@ test('a plugin engine task is created inside its own new worktree and its page s
   await context.waitFor(() => assert.ok(progress.length > 0), { timeout: 5_000 });
   assert.ok(progress.every(event => event.sessionId === id && event.document === page.id));
   await assert.rejects(page.create({ ...body, writableDirs: [] }), { code: 'PRECONDITION_FAILED' });
+  await f.reclaim();
   assert.deepEqual(f.residue(id), kept);
 });
 
@@ -297,6 +307,16 @@ test('plugin worktrees are refused for unknown repositories, other engines and w
   assert.deepEqual(f.residue(id), CLEAN);
 });
 
+function slowCheckout(f: Awaited<ReturnType<typeof fixture>>, marker: string, then: string) {
+  const wait = path.join(f.root, 'wait.cjs');
+  fs.writeFileSync(wait, `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(marker)}, ''); ${then}`);
+  fs.writeFileSync(path.join(f.repo, '.gitattributes'), 'tracked.txt filter=slow\n');
+  f.git('add', '.gitattributes');
+  f.git('commit', '-qm', 'slow checkout');
+  f.git('config', 'filter.slow.clean', 'cat');
+  f.git('config', 'filter.slow.smudge', `"${process.execPath}" "${wait}"`);
+}
+
 for (const failure of ['a missing branch', 'a refused row', 'a page closed after checkout', 'a page closed during checkout'] as const) {
   test('a plugin worktree creation stopped by ' + failure + ' leaves no task, checkout or registration', { timeout: 60_000 }, async context => {
     const f = await fixture(context);
@@ -313,15 +333,7 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     if (failure === 'a missing branch') body.localPluginWorktree.sourceBranch = 'absent';
     if (failure === 'a refused row') f.db.exec(refuseRows);
     const marker = path.join(f.root, 'checking-out');
-    if (failure === 'a page closed during checkout') {
-      const wait = path.join(f.root, 'wait.cjs');
-      fs.writeFileSync(wait, `require('node:fs').writeFileSync(${JSON.stringify(marker)}, ''); setTimeout(() => {}, 20_000);`);
-      fs.writeFileSync(path.join(f.repo, '.gitattributes'), 'tracked.txt filter=slow\n');
-      f.git('add', '.gitattributes');
-      f.git('commit', '-qm', 'slow checkout');
-      f.git('config', 'filter.slow.clean', 'cat');
-      f.git('config', 'filter.slow.smudge', `"${process.execPath}" "${wait}"`);
-    }
+    if (failure === 'a page closed during checkout') slowCheckout(f, marker, 'setTimeout(() => {}, 20_000);');
     const refused = assert.rejects(page.create(body));
     if (failure === 'a page closed during checkout') {
       await context.waitFor(() => assert.ok(fs.existsSync(marker)), { timeout: 15_000 });
@@ -333,5 +345,64 @@ for (const failure of ['a missing branch', 'a refused row', 'a page closed after
     assert.deepEqual(trees, [failure === 'a refused row' || failure === 'a page closed after checkout' ? 1 : 0]);
     assert.deepEqual(f.residue(id), CLEAN);
     assert.deepEqual(f.published, []);
+  });
+}
+
+test('reclaiming leaves plugin worktrees of creations that are still running', { timeout: 60_000 }, async context => {
+  const f = await fixture(context);
+  const { window } = await f.connect();
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let reclaimed: Promise<void> | undefined;
+  f.hooks.created = async () => {
+    if (reclaimed) {
+      finish.resolve();
+      await reclaimed;
+    } else {
+      reclaimed = f.reclaim();
+      started.resolve();
+      await finish.promise;
+    }
+  };
+  const create = (name: string) => window().create({ id: randomUUID(), ...ENGINE, workingDir: f.repo, localPluginWorktree: { name, sourceBranch: 'main' } });
+  const first = create('first-tree');
+  await started.promise;
+  const rows = await Promise.all([first, create('second-tree')]);
+  assert.equal(f.rows().length, 2);
+  for (const row of rows) assert.ok(fs.existsSync(path.join(String(row.workingDir), 'tracked.txt')));
+});
+
+for (const change of ['the desktop takes the profile', 'the account changes'] as const) for (const moment of ['during', 'after'] as const) {
+  test(`a plugin worktree left behind when ${change} ${moment} checkout is reclaimed once writing resumes`, { timeout: 60_000 }, async context => {
+    const f = await fixture(context);
+    const { window } = await f.connect();
+    const id = randomUUID(), marker = path.join(f.root, 'checking-out'), go = path.join(f.root, 'go');
+    const body = { id, ...ENGINE, workingDir: f.repo, localPluginWorktree: { name: 'plugin-tree', sourceBranch: 'main' } };
+    const interrupt = () => { if (change === 'the account changes') commitVolatileAppSession('cloud', 'account-b', true); else f.hold(); };
+    const resume = () => { if (change === 'the account changes') commitVolatileAppSession('cloud', 'account-a', true); else f.resume(); };
+    if (moment === 'during') slowCheckout(f, marker, `const timer = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(go)})) { clearInterval(timer); process.stdin.pipe(process.stdout); }
+    }, 20);`);
+    else f.hooks.created = async () => { interrupt(); };
+    const refused = assert.rejects(window().create(body));
+    if (moment === 'during') {
+      await context.waitFor(() => assert.ok(fs.existsSync(marker)), { timeout: 15_000 });
+      interrupt();
+      resume();
+      fs.writeFileSync(go, '');
+    }
+    await refused;
+    await assert.rejects(f.attempts[0]);
+    if (moment === 'after') {
+      const left = f.residue(id);
+      assert.deepEqual([left.rows, left.trees, left.registered?.sessionId], [0, 1, id]);
+      await f.reclaim();
+      assert.deepEqual(f.residue(id), left);
+      resume();
+    }
+    await context.waitFor(() => assert.deepEqual(f.residue(id), CLEAN), { timeout: 15_000, interval: 100 });
+    f.hooks.created = undefined;
+    const row = await (await f.connect()).window().create(body);
+    assert.equal(row.id, id);
+    assert.equal(f.residue(id).registered?.path, row.workingDir);
   });
 }

@@ -19,6 +19,7 @@ import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-co
 export interface HostWorktreeWritePorts extends HostTaskWriteAdmissionDeps {
   getLifecycle(): HostWorktreeLifecycle;
   hasLiveSession(sessionId: string): boolean;
+  onProfileWritable?(listener: () => void): void;
   publishProgress?(payload: { sessionId: string; progress: WorktreeProvisioningProgress; document: string },
     owner: HostIpcHandlerContext['owner']): void;
 }

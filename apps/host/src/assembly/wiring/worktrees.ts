@@ -1,6 +1,6 @@
 import { wireDeviceFileSource } from '../device-file-browser.js';
 import { wireGitReviewSource } from '../device-git-review.js';
-import { ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { onAppSessionStable, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
 import type { createHostWriteAdmission, createProfileHoldNotifier } from '../../agent/profile-hold.js';
 import type { HostWorktreeLifecycle } from '../../agent/worktree-lifecycle.ts';
@@ -20,6 +20,7 @@ export interface WorktreesServices extends Pick<SharedWiringServices,
   readonly platformClient: ReturnType<typeof createPlatformClientBridge> | null;
   readonly plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
   readonly profileHolds: ReturnType<typeof createProfileHoldNotifier>;
+  readonly profileWritableListeners: Set<() => void>;
 }
 
 export function wireWorktrees(ports: WorktreesServices) {
@@ -58,6 +59,7 @@ export function wireWorktrees(ports: WorktreesServices) {
       ...ports.taskWriteAdmission,
       getLifecycle: () => ports.getWorktreeLifecycle(),
       hasLiveSession: sessionId => Boolean(ports.agentGraph?.maker.getSession(sessionId)),
+      onProfileWritable: listener => { ports.profileWritableListeners.add(listener); onAppSessionStable(listener); },
       publishProgress: (payload, ownerStamp) =>
         ports.eventHub.publish({ type: 'plugin_push', channel: 'worktree:create-progress', payload, ownerStamp }),
     },

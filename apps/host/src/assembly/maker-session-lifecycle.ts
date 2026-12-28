@@ -8,9 +8,10 @@ import { readNewTaskWorkspaceKind } from '../../../desktop/src/main/mcp-integrat
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostRuntimeSession, type HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
-import { createHostWindowTask } from '../agent/taskCreateCore.js';
+import { createHostWindowTask, reclaimUnfinishedWindowTasks } from '../agent/taskCreateCore.js';
 import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
-import type { HostFamilyAssembly } from './context.js';
+import type { HostIpcBinding } from '../ipc-bindings/index.js';
+import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
 import { captureReplyIdentity } from './reply-scope.js';
 
 declare module './family-ports.js' {
@@ -46,6 +47,13 @@ export function hostSessionRowPorts(): Required<Pick<HostRuntimeSessionCreatePor
   };
 }
 
+function bindWindowTask(ctx: HostAssemblyContext): HostIpcBinding {
+  const writes = ctx.worktreeWrites;
+  writes?.onProfileWritable?.(() => { void reclaimUnfinishedWindowTasks(writes).catch(() => undefined); });
+  return ([body], caller) =>
+    createHostWindowTask({ writes, createSession: ctx.runtimeCreatePorts().serverDeps.createSession }, body, caller);
+}
+
 export const makerSessionLifecycleFamily = {
   family: 'maker-session-lifecycle',
   ports: { reviewStart: 'lazy', runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
@@ -57,9 +65,7 @@ export const makerSessionLifecycleFamily = {
   } } },
   bind: ctx => ({
     'maker:review:start': bindHostReview(ctx),
-    'local-db:sessions:create:v2': ([body], caller) => createHostWindowTask({
-      writes: ctx.worktreeWrites, createSession: ctx.runtimeCreatePorts().serverDeps.createSession,
-    }, body, caller),
+    'local-db:sessions:create:v2': bindWindowTask(ctx),
     'maker:create-session': ([input], caller) => {
       const snapshot = getCurrentDbClientSnapshot();
       const check = captureHostTaskWriteAdmission(ctx.localDbAdmission, { owner: caller.owner });
