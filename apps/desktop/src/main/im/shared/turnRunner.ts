@@ -125,6 +125,7 @@ import {
 } from '../../maker-ipc/interactionRouter';
 import { beginGroupHistoryAccess, type GroupHistoryAccessScope } from './groupHistoryAccess';
 import { beginFeishuReplyFileScope, beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolScope, type ChannelToolScope } from './channelToolScope';
+import { completedGroupReplyNote } from './replyContext';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import {
   buildPlanReconcileNote,
@@ -352,7 +353,7 @@ interface QueuedSend {
   memberContinuation?: string;
   groupPermissionMode?: PermissionMode;
   groupParent?: SessionState;
-  hasGroupParent?: boolean;
+  groupQuote?: { messageId?: string };
   memberAttachments?: (sessionId: string) => Promise<Pick<QueuedSend, 'attachments' | 'userMessage' | 'autoReviewReferences'>>;
   queuedFor?: { session: MakerSession; account: ReturnType<typeof captureImAccountGeneration> };
   claim?: { clientId: string; phase: 'claimed' | 'dispatched' | 'settled'; startedAt?: number; dispatch?: (startedAt?: number) => void };
@@ -513,7 +514,7 @@ export interface ImRunAgentTurnArgs {
   text: string;
   attachments: IMAttachment[];
   replyContext?: IMMessageEvent['replyContext'];
-  hasFeishuParent?: boolean;
+  feishuParentMessageId?: string;
   scopeKey?: string;
   agentText?: string;
   contextAttachments?: IMAttachment[];
@@ -710,11 +711,27 @@ export function createTurnRunner(
     }
   }
 
+  function turnTextTarget(turn: TurnState) {
+    return { threadTs: turn.scopeKey, ...(turn.groupTrigger ? { replyToMessageId: turn.groupTrigger } : {}) };
+  }
+
+  function bindTurnNotices(session: MakerSession, rowId: string, userId: string, turn: TurnState): void {
+    const target = turnTextTarget(turn);
+    const deliver = async (text: string) => {
+      if (sessionStates.get(rowId)?.makerSession !== session) return false;
+      return im.sendText(userId, text, target);
+    };
+    bindRuntimeRecoveryNotice(session, deliver, log);
+    bindInputHandoffChannelNotice(session, deliver);
+  }
+
   function sendTextClaimingOpener(
     userId: string,
     text: string,
-    threadTs: string | undefined,
+    target: TurnState | string | undefined,
   ): Promise<{ messageId: string }> {
+    if (typeof target === 'object' && target.groupTrigger) return im.sendText(userId, text, turnTextTarget(target));
+    const threadTs = typeof target === 'object' ? target.scopeKey : target;
     const fallbackOpenerId = richIm?.takeNotedFallbackOpenerId?.(userId, 'markdown');
     return im.sendText(userId, text, {
       threadTs,
@@ -1782,12 +1799,13 @@ export function createTurnRunner(
       && scope.triggerMessageId === userMessageId && userMessageId
       && scope.respondent && scope.respondent === args.questionRespondentId ? scope.respondent : undefined;
     const groupMember = guestCapped && !scope?.requesterIsOwner ? groupRespondent : undefined;
-    const hasGroupParent = args.hasFeishuParent || !!args.replyContext || (scope?.channel === 'feishu' && !!scope.parentMessageId);
+    const groupQuoteId = args.replyContext?.messageId || args.feishuParentMessageId
+      || (scope?.channel === 'feishu' ? scope.parentMessageId : undefined);
     if (groupRespondent && (effectiveRequesterIsOwner || groupMember)) turn.groupTrigger = userMessageId;
     if (groupMember) turn.pendingGroupPermissions = new Set();
     const item: QueuedSend = {
-      ...(hasGroupParent ? { hasGroupParent: true } : {}),
-      ...(groupMember && !hasGroupParent && !args.prePersistedUserMessage && !args.protectedContent
+      ...(groupQuoteId || args.replyContext ? { groupQuote: { messageId: groupQuoteId } } : {}),
+      ...(groupMember && !groupQuoteId && !args.replyContext && !args.prePersistedUserMessage && !args.protectedContent
         && !args.outputCardMessageId && !row.remoteHostId ? { independentMember: groupMember, groupPermissionMode: row.permissionMode } : {}),
       checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
@@ -2272,7 +2290,7 @@ export function createTurnRunner(
             const consumed = (await item.onEarlyReject?.('companion_unavailable', text)) ?? false;
             if (!consumed) {
               try {
-                await sendTextClaimingOpener(userId, text, item.turn.scopeKey);
+                await sendTextClaimingOpener(userId, text, item.turn);
               } catch (err) {
                 log.warn(`companion unavailable notice failed: ${err instanceof Error ? err.message : String(err)}`);
               }
@@ -2524,15 +2542,7 @@ export function createTurnRunner(
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
-          const noticeScope = item.turn.scopeKey;
-          bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          }, log);
-          bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          });
+          bindTurnNotices(noticeSession, rowId, userId, item.turn);
           if (effectiveTurnPolicy) {
             item.turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }
@@ -2571,7 +2581,7 @@ export function createTurnRunner(
                 void controls.settled.then(release, release);
               }
               await presentImQuestion({ output, lane: userId, respondent,
-                scope: noticeScope, replyToMessageId: item.turn.groupTrigger, request: question, controls, current,
+                scope: item.turn.scopeKey, replyToMessageId: item.turn.groupTrigger, request: question, controls, current,
                 warn: () => log.warn('IM question update failed'),
               });
             },
@@ -3273,8 +3283,28 @@ export function createTurnRunner(
   function waitsForMemberDispatch(state: SessionState, item: QueuedSend): boolean {
     const busy = state.memberDispatch;
     const member = item.turn.questionRespondentId;
-    if (busy && (item.hasGroupParent || member === busy.independentMember)) return true;
-    return !!(item.hasGroupParent || member) && !!state.memberAnswers?.has(item.hasGroupParent ? undefined : member);
+    if (busy && (item.groupQuote || member === busy.independentMember)) return true;
+    return !!(item.groupQuote || member) && !!state.memberAnswers?.has(item.groupQuote ? undefined : member);
+  }
+
+  function sameGroupRoute(a?: ChannelToolScope, b?: ChannelToolScope): boolean {
+    return a?.channel === 'feishu' && b?.channel === 'feishu' && a.botId === b.botId
+      && a.im === b.im && a.laneUserId === b.laneUserId && a.triggerMessageId !== b.triggerMessageId;
+  }
+
+  function supplyQuotedGroupReply(turn: TurnState, text: string): void {
+    const source = turn.overloadRetryItem;
+    const parent = source?.groupParent;
+    if (!parent || parent.disposalIntent || parent.memberDispatch !== source || !turn.groupTrigger
+      || turn.streamingOutputInvalidated || turn.terminalKind !== 'done' || !text.trim()) return;
+    for (const item of parent.sendQueue) {
+      if (item.claim || !item.turn.groupTrigger || item.groupQuote?.messageId !== turn.groupTrigger
+        || !sameGroupRoute(source.channelToolScope, item.channelToolScope)) continue;
+      item.userMessage = prependNoteToWireUserMessage(
+        item.userMessage as Parameters<typeof prependNoteToWireUserMessage>[0],
+        completedGroupReplyNote(text),
+      ) as UserMessage;
+    }
   }
 
   function tryDispatchGroupMember(state: SessionState, active?: TurnState): void {
@@ -3289,8 +3319,7 @@ export function createTurnRunner(
     if (state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
     const parent = state.makerSession;
     const origin = active?.overloadRetryItem?.channelToolScope;
-    if (active && (origin?.channel !== 'feishu' || origin.botId !== scope.botId || origin.im !== scope.im
-      || origin.laneUserId !== scope.laneUserId || origin.triggerMessageId === scope.triggerMessageId)) return;
+    if (active && !sameGroupRoute(origin, scope)) return;
     const account = next.queuedFor ? next.queuedFor.account : captureImAccountGeneration();
     const current = () => account !== null && isImAccountGenerationCurrent(account)
       && sessionStates.get(parent.id) === state && state.makerSession === parent && !state.disposalIntent
@@ -3303,10 +3332,7 @@ export function createTurnRunner(
       if (state.memberDispatch !== next) return;
       state.memberDispatch = undefined;
       const follow = next.groupParent && state.sendQueue.find(item => item.turn.questionRespondentId === memberId);
-      const route = follow?.channelToolScope;
-      if (follow?.independentMember === memberId && !follow.claim && route?.channel === 'feishu'
-        && route.botId === scope.botId && route.im === scope.im && route.laneUserId === scope.laneUserId
-        && route.triggerMessageId !== scope.triggerMessageId) {
+      if (follow?.independentMember === memberId && !follow.claim && sameGroupRoute(follow.channelToolScope, scope)) {
         follow.memberContinuation = next.rowId;
       }
       if (sessionStates.get(parent.id) === state && !state.disposalIntent) maybeDispatchNextQueued(state, state.userId);
@@ -3367,6 +3393,7 @@ export function createTurnRunner(
       member.sendQueue.push(next);
       void next.turn.terminalPromise.then(release);
       maybeDispatchNextQueued(member, laneUserId);
+      if (!active) maybeDispatchNextQueued(state, state.userId);
     };
     void prepare().catch(err => {
       log.warn('Feishu member queue preparation failed', { stage, reason: normalizeSendError(err).reason });
@@ -3565,9 +3592,9 @@ export function createTurnRunner(
     turn: TurnState,
     finalView: string,
     options?: StreamingFinalizeOptions,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const handle = turn.streamingHandle;
-    if (!handle) return;
+    if (!handle) return false;
     try {
       if (output.kind === 'rich-card') {
         for (const absPath of turn.mediaAbsPaths) {
@@ -3576,6 +3603,7 @@ export function createTurnRunner(
       }
       if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
+      return true;
     } catch (err) {
       if (output.kind === 'chunked-text') {
         turn.terminalKind = 'error';
@@ -3584,6 +3612,7 @@ export function createTurnRunner(
       log.warn(
         `streamingHandle.finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
+      return false;
     }
   }
 
@@ -3713,9 +3742,8 @@ export function createTurnRunner(
     const notice = adapter.ui.cards.permission.dmRoutedNotice;
     if (req.kind !== 'permission' || !userId.startsWith('g/') || !notice || turn?.done || turn?.stopRequested) return;
     try {
-      await im.sendText(userId, typeof notice === 'function' ? notice(req.toolName) : notice, {
-        threadTs: scopeKey, ...(turn?.groupTrigger ? { replyToMessageId: turn.groupTrigger } : {}),
-      });
+      await im.sendText(userId, typeof notice === 'function' ? notice(req.toolName) : notice,
+        turn?.groupTrigger ? turnTextTarget(turn) : { threadTs: scopeKey });
     } catch {
       log.warn('permission source notice failed');
     }
@@ -5097,7 +5125,7 @@ export function createTurnRunner(
               errorCode: failure.reason,
             });
           } else {
-            await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
+            await sendTextClaimingOpener(userId, message, failure.turn);
           }
         }
         const fixAgentKind = state.makerSession.agentKind;
@@ -5870,15 +5898,7 @@ export function createTurnRunner(
         },
         beforeProviderStart: async () => {
           const noticeSession = state.makerSession;
-          const noticeScope = turn.scopeKey;
-          bindRuntimeRecoveryNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          }, log);
-          bindInputHandoffChannelNotice(noticeSession, async (text) => {
-            if (sessionStates.get(rowId)?.makerSession !== noticeSession) return false;
-            return im.sendText(userId, text, { threadTs: noticeScope });
-          });
+          bindTurnNotices(noticeSession, rowId, userId, turn);
           if (effectiveTurnPolicy) {
             turn.hostTurnLeaseRelease ??= state.makerSession.acquireTurnLease();
           }
@@ -6169,6 +6189,7 @@ export function createTurnRunner(
       planMarkdownFallback
         ? [renderPlanMarkdown(planMarkdownFallback), rawFinalView].filter(Boolean).join('\n\n')
         : rawFinalView;
+    let delivered = false;
     if (turn.streamingOutputInvalidated) {
     } else if (output.kind === 'rich-card' && output.commitFinal && turn.userMessageId) {
       turn.streamingHandle?.close();
@@ -6176,6 +6197,7 @@ export function createTurnRunner(
         await output.commitFinal({ userId, text: finalView, terminal: turn.terminalKind,
           inputMessageId: turn.userMessageId, progressMessageId: turn.streamingHandle?.messageId,
           mediaAbsPaths: turn.mediaAbsPaths, allowedFileRoots: turn.allowedFileRoots, threadTs: turn.scopeKey });
+        delivered = true;
       } catch (error) {
         log.warn(`[${channel}/turn] durable final output failed: ${error instanceof Error ? error.message : 'unknown'}`);
       }
@@ -6191,7 +6213,7 @@ export function createTurnRunner(
           !aborted && output.kind === 'rich-card' && (finalView.trim() || turn.presenter.activity.plan.length > 0)
             ? buildActivityRecord(turn.presenter.activity, Date.now())
             : null;
-        await finalizeTurnStream(
+        delivered = await finalizeTurnStream(
           turn,
           finalView.trim() ? finalView : '',
           process ? { process } : undefined,
@@ -6228,9 +6250,8 @@ export function createTurnRunner(
           });
         } else {
           if (fallbackText.trim()) {
-            await output.im.sendText(userId, fallbackText, {
-              threadTs: turn.scopeKey, ...(turn.groupTrigger ? { replyToMessageId: turn.groupTrigger } : {}),
-            });
+            await output.im.sendText(userId, fallbackText, turnTextTarget(turn));
+            delivered = true;
           }
           await sendTurnMediaFiles(turn);
         }
@@ -6243,6 +6264,7 @@ export function createTurnRunner(
         );
       }
     }
+    if (delivered && !aborted) supplyQuotedGroupReply(turn, finalView);
     settleTurnTerminal(turn);
     log.info(
       `turn done for session=...${(state.makerSession.id ?? '').slice(-8)}, queueDepth=${state.queue.length}`,
@@ -6345,7 +6367,7 @@ export function createTurnRunner(
               ? ((await output.im.consumePendingOpenerCard?.(userId, errorText)) ?? false)
               : false;
           if (!consumed) {
-            await sendTextClaimingOpener(userId, errorText, turn.scopeKey);
+            await sendTextClaimingOpener(userId, errorText, turn);
           }
           await sendTurnMediaFiles(turn);
         }

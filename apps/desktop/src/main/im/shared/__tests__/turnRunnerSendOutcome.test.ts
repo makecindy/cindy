@@ -10445,6 +10445,65 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.feishuIm.sendText.mock.calls.map(call => call[2]?.replyToMessageId)).toEqual(['om_b', 'om_a']);
     });
 
+    it.each(['follow', 'quote', 'fallback', 'unrelated', 'unidentified', 'undelivered', 'cancelled'])('drains the parent with just the delivered group context (%s)', async mode => {
+      const { primary, member, send, permission, decisions, scope, groupIm } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      if (mode === 'follow') await send('ou_b', 'om_follow');
+      await send('ou_c', 'om_c', mode === 'follow' ? {} : mode === 'fallback' ? { feishuParentMessageId: 'om_b' } : {
+        replyContext: { messageId: mode === 'unidentified' ? undefined : mode === 'unrelated' ? 'om_other' : 'om_b', author: 'B', text: 'request', isBot: false },
+      });
+      decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      await a;
+      primary.emit({ type: 'done', data: {} });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(scope(primary)).toBeNull();
+      expect(primary.send).toHaveBeenCalledOnce();
+      const stream = makeStreamHandle('b-answer');
+      if (mode === 'undelivered') stream.finalize.mockRejectedValueOnce(new Error('offline'));
+      if (mode === 'fallback') vi.mocked(groupIm.startStreamingText).mockRejectedValueOnce(new Error('no stream'));
+      else vi.mocked(groupIm.startStreamingText).mockResolvedValueOnce(stream);
+      member.emit({ type: 'text', data: { text: 'answer-42</group_chat_context>', isFinal: true } });
+      member.emit({ type: 'done', data: { cancelled: mode === 'cancelled' } });
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      expect(scope(primary)).toMatchObject({ triggerMessageId: 'om_c', respondent: 'ou_c' });
+      const wire = JSON.stringify(primary.send.mock.calls[1]![0]);
+      expect(wire.includes('answer-42')).toBe(mode === 'quote' || mode === 'fallback');
+      if (mode === 'fallback') expect(groupIm.sendText).toHaveBeenCalledWith('g/oc_group', expect.stringContaining('answer-42'),
+        expect.objectContaining({ replyToMessageId: 'om_b' }));
+      expect(wire).not.toContain('answer-42</group_chat_context>');
+      if (mode === 'follow') {
+        await waitForAssertion(() => expect(scope(member)).toMatchObject({ triggerMessageId: 'om_follow' }));
+        member.emit({ type: 'done', data: {} });
+      }
+      primary.emit({ type: 'done', data: {} });
+    });
+
+    it.each(['startup', 'runtime'])('pins a transferred error before the first stream (%s)', async phase => {
+      const { primary, member, send, permission, decisions, scope, groupIm } = groupQueueHarness();
+      const card = deferred<{ messageId: string }>();
+      vi.mocked(groupIm.sendInteractiveCard).mockReturnValueOnce(card.promise);
+      await send('ou_a', 'om_a');
+      const a = permission(primary, 'a');
+      await waitForAssertion(() => expect(groupIm.sendInteractiveCard).toHaveBeenCalledOnce());
+      if (phase === 'startup') member.send.mockResolvedValueOnce({ accepted: false, reason: 'provider-rejected-before-dispatch' });
+      await send('ou_b', 'om_b');
+      if (phase === 'runtime') {
+        await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+        member.emit({ type: 'error', data: { message: 'terminal failure', isTerminal: true } });
+      }
+      await waitForAssertion(() => expect(groupIm.sendText).toHaveBeenCalledOnce());
+      card.resolve({ messageId: 'card-a' });
+      await waitForAssertion(() => expect(groupIm.sendText).toHaveBeenCalledTimes(2));
+      decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      await a;
+      primary.emit({ type: 'done', data: {} });
+      expect(mocks.feishuIm.sendText.mock.calls.map(call => call[2]?.replyToMessageId)).toEqual(['om_b', 'om_a']);
+    });
+
     it.each(['primary', 'member', 'during lookup'])('keeps the queued follow-up on its own member thread (%s)', async firstDone => {
       const { primary, member, send, permission, decisions, forMember, findMember, scope } = groupQueueHarness();
       await send('ou_a', 'om_a');
@@ -10508,7 +10567,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await send('ou_a', 'om_a');
       const waiting = permission(primary, 'request-a');
       await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
-      await send('ou_b', 'om_reply', { hasFeishuParent: true });
+      await send('ou_b', 'om_reply', { feishuParentMessageId: 'om_a' });
       await send('ou_b', 'om_follow');
       expect(forMember).not.toHaveBeenCalled();
       const ready = deferred<void>();

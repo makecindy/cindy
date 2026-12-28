@@ -523,7 +523,7 @@ export function createMessageHandler(
           : {}),
         attachments: event.attachments,
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
-        ...(event.feishuTopicParentId ? { hasFeishuParent: true } : {}),
+        ...(event.feishuTopicParentId ? { feishuParentMessageId: event.feishuTopicParentId } : {}),
         scopeKey: turnScope,
         trackBackgroundTask: (operation) => {
           void runInbound(channel, check => runInImAccountGeneration(accountGeneration, () => {
