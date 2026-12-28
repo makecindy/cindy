@@ -6047,6 +6047,23 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each([
+    ['end_turn', 'completed', 'error'],
+    ['cancelled', 'cancelled', 'done'],
+  ] as const)('settles an ACP approval denial that ends as %s (%s) with outcome %s for the group', async (stopReason, status, outcome) => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status, stopReason, result: 'Denied', replyDelivered: true,
+      is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+    }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome, resultText: 'Denied' }));
+    await h.dispose();
+  });
+
   it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
     const h = harness();
     const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);

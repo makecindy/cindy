@@ -267,6 +267,7 @@ export function finishSessionTerminalEvent(
       message?: unknown;
       sdkError?: unknown;
       reason?: unknown;
+      status?: unknown;
       replyDelivered?: unknown;
       error?: { message?: unknown };
     } | null;
@@ -276,7 +277,8 @@ export function finishSessionTerminalEvent(
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
     const groupTurnInterrupted = !isTerminalTurnErrorEvent(event) && isInterruptedTurnDone(event);
-    const groupOutcome = groupTurnInterrupted || workerTerminalDoneData?.replyDelivered === true ? 'done' : workerTerminalStatus;
+    const groupReplyDelivered = workerTerminalDoneData?.status === 'cancelled' && workerTerminalDoneData.replyDelivered === true;
+    const groupOutcome = groupTurnInterrupted || groupReplyDelivered ? 'done' : workerTerminalStatus;
     const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder && !stoppedTurnSettled ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
