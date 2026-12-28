@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
-import { buildWecomTemplateCard } from '@cindy/im';
+import { buildWecomTemplateCard, layoutTelegramCard, stripTelegramHtmlTags } from '@cindy/im';
 
 import { SESSION_PERMISSION_DESTINATION, type InteractionRequest } from '@cindy/maker-core';
 import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
@@ -714,5 +714,17 @@ describe('企业微信授权卡片原样显示命令', () => {
   ])('卡片放不下时用%s给出完整命令', (_name, command) => {
     const built = build(command);
     expect(built.verbatimFileText ?? built.longBodyMarkdown).toContain(command);
+  });
+});
+
+describe('授权卡片完整、原样显示命令', () => {
+  it('点击后更新的卡片带着原来的命令, 并原样显示', () => {
+    const command = 'cat <<E\n```\n**a** `b`\n```\nE';
+    const card = cards.buildPermissionCard({ kind: 'permission', requestId: 'req-tg', toolName: 'Bash', input: { command } });
+    const resolved = cards.buildResolvedPermissionCard(card, 'Allowed');
+    expect(resolved.verbatim).toEqual({ text: command, full: command });
+    for (const spec of [card, resolved]) {
+      expect(stripTelegramHtmlTags(layoutTelegramCard(spec).html)).toContain(`\n${command}`);
+    }
   });
 });

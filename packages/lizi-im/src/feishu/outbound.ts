@@ -14,7 +14,13 @@ import { getFeishuSdk } from './sdk.js';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
-import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
+import {
+  buildInteractiveCardV1,
+  buildMarkdownCardV2,
+  cardRequestBytes,
+  FEISHU_CARD_REQUEST_MAX_BYTES,
+} from './cards.js';
+import { COMPLETE_COMMAND_FILENAME, completeCommandSpec } from '../verbatim.js';
 import { decodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { audioVideoMimeOf } from '../inboundKind.js';
@@ -1361,26 +1367,60 @@ export function routesOwnerDmCard(userId: string): boolean {
   return Boolean(ownerGuard.firstAllowed() && decodeLaneUserId(userId));
 }
 
+async function sendCardWithCompleteCommand(
+  target: SendTarget,
+  spec: InteractiveCardSpec,
+  assertCurrent: () => void,
+): Promise<{ messageId: string }> {
+  let cardTarget = target;
+  if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
+    const messageId = await sendCompleteCommand(target, spec, spec.verbatim.full, assertCurrent);
+    cardTarget = target.kind === 'reply'
+      ? { ...target, messageId, replyInThread: target.replyInThread && (target.requireThread || threadReplyAllowed(target.messageId)) }
+      : replyTarget(messageId, false);
+  }
+  return createMessage(cardTarget, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)), undefined, assertCurrent);
+}
+
+async function sendCompleteCommand(
+  target: SendTarget,
+  spec: InteractiveCardSpec,
+  full: string,
+  assertCurrent: () => void,
+): Promise<string> {
+  const card = buildInteractiveCardV1(completeCommandSpec(spec, full));
+  if (cardRequestBytes(card) <= FEISHU_CARD_REQUEST_MAX_BYTES) {
+    return (await createMessage(target, 'interactive', JSON.stringify(card), undefined, assertCurrent)).messageId;
+  }
+  const bytes = Buffer.from(full, 'utf8');
+  const sent = await sendFileSourceToTarget(ensureClient(), target, {
+    absPath: COMPLETE_COMMAND_FILENAME, size: bytes.length, createReadStream: () => bytes, assertCurrent,
+  }, undefined, undefined, true);
+  if (!sent.ok || !sent.messageId) {
+    throw new Error(`[feishu/outbound] complete command not sent: ${sent.reason ?? 'NO_MESSAGE_ID'}`);
+  }
+  return sent.messageId;
+}
+
 export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
   opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
 ): Promise<{ messageId: string }> {
   const owner = ownerGuard.firstAllowed();
+  const assertCurrent = () => {
+    if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
+  };
   if (opts?.deliverToOwnerDm && decodeLaneUserId(userId) && owner) {
     const dmSpec: InteractiveCardSpec = opts.ownerDmNote
       ? { ...spec, body: `${opts.ownerDmNote}\n\n${spec.body}` }
       : spec;
-    const card = buildInteractiveCardV1(dmSpec);
-    return createMessage({ kind: 'open_id', id: owner }, 'interactive', JSON.stringify(card));
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
+      sendCardWithCompleteCommand({ kind: 'open_id', id: owner }, dmSpec, assertCurrent));
   }
   const epoch = S().accountEpoch;
-  const card = buildInteractiveCardV1(spec);
-  const result = await withSendTarget(userId, opts, (target) => createMessage(
-    target,
-    'interactive',
-    JSON.stringify(card),
-  ));
+  const result = await withSendTarget(userId, opts, (target) =>
+    sendCardWithCompleteCommand(target, spec, assertCurrent));
   if (epoch === S().accountEpoch) {
     registerCardLane(opts?.threadTs?.startsWith('feishu-root:') ? opts.threadTs : userId, result.messageId);
   }
