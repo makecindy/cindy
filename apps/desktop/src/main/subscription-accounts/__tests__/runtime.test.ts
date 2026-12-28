@@ -10132,6 +10132,82 @@ describe('Desktop handoff to a Claude pool without default', () => {
     expect(nativeStart).not.toHaveBeenCalled();
     expect(readAccountBinding(`task:${task}`, 'anthropic')).toEqual(binding);
     expect(readAccountBinding(`native:${oldNative}`, 'anthropic')).toEqual(binding);
+    expect(await canSwitchHostedSubscriptionAccount(providerId, task, 'claude-sonnet-5-5')).toBe(false);
+  });
+
+  it('allows built-in OpenAI pool to switch and rebind after default account removal while keeping resume blocked', async () => {
+    const task = 'openai-removed-default-task';
+    const oldNative = 'openai-old-native';
+    const newNative = 'openai-new-native';
+    const model = 'gpt-6';
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.bindings.set(`task:${task}`, { providerId: 'openai', accountId: 'default' });
+    h.bindings.set(`native:${oldNative}`, { providerId: 'openai', accountId: 'default' });
+    const nativeStart = vi.fn(async (_options: StartSessionOptions) =>
+      ({ id: newNative, close: async () => {} }) as unknown as AgentSessionHandle);
+    const codexAgent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
+    const piAgent = withSubscriptionAccounts({ kind: 'pi', startSession: nativeStart } as unknown as BaseAgent);
+
+    await expect(codexAgent.startSession({
+      sessionId: task,
+      providerId: 'openai',
+      workingDir: '/synthetic-project',
+      model,
+      resumeSessionId: oldNative,
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await expect(piAgent.startSession({
+      sessionId: task,
+      providerId: 'openai',
+      workingDir: '/synthetic-project',
+      model: `chatgpt/${model}`,
+      resumeSessionId: oldNative,
+    })).rejects.toThrow('Subscription account was removed');
+    expect(nativeStart).not.toHaveBeenCalled();
+    expect(await canSwitchHostedSubscriptionAccount('openai', task, model)).toBe(true);
+
+    const handle = await codexAgent.startSession({
+      sessionId: task,
+      providerId: 'openai',
+      workingDir: '/synthetic-project',
+      model,
+    });
+    try {
+      expect(nativeStart).toHaveBeenCalledTimes(1);
+      expect(nativeStart.mock.calls[0]?.[0]?.[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+      expect(readAccountBinding(`task:${task}`, 'openai')?.accountId).toBe('second');
+      expect(readAccountBinding(`native:${newNative}`, 'openai')?.accountId).toBe('second');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('distinguishes removed owner vs removed non-owner in a created OpenAI subscription pool', async () => {
+    const ownerTask = 'openai-named-owner-task';
+    const secondTask = 'openai-named-second-task';
+    const model = 'gpt-6';
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    const providerId = await createSubscriptionProvider('openai', 'former-owner', 'Team OpenAI',
+      () => 'aaaaaaaa', undefined, ['second']);
+    h.bindings.set(`task:${ownerTask}`, { providerId: 'openai', accountId: 'former-owner', via: providerId });
+    expect(await canSwitchHostedSubscriptionAccount(providerId, ownerTask, model)).toBe(false);
+
+    h.pools.openai = { strategy: 'order', accounts: [account('former-owner')] };
+    h.bindings.set(`task:${secondTask}`, { providerId: 'openai', accountId: 'second', via: providerId });
+    expect(await canSwitchHostedSubscriptionAccount(providerId, secondTask, model)).toBe(true);
+    const nativeStart = vi.fn(async (_options: StartSessionOptions) =>
+      ({ id: 'openai-named-new', close: async () => {} }) as unknown as AgentSessionHandle);
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      sessionId: secondTask,
+      providerId,
+      workingDir: '/synthetic-project',
+      model,
+    });
+    try {
+      expect(readAccountBinding(`task:${secondTask}`, 'openai')?.accountId).toBe('former-owner');
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each([

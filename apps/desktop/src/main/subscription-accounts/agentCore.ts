@@ -234,7 +234,7 @@ function legacyConnectionAccount(providerId: string | null | undefined, keys: st
     const removedBinding = keys.map(key => readAccountBinding(key, ref.kind))
       .find(binding => binding?.accountId === ownAccount);
     if (removedBinding) {
-      if (!hasNativeHistory && ref.providerId === 'anthropic'
+      if (!hasNativeHistory && ref.providerId === ref.kind
         && (removedBinding.via ?? ref.kind) === ref.providerId
         && accountProviderId(ref.kind, ownAccount) === ref.providerId) return;
       throw new AgentNotAuthenticatedError(agentKind, 'Subscription account was removed');

@@ -592,6 +592,47 @@ describe('durable direct task routing', () => {
     },
   );
 
+  it('probes same-M replacement for a created OpenAI subscription pool after account removal', async () => {
+    const createdPool = 'openai-sub-12345678';
+    state.config = {
+      strategy: 'order',
+      autoSwitch: true,
+      allowFast: false,
+      members: [
+        { key: `device:one:${createdPool}`, kind: 'device', agentDeviceId: 'one', providerId: createdPool, limit: 4, weight: 1, paused: false },
+        { key: `device:two:${createdPool}`, kind: 'device', agentDeviceId: 'two', providerId: createdPool, limit: 4, weight: 1, paused: false },
+      ],
+    };
+    state.plan.mockImplementation(async ({ exclude }) => exclude.has(`device:one:${createdPool}`)
+      ? { kind: 'member', agentDeviceId: 'two', providerId: createdPool, memberKey: `device:two:${createdPool}`, sameAccount: true }
+      : { kind: 'member', agentDeviceId: 'one', providerId: createdPool, memberKey: `device:one:${createdPool}`, sameAccount: true });
+    await installDirectHost();
+    const first = await allocate('created-pool-recovery');
+    state.accountView = {
+      providerId: 'openai',
+      state: 'unavailable',
+      routeProviderId: createdPool,
+      replacementProviderId: createdPool,
+    };
+    const direct = state.hostDeps!.directGuestExecution!;
+    const result = await direct.switch(guestPeer, {
+      op: 'direct-switch',
+      sessionId: 'created-pool-recovery',
+      generation: first!.generation,
+    });
+    expect(state.calls.find(call => call.command.action === 'session')).toMatchObject({
+      device: 'one',
+      command: {
+        providerId: 'openai',
+        routeProviderId: createdPool,
+        model: 'gpt-5',
+        sessionId: directTask('created-pool-recovery'),
+      },
+    });
+    expect(result.token).toBeTruthy();
+    expect(state.switchToken).toHaveBeenCalledWith(guestPeer, 'created-pool-recovery', expect.any(Set), true);
+  });
+
   it.each([true, false])('issues a direct switch only for a spare approved for this guest: approved=%s', async approved => {
     await installDirectHost();
     await allocate('reshare-recovery');

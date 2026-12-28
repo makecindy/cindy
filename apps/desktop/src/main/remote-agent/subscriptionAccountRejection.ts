@@ -27,15 +27,26 @@ export function isClaudeLiveAccountRejection(info: Pick<RemoteAgentErrorInfo, 'c
     && info.message === '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available');
 }
 
-export function isRemovedClaudeSubscriptionStartupRejection(info: RemoteAgentErrorInfo): boolean {
+export function isRemovedSubscriptionStartupRejection(info: RemoteAgentErrorInfo): boolean {
   return info.name === 'AgentStartupStoppedError' && info.code === 'AGENT_ERROR'
     && info.message === 'Subscription account was removed';
 }
 
+export const isRemovedClaudeSubscriptionStartupRejection = isRemovedSubscriptionStartupRejection;
+
 export function isClaudeSubscriptionStartupRejection(info: RemoteAgentErrorInfo): boolean {
   return info.name === 'AgentNotAuthenticatedError'
     || (info.name === 'AgentStartupStoppedError' && isKnownSubscriptionAccountError(info))
-    || isRemovedClaudeSubscriptionStartupRejection(info);
+    || isRemovedSubscriptionStartupRejection(info);
+}
+
+export function isSubscriptionStartupRejection(kind: string, info: RemoteAgentErrorInfo): boolean {
+  if (kind === 'claude-code') return isClaudeSubscriptionStartupRejection(info);
+  return info.name === 'AgentStartupStoppedError' && (
+    info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+    || info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
+    || isRemovedSubscriptionStartupRejection(info)
+  );
 }
 
 export function claudeSubscriptionUnavailableReason(info: RemoteAgentErrorInfo) {

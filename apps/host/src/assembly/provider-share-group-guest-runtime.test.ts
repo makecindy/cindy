@@ -1014,7 +1014,7 @@ test('5: account quota exhaustion switches only between allowed accounts (respec
     memberAccountSwitchReply: {
       ok: true,
       result: {
-        providerId: 'anthropic',
+        providerId: 'openai',
         routeProviderId: 'openai',
         state: 'bound',
         account: { isDefault: false, number: 1, paused: false, status: 'ready', blocked: true, switchAvailable: true },

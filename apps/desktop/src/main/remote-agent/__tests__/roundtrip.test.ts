@@ -39,7 +39,7 @@ import type {
   StartSessionOptions,
   UserMessage,
 } from '@cindy/maker-core';
-import { AcpAgent, AcpAuthRequiredError, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager,
+import { AcpAgent, AcpAuthRequiredError, AgentNotAuthenticatedError, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager,
   openAcpSession, PiAgent, Session, toSessionDispatchOutcome, TurnDispatchRejectedError, type AcpLineTransport, type AcpSession,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
@@ -4539,13 +4539,13 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
-  it.each(['pre-offered', 'probe-fallback'] as const)(
+  it.each(['pre-offered', 'probe-fallback', 'probe-removed-default'] as const)(
     'switches a live shared session to a replacement account via bootstrapSession on SUBSCRIPTION_ACCOUNT_UNAVAILABLE (%s)',
     async (mode) => {
       const sessionId = `shared-live-bootstrap-switch-${mode}`;
       const shareDevice = 'share:s-live-paused-bootstrap';
       const agentKind = mode === 'pre-offered' ? 'acp' : 'codex';
-      const providerId = mode === 'pre-offered' ? ENGINE : 'openai-subscription';
+      const providerId = mode === 'pre-offered' ? ENGINE : mode === 'probe-removed-default' ? 'openai' : 'openai-subscription';
       const model = mode === 'pre-offered' ? 'deepseek-v4' : 'gpt-5.4';
       const openPayloads: Array<{ resumeSessionId?: string; groupSwitchToken?: string }> = [];
       let accountSwitchCount = 0;
@@ -4553,7 +4553,7 @@ describe('a plugin engine of another computer', () => {
       let probeCalls = 0;
       const probe = vi.fn(async () => {
         probeCalls += 1;
-        return mode === 'probe-fallback' ? probeCalls >= 2 : true;
+        return mode !== 'pre-offered' ? probeCalls >= 2 : true;
       });
       historyInvoke.mockResolvedValue({ ok: true, result: null });
 
@@ -4590,10 +4590,14 @@ describe('a plugin engine of another computer', () => {
           hostInputs.push(input);
           const isReplacement = openPayloads.at(-1)?.groupSwitchToken !== undefined;
           if (!isReplacement && input.options.resumeSessionId) {
-            throw new AgentStartupStoppedError(Object.assign(
-              new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts'),
-              { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' },
-            ));
+            throw new AgentStartupStoppedError(
+              mode === 'probe-removed-default'
+                ? new AgentNotAuthenticatedError('codex', 'Subscription account was removed')
+                : Object.assign(
+                    new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts'),
+                    { code: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' },
+                  ),
+            );
           }
           const events = queue();
           const base = fakeHostedAgent(input);

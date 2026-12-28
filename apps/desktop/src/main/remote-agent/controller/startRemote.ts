@@ -3,7 +3,7 @@ import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBind
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
 import type { RemoteRunEndedClaim, RemoteRunReadPosition } from './readRecovery';
 import type { RemoteEventProjection } from './eventProjection';
-import { claudeSubscriptionUnavailableReason, isClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
+import { claudeSubscriptionUnavailableReason, isSubscriptionStartupRejection } from '../subscriptionAccountRejection';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { PluginGroupStartNotDispatchedError } from '../../provider-group/pluginGroupStartFailure.js';
 import { createCompanyReportingRenewal } from './companyReportingRenewal.js';
@@ -1311,9 +1311,10 @@ async function prepareAndStartRemoteAgentSession(
       const startupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
         && error.info.name === 'AgentStartupStoppedError';
       const accountStartupStopped = !remoteStarted && error instanceof RemoteAgentRemoteError && error.phase === 'start'
-        && (kind === 'claude-code' ? isClaudeSubscriptionStartupRejection(error.info)
-          : startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
-            || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'));
+        && (pluginEngine
+          ? startupStopped && (error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED'
+            || error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE')
+          : isSubscriptionStartupRejection(kind, error.info));
       replacementTrace?.record('startup', !remoteStarted && error instanceof RemoteAgentRemoteError
         && error.phase === 'start' ? 'failed' : 'unconfirmed');
       if (traceGroupSwitch && expectedResume && error instanceof RemoteAgentRemoteError) {

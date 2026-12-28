@@ -26,6 +26,7 @@ import { createGuestProviderRouteBinder, resolveGuestProviderId } from '../host/
 import { guestProviderRouteForToken } from '../../maker-host/guest-provider-route-store';
 import { createProviderShareUsageStore } from '../../device-link/providerShareUsageStore';
 import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalculation';
+import { canSwitchRelayMemberAccount, subscriptionProviderForMember } from '../host/relayMemberAccountProbe';
 import {
   createRemoteAgentHost,
   remoteAgentErrorInfo,
@@ -261,7 +262,7 @@ function startFailurePolicy(
 
 function setup(options: {
   plans?: Array<GroupRelayPlan | null>;
-  canSwitchMemberAccount?: (input: { member: GroupRelayMember; relay: string; sessionId: string; model: string }) => Promise<boolean>;
+  canSwitchMemberAccount?: RemoteAgentGroupRelayDeps['canSwitchMemberAccount'];
   miniCapable?: boolean;
   isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
@@ -356,7 +357,14 @@ function runId(): string {
   return `11111111-${runSeq.toString(16).padStart(4, '0')}-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
-async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
+async function openAsGuest(
+  env: ReturnType<typeof setup>,
+  guest: string,
+  payload: Record<string, unknown>,
+  observer?: Partial<RemoteAgentRunHandlers>,
+  startupSignal?: AbortSignal,
+  agentKind: 'claude-code' | 'codex' | 'pi' = 'claude-code',
+) {
   const poller = new RemoteAgentPoller(async (args) => {
     const request = jsonRoundTrip(args[0]) as { op: string };
     return jsonRoundTrip(await env.owner.handle(guest, request, request.op === 'open' ? startupSignal : undefined));
@@ -381,7 +389,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
   }, () => `22222222-2222-4222-8222-${String(++counter + runSeq * 100).padStart(12, '0')}`);
   let closedReason: string | null = null;
-  const started = await client.open('claude-code', payload);
+  const started = await client.open(agentKind, payload);
   return { client, started, stream, isClosed: () => closedReason !== null, closedReason: () => closedReason };
 }
 
@@ -4815,4 +4823,295 @@ it.each(['quota exceeded', 'unauthorized', 'invalid request'])('keeps %s in the 
   expect(new RemoteAgentRemoteError(invalid).message).toBe(info.message);
   const unrelated = { ...info, message: 'different error' };
   expect(new RemoteAgentRemoteError(unrelated).message).toBe(unrelated.message);
+});
+
+describe('OpenAI removed-account relay and local switch recovery', () => {
+  const OPENAI_MEMBER_MINI: GroupRelayMember = {
+    memberKey: 'device:mini:openai',
+    agentDeviceId: 'mini',
+    providerId: 'openai',
+    sameAccount: true,
+  };
+
+  it('resolves subscription provider kind for OpenAI, Anthropic, created pools, and skips non-subscription providers', async () => {
+    expect(subscriptionProviderForMember('openai', 'codex')).toBe('openai');
+    expect(subscriptionProviderForMember('openai-sub-deadbeef', 'codex')).toBe('openai');
+    expect(subscriptionProviderForMember('openai', 'pi')).toBe('openai');
+    expect(subscriptionProviderForMember('legacy-codex-1', 'codex')).toBe('openai');
+    expect(subscriptionProviderForMember('anthropic', 'claude-code')).toBe('anthropic');
+    expect(subscriptionProviderForMember('anthropic-sub-12345678', 'claude-code')).toBe('anthropic');
+    expect(subscriptionProviderForMember('openrouter', 'pi')).toBeNull();
+
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]) => {
+      const query = args[0] as { providerId: string; routeProviderId: string };
+      return {
+        ok: true,
+        result: {
+          providerId: query.providerId,
+          routeProviderId: query.routeProviderId,
+          state: 'unavailable',
+          replacementProviderId: query.routeProviderId,
+        },
+      };
+    });
+
+    await expect(canSwitchRelayMemberAccount(OWNER_DEVICE, invoke as never, {
+      member: OPENAI_MEMBER_MINI,
+      relay: 'relay-1',
+      sessionId: 'sess-1',
+      model: 'gpt-5.4',
+      kind: 'codex',
+    })).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith('mini', 'maker:subscription-accounts', [{
+      action: 'session',
+      providerId: 'openai',
+      routeProviderId: 'openai',
+      sessionId: hostSessionIdFor(`${OWNER_DEVICE}\0relay:relay-1`, 'sess-1'),
+      model: 'gpt-5.4',
+    }]);
+
+    invoke.mockClear();
+    await expect(canSwitchRelayMemberAccount(OWNER_DEVICE, invoke as never, {
+      member: { ...OPENAI_MEMBER_MINI, providerId: 'openrouter' },
+      relay: 'relay-1',
+      sessionId: 'sess-1',
+      model: 'openrouter/auto',
+      kind: 'pi',
+    })).resolves.toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false] as const)(
+    'probes same-device OpenAI account switch on live relayed send failure (autoSwitch=%s)',
+    async (autoSwitch) => {
+      const canSwitchMemberAccount = vi.fn(async () => true);
+      let firstSendRejected = false;
+      const env = setup({
+        plans: [
+          { kind: 'member', ...OPENAI_MEMBER_MINI },
+          ...(autoSwitch ? [{ kind: 'member', ...OPENAI_MEMBER_MINI } as const] : []),
+        ],
+        canSwitchMemberAccount,
+        switchWorthy: () => autoSwitch,
+        owner: {
+          resolveProvider: async () => 'openai',
+        },
+        mini: {
+          onSend: () => {
+            if (!firstSendRejected) {
+              firstSendRejected = true;
+              throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
+            }
+          },
+        },
+      });
+      if (!autoSwitch) {
+        env.relay.isSwitchMemberCurrent = () => false;
+      }
+      const first = await openAsGuest(
+        env,
+        GUEST_A,
+        openPayload(SESSION, { acceptsGroupSwitch: true, options: { model: 'gpt-5.4', providerId: 'openai' } }),
+        undefined,
+        undefined,
+        'codex',
+      );
+      try {
+        if (!autoSwitch) {
+          await expect(first.client.call('send', [{ type: 'user', content: 'status check' }]))
+            .rejects.toThrow('The task subscription account is disabled; retry to switch accounts');
+          expect(canSwitchMemberAccount).not.toHaveBeenCalled();
+          expect(switchTokenIn(first.stream)).toBeUndefined();
+          return;
+        }
+        await expect(first.client.call('send', [{ type: 'user', content: 'status check' }]))
+          .rejects.toThrow('The task subscription account is disabled; retry to switch accounts');
+        const token = switchTokenIn(first.stream);
+        expect(token).toEqual(expect.any(String));
+        expect(canSwitchMemberAccount).toHaveBeenCalledTimes(1);
+        expect(canSwitchMemberAccount).toHaveBeenCalledWith({
+          member: OPENAI_MEMBER_MINI,
+          relay: relayKeyFor(GUEST_A),
+          sessionId: relaySessionIdFor(GUEST_A, SESSION),
+          model: 'gpt-5.4',
+          kind: 'codex',
+        });
+        expect(env.relay.noteRunFailure).not.toHaveBeenCalled();
+        expect(first.stream.filter(item => item.t === 'event' && item.event.type === 'error')).toHaveLength(1);
+        await first.client.close('close', 'navigation');
+
+        const replacement = await openAsGuest(
+          env,
+          GUEST_A,
+          openPayload(SESSION, {
+            acceptsGroupSwitch: true,
+            groupSwitchToken: token,
+            options: { model: 'gpt-5.4', providerId: 'openai' },
+          }),
+          undefined,
+          undefined,
+          'codex',
+        );
+        try {
+          await replacement.client.call('send', [{ type: 'user', content: 'status check' }]);
+          expect(env.relay.plan).toHaveBeenLastCalledWith(expect.objectContaining({
+            kind: 'codex',
+            exclude: new Set(),
+          }));
+          expect(env.memberStarted.mini).toHaveLength(2);
+          expect(env.memberStarted.mini[1]?.sends).toEqual([{ type: 'user', content: 'status check' }]);
+        } finally {
+          await replacement.client.close('close', 'navigation');
+        }
+      } finally {
+        await first.client.close('close', 'navigation');
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
+
+  it.each(['removed-default', 'removed-secondary'] as const)(
+    'offers and redeems relayed same-device Codex switch on cold resume failure (%s)',
+    async (mode) => {
+      const canSwitchMemberAccount = vi.fn(async () => true);
+      const candidate = { kind: 'member', ...OPENAI_MEMBER_MINI } as const;
+      const env = setup({
+        plans: [candidate],
+        canSwitchMemberAccount,
+        owner: { resolveProvider: async () => 'openai' },
+        mini: {
+          beforeStart: async ({ options }) => {
+            if (!options.resumeSessionId) return;
+            throw new AgentStartupStoppedError(
+              mode === 'removed-default'
+                ? new AgentNotAuthenticatedError('codex', 'Subscription account was removed')
+                : new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'),
+            );
+          },
+        },
+      });
+      try {
+        const first = await openAsGuest(
+          env,
+          GUEST_A,
+          openPayload(SESSION, { acceptsGroupSwitch: true, options: { model: 'gpt-5.4', providerId: 'openai' } }),
+          undefined,
+          undefined,
+          'codex',
+        );
+        await first.client.close('close', 'navigation');
+        env.relay.plan.mockResolvedValue(candidate);
+
+        let token: string | undefined;
+        await expect(openAsGuest(
+          env,
+          GUEST_A,
+          openPayload(SESSION, {
+            acceptsGroupSwitch: true,
+            options: { model: 'gpt-5.4', providerId: 'openai', resumeSessionId: first.started.id },
+          }),
+          { onState: state => { if (typeof state.providerGroupSwitch === 'string') token = state.providerGroupSwitch; } },
+          undefined,
+          'codex',
+        )).rejects.toThrow(mode === 'removed-default' ? 'Subscription account was removed' : 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+        expect(token).toEqual(expect.stringMatching(/^relay-resume_/));
+        expect(canSwitchMemberAccount).toHaveBeenCalledWith({
+          member: OPENAI_MEMBER_MINI,
+          relay: relayKeyFor(GUEST_A),
+          sessionId: relaySessionIdFor(GUEST_A, SESSION),
+          model: 'gpt-5.4',
+          kind: 'codex',
+        });
+
+        const replacement = await openAsGuest(
+          env,
+          GUEST_A,
+          openPayload(SESSION, {
+            acceptsGroupSwitch: true,
+            groupSwitchToken: token,
+            options: { model: 'gpt-5.4', providerId: 'openai' },
+          }),
+          undefined,
+          undefined,
+          'codex',
+        );
+        try {
+          await replacement.client.call('send', [{ type: 'user', content: 'continue on account 2' }]);
+          expect(env.memberStarted.mini).toHaveLength(2);
+          expect(env.memberStarted.mini[1]?.sends).toEqual([{ type: 'user', content: 'continue on account 2' }]);
+        } finally {
+          await replacement.client.close('close', 'navigation');
+        }
+      } finally {
+        await env.owner.dispose();
+        await Promise.all(Object.values(env.members).map(member => member.dispose()));
+      }
+    },
+  );
+
+  it('probes local account switch on host-local Codex resume when default OpenAI account was removed', async () => {
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const env = setup({
+      plans: [{ kind: 'local' }, { kind: 'local' }],
+      owner: {
+        resolveProvider: async () => 'openai',
+        canSwitchLocalAccount,
+        beforeStart: async ({ options }) => {
+          if (options.resumeSessionId) {
+            throw new AgentStartupStoppedError(new AgentNotAuthenticatedError('codex', 'Subscription account was removed'));
+          }
+        },
+      },
+    });
+    try {
+      const first = await openAsGuest(
+        env,
+        GUEST_A,
+        openPayload(SESSION, { acceptsGroupSwitch: true, options: { model: 'gpt-5.4', providerId: 'openai' } }),
+        undefined,
+        undefined,
+        'codex',
+      );
+      await first.client.close('close', 'navigation');
+
+      let token: string | undefined;
+      await expect(openAsGuest(
+        env,
+        GUEST_A,
+        openPayload(SESSION, {
+          acceptsGroupSwitch: true,
+          options: { model: 'gpt-5.4', providerId: 'openai', resumeSessionId: first.started.id },
+        }),
+        { onState: state => { if (typeof state.providerGroupSwitch === 'string') token = state.providerGroupSwitch; } },
+        undefined,
+        'codex',
+      )).rejects.toThrow('Subscription account was removed');
+
+      expect(canSwitchLocalAccount).toHaveBeenCalledTimes(1);
+      expect(token).toEqual(expect.any(String));
+
+      const replacement = await openAsGuest(
+        env,
+        GUEST_A,
+        openPayload(SESSION, {
+          acceptsGroupSwitch: true,
+          groupSwitchToken: token,
+          options: { model: 'gpt-5.4', providerId: 'openai' },
+        }),
+        undefined,
+        undefined,
+        'codex',
+      );
+      try {
+        expect(env.ownerStarted).toHaveLength(2);
+      } finally {
+        await replacement.client.close('close', 'navigation');
+      }
+    } finally {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
 });

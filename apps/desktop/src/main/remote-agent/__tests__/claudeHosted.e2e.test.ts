@@ -1792,6 +1792,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             }
           } else if (!ordinarySend && !reopenQuotaInput) poolCli.limited.add(originalDir);
         }
+        if (relayLiveFailure && relayCold === 'other-device') {
+          poolCli.weeklyLimited.add(accountDirectory('anthropic', accounts.b));
+        }
         await refreshSubscriptionPool(relayLiveFailure ? donor : published, true);
         const clientId = randomUUID();
         const originalSession = live;
@@ -2223,8 +2226,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           expect(history.filter(message => message.clientId === clientId)).toHaveLength(1);
           expect(opens).toHaveLength(2);
           expect(opens[1]?.options.resumeSessionId).toBeUndefined();
-          expect(relayHarness!.opens).toHaveLength(1);
-          expect(readAccountBinding(`native:${active.id}`, 'anthropic')?.accountId).toBe(accounts.c);
+          const sameDeviceLive = relayCold === 'same-device';
+          expect(relayHarness!.opens).toHaveLength(sameDeviceLive ? 2 : 1);
+          expect(readAccountBinding(`native:${active.id}`, 'anthropic')?.accountId).toBe(sameDeviceLive ? accounts.b : accounts.c);
           expect(coordinator.getProjection(task)).toMatchObject({ error: null, pendingQueue: [] });
           expect(events.filter(event => event.type === 'error')).toEqual([]);
           expect(visibleErrors).toEqual([]);
@@ -2235,9 +2239,11 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           }));
           const startup = switchRows.find(log => log.role === 'host' && log.stage === 'startup');
           expect(startup).toMatchObject({
-            outcome: 'started', target: 'host-local', previousRunRef: refusal!.runRef, reason: refusal!.reason,
+            outcome: 'started', target: sameDeviceLive ? 'same-device' : 'host-local',
+            previousRunRef: refusal!.runRef, reason: refusal!.reason,
           });
-          expect(startup).not.toHaveProperty('downstreamRunRef');
+          if (sameDeviceLive) expect(startup?.downstreamRunRef).toEqual(expect.any(String));
+          else expect(startup).not.toHaveProperty('downstreamRunRef');
           expect(switchRows).toContainEqual(expect.objectContaining({
             role: 'visitor', stage: 'startup', outcome: 'started', runRef: startup!.runRef, reason: refusal!.reason,
           }));
@@ -3346,6 +3352,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   it.each(['paused', 'removed', 'login', 'member'] as const)(
     'switches a live Claude relay after a pre-dispatch %s refusal', { timeout: 90_000 },
     async relayLiveFailure => exercise('a', 'live-quota-reconnect', { relayCold: 'other-device', relayLiveFailure }),
+  );
+  it('switches a live Claude relay on the same computer when a spare account is available', { timeout: 90_000 },
+    async () => exercise('a', 'live-quota-reconnect', { relayCold: 'same-device', relayLiveFailure: 'paused' }),
   );
   it.each(['stop', 'new-input'] as const)(
     'does not redeem a live Claude relay offer cancelled by %s before the result', { timeout: 90_000 },
