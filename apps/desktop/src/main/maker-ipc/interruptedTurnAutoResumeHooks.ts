@@ -3,6 +3,7 @@ import {
   isOverloadErrorMessage,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
+import { recordRecoveryStop } from './terminalTurnErrorSignals.js';
 import type { AgentInputCoordinatorDeps } from './agent-input-coordinator.js';
 import type { AgentInputQueuedMessage, ReconnectHandoff } from '../../shared/agentInputQueue.js';
 import { MODEL_GROUP_LIMITS } from '../../shared/modelGroups.js';
@@ -235,7 +236,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
             ? { stop: 'recovery-budget-exhausted', budget: decision.reason }
             : {}),
         });
-        if (groupRecovery && decision.action === 'exhausted') signals.recordRecoveryBudgetExhausted?.(decision.reason);
+        if (groupRecovery && decision.action === 'exhausted') {
+          recordRecoveryStop(rawSignals, { stop: 'recovery-budget-exhausted', budget: decision.reason });
+        }
         if (signals.reason === 'codex_reconnect_stalled') {
           if (decision.action === 'exhausted') signals.recordReconnectHandoff?.('exhausted');
           else if (decision.why === 'disabled') signals.recordReconnectHandoff?.('disabled');

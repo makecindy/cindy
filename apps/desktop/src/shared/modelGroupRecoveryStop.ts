@@ -7,9 +7,8 @@ const reasons = [
 ] as const;
 
 export type RecoveryCandidateReason = typeof reasons[number];
-export type RecoveryBudget = 'episode' | 'consecutive';
 export type ModelGroupRecoveryStop =
-  | { stop: 'recovery-budget-exhausted'; budget: RecoveryBudget }
+  | { stop: 'recovery-budget-exhausted'; budget: 'episode' | 'consecutive' }
   | { stop: 'candidates-exhausted'; candidates: readonly { modelName: string; reason: RecoveryCandidateReason }[] };
 
 export function readModelGroupRecoveryStop(value: unknown): ModelGroupRecoveryStop | undefined {

@@ -27,7 +27,7 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
-import { readTerminalTurnErrorSignals } from '../maker-ipc/terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
 import { mapServerMessages } from '../../renderer/lib/makerChatStore';
@@ -4660,7 +4660,7 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     });
     const owner = { clientId: 'u', generation: 1 };
     if (deferred) book.stashSuppressedError(SESSION, data, null, owner);
-    signals.recordRecoveryBudgetExhausted?.('episode');
+    recordRecoveryStop(signals, { stop: 'recovery-budget-exhausted', budget: 'episode' });
     if (deferred) book.surfaceSuppressedError(SESSION, { deferredOwner: owner });
     else onTurnErrorEvent(SESSION, data);
     await flushWrites();

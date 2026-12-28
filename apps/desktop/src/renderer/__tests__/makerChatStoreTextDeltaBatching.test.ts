@@ -4167,8 +4167,9 @@ describe('makerChatStore text delta batching', () => {
     vi.mocked(sessionService.get).mockResolvedValueOnce({
       agentKind: 'acp', remoteHostId: null, sdkSessionId: null,
       fastMode: false, contextTokens: 0, contextWindow: 0, totalCostUsd: 0,
-    } as Session);
+    } as unknown as Session);
     await reloadHistory([errorTailUserRow]);
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentKind).toBe('acp');
     const leave = makerChatStore.enterView(SESSION_ID);
     const message = 'ACP session/prompt failed (-32603): Internal error';
     const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'Model', reason: 'retryLimit' }] };

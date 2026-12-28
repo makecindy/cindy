@@ -29885,7 +29885,7 @@
       "failed": "Request failed",
       "auth": "Sign in again",
       "refused": "The model declined the request",
-      "location": "This task can’t use this location"
+      "location": "This session can’t use this location"
     },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

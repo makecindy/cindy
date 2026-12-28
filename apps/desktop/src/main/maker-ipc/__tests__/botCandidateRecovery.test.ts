@@ -29,7 +29,7 @@ import {
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
 import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
@@ -1062,10 +1062,9 @@ describe('model group failure handling', () => {
       h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
       expect(await h.fail(quota)).toMatchObject({ requireRouteChange: true, recovery: { accountUnavailable: false } });
     }
-    const recordRecoveryBudgetExhausted = vi.fn();
-    expect(await h.fail({ ...quota, recordRecoveryBudgetExhausted })).toBeNull();
+    expect(await h.fail(quota)).toBeNull();
     expect(h.fallback).toHaveBeenCalledTimes(budget);
-    expect(recordRecoveryBudgetExhausted).toHaveBeenCalledExactlyOnceWith('episode');
+    expect(recoveryStopForError(quota)).toEqual({ stop: 'recovery-budget-exhausted', budget: 'episode' });
     expect(h.log.debug).toHaveBeenCalledWith('interrupted-turn auto-resume not granted',
       expect.objectContaining({ stop: 'recovery-budget-exhausted', budget: 'episode' }));
   });
