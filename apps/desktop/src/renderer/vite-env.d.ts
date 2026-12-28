@@ -5431,7 +5431,7 @@ interface ElectronAPI {
         autoRestoreFailed?: boolean;
         autoRestoreFailureReason?: 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
       }
-    | { state: 'gone'; worktreePath: string }
+    | { state: 'gone'; worktreePath: string; confirmedMissing?: true }
   >;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
@@ -7683,7 +7683,7 @@ interface ElectronAPI {
       retryImageDelivery: (sessionId: string, imageId: string) => Promise<void>;
       retryLastError: (
         sessionId: string,
-        opts?: { expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
+        opts?: { temporaryWorktreeFailureId?: string; expectedClearBoundaryMs?: number | null; expectedQueueHeadClientId?: string; expectedSwitchRevision?: number; ownerConfirmed?: boolean; confirmedRecoveryClientId?: string; expectedTailRecoveryId?: string },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       clearError: (
         sessionId: string,

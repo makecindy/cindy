@@ -20872,6 +20872,9 @@
     },
     "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "This worktree is gone. Continuing retries the queued message in a temporary folder. Original files and changes are not restored.",
+      "temporaryAction": "Continue in temporary folder",
+      "temporaryFailed": "Could not continue. Check the worktree and message queue.",
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",
       "textPendingSnapshot": "This session's worktree “{{name}}” has an unapplied change snapshot.",

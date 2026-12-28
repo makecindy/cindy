@@ -21076,6 +21076,9 @@
     },
     "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O ramo {{branch}} só será criado no checkout. O instantâneo só de leitura limita as chamadas a extensões e o acesso externo e bloqueia ações no ambiente de trabalho. Peça à Cindy para fazer o checkout e continuar aqui. A ausência de uma ferramenta não indica se a extensão está instalada e autorizada ou se o gateway funciona.",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "O Worktree foi eliminado. Ao continuar, o envio da mensagem em espera será repetido numa pasta temporária sem restaurar ficheiros nem alterações.",
+      "temporaryAction": "Continuar numa pasta temporária",
+      "temporaryFailed": "Não foi possível continuar. Verifique o Worktree e a fila.",
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree «{{name}}» desta tarefa tem um instantâneo de alterações por aplicar.",

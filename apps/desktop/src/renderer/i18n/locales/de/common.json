@@ -20837,6 +20837,9 @@
     },
     "worktreeCheckoutPending": "Checkout für {{workspace}} steht aus. Erst dabei wird der Branch {{branch}} erstellt. Der schreibgeschützte Snapshot beschränkt Plugin-Aufrufe und externe Zugriffe und blockiert Desktop-Aktionen. Bitte Cindy, den Checkout durchzuführen und hier fortzufahren. Fehlende Tools allein geben keinen Aufschluss über Plugin-Installation, Berechtigungen oder Gateway-Status.",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "Der Worktree wurde gelöscht. Beim Fortfahren wird die wartende Nachricht in einem temporären Ordner erneut gesendet. Dateien und Änderungen werden nicht wiederhergestellt.",
+      "temporaryAction": "Im temporären Ordner fortfahren",
+      "temporaryFailed": "Fortsetzen nicht möglich. Prüfe Worktree und Warteschlange.",
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
       "textPendingSnapshot": "Der Worktree „{{name}}“ dieser Aufgabe enthält einen noch nicht angewendeten Änderungs-Snapshot.",

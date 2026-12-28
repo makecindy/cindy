@@ -750,6 +750,7 @@ import {
   tryGetDbClient,
 } from '../localDb/client/current.js';
 import { isUnavailableFilesystemError, worktreeFreshStartNote } from './workingDirectoryRecovery.js';
+import { continueInTemporaryWorkspace } from './worktreeContinuationCore.js';
 import { workingDirectoryRecovery } from './workingDirectoryRecovery.desktop.js';
 import { createWorkingDirectoryPreflight } from './workingDirectoryPreflight.js';
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
@@ -6386,6 +6387,7 @@ const pendingFailedTurnAssistantPersistId = new Map<string, string>();
 
 import {
   acquireSendToSessionLock,
+  getSessionRewindGeneration,
   hasSendToSessionLock,
   sendToSessionLocks,
   setSendToSessionLockStage,
@@ -28582,7 +28584,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
+      const continuation = opts && typeof opts === 'object' && 'temporaryWorktreeFailureId' in opts
+        ? { failureId: opts.temporaryWorktreeFailureId, rewindGeneration: getSessionRewindGeneration(sid) }
+        : null;
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
+      if (continuation) {
+        if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Local input required');
+        assertTrustedAppRendererEvent(_e);
+        const scope = activeOwnerScopeKey();
+        const result = await continueInTemporaryWorkspace(sid, continuation.failureId, {
+          queue: inputCoordinator,
+          recovery: workingDirectoryRecovery,
+          current: () => getSessionRewindGeneration(sid) === continuation.rewindGeneration
+            && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope && !_e.sender.isDestroyed(),
+          readDirectory: readSessionWorkingDirFromDb,
+          readiness: getManagedWorktreeReadinessForSession,
+          log: workdirLog,
+        });
+        if (!result) throwIpcError('INTERNAL', 'Temporary workspace unavailable');
+        return result;
+      }
       const expectedTailRecoveryId = readExpectedTailRecoveryId(opts);
       if (expectedTailRecoveryId === null) throwIpcError('INVALID_PARAMS', 'expectedTailRecoveryId is invalid');
       const confirmedRecoveryClientId =

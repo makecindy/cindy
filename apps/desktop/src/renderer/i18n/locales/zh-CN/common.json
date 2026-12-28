@@ -20733,6 +20733,9 @@
     },
     "worktreeCheckoutPending": "工作区 {{workspace}} 待检出。检出时才会创建分支 {{branch}}。只读快照限制插件调用和外部访问，暂不支持桌面操作。可在本任务中请 Cindy 检出后继续。仅凭工具缺失无法判断插件是否已安装、已授权或网关是否正常。",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "worktree 已删除，原文件和改动不会恢复。继续将重试排队中的消息。",
+      "temporaryAction": "在临时目录继续",
+      "temporaryFailed": "无法继续，请检查 worktree 和消息队列。",
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
       "textPendingSnapshot": "该任务的 worktree「{{name}}」有一份未应用的更改快照。",

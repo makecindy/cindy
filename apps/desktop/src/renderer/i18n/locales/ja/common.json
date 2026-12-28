@@ -20733,6 +20733,9 @@
     },
     "worktreeCheckoutPending": "作業領域 {{workspace}} はチェックアウト待ちです。ブランチ {{branch}} はチェックアウト時に作成されます。読み取り専用のスナップショットではプラグイン呼び出しと外部アクセスが制限され、デスクトップ操作はできません。このタスクで Cindy にチェックアウトして続けるよう依頼できます。ツールが表示されないだけでは、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "worktreeは削除されました。続けると、一時フォルダーで待機中のメッセージの送信を再試行します。元のファイルや変更は復元されません。",
+      "temporaryAction": "一時フォルダーで続ける",
+      "temporaryFailed": "続行できません。worktreeと送信待ちのメッセージを確認してください。",
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
       "textPendingSnapshot": "このタスクの worktree「{{name}}」には未適用の変更スナップショットがあります。",

@@ -534,6 +534,7 @@ export function createWorkingDirectoryRecovery(io: {
         if (boundaryRejected) return false;
         reportFailure(error);
         if (
+          mode !== 'unrestored-worktree' &&
           stage !== 'fallback-lookup' &&
           stage !== 'missing-fallback-lookup' &&
           stage !== 'fallback-allocation' &&

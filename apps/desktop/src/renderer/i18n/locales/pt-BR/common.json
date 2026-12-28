@@ -21076,6 +21076,9 @@
     },
     "worktreeCheckoutPending": "O espaço {{workspace}} aguarda checkout. O branch {{branch}} só será criado no checkout. O snapshot somente leitura limita as chamadas de plugins e o acesso externo e bloqueia ações na área de trabalho. Peça à Cindy para fazer checkout e continuar aqui. A ausência de uma ferramenta não indica se o plugin está instalado e autorizado ou se o gateway funciona.",
     "worktreeRestoreBanner": {
+      "temporaryMessage": "O Worktree foi excluído. Ao continuar, o envio da mensagem na fila será tentado novamente em uma pasta temporária sem restaurar arquivos ou alterações.",
+      "temporaryAction": "Continuar em uma pasta temporária",
+      "temporaryFailed": "Não foi possível continuar. Verifique o Worktree e a fila.",
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree “{{name}}” desta tarefa tem um snapshot de alterações não aplicado.",
