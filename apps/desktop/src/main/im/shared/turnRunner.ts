@@ -3246,36 +3246,50 @@ export function createTurnRunner(
       state.memberDispatch = undefined;
       if (sessionStates.get(parent.id) === state && !state.disposalIntent) maybeDispatchNextQueued(state, state.userId);
     };
-    const memberRepo = repo.forFeishuGroupMember(parent.id, next.independentMember);
+    const memberId = next.independentMember;
+    let stage = 'connection';
     const prepare = async () => {
       origin.assertCurrent?.();
       scope.assertCurrent?.();
       const { botId, laneUserId } = scope;
+      stage = 'lookup';
+      const memberRepo = repo.forFeishuGroupMember?.(parent.id, memberId);
+      if (!memberRepo) return;
       let row = await memberRepo.findActiveSession(botId, laneUserId);
       if (!current()) return;
       if (!row) {
+        stage = 'defaults';
         const defaults = await memberRepo.prepareNewSession(botId, laneUserId);
         if (!current() || defaults.workingDir !== state.workingDir || defaults.permissionMode !== next.groupPermissionMode) return;
+        stage = 'connection';
         scope.assertCurrent?.();
+        stage = 'create';
         row = await memberRepo.createSession(botId, laneUserId, undefined, defaults);
       }
       if (!current() || row.id === parent.id || row.remoteHostId || row.workingDir !== state.workingDir
         || row.permissionMode !== next.groupPermissionMode || (row.sdkSessionId && row.sdkSessionId === parent.sdkSessionId)) return;
+      stage = 'auth';
       const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(row), undefined, authCheckDeps());
       if (!auth.ok || !current()) return;
+      stage = 'share';
       await noteSharedChannelSession(row.id);
       if (!current()) return;
+      stage = 'connection';
       scope.assertCurrent?.();
+      stage = 'wire';
       const member = await ensureSessionWired({ row, attached: false, created: false }, laneUserId);
       if (!current()) return;
+      stage = 'attachments';
       const files = await next.memberAttachments?.(row.id);
       if (!current() || member === state || member.makerSession === parent || member.attached || member.botLane
         || (parent.sdkSessionId && member.makerSession.sdkSessionId === parent.sdkSessionId)
         || member.makerSession.id !== row.id || sessionStates.get(row.id) !== member
         || member.disposalIntent || member.userId !== laneUserId || member.queue.length || member.sendQueue.length
         || member.makerSession.isTurnRunning() || member.scheduledTranspond || member.pendingTranspondFinals) return;
+      stage = 'connection';
       origin.assertCurrent?.();
       scope.assertCurrent?.();
+      stage = 'transfer';
       state.sendQueue.splice(state.sendQueue.indexOf(next), 1);
       if (files) Object.assign(next, files);
       next.memberAttachments = undefined;
@@ -3288,7 +3302,9 @@ export function createTurnRunner(
       void next.turn.terminalPromise.then(release);
       maybeDispatchNextQueued(member, laneUserId);
     };
-    void prepare().catch(() => log.warn('Feishu member queue preparation failed')).finally(() => {
+    void prepare().catch(err => {
+      log.warn('Feishu member queue preparation failed', { stage, reason: normalizeSendError(err).reason });
+    }).finally(() => {
       if (next.movedFromGroup) return;
       next.independentMember = undefined;
       release();
@@ -6661,14 +6677,19 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
-      if (item.movedFromGroup) {
-        item.turn.terminalKind = 'aborted';
-        settleTurnTerminal(item.turn);
-      }
-      endOutboundTurnFor(item.turn);
-      releaseAttachedImTurnHeadless(item.turn);
-      void cancelAckReaction(item.turn);
+      dropPendingSend(item);
     }
+  }
+
+  function dropPendingSend(item: QueuedSend): void {
+    if (item.movedFromGroup) {
+      if (item.claim?.phase === 'claimed') settleClaim(item, 'SESSION_CLOSED');
+      item.turn.terminalKind = 'aborted';
+      settleTurnTerminal(item.turn);
+    }
+    endOutboundTurnFor(item.turn);
+    releaseAttachedImTurnHeadless(item.turn);
+    void cancelAckReaction(item.turn);
   }
 
   function clearQueuedTurnTimers(state: SessionState): void {
@@ -6866,7 +6887,6 @@ export function createTurnRunner(
     }
     const state = target ? sessionStates.get(target.row.id) : undefined;
     if (!state) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
-    const current = getMaker().getSession(state.makerSession.id);
     if (args.notificationSessionId) {
       const matches = (turn: TurnState) => turn.userId === userId && turn.scopeKey === scopeKey;
       const removed = state.sendQueue.filter((item) => matches(item.turn));
@@ -6877,20 +6897,36 @@ export function createTurnRunner(
       }
       const active = state.queue[0];
       if (!active || !matches(active)) return { stopped: stoppedBeforeWiring || removed.length > 0, droppedQueued: removed.length };
-      active.stopRequested = true;
-      active.terminalKind = 'aborted';
-      active.permissionWait?.abort();
-      const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
-      clearOverloadRetryTimer(active);
-      await stopSessionTurnExplicitly(state.makerSession.id);
-      if (waitingOverloadRetry) await settleAbortedOverloadRetryTurn(state, active);
+      await stopRunningTurn(state);
       return { stopped: true, droppedQueued: removed.length };
     }
-    const running =
-      state.queue.length > 0 || state.sendQueue.length > 0 || current?.isTurnRunning();
-    if (!running) return { stopped: stoppedBeforeWiring, droppedQueued: 0 };
-    const droppedQueued = state.sendQueue.length;
-    clearPendingSends(state);
+    const dispatch = state.memberDispatch;
+    const member = dispatch?.movedFromGroup ? sessionStates.get(dispatch.rowId) : undefined;
+    const running = state.queue.length > 0 || state.sendQueue.length > 0
+      || getMaker().getSession(state.makerSession.id)?.isTurnRunning();
+    let droppedQueued = state.sendQueue.length;
+    const stops: Promise<void>[] = [];
+    if (running) {
+      clearPendingSends(state);
+      stops.push(stopRunningTurn(state));
+    }
+    if (dispatch && member && member !== state) {
+      if (member.queue[0] === dispatch.turn) {
+        stops.push(stopRunningTurn(member));
+      } else {
+        const index = member.sendQueue.indexOf(dispatch);
+        if (index >= 0) {
+          member.sendQueue.splice(index, 1);
+          dropPendingSend(dispatch);
+          droppedQueued++;
+        }
+      }
+    }
+    await Promise.all(stops);
+    return { stopped: stoppedBeforeWiring || stops.length > 0 || droppedQueued > 0, droppedQueued };
+  }
+
+  async function stopRunningTurn(state: SessionState): Promise<void> {
     const activeTurn = state.queue[0];
     let waitingOverloadRetry = false;
     if (activeTurn) {
@@ -6904,10 +6940,7 @@ export function createTurnRunner(
     if (activeTurn && waitingOverloadRetry) {
       await settleAbortedOverloadRetryTurn(state, activeTurn);
     }
-    log.info(
-      `!stop aborted turn for session=...${state.makerSession.id.slice(-8)} droppedQueued=${droppedQueued}`,
-    );
-    return { stopped: true, droppedQueued };
+    log.info(`!stop aborted turn for session=...${state.makerSession.id.slice(-8)}`);
   }
 
   async function disposeOneSession(sessionId: string): Promise<void> {

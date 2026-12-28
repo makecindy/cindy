@@ -490,6 +490,20 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it.each([true, false])('keeps a question after a member stream off the next trigger (result-only %s)', async resultOnly => {
+    const lane = 'g/oc_group';
+    outbound.pushReplyAnchor(lane, 'om_first');
+    outbound.pushReplyAnchor(lane, 'om_next');
+    const stream = await start(lane, 'working', { turn: 'om_first' }, { resultOnly });
+    await stream.finalize('answer');
+    await outbound.sendInteractive(lane, { body: 'question', buttons: [] });
+    expect(larkMocks.create).toHaveBeenCalledWith(expect.objectContaining({
+      params: { receive_id_type: 'chat_id' },
+      data: expect.objectContaining({ receive_id: 'oc_group', content: expect.stringContaining('question') }),
+    }));
+    expect(outbound.claimGroupReplyAnchor(lane, 'om_next')).toEqual({ messageId: 'om_next', replyInThread: false });
+  });
+
   it.each([true, false])('pins out-of-order group streams without taking queued references (result-only %s)', async resultOnly => {
     const lane = 'g/oc_group';
     for (const id of ['om_first', 'om_follow', 'om_other']) outbound.pushReplyAnchor(lane, id);

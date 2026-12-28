@@ -9993,6 +9993,80 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(primary)).toBeNull());
     });
 
+    it.each([true, false])('stops the transferred turn with the group (primary running %s)', async running => {
+      const { primary, member, send, permission, decisions, local, scope } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const other = permission(member, 'request-b');
+      await waitForAssertion(() => expect(decisions.has('request-b')).toBe(true));
+      if (running) {
+        await send('ou_b', 'om_follow');
+      } else {
+        decisions.get('request-a')!({ kind: 'permission', behavior: 'deny' });
+        await waiting;
+        primary.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(primary.releaseTurnLease).toHaveBeenCalledOnce());
+      }
+      const stop = (userId: string) => local.stopActiveTurn({ botContextId: 'bot', userId });
+      expect(await stop('g/oc_other')).toEqual({ stopped: false, droppedQueued: 0 });
+      expect(member.abort).not.toHaveBeenCalled();
+      expect(await stop('g/oc_group')).toEqual({ stopped: true, droppedQueued: running ? 1 : 0 });
+      expect(member.abort).toHaveBeenCalledOnce();
+      expect(primary.abort).toHaveBeenCalledTimes(running ? 1 : 0);
+      if (running) primary.emit({ type: 'done', data: {} });
+      member.emit({ type: 'done', data: {} });
+      await expect(other).resolves.toMatchObject({ behavior: 'deny' });
+      await expect(waiting).resolves.toMatchObject({ behavior: 'deny' });
+      expect(decisions.get('request-b')!({ kind: 'permission', behavior: 'allow' })).toBe(false);
+      await waitForAssertion(() => expect(scope(member)).toBeNull());
+      expect(await stop('g/oc_group')).toEqual({ stopped: false, droppedQueued: 0 });
+      expect(primary.send).toHaveBeenCalledOnce();
+    });
+
+    it('drops a transferred input paused before claim without aborting an unrelated session', async () => {
+      const { primary, member, local, send, permission, decisions } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      const runtime = readImRuntimePorts();
+      const unavailable = vi.fn(() => undefined);
+      runtime.claimQueuedInput = unavailable;
+      try {
+        await send('ou_b', 'om_b');
+        await waitForAssertion(() => expect(unavailable).toHaveBeenCalled());
+        const stopped = await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
+        expect(stopped).toEqual({ stopped: true, droppedQueued: 1 });
+        expect(member.abort).not.toHaveBeenCalled();
+        primary.emit({ type: 'done', data: {} });
+        await expect(waiting).resolves.toMatchObject({ behavior: 'deny' });
+        expect(member.send).not.toHaveBeenCalled();
+      } finally {
+        delete runtime.claimQueuedInput;
+      }
+    });
+
+    it('logs a bounded preparation failure and keeps the original request in order', async () => {
+      const { primary, member, send, permission, decisions, findMember } = groupQueueHarness();
+      findMember.mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: 'SESSION_CLOSED' }));
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'request-a');
+      await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'Feishu member queue preparation failed', { stage: 'lookup', reason: 'SESSION_CLOSED' },
+      ));
+      expect(JSON.stringify(mocks.logger.warn.mock.calls)).not.toContain('private detail');
+      decisions.get('request-a')!({ kind: 'permission', behavior: 'deny' });
+      await waiting;
+      primary.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(primary.send).toHaveBeenCalledTimes(2));
+      expect(member.send).not.toHaveBeenCalled();
+      primary.emit({ type: 'done', data: {} });
+    });
+
     it('keeps inbound claims, quotes, other groups and direct messages on their own routes', async () => {
       const { primary, member, otherGroup, direct, local, groupIm, permission, decisions, scope } = groupQueueHarness();
       const onMessage = vi.fn((_handler: (event: IMMessageEvent) => void) => () => {});

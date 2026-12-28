@@ -615,8 +615,12 @@ export function claimGroupReplyAnchor(userId: string, trigger: string): ReplyPin
   const state = S().laneAnchors.get(userId);
   if (!state || !isFeishuMessageId(trigger)) return { chatId: lane.chatId };
   const index = state.queue.indexOf(trigger);
-  if (index >= 0) state.queue.splice(index, 1);
-  else if (state.held !== trigger) return { chatId: lane.chatId };
+  if (index >= 0) {
+    state.queue.splice(index, 1);
+    state.held ??= trigger;
+  } else if (state.held !== trigger || state.quotedHeld) {
+    return { chatId: lane.chatId };
+  }
   if (state.held === trigger) state.quotedHeld = true;
   return { messageId: trigger, replyInThread: false };
 }
