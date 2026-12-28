@@ -222,6 +222,21 @@ describe('permission ceiling', () => {
     expect(exec(`rm -rf ${outside}`)).toBe(false);
   });
 
+  it('checks the real text of quoted arguments under full access', () => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(exec(`rm -rf $'${outside}'`)).toBe(false);
+    expect(exec(`bash -c $'echo ok\\nrm -rf ${outside}'`)).toBe(false);
+    expect(exec(`sh -c "echo \\\\'; rm -rf ${outside} #'"`)).toBe(false);
+    expect(exec("cat $'.env'")).toBe(false);
+    expect(exec("cat $'\\x2eenv'")).toBe(false);
+    expect(exec("rm -rf $'\\x2f'")).toBe(false);
+    expect(exec("printf $'a\\nb'")).toBe(true);
+    expect(exec("echo $'\\033[31mred'")).toBe(true);
+    expect(exec("rm -rf $'build output'")).toBe(true);
+  });
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });

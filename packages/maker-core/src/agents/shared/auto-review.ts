@@ -9,6 +9,7 @@ import {
   dollarQuoteEnd,
   normalizeDollarQuotes,
   type ShellQuoteOptions,
+  undecodedShellText,
 } from './shell-input-redirections.js';
 import {
   isDotenvCredentialPath,
@@ -1087,6 +1088,10 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
   }
   flush();
   return tokens;
+}
+
+function hasUndecodedText(text: string): boolean {
+  return text.includes(undecodedShellText());
 }
 
 function stripShellControlTokens(tokens: string[]): string[] {
@@ -4833,6 +4838,7 @@ function shellReadingReadsDotenv(
     );
     const tokens = unwrapped.tokens;
     const bin = executableName(tokens[0] ?? '');
+    if (sharesGitCredentialChecks && tokens.some(hasUndecodedText) && bin !== 'echo' && bin !== 'printf') return true;
     const configOverride = bin === 'git' && gitUsesConfigOverride(tokens);
     const priorMutation = sharesGitCredentialChecks || opts.fileReadRequiresConsent
       ? previousMayMutate
@@ -4972,7 +4978,8 @@ function shellReadingReadsDotenv(
     if (bin === 'ag' && agSearchesPotentialCredential(args)) return true;
     if (bin === 'rg' && rgSearchesPotentialDotenv(args, selectorCouldMatch)) return true;
     if (readerArgumentsReadDotenv(
-      bin, readerArgs, isDotenvCredentialPath, opts.platform ?? process.platform,
+      bin, readerArgs, (operand) => hasUndecodedText(operand) || isDotenvCredentialPath(operand),
+      opts.platform ?? process.platform,
       selectorCouldMatch, fileReadRequiresConsent)) return true;
   }
   return false;
@@ -5057,8 +5064,10 @@ export function shellCommandReadsCredentials(
   if (typeof command !== 'string' || command.trim().length === 0) return false;
   if (command.length > 256 * 1024) return true;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts, depth)) return true;
-  const variants = deterministicScanVariants(opts.credentialTextTransform?.(command) ?? command);
-  return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants) || fetchesCloudMetadata(variants.quotesOnly);
+  return [command, ...alternateDollarQuoteReadings(command)].some((reading) => {
+    const variants = deterministicScanVariants(opts.credentialTextTransform?.(reading) ?? reading);
+    return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants) || fetchesCloudMetadata(variants.quotesOnly);
+  });
 }
 
 const SAFE_OUTPUT_REDIR_AT_START =
@@ -5236,7 +5245,8 @@ function isReadOnlyShellReading(
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return false;
   if (command.trim().length === 0) return false;
   if (alternateDollarQuoteReadings(command)
-    .some((reading) => !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
+    .some((reading) => hasUndecodedText(reading)
+      || !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return false;
   const variants = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
@@ -5377,7 +5387,7 @@ function classifyShellReading(
     [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
   const segments = splitTopLevelSegments(command);
   if (segments.length === 0) return 'prompt';
-  let needsPrompt = alternateVerdicts.includes('prompt');
+  let needsPrompt = alternateVerdicts.includes('prompt') || hasUndecodedText(command);
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
   const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
@@ -5490,7 +5500,8 @@ export type CatastrophicDeleteReason =
   | 'system-path'
   | 'users-root'
   | 'home-dir'
-  | 'home-critical-subdir';
+  | 'home-critical-subdir'
+  | 'unreadable-text';
 
 export interface CatastrophicDeleteMatch {
   target: string;
@@ -5948,11 +5959,25 @@ function checkSingleCatastrophicTarget(
   return null;
 }
 
+const UNREADABLE_DELETE: CatastrophicDeleteMatch = { target: "$'…'", resolvedPath: "$'…'", reason: 'unreadable-text' };
+
+const DELETE_COMMANDS: ReadonlySet<string> = new Set([
+  ...SHELL_EXECUTORS, 'rm', 'remove-item', 'ri', 'rd', 'rmdir', 'del', 'erase', 'find', 'xargs', 'parallel',
+  'cd', 'chdir', 'pushd',
+]);
+
+function deleteCouldBeUnreadable(tokens: readonly string[]): boolean {
+  const program = tokens[0] ?? '';
+  return hasUndecodedText(program)
+    || (DELETE_COMMANDS.has(executableName(program)) && tokens.some(hasUndecodedText));
+}
+
 function checkCatastrophicDeleteTarget(
   rawTarget: string,
   workspaceRoots: readonly string[],
   opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
 ): CatastrophicDeleteMatch | null {
+  if (hasUndecodedText(rawTarget)) return UNREADABLE_DELETE;
   const expanded = expandCatastrophicVars(rawTarget, opts.platform, opts.homeDir, opts.cwd);
   if (!expanded || expanded === '-') return null;
   const decoded = decodeShellOperand(expanded, opts.platform, opts.shellKind);
@@ -6368,6 +6393,7 @@ function scanCatastrophicDeleteReading(
       cwdUnknown: unwrapped.cwdUnknown,
     };
     const bin = executableName(tokens[0] ?? '');
+    if (deleteCouldBeUnreadable(tokens)) return UNREADABLE_DELETE;
     const directDelete = recursiveDeleteInvocation(tokens);
     for (const target of directDelete.targets) {
       const hit = checkCatastrophicDeleteTarget(target, workspaceRoots, segmentOpts);
