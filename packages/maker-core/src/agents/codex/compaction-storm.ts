@@ -51,9 +51,9 @@ export class CompactionStormTracker {
     this.pendingPreWindow = this.lastUsageWindow;
     this.awaitingPost = true;
     this.skippedSinceCompaction = 0;
-    this.pendingHasNewToolWork = [...this.segmentToolSignatures]
+    this.pendingHasNewToolWork ||= [...this.segmentToolSignatures]
       .some((signature) => !this.seenToolSignatures.has(signature));
-    this.pendingOutputTokens = this.segmentOutputTokens;
+    this.pendingOutputTokens += this.segmentOutputTokens;
     for (const signature of this.segmentToolSignatures) {
       this.seenToolSignatures.add(signature);
     }

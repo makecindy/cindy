@@ -40241,6 +40241,7 @@ describe('CodexAgent compaction storm escalation', () => {
     turnId: string,
     seq: number,
     command: string,
+    status: 'completed' | 'failed' = 'completed',
   ): void {
     handlers.itemStarted?.({
       threadId: 'start-thread-id',
@@ -40252,7 +40253,7 @@ describe('CodexAgent compaction storm escalation', () => {
       turnId,
       item: {
         id: `cmd-${seq}`, type: 'commandExecution', command, cwd: '/repo',
-        status: 'completed', aggregatedOutput: 'segment done', exitCode: 0,
+        status, aggregatedOutput: 'segment done', exitCode: status === 'completed' ? 0 : 1,
       },
     } as never);
   }
@@ -40378,6 +40379,53 @@ describe('CodexAgent compaction storm escalation', () => {
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
     await handle.close();
+  });
+
+  it('连续压缩完成之间没有有效用量时保留本段进展，但不豁免后续停滞', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-progress-before-valid-usage',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    try {
+      const turnId = 'turn-1';
+      const seen = collectEvents(handle);
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers) throw new Error('expected thread handlers');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: turnId } } as never);
+
+      const window = 200_000;
+      const pushCompactionBurst = (seq: number, command?: string, status?: 'completed' | 'failed') => {
+        const pre = 150_000 + seq * 100;
+        pushUsageTokens(handlers, turnId, pre, { window, outputTokens: 64 });
+        if (command) pushCompletedCommand(handlers, turnId, seq * 2, command, status);
+        pushCompactionBoundary(handlers, turnId, seq * 2);
+        pushUsageSnapshot(handlers, turnId, pre, usageTotal, { window, outputTokens: 64 });
+        if (command) pushCompletedCommand(handlers, turnId, seq * 2 + 1, command, status);
+        pushUsageTokens(handlers, turnId, 0, { window });
+        pushCompactionBoundary(handlers, turnId, seq * 2 + 1);
+        pushUsageTokens(handlers, turnId, pre + 100, { window });
+      };
+
+      for (const seq of [0, 1, 2]) pushCompactionBurst(seq, `cat sample-${seq}.txt`);
+      await flushEvents();
+      const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+      expect(findStormError(seen)).toBeUndefined();
+      expect(interrupts()).toHaveLength(0);
+      expect(seen.filter((event) => event.type === 'compact_boundary')).toHaveLength(6);
+
+      pushCompactionBurst(3, 'cat sample-2.txt');
+      pushCompactionBurst(4, 'cat missing.txt', 'failed');
+      pushCompactionBurst(5);
+      await flushEvents();
+      expect(findStormError(seen)?.data).toMatchObject({ isTerminal: true });
+      expect(interrupts()).toHaveLength(1);
+    } finally {
+      await handle.close();
+    }
   });
 
   it('长轮次分段音频处理回放: 窗口内略涨且每段不同工具完成时不中断', async () => {
