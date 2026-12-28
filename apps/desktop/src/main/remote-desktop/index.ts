@@ -92,7 +92,11 @@ import {
   xwaylandSessionEvidence,
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
-import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
+import {
+  desktopClipboardEmptyIsCleared,
+  transferDesktopClipboard,
+  transferDesktopClipboardContent,
+} from './clipboard';
 import {
   NativeDesktopCapture,
   clearX11CaptureDisplayCache,
@@ -2158,6 +2162,8 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       clipboardContent: desktopClipboard,
       clipboardSync: desktopClipboard,
       clipboardInline: desktopClipboard,
+      clipboardClear: desktopClipboard,
+      clipboardEmptyIsCleared: desktopClipboard && desktopClipboardEmptyIsCleared(),
       privacyScreen:
         supportsNativePrivacyScreen() ||
         (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||

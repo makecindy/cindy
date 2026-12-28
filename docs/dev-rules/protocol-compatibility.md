@@ -528,3 +528,9 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 ## 让另一台电脑等到空闲再安装更新
 
 - 沿用 `device-link:peer-app-update:v1`，只追加可选字段与 `cancel-idle-install` 动作；仅当对方在 `status` 声明 `idleInstallSupported: true` 时使用，旧端仍按原 `install` 立即安装。约定见[等到空闲再安装更新](protocol-compatibility/peer-app-update-when-idle.md)。
+
+## 远程桌面剪贴板的隐藏内容与清空
+
+- **隐藏内容**：自动同步（`clipboardContent` 带 `sync: true`）跳过来源应用标记为不应记录的内容。被控端沿用 `CLIPBOARD_UNSUPPORTED` 回复，旧控制端按原有流程跳过，不新增错误码。用户主动粘贴时，控制端照常发送本机内容。
+- **清空**：`RemoteDesktopCapabilities` 追加可选能力位 `clipboardClear` 和 `clipboardEmptyIsCleared`。前者表示被控端接受 `clipboardContent` 的 `action: "clear"`，请求须带 `sync: true` 和 `version`，版本不符时拒绝。后者表示被控端的 `CLIPBOARD_EMPTY` 已确认剪贴板里没有任何格式。
+- 控制端只清空本次租约内由同步写入、版本未变的那一份。未声明能力的旧端不会收到 `clear`，它回复的 `CLIPBOARD_EMPTY` 也不会触发清空。中转无需升级。

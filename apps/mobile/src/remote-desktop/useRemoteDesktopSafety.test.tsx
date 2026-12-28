@@ -9,8 +9,14 @@ const h = vi.hoisted(() => ({
   privacy: false,
   hostMute: false,
   trace: (_stage: string, _code?: string) => {},
+  engine: {} as ClipboardSyncDeps,
+  platform: { OS: "ios" },
+  version: vi.fn(),
+  setString: vi.fn(),
 }));
+vi.mock("expo-clipboard", () => ({ setStringAsync: h.setString }));
 vi.mock("react-native", () => ({
+  Platform: h.platform,
   AppState: {
     currentState: "active",
     addEventListener: () => ({ remove() {} }),
@@ -25,19 +31,21 @@ vi.mock("./useLockOnExitPreference", () => ({
 }));
 vi.mock("../../modules/cindy-remote-presentation/src", () => ({
   remotePresentation: {
-    clipboardVersion() {},
+    clipboardVersion: h.version,
     readClipboard() {},
     syncClipboard() {},
   },
 }));
 vi.mock("./clipboardSync", () => ({
   ClipboardSync: class {
-    constructor(options: { trace: (stage: string, code?: string) => void }) {
-      h.trace = options.trace;
+    constructor(options: ClipboardSyncDeps) {
+      h.engine = options;
+      h.trace = options.trace!;
     }
     tick = h.tick;
   },
 }));
+import type { ClipboardSyncDeps } from "./clipboardSync";
 import { useRemoteDesktopSafety } from "./useRemoteDesktopSafety";
 let root: Root;
 let latest: ReturnType<typeof useRemoteDesktopSafety>;
@@ -384,3 +392,23 @@ it("keeps clipboardSyncPermission across idle polls and remote writes until a lo
   });
   expect(latest.safetyNotice).toBeNull();
 });
+
+it.each(["ios", "android"])(
+  "clears only the exact phone clipboard version, and trusts an empty read only on iOS: %s",
+  async (os) => {
+    h.platform.OS = os;
+    h.setString.mockReset();
+    await act(async () => root.render(createElement(Probe)));
+    expect(h.engine).toMatchObject({
+      localEmptyIsCleared: os === "ios",
+      remoteClear: false,
+      remoteEmptyIsCleared: false,
+    });
+    h.version.mockResolvedValueOnce("2");
+    await expect(h.engine.clearLocal!("1")).rejects.toThrow("CLIPBOARD_CHANGED");
+    expect(h.setString).not.toHaveBeenCalled();
+    h.version.mockResolvedValueOnce("2").mockResolvedValueOnce("3");
+    await expect(h.engine.clearLocal!("2")).resolves.toBe("3");
+    expect(h.setString).toHaveBeenCalledExactlyOnceWith("");
+  },
+);

@@ -27,7 +27,7 @@ function run() {
     }
   }
   if (version !== String(board.changeCount)) throw Error('changed')
-  return JSON.stringify({version,paths})
+  return JSON.stringify({version,paths,formats:Number(board.types.count)})
 }`;
 
 const windowsFileFormat = /^(?:CF_HDROP|FileGroupDescriptorW?|FileContents|FileNameW?|FileDrop|Shell IDList Array)$/i;
@@ -37,7 +37,7 @@ const windows = String.raw`$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $data = [Console]::In.ReadToEnd() | ConvertFrom-Json
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class Sequence { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class Sequence { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); [DllImport("user32.dll")] public static extern int CountClipboardFormats(); }'
 $seq = [string][Sequence]::GetClipboardSequenceNumber()
 $paths = @()
 if ($data.version -and $data.version -ne $seq) { throw 'changed' }
@@ -56,7 +56,7 @@ if ($data.paths) {
   }
   if ($seq -ne [string][Sequence]::GetClipboardSequenceNumber()) { throw 'changed' }
 }
-@{version=$seq;paths=$paths} | ConvertTo-Json -Compress`;
+@{version=$seq;paths=$paths;formats=[Sequence]::CountClipboardFormats()} | ConvertTo-Json -Compress`;
 
 export const fileClipboardSupported = process.platform === 'darwin' || process.platform === 'win32';
 
@@ -106,7 +106,10 @@ export function desktopFileClipboard(
   };
 }
 
-export const fileClipboard: FileClipboardPort = async (options, check) => {
+async function runClipboardScript(
+  options: Parameters<FileClipboardPort>[0],
+  check: CheckTransfer,
+): Promise<FileClipboardSnapshot & { formats?: unknown }> {
   if (!fileClipboardSupported) throw new Error('CLIPBOARD_UNSUPPORTED');
   const darwin = process.platform === 'darwin';
   const binary = darwin ? '/usr/bin/osascript' :
@@ -128,4 +131,17 @@ export const fileClipboard: FileClipboardPort = async (options, check) => {
       value.paths.some((p: unknown) => typeof p !== 'string'))
     throw new Error('CLIPBOARD_UNSUPPORTED');
   return value;
+}
+
+export const fileClipboard: FileClipboardPort = async (options, check) => {
+  const { version, paths } = await runClipboardScript(options, check);
+  return { version, paths };
 };
+
+export async function clipboardIsCleared(version: string): Promise<boolean> {
+  try {
+    return (await runClipboardScript({ version }, () => {})).formats === 0;
+  } catch {
+    return false;
+  }
+}

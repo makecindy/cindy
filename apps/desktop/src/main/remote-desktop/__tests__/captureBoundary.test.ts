@@ -447,6 +447,7 @@ vi.mock('../windowsHost', () => ({
 vi.mock('../clipboard', () => ({
   transferDesktopClipboard: vi.fn(),
   transferDesktopClipboardContent: vi.fn(),
+  desktopClipboardEmptyIsCleared: () => true,
 }));
 vi.mock('../linuxX11Clipboard', () => ({
   supportsX11Clipboard: async () => h.x11Clipboard,
@@ -2380,6 +2381,8 @@ it.each([
         clipboardContent: expected,
         clipboardSync: expected,
         clipboardInline: expected,
+        clipboardClear: expected,
+        clipboardEmptyIsCleared: expected,
         clipboardText: expected,
       });
       config.remoteDesktopEnabled = false;
@@ -2387,6 +2390,8 @@ it.each([
         clipboardContent: false,
         clipboardSync: false,
         clipboardInline: false,
+        clipboardClear: false,
+        clipboardEmptyIsCleared: false,
         clipboardText: false,
       });
     } finally {

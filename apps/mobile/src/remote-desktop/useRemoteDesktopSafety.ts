@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import {
   supportsRemoteDesktopPrivacyStart,
   type ClipboardSyncIntent,
@@ -21,6 +22,13 @@ import {
 
 const localReadCache: LocalClipboardReadCache = {};
 const CLIPBOARD_POLL_MS = 1000;
+
+async function clearPhoneClipboard(version: string): Promise<string> {
+  if ((await remotePresentation!.clipboardVersion!()) !== version)
+    throw new Error("CLIPBOARD_CHANGED");
+  await Clipboard.setStringAsync("");
+  return remotePresentation!.clipboardVersion!();
+}
 
 export function useRemoteDesktopSafety(
   deviceId: string,
@@ -229,6 +237,7 @@ export function useRemoteDesktopSafety(
           } else if (
             stage === "computer-to-phone-complete" ||
             stage === "unchanged-content" ||
+            stage === "content-cleared" ||
             stage === "content-empty"
           )
             setClipboardNotice((value) =>
@@ -243,6 +252,10 @@ export function useRemoteDesktopSafety(
         readLocal: () => remotePresentation!.readClipboard!(),
         writeLocal: (json, version) =>
           remotePresentation!.syncClipboard!(json, version),
+        clearLocal: clearPhoneClipboard,
+        localEmptyIsCleared: Platform.OS === "ios",
+        remoteClear: caps?.clipboardClear === true,
+        remoteEmptyIsCleared: caps?.clipboardEmptyIsCleared === true,
       },
       syncBaseline.current.value,
     );
@@ -337,6 +350,8 @@ export function useRemoteDesktopSafety(
     foreground,
     syncSupported,
     caps?.clipboardInline,
+    caps?.clipboardClear,
+    caps?.clipboardEmptyIsCleared,
     request,
   ]);
   const syncClipboardNow = useCallback(async (intent?: ClipboardSyncIntent) => {
@@ -361,6 +376,8 @@ export function useRemoteDesktopSafety(
           localWritten: undefined,
           remoteWritten: undefined,
           localDenied: undefined,
+          localConcealed: undefined,
+          syncedCopy: undefined,
           initial: undefined,
         });
         return result;

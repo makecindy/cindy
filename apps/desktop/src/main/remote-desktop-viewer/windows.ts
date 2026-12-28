@@ -75,7 +75,10 @@ import {
 } from './shortcutCaptureCore.js';
 import { desktopFileClipboard } from '../remote-desktop/fileClipboardCore.js';
 import { ClipboardCounter } from '../remote-desktop/clipboardCounter.js';
-import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js';
+import {
+  desktopClipboardEmptyIsCleared,
+  transferDesktopClipboardContent,
+} from '../remote-desktop/clipboard.js';
 
 const log = createLogger('remote-viewer');
 
@@ -1161,12 +1164,25 @@ export class RemoteDesktopViewerWindows {
           return counter.read();
         },
         stop: () => counter.stop(),
-        read: async (current) =>
+        read: async (current, concealed) =>
           JSON.stringify(
             await transferDesktopClipboardContent('copy', undefined, current, () => {}, {
               sync: true,
+              concealed,
             }),
           ),
+        clear: async (version, current) => {
+          const result = await transferDesktopClipboardContent(
+            'clear',
+            undefined,
+            current,
+            () => {},
+            { sync: true, version },
+          );
+          if (!result || !('version' in result)) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
+          return result.version;
+        },
+        emptyIsCleared: desktopClipboardEmptyIsCleared,
         write: async (json, version, current) => {
           const result = await transferDesktopClipboardContent(
             'paste',
