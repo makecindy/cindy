@@ -4882,7 +4882,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let activeContinuationId: number | null = null;
     let continuationCancellationGeneration: number | null = null;
     let stopTerminalEmittedGeneration: number | null = null;
-    let turnStop: { generation: number; pending: number; confirmed: number; rejected: boolean } | null = null;
+    let turnStop: { generation: number; pending: number; confirmed: number; rejected: boolean; turnEnded: boolean } | null = null;
     let continuationCancellationRequiresQueryRebuild = false;
     let wakeContractReconcileTimer: NodeJS.Timeout | null = null;
     const clearWakeContractReconciliation = (): void => {
@@ -5563,6 +5563,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
       }
       turnInFlight = false;
+      if (turnStop?.generation === turnState.generation) turnStop.turnEnded = true;
       startPendingBashContinuationGrace();
       clearUpstreamResponseIdle();
       if (!endingHostAutoCompact) triggerAutoCompactIfNeeded();
@@ -7143,6 +7144,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async abort() {
+        const repeatsRejectedStop = turnStop?.generation === turnState.generation && turnStop.rejected && !turnStop.turnEnded;
         if (turnStop?.pending === 0) turnStop.rejected = false;
         turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
@@ -7203,9 +7205,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const foregroundWasInFlight = turnInFlight;
         const stop = turnStop?.generation === turnState.generation
-          ? turnStop : { generation: turnState.generation, pending: 0, confirmed: 0, rejected: false };
+          ? turnStop : { generation: turnState.generation, pending: 0, confirmed: 0, rejected: false, turnEnded: false };
         turnStop = stop;
-        const stopsRunningTurn = foregroundWasInFlight || awaitingContinuationAtUserStop?.state === 'awaiting';
+        const stopsRunningTurn = foregroundWasInFlight || repeatsRejectedStop || awaitingContinuationAtUserStop?.state === 'awaiting';
+        if (stopsRunningTurn) stop.turnEnded = false;
         if (!sendInAcceptPhase) {
           clearPendingTools();
         }

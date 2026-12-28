@@ -108,9 +108,6 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
   hub.publish({ ...clientEvent, sessionId, event: clientEvent, ...fields });
 }
 
-const REJECTED_STOP_SETTLE_MS = 30_000;
-const STOP_REJECTED_MESSAGE = 'Stop request was rejected';
-
 export function createTurnExecutor(deps) {
   const turns = new Map();
   const pendingExclusiveTurns = new Map();
@@ -446,16 +443,6 @@ export function createTurnExecutor(deps) {
 
   function groupClientIdFor(turn) {
     return turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
-  }
-
-  function failIfRejectedStopNeverEnds(sessionId, turn, session) {
-    clearTimeout(turn.rejectedStopTimer);
-    turn.rejectedStopTimer = setTimeout(() => {
-      if (turns.get(sessionId) !== turn || turn.terminal || !deps.isCurrent() || deps.isStoppingRuntime()
-        || session.isTurnRunning?.() !== false) return;
-      void finish(sessionId, turn, STOP_REJECTED_MESSAGE);
-    }, REJECTED_STOP_SETTLE_MS);
-    turn.rejectedStopTimer.unref?.();
   }
 
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
@@ -2232,10 +2219,7 @@ export function createTurnExecutor(deps) {
         try {
           if (session && !(exclusiveReservation && learn && session.hasStartedClosing?.())) await session.abort();
           if (turn && !turn.terminal && !turn.exclusiveReservation && turns.get(id) === turn
-              && groupClientIdFor(turn) && session?.wasStopRejected?.() === true) {
-            failIfRejectedStopNeverEnds(id, turn, session);
-            throw new Error(STOP_REJECTED_MESSAGE);
-          }
+              && groupClientIdFor(turn) && session?.wasStopRejected?.() === true) throw new Error('Stop request was rejected');
           if (exclusiveReservation && learn && ownsExclusiveTurn() && !deps.isStoppingRuntime()
               && (session.hasStartedClosing?.() || session.isTurnRunning?.() !== false)) {
             const closed = await deps.getMaker().closeSessionIfCurrent(session);
@@ -2245,12 +2229,12 @@ export function createTurnExecutor(deps) {
             }
           }
         } catch (error) {
-          if (turn) turn.abortRequested = false;
+          if (turn && !turn.userAbortSettled) turn.abortRequested = false;
           deps.hub.publish({ type: 'turn_stop_failed', sessionId: id });
           throw error;
         }
         deps.hub.publish({ type: 'turn_stopped', sessionId: id });
-        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = true;
+        if (turn && !deps.isStoppingRuntime()) turn.userAbortSettled = turn.abortRequested = true;
         const canCloseStoppedMarker = () => turn?.userAbortSettled && (turn.markerWritten || turn.carriesUnclosedUndispatchedMarker)
           && !turn.endDurable && !turn.assertMarkerCurrent && turns.get(id) === turn && deps.isCurrent();
         const closeStoppedMarker = beforeClose => closeOrdinaryMarkerWithoutFinish(id, turn, failure => {

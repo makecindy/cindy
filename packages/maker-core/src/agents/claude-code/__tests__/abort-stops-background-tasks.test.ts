@@ -3798,6 +3798,28 @@ describe('completed Bash runtime retention', () => {
     } finally { stream.end(); await session.close(); }
   });
 
+  it('keeps reporting repeated rejected Stops until the turn ends', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'repeated-rejected-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const results: unknown[] = [];
+    session.onEvent(e => { if (e.type === 'done') results.push((e.data as { result?: unknown }).result); });
+    fakeQuery.interrupt.mockRejectedValue(new Error('control rejected'));
+    try {
+      await session.send('first');
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(true);
+      stream.emit(assistantText('finished reply'));
+      stream.emit(turnResult('finished reply'));
+      await waitFor(() => results.length > 0, 'the finished reply');
+      expect(results).toEqual(['finished reply']);
+      await session.abort();
+      expect(session.wasStopRejected()).toBe(false);
+    } finally { stream.end(); await session.close(); }
+  });
+
   it.each([
     ['earlier Stop rejected first', 0, true],
     ['earlier Stop rejected last', 0, false],

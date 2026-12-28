@@ -10594,6 +10594,39 @@ test('stopping a direct Host turn closes its marker before a quit that starts ri
   assert.equal(await task.restartContinuations(), 0);
 });
 
+for (const reply of [true, false]) {
+  test(`a group turn whose stop was rejected ${reply ? 'still completes' : 'is cancelled only once its real Session is closed'}`, async t => {
+    const id = `rejected-stop-real-session-${reply}`;
+    const task = await undispatchedMarkerTask(id);
+    let running = true;
+    const { maker, handles } = createRealMarkerMaker(t, { abort: async () => { running = false; } });
+    const terminals = [];
+    const h = createHarness({ ...task.deps, getMaker: () => maker, groupCardsActive: () => true,
+      onGroupTerminal: terminal => { terminals.push({ ...terminal, closed: handles[0].closed }); } });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'a', text: 'first' });
+    await waitFor(() => handles[0]?.sent.length === 1);
+    handles[0].isTurnRunning = () => running;
+    handles[0].wasStopRejected = () => !running;
+    handles[0].emit({ type: 'text', data: { text: 'Last message' } });
+    await settle();
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    t.after(() => t.mock.timers.reset());
+    const elapse = async seconds => { for (let i = 0; i < seconds; i += 1) { t.mock.timers.tick(1_000); await settle(); } };
+    await assert.rejects(h.queue.abortSession(id), /Stop request was rejected/);
+    await elapse(14);
+    assert.deepEqual(terminals, []);
+    if (reply) handles[0].emit({ type: 'done', data: { result: 'Finished reply' } });
+    await settle();
+    await elapse(20);
+    assert.equal(terminals.length, 1, JSON.stringify(terminals));
+    assert.equal(terminals[0].outcome, 'done');
+    assert.equal(terminals[0].interrupted === true, !reply);
+    assert.equal(terminals[0].resultText, reply ? 'Finished reply' : '');
+    if (!reply) assert.equal(maker.getSession(id), undefined);
+  });
+}
+
 test('real send transaction: unknown handle.send failure cancelled by shutdown keeps the marker open', async t => {
   const id = 'real-tx-shutdown-mid-send';
   const task = await undispatchedMarkerTask(id);
