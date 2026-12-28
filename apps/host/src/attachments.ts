@@ -93,6 +93,11 @@ export function createHostAttachments(deps: {
     return parsed;
   };
 
+  const readableHere = (ref: string): boolean => {
+    try { return parseHostRemoteAttachmentRef(ref, operations.getStore()?.caller ?? null) !== null; }
+    catch { return false; }
+  };
+
   const captureIO = (): AttachmentNormalizerIO => {
     const operation = operations.getStore();
     if (!operation) throw new Error('Attachment operation is not bound to an account');
@@ -294,7 +299,9 @@ export function createHostAttachments(deps: {
           await validateRef(ref);
         }
         check();
-        const result = await normalizer.materializeQueuedOssAttachmentsDeferred(id, item, { keepRemoteRefs });
+        const result = await normalizer.materializeQueuedOssAttachmentsDeferred(id, item, {
+          keepRemoteRefs: keepRemoteRefs && new Set([...keepRemoteRefs].filter(readableHere)),
+        });
         try { check(); return result; }
         catch (error) { await result.cleanupBeforeAcceptance?.(); throw error; }
       }, signal);

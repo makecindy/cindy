@@ -1394,13 +1394,13 @@ test('reconciles pending updateContent attachments against reloaded db snapshot 
   assert.deepEqual(readFileSync(sentFile.path), committedBytes);
 });
 
-async function restoredRelayImage(t: TestContext) {
+async function restoredRelayImage(t: TestContext, storedRef?: string) {
   const h = await createRemoteAttachmentHarness(t);
   const id = 's-restored';
   const clientId = 'c-restored';
   const key = 'cindy/device-link/owner-a/original.png';
-  const ref = h.relay.put(key, SAMPLE_PNG, 'image/png', 'original.png');
-  const message = (text: string) => ({
+  const original = storedRef ?? h.relay.put(key, SAMPLE_PNG, 'image/png', 'original.png');
+  const message = (text: string, ref = original) => ({
     clientId,
     text,
     workingDir: h.root,
@@ -1414,10 +1414,10 @@ async function restoredRelayImage(t: TestContext) {
   h.queueSnapshots.set(id, { items: [message('Look')], queuePausedByUser: true });
   await h.queue.ensureQueueRestored(id);
   const pending = () => h.queue.projection(id).pendingQueue;
-  assert.equal(pending()[0]?.files?.[0]?.url, ref);
+  assert.equal(pending()[0]?.files?.[0]?.url, original);
   return {
-    ...h, id, clientId, key, ref, pending,
-    edit: () => h.queue.updateContent(id, clientId, message('Look closer')),
+    ...h, id, clientId, key, ref: original, pending,
+    edit: (ref?: string) => h.queue.updateContent(id, clientId, message('Look closer', ref)),
     async deliver() {
       await h.queue.resume(id);
       await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
@@ -1462,3 +1462,16 @@ test('an applied edit removes the original image once the queued message has its
   await waitFor(() => h.relay.deleted.includes(h.key));
   assert.deepEqual(await h.deliver(), SAMPLE_PNG);
 });
+
+for (const [name, storedRef] of [
+  ['sent directly from another computer', 'cindy-peer-attach://transfer-1?name=original.png'],
+  ['with a damaged address', 'cindy-oss-attach://'],
+]) {
+  test(`replacing an attachment this computer cannot read (${name}) still works`, async t => {
+    const h = await restoredRelayImage(t, storedRef);
+    const replacement = h.relay.put('cindy/device-link/owner-a/replacement.png', SAMPLE_PNG, 'image/png', 'replacement.png');
+    await h.edit(replacement);
+    assert.equal(h.pending()[0]?.text, 'Look closer');
+    assert.deepEqual(await h.deliver(), SAMPLE_PNG);
+  });
+}
