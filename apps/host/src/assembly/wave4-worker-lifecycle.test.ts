@@ -395,6 +395,68 @@ test('Pi pre-run hook generation reaches the local model and rejects unknown eng
   assert.equal(result.test.status, 'passed');
 });
 
+for (const scenario of ['single', 'batch', 'now tracked', 'missing', 'confirmed removal']) {
+  test('Host rechecks the entire discard before writing: ' + scenario, async t => {
+    const f = await fixture(t);
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.email=fixture@example.invalid',
+      '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', ...args], { cwd: f.workDir });
+    git('init', '-q', '-b', 'local');
+    git('config', 'core.autocrlf', 'false');
+    const first = path.join(f.workDir, 'a-first.txt');
+    const notes = path.join(f.workDir, 'z-notes.txt');
+    fs.writeFileSync(first, 'base\n');
+    git('add', '--', 'a-first.txt');
+    git('commit', '-qm', 'fixture');
+    fs.writeFileSync(first, 'user edit\n');
+    fs.writeFileSync(notes, 'index draft\n');
+    if (scenario === 'single' || scenario === 'batch') git('add', '--', 'z-notes.txt');
+    fs.appendFileSync(notes, 'keep after confirmation\n');
+
+    const sessionId = 'lead';
+    const status = await readStatus(await resolveReviewScope(sessionId));
+    const paths = scenario === 'single' ? ['z-notes.txt'] : ['a-first.txt', 'z-notes.txt'];
+    const targets = paths.map(name => ({
+      path: name, oldPath: null, source: 'unstaged',
+      expectedUntracked: status.files.find(file => file.path === name)!.isUntracked,
+    }));
+    const a = await f.openWindow({ keepAlive: true });
+    const signal = new AbortController().signal;
+    const stream = { id: a.connection, instance: 'host', owner: f.owner, signal };
+    const channel = scenario === 'single' ? 'git-review:discard-file' : 'git-review:discard-all';
+    const writes: string[] = [];
+    const proxy = createHostIpcProxy({
+      baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+      readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+      async fetch(url, init) {
+        const pathname = decodeURIComponent(new URL(String(url)).pathname);
+        if (pathname.startsWith('/api/ipc/git-review:discard-')) {
+          writes.push(pathname);
+          if (scenario === 'single' || scenario === 'batch') git('restore', '--staged', '--', 'z-notes.txt');
+          if (scenario === 'now tracked') {
+            git('add', '--', 'z-notes.txt');
+            fs.appendFileSync(notes, 'new edit\n');
+          }
+          if (scenario === 'missing') fs.unlinkSync(notes);
+        }
+        return fetch(url, init);
+      },
+    });
+    const pending = proxy.invoke(findHostIpcEntry(channel)!, [{ sessionId, targets }], { id: randomUUID(), signal });
+    if (scenario === 'confirmed removal') {
+      await pending;
+      assert.equal(fs.readFileSync(first, 'utf8'), 'base\n');
+      assert.equal(fs.existsSync(notes), false);
+    } else {
+      await assert.rejects(pending, /STALE_DIFF/);
+      assert.equal(fs.readFileSync(first, 'utf8'), 'user edit\n');
+      if (scenario === 'missing') assert.equal(fs.existsSync(notes), false);
+      else assert.equal(fs.readFileSync(notes, 'utf8'),
+        'index draft\nkeep after confirmation\n' + (scenario === 'now tracked' ? 'new edit\n' : ''));
+    }
+    assert.deepEqual(writes, ['/api/ipc/' + channel + ':v2']);
+  });
+}
+
 test('Git discards selected file, hunk and remainder and refuses push without a destination', async t => {
   const f = await fixture(t);
   const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-c', 'user.email=fixture@example.invalid',
@@ -475,8 +537,10 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   const sessionId = 'lead';
   const worker = { leadSessionId: sessionId, workerId: 'w' };
   const files = { sessionId, targets: [{ path: 'test.txt', source: 'unstaged', oldPath: null }] };
+  const guarded = { sessionId, targets: [{ ...files.targets[0], expectedUntracked: false }] };
   const commands: [string, unknown[]][] = [
-    ['git-review:discard-all', [files]], ['git-review:discard-file', [files]],
+    ['git-review:discard-all', [files]], ['git-review:discard-all:v2', [guarded]],
+    ['git-review:discard-file', [files]], ['git-review:discard-file:v2', [guarded]],
     ['git-review:discard-hunk', [{ sessionId, diff: {}, hunkIndex: 1 }]], ['git-review:push', [{ sessionId }]],
     [generate, [{ description: 'forbidden', workingDir: f.workDir }]],
     [generateV2, [{ description: 'forbidden', workingDir: f.workDir, agentKind: 'pi' }]],

@@ -362,6 +362,7 @@ export interface ReviewFileTarget {
   path: string;
   oldPath: string | null;
   source: 'staged' | 'unstaged';
+  expectedUntracked?: boolean;
 }
 
 export interface ReviewHunkOperationRequest {

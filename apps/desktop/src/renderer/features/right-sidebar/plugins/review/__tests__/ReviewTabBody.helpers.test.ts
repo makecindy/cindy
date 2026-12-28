@@ -16,6 +16,7 @@ vi.mock('react-i18next', () => ({
 
 import {
   actionForReviewDiff,
+  discardTargetFromDiff,
   BatchActionPill,
   BranchBaseDropdown,
   buildLastTurnCappedData,
@@ -99,6 +100,19 @@ function branchDiffData(baseRef: string): ReviewBranchDiffData {
     warning: null,
   };
 }
+
+describe('ReviewTabBody discard confirmation', () => {
+  it('captures whether the confirmation warned about deleting each file', () => {
+    const tracked = diff('unstaged', 'notes.md');
+    const loose = diff('unstaged', 'loose.txt', { status: 'untracked' });
+    const targets = [tracked, loose].map(discardTargetFromDiff);
+    tracked.status = 'untracked';
+    expect(targets).toEqual([
+      { path: 'notes.md', oldPath: null, source: 'unstaged', expectedUntracked: false },
+      { path: 'loose.txt', oldPath: null, source: 'unstaged', expectedUntracked: true },
+    ]);
+  });
+});
 
 describe('ReviewTabBody Last turn actions', () => {
   it('offers local file opening only when neither SSH nor device-link controls the task', () => {

@@ -74,7 +74,7 @@ function findFileForTarget(
   ) ?? null;
 }
 
-function assertFreshFileTarget(
+export function assertFreshFileTarget(
   status: ReviewStatus,
   source: 'staged' | 'unstaged',
   target: ReviewFileTarget,
@@ -624,6 +624,12 @@ export async function applyFileBatch(
   targets: ReviewFileTarget[],
 ): Promise<ReviewStageOperationSummary> {
   assertWritable(scope, status);
+  if (action === 'discard') {
+    const untracked = new Set(status.files.filter(file => file.isUntracked).map(file => file.path));
+    if (targets.some(target => target.expectedUntracked === false && untracked.has(target.path))) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+  }
   const summary: ReviewStageOperationSummary = {
     action,
     succeeded: [],

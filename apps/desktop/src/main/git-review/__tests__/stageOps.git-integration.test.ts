@@ -10,6 +10,7 @@ vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
 import { readDiffs, readFileDiff } from '../diffReader';
 import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend } from '../gitRunner';
+import { createReviewWriteCommands, parseTargets } from '../reviewWriteCommandsCore';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from '../stageOps';
 import { readStatus } from '../statusReader';
 import type { DiffSelection, FileDiff, ReviewDiffReadOptions, ReviewFileTarget, ReviewScope } from '../types';
@@ -389,6 +390,46 @@ describe('git-review stageOps', () => {
     const next = await status();
     expect(next.files.find((file) => file.path === 'first.txt')?.indexStatus).toBe('added');
     expect(next.files.find((file) => file.path === 'third.txt')?.indexStatus).toBe('added');
+  });
+
+  function discardReviewedFiles(diffs: FileDiff[]) {
+    const targets = diffs.map(diff => ({ ...target(diff), expectedUntracked: diff.status === 'untracked' }));
+    const request = parseTargets({ sessionId: 's1', targets });
+    const commands = createReviewWriteCommands({ resolveScope: async () => scope(), readStatus, readDiffs });
+    return commands.runReviewFileStageOperation(request.sessionId, 'discard', request.targets);
+  }
+
+  it.each(['single', 'batch'] as const)('refuses to turn a confirmed revert into an untracked deletion: %s', async mode => {
+    const notes = path.join(repoPath, 'notes.md');
+    const tracked = path.join(repoPath, 'file.txt');
+    await fs.writeFile(notes, 'first paragraph\n');
+    await runGit(['add', '--', 'notes.md'], { cwd: repoPath });
+    await fs.appendFile(notes, 'second paragraph\n');
+    if (mode === 'batch') await fs.writeFile(tracked, 'edited\n');
+    const shown = (await diffs()).unstaged;
+    expect(shown.find(diff => diff.path === 'notes.md')?.status).toBe('modified');
+    shown.sort((a, b) => a.path.localeCompare(b.path));
+    expect(shown.map(item => item.path)).toEqual(mode === 'batch' ? ['file.txt', 'notes.md'] : ['notes.md']);
+    await runGit(['restore', '--staged', '--', 'notes.md'], { cwd: repoPath });
+    expect((await status()).files.find(file => file.path === 'notes.md')?.isUntracked).toBe(true);
+
+    const failure = await discardReviewedFiles(shown).then(() => null, (error: unknown) => error);
+    expect.soft(String(failure)).toContain('STALE_DIFF');
+    if (mode === 'batch') expect.soft(await fs.readFile(tracked, 'utf8')).toBe('edited\n');
+    expect(await fs.readFile(notes, 'utf8')).toBe('first paragraph\nsecond paragraph\n');
+  });
+
+  it('still applies a confirmed batch of tracked edits and explicitly selected untracked files', async () => {
+    const tracked = path.join(repoPath, 'file.txt');
+    const loose = path.join(repoPath, 'loose.txt');
+    await fs.writeFile(tracked, 'edited\n');
+    await fs.writeFile(loose, 'draft\n');
+    const shown = (await diffs()).unstaged;
+    expect(shown.find(diff => diff.path === 'loose.txt')?.status).toBe('untracked');
+    const result = await discardReviewedFiles(shown);
+    expect(result.operation.failed).toEqual([]);
+    expect(await fs.readFile(tracked, 'utf8')).toBe('one\ntwo\nthree\n');
+    await expect(fs.stat(loose)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('rejects stale staged and unstaged whole-file targets', async () => {

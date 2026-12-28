@@ -826,6 +826,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       }
       throw error;
     });
+    if (entry.channel === 'git-review:discard-file' || entry.channel === 'git-review:discard-all') {
+      const targets = (args[0] as { targets?: unknown } | null)?.targets;
+      const guarded = findHostIpcEntry(entry.channel + ':v2')!;
+      if (offered.get(guarded.channel) === hostIpcFingerprint(guarded) && !mismatched.has(guarded.channel) &&
+          Array.isArray(targets) && targets.some(target => target?.expectedUntracked !== undefined)) {
+        const problem = checkHostIpcArgs(guarded, args);
+        if (problem) throw createIpcError('INVALID_PARAMS', problem);
+        entry = guarded;
+      }
+    }
     const piPreRunHook = entry.channel === 'maker:schedule:generate-pre-run-hook' &&
       args[0] != null && typeof args[0] === 'object' && 'agentKind' in args[0] && args[0].agentKind === 'pi';
     if (piPreRunHook || draftBotCreate || SCHEDULE_V2_CHANNELS.has(entry.channel)) {
@@ -977,6 +987,41 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         trimmed = [{ ...input, action: { ...input.action, avatar: { ...input.action.avatar, data: Buffer.from(data).toString('base64') } } }, ...trimmed.slice(1)];
       }
     }
+    let discardGuard: { sessionId: string; paths: string[] } | null = null;
+    if (entry.channel === 'git-review:discard-file' || entry.channel === 'git-review:discard-all') {
+      const input = trimmed[0];
+      if (input && typeof input === 'object' && !Array.isArray(input) && Array.isArray((input as { targets?: unknown }).targets)) {
+        const body = input as { sessionId?: unknown; targets: unknown[] };
+        const guardedPaths: string[] = [];
+        let stripped = false;
+        const nextTargets = body.targets.map(target => {
+          if (!target || typeof target !== 'object' || Array.isArray(target) || !('expectedUntracked' in target)) {
+            return target;
+          }
+          stripped = true;
+          const { expectedUntracked, ...rest } = target as Record<string, unknown>;
+          if (expectedUntracked !== undefined && typeof expectedUntracked !== 'boolean') {
+            throw createIpcError('INVALID_PARAMS', 'expectedUntracked must be a boolean');
+          }
+          if (expectedUntracked === false) {
+            if (typeof rest.path !== 'string' || rest.path === '') {
+              throw createIpcError('INVALID_PARAMS', 'target.path is required');
+            }
+            guardedPaths.push(rest.path);
+          }
+          return rest;
+        });
+        if (guardedPaths.length > 0) {
+          if (typeof body.sessionId !== 'string' || body.sessionId.trim() === '') {
+            throw createIpcError('INVALID_PARAMS', 'sessionId is required');
+          }
+          discardGuard = { sessionId: body.sessionId, paths: guardedPaths };
+        }
+        if (stripped) {
+          trimmed = [{ ...body, targets: nextTargets }, ...trimmed.slice(1)];
+        }
+      }
+    }
     const wireArgs = (mainProcessArgs ? trimmed : stripWindowMetadata(trimmed)).map((value, index) => {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
@@ -1044,6 +1089,37 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const window = binding?.contributionHandoff;
         if (!window) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
         await handoff.client.ensure(window, handoff.call);
+      }
+      if (discardGuard) {
+        const getEntry = findHostIpcEntry('git-review:get');
+        if (!getEntry) throw unsupported(entry);
+        const reviewData = await attempt(
+          getEntry,
+          [{ sessionId: discardGuard.sessionId }],
+          owner,
+          caller ? { id: caller.id, signal: caller.signal } : undefined,
+          instance,
+          isCurrent,
+          true,
+        );
+        if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
+          throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
+        caller?.signal.throwIfAborted();
+        const currentOwner = deps.readOwner();
+        if (deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(owner, currentOwner))
+          throw createIpcError('OWNER_CHANGED', 'Window account changed');
+        const files = reviewData && typeof reviewData === 'object' && 'status' in reviewData
+          && reviewData.status && typeof reviewData.status === 'object' && 'files' in reviewData.status
+          && Array.isArray(reviewData.status.files)
+          ? reviewData.status.files as Array<{ path?: unknown; isUntracked?: unknown }>
+          : null;
+        if (!files) throw createIpcError('STALE_DIFF', 'diff is stale; refresh and retry');
+        for (const targetPath of discardGuard.paths) {
+          const matched = files.filter(file => file && typeof file === 'object' && file.path === targetPath);
+          if (matched.length === 0 || matched.some(file => file.isUntracked !== false)) {
+            throw createIpcError('STALE_DIFF', 'diff is stale; refresh and retry');
+          }
+        }
       }
       const download = binding?.subscribe(entry.channel, wireArgs);
       const reply = await post(hostIpcPath(entry.channel), {

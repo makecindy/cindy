@@ -1650,3 +1650,297 @@ it('keeps GitHub release sign-in in Desktop while forwarding install, check and 
     controller.abort();
   }
 });
+
+describe('host IPC proxy git-review discard stale guard', () => {
+  const getEntry = findHostIpcEntry('git-review:get')!;
+  const discardFileEntry = findHostIpcEntry('git-review:discard-file')!;
+  const discardAllEntry = findHostIpcEntry('git-review:discard-all')!;
+
+  function makeReviewData(files: Array<{ path: string; isUntracked: boolean }> | null) {
+    const scope = {
+      sessionId: 'session-1',
+      workdir: '/repo',
+      worktreePath: '/repo',
+      workingDir: '/repo',
+      repoRoot: '/repo',
+      branch: 'main',
+      headOid: '1111111',
+      isDetached: false,
+      isUnborn: false,
+      source: 'workingDir',
+      aheadBehind: { ahead: 0, behind: 0, upstream: null, stale: false },
+      disabledReason: null,
+      disabledMessage: null,
+      resolutionChain: [],
+    };
+    return {
+      scope,
+      status: files === null ? null : {
+        scope,
+        files: files.map(file => ({
+          path: file.path,
+          oldPath: null,
+          indexStatus: null,
+          worktreeStatus: file.isUntracked ? 'untracked' : 'modified',
+          isUntracked: file.isUntracked,
+          isUnmerged: false,
+          isSubmodule: false,
+          sources: ['unstaged'],
+          rawXY: file.isUntracked ? '??' : '.M',
+        })),
+        stagedCount: 0,
+        unstagedCount: files.length,
+        untrackedCount: files.filter(file => file.isUntracked).length,
+        unmergedCount: 0,
+        inProgress: [],
+        writeDisabledReasons: [],
+        dirty: files.length > 0,
+      },
+      diffs: { staged: [], unstaged: [] },
+      summary: {
+        sessionId: 'session-1',
+        disabledReason: null,
+        disabledMessage: null,
+        totalFiles: files?.length ?? 0,
+        stagedFiles: 0,
+        unstagedFiles: files?.length ?? 0,
+        untrackedFiles: files?.filter(file => file.isUntracked).length ?? 0,
+        unmergedFiles: 0,
+        dirty: (files?.length ?? 0) > 0,
+      },
+    };
+  }
+
+  function makeDiscardResult(succeeded: string[]) {
+    return {
+      data: makeReviewData([]),
+      operation: { action: 'discard', succeeded, failed: [], partial: false },
+    };
+  }
+
+  function createGitReviewHost(
+    responder: (channel: string, args: unknown[]) => Response | Promise<Response>,
+    offeredEntries: readonly HostIpcEntry[] = [getEntry, discardFileEntry, discardAllEntry],
+  ) {
+    const owner = { dataOwnerId: 'owner-1', ownerGeneration: 1, canEnterApp: true };
+    const controller = new AbortController();
+    const stream = { id: 'stream', instance: 'host-a', owner, signal: controller.signal };
+    const ipc: Array<{ channel: string; contract: string | null; args: unknown[] }> = [];
+    const proxy = createHostIpcProxy({
+      baseUrl: 'http://127.0.0.1:1',
+      token: 'tok',
+      instanceId: stream.instance,
+      readOwner: () => owner,
+      applyAuthState() {},
+      modelConnection: () => stream,
+      fetch: async (url, init) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === '/control/ipc-manifest') {
+          return Response.json({
+            protocol: 1,
+            instanceId: stream.instance,
+            entries: offeredEntries.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
+          });
+        }
+        if (pathname.endsWith('document-lifetime')) {
+          return Response.json({ ok: true, result: 'ticket' });
+        }
+        const channel = decodeURIComponent(pathname.slice('/api/ipc/'.length));
+        const body = JSON.parse(String(init?.body ?? '{}')) as { args: unknown[] };
+        ipc.push({ channel, contract: new Headers(init?.headers).get(HOST_IPC_CONTRACT_HEADER), args: body.args });
+        return responder(channel, body.args);
+      },
+    });
+    const doc = { id: 'window', signal: controller.signal };
+    return { proxy, doc, ipc, close: () => controller.abort() };
+  }
+
+  it.each([
+    { entry: discardFileEntry, fingerprint: '98af1d6c311da842' },
+    { entry: discardAllEntry, fingerprint: 'a513b68704200c41' },
+  ])('preserves the old contract and upgrades only with a matching offer: $entry.channel', async ({ entry, fingerprint }) => {
+    expect(hostIpcFingerprint(entry)).toBe(fingerprint);
+    const guarded = findHostIpcEntry(entry.channel + ':v2')!;
+    const target = { path: 'notes.md', oldPath: null, source: 'unstaged', expectedUntracked: false };
+    const request = { sessionId: 'session-1', targets: [target] };
+    expect(checkHostIpcArgs(entry, [request])).not.toBeNull();
+    expect(checkHostIpcArgs(guarded, [request])).toBeNull();
+    for (const offer of [guarded, { ...guarded, contractVersion: 99 }]) {
+      const host = createGitReviewHost(channel => Response.json({ ok: true, result: channel === getEntry.channel
+        ? makeReviewData([{ path: target.path, isUntracked: false }]) : makeDiscardResult([target.path]) }),
+        [getEntry, entry, offer]);
+      try {
+        await host.proxy.invoke(entry, [request], host.doc);
+        if (offer === guarded) {
+          expect(host.ipc).toEqual([{ channel: guarded.channel, contract: hostIpcFingerprint(guarded), args: [request] }]);
+        } else {
+          expect(host.ipc.map(call => call.channel)).toEqual([getEntry.channel, entry.channel]);
+          expect(checkHostIpcArgs(entry, host.ipc[1]!.args)).toBeNull();
+        }
+      } finally {
+        host.close();
+      }
+    }
+  });
+
+  it.each(['rejected', 'timeout'])('never repeats a %s v2 discard over the legacy channel', async outcome => {
+    const guarded = findHostIpcEntry('git-review:discard-all:v2')!;
+    const host = createGitReviewHost(() => {
+      if (outcome === 'timeout') throw new DOMException('Timed out', 'TimeoutError');
+      return Response.json({ ok: false, error: { code: 'STALE_DIFF', message: 'stale' } }, { status: 409 });
+    }, [getEntry, discardAllEntry, guarded]);
+    try {
+      const request = { sessionId: 'session-1', targets: [
+        { path: 'notes.md', oldPath: null, source: 'unstaged', expectedUntracked: true },
+      ] };
+      await expect(host.proxy.invoke(discardAllEntry, [request], host.doc)).rejects.toThrow();
+      expect(host.ipc).toEqual([{ channel: guarded.channel, contract: hostIpcFingerprint(guarded), args: [request] }]);
+    } finally {
+      host.close();
+    }
+  });
+
+  it.each([discardFileEntry, discardAllEntry])(
+    'checks git-review:get and strips expectedUntracked to match legacy Host wire schema on %s',
+    async entry => {
+      const host = createGitReviewHost(channel => {
+        if (channel === getEntry.channel) {
+          return Response.json({
+            ok: true,
+            result: makeReviewData([
+              { path: 'notes.md', isUntracked: false },
+              { path: 'loose.txt', isUntracked: true },
+            ]),
+          });
+        }
+        return Response.json({ ok: true, result: makeDiscardResult(['notes.md', 'loose.txt']) });
+      });
+      try {
+        const request = {
+          sessionId: 'session-1',
+          targets: [
+            { path: 'notes.md', oldPath: null, source: 'unstaged' as const, expectedUntracked: false },
+            { path: 'loose.txt', oldPath: null, source: 'unstaged' as const, expectedUntracked: true },
+          ],
+        };
+        await expect(host.proxy.invoke(entry, [request], host.doc)).resolves.toMatchObject({
+          operation: { action: 'discard', succeeded: ['notes.md', 'loose.txt'] },
+        });
+        expect(host.ipc.map(call => call.channel)).toEqual([getEntry.channel, entry.channel]);
+        expect(host.ipc[0]?.args).toEqual([{ sessionId: 'session-1' }]);
+        expect(host.ipc[1]?.contract).toBe(hostIpcFingerprint(entry));
+        expect(checkHostIpcArgs(entry, host.ipc[1]?.args ?? [])).toBeNull();
+        expect(host.ipc[1]?.args).toEqual([{
+          sessionId: 'session-1',
+          targets: [
+            { path: 'notes.md', oldPath: null, source: 'unstaged' },
+            { path: 'loose.txt', oldPath: null, source: 'unstaged' },
+          ],
+        }]);
+        expect(request.targets[0]?.expectedUntracked).toBe(false);
+        expect(request.targets[1]?.expectedUntracked).toBe(true);
+      } finally {
+        host.close();
+      }
+    },
+  );
+
+  it.each([
+    { label: 'single target became untracked', entry: discardFileEntry, targets: [{ path: 'notes.md', oldPath: null, source: 'unstaged' as const, expectedUntracked: false }] },
+    {
+      label: 'one target in batch became untracked',
+      entry: discardAllEntry,
+      targets: [
+        { path: 'file.txt', oldPath: null, source: 'unstaged' as const, expectedUntracked: false },
+        { path: 'notes.md', oldPath: null, source: 'unstaged' as const, expectedUntracked: false },
+      ],
+    },
+  ])('throws STALE_DIFF without forwarding when $label', async ({ entry, targets }) => {
+    const host = createGitReviewHost(channel => {
+      if (channel === getEntry.channel) {
+        return Response.json({
+          ok: true,
+          result: makeReviewData([
+            { path: 'file.txt', isUntracked: false },
+            { path: 'notes.md', isUntracked: true },
+          ]),
+        });
+      }
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    try {
+      await expect(host.proxy.invoke(entry, [{ sessionId: 'session-1', targets }], host.doc))
+        .rejects.toMatchObject({ code: 'STALE_DIFF' });
+      expect(host.ipc.map(call => call.channel)).toEqual([getEntry.channel]);
+    } finally {
+      host.close();
+    }
+  });
+
+  it.each([
+    {
+      label: 'git-review:get fails on Host',
+      expectedCode: 'PRECONDITION_FAILED',
+      respond: () => Response.json({ ok: false, error: { code: 'PRECONDITION_FAILED', message: 'git unavailable' } }, { status: 400 }),
+    },
+    {
+      label: 'git-review:get returns null status',
+      expectedCode: 'STALE_DIFF',
+      respond: () => Response.json({ ok: true, result: makeReviewData(null) }),
+    },
+    {
+      label: 'git-review:get omits guarded file status',
+      expectedCode: 'STALE_DIFF',
+      respond: () => Response.json({ ok: true, result: makeReviewData([{ path: 'other.txt', isUntracked: false }]) }),
+    },
+  ])('fails closed without forwarding when $label', async ({ expectedCode, respond }) => {
+    const host = createGitReviewHost(channel => {
+      if (channel === getEntry.channel) return respond();
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    try {
+      await expect(
+        host.proxy.invoke(
+          discardFileEntry,
+          [{ sessionId: 'session-1', targets: [{ path: 'notes.md', oldPath: null, source: 'unstaged', expectedUntracked: false }] }],
+          host.doc,
+        ),
+      ).rejects.toMatchObject({ code: expectedCode });
+      expect(host.ipc.map(call => call.channel)).toEqual([getEntry.channel]);
+    } finally {
+      host.close();
+    }
+  });
+
+  it('forwards legacy requests without expectedUntracked and explicit untracked targets without calling git-review:get', async () => {
+    const host = createGitReviewHost(channel => {
+      if (channel === getEntry.channel) throw new Error('git-review:get should not be called');
+      return Response.json({ ok: true, result: makeDiscardResult(['file.txt']) });
+    });
+    try {
+      await expect(
+        host.proxy.invoke(
+          discardFileEntry,
+          [{ sessionId: 'session-1', targets: [{ path: 'file.txt', oldPath: null, source: 'unstaged' }] }],
+          host.doc,
+        ),
+      ).resolves.toMatchObject({ operation: { action: 'discard' } });
+      await expect(
+        host.proxy.invoke(
+          discardAllEntry,
+          [{ sessionId: 'session-1', targets: [{ path: 'loose.txt', oldPath: null, source: 'unstaged', expectedUntracked: true }] }],
+          host.doc,
+        ),
+      ).resolves.toMatchObject({ operation: { action: 'discard' } });
+      expect(host.ipc.map(call => call.channel)).toEqual([discardFileEntry.channel, discardAllEntry.channel]);
+      expect(checkHostIpcArgs(discardFileEntry, host.ipc[0]?.args ?? [])).toBeNull();
+      expect(checkHostIpcArgs(discardAllEntry, host.ipc[1]?.args ?? [])).toBeNull();
+      expect(host.ipc[1]?.args).toEqual([{
+        sessionId: 'session-1',
+        targets: [{ path: 'loose.txt', oldPath: null, source: 'unstaged' }],
+      }]);
+    } finally {
+      host.close();
+    }
+  });
+});

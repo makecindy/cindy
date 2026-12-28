@@ -6,7 +6,7 @@ import { withGitReviewDispatchCheck } from './gitRunner.js';
 import { enqueueGitRepoWrite } from '../git-snapshot/gitRepoWriteQueue.js';
 import { commitStagedChanges, GitReviewCommitError } from './commitOps.js';
 import { GitReviewPushError, pushBranch } from './pushOps.js';
-import { applyFileBatch, applyHunkSelection, GitReviewStageError } from './stageOps.js';
+import { applyFileBatch, applyHunkSelection, assertFreshFileTarget, GitReviewStageError } from './stageOps.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { readReviewData, parseTarget } from './readCore.js';
 import type {
@@ -114,7 +114,7 @@ function messageWithDetails(message: string, stderr?: string): string {
 }
 
 export function createReviewWriteCommands(
-  defaults: GitReviewDeps,
+  defaults: GitReviewDeps & { verifyDiscardTracking?: boolean },
   acquire?: (sessionId: string) => ReviewWriteAdmission,
 ) {
   async function runReviewFileStageOperation(
@@ -128,6 +128,14 @@ export function createReviewWriteCommands(
       return await runQueuedWrite(acquire, sessionId, deps, async () => {
         const scope = await deps.resolveScope(sessionId);
         const status = await deps.readStatus(scope);
+        if (action === 'discard' && defaults.verifyDiscardTracking) {
+          for (const target of targets) {
+            if (target.expectedUntracked === undefined) continue;
+            if (assertFreshFileTarget(status, 'unstaged', target).isUntracked !== target.expectedUntracked) {
+              throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+            }
+          }
+        }
         const operation = await applyFileBatch(status.scope, status, action, targets);
         const data = await readReviewData(sessionId, {}, deps);
         return { data, operation };

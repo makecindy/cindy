@@ -989,11 +989,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     (diff: FileDiff) => {
       if (!sessionId) return;
       void (async () => {
+        const targets = [discardTargetFromDiff(diff)];
         if (!(await confirmDiscard('file', [diff]))) return;
         await runWrite(`discard:file:${diff.id}`, async () => {
           const result = await window.electronAPI.gitReview.discardFile({
             sessionId,
-            targets: [targetFromDiff(diff)],
+            targets,
           });
           updateReviewDataFromWrite(result.data);
           setOperationSummary(result.operation);
@@ -1027,11 +1028,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
     (diffsToDiscard: FileDiff[], key: string) => {
       if (!sessionId || diffsToDiscard.length === 0) return;
       void (async () => {
+        const targets = diffsToDiscard.map(discardTargetFromDiff);
         if (!(await confirmDiscard('section', diffsToDiscard))) return;
         await runWrite(key, async () => {
           const result = await window.electronAPI.gitReview.discardAll({
             sessionId,
-            targets: diffsToDiscard.map(targetFromDiff),
+            targets,
           });
           updateReviewDataFromWrite(result.data);
           setOperationSummary(result.operation);
@@ -3006,6 +3008,10 @@ function targetFromDiff(diff: FileDiff): ReviewFileTarget {
     oldPath: diff.oldPath,
     source: diff.source === 'staged' ? 'staged' : 'unstaged',
   };
+}
+
+export function discardTargetFromDiff(diff: FileDiff): ReviewFileTarget {
+  return { ...targetFromDiff(diff), expectedUntracked: diff.status === 'untracked' };
 }
 
 export function partialAllowed(diff: FileDiff): boolean {
