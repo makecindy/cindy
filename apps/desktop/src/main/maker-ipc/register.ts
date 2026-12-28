@@ -3650,8 +3650,17 @@ function holdStartupImageCheck(sessionId: string): (() => void) | undefined {
   return activeStartupAutoResumeRunner?.holdWorkerForImageCheck(sessionId);
 }
 
+function trackRestoredQuestionInput(sessionId: string, clientId: string): void {
+  try { getAgentIslandService()?.noteUserInput(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
+}
+
+function noteRestoredQuestionInputAccepted(sessionId: string, clientId: string): void {
+  try { getAgentIslandService()?.noteInputAccepted(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
+}
+
 function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
-  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
+  if (typeof clientId === 'string' && clientId && !isSyntheticTriggerText(text) && !isRemoteExecBackgroundWakeupClientId(clientId)
+    && !getDeviceLinkInvokeContext()?.sharedTask) trackRestoredQuestionInput(sessionId, clientId);
   const runner = activeStartupAutoResumeRunner;
   if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
     || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
@@ -26885,6 +26894,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
+      noteRestoredQuestionInputAccepted(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
@@ -26952,6 +26962,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
+      noteRestoredQuestionInputAccepted(sessionId, item.clientId);
       if (shouldTouchInputActivity(item, true)) {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
@@ -27314,7 +27325,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
-    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, noteUserAnswer: trackRestoredQuestionInput,
   });
 
   explicitStopImpl = async (sessionId, options) => {
@@ -29307,6 +29318,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { accepted: false };
       }
       if (resolvePendingInteraction(requestId, submitted.decision, false, submitted.planSource)) {
+        if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery !== 'async' && !sharedTask) {
+          try { getAgentIslandService()?.noteAcceptedUserInput(pendingQuestion.sessionId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
+        }
         return { accepted: true };
       }
       if (isPermissionInteractionDecision(decision)) {
