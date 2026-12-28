@@ -197,6 +197,24 @@ describe('prepareShareMessageClone', () => {
     expect(clone?.querySelector('img.html')?.hasAttribute('src')).toBe(false);
     expect((clone?.querySelector('img.html') as HTMLElement | null)?.style.display).toBe('none');
   });
+
+  it('将视口高亮的大代码块物化为语法 span 保留配色，且不改动原消息节点', () => {
+    const code = 'export const answer = 42;\n';
+    const node = root(`
+      <div ${SHARE_MESSAGE_ATTR}="code-1">
+        <pre><code class="hljs language-ts" data-viewport-highlight="ts">${code}</code></pre>
+      </div>
+    `).firstElementChild as HTMLElement;
+    const clone = prepareShareMessageClone(node);
+    const clonedCode = clone?.querySelector('pre code');
+    expect(clonedCode).not.toBeNull();
+    expect(clonedCode?.hasAttribute('data-viewport-highlight')).toBe(false);
+    expect(clonedCode?.querySelector('.hljs-keyword')?.textContent).toBe('export');
+    expect(clonedCode?.textContent).toBe(code);
+    const liveCode = node.querySelector('pre code');
+    expect(liveCode?.getAttribute('data-viewport-highlight')).toBe('ts');
+    expect(liveCode?.querySelectorAll('span')).toHaveLength(0);
+  });
 });
 
 describe('appendShareMessages', () => {

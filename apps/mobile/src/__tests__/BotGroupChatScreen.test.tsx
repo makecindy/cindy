@@ -72,7 +72,9 @@ const h = vi.hoisted(() => ({
   cloudRows: null as any[] | null,
   uuid: 0,
   scroll: null as any,
-  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean; staleOnScroll?: boolean; staleOffset?: number },
+  nativeMentionLayout: null as null | { id: string; contentY: number; height: number; viewportY: number; viewportHeight: number; offset: number; contentLength?: number; invalid?: boolean; staleOnScroll?: boolean; staleOffset?: number; start?: number; rows?: { ids: string[]; tops: number[] } },
+  paneEdge: undefined as number | undefined,
+  run: null as null | { height: number; width: number }, runHeights: {} as Record<number, number>, runLayout: null as null | ((event: any) => void), syncLayout: () => {},
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
   retainListCells: false,
@@ -95,12 +97,16 @@ const h = vi.hoisted(() => ({
   discarded: [] as any[],
   deleted: [] as string[],
   keyboardAvoidingView: null as any,
-  spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
+  spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, panesSlide: false, insets: { top: 59, bottom: 34, left: 0, right: 0 },
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
+vi.mock('@/session/NativeResidentHistory', async original => ({
+  ...await original<typeof import('@/session/NativeResidentHistory')>(),
+  get sessionPanesCanSlide() { return h.panesSlide; },
+}));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
   h.exported.push(messages); useImperativeHandle(ref, () => ({ exportPng: h.pngExport })); return null;
@@ -120,8 +126,9 @@ vi.mock('react-native-uitextview', () => ({
   },
 }));
 vi.mock('@/session/SelectionMenuText', () => ({
-  SelectionMenuText: ({ children, testID, onPress, onTouchStart, style }: any) => {
+  SelectionMenuText: ({ children, testID, onPress, onTouchStart, style, onLayout }: any) => {
     h.textRender();
+    if (onLayout) h.runLayout = onLayout;
     return el('span', { 'data-testid': testID, onClick: onPress, onTouchStart,
       'data-style': JSON.stringify(Object.assign({}, ...[style].flat(Infinity).filter(Boolean))) }, children);
   },
@@ -130,7 +137,7 @@ vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null })
 vi.mock('expo-file-system', () => ({ Directory: class {}, File: class {}, Paths: { cache: 'file:///test-cache' } }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('@/components/ChatReplyIcon', () => ({ ChatReplyIcon: () => null }));
-vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, renderItem, ListHeaderComponent, ListFooterComponent, ...props }: any) => {
+vi.mock('@legendapp/list/react-native', () => ({ useSyncLayout: () => h.syncLayout, LegendList: ({ ref, data, renderItem, ListHeaderComponent, ListFooterComponent, ...props }: any) => {
   if (h.listFailure && data.some((item: any) => item.value.id === h.listFailure!.rowId)) throw h.listFailure.error;
   h.scroll = props; h.scrolls[props.testID] = props;
   const positions = useMemo(() => new Map<string, number>(), []);
@@ -151,20 +158,29 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
   const style = Object.assign({}, ...[props.contentContainerStyle].flat(Infinity).filter(Boolean));
   for (const [index, item] of data.entries()) if (item.kind === 'message') h.placeCell.set('botGroup.row.' + item.value.id,
     (y: number) => positions.set(props.keyExtractor(item, index), y - (style.paddingTop ?? style.paddingVertical ?? 0)));
-  useImperativeHandle(ref, () => ({ getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
-      positionAtIndex: (index: number) => positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined),
-      sizeAtIndex: (index: number) => h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
+  const handle = useRef<any>(null);
+  useImperativeHandle(ref, () => new Proxy({}, { get: (_target, key) => handle.current[key] }), []);
+  const rowPosition = (index: number) => h.nativeMentionLayout?.rows ? h.nativeMentionLayout.rows.tops[index]
+    : positions.get(props.keyExtractor(data[index], index)) ?? (data[index]?.value?.id === h.nativeMentionLayout?.id ? h.nativeMentionLayout?.contentY : undefined);
+  handle.current = { getState: () => h.nativeMentionLayout ? { ...state, scroll: h.nativeMentionLayout.offset, scrollLength: h.nativeMentionLayout.viewportHeight, contentLength: h.nativeMentionLayout.contentLength ?? 1000,
+      ...(h.nativeMentionLayout.start !== undefined && { start: h.nativeMentionLayout.start }),
+      elementAtIndex: () => ({ getBoundingClientRect: () => ({ top: h.nativeMentionLayout!.viewportY - h.nativeMentionLayout!.offset, width: 400, height: h.nativeMentionLayout!.height + 20 }) }),
+      positionAtIndex: rowPosition,
+      positionByKey: (key: string) => h.nativeMentionLayout?.rows ? h.nativeMentionLayout.rows.tops[h.nativeMentionLayout.rows.ids.indexOf(key)]
+        : rowPosition(data.findIndex((item: any, index: number) => props.keyExtractor(item, index) === key)),
+      sizeAtIndex: (index: number) => h.nativeMentionLayout?.rows ? 100 : h.nativeMentionLayout && data[index]?.value?.id === h.nativeMentionLayout.id ? h.nativeMentionLayout.height + 20 : NaN, } : h.nativeRows ? { ...state, ...nativeRows } : state,
     getNativeScrollRef: h.nativeRows ? () => ({ measureInWindow: (callback: any) => callback(0, 62, 400, 600) }) : h.nativeMentionLayout ? () => ({
       measureInWindow: (callback: any) => callback(0, h.nativeMentionLayout!.viewportY, 400, h.nativeMentionLayout!.viewportHeight),
     }) : undefined,
     scrollToEnd: h.scrollToEnd,
+    setVisibleContentAnchorOffset: (value: (offset: number) => number) => { h.nativeMentionLayout!.offset += value(0); },
     scrollToOffset: ({ offset, animated }: any) => {
       if (h.nativeMentionLayout) {
         if (h.nativeMentionLayout.staleOnScroll) h.nativeMentionLayout.staleOffset = h.nativeMentionLayout.offset;
         h.nativeMentionLayout.offset = offset;
       }
       return h.scrollTo({ y: offset, animated });
-    }, scrollToItem: h.scrollToItem, }));
+    }, scrollToItem: h.scrollToItem };
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) && (h.omitPinnedCells || !props.alwaysRender?.indices?.includes(index)) ? [] : [el('div',
       { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
@@ -190,6 +206,9 @@ vi.mock('react-native', () => {
               callback(0, native.viewportY + native.contentY - offset, native.invalid ? 0 : 402, native.height);
             } else callback(0, 62, 402, 812);
           };
+          const { width } = Object.assign({}, ...[style].flat());
+          if (h.runHeights[width]) node.getBoundingClientRect = () => (
+            { top: 0, width, height: h.runHeights[width]! * node.textContent.length / 1600 });
           node.measureLayout = (_cell: unknown, callback: any) => {
             const layout = node.mockLayout;
             if (layout) callback(layout.x ?? 0, layout.y ?? 0, layout.width ?? 280, layout.height);
@@ -589,6 +608,7 @@ vi.mock('@/session/ThinkingDots', () => ({ ThinkingDots: () => null }));
 const taskCardDevices = vi.hoisted(() => [] as string[]);
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionTaskCard: ({ deviceId }: { deviceId: string }) => { taskCardDevices.push(deviceId); return null; } }));
 import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
+import { SettledPaneEdgeProvider } from '@/session/sessionPaneMotion';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes, spacing } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
@@ -675,15 +695,16 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
     ...h.chat,
     state: kind === 'ready' ? { kind, group: data } : kind === 'error' ? { kind, message: 'x' } : { kind },
   };
+  const screen = el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId, sessionEntry: h.sessionEntry });
   await act(async () => root.render(el(testThemeContext.Provider, { value: h.themeMode },
-    el(BotGroupChatScreen, { drawerCoveringChat, deviceId, deviceName: deviceId ? 'Mac' : '', groupId: routeGroupId, threadRootId, sessionEntry: h.sessionEntry }))));
+    h.paneEdge === undefined ? screen : el(SettledPaneEdgeProvider, { value: h.paneEdge }, screen))));
 }
 
 beforeEach(() => {
   h.holdInformationalAlert = false;
   h.keyboardVisible = false; h.keyboardHeight = 0;
   h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
-  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null;
+  h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null; h.paneEdge = undefined; h.run = null; h.runHeights = {}; h.runLayout = null; h.syncLayout = () => {};
   h.retainListCells = false; h.listAtEnd = false; h.listFailure = null; h.nativeRows = null;
   h.nativeMenus = true;
   shareSelectionStore.exit();
@@ -719,6 +740,117 @@ afterEach(async () => {
 });
 
 describe('group timeline', () => {
+  it.each(['reading', 'latest', 'dragging', 'touched'])('holds the line being read when the sidebar rewraps a long reply (%s)', async mode => {
+    vi.useFakeTimers();
+    h.platform.OS = 'android';
+    h.paneEdge = 0;
+    const item = message('long-reply', 1, { content: '阅读位置'.repeat(400) });
+    const room = `sidebar-reading-${mode}`;
+    const data = group({ id: room, messages: [item], openPlan: null, plans: [] });
+    h.nativeMentionLayout = { id: item.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 4100, start: 0 };
+    await render(data, 'ready', undefined, 'mac', room);
+    const offset = mode === 'latest' ? 3600 : 1500;
+    const event = { nativeEvent: { contentOffset: { y: offset }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onScrollBeginDrag();
+      h.nativeMentionLayout!.offset = offset;
+      h.scroll.onScroll(event);
+      if (mode !== 'dragging') h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.scrollTo.mockClear();
+    h.paneEdge = 280;
+    await render(data, 'ready', undefined, 'mac', room);
+    Object.assign(h.nativeMentionLayout, { height: 5580, contentLength: 5700 });
+    await act(async () => {
+      if (mode === 'touched') h.scroll.onTouchStart?.();
+      h.scroll.onItemSizeChanged({ itemKey: item.id });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    const next = h.nativeMentionLayout.offset;
+    if (mode === 'dragging' || mode === 'touched') return expect(next).toBe(offset);
+    if (mode === 'latest') return expect(next).toBeGreaterThanOrEqual(offset);
+    expect(next).toBeGreaterThan(2150);
+    expect(next).toBeLessThanOrEqual(2200);
+  });
+
+  it('holds the line in the commit that rewraps a plain group reply below its name', async () => {
+    vi.useFakeTimers();
+    h.platform.OS = 'android';
+    h.paneEdge = 0;
+    const item = message('long-reply', 1, { content: '阅读位置'.repeat(400) });
+    const data = group({ id: 'sidebar-run', messages: [item], openPlan: null, plans: [] });
+    h.nativeMentionLayout = { id: item.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 0, contentLength: 4100, start: 0 };
+    h.run = { height: 3600, width: 700 };
+    h.runHeights = { 700: 3600, 460: 5400 };
+    await render(data, 'ready', undefined, 'mac', 'sidebar-run');
+    const event = { nativeEvent: { contentOffset: { y: 1500 }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.runLayout!({ nativeEvent: { layout: {} }, currentTarget: {
+        getBoundingClientRect: () => ({ ...h.run!, top: 100 - h.nativeMentionLayout!.offset + 300 }),
+      } });
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onScrollBeginDrag();
+      h.nativeMentionLayout!.offset = 1500;
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.scrollTo.mockClear();
+    h.syncLayout = () => {
+      h.run = { height: 5400, width: 460 };
+      Object.assign(h.nativeMentionLayout!, { height: 5780, contentLength: 5900 });
+    };
+    h.paneEdge = 280;
+    await render(data, 'ready', undefined, 'mac', 'sidebar-run');
+    const listPaddingTop = 12;
+    expect(Math.abs(h.nativeMentionLayout.offset - 1500 - (1750 - listPaddingTop - 300) * (5400 / 3600 - 1))).toBeLessThan(15);
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(h.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it.each([[true, { minIndexForVisible: 0 }], [false, undefined]])('holds the native scroll position on iOS when the panes slide: %s', async (slides, expected) => {
+    h.panesSlide = slides;
+    try {
+      await render(group({ id: `anchor-${slides}`, messages: [message('m', 1, {})], openPlan: null, plans: [] }), 'ready', undefined, 'mac', `anchor-${slides}`);
+      expect(h.scroll.renderScrollComponent({}).props.maintainVisibleContentPosition).toEqual(expected);
+    } finally {
+      h.panesSlide = false;
+    }
+  });
+
+  it.each([['expands', 0, 5700], ['collapses', 280, 2900]])('keeps the latest group reply at the bottom in the commit that rewraps it when the sidebar %s', async (_name, edge, contentLength) => {
+    vi.useFakeTimers();
+    h.paneEdge = edge;
+    const item = message('long-reply', 1, { authorBotId: 'mimi', content: '阅读位置'.repeat(400) });
+    const room = `sidebar-end-${edge}`;
+    const data = group({ id: room, messages: [item], openPlan: null, plans: [] });
+    h.nativeMentionLayout = { id: item.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 3600, contentLength: 4100, start: 0 };
+    await render(data, 'ready', undefined, 'mac', room);
+    const event = { nativeEvent: { contentOffset: { y: 3600 }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onScrollBeginDrag();
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.scrollTo.mockClear();
+    h.nativeMentionLayout.offset = 3600;
+    h.syncLayout = () => {
+      const clamped = Math.min(3600, contentLength - 500);
+      Object.assign(h.nativeMentionLayout!, { contentLength, height: contentLength - 120, offset: 3600 });
+      nativeClamp = 3600 - clamped;
+    };
+    let nativeClamp = 0;
+    h.paneEdge = 280 - edge;
+    await render(data, 'ready', undefined, 'mac', room);
+    expect(h.nativeMentionLayout.offset - nativeClamp).toBe(contentLength - 500);
+    expect(h.scrollTo).not.toHaveBeenCalled();
+  });
+
   it('shows a cloud group timeline without offering a send or run control before group execution is installed', async () => {
     h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
     await render(group({ serverBacked: true, supportsGroupExecution: false,
@@ -6379,6 +6511,44 @@ describe('mobile group threads', () => {
         expect(offsets()).toEqual([120 + prependBy + 80]);
       });
 
+      it.each(['reported', 'not reported yet', 'not made'])('counts the sidebar rewrap once when an older page lands with its correction %s', async correction => {
+        h.paneEdge = 0;
+        const { finish } = await startPagingAt(120);
+        h.nativeMentionLayout = { id: 'reply-5', contentY: 0, height: 400, viewportY: 100, viewportHeight: 600, offset: 120, contentLength: 1600,
+          start: correction === 'not made' ? undefined : 1 };
+        await act(async () => { layout(rootId, 0, 130); layout('reply-5', 230); });
+        h.syncLayout = () => { layout(rootId, 0, 190); layout('reply-5', 290); };
+        h.paneEdge = 280;
+        await render(initial(), 'ready', rootId, '');
+        h.syncLayout = () => {};
+        expect(h.nativeMentionLayout.offset).toBe(correction === 'not made' ? 120 : 180);
+        if (correction === 'reported') await act(async () => { h.scroll.onScroll(scrollEvent(180)); });
+        h.scrollTo.mockClear();
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 290 + prependBy); finish(); });
+        expect(offsets()).toEqual([510]);
+      });
+
+      it('leaves the reading row to the page when one older reply lands in the same commit as the sidebar', async () => {
+        h.paneEdge = 0;
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(310)); h.scroll.onScrollEndDrag(scrollEvent(310)); });
+        const headerInset = 84;
+        const rowsAt = (messages: { id: string }[], first: number) => ({ ids: messages.map(item => item.id),
+          tops: messages.map((_, index) => index && first - headerInset + (index - 1) * 100) });
+        h.nativeMentionLayout = { id: 'reply-5', contentY: 0, height: 100, viewportY: 100, viewportHeight: 600, offset: 310, contentLength: 1600, start: 2,
+          rows: rowsAt(initial().messages, 200) };
+        const page = initial();
+        const landed = { ...page, messages: [page.messages[0]!, replies()[2]!, ...page.messages.slice(1)] };
+        h.syncLayout = () => { Object.assign(h.nativeMentionLayout!, { contentLength: 1760, rows: rowsAt(landed.messages, 260) }); };
+        h.paneEdge = 280;
+        await render(landed, 'ready', rootId, '');
+        h.syncLayout = () => {};
+        expect(h.nativeMentionLayout.offset).toBe(310);
+        await act(async () => { layout('reply-5', 360); finish(); });
+        expect(offsets()).toEqual([470]);
+      });
+
       it('compensates each older page once in turn', async () => {
         const { finish } = await startPagingAt(120);
         const onePage = prepended();
@@ -7424,6 +7594,34 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).toHaveBeenCalledTimes(2);
     expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
     expect(h.scroll.initialScrollIndex).toMatchObject({ index: 0 });
+  });
+
+  it.each([['the end', 3600, 5200], ['the middle', 1500, 2150]])('stays at %s of the fallback when the sidebar rewraps its last reply', async (_name, offset, expected) => {
+    vi.useFakeTimers();
+    h.paneEdge = 0;
+    const last = message('msg1101', 1101, { authorBotId: 'mimi', serverSequence: '1101', content: '阅读位置'.repeat(400) });
+    const loadForward = vi.fn().mockRejectedValue(new Error('REQUEST_TIMEOUT'));
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead: vi.fn(), threadMeta: { shares: {}, readSeq: '200' } });
+    const page = group({ serverBacked: true, messages: [last], hasMoreBefore: true, pageOldestSequence: 1101 });
+    h.nativeMentionLayout = { id: last.id, contentY: 0, height: 3980, viewportY: 100, viewportHeight: 500, offset: 3600, contentLength: 4100, start: 0 };
+    await render(page, 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1101')).not.toBeNull();
+    const event = { nativeEvent: { contentOffset: { y: offset }, contentSize: { height: 4100 }, layoutMeasurement: { height: 500 } } };
+    await act(async () => {
+      h.scroll.onScrollBeginDrag();
+      h.nativeMentionLayout!.offset = offset;
+      h.scroll.onScroll(event);
+      h.scroll.onScrollEndDrag(event);
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    h.syncLayout = () => { Object.assign(h.nativeMentionLayout!, { contentLength: 5700, height: 5580 }); };
+    h.paneEdge = 280;
+    await render(page, 'ready', undefined, '');
+    await act(async () => {
+      h.scroll.onItemSizeChanged({ itemKey: last.id });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(Math.abs(h.nativeMentionLayout.offset - expected)).toBeLessThan(60);
   });
 
   it('keeps the fallback when the first unread page fails with INTERNAL', async () => {

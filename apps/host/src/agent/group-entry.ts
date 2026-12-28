@@ -21,7 +21,7 @@ import {
 import { isShareableThreadReply } from '../../../desktop/src/main/maker-ipc/chatServerThreads.js';
 import { createChatGroupQuote } from '../../../desktop/src/main/maker-ipc/chatGroupQuote.js';
 import { chatMigrationReceipts } from '../../../desktop/src/main/maker-ipc/chatMigrationReceipts.js';
-import { createChatServerAgentTools, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
+import { createChatServerAgentTools, type GroupAvatarPorts, type GroupMessageWriteGuard } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { CHAT_AUTH_RETRY_MS, ChatResponseError, chatErrorDiagnostic, chatGroupFailure, missingGroupCode, rateLimitDeadline, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { chatWorkBackoffMs } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
 import type { BotGroupLaneTerminal } from '../../../desktop/src/main/maker-ipc/botGroupChatService.js';
@@ -130,7 +130,7 @@ function desktopGroupSummary(
   mainChat: readonly Message[],
   assistantSessionIds?: readonly string[],
 ) {
-  const { avatarUrl: _avatarUrl, supportsGroupAvatar: _supportsGroupAvatar, ...summary } = projection.summary(snapshot, false, capabilities, mainChat);
+  const summary = projection.summary(snapshot, false, capabilities, mainChat);
   return {
     ...summary,
     ...(assistantSessionIds?.length ? { assistantSessionIds: [...assistantSessionIds] } : {}),
@@ -155,6 +155,7 @@ export interface HostGroupEntryPorts {
   request<T>(route: string, signal: AbortSignal, method?: string, body?: unknown, actorId?: string,
     beforeHop?: () => void, readOnly?: boolean, prepareHop?: () => Promise<void> | void,
     beforeDispatch?: () => void, singleDispatch?: boolean): Promise<T>;
+  uploadGroupAvatar?: GroupAvatarPorts['upload'];
   captureAccess(peer: string, write: boolean): () => void;
   hasViewer?(groupId?: string): boolean;
   hasDesktopViewer?(): boolean;
@@ -1489,6 +1490,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     }
   }
   const agentTools = createChatServerAgentTools({
+    ...(ports.uploadGroupAvatar && { groupAvatar: {
+      upload: (image, check, signal) => {
+        const current = captureScope();
+        return ports.uploadGroupAvatar!(image, () => {
+          if (!current() || ports.profileHeld()) throw new Error('OWNER_CHANGED');
+          check();
+        }, signal);
+      },
+      patch: agentRequest,
+    } }),
     ensureReady: ensureAgentToolsReady,
     selfId: () => latestIdentity?.self ?? '',
     supportsMessageSearch: () => (latestIdentity?.me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1,

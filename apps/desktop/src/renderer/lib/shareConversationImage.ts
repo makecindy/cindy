@@ -4,6 +4,7 @@ import { diffChars } from 'diff';
 
 import { isImageBytesReachable, loadImageSourceBase64 } from '@/lib/annotationBurnIn';
 import { createLogger } from '@/lib/logger';
+import { materializeViewportCodeHighlights } from '@/components/chat/viewportCodeHighlight';
 import {
   computeExportScale,
   domToPngBlob,
@@ -206,6 +207,7 @@ export function prepareShareMessageClone(
   resolveShareSpeakerIdentity(clone, options?.startSpeakerBlock ?? true);
   revealPendingImages(clone);
   expandCollapsedMessages(clone);
+  materializeViewportCodeHighlights(clone);
   stripCloneAnchors(clone);
   if ((clone.textContent ?? '').trim().length > 0) return clone;
   const hasNonLayoutElement = Array.from(clone.querySelectorAll('*')).some(
