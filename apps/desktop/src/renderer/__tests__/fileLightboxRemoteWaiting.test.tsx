@@ -121,7 +121,7 @@ it.each([
 it('does not start a fallback download when playback errors after the preview was closed', () => {
   open('/remote/workdir/trailer.mp4');
   const video = player()!;
-  act(() => void vi.advanceTimersByTime(200)); // the lightbox ignores Escape right after a menu closes (fake clock starts at 0)
+  act(() => void vi.advanceTimersByTime(200));
   fireEvent.keyDown(document, { key: 'Escape' });
   fireEvent.error(video);
   act(() => void vi.advanceTimersByTime(8_000));
