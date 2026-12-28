@@ -372,13 +372,13 @@ describe('Windows drive-letter case-insensitive history matching', () => {
   ])('keeps distinct Windows projects %s and %s separate across history queries', async (left, right) => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const db = useDb();
-    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content)');
+    db.exec('CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, session_id UNINDEXED, role UNINDEXED, content)');
     const projects = [left, right].map((name, i) => ({ id: String(i), workdir: 'D:/Projects/' + name }));
     for (const { id, workdir } of projects) {
       insertSession(db, id, workdir, 1_000);
       db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
         .run(id, id, id, 'user', JSON.stringify('needle'), 1_000);
-      db.prepare('INSERT INTO messages_fts VALUES (?, ?)').run(id, 'needle');
+      db.prepare('INSERT INTO messages_fts VALUES (?, ?, ?, ?)').run(id, id, 'user', 'needle');
     }
 
     const page = { cursor: null, limit: 10, order: 'asc' } as const;

@@ -11,7 +11,11 @@ import type { WorktreesServices } from './worktrees.js';
 export type Wave4PluginLifecycleServices =
   Pick<SharedWiringServices, 'captureWave4' | 'profileDir' | 'admission' | 'taskWriteAdmission' | 'hostLog'>
   & Partial<Pick<SharedWiringServices, 'captureDocument' | 'targetedConfirmations'>>
-  & Pick<WorktreesServices, 'plugins'>;
+  & Pick<WorktreesServices, 'plugins'>
+  & {
+    readonly readGithubToken?: (caller: HostIpcHandlerContext) => Promise<string | null>;
+    readonly githubFetch?: typeof fetch;
+  };
 
 export function wireWave4PluginLifecycle(ports: Wave4PluginLifecycleServices) {
   let panels: ReturnType<typeof createWave4PluginPanels> | null = null;
@@ -34,6 +38,8 @@ export function wireWave4PluginLifecycle(ports: Wave4PluginLifecycleServices) {
       localPackages = createWave4PluginLocalPackages({
         confirmations: () => ports.targetedConfirmations ?? null,
         captureDocument: caller => ports.captureWave4(caller)?.scope ?? ports.captureDocument?.(caller) ?? null,
+        readGithubToken: ports.readGithubToken,
+        githubFetch: ports.githubFetch,
       });
     }
     return localPackages;
@@ -57,8 +63,9 @@ export function wireWave4PluginLifecycle(ports: Wave4PluginLifecycleServices) {
       request: HostIpcHandlerContext,
       channel: Wave4PluginLocalPackageChannel,
       args: readonly unknown[],
+      readTokenOverride?: (caller: HostIpcHandlerContext) => Promise<string | null>,
     ) {
-      return getLocalPackages().invoke(ctx, request, channel, args);
+      return getLocalPackages().invoke(ctx, request, channel, args, readTokenOverride);
     },
   };
 }

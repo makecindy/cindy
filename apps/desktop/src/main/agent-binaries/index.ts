@@ -1,3 +1,4 @@
+import { localEngine } from './windows-local.js';
 import fs from 'node:fs';
 import { engineRoot, usesCustomEngineRoot } from './managed-root.js';
 import { createPiKernelManager, type PiKernelManager } from './pi-kernel-manager.js';
@@ -245,7 +246,15 @@ export async function updateReadyPiBinary(force: boolean): Promise<string> {
   return getPiKernelManager().install({ source: 'upstream', force });
 }
 
+export function resolveCodexCatalogBinary() {
+  const local = localEngine('codex');
+  if (local !== undefined) return local ?? undefined;
+  return getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath;
+}
+
 export function getReadyBinaryPath(kind: AgentBinaryKind): string | undefined {
+  const local = localEngine(kind);
+  if (local !== undefined) return local?.binary;
   const ready = lastReadyPath.get(kind);
   if (kind !== 'pi' && ready?.identity && ready.identity !== customBinaryIdentity(kind, ready.binary)) {
     lastReadyPath.delete(kind);
@@ -259,6 +268,7 @@ export async function prefetch(
   kind: AgentBinaryKind,
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<boolean> {
+  if (localEngine(kind) !== undefined) return false;
   if (!app.isPackaged) return false;
   if (kind === 'pi' && getPiKernelManager().hasSelection()) {
     await clearPreparedBinaryDownloads('pi').catch(() => undefined);
@@ -271,6 +281,7 @@ export async function hotUpdate(
   kind: 'claude-code' | 'codex',
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<HotUpdateResult> {
+  if (localEngine(kind) !== undefined) return { ready: false, applied: false, changed: false };
   if (!app.isPackaged || !availableEngineRoot(kind)) return { ready: false, applied: false, changed: false };
   const manifest = opts.manifest ?? getCachedManifest();
   if (!manifest) return { ready: false, applied: false, changed: false };
@@ -401,6 +412,7 @@ export async function cleanupObsoleteVersions(
   kind: 'claude-code' | 'codex',
   activeBinaryPath: string,
 ): Promise<void> {
+  if (localEngine(kind) !== undefined) return;
   if (!app.isPackaged || !activeBinaryPath || hotUpdatedKinds.has(kind)) return;
   const managed = resolveManagedVersionDir(kind, activeBinaryPath);
   if (!managed) return;
@@ -437,6 +449,8 @@ function availableEngineRoot(kind: AgentBinaryKind): string | undefined {
 }
 
 export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus {
+  const local = localEngine(kind);
+  if (local !== undefined) return local ? { binaryReady: true, binaryPath: local.binary } : { binaryReady: false };
   const cfg = CONFIG[kind];
   const root = availableEngineRoot(kind);
   if (!root) return { binaryReady: false };
@@ -465,6 +479,10 @@ export async function prepare(
   kind: AgentBinaryKind,
   opts: PrepareOpts = {},
 ): Promise<PrepareResult> {
+  const local = localEngine(kind);
+  if (local !== undefined) return local
+    ? { ready: true, path: local.binary, downloaded: false }
+    : { ready: false, error: 'local_engine_unavailable', downloaded: false };
   const cfg = CONFIG[kind];
   const { step, totalSteps, broadcastProgress = true, broadcastFailure = true } = opts;
 
@@ -805,6 +823,7 @@ export async function peekNeedsDownload(
   kind: AgentBinaryKind,
   opts: Pick<PrepareOpts, 'checkForUpdates'> = {},
 ): Promise<boolean> {
+  if (localEngine(kind) !== undefined) return false;
   if (!app.isPackaged) return false;
   if (kind !== 'pi' && !availableEngineRoot(kind)) return false;
   opts = { ...opts, checkForUpdates: resolveUpdateCheck(kind, opts.checkForUpdates) };

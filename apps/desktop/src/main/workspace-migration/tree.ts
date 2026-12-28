@@ -2,6 +2,8 @@ import { constants, lstatSync, promises as fs, statSync, type BigIntStats } from
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
+import { resolveApprovedUserDataRoot } from '../utils/approvedUserDataRoot.js';
+
 export function inside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return (
@@ -42,6 +44,123 @@ function relocatedLink(link: string, relativeFile: string, logicalRoot: string):
   return inside(logicalRoot, resolved) ? link : resolved;
 }
 
+const pathSeparatorPattern = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+
+function samePathSegment(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function samePathPrefix(a: string, b: string): boolean {
+  if (process.platform === 'win32') {
+    return a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+  }
+  return a === b;
+}
+
+function splitRawPath(raw: string): { prefix: string; segments: string[] } {
+  const prefix = path.parse(raw).root;
+  const segments = raw.slice(prefix.length).split(pathSeparatorPattern).filter(Boolean);
+  return { prefix, segments };
+}
+
+function stripRawPrefix(raw: string, base: string): string[] | null {
+  const rawParts = splitRawPath(raw);
+  const baseParts = splitRawPath(base);
+  if (!samePathPrefix(rawParts.prefix, baseParts.prefix)) return null;
+  if (rawParts.segments.length < baseParts.segments.length) return null;
+  for (let i = 0; i < baseParts.segments.length; i += 1) {
+    if (!samePathSegment(rawParts.segments[i]!, baseParts.segments[i]!)) return null;
+  }
+  return rawParts.segments.slice(baseParts.segments.length);
+}
+
+function findApprovedAlias(raw: string, logicalRoot: string): string[] | null {
+  const { prefix, segments } = splitRawPath(raw);
+  const name = path.basename(logicalRoot);
+  const logicalParent = path.dirname(logicalRoot);
+  let dir = prefix;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i]!;
+    if (segment === '..') break;
+    dir = path.join(dir, segment);
+    if (!samePathSegment(segment, name)) continue;
+    const home = resolveApprovedUserDataRoot(path.dirname(dir));
+    if (home.status === 'approved' && path.relative(home.physicalPath, logicalParent) === '') {
+      return segments.slice(i + 1);
+    }
+  }
+  return null;
+}
+
+async function realpathSegments(base: string, segments: string[]): Promise<string | null> {
+  if (segments.length === 0) return fs.realpath(base).catch(() => null);
+  const parentParts = segments.slice(0, -1);
+  const leaf = segments[segments.length - 1]!;
+  const parentPath = parentParts.length > 0
+    ? `${base.endsWith(path.sep) ? base : `${base}${path.sep}`}${parentParts.join(path.sep)}`
+    : base;
+  const parent = await fs.realpath(parentPath).catch(() => null);
+  return parent && path.join(parent, leaf);
+}
+
+async function resolveAliasedPath(
+  root: string,
+  realRoot: string,
+  logicalRoot: string,
+  initial: string[],
+): Promise<string | undefined> {
+  if (initial.length === 0) return undefined;
+  let current = realRoot;
+  const queue = [...initial];
+  let hops = 0;
+  while (queue.length > 1) {
+    const segment = queue.shift()!;
+    if (segment === '.') continue;
+    if (segment === '..') {
+      const parent = path.dirname(current);
+      if (parent === current || !inside(realRoot, parent)) {
+        const physical = await realpathSegments(parent, queue);
+        return physical && inside(realRoot, physical) ? path.relative(realRoot, physical) : undefined;
+      }
+      current = parent;
+      continue;
+    }
+    const next = path.join(current, segment);
+    const info = await entry(next);
+    if (!info) return undefined;
+    if (info.isSymbolicLink()) {
+      if (++hops > 40) return undefined;
+      const target = await fs.readlink(next);
+      if (path.isAbsolute(target)) {
+        const aliasRest = findApprovedAlias(target, logicalRoot);
+        if (aliasRest) {
+          current = realRoot;
+          queue.unshift(...aliasRest);
+          continue;
+        }
+        const rootRest = [root, realRoot, logicalRoot]
+          .map((base) => stripRawPrefix(target, base))
+          .find((value) => value !== null);
+        if (rootRest) {
+          current = realRoot;
+          queue.unshift(...rootRest);
+          continue;
+        }
+        const physical = await realpathSegments(target, queue);
+        return physical && inside(realRoot, physical) ? path.relative(realRoot, physical) : undefined;
+      }
+      queue.unshift(...splitRawPath(target).segments);
+      continue;
+    }
+    if (!info.isDirectory()) return undefined;
+    current = next;
+  }
+  const leaf = queue[0];
+  if (leaf === undefined) return '';
+  const physical = path.resolve(current, leaf);
+  return inside(realRoot, physical) ? path.relative(realRoot, physical) : undefined;
+}
+
 async function internalAbsoluteLink(
   root: string,
   realRoot: string,
@@ -52,6 +171,10 @@ async function internalAbsoluteLink(
   if (inside(root, raw)) return path.relative(root, raw);
   if (inside(realRoot, raw)) return path.relative(realRoot, raw);
   if (inside(logicalRoot, raw)) return undefined;
+  const aliasRest = findApprovedAlias(raw, logicalRoot);
+  if (aliasRest) {
+    return resolveAliasedPath(root, realRoot, logicalRoot, aliasRest);
+  }
   const parent = await fs.realpath(path.dirname(raw)).catch(() => null);
   const physical = parent && path.join(parent, path.basename(raw));
   return physical && inside(realRoot, physical) ? path.relative(realRoot, physical) : undefined;

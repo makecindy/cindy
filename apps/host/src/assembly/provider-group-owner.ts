@@ -7,6 +7,7 @@ import {
   PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers,
 } from '../agent/wave4/providerGroup/boundedSourceCore.js';
 import { readDeviceProviderCatalog } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
+import { readHostProviderShareReserve } from '../../../desktop/src/main/device-link/providerShareReserveRuntime.js';
 import { PROVIDER_GROUP_IPC } from '../../../desktop/src/shared/providerGroup.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -49,7 +50,7 @@ export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
   gate: '执行核心只在显式生产门打开时才建（executionGateCore）：门在 openExecution 里先于前置口判定一次，没传门或门关着就回 undefined，前置口都不读；生产 main.ts 不传门。测试要执行核心时显式交一个打开的门。',
   prerequisites: '执行来源按 bundle 打开时现读（openExecution）：acquireAccount、sessionSwitch 和设备授权在每个 bundle 打开时读一次，运行时 hostRuntimeCore 的 moves 判断和执行核心用的是同一份。acquireAccount 取不到时这个 bundle 没有执行核心，不放行；下一个 bundle 再读。',
   login: '登录命令核实成功后调 pool.loginVerified(provider, accountId)，对齐桌面 subscription-accounts/runtime.ts：按 quota-reset 作废该账号事实，混合池据此清这个账号位的冷却，同号重登也清。被动出现的 login 通知不清冷却，分配器不改。Host 目前没有登录命令（maker:subscription-accounts 对账号变更回 UNSUPPORTED_CAPABILITY），所以这个入口还没有调用方。',
-  accounts: '分组执行的账号分配（D3 createHostProviderGroupAccountAllocation）在这里接到三个注入口：accountFacts 工厂交给它包一层，池子拿到的事实来源就是分配器读的那一个；pool 的 allocator 与 memoryCooling、执行前置口的 acquireAccount 都取它的，调用方另给的 acquireAccount 不再使用。没有 pool 输入或账号事实工厂时池子不建，分配器收不到事实来源，acquireAccount 回 null，bundle 没有执行核心，失败即拒绝。分配器随属主关闭，在池子关闭之后关；换属主由它自己按属主作用域关旧建新，退役不关它。',
+  accounts: '分组执行的账号分配（D3 createHostProviderGroupAccountAllocation）在这里接到三个注入口：accountFacts 工厂交给它包一层，池子拿到的事实来源就是分配器读的那一个；pool 的 allocator 与 memoryCooling、执行前置口的 acquireAccount 都取它的，调用方另给的 acquireAccount 不再使用。没有 pool 输入或账号事实工厂时池子不建，分配器收不到事实来源，acquireAccount 回 null，bundle 没有执行核心，失败即拒绝。分配器随属主关闭，在池子关闭之后关，属主关闭会等它把已排队的冷却清除写完（有上界）；换属主由它自己按属主作用域关旧建新，退役不关它。',
   inbound: '对端电脑的 provider-group:remote 由 store.remote.handler 交给 Host 设备链接登记一次；属主装配时接上按 bundle 取当前入站的来源，关闭时撤下。',
 } as const;
 
@@ -89,9 +90,10 @@ export type HostProviderGroupAccountFactsFactory = (owner: SubscriptionAccountFa
 export interface HostProviderGroupOwnerAccountAllocation {
   accountFacts(factory: HostProviderGroupAccountFactsFactory): HostProviderGroupAccountFactsFactory;
   readonly acquireAccount: HostProviderGroupExecutionPrerequisites['acquireAccount'];
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean>;
   readonly allocator: NonNullable<HostPoolSchedulingDeps['allocator']>;
   readonly memoryCooling: NonNullable<HostPoolSchedulingDeps['memoryCooling']>;
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 export const HOST_PROVIDER_GROUP_SHARE_DISPOSE_TIMEOUT_MS = 10_000;
@@ -460,6 +462,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       acceptReportedUsage: (controller, report, admit) => (activeSources.partyUsage?.()
         ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
       ...(activePool ? { readBoundSubscriptionBelowReserve: activePool.readBoundSubscriptionBelowReserve } : {}),
+      readLocalReservePercent: readHostProviderShareReserve,
       continuity: activeContinuity,
     }));
     activeReshare.start();
@@ -479,7 +482,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     if (continuity) safe(() => continuity!.close());
     if (shares) safe(() => shares!.close());
     if (pool) safe(() => pool!.close());
-    safe(() => (sources?.accounts ?? given.accounts)?.close());
+    try { void Promise.resolve((sources?.accounts ?? given.accounts)?.close()).catch(() => undefined); } catch { }
     if (relocator) {
       try { void relocator.close().catch(() => undefined); } catch { }
     }
@@ -502,6 +505,23 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     pool: activePool,
     providerGroupCommand: activeWired.providerGroupCommand,
     providerGroup: activeWired.providerGroup,
+    shareGroupGuestRelay() {
+      const bundle = activeWired.bundle();
+      if (!bundle) return null;
+      return {
+        identity: bundle,
+        ownerScope: () => bundle.runtime.ownerScope(),
+        readGroup: (providerId: string) => storage.groups.readProviderGroup(providerId),
+        resolveMembers: (providerId: string, group: Parameters<typeof bundle.runtime.directory.resolveMembers>[1]) =>
+          bundle.runtime.directory.resolveMembers(providerId, group),
+        reshareAllows: (agentDeviceId: string, reshareKey: string) => activeReshare.allows(agentDeviceId, reshareKey),
+        noteReshareDenied: (agentDeviceId: string, reshareKey: string) => activeReshare.noteDenied(agentDeviceId, reshareKey),
+        reshareNeedsUpdate: (agentDeviceId: string) => activeReshare.needsUpdate(agentDeviceId),
+        bindFastPolicy: bundle.command.dispatchFastPolicy,
+        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void) =>
+          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check) ?? Promise.resolve(false),
+      };
+    },
     sync(): void {
       activeShares.sync();
       activeWired.sync();
@@ -544,14 +564,22 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
           const closeDownstream = (step: () => void) => {
             try { step(); } catch (error) { failures.push(error); }
           };
+          const closeAsyncDownstream = (step: () => void | Promise<void> | undefined): Promise<void> => {
+            try {
+              return Promise.resolve(step()).then(() => undefined);
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          };
           closeDownstream(() => activeContinuity.close());
           closeDownstream(() => activeShares.close());
           closeDownstream(() => activePool?.close());
-          closeDownstream(() => activeSources.accounts?.close());
-          try {
-            await activeRelocator.close();
-          } catch (error) {
-            failures.push(error);
+          const asyncClosures = await Promise.allSettled([
+            closeAsyncDownstream(() => activeSources.accounts?.close()),
+            closeAsyncDownstream(() => activeRelocator.close()),
+          ]);
+          for (const settled of asyncClosures) {
+            if (settled.status === 'rejected') failures.push(settled.reason);
           }
         }
         if (failures.length === 1) throw failures[0];

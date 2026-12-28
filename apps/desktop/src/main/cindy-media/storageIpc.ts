@@ -15,6 +15,14 @@ import { beginRemoteMediaCacheCleanup, captureRemoteMediaOwner } from '../device
 
 const log = createLogger('cindy-media-storage-ipc');
 
+export async function clearLegacyImagesFromWindow(attachedToHost: boolean, confirm: () => Promise<boolean>,
+  clear: () => Promise<void>): Promise<{ cleared: boolean }> {
+  if (attachedToHost) throwIpcError('UNSUPPORTED_CAPABILITY', 'Legacy image cleanup is unavailable while attached to Host');
+  if (!await confirm()) return { cleared: false };
+  await clear();
+  return { cleared: true };
+}
+
 export interface StorageIpcDeps {
   getQueueScanTexts: () => string[];
   loadSnapshotPayloads: () => Promise<string[]>;

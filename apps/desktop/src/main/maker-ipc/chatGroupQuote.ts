@@ -6,7 +6,7 @@ import type { ChatRequest, Member, Message, createChatGroupProjection } from './
 export function createChatGroupQuote(api: ChatRequest,
   { messageView, publicMemberName }: Pick<ReturnType<typeof createChatGroupProjection>, 'messageView' | 'publicMemberName'>) {
   return async function quoteSnapshot(roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean,
-    rootId?: string, accepts?: (message: Message) => boolean): Promise<BotGroupQuoteView & { recipientActorId?: string }> {
+    rootId?: string, accepts?: (message: Message) => boolean, ownerRoster?: Promise<readonly Member[]>): Promise<BotGroupQuoteView & { recipientActorId?: string }> {
     let quoted: Message;
     try {
       quoted = await api<Message>(`/conversations/${roomId}/messages/${messageId}`);
@@ -15,7 +15,7 @@ export function createChatGroupQuote(api: ChatRequest,
       throw error;
     }
     const resolvedMembers = await members;
-    const ownerMembers = direct ? [] : resolvedMembers;
+    const ownerMembers = direct ? [] : (ownerRoster ? await ownerRoster : resolvedMembers);
     const view = messageView(quoted, resolvedMembers, ownerMembers);
     const author = resolvedMembers.find(member => member.id === quoted.authorId);
     if (quoted.id !== messageId || quoted.deleted || !isBotGroupQuoteSource(quoted, rootId) || quoted.origin === 'system'

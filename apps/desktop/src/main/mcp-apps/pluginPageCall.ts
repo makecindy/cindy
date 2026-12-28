@@ -11,6 +11,7 @@ export interface PluginPageCall {
   instance: string;
   revision: string;
   sessionId: string | null;
+  deviceId?: string;
   pluginSession?: true;
   clientId: string;
   tool: string;

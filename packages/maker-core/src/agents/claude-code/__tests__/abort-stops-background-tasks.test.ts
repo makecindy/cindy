@@ -495,7 +495,14 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent abort stops background wake tasks', () => {
-  it.each(['graceful-result', 'zero-usage-result', 'steered-abort'] as const)('does not report zero context before API usage in a resumed session (%s)', async (mode) => {
+  it.each([
+    'graceful-result',
+    'zero-usage-result',
+    'zero-prompt-delta',
+    'all-zero-delta',
+    'output-only-result',
+    'steered-abort',
+  ] as const)('does not report zero context before API usage in a resumed session (%s)', async (mode) => {
     const resumeSessionId = 'fb-1008-resumed';
     const { handle, stream, events, collected, fakeQuery } = await startSessionWithStream(undefined, {
       resumeSessionId,
@@ -508,13 +515,30 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
         await handle.steer!({ type: 'user', content: 'additional input' });
         await handle.abort();
       } else {
+        if (mode === 'zero-prompt-delta' || mode === 'all-zero-delta') {
+          stream.emit({
+            type: 'stream_event',
+            event: {
+              type: 'message_delta',
+              usage: {
+                input_tokens: 0,
+                output_tokens: mode === 'zero-prompt-delta' ? 1 : 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          });
+          await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'zero-prompt delta');
+        }
         await handle.requestGracefulStop?.();
         expect(fakeQuery.interrupt).toHaveBeenCalledOnce();
         stream.emit({
           ...turnResult('stopped'),
           usage: mode === 'zero-usage-result'
             ? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-            : undefined,
+            : mode === 'output-only-result'
+              ? { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+              : undefined,
           session_id: resumeSessionId,
         });
       }
@@ -533,7 +557,6 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
   });
 
   it.each([
-    [0, 0, undefined, 0],
     [320_000, 0, undefined, 320_000],
     [320_000, 0, { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, 320_000],
     [300_000, 20_000, { input_tokens: 0, output_tokens: 0 }, 320_000],
@@ -558,6 +581,75 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => events.some(isProductTerminal), 'stop terminal');
       const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
       expect(status?.data).toMatchObject({ contextTokens: expectedContextTokens, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it.each([
+    ['zero-prompt delta', { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result', { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('keeps the measured context when a resumed turn stops with %s after message_start usage', async (_label, deltaUsage, stopUsage) => {
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId: 'fb-1008-resumed',
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'resume conversation' });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'measured-request', usage: { input_tokens: 320_000 } } },
+      });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_delta', usage: deltaUsage },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'measured usage');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: stopUsage, session_id: 'fb-1008-resumed' });
+      await waitFor(() => events.some(isProductTerminal), 'stop terminal');
+      const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(status?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it('keeps the measured context when a later turn stops after a zero-prompt complete delta', async () => {
+    const resumeSessionId = 'fb-1008-resumed';
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId,
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'first turn' });
+      stream.emit({
+        ...turnResult('ok'),
+        usage: { input_tokens: 320_000, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        session_id: resumeSessionId,
+      });
+      await waitFor(() => events.some(isProductTerminal), 'first terminal');
+      const firstDone = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(firstDone?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
+
+      await handle.send({ type: 'user', content: 'second turn' });
+      stream.emit({
+        type: 'stream_event',
+        event: {
+          type: 'message_delta',
+          usage: { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'second delta');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: undefined, session_id: resumeSessionId });
+      await waitFor(() => events.filter(isProductTerminal).length === 2, 'second terminal');
+      const doneStatuses = events.filter(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(doneStatuses.at(-1)?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
     } finally {
       stream.end();
       await handle.close();

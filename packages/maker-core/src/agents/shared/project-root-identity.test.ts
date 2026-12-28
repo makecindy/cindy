@@ -3,7 +3,7 @@ import { lstatSync, readdirSync, realpathSync, statSync, type BigIntStats, type 
 import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   assertProjectRoot,
   assertProjectRootSync,
@@ -451,6 +451,88 @@ describe('Windows 8.3 verification logic with mocked fs', () => {
       if (prevRealpathNative) vi.mocked(realpathSync.native).mockImplementation(prevRealpathNative);
     };
   }
+
+  it.skipIf(path.sep !== '\\')('registers and revalidates a Windows zero-inode volume root and its directories', async ({ onTestFinished }) => {
+    const stats = new Map<string, BigIntStats>([
+      [volume, fakeStat(7n, 0n)],
+      [users, fakeStat(7n, 20n)],
+      [longUser, fakeStat(7n, 30n)],
+      [longRepo, fakeStat(7n, 40n)],
+    ]);
+    onTestFinished(installMockFs(stats, longRepo, 'win32'));
+    const registered = await captureProjectRoot(longRepo);
+    expect(registered.ancestors).toEqual(['7:0', '7:20', '7:30', '7:40']);
+    const persisted = JSON.parse(JSON.stringify(registered));
+    await expect(assertProjectRoot(persisted)).resolves.toBeUndefined();
+    expect(() => assertProjectRootSync(persisted)).not.toThrow();
+    await expect(resolvePersistedProjectRoot(persisted)).resolves.toEqual(registered);
+    expect(resolvePersistedProjectRootSync(persisted)).toEqual(registered);
+    stats.set(volume, fakeStat(8n, 0n));
+    await expect(resolvePersistedProjectRoot(persisted)).rejects.toThrow();
+    expect(() => resolvePersistedProjectRootSync(persisted)).toThrow();
+    stats.set(volume, fakeStat(7n, 0n));
+    stats.set(longUser, fakeStat(7n, 0n));
+    await expect(assertProjectRoot(persisted)).rejects.toThrow();
+    expect(() => assertProjectRootSync(persisted)).toThrow();
+    stats.set(longUser, fakeStat(7n, 31n));
+    await expect(assertProjectRoot(persisted)).rejects.toThrow();
+    expect(() => assertProjectRootSync(persisted)).toThrow();
+  });
+
+  it.skipIf(path.sep !== '\\')('keeps canonical ancestor checks with zero-inode Windows volume roots', async ({ onTestFinished }) => {
+    const stats = new Map<string, BigIntStats>([
+      [volume, fakeStat(7n, 0n)],
+      [users, fakeStat(7n, 20n)],
+      [shortUser, fakeStat(7n, 30n)],
+      [shortRepo, fakeStat(7n, 40n)],
+      [longUser, fakeStat(7n, 30n)],
+      [longRepo, fakeStat(7n, 40n)],
+    ]);
+    onTestFinished(installMockFs(stats, longRepo, 'win32'));
+    const registered = await captureProjectRoot(shortRepo);
+    await expect(assertProjectRoot(registered)).resolves.toBeUndefined();
+    expect(() => assertProjectRootSync(registered)).not.toThrow();
+    stats.set(longUser, fakeStat(7n, 99n));
+    await expect(assertProjectRoot(registered)).rejects.toThrow();
+    expect(() => assertProjectRootSync(registered)).toThrow();
+  });
+
+  it.skipIf(path.sep !== '\\')('accepts a Windows drive root itself without weakening its identity', async ({ onTestFinished }) => {
+    const stats = new Map([[volume, fakeStat(7n, 0n)]]);
+    onTestFinished(installMockFs(stats, volume, 'win32'));
+    const registered = await captureProjectRoot(volume);
+    expect(registered.ancestors).toEqual(['7:0']);
+    await expect(assertProjectRoot(registered)).resolves.toBeUndefined();
+    expect(() => assertProjectRootSync(registered)).not.toThrow();
+    stats.set(volume, fakeStat(7n, 0n, false));
+    await expect(assertProjectRoot(registered)).rejects.toThrow();
+    expect(() => assertProjectRootSync(registered)).toThrow();
+  });
+
+  it.skipIf(path.sep !== '\\')('rejects zero-inode UNC share roots', async ({ onTestFinished }) => {
+    const share = '\\\\server\\share\\';
+    const project = path.join(share, 'project');
+    const stats = new Map([[share, fakeStat(7n, 0n)], [project, fakeStat(7n, 40n)]]);
+    onTestFinished(installMockFs(stats, project, 'win32'));
+    await expect(captureProjectRoot(project)).rejects.toThrow();
+    expect(() => assertProjectRootSync({ path: project, canonical: project, ancestors: ['7:0', '7:40'] })).toThrow();
+  });
+
+  it.each([
+    ['win32', 'child', 7n, 0n, true],
+    ['win32', 'root', 0n, 0n, true],
+    ['win32', 'root', 7n, 0n, false],
+    ['darwin', 'root', 7n, 0n, true],
+    ['linux', 'root', 7n, 0n, true],
+  ] as const)('rejects unsupported zero-inode entries: %s %s dev=%s ino=%s directory=%s', async (
+    platform, target, dev, ino, directory,
+  ) => {
+    const stats = new Map<string, BigIntStats>([[volume, fakeStat(7n, 10n)], [users, fakeStat(7n, 20n)]]);
+    stats.set(target === 'root' ? volume : users, fakeStat(dev, ino, directory));
+    onTestFinished(installMockFs(stats, users, platform));
+    await expect(captureProjectRoot(users)).rejects.toThrow();
+    expect(() => assertProjectRootSync({ path: users, canonical: users, ancestors: ['7:10', '7:20'] })).toThrow();
+  });
 
   it('accepts matching dev:ino chains across short and canonical paths on win32', async ({ onTestFinished }) => {
     const stats = new Map<string, BigIntStats>([
