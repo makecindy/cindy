@@ -16115,6 +16115,8 @@
         "readersFailed": "未能載入閱者",
         "readersHeading": "已閱",
         "readersOfTotal": "已閱 {{read}}/{{total}}",
+        "readersUnreadHeading": "未閱",
+        "readersRelevantNote": "僅示提及、與議及群司",
         "readerUnknown": "不明成員",
         "invite": "邀入群議",
         "groupCreated": "群議已立",

@@ -16168,6 +16168,8 @@
         "readersFailed": "Gagal memuat daftar pembaca",
         "readersHeading": "Dibaca",
         "readersOfTotal": "Dibaca {{read}}/{{total}}",
+        "readersUnreadHeading": "Belum dibaca",
+        "readersRelevantNote": "Menampilkan sebutan, peserta, dan admin",
         "readerUnknown": "Anggota tidak dikenal",
         "invite": "Undang ke obrolan grup",
         "groupCreated": "Obrolan grup dibuat",

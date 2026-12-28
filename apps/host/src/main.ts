@@ -7,6 +7,7 @@ import { createHostOfficialModelPages } from './plugins/official-model-pages.js'
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
+import { runReplacementStopCommand } from './assembly/host-replacement-stop.ts';
 import { startLinuxInstallWatch } from './agent/linuxInstallWatchCore.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
@@ -721,8 +722,12 @@ if (command === 'providers') {
   }
 } else if (command === 'stop') {
   try {
-    const result = await requestHostStop(resolveHostDataDir());
-    console.log(result.stopping ? 'Cindy Host is stopping.' : 'Cindy Host is not running.');
+    const replacementExit = await runReplacementStopCommand(process.argv.slice(3));
+    if (replacementExit !== null) process.exitCode = replacementExit;
+    else {
+      const result = await requestHostStop(resolveHostDataDir());
+      console.log(result.stopping ? 'Cindy Host is stopping.' : 'Cindy Host is not running.');
+    }
   } catch (error) {
     console.error(`cindy-host stop failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
@@ -2871,6 +2876,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
   selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
+  if (localOwner) startupResume.start();
   resumeCompanionInvitations();
 }
 
@@ -3671,9 +3677,11 @@ const startupResume = createStartupResumeCore(hostStartupResumePorts({
     fetch: (url, init) => hostOutbound.outboundFetch(url, init),
     log: (message, fields) => hostLog.info(message, fields),
   }),
-  profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
+  profileDir, version: layout.version,
+  isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),
   isDeclared: () => startupResumeDeclared,
-  canStart: () => startupQueuedResumeRunner !== null && deviceLink !== null && runtime.state === 'ready',
+  isReady: () => startupQueuedResumeRunner !== null && runtime.state === 'ready',
+  hasDeviceLink: () => deviceLink !== null,
   companionShadow: hostCompanionShadow,
   async waitForCompanionShadow() {
     const companion = companionAssembly?.runtime();
@@ -7230,7 +7238,8 @@ const hostStop = assembleHostStop(runStop, process, cutoverSignal);
 const stop = hostStop.stop;
 if (!shuttingDown) {
   linuxInstallWatch = startLinuxInstallWatch({
-    packaged: layout.packaged, managed: managedPhase === 'start', scriptPath: process.argv[1], onUninstall: stop, log: hostLog,
+    packaged: layout.packaged, managed: managedPhase === 'start', scriptPath: process.argv[1],
+    hasDesktopClient: () => server.hasNativeClient(), onUninstall: stop, log: hostLog,
   });
 }
 }

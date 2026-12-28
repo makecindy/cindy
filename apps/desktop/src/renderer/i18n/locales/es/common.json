@@ -16396,6 +16396,8 @@
         "readersFailed": "No se pudo cargar quién lo ha leído",
         "readersHeading": "Leído",
         "readersOfTotal": "Leído {{read}}/{{total}}",
+        "readersUnreadHeading": "No leído",
+        "readersRelevantNote": "Solo menciones, participantes y admins",
         "readerUnknown": "Miembro desconocido",
         "invite": "Invitar al grupo",
         "groupCreated": "Chat grupal creado",

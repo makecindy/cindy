@@ -16221,6 +16221,8 @@
         "readersFailed": "Lesestatus konnte nicht geladen werden",
         "readersHeading": "Gelesen",
         "readersOfTotal": "Gelesen {{read}}/{{total}}",
+        "readersUnreadHeading": "Ungelesen",
+        "readersRelevantNote": "Nur Erwähnte, Beteiligte und Admins",
         "readerUnknown": "Unbekanntes Mitglied",
         "invite": "Zur Gruppe einladen",
         "groupCreated": "Gruppenchat erstellt",

@@ -34,7 +34,7 @@ import { compactHostAcpSession } from '../assembly/session-history-create.js';
 import { createCompactOwnership } from './compactOwnershipCore.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
-import { assertLocalQueueEditAdmitted, prepareLocalQueueEdit } from './wave4/inputQueueEditAdmissionCore.ts';
+import { assertLocalQueueEditAdmitted, prepareLocalQueueEdit, queueEditBase } from './wave4/inputQueueEditAdmissionCore.ts';
 import { stampLocalQueuedTextEdit } from './wave4/inputTextEditCore.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostProductTaskSupported, assertHostTaskExecutionSupported, isDeviceAgentTask } from './send-preflight.ts';
@@ -1304,12 +1304,14 @@ export function createInputQueue(deps) {
                 throwIpcError('PRECONDITION_FAILED', 'Session wait owner changed');
             };
             const hold = profileHoldGeneration;
+            const expectedClearBoundary = readExpectedClearBoundary(request?.boundary);
             const assertWritable = () => {
               lease();
               assertOwner();
               refuseWhileHeld();
               if (closing || ownerStopping || hold !== profileHoldGeneration)
                 throwIpcError('PRECONDITION_FAILED', 'Session wait writer changed');
+              assertExpectedClearBoundary(id, expectedClearBoundary);
             };
             assertWritable();
             if (!cancelStartupWait) throwIpcError('PRECONDITION_FAILED', 'Startup recovery is unavailable');
@@ -2619,7 +2621,7 @@ export function createInputQueue(deps) {
         const remote = isDeviceLinkInvoke();
         const source = readDeviceLinkInvokeSourceDevice();
         const mobile = isMobileControllerInvoke();
-        const boundary = parseControlBoundary(id);
+        const boundary = parseControlBoundary(id, request?.boundary);
         const assertWriteBoundary = () => {
           checkWriter?.();
           coordinator.assertQueueEditHost(expectedHost);
@@ -2646,7 +2648,7 @@ export function createInputQueue(deps) {
             stored = await deps.readSession(id);
             assertEditAdmitted();
           }
-          const edited = { ...old, ...item, clientId,
+          const edited = { ...(request ? queueEditBase(old) : old), ...item, clientId,
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
           const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
           if (remoteHostId) assertSshInputFields(edited);
@@ -2743,7 +2745,8 @@ export function createInputQueue(deps) {
         });
       },
       moveLocal(id, clientId, index, opts, check) {
-        return editLocalQueue(id, opts, check, () => coordinator.move(id, clientId, index));
+        const anchor = requireQueueMoveAnchor(opts);
+        return editLocalQueue(id, opts, check, () => coordinator.move(id, clientId, index, anchor));
       },
       mergeLocal(id, clientIds, opts, check) {
         return editLocalQueue(id, opts, check, () => coordinator.mergeManualQueue(id, clientIds));

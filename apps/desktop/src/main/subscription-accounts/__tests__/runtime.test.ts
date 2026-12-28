@@ -12866,7 +12866,7 @@ describe('unreachable account service', () => {
     h.read.mockRejectedValue(unreachable());
     await expect(runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'offline' }))
       .rejects.toBeInstanceOf(AccountServiceUnreachableError);
-    expect(h.login).toHaveBeenCalledWith('openai', 'openai/second', expect.any(AbortSignal));
+    expect(h.login).toHaveBeenCalledWith('openai', 'openai/second', expect.any(AbortSignal), { renew: true });
     expect((await readSubscriptionPool('openai')).accounts.find((entry) => entry.id === 'second')?.status).toBe('unavailable');
   });
 
@@ -12878,9 +12878,26 @@ describe('unreachable account service', () => {
       await expect(runSubscriptionAccountCommand({
         action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'closed',
       })).rejects.toThrow(reason);
-      expect(h.login).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second', expect.any(AbortSignal));
+      expect(h.login).toHaveBeenCalledExactlyOnceWith('openai', 'openai/second', expect.any(AbortSignal), { renew: true });
     },
   );
+
+  it.each([
+    { store: 'file', renewal: [{ renew: true }] },
+    { store: 'keyring', renewal: [] },
+  ])('renews a linked ChatGPT folder that keeps its login in a $store store', async ({ store, renewal }) => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'cindy-codex-linked-'));
+    try {
+      writeFileSync(path.join(directory, 'config.toml'), `cli_auth_credentials_store = "${store}"\n`);
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default'),
+        { ...account('linked'), linkedLogin: { directory, identity: 'linked@example.test' } }] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'linked@example.test' });
+      await runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'linked', loginKey: 'linked' });
+      expect(h.login).toHaveBeenCalledExactlyOnceWith('openai', directory, expect.any(AbortSignal), ...renewal);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it('keeps the last identity while unreadable and announces the change both ways', async () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };

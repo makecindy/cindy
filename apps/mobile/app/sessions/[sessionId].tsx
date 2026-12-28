@@ -16977,7 +16977,8 @@ function SessionComposerInput({
   const voiceSendProcessing = useMobileVoiceProcessingIndicator(
     voiceSendPending && !voiceBubbleShown ? 'submitting' : 'idle',
   ).showProcessing;
-  const composerPlaceholder = holdToTalk.available && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
+  const composerPlaceholder = holdToTalk.available && !composerFocused
+    && !composerLayout.input.disabled && !voiceIsBusy && !voiceStartPending
     ? t('session.screen.holdToTalkPlaceholder')
     : composerLayout.input.placeholder;
   const voiceSettingsActionVisible = holdToTalk.notice
