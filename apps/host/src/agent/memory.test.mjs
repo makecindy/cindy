@@ -285,9 +285,6 @@ test('session_search on the Host finds task history, with the desktop checks on 
   assert.match(stranger.content[0].text, /unavailable for this task/);
 });
 
-// §3.2 integration: call the production Host MCP against stored history with only a
-// compact-summary query in the caller. Existing broad search coverage does not
-// test current-task isolation, the clear/rewind boundary, or bounded excerpts.
 test('recall_current_session searches retained original messages beyond the compact summary', async t => {
   const f = await hostMemoryFixture(t, 'memory-recall-owner');
   const workdir = path.join(f.root, 'project');
@@ -325,14 +322,34 @@ test('recall_current_session searches retained original messages beyond the comp
   assert.equal(bounded.length, 5);
   assert.ok(bounded.every(hit => hit.excerpt.includes('boundary') && [...hit.excerpt].length <= 80));
   assert.equal((await call('recall_current_session', { query: 'boundary', limit: 6 })).isError, true);
+
+  const extra = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,created_at)
+    VALUES (?,?,'task-memory','user',?,40)`);
+  extra.run('object', 'object', JSON.stringify({ text: 'checklist object-instruction', images: ['secret.png'] }));
+  extra.run('blocks-two', 'blocks-two', JSON.stringify([
+    { type: 'text', text: 'alpha beta' }, { type: 'text', text: 'gamma delta' },
+  ]));
+  extra.run('late', 'late', JSON.stringify('x'.repeat(20_000) + ' latekeyword'));
+  for (let i = 0; i < 4; i += 1) {
+    extra.run(`meta-${i}`, `meta-${i}`, JSON.stringify([{ type: 'image', data: 'rareword.png' }]));
+  }
+  extra.run('visible-rare', 'visible-rare', JSON.stringify('rareword ' + 'z'.repeat(600)));
+  const objectHits = body(await call('recall_current_session', { query: 'object-instruction' })).data.hits;
+  assert.equal(objectHits.length, 1);
+  assert.equal(objectHits[0].messageId, 'object');
+  assert.equal(objectHits[0].excerpt, 'checklist object-instruction');
+  const blockHits = body(await call('recall_current_session', { query: 'beta gamma' })).data.hits;
+  assert.equal(blockHits.length, 1);
+  assert.equal(blockHits[0].messageId, 'blocks-two');
+  const lateHits = body(await call('recall_current_session', { query: 'latekeyword' })).data.hits;
+  assert.equal(lateHits.length, 1);
+  assert.equal(lateHits[0].messageId, 'late');
+  assert.ok(lateHits[0].excerpt.includes('latekeyword') && [...lateHits[0].excerpt].length <= 80);
+  const rareHits = body(await call('recall_current_session', { query: 'rareword' })).data.hits;
+  assert.equal(rareHits.length, 1);
+  assert.equal(rareHits[0].messageId, 'visible-rare');
 });
 
-// The desktop wraps every cindy_memory call in withAccountDataAccess (mcp-providers.ts): the calling
-// task must be in the current database. The Host bound nothing there, so after an account change a
-// task of the previous account still read and wrote memories, now the new account's: only
-// session_search checked its caller. Gap: the tests above call from a task of the current database.
-// Minimal failing input: memory_write from a task id the current database does not have, and from a
-// task whose database is no longer current. Tier: unit, real migrated owner database, in-process MCP.
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {
   const f = await hostMemoryFixture(t, 'memory-access-owner');
   const workdir = path.join(f.root, 'project');

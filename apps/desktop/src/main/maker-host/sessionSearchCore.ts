@@ -7,21 +7,22 @@ import {
   extractMessagesFtsTokens,
   visibleTextMatchesMessagesFtsQuery,
 } from '../localDb/chatHistorySearch.pure.js';
-import { buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from '../localDb/cjkSeg.js';
+import { buildRecallExcerpt, buildSnippetFromContent, SNIPPET_SOURCE_MAX_CHARS } from '../localDb/cjkSeg.js';
 import { createLogger } from '../logger.js';
 import { resolveBotHistoryScope } from '../localDb/botHistoryScope.js';
 
 const log = createLogger('session-search');
 const TABLE = 'messages_fts';
 const DEFAULT_LIMIT = 10;
+const RECALL_CANDIDATE_LIMIT = 200;
 
-// Current-session recall returns visible text from persisted strings and text
-// blocks. Keep the legacy plain-string fallback and leave attachment fields out.
 const RECALL_TEXT_SQL = `CASE
   WHEN NOT json_valid(m.content) THEN m.content
   WHEN json_type(m.content) = 'text' THEN json_extract(m.content, '$')
+  WHEN json_type(m.content) = 'object' AND json_type(m.content, '$.text') = 'text'
+    THEN json_extract(m.content, '$.text')
   WHEN json_type(m.content) = 'array' THEN (
-    SELECT group_concat(block.value ->> '$.text', '')
+    SELECT group_concat(block.value ->> '$.text', char(10, 10))
       FROM json_each(m.content) AS block
      WHERE CASE WHEN block.type = 'object' THEN
        block.value ->> '$.type' = 'text' AND json_type(block.value, '$.text') = 'text'
@@ -60,14 +61,14 @@ export async function searchSessionsWithBotScopeCore(
            m.session_id AS sessionId,
            m.role AS role,
            m.created_at AS ts,
-           substr(${recall ? RECALL_TEXT_SQL : 'm.content'}, 1, ?) AS content,
+           ${recall ? RECALL_TEXT_SQL : 'substr(m.content, 1, ?)'} AS content,
            bm25(${TABLE}) AS score
     FROM ${TABLE}
     JOIN messages m ON m.id = ${TABLE}.message_id
     WHERE ${TABLE} MATCH ?
       AND m.rewind_at IS NULL
   `;
-  const params: unknown[] = [SNIPPET_SOURCE_MAX_CHARS, escapedQuery];
+  const params: unknown[] = recall ? [escapedQuery] : [SNIPPET_SOURCE_MAX_CHARS, escapedQuery];
   if (targetSessionId) {
     sql += ` AND m.session_id = ?`;
     params.push(targetSessionId);
@@ -97,7 +98,7 @@ export async function searchSessionsWithBotScopeCore(
     params.push(opts.role);
   }
   sql += ` ORDER BY score LIMIT ?`;
-  params.push(limit);
+  params.push(recall ? RECALL_CANDIDATE_LIMIT : limit);
 
   try {
     const rows = await getDbClient().query<{
@@ -109,10 +110,8 @@ export async function searchSessionsWithBotScopeCore(
       score: number;
     }>(sql, params);
     const deviceId = scopeOptions.readDeviceId();
-    // The shared index also sees serialized block fields. A recall hit needs
-    // to match the text we can actually show, rather than attachment metadata.
     const visibleRows = recall
-      ? rows.filter(r => r.content !== null && visibleTextMatchesMessagesFtsQuery(r.content, query, 'AND'))
+      ? rows.filter(r => r.content !== null && visibleTextMatchesMessagesFtsQuery(r.content, query, 'AND')).slice(0, limit)
       : rows;
     return visibleRows.map((r) => ({
       messageId: r.messageId,
@@ -121,7 +120,7 @@ export async function searchSessionsWithBotScopeCore(
       role: r.role,
       ts: r.ts,
       ...(recall
-        ? { snippet: '', excerpt: buildSnippetFromContent(r.content, queryTokens, 'plain') }
+        ? { snippet: '', excerpt: buildRecallExcerpt(r.content, queryTokens) }
         : { snippet: buildSnippetFromContent(r.content, queryTokens) }),
       score: r.score,
     }));

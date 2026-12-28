@@ -223,11 +223,6 @@ function visibleTextMatchesToken(
   return indexOfTokenSequence(haystack, needle) >= 0;
 }
 
-/**
- * 侧栏用：query 的 messages_fts token 是否作为相邻序列出现在可见文本里。
- * 能保住「边，界」这种按字 phrase，但不会把附件文件名、内部 citation 当成可见命中。
- * 不含 porter 词干（那是已知限制）。
- */
 export function visibleTextMatchesMessagesFtsQuery(
   visibleText: string,
   query: string,

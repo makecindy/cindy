@@ -435,9 +435,7 @@ export interface SshMcpDeps {
 }
 
 export interface SessionSearchOptions {
-  /** Host-owned recall mode. The search target must come from callerSessionId. */
   currentSessionOnly?: boolean;
-  /** 限定 sessionId */
   sessionId?: string;
   role?: 'user' | 'assistant' | 'system';
   limit?: number;
@@ -451,9 +449,7 @@ export interface SessionSearchHit {
   messageId: string;
   role: string;
   snippet: string;
-  /** Plain original text window, supplied in current-session recall mode. */
   excerpt?: string;
-  /** 时间戳 (ms since epoch) */
   ts: number;
   score: number;
 }

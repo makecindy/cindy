@@ -109,20 +109,51 @@ function foldSearchChar(ch: string): string {
   return lower === '\u03c2' ? '\u03c3' : lower;
 }
 
-/**
- * 从原文 content 上重建搜索 snippet：在「与原文逐字符对齐的分词形态」里定位
- * 查询 token 的分词形态，把命中区间映回原文坐标，打 `<mark>` 并按上下文截窗。
- *
- * 为什么不能用 SQLite snippet()：它返回的是 messages_fts.content——被 cjk_seg
- * 插过空格的索引形态，直接展示会篡改原文（「foo登录bar」多出假空格、「登录 报错」
- * 的真空格被折叠吞掉）。也为什么不用 offsets()：那是 FTS3/4 函数，FTS5 没有。
- * 写入侧 cjkSeg 只插空格不删改字符，因此拿查询 token 在 cjkSegAligned 的索引串里
- * 定位即可精确还原命中位置，且 snippet 里每个空格都来自用户原文。
- *
- * 恒返回非空 string（找不到命中时退化为纯文本前窗），满足 SessionSearchHit.snippet:
- * string 契约。`<mark>` 是本函数添加的哨兵；原文里的 `<` / `>` / `&` 先转成实体，
- * 消费端按实体还原，避免用户内容里的真 `<mark>` 被当成控制标记。
- */
+function findSnippetSpans(
+  text: string,
+  queryTokens: readonly string[],
+): Array<{ start: number; end: number }> {
+  const asciiSpans = findAsciiSnippetSpans(text, queryTokens);
+  if (asciiSpans) return asciiSpans;
+  const aligned = cjkSegAligned(text);
+  if (!aligned || aligned.segChars.length === 0) return [];
+  const { segChars, segToOrig } = aligned;
+  const foldedSeg = segChars.map(foldSearchChar);
+  const spans: Array<{ start: number; end: number }> = [];
+
+  for (const token of queryTokens) {
+    const needle = cjkSeg(token);
+    if (!needle || needle.length === 0) continue;
+    const needleChars = [...needle];
+    const foldedNeedle = needleChars.map(foldSearchChar);
+    let from = 0;
+    for (;;) {
+      const at = indexOfCodePoints(foldedSeg, foldedNeedle, from);
+      if (at < 0) break;
+      from = at + needleChars.length;
+      const first = segToOrig[at]!;
+      const last = segToOrig[at + needleChars.length - 1]!;
+      if (first < 0 || last < 0) continue;
+      const start = Math.min(first, last);
+      const end = Math.max(first, last) + 1;
+      spans.push({ start, end });
+    }
+  }
+  return spans;
+}
+
+export function buildRecallExcerpt(content: unknown, queryTokens: readonly string[]): string {
+  const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
+  if (!raw) return '';
+  const spans = findSnippetSpans(raw, queryTokens);
+  if (spans.length === 0) return buildSnippetFromContent(raw, queryTokens, 'plain');
+  const firstHit = Math.min(...spans.map(span => span.start));
+  const chars = [...raw];
+  const winStart = Math.max(0, firstHit - SNIPPET_CONTEXT_CHARS);
+  const window = chars.slice(winStart, winStart + SNIPPET_SOURCE_MAX_CHARS).join('');
+  return buildSnippetFromContent(window, queryTokens, 'plain');
+}
+
 export function buildSnippetFromContent(
   content: unknown,
   queryTokens: readonly string[],
@@ -131,35 +162,7 @@ export function buildSnippetFromContent(
   const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
   if (!raw) return '';
   const text = takeCodePoints(raw, SNIPPET_SOURCE_MAX_CHARS);
-
-  const asciiSpans = findAsciiSnippetSpans(text, queryTokens);
-  const spans: Array<{ start: number; end: number }> = asciiSpans ?? [];
-  if (!asciiSpans) {
-    const aligned = cjkSegAligned(text);
-    if (!aligned || aligned.segChars.length === 0) return fallbackSnippet(text);
-    const { segChars, segToOrig } = aligned;
-    const foldedSeg = segChars.map(foldSearchChar);
-
-    for (const token of queryTokens) {
-      const needle = cjkSeg(token);
-      if (!needle || needle.length === 0) continue;
-      const needleChars = [...needle];
-      const foldedNeedle = needleChars.map(foldSearchChar);
-      let from = 0;
-      for (;;) {
-        const at = indexOfCodePoints(foldedSeg, foldedNeedle, from);
-        if (at < 0) break;
-        from = at + needleChars.length;
-        const first = segToOrig[at]!;
-        const last = segToOrig[at + needleChars.length - 1]!;
-        if (first < 0 || last < 0) continue;
-        const start = Math.min(first, last);
-        const end = Math.max(first, last) + 1;
-        spans.push({ start, end });
-      }
-    }
-  }
-
+  const spans = findSnippetSpans(text, queryTokens);
   if (spans.length === 0) return fallbackSnippet(text);
   const origChars = [...text];
 
