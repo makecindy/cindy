@@ -102,9 +102,23 @@ export function RestoredQuestionsBar({
     });
     return () => { current = false; };
   }, [key, sessionId, attempt]);
-  const [cardNotice, setCardNotice] = useState<{ clientId: string; message: string } | null>(null);
+  const [cardNotices, setCardNotices] = useState<Readonly<Record<string, string>>>({});
+  const setCardNotice = (clientId: string, message: string | null) => setCardNotices((notices) => {
+    if (message === null && !(clientId in notices)) return notices;
+    const next = { ...notices };
+    if (message === null) delete next[clientId];
+    else next[clientId] = message;
+    return next;
+  });
+  useEffect(() => { setCardNotices({}); }, [sessionId, batch]);
+  useEffect(() => {
+    setCardNotices((notices) => Object.fromEntries(Object.entries(notices).filter(([clientId]) => clientIds.includes(clientId))));
+  }, [key]);
   const clientIdsRef = useRef(clientIds);
   clientIdsRef.current = clientIds;
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+  const shownRef = useRef<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -116,21 +130,22 @@ export function RestoredQuestionsBar({
   const total = cards.length;
   const index = Math.max(0, cards.findIndex((entry) => entry.clientId === selected));
   const current = cards[index]!;
+  shownRef.current = current.clientId;
   const timeFormat = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' });
   const Chevron = expanded ? ChevronUp : ChevronDown;
-  const step = (delta: number) => {
-    setCardNotice(null);
-    setSelected(cards[(index + delta + total) % total]!.clientId);
+  const step = (delta: number) => setSelected(cards[(index + delta + total) % total]!.clientId);
+  const dropCard = (clientId: string) => {
+    setCardNotice(clientId, null);
+    setCards((loaded) => loaded.filter((item) => item.clientId !== clientId));
   };
-  const dropCard = (clientId: string) => setCards((loaded) => loaded.filter((item) => item.clientId !== clientId));
 
   const submit = async (entry: LoadedCard, submission: AskUserFollowUpSubmission) => {
-    setCardNotice(null);
+    setCardNotice(entry.clientId, null);
     let latest: readonly string[] | undefined;
     try {
       latest = await recheck();
     } catch {
-      setCardNotice({ clientId: entry.clientId, message: t('interaction.panel.restoredVerifyFailed') });
+      setCardNotice(entry.clientId, t('interaction.panel.restoredVerifyFailed'));
       return false;
     }
     if (!latest?.includes(entry.clientId)) {
@@ -150,8 +165,11 @@ export function RestoredQuestionsBar({
         return;
       }
       if (!clientIdsRef.current.includes(entry.clientId)) return;
-      setCardNotice({ clientId: entry.clientId,
-        message: t(failure === 'refused' ? 'interaction.panel.restoredSendFailed' : 'interaction.panel.restoredSendUnconfirmed') });
+      const message = t(failure === 'refused' ? 'interaction.panel.restoredSendFailed' : 'interaction.panel.restoredSendUnconfirmed');
+      setCardNotice(entry.clientId, message);
+      const position = cardsRef.current.findIndex((item) => item.clientId === entry.clientId);
+      if (shownRef.current === entry.clientId || position < 0) return;
+      onNotice(`${t('interaction.panel.restoredPage', { index: position + 1, total: cardsRef.current.length })} · ${message}`);
     });
     if (accepted && next) setSelected(next.clientId);
     return accepted;
@@ -231,8 +249,8 @@ export function RestoredQuestionsBar({
                 requestId={current.card.requestId}
                 classification={current.card.classification}
                 restored
-                notice={cardNotice?.clientId === current.clientId ? cardNotice.message : null}
-                onAnswerChange={() => setCardNotice(null)}
+                notice={cardNotices[current.clientId] ?? null}
+                onAnswerChange={() => setCardNotice(current.clientId, null)}
                 onFollowUp={(submission) => submit(current, submission)}
               />
             ) : (

@@ -223,7 +223,10 @@ describe('questions from before restart on the phone', () => {
     expect(calls.onDetachedFailure).not.toHaveBeenCalled();
   });
 
-  it('keeps the failure on the card that was sent, not on the card the user turned to', async () => {
+  const unconfirmedText = () => i18n.t('interaction.panel.restoredSendUnconfirmed');
+  const refusedText = () => i18n.t('interaction.panel.restoredSendFailed');
+
+  it('keeps a failure that arrives after the user turned away on its own card, says which card, and shows it again on return', async () => {
     const { calls, render } = mount();
     const fail = pendingFailure(calls);
     await render();
@@ -233,8 +236,44 @@ describe('questions from before restart on the phone', () => {
     expect(host.textContent).toContain('Question 1?');
     await fail('unconfirmed');
     expect(cardNotice()).toBeNull();
+    expect(calls.onNotice).toHaveBeenCalledExactlyOnceWith(`${i18n.t('interaction.panel.restoredPage', { index: 1, total: 3 })} · ${unconfirmedText()}`);
     await press(label(i18n.t('interaction.panel.restoredPrevious')));
     expect(host.textContent).toContain('Question 0?');
+    expect(cardNotice()).toBe(unconfirmedText());
+    await press(findButton('Answer 0'));
+    expect(cardNotice()).toBeNull();
+  });
+
+  it('shows each card its own failure when two cards fail one after the other', async () => {
+    const { calls, render } = mount();
+    calls.onFollowUp
+      .mockImplementationOnce(rejectWith(new Error('[INVOKE_TIMEOUT] invoke timed out')))
+      .mockImplementationOnce(rejectWith(new Error('[PRECONDITION_FAILED] Account is changing')));
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(cardNotice()).toBe(unconfirmedText());
+    await press(label(i18n.t('interaction.panel.restoredNext')));
+    expect(cardNotice()).toBeNull();
+    await press(findButton('Answer 1'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(cardNotice()).toBe(refusedText());
+    await press(label(i18n.t('interaction.panel.restoredPrevious')));
+    expect(cardNotice()).toBe(unconfirmedText());
+  });
+
+  it('leaves nothing behind once a resubmitted answer goes through', async () => {
+    const { calls, render } = mount();
+    calls.onFollowUp.mockImplementationOnce(rejectWith(new Error('[INVOKE_TIMEOUT] invoke timed out')));
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(cardNotice()).toBe(unconfirmedText());
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onFollowUp).toHaveBeenCalledTimes(2);
+    expect(cardNotice()).toBeNull();
+    await press(label(i18n.t('interaction.panel.restoredPrevious')));
+    expect(cardNotice()).toBeNull();
   });
 
   it('clears the card notice once the user changes the answer', async () => {
