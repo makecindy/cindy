@@ -11356,6 +11356,7 @@
         "heroUsage": "累計使用",
         "heroWeeklyUsage": "近 7 天呼叫次數",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天記錄的各版本插件功能呼叫次數，包含自動呼叫及執行後失敗的呼叫。",
+        "pendingUpdate": "新版本 {{value}} 已下載。插件正在使用中，為避免中斷運作，將在閒置時自動更新。",
         "heroInstalledVersion": "已安裝版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -20102,6 +20103,7 @@
   "voiceInputOverlay": {
     "useOriginal": "採用原文",
     "rateLimited": "語音請求過於頻繁，請稍後再試。",
+    "localModelUnavailable": "本機辨識模型暫時無法使用，請在語音設定中重新下載，或關閉「一律用本機辨識」。",
     "status": {
       "listening": "語音輸入中",
       "submitting": "正在確認",
@@ -25965,6 +25967,11 @@
     "noEvents": "尚無事件。建立任務並傳送訊息以檢視流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "沒找到你對這一步的明確要求。",
+      "guestNoRequest": "發起人不是你，訊息裡也沒說要做什麼。",
+      "guestMemory": "其他人想讀取或修改你儲存的記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已連線",
       "codexConnected": "ChatGPT 帳號已連線",

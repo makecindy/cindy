@@ -11528,6 +11528,7 @@
         "heroUsage": "Total de utilizações",
         "heroWeeklyUsage": "Chamadas em 7 dias",
         "heroWeeklyUsageExplanation": "Chamadas às funções do plugin registadas pela Cindy em todas as versões nos últimos 7 dias, incluindo chamadas automáticas e falhadas.",
+        "pendingUpdate": "A versão {{value}} foi transferida. Para evitar interrupções, o plugin será atualizado automaticamente assim que deixar de estar em utilização.",
         "heroInstalledVersion": "Versão instalada",
         "heroListedVersion": "Versão publicada",
         "heroLatestUpdate": "Última atualização",
@@ -20458,6 +20459,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiados pedidos de voz. Aguarde um momento e tente novamente.",
+    "localModelUnavailable": "O modelo de reconhecimento neste computador não está disponível. Transfira-o novamente nas definições de voz ou desative « Reconhecer sempre neste computador ».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "A concluir",
@@ -26471,6 +26473,11 @@
     "noEvents": "Ainda não há eventos. Crie uma tarefa e envie uma mensagem para ver o fluxo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Nenhum pedido seu abrange este passo.",
+      "guestNoRequest": "Outra pessoa iniciou isto, e a mensagem não diz o que fazer.",
+      "guestMemory": "Outra pessoa quer ler ou alterar a sua memória guardada."
+    },
     "toasts": {
       "googleConnected": "Google ligado",
       "codexConnected": "Conta ChatGPT ligada",

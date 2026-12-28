@@ -8,6 +8,7 @@ import {
   type ExecutionSubject,
   type ForceConfirmProfile,
   type ImBotAdapterInput,
+  type TurnPolicyEvaluation,
 } from '@cindy/maker-shared/execution-policy';
 
 import {
@@ -83,6 +84,15 @@ export function shouldHardDenyChannelDestructive(
 ): boolean {
   assertSealedExecutionSubject(subject);
   return evaluateTurnExecutionPolicy(subject, { taskPermissionMode }).hardDenyDestructive;
+}
+
+export function evaluateImBotTurn(
+  input: ImBotAdapterInput & { readonly taskPermissionMode?: string | null },
+): TurnPolicyEvaluation {
+  return evaluateTurnExecutionPolicy(adaptImBotToExecutionSubject(input), {
+    taskPermissionMode: input.taskPermissionMode,
+    guestCapped: input.guestCapped,
+  });
 }
 
 export function resolveImBotTurnPermissionPolicy(

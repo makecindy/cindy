@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isValidPluginResourceId, parsePutMyPluginReview, parsePutMyPluginReviewResponse, type PluginObjectUrlOptions } from '@cindy/plugin-protocol';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { pendingUpdateForGhost } from '../../../desktop/src/main/plugin-market/pendingUpdateCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
@@ -857,6 +858,10 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       });
     }),
     'plugin-market:snapshot': bind(({ service, project }) => project(service.snapshot({ discoveryOnly: true }))),
+    'plugin-market:pending-updates': bindWith({ rejectDeviceLink: true }, async () => {
+      const call = requests.getStore() ?? changed();
+      return call.installed.flatMap(ghost => pendingUpdateForGhost(ghost) ?? []);
+    }),
     'plugin-market:query': bind(({ service, project }, ...args: Parameters<PluginMarketService['query']>) => project(service.query(...args))),
     'plugin-market:recommendations': bind(({ service }, ids?: unknown) => service.recommendations(ids, 'public')),
     'plugin-market:organization-previews': bind(({ service }, ids: string[]) => service.organizationPreviews(ids)),

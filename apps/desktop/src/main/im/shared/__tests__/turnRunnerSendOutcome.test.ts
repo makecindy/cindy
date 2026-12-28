@@ -2667,7 +2667,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: (mode: string) => mode === 'bypassPermissions',
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -2704,7 +2704,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: () => true,
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, { personalGuests: { queueLimit: 5 } });
     const policy = {
@@ -2982,9 +2982,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   });
 
   it('keeps a non-optional group policy in Full access so the turn fails closed', async () => {
-    mocks.peekSessionById.mockImplementationOnce(async () => ({
-      permissionMode: 'bypassPermissions',
-    } as unknown as ImSessionRow));
+    mocks.peekSessionById.mockClear();
     const h = createSessionHarness(
       async () => {
         throw new TurnPermissionPolicyUnsupportedError('pi', 'bypassPermissions');
@@ -3005,10 +3003,9 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       confirmationSurface: 'channel',
       forceConfirmToolCall: () => false,
     };
-    const optionalForMode = vi.fn(() => false);
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: optionalForMode,
+      isCompanionBot: () => false,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 
@@ -3024,17 +3021,17 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         turnPermissionPolicy,
       });
 
-      expect(optionalForMode).toHaveBeenCalledWith('bypassPermissions', turnPermissionPolicy);
       expect(dispatch).toEqual({
         kind: 'rejected',
         reason: 'TURN_PERMISSION_POLICY_UNSUPPORTED:mode:bypassPermissions',
       });
+      expect(mocks.peekSessionById).not.toHaveBeenCalled();
     } finally {
       localRunner.disposeAllSessions();
     }
   });
 
-  it('keeps the turn policy for other modes even with the optional-mode hook', async () => {
+  it('keeps the turn policy for other modes even for a companion bot', async () => {
     mocks.peekSessionById.mockImplementationOnce(
       async () => ({ permissionMode: 'auto' } as unknown as ImSessionRow),
     );
@@ -3055,7 +3052,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
     const localAdapter = {
       ...fakeAdapter,
-      turnPolicyOptionalForMode: (mode: string) => mode === 'bypassPermissions',
+      isCompanionBot: () => true,
     } as unknown as ImChannelAdapter;
     const localRunner = createTurnRunner(localAdapter, fakeRepo, fakeCards, {});
 

@@ -11404,6 +11404,7 @@
         "heroUsage": "Total pemakaian",
         "heroWeeklyUsage": "Panggilan 7 hari terakhir",
         "heroWeeklyUsageExplanation": "Panggilan fungsi plugin yang dicatat Cindy pada semua versi dalam 7 hari terakhir, termasuk panggilan otomatis dan yang gagal.",
+        "pendingUpdate": "Versi {{value}} telah diunduh. Agar tidak mengganggu pekerjaan, plugin akan diperbarui otomatis setelah selesai digunakan.",
         "heroInstalledVersion": "Versi terpasang",
         "heroListedVersion": "Versi terbit",
         "heroLatestUpdate": "Terakhir diperbarui",
@@ -20183,6 +20184,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Pakai teks asli",
     "rateLimited": "Permintaan suara terlalu sering. Coba lagi nanti.",
+    "localModelUnavailable": "Model pengenalan di perangkat ini tidak tersedia. Unduh lagi di pengaturan suara, atau matikan “Selalu kenali di komputer ini”.",
     "status": {
       "listening": "Input suara",
       "submitting": "Menyelesaikan",
@@ -26067,6 +26069,11 @@
     "noEvents": "Belum ada peristiwa. Buat tugas dan kirim pesan untuk melihat alirannya."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Tidak ada permintaan darimu yang mencakup langkah ini.",
+      "guestNoRequest": "Orang lain memulai ini, dan pesannya tidak menyebutkan apa yang harus dilakukan.",
+      "guestMemory": "Orang lain ingin membaca atau mengubah memori tersimpanmu."
+    },
     "toasts": {
       "googleConnected": "Google tersambung",
       "codexConnected": "Akun ChatGPT tersambung",

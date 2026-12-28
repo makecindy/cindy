@@ -216,7 +216,7 @@ test('the market commands read an admitted profile without ledger recovery or in
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
   const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
-  assert.equal(ipcKeys.length, 13);
+  assert.equal(ipcKeys.length, 14);
   assert.ok(ipcKeys.includes('plugin-market:organization-previews'));
   assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
@@ -229,6 +229,8 @@ test('the market commands read an admitted profile without ledger recovery or in
   };
   await fs.mkdir(runtime.root(), { recursive: true });
   const before = await inventory();
+  assert.deepEqual(await commands['plugin-market:pending-updates'](open().request), []);
+  assert.equal(sent.length, 0);
   const snapshot = await commands['plugin-market:snapshot'](open().request);
   assert.equal(snapshot.items[0]?.pluginId, id);
   assert.equal((await commands['plugin-market:query'](open().request, { counts: false })).items[0]?.pluginId, id);

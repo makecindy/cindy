@@ -126,6 +126,8 @@ export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'plugin-market:my-review', params: [target], result: object({ review: { ...own, nullable: true }, authorPreview: author }) },
   { ...read, channel: 'plugin-market:organization-previews', params: [array(id)],
     result: array(object({ pluginId: id, name: text, description: nullable, icon: optional(nullable) })) },
+  { ...read, channel: 'plugin-market:pending-updates', timeoutMs: 2_000, params: [],
+    result: array(object({ pluginId: text, releaseId: text, version: text })) },
   { ...write, channel: 'plugin-market:prepare-local-share', timeoutMs: 150_000,
     params: [instanceId, localShareId, shareOptions, localShareBinding, flag],
     result: oneOf(shareContent, object({ confirmationRequired: { ...flag, literal: true } })) },

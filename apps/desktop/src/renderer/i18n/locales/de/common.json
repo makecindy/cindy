@@ -11420,6 +11420,7 @@
         "heroUsage": "Nutzungen gesamt",
         "heroWeeklyUsage": "Aufrufe in 7 Tagen",
         "heroWeeklyUsageExplanation": "Von Cindy in den letzten 7 Tagen erfasste Funktionsaufrufe aller Versionen, einschließlich automatischer und fehlgeschlagener Aufrufe.",
+        "pendingUpdate": "Version {{value}} wurde heruntergeladen. Damit die aktuelle Nutzung nicht unterbrochen wird, aktualisiert sich das Plugin automatisch, sobald es nicht mehr verwendet wird.",
         "heroInstalledVersion": "Installierte Version",
         "heroListedVersion": "Veröffentlichte Version",
         "heroLatestUpdate": "Letzte Aktualisierung",
@@ -20238,6 +20239,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Originaltext Verwenden",
     "rateLimited": "Zu viele Sprachanfragen. Warte kurz und versuche es erneut.",
+    "localModelUnavailable": "Das Erkennungsmodell auf diesem Computer ist nicht verfügbar. Lade es in den Spracheinstellungen erneut herunter oder deaktiviere „Immer auf diesem Computer erkennen“.",
     "status": {
       "listening": "Spracheingabe",
       "submitting": "Wird abgeschlossen",
@@ -26144,6 +26146,11 @@
     "noEvents": "Noch keine Ereignisse. Erstelle eine Aufgabe und sende eine Nachricht, um den Stream zu sehen."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Für diesen Schritt liegt keine Anfrage von dir vor.",
+      "guestNoRequest": "Jemand anderes hat das gestartet, und in der Nachricht steht nicht, was zu tun ist.",
+      "guestMemory": "Jemand anderes möchte deine gespeicherten Erinnerungen lesen oder ändern."
+    },
     "toasts": {
       "googleConnected": "Google verbunden",
       "codexConnected": "ChatGPT-Konto verbunden",

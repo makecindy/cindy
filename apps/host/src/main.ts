@@ -2203,6 +2203,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       });
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
+    hasPendingFileConfirmation: id => fileConfirmation.hasPendingForGhost(id),
     invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
     pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts, pipeInteractions: interactions,
     deviceLink: () => deviceLink,
@@ -6331,7 +6332,10 @@ function initHostUsageRuntime(ownerScope: string): void {
       codexRateLimits: {
         readRateLimits: (providerId) => {
           if (!agentGraph) throw new Error('Agent runtime is unavailable');
-          return agentGraph.maker.readAgentAccountRateLimits('codex', providerId);
+          const read = () => agentGraph!.maker.readAgentAccountRateLimits('codex', providerId);
+          return providerId && providerId !== 'openai'
+            ? read()
+            : agentGraph.verifyCodexRecoveryWithAccountRpc(read);
         },
         consumeResetCredit: (params, providerId) => {
           if (!agentGraph) throw new Error('Agent runtime is unavailable');

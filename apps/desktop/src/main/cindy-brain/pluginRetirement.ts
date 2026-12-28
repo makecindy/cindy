@@ -216,6 +216,10 @@ export class PluginRetirement {
     }
   }
 
+  hasOperations(id: string): boolean {
+    return (this.runs.get(id)?.operations ?? 0) > 0;
+  }
+
   activeCount(): number {
     let count = 0;
     for (const run of this.runs.values()) {
