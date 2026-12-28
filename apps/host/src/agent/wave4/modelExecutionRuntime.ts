@@ -69,6 +69,7 @@ type ModelExecutionPorts = ExecutionOwnerPorts &
       prepare(assertWritable: () => void): Promise<{ finalize(): Promise<void>; cancel(): void } | undefined>;
       listBusyLocalSessionIds(): string[];
     } | null;
+    publishProviderChanged?: () => void;
     agentGraph: Pick<OwnerRefreshPorts, 'maker'>;
     runtimeSelection: Pick<OwnerRefreshPorts, 'fallback'>;
     readRecovery: NonNullable<OwnerRefreshPorts['readRecovery']>;
@@ -97,11 +98,6 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
   }
   const maker = ports.agentGraph.maker;
   const prepareCodexRediscovery = ports.prepareCodexRediscovery;
-  const oauth = createGenericOAuthService({ fetchImpl: hostOutbound.outboundFetch });
-  const { fetchProviderModels } = createProviderModelFetch({
-    ...oauth,
-    outboundFetch: hostOutbound.outboundFetch,
-  });
   const execution: OwnerRefreshPorts = {
     modelAccess: ports.modelAccess, modelGroups: ports.modelGroups, projection: ports.projection,
     readRecovery: ports.readRecovery, maker,
@@ -144,6 +140,13 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
       assertRefresh();
       const hostChange = ports.codexHostChange;
       let prepared: { finalize(): Promise<void>; cancel(): void } | undefined;
+      const outboundFetch: typeof fetch = (url, init) => {
+        assertRefresh();
+        const signal = init?.signal ? AbortSignal.any([scope.signal, init.signal]) : scope.signal;
+        return hostOutbound.outboundFetch(url, { ...init, redirect: 'error', signal }, () => assertRefresh());
+      };
+      const oauth = createGenericOAuthService({ fetchImpl: outboundFetch });
+      const { fetchProviderModels } = createProviderModelFetch({ ...oauth, outboundFetch });
       const refresh = createCustomProviderModelAutoRefresh({
         getCustomProvider: async (providerId) => {
           assertRefresh();
@@ -192,8 +195,9 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
         },
         finalizeCodexCustomProviderHostChange: async () => {
           const currentPrepared = prepared;
-          prepared = undefined;
-          await currentPrepared?.finalize();
+          if (!currentPrepared) return;
+          await currentPrepared.finalize();
+          if (prepared === currentPrepared) prepared = undefined;
         },
         cancelCodexCustomProviderHostChange: () => {
           const currentPrepared = prepared;
@@ -204,6 +208,7 @@ export function createModelExecutionRuntime(ports: ModelExecutionPorts) {
           assertRefresh();
           await ports.config.list({ migrate: false, assertWritable: () => assertRefresh() });
           current().published = true;
+          ports.publishProviderChanged?.();
         },
       });
       return refresh(id, () => scope.assertBeforeCommit());

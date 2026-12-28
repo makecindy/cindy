@@ -219,10 +219,14 @@ export function createCustomProviderModelAutoRefresh(
       applied = await deps.updateCustomProviderIfUnchanged(storageProviderId, config, next, {
         assertWritable: assertRefreshCurrent,
       });
-      if (applied && codexHostPrepared) {
-        if (!deps.finalizeCodexCustomProviderHostChange) throw new Error('local Codex Host reload is unavailable');
-        await deps.finalizeCodexCustomProviderHostChange();
-        codexHostPrepared = false;
+      if (applied) {
+        assertRefreshCurrent();
+        await deps.refreshCatalog();
+        if (codexHostPrepared) {
+          if (!deps.finalizeCodexCustomProviderHostChange) throw new Error('local Codex Host reload is unavailable');
+          await deps.finalizeCodexCustomProviderHostChange();
+          codexHostPrepared = false;
+        }
       }
     } catch (error) {
       if (codexHostPrepared) deps.cancelCodexCustomProviderHostChange?.();
@@ -232,9 +236,6 @@ export function createCustomProviderModelAutoRefresh(
       deps.cancelCodexCustomProviderHostChange?.();
       codexHostPrepared = false;
     }
-    if (!applied) return true;
-    assertCurrent();
-    await deps.refreshCatalog();
     return true;
   };
 }

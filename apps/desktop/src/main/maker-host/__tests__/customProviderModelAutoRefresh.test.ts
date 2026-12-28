@@ -281,23 +281,42 @@ describe('createCustomProviderModelAutoRefresh', () => {
     expect(deps.refreshCatalog).not.toHaveBeenCalled();
   });
 
-  it('refreshes idle Codex hosts when the signature changes and no session is busy', async () => {
-    const prepare = vi.fn(async () => undefined);
-    const finalize = vi.fn(async () => undefined);
+  it('refreshes idle Codex hosts after the catalog updates when the signature changes', async () => {
+    const order: string[] = [];
+    const prepare = vi.fn(async () => { order.push('prepare'); });
+    const finalize = vi.fn(async () => { order.push('finalize'); });
     const cancel = vi.fn();
+    const refreshCatalog = vi.fn(async () => { order.push('catalog'); });
     const { deps, refresh } = setup({
       codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
       listBusyLocalCodexSessionIds: () => [],
       prepareCodexCustomProviderHostChange: prepare,
       finalizeCodexCustomProviderHostChange: finalize,
       cancelCodexCustomProviderHostChange: cancel,
+      refreshCatalog,
     });
     await expect(refresh('magpie', () => undefined)).resolves.toBe(true);
     expect(prepare).toHaveBeenCalledOnce();
     expect(deps.updateCustomProviderIfUnchanged).toHaveBeenCalledOnce();
     expect(finalize).toHaveBeenCalledOnce();
     expect(cancel).not.toHaveBeenCalled();
-    expect(deps.refreshCatalog).toHaveBeenCalledOnce();
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+    expect(order).toEqual(['prepare', 'catalog', 'finalize']);
+  });
+
+  it('cancels the prepared Codex host change when finalization fails', async () => {
+    const prepare = vi.fn(async () => undefined);
+    const finalize = vi.fn(async () => { throw new Error('finalize failed'); });
+    const cancel = vi.fn();
+    const { refresh } = setup({
+      codexCustomProviderConfigSignature: (provider) => String(provider.runtimes.codex?.models.length ?? 0),
+      listBusyLocalCodexSessionIds: () => [],
+      prepareCodexCustomProviderHostChange: prepare,
+      finalizeCodexCustomProviderHostChange: finalize,
+      cancelCodexCustomProviderHostChange: cancel,
+    });
+    await expect(refresh('magpie', () => undefined)).rejects.toThrow('finalize failed');
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('cancels the prepared Codex host change when revalidation fails', async () => {
