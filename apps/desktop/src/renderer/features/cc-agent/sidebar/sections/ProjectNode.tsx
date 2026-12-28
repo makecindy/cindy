@@ -62,6 +62,7 @@ import {
 } from '@cindy/maker-shared/project-alias-sync';
 import { toggleProjectNotificationsMuted, useProjectInfo } from '../../hooks/useProjectInfo';
 import { projectHostKey } from '../ProjectSettingsDialog';
+import { resolveProjectBranchLabel, useProjectGitBranch } from '../useProjectGitBranch';
 
 const log = createLogger('ProjectNode');
 const PROJECT_MENU_ICON_CLASS = 'size-4 shrink-0 text-muted-foreground';
@@ -405,6 +406,9 @@ const ProjectHeader = memo(function ProjectHeader({
   const projectWritesBlocked = isDeviceLinkWriteBlocked(project);
   const projectInfo = useProjectInfo(project.deviceLinkDeviceId ?? null);
   const projectMuted = resolveProjectNotificationsMuted(projectInfo, projectHostKey(project));
+  const branchHead = useProjectGitBranch(project);
+  const detachedBranchLabel = t('ccAgent.gitContext.detached');
+  const branchLabel = resolveProjectBranchLabel(branchHead, detachedBranchLabel);
   const Chevron = isCollapsed ? ChevronRight : ChevronDown;
   const collapsedStatusTone =
     collapsedAttentionTone === 'error'
@@ -572,6 +576,18 @@ const ProjectHeader = memo(function ProjectHeader({
             >
               {remoteIdentity.displayLabel}
             </span>
+          ) : null}
+          {!isEditingName && branchLabel ? (
+            <Tip text={t('ccAgent.gitContext.branchTooltip', { branch: branchLabel })}>
+              <span
+                data-project-branch={branchLabel}
+                aria-label={t('ccAgent.gitContext.branchAria', { branch: branchLabel })}
+                className="inline-flex min-w-0 max-w-[45%] shrink items-center gap-1 text-11 text-[var(--cmd-palette-item-meta)]"
+              >
+                <GitBranch size={11} strokeWidth={1.7} aria-hidden="true" className="shrink-0" />
+                <span className="truncate">{branchLabel}</span>
+              </span>
+            </Tip>
           ) : null}
           {!isEditingName && projectMuted ? (
             <Tip text={t('projectSettings.muteNotificationsHint')}>
