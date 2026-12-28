@@ -4700,6 +4700,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let continuationCancellationGeneration: number | null = null;
     let stopTerminalEmittedGeneration: number | null = null;
     let rejectedStopGeneration: number | null = null;
+    let confirmedStopGeneration: number | null = null;
     let continuationCancellationRequiresQueryRebuild = false;
     let wakeContractReconcileTimer: NodeJS.Timeout | null = null;
     const clearWakeContractReconciliation = (): void => {
@@ -6948,6 +6949,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           turnState.interruptGeneration = turnState.generation;
         }
         const foregroundWasInFlight = turnInFlight;
+        const stopGeneration = turnState.generation;
+        const stopsRunningTurn = foregroundWasInFlight || awaitingContinuationAtUserStop?.state === 'awaiting';
         if (!sendInAcceptPhase) {
           clearPendingTools();
         }
@@ -7025,6 +7028,8 @@ export class ClaudeCodeAgent extends BaseAgent {
               setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS),
             ),
           ]);
+          confirmedStopGeneration = stopGeneration;
+          rejectedStopGeneration = null;
           const { fulfilledWakeIds } = await settleWakeStopRequests(stopRequests);
           if (lastExplicitSendGeneration === bashStopGeneration) clearPendingBashContinuations();
           const stoppedClaim = markWakeTasksStopped(fulfilledWakeIds, 'user_stop');
@@ -7101,7 +7106,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           } else {
             stopRetiringQueries.delete(abortingQuery);
             turnState.interruptRequested = false;
-            if (foregroundWasInFlight) rejectedStopGeneration = turnState.generation;
+            if (stopsRunningTurn && confirmedStopGeneration !== stopGeneration && !canceledBridgeQueries.has(abortingQuery)) {
+              rejectedStopGeneration = stopGeneration;
+            }
             if (!sendInAcceptPhase) turnInFlight = false;
             log.warn('abort threw', { error: String(e) });
           }

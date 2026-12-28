@@ -182,6 +182,7 @@ export function finishSessionTerminalEvent(
     isRemoteAuthRetry,
     isGatewayProxyTokenRecovery,
     groupLaneInputClientId,
+    stoppedTurnSettled,
   } = prepared;
   const { persistId, workerTerminalCapture, providerGroupHoldId } = delivery;
   const childTaskFailureKind =
@@ -268,7 +269,7 @@ export function finishSessionTerminalEvent(
     const workerTerminalFinalText = workerTerminalOutcome.finalText;
     const workerTerminalDiagnostic = workerTerminalOutcome.diagnostic;
     const groupTurnInterrupted = !isTerminalTurnErrorEvent(event) && isInterruptedTurnDone(event);
-    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder ? {
+    const groupTerminal: BotGroupLaneTerminal | null = deps.botGroupChatServiceHolder && !stoppedTurnSettled ? {
       sessionId: session.id,
       activeInputClientId: groupLaneInputClientId,
       outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',

@@ -2714,6 +2714,7 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     await expect(handle.abort()).resolves.toBeUndefined();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
+    expect(handle.wasStopRejected?.()).toBe(true);
     expect(fakeQuery.stopTask).toHaveBeenCalledTimes(1);
     expect(handle.beginTurnContinuationWait?.(continuationId)).toBe('awaiting');
     expect(handle.isTurnRunning?.()).toBe(true);
@@ -3571,6 +3572,20 @@ describe('completed Bash runtime retention', () => {
       await session.abort();
       expect(session.wasStopRejected()).toBe(false);
     } finally { stream.end(); await session.close(); }
+  });
+
+  it.each(['rejected first', 'confirmed first'])('treats overlapping Stops as accepted when one is confirmed (%s)', async order => {
+    const { handle, stream, fakeQuery } = await startSessionWithStream();
+    const attempts = [createDeferred<void>(), createDeferred<void>()];
+    fakeQuery.interrupt.mockImplementationOnce(() => attempts[0].promise).mockImplementationOnce(() => attempts[1].promise);
+    await handle.send({ type: 'user', content: 'first' });
+    const stops = [handle.abort(), handle.abort()];
+    const settle = [() => attempts[0].reject(new Error('control rejected')), () => attempts[1].resolve()];
+    const sequence = order === 'rejected first' ? [0, 1] : [1, 0];
+    for (const index of sequence) { settle[index](); await stops[index]; }
+    expect(handle.wasStopRejected?.()).toBe(false);
+    stream.end();
+    await handle.close();
   });
 
   it('delivers a completed result received with the interrupt receipt by the next tick', async () => {

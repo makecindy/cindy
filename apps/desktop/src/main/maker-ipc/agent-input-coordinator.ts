@@ -856,6 +856,7 @@ interface SessionInputState {
   sessionRunningRetryToken: symbol | null;
   staleLiveIdleSinceMs: number | null;
   fencedStaleTerminal: { instanceId: string; generation: number } | null;
+  settledStop: { instanceId: string; generation: number } | null;
   suppressedTerminalError: {
     instanceId: string;
     generation: number;
@@ -894,6 +895,7 @@ function createInitialInputState(
   generation = 0,
   clearBoundaryMs: number | null = null,
   fencedStaleTerminal: { instanceId: string; generation: number } | null = null,
+  settledStop: { instanceId: string; generation: number } | null = null,
 ): SessionInputState {
   return {
     lastUserActionAt: null,
@@ -951,6 +953,7 @@ function createInitialInputState(
     sessionRunningRetryToken: null,
     staleLiveIdleSinceMs: null,
     fencedStaleTerminal,
+    settledStop,
     suppressedTerminalError: null,
     credentialSwitchWait: null,
     credentialSwitchRetryTimer: null,
@@ -1962,7 +1965,7 @@ export class AgentInputCoordinator {
     }
     replacement?.check();
     const state = replacement
-      ? createInitialInputState(preGeneration + 1, preState.clearBoundaryMs, preState.fencedStaleTerminal)
+      ? createInitialInputState(preGeneration + 1, preState.clearBoundaryMs, preState.fencedStaleTerminal, preState.settledStop)
       : preState;
     if (this.getState(sessionId) !== preState || preState.generation !== preGeneration) {
       this.restoredQueueSessions.add(sessionId);
@@ -3846,9 +3849,10 @@ export class AgentInputCoordinator {
 
     const stoppedTurn = state.activeTurn;
     if (stoppedTurn) stoppedTurn.stopFailed = false;
+    let stopFailed = false;
     abortSession(sessionId)
       .catch((err) => {
-        if (stoppedTurn) stoppedTurn.stopFailed = true;
+        stopFailed = true;
         log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
       })
       .finally(() => {
@@ -3874,6 +3878,7 @@ export class AgentInputCoordinator {
           });
           return;
         }
+        if (stoppedTurn) stoppedTurn.stopFailed = stopFailed;
         this.reconcileAbortBoundary(
           sessionId,
           state,
@@ -5367,7 +5372,7 @@ export class AgentInputCoordinator {
     this.restoredQueueSessions.add(sessionId);
     this.states.set(
       sessionId,
-      createInitialInputState(prev.generation + 1, clearBoundaryMs, prev.fencedStaleTerminal),
+      createInitialInputState(prev.generation + 1, clearBoundaryMs, prev.fencedStaleTerminal, prev.settledStop),
     );
     this.emit(sessionId);
     return this.getProjection(sessionId);
@@ -5378,6 +5383,13 @@ export class AgentInputCoordinator {
     meta?: { sessionTurnGeneration?: number; sessionInstanceId?: string },
   ): boolean {
     return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.fencedStaleTerminal ?? null, meta);
+  }
+
+  isSettledStoppedTurn(
+    sessionId: string,
+    meta: { sessionTurnGeneration?: number; sessionInstanceId?: string },
+  ): boolean {
+    return isMatchingFencedStaleTerminal(this.states.get(sessionId)?.settledStop, meta);
   }
 
   noteSuppressedTerminalError(
@@ -9563,7 +9575,13 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.getState(sessionId);
     if (opts?.clearActiveTurn) {
-      if (state.activeTurn?.stoppedByUser && !state.activeTurn.stopFailed) this.deps.onStoppedTurnRelease?.(sessionId);
+      const stopped = state.activeTurn;
+      if (stopped?.stoppedByUser && !stopped.stopFailed) {
+        this.deps.onStoppedTurnRelease?.(sessionId);
+        if (stopped.vendorTurnGeneration !== null && stopped.dispatchedInstanceId) {
+          state.settledStop = { instanceId: stopped.dispatchedInstanceId, generation: stopped.vendorTurnGeneration };
+        }
+      }
       state.activeTurn = null;
     }
     if (!state.queueAbortPending && !opts?.clearActiveTurn) return;

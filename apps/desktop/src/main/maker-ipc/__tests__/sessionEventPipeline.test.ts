@@ -5596,11 +5596,12 @@ describe('Bot adapters in the shared event pipeline', () => {
         const provider = createAsyncQueue<AgentEvent>();
         let running = false;
         let stopRejected = false;
-        let onAbort = () => {};
+        let onAbort: () => void | Promise<void> = () => {};
+        let beforeDispatch = Promise.resolve();
         const { h, receipts, groupService, terminals } = groupHarness(inputs, {
           id: 'provider', agentKind, model: 'fixture',
           async send() { running = true; },
-          async abort() { onAbort(); },
+          async abort() { await onAbort(); },
           wasStopRejected: () => stopRejected,
           isTurnRunning: () => running, setInteractionResolver() {},
           events: () => provider, async close() { provider.end(); },
@@ -5619,7 +5620,7 @@ describe('Bot adapters in the shared event pipeline', () => {
           },
           steerToAgent: vi.fn(), abortSession: () => confirmSessionStop(h.session, () => h.session.abort()), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
           emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
-          getAgentKind: () => agentKind, getSdkSessionId: async () => 'native',
+          getAgentKind: () => agentKind, getSdkSessionId: async () => { await beforeDispatch; return 'native'; },
           getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
           reconcileTurnIdle: () => !h.session.isTurnRunning(),
           onStoppedTurnRelease: sessionId => {
@@ -5628,14 +5629,14 @@ describe('Bot adapters in the shared event pipeline', () => {
         });
         const deps = { ...h.dependencies, agentInputCoordinatorHolder: coordinator };
         const unwire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
-        const enqueue = async (clientId: string) => {
+        const enqueue = async (clientId: string, held = false) => {
           coordinator.enqueue(h.session.id, {
             clientId, text: 'question', persistedContent: 'question', model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
             createOpts: { agentKind, model: 'fixture', workingDir: '/unused' },
             chatMessage: { clientId, role: 'user', content: 'question', createdAt: '2026-12-04T00:00:00Z' },
           });
           await vi.waitFor(() => expect(coordinator.getActiveInputClientId(h.session.id)).toBe(clientId));
-          await vi.waitFor(() => expect(h.session.isTurnRunning()).toBe(true));
+          if (!held) await vi.waitFor(() => expect(h.session.isTurnRunning()).toBe(true));
           await microtasks();
         };
         await enqueue(inputs[0]);
@@ -5644,7 +5645,13 @@ describe('Bot adapters in the shared event pipeline', () => {
         return {
           receipts, terminals, enqueue,
           finish: async (value: AgentEvent) => { running = false; provider.push({ ...value }); await microtasks(); },
-          stop: async (abort: () => void = () => {}) => {
+          enqueueHeld: async (clientId: string) => {
+            let release = () => {};
+            beforeDispatch = new Promise(resolve => { release = resolve; });
+            await enqueue(clientId, true);
+            return async () => { release(); await vi.waitFor(() => expect(h.session.isTurnRunning()).toBe(true)); await microtasks(); };
+          },
+          stop: async (abort: () => void | Promise<void> = () => {}) => {
             onAbort = abort;
             coordinator.stop(h.session.id, { keepQueue: true, pauseQueue: true });
             await microtasks();
@@ -5664,6 +5671,38 @@ describe('Bot adapters in the shared event pipeline', () => {
         await turn.stop(turn.goIdle);
         expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
         await turn.finish(claudeAborted);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        expect(turn.terminals).toHaveLength(1);
+        await turn.dispose();
+      });
+
+      it('leaves the next turn alone when the stopped turn ends before it is dispatched', async () => {
+        const turn = await stoppableTurn('claude-code', ['first-input', 'next-input']);
+        await turn.stop(turn.goIdle);
+        const dispatch = await turn.enqueueHeld('next-input');
+        turn.pushLate(claudeAborted);
+        await microtasks();
+        expect(turn.terminals.map(terminal => terminal.activeInputClientId)).toEqual(['first-input']);
+        expect(turn.activeInput()).toBe('next-input');
+        await dispatch();
+        await turn.finish(claudeCompleted);
+        expect(turn.receipts).toEqual([
+          { input: 'first-input', action: 'cancel' },
+          { input: 'next-input', action: 'complete', text: 'Second reply' },
+        ]);
+        await turn.dispose();
+      });
+
+      it('cancels when an overlapping stop succeeds after an earlier one was rejected', async () => {
+        const turn = await stoppableTurn('claude-code');
+        const attempts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+        await turn.stop(() => attempts[0].promise);
+        await turn.stop(() => attempts[1].promise);
+        turn.goIdle();
+        attempts[1].resolve();
+        attempts[0].reject(new Error('rejected'));
+        await microtasks();
+        await vi.advanceTimersByTimeAsync(0);
         expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
         await turn.dispose();
       });
