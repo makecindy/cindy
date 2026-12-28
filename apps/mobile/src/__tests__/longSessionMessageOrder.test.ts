@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { compareCreatedAt, compareMessageOrder, messageFitsOrderedList, messagesAreOrdered, orderMessages } from '../session/messagePaging';
+import { compareCreatedAt, compareMessageOrder, messageFitsOrderedList, messagesAreOrdered, orderMessages, tailOrderKeepsListOrdered } from '../session/messagePaging';
 import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import type { RemoteMessage } from '../session/types';
@@ -47,6 +47,99 @@ function orderingWorkForStep(loaded: number): { comparisons: number; fullSorts: 
     sort.mockRestore();
   }
 }
+
+function streamText(text: string) {
+  remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId: SESSION, persistId: 'live',
+    event: { type: 'text', data: { text, isFinal: false, isFullText: true } } });
+}
+
+function countingTimeReads(rows: RemoteMessage[]): { rows: RemoteMessage[]; reads: () => number } {
+  let reads = 0;
+  const counted = rows.map((message) => {
+    const { createdAt } = message;
+    return Object.defineProperty({ ...message }, 'createdAt', { enumerable: true, get: () => { reads += 1; return createdAt; } });
+  });
+  return { rows: counted, reads: () => reads };
+}
+
+const TIME_SHAPES = { 'UTC milliseconds': at, 'time zone offset': (seconds: number) => at(seconds).replace('Z', '+00:00') };
+const LOADED_LISTS = {
+  'cannot be confirmed as ordered': (loaded: number, time: (seconds: number) => string) => [
+    ...history(loaded).map((message, index) => ({ ...message, createdAt: time(index) })),
+    row('answer', 'assistant', 0, { createdAt: time(loaded), rowid: 5 }),
+    row('gap', 'assistant', 0, { createdAt: time(loaded) }),
+    row('question', 'user', 0, { createdAt: time(loaded), rowid: 4 }),
+  ],
+  'shares one time without rowids': (loaded: number, time: (seconds: number) => string) =>
+    history(loaded).map((message) => ({ ...message, createdAt: time(0) })),
+};
+
+function orderingWorkAfterWarmup(loaded: number, list: keyof typeof LOADED_LISTS, shape: keyof typeof TIME_SHAPES,
+  warmUp: () => void, write: (index: number) => void) {
+  remoteSessionStore.clear();
+  remoteSessionStore.enterSessionMessageDetail(SESSION);
+  const time = TIME_SHAPES[shape];
+  const counted = countingTimeReads(LOADED_LISTS[list](loaded, time));
+  remoteSessionStore.setMessages(SESSION, counted.rows.slice(0, -1));
+  created(counted.rows.at(-1)!);
+  created(row('warmup', 'tool_use', 0, { createdAt: counted.rows.at(-1)!.createdAt, toolUseId: 'warmup', content: { toolUseId: 'warmup', toolName: 'Bash', input: {} } }));
+  warmUp();
+  const before = counted.reads();
+  const compare = vi.spyOn(String.prototype, 'localeCompare');
+  try {
+    for (let index = 0; index < 40; index += 1) write(index);
+    return { reads: counted.reads() - before, comparisons: compare.mock.calls.length };
+  } finally {
+    compare.mockRestore();
+  }
+}
+
+describe.each(Object.keys(LOADED_LISTS) as Array<keyof typeof LOADED_LISTS>)('a loaded list that %s', (list) => {
+  beforeEach(() => remoteSessionStore.clear());
+  afterEach(() => remoteSessionStore.clear());
+
+  it.each(Object.keys(TIME_SHAPES) as Array<keyof typeof TIME_SHAPES>)('does not check the history again for each streamed update (%s)', (shape) => {
+    const start = () => { streamText('start'); streamText('second'); };
+    const stream = (index: number) => streamText(`text ${index}`);
+    const short = orderingWorkAfterWarmup(100, list, shape, start, stream);
+    const long = orderingWorkAfterWarmup(3_000, list, shape, start, stream);
+    expect(remoteSessionStore.getMessages(SESSION).find((message) => message.id === 'live')?.content).toBe('text 39');
+    expect(long).toEqual(short);
+  });
+
+  it.each(Object.keys(TIME_SHAPES) as Array<keyof typeof TIME_SHAPES>)('does not check the history again for each appended message (%s)', (shape) => {
+    const time = TIME_SHAPES[shape];
+    const append = (withRowid: boolean) => (index: number) => created(row(`next-${index}`, 'user', 0, {
+      createdAt: list === 'shares one time without rowids' ? time(0) : time(5_000 + index), ...(withRowid ? { rowid: 100 + index } : {}) }));
+    for (const withRowid of [false, true]) {
+      const start = () => append(false)(-1);
+      const short = orderingWorkAfterWarmup(100, list, shape, start, append(withRowid));
+      const long = orderingWorkAfterWarmup(3_000, list, shape, start, append(withRowid));
+      expect(ids().slice(-2)).toEqual(['next-38', 'next-39']);
+      expect(long).toEqual(short);
+    }
+  });
+});
+
+describe('a pushed message without a time', () => {
+  beforeEach(() => {
+    remoteSessionStore.clear();
+    remoteSessionStore.enterSessionMessageDetail(SESSION);
+  });
+  afterEach(() => remoteSessionStore.clear());
+
+  it.each([undefined, null])('is appended after a loaded message (%s)', (createdAt) => {
+    remoteSessionStore.setMessages(SESSION, [row('loaded', 'user', 1)]);
+    created(row('untimed', 'assistant', 0, { createdAt: createdAt as unknown as string }));
+    expect(ids()).toEqual(['loaded', 'untimed']);
+  });
+
+  it.each([undefined, null])('does not stop a later tool row (%s)', (createdAt) => {
+    remoteSessionStore.setMessages(SESSION, [row('untimed', 'assistant', 0, { createdAt: createdAt as unknown as string })]);
+    created(toolUse('use', 1, 'tool'));
+    expect(ids()).toEqual(['use', 'untimed']);
+  });
+});
 
 describe('new rows in a conversation that stays open', () => {
   beforeEach(() => remoteSessionStore.clear());
@@ -122,26 +215,27 @@ describe('new rows in a conversation that stays open', () => {
       ]);
       created(row('answer', 'assistant', 10, { rowid: 5, content: 'updated' }));
       created(row('question', 'user', 10, { rowid: 4 }));
+      beforeArrival = [...remoteSessionStore.getMessages(SESSION)];
     });
 
-    const sortsWholeListFor = (message: RemoteMessage) => {
-      const sort = vi.spyOn(Array.prototype, 'sort');
-      try {
-        created(message);
-        return sort.mock.contexts.some((list) => (list as unknown[]).length === 7
-          && (list as RemoteMessage[]).some((item) => item.id === 'question'));
-      } finally {
-        sort.mockRestore();
-      }
-    };
+    let beforeArrival: RemoteMessage[] = [];
+    const sortedLikeBefore = (list: RemoteMessage[]) => [...list].sort(compareMessageOrder).map((message) => message.id);
+    const withoutLive = () => ids().filter((id) => id !== 'live');
 
-    it('sorts the whole list when a tool row arrives', () => {
-      expect(sortsWholeListFor(toolUse('use', 12, 'tool'))).toBe(true);
+    it('puts the rows with rowids in order when a tool row arrives', () => {
+      created(toolUse('use', 12, 'tool'));
+      expect(ids()).toHaveLength(7);
+      expect(withoutLive().slice(0, 3)).toEqual(['old-0', 'old-1', 'old-2']);
+      expect(ids().at(-1)).toBe('use');
+      expect(ids()).toEqual(sortedLikeBefore([...beforeArrival, toolUse('use', 12, 'tool')]));
     });
 
-    it('sorts the whole list when a reply is updated in place', () => {
-      created(row('reply', 'assistant', 11, { rowid: 6 }));
-      expect(sortsWholeListFor(row('reply', 'assistant', 11, { rowid: 6, content: 'updated' }))).toBe(true);
+    it('puts the rows with rowids in order when a reply is updated in place', () => {
+      const reply = row('reply', 'assistant', 11, { rowid: 6 });
+      created(reply);
+      created({ ...reply, content: 'updated' });
+      expect(ids().at(-1)).toBe('reply');
+      expect(ids()).toEqual(sortedLikeBefore([...beforeArrival, reply]));
     });
   });
 
@@ -173,12 +267,26 @@ describe('message ordering helpers', () => {
     for (const list of lists) {
       const rows = list.map(({ second, rowid }, index) => row(`${index}`, 'assistant', second, { rowid }));
       expect(messagesAreOrdered(rows)).toBe(noPairReversed(rows));
+      const [last, before] = [rows.at(-1), rows.slice(0, -1)];
+      if (last && before.length > 0 && noPairReversed(before)
+        && tailOrderKeepsListOrdered(compareMessageOrder(before.at(-1)!, last), last)) {
+        expect(noPairReversed(rows)).toBe(true);
+      }
       rows.forEach((message, index) => {
         const others = rows.filter((item) => item !== message);
         if (!noPairReversed(others)) return;
         expect(messageFitsOrderedList(rows, index, message)).toBe(noPairReversed(rows));
       });
     }
+  });
+
+  it('never confirms the order of a list with a missing time', () => {
+    const untimed = row('untimed', 'assistant', 0, { createdAt: undefined as unknown as string });
+    const loaded = [row('loaded', 'user', 1)];
+    for (const list of [[untimed], [...loaded, untimed], [untimed, ...loaded]]) expect(messagesAreOrdered(list)).toBe(false);
+    expect(messageFitsOrderedList(loaded, 1, untimed)).toBe(false);
+    expect(messageFitsOrderedList([], 0, untimed)).toBe(false);
+    expect(tailOrderKeepsListOrdered(-1, untimed)).toBe(false);
   });
 
   it('orders malformed times consistently', () => {

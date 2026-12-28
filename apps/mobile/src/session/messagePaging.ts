@@ -411,8 +411,8 @@ export async function collectCompleteIncrementalMessages(
 
 const UTC_MILLISECOND_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-function isUtcMillisecondTimestamp(value: string): boolean {
-  return value.length === 24 && UTC_MILLISECOND_TIMESTAMP.test(value);
+function isUtcMillisecondTimestamp(value: unknown): boolean {
+  return typeof value === 'string' && value.length === 24 && UTC_MILLISECOND_TIMESTAMP.test(value);
 }
 
 export function compareCreatedAt(a: string, b: string): number {
@@ -421,14 +421,19 @@ export function compareCreatedAt(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+function hasFiniteRowid(message: RemoteMessage): message is RemoteMessage & { rowid: number } {
+  return typeof message.rowid === 'number' && Number.isFinite(message.rowid);
+}
+
 export function messagesAreOrdered(list: readonly RemoteMessage[]): boolean {
   let sameTimeRowid: number | undefined;
   for (let index = 0; index < list.length; index += 1) {
     const row = list[index]!;
+    if (typeof row.createdAt !== 'string') return false;
     const byTime = index === 0 ? 0 : compareCreatedAt(list[index - 1]!.createdAt, row.createdAt);
     if (byTime > 0) return false;
     if (byTime < 0) sameTimeRowid = undefined;
-    if (typeof row.rowid !== 'number' || !Number.isFinite(row.rowid)) continue;
+    if (!hasFiniteRowid(row)) continue;
     if (sameTimeRowid !== undefined && row.rowid < sameTimeRowid) return false;
     sameTimeRowid = row.rowid;
   }
@@ -445,6 +450,7 @@ export function messageFitsOrderedList(
   index: number,
   message: RemoteMessage,
 ): boolean {
+  if (typeof message.createdAt !== 'string') return false;
   for (let before = index - 1; before >= 0; before -= 1) {
     const order = compareMessageOrder(orderedList[before]!, message);
     if (order > 0) return false;
@@ -456,6 +462,11 @@ export function messageFitsOrderedList(
     if (order < 0) break;
   }
   return true;
+}
+
+export function tailOrderKeepsListOrdered(tailOrder: number, message: RemoteMessage): boolean {
+  return typeof message.createdAt === 'string'
+    && (tailOrder < 0 || (tailOrder === 0 && !hasFiniteRowid(message)));
 }
 
 export function compareMessageOrder(a: RemoteMessage, b: RemoteMessage): number {

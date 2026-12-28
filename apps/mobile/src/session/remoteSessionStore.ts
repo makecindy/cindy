@@ -111,7 +111,7 @@ import { contentToPreview } from '@/utils/contentPreview';
 import type { MobileSystemCardType } from '@/session/systemCard';
 import type { InputProjection, QueueProjectionSource, PendingInteraction, RemoteMessage, RemoteSession } from '@/session/types';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
-import { clampLiveRowCreatedAt, compareCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE, messagesAreOrdered, orderMessages, messageFitsOrderedList } from '@/session/messagePaging';
+import { clampLiveRowCreatedAt, compareCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE, messagesAreOrdered, orderMessages, messageFitsOrderedList, tailOrderKeepsListOrdered } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
@@ -2820,6 +2820,36 @@ function isOrderedMessageList(list: readonly RemoteMessage[]): boolean {
   return true;
 }
 
+type MessageWriteOrder = 'sort' | 'keep' | 'keep-confirmed';
+
+function messageAppendOrder(base: readonly RemoteMessage[], message: RemoteMessage): MessageWriteOrder {
+  if (message.role === 'tool_use' || message.role === 'tool_result') {
+    return isOrderedMessageList(base) && messageFitsOrderedList(base, base.length, message) ? 'keep-confirmed' : 'sort';
+  }
+  if (base.length === 0) return 'keep';
+  const tailOrder = compareMessageOrder(base[base.length - 1], message);
+  if (tailOrder > 0) return 'sort';
+  return orderedMessageLists.has(base) && tailOrderKeepsListOrdered(tailOrder, message) ? 'keep-confirmed' : 'keep';
+}
+
+function messageReplacementOrder(
+  base: readonly RemoteMessage[],
+  index: number,
+  replacement: RemoteMessage,
+  preserveOrder: boolean,
+): MessageWriteOrder {
+  const replaced = base[index];
+  if (preserveOrder) {
+    return orderedMessageLists.has(base)
+      && replaced.createdAt === replacement.createdAt
+      && replaced.rowid === replacement.rowid ? 'keep-confirmed' : 'keep';
+  }
+  return replaced.role === 'assistant'
+    && replacement.role === 'assistant'
+    && isOrderedMessageList(base)
+    && messageFitsOrderedList(base, index, replacement) ? 'keep-confirmed' : 'sort';
+}
+
 function normalizeMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
   return projectLargeSettledToolInputs(orderMessages(list));
 }
@@ -3625,16 +3655,10 @@ function upsertMessage(
   }
   if (index < 0) {
     const base = clearOptimisticAsyncAnswerForReply(existing, message) ?? existing;
-    const followsTail = base.length === 0 || compareMessageOrder(base[base.length - 1], message) <= 0;
-    const isToolRow = message.role === 'tool_use' || message.role === 'tool_result';
-    const appendKeepsOrder = followsTail
-      && (isToolRow ? isOrderedMessageList(base) : orderedMessageLists.has(base))
-      && messageFitsOrderedList(base, base.length, message);
-    const appended = appendKeepsOrder || (followsTail && !isToolRow)
-      ? appendWithSettledToolInputs(base, message)
-      : null;
+    const order = messageAppendOrder(base, message);
+    const appended = order === 'sort' ? null : appendWithSettledToolInputs(base, message);
     const committed = appended?.messages ?? normalizeMessages([...base, message]);
-    if (appendKeepsOrder) orderedMessageLists.add(committed);
+    if (order === 'keep-confirmed') orderedMessageLists.add(committed);
     if (appended && !appended.projected && base.length > 0) {
       inheritMessageListBudgetStatsOnAppend(base, committed, message);
     }
@@ -3677,12 +3701,10 @@ function upsertMessage(
   const base = clearOptimisticAsyncAnswerForReply(existing, replacement) ?? existing;
   const next = base.slice();
   next[index] = replacement;
-  const replacesReply = replacement.role === 'assistant' && existing[index].role === 'assistant';
-  const replacementKeepsOrder = (replacesReply ? isOrderedMessageList(base) : orderedMessageLists.has(base))
-    && messageFitsOrderedList(base, index, replacement);
-  const keepsOrder = options.preserveOrderOnReplace === true || (replacesReply && replacementKeepsOrder);
+  const order = messageReplacementOrder(base, index, replacement, options.preserveOrderOnReplace === true);
+  const keepsOrder = order !== 'sort';
   const committed = keepsOrder ? next : normalizeMessages(next);
-  if (keepsOrder && replacementKeepsOrder) orderedMessageLists.add(committed);
+  if (order === 'keep-confirmed') orderedMessageLists.add(committed);
   if (options.preserveStructureOnReplace) inheritMessageStructure(existing, committed, index);
   if (keepsOrder) {
     inheritMessageIdentityIndex(existing, committed, index);
