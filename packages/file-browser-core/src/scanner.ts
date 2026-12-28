@@ -626,6 +626,15 @@ async function aclCommand(command: AclCommand, args: string[]): Promise<string |
   }
 }
 
+const ACL_PERMISSIONS = '[r-][w-][x-]';
+const BASE_ACCESS_ACL = new RegExp(
+  `^user::${ACL_PERMISSIONS}\\ngroup::${ACL_PERMISSIONS}\\nother::${ACL_PERMISSIONS}$`,
+);
+const EXTENDED_ACCESS_ACL = new RegExp(
+  `^user::${ACL_PERMISSIONS}(?:\\nuser:\\d+:${ACL_PERMISSIONS})*\\ngroup::${ACL_PERMISSIONS}`
+  + `(?:\\ngroup:\\d+:${ACL_PERMISSIONS})*\\nmask::${ACL_PERMISSIONS}\\nother::${ACL_PERMISSIONS}$`,
+);
+
 async function readAccessAcl(file: string): Promise<string | undefined> {
   const acl = await aclCommand('getfacl', ['-acnE', file]);
   if (acl === undefined) {
@@ -633,8 +642,9 @@ async function readAccessAcl(file: string): Promise<string | undefined> {
     if (listing !== undefined && !/^-.{9}[. ]/.test(listing)) throw aclError('ls', 'ACL_MARKER');
     return undefined;
   }
-  if (/^mask::/m.test(acl)) return acl;
-  if (acl.split('\n').length !== 3) throw aclError('getfacl', 'INVALID_OUTPUT');
+  if (BASE_ACCESS_ACL.test(acl)) return undefined;
+  if (EXTENDED_ACCESS_ACL.test(acl)) return acl;
+  throw aclError('getfacl', 'INVALID_OUTPUT');
 }
 
 async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,

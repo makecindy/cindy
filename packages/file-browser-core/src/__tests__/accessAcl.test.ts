@@ -190,3 +190,40 @@ it.runIf(process.platform !== 'win32')('throttles ACL detection and verification
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it.runIf(process.platform !== 'win32')('rejects truncated getfacl output instead of treating it as base permissions', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'acl-')));
+  const file = path.join(root, 'shared.txt');
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const warn = vi.fn();
+  const noop = () => {};
+  const logger = { debug: noop, info: noop, warn: noop, error: noop };
+  setFileBrowserCoreLoggerFactory(() => ({ ...logger, warn }));
+  try {
+    await fs.writeFile(file, 'old');
+    await fs.chmod(file, 0o660);
+    const before = await fs.stat(file, { bigint: true });
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    const exec = vi.spyOn(childProcess, 'execFile');
+    for (const output of [`user::rw-\nuser:${named}:rw-\ngroup::---`, `user::rw-\nuser:${named}:rw-\ngroup::---\nmask::rw-`]) {
+      exec.mockReset();
+      exec.mockImplementation(((_bin: string, _args: string[], callback: (error: null, stdout: string) => void) => {
+        callback(null, output);
+      }) as never);
+      await expect(writeFile(root, 'shared.txt', 'new', 'shared.txt', undefined, { preserveAccessAcl: true }))
+        .rejects.toMatchObject({ aclFailureLogged: true, message: 'FILE_ACCESS_ACL: cannot preserve file permissions' });
+      expect(exec.mock.calls.map(([bin]) => bin)).toEqual(['/usr/bin/getfacl']);
+    }
+    expect(warn.mock.calls).toEqual([['ACL helper failed', { command: 'getfacl', code: 'INVALID_OUTPUT' }]]);
+    const after = await fs.stat(file, { bigint: true });
+    expect(after.ino).toBe(before.ino);
+    expect([after.uid, after.gid, Number(after.mode) & 0o777]).toEqual([before.uid, before.gid, 0o660]);
+    expect(await fs.readFile(file, 'utf8')).toBe('old');
+    expect(await fs.readdir(root)).toEqual(['shared.txt']);
+  } finally {
+    setFileBrowserCoreLoggerFactory(() => logger);
+    vi.restoreAllMocks();
+    Object.defineProperty(process, 'platform', platform);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
