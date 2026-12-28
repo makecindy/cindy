@@ -196,8 +196,8 @@ function v8HeapRatio(snapshot: V8PressureSnapshot, enterRatio: number): number |
   const { v8HeapUsedBytes, v8HeapRetainedBytes, v8HeapLimitBytes } = snapshot;
   if (v8HeapUsedBytes === undefined || v8HeapLimitBytes === undefined || v8HeapLimitBytes <= 0) return undefined;
   const usedRatio = v8HeapUsedBytes / v8HeapLimitBytes;
-  const usedRatioImplyingRetainedAtEnter = (1 + enterRatio) / 2;
-  if (v8HeapRetainedBytes === undefined || usedRatio >= usedRatioImplyingRetainedAtEnter) return usedRatio;
+  const usedRatioTooHighToTrustRetained = (1 + enterRatio) / 2;
+  if (v8HeapRetainedBytes === undefined || usedRatio >= usedRatioTooHighToTrustRetained) return usedRatio;
   return Math.min(usedRatio, v8HeapRetainedBytes / v8HeapLimitBytes);
 }
 
