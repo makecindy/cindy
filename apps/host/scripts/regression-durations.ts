@@ -4,7 +4,7 @@ import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, serialOn, shardFileMarker } from './host-shard-plan.ts';
+import { type HostPlatform, hostPlatforms, hostTestWorkers, planHostShards, predictedWall, serialOn, shardFileMarker, stepMsOn, weightOf } from './host-shard-plan.ts';
 
 type LocalFile = { file: string; wallMs: number; code: number | null; tests: { name: string; ms: number }[] };
 type CiJob = { os: string; shard: number; count: number; batchMs: number[]; tests: { name: string; ms: number }[]; files?: string[] };
@@ -249,7 +249,7 @@ function build(localPath: string, ciPaths: string[], out: string) {
       const seen = coverage.get(platform)!;
       return `${platform} ${(100 * seen.matched / seen.total).toFixed(1)}%`;
     }).join(', ')}.`,
-    '# New files use a 1000ms estimate.',
+    '# New files use the median of their platform\'s column.',
   ];
   writeFileSync(out, [...header, ...rows].join('\n') + '\n');
   console.log(header.join('\n'));
@@ -271,11 +271,10 @@ function plan(tsv: string, spec: string, ciPaths: string[]) {
   const minutes = (ms: number) => `${(ms / 60000).toFixed(1)}m`;
   console.log(`files ${files.length}, without a weight ${files.filter(file => !table.has(file)).length}`);
   for (const { platform, count } of shardCounts(spec)) {
-    const weights = column(table, platform);
-    const weight = (file: string) => weights.get(file) ?? 1000;
+    const weight = weightOf(column(table, platform));
     const shards = planHostShards(files, weight, count, platform, startupMutex);
     const rows = shards.map((shard, index) => `  ${index + 1}/${count}\tfiles ${shard.files.length}\tsum ${minutes(shard.ms)}\t` +
-      `wall ${minutes(predictedWall(shard.files, weight, platform, serialOn(platform, startupMutex)))}`);
+      `wall ${minutes(predictedWall(shard.files, weight, platform, serialOn(platform, startupMutex)) + stepMsOn(platform, index + 1))}`);
     console.log(`${platform}, ${count} shards, ${hostTestWorkers[platform]} test workers\n${rows.join('\n')}`);
   }
   for (const run of ciPaths.map(path => JSON.parse(readFileSync(path, 'utf8')) as CiRun)) {
@@ -283,8 +282,7 @@ function plan(tsv: string, spec: string, ciPaths: string[]) {
     const jobs = [...run.jobs].sort((a, b) => a.os.localeCompare(b.os) || a.shard - b.shard);
     for (const job of jobs) {
       const platform = platformOf(job.os);
-      const weights = column(table, platform);
-      const predicted = predictedWall(shards.members(job), file => weights.get(file) ?? 1000, platform, serialOn(platform, shards.startupMutex));
+      const predicted = predictedWall(shards.members(job), weightOf(column(table, platform)), platform, serialOn(platform, shards.startupMutex));
       const actual = job.batchMs.reduce((sum, ms) => sum + ms, 0);
       console.log(`run ${run.run} ${job.os} ${job.shard}/${job.count}: actual ${minutes(actual)}, new table predicts ${minutes(predicted)}`);
     }

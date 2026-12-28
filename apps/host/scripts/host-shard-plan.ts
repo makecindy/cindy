@@ -1,3 +1,5 @@
+import { hostShardSteps } from './host-shard-steps.ts';
+
 export type HostPlatform = 'ubuntu' | 'macos' | 'windows';
 
 export const hostPlatforms: HostPlatform[] = ['ubuntu', 'macos', 'windows'];
@@ -16,6 +18,16 @@ export function serialOn(platform: HostPlatform, startupMutex: ReadonlySet<strin
   return (file: string) => platform === 'windows' && (startupMutex.has(file) || windowsLiveTermination.includes(file));
 }
 
+export function stepMsOn(platform: HostPlatform, shard: number) {
+  return hostShardSteps.reduce((sum, step) => sum + (step.shard === shard ? step.ms[platform] ?? 0 : 0), 0);
+}
+
+export function weightOf(measured: ReadonlyMap<string, number>) {
+  const sorted = [...measured.values()].sort((a, b) => a - b);
+  const typical = sorted[sorted.length >> 1] ?? 1000;
+  return (file: string) => measured.get(file) ?? typical;
+}
+
 function wallInRunOrder(sortedFiles: string[], weight: (file: string) => number, platform: HostPlatform) {
   const lanes = Array.from({ length: hostTestWorkers[platform] }, () => 0);
   for (const file of sortedFiles) lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
@@ -29,7 +41,7 @@ function insertSorted(files: string[], file: string) {
 
 export function planHostShards(files: string[], weight: (file: string) => number, count: number, platform: HostPlatform, startupMutex: ReadonlySet<string>) {
   const serial = serialOn(platform, startupMutex);
-  const shards = Array.from({ length: count }, () => ({ files: [] as string[], ms: 0, parallel: [] as string[], serialMs: 0 }));
+  const shards = Array.from({ length: count }, (_, index) => ({ files: [] as string[], ms: 0, parallel: [] as string[], serialMs: stepMsOn(platform, index + 1) }));
   for (const file of [...files].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0))) {
     const ms = weight(file);
     const apart = heavyReview.test(file) ? shards.filter(shard => !shard.files.some(other => heavyReview.test(other))) : shards;

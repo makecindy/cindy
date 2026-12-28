@@ -12,6 +12,7 @@ import { tsImport } from 'tsx/esm/api';
 import { HOST_SHARD_COUNTS } from '../ci-changes.mjs';
 
 const { HOST_PACKAGE_PR_INPUTS } = await tsImport('../../apps/host/scripts/host-package-inputs.ts', import.meta.url);
+const { hostShardSteps } = await tsImport('../../apps/host/scripts/host-shard-steps.ts', import.meta.url);
 
 test('Host release smoke includes each packaged startup, renderer and realm input in its PR paths', () => {
   const workflow = load(readFileSync(new URL('../../.github/workflows/host-release.yml', import.meta.url), 'utf8'));
@@ -29,6 +30,10 @@ const tableColumn = { linux: 1, darwin: 2, win32: 3 };
 const runner = fileURLToPath(new URL('../../apps/host/scripts/test-regressions.ts', import.meta.url));
 const shardPlan = fileURLToPath(new URL('../../apps/host/scripts/host-shard-plan.ts', import.meta.url));
 const durationsScript = fileURLToPath(new URL('../../apps/host/scripts/regression-durations.ts', import.meta.url));
+function copyShardPlan(directory, steps = []) {
+  copyFileSync(shardPlan, join(directory, 'host-shard-plan.ts'));
+  writeFileSync(join(directory, 'host-shard-steps.ts'), `export const hostShardSteps = ${JSON.stringify(steps)};`);
+}
 function fixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'host-regressions-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -73,7 +78,7 @@ test('Host shards balance each platform by its own measured weights and assign n
   const cwd = fixture(t);
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
-  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
+  copyShardPlan(cwd);
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/b.test.mjs\t8000\t2000\t8000\nsrc/c.test.ts\t9000\t9000\t3000\nsrc/d.test.ts\t500\n');
   writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '# listed suites only change the Windows plan\nsrc/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
   for (const file of ['a.test.mjs', 'b.test.mjs', 'c.test.ts', 'd.test.ts', 'e.test.ts', 'f.test.mjs', 'g.test.ts']) {
@@ -82,9 +87,9 @@ test('Host shards balance each platform by its own measured weights and assign n
   mkdirSync(join(cwd, 'src/node_modules'));
   writeFileSync(join(cwd, 'src/node_modules/ignored.test.mjs'), "console.log('FILE src/node_modules/ignored.test.mjs')");
   const expected = {
-    linux: [['src/c.test.ts'], ['src/b.test.mjs'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs', 'src/g.test.ts']],
-    darwin: [['src/c.test.ts'], ['src/b.test.mjs', 'src/d.test.ts', 'src/f.test.mjs'], ['src/a.test.mjs', 'src/e.test.ts', 'src/g.test.ts']],
-    win32: [['src/b.test.mjs'], ['src/c.test.ts'], ['src/a.test.mjs', 'src/d.test.ts', 'src/e.test.ts', 'src/f.test.mjs', 'src/g.test.ts']],
+    linux: [['src/c.test.ts'], ['src/a.test.mjs', 'src/e.test.ts', 'src/g.test.ts'], ['src/b.test.mjs', 'src/d.test.ts', 'src/f.test.mjs']],
+    darwin: [['src/c.test.ts'], ['src/a.test.mjs', 'src/e.test.ts', 'src/g.test.ts'], ['src/b.test.mjs', 'src/d.test.ts', 'src/f.test.mjs']],
+    win32: [['src/b.test.mjs'], ['src/a.test.mjs', 'src/e.test.ts', 'src/g.test.ts'], ['src/c.test.ts', 'src/d.test.ts', 'src/f.test.mjs']],
   };
   for (const [platform, shards] of Object.entries(expected)) {
     const preload = join(cwd, `${platform}.mjs`);
@@ -98,11 +103,62 @@ test('Host shards balance each platform by its own measured weights and assign n
   }
 });
 
+test('a Host shard that runs CI steps after its tests gets fewer tests on the platforms that run them', t => {
+  const cwd = fixture(t);
+  const entry = join(cwd, 'test-regressions.mts');
+  copyFileSync(runner, entry);
+  copyShardPlan(cwd, [
+    { step: 'first', shard: 2, ms: { ubuntu: 4000, windows: 2000 } },
+    { step: 'second', shard: 2, ms: { ubuntu: 2000 } },
+  ]);
+  writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '');
+  const files = Array.from({ length: 24 }, (_, index) => `src/${String(index).padStart(2, '0')}.test.mjs`);
+  for (const file of files) writeFileSync(join(cwd, file), '');
+  writeFileSync(join(cwd, 'host-regression-durations.tsv'), files.map(file => `${file}\t1000\n`).join(''));
+  for (const [platform, sizes] of Object.entries({ darwin: [12, 12], linux: [21, 3], win32: [15, 9] })) {
+    const preload = join(cwd, `${platform}.mjs`);
+    writeFileSync(preload, `Object.defineProperty(process, 'platform', { value: '${platform}' });`);
+    const shards = shardArgs(2).map(shard => {
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, entry, '--test-shard', shard],
+        { cwd, encoding: 'utf8', env: { ...env, NODE_OPTIONS: '--experimental-strip-types' } });
+      assert.equal(result.status, 0, result.stderr);
+      return [...result.stdout.matchAll(/^Host shard file: (\S+)$/gm)].map(match => match[1]);
+    });
+    assert.deepEqual(shards.map(shard => shard.length), sizes, platform);
+    assert.deepEqual(shards.flat().sort(), files, platform);
+  }
+});
+
+test('every CI step after the Host tests is listed with its shard and a time on exactly the platforms that run it', () => {
+  const { jobs } = load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  const { steps } = jobs['host-regressions'];
+  const tests = steps.findIndex(step => step.name === 'Run Host regressions');
+  assert.ok(tests >= 0);
+  const runs = (condition, os, shard) => condition.split('&&').every(term => {
+    const match = /^matrix\.(?:shard == (\d+)|os (==|!=) '([a-z]+-latest)')$/.exec(term.trim());
+    assert.ok(match, `cannot tell which Host shard runs: ${condition}`);
+    return match[1] ? shard === Number(match[1]) : (os === match[3]) === (match[2] === '==');
+  });
+  const inCi = steps.slice(tests + 1).map(step => {
+    assert.ok(step.name && step.if, `a step after the Host tests needs a name and a shard: ${JSON.stringify(step)}`);
+    const where = Object.entries(HOST_SHARD_COUNTS).flatMap(([os, count]) => Array.from({ length: count }, (_, index) => index + 1)
+      .filter(shard => runs(step.if, os, shard)).map(shard => `${os.replace('-latest', '')} ${shard}`));
+    return [step.name, where.sort()];
+  });
+  const listed = hostShardSteps.map(({ step, shard, ms }) => {
+    for (const time of Object.values(ms)) assert.ok(Number.isFinite(time) && time > 0, `${step} needs a time`);
+    return [step, Object.keys(ms).map(platform => `${platform} ${shard}`).sort()];
+  });
+  const byName = ([a], [b]) => a < b ? -1 : a > b ? 1 : 0;
+  assert.ok(inCi.every(([name, where]) => where.length > 0), 'a step after the Host tests never runs');
+  assert.deepEqual(listed.sort(byName), inCi.sort(byName));
+});
+
 test('a Host shard starts its files alphabetically, the order its plan is timed in, however long they are', t => {
   const cwd = fixture(t);
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
-  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
+  copyShardPlan(cwd);
   writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), '');
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\nsrc/b.test.ts\t5000\nsrc/c.test.mjs\t9000\n');
   const journal = join(cwd, 'started.txt');
@@ -122,7 +178,7 @@ test('the duration plan simulates each platform with its own weights, test worke
   mkdirSync(join(cwd, 'src'));
   const script = join(cwd, 'scripts/regression-durations.ts');
   copyFileSync(durationsScript, script);
-  copyFileSync(shardPlan, join(cwd, 'scripts/host-shard-plan.ts'));
+  copyShardPlan(join(cwd, 'scripts'));
   writeFileSync(join(cwd, 'scripts/host-windows-startup-mutex-tests.txt'), 'src/a.test.mjs\nsrc/c.test.ts\nsrc/g.test.ts\n');
   const minutes = [['src/a.test.mjs', 1, 1, 1], ['src/b.test.mjs', 8, 2, 8], ['src/c.test.ts', 9, 9, 3], ['src/d.test.ts', 2],
     ['src/e.test.ts', 3, 3, 3], ['src/f.test.mjs', 4, 4, 4], ['src/g.test.ts', 5, 5, 5]];
@@ -194,7 +250,8 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
   const rows = name => readFileSync(join(dirname(runner), name), 'utf8').split(/\r?\n/).filter(line => line && !line.startsWith('#'));
   const listed = rows('host-windows-startup-mutex-tests.txt');
   const weights = new Map(rows('host-regression-durations.tsv').map(line => line.split('\t')).map(cells => [cells[0], Number(cells[tableColumn.win32] ?? cells[1])]));
-  const weight = file => weights.get(file) ?? 1000;
+  const typical = [...weights.values()].sort((a, b) => a - b)[weights.size >> 1];
+  const weight = file => weights.get(file) ?? typical;
   assert.equal(new Set(listed).size, listed.length);
   for (const file of listed) assert.ok(existsSync(join(cwd, file)), `listed suite is missing: ${file}`);
   const isolated = new Set(['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts']);
@@ -219,7 +276,9 @@ test('Windows runs each startup-mutex suite once in a serial batch and balances 
     for (const { file } of files.filter(entry => !serial(entry)).sort((a, b) => a.file < b.file ? -1 : 1)) {
       lanes[lanes.indexOf(Math.min(...lanes))] += weight(file);
     }
-    walls.push(Math.max(...lanes) + files.filter(serial).reduce((sum, { file }) => sum + weight(file), 0));
+    const steps = hostShardSteps.filter(step => `${step.shard}/${ciHostShards.windows}` === shard);
+    walls.push(Math.max(...lanes) + files.filter(serial).reduce((sum, { file }) => sum + weight(file), 0)
+      + steps.reduce((sum, { ms }) => sum + (ms.windows ?? 0), 0));
     if (files.length > 1) splittable.push(walls.at(-1));
   }
   assert.equal(new Set(ran).size, ran.length);
@@ -319,7 +378,7 @@ test('duration refresh writes each platform\'s per-file median over several runs
   mkdirSync(join(host, 'src'));
   const script = join(host, 'scripts/regression-durations.ts');
   copyFileSync(durationsScript, script);
-  copyFileSync(shardPlan, join(host, 'scripts/host-shard-plan.ts'));
+  copyShardPlan(join(host, 'scripts'));
   writeFileSync(join(host, 'scripts/host-regression-durations.tsv'), 'src/a.test.mjs\t5000\nsrc/b.test.mjs\t5000\n');
   for (const file of ['a', 'b', 'n']) writeFileSync(join(host, `src/${file}.test.mjs`), '');
   const gitEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith('GIT_')));
@@ -389,7 +448,7 @@ test('Host targeted mode runs only requested files, keeps Windows serial isolati
   const cwd = fixture(t);
   const entry = join(cwd, 'test-regressions.mts');
   copyFileSync(runner, entry);
-  copyFileSync(shardPlan, join(cwd, 'host-shard-plan.ts'));
+  copyShardPlan(cwd);
   writeFileSync(join(cwd, 'host-regression-durations.tsv'), 'src/a.test.mjs\t1000\t1000\t1000\n');
   writeFileSync(join(cwd, 'host-windows-startup-mutex-tests.txt'), 'src/mutex.test.ts\n');
   for (const name of ['a.test.mjs', 'b.test.ts', 'mutex.test.ts']) {
