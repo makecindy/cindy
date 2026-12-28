@@ -2,15 +2,12 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { app } from 'electron';
-import { inArray } from 'drizzle-orm';
 import type { Routine } from '@cindy/maker-scheduler';
 
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
-import { companionHomes } from '../companion-cloud/homes.js';
 import { t } from '../i18n.desktop.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { broadcastBotTaskListChanged, readBotSettingsProfile, setNewTeammateSetup, updateBotProfile } from '../localDb/ipc/bots.js';
-import { botProfiles } from '../localDb/schema.js';
 import { normalizeRecentWorkdirPath } from '../localDb/ipc/recentWorkdirsCore.js';
 import { createLogger } from '../logger.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
@@ -28,7 +25,8 @@ import {
   carryoverPointer,
   type CarryoverLabel,
 } from './botV2Carryover.js';
-import { todoCheckRoutineId } from '../bot-autonomy/todoCheckRoutine.js';
+import { localBuddies } from './localBuddies.js';
+import { buddiesWithUnconvertedRoutines, isRetiredV1Routine } from './v1RoutineHandoverCore.js';
 
 const log = createLogger('maker-ipc:bot-v2-migration');
 
@@ -87,8 +85,6 @@ async function migrateRoutines(botId: string, ownerRoot: string, workingDir: str
     if (!await exists(copy)) await writeAtomic(copy, slice.unreadable);
     upgradeNotes.push(`The routines file could not be read, so no routine was converted; a copy is in v1-archive/routines-unreadable.json.`);
   }
-  const retired = (routine: Routine) => routine.builtin === 'nightly-learning' || routine.builtin === 'follow-up'
-    || routine.id === todoCheckRoutineId(botId);
   const notesFile = path.join(archiveDir, 'routine-notes.json');
   const savedNotes = ((await readJson<unknown[]>(notesFile)) ?? []).filter((note): note is string => typeof note === 'string');
   if (all.length === 0) return savedNotes;
@@ -105,7 +101,7 @@ async function migrateRoutines(botId: string, ownerRoot: string, workingDir: str
     next: { ...(savedRuns.next ?? {}), ...slice.next },
   }, null, 2));
   const waiting = slice.runs.filter((run) => run.status === 'queued' || run.status === 'running');
-  const runNotes = all.filter((routine) => !retired(routine)).flatMap((routine) => {
+  const runNotes = all.filter((routine) => !isRetiredV1Routine(routine)).flatMap((routine) => {
     const count = waiting.filter((run) => run.routineId === routine.id).length;
     return count > 0 ? [`${routine.name}: ${count} run(s) were still waiting or running and did not finish; their events are in v1-archive/routine-runs.json.`] : [];
   });
@@ -118,7 +114,7 @@ async function migrateRoutines(botId: string, ownerRoot: string, workingDir: str
   const notes: string[] = [];
   for (const routine of all) {
     assertCurrent();
-    if (!retired(routine)) {
+    if (!isRetiredV1Routine(routine)) {
       const hold = imported === null || imported.has(routine.id);
       const written = await writeRoutineAutomations(workingDir, routine, { route: route ?? null, paused: hold, next: slice.next });
       const reason = imported?.get(routine.id);
@@ -220,6 +216,14 @@ async function migrateTeammateOnce(botId: string, ownerRoot: string,
       await moveTeammateMemoryIntoProject({ botId, ownerRoot, workspace });
     }
     const upgraded = await readBotSettingsProfile(botId);
+    if ((await buddiesWithUnconvertedRoutines(ownerRoot, [{ id: botId }])).length > 0) {
+      assertCurrent();
+      const workingDir = await ensureBotWorkspaceDir(ownerRoot, botId, app.getPath('userData'));
+      const notes = await migrateRoutines(botId, ownerRoot, workingDir, path.join(home, ARCHIVE_DIR),
+        upgraded.capabilities as unknown as Record<string, unknown>, assertCurrent, []);
+      assertCurrent();
+      await writeCarryover(home, workingDir, notes, []);
+    }
     if (await exists(workspace)) {
       await ensureTeammateTemplate({ botId, displayName: upgraded.name, workspace });
       assertCurrent();
@@ -301,12 +305,8 @@ export function migrateTeammatesToV2(): Promise<void> {
       if (activeOwnerScopeKey() !== scope) throw new Error('OWNER_CHANGED');
     });
     if (activeOwnerScopeKey() !== scope) return;
-    const rows = await getDbClient().drizzle.select({ id: botProfiles.id }).from(botProfiles)
-      .where(inArray(botProfiles.status, ['active', 'paused']));
-    const elsewhere = new Set(companionHomes.snapshot().demotedBotIds);
-    for (const { id } of rows) {
+    for (const { id } of await localBuddies()) {
       if (activeOwnerScopeKey() !== scope) return;
-      if (elsewhere.has(id)) continue;
       try {
         const result = await migrateTeammateToV2(id, ownerRoot, () => {
           if (activeOwnerScopeKey() !== scope) throw new Error('OWNER_CHANGED');

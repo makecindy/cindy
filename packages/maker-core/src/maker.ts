@@ -818,6 +818,7 @@ export class Maker {
             ...startOpts,
             sessionId: id,
             sessionInstanceId,
+            ...(signal ? { startupSignal: signal } : {}),
             onInvalidResumeSession,
           },
         });

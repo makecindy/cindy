@@ -54,6 +54,7 @@ function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; w
     assertWritable() { if (!state.writable) throw Object.assign(new Error('[PRECONDITION_FAILED] writer lost'), { code: 'PRECONDITION_FAILED' }); },
     isRemoteAllowed: () => state.remoteAllowed,
     readGroup: providerId => providerId === 'anthropic' ? GROUP : null,
+    readLocalReservePercent: () => 0,
     runningTurns: async () => new Map([['anthropic', 2]]),
     scope: () => scope,
     now: () => Date.now(),

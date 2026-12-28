@@ -24,7 +24,11 @@ import { DIRECT_ROOM_COMPLETION, deliverDirectRoomMessage, directRoomClientId, t
 import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import type { BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupStepSettledEvent } from './botGroupChatService.js';
 import { buildPlanStepBrief } from './botGroupDivision.js';
-import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
+import {
+  botGroupRuntimeFailureCode,
+  buildBotGroupLocalFailureDiagnostic,
+  isReadOnlyEngineUnsupportedError,
+} from './botGroupRuntimeFailure.js';
 import type { GroupTaskCreated, GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
 import { createChatExecutionLifecycle } from './chatExecutionLifecycle.js';
 import { contextPrefix } from './contextTextCore.js';
@@ -1345,6 +1349,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           return { coverage: 'unavailable', sourceMessageIds, failures: [] };
         }
       };
+      const attachmentPages = new Map<bigint, Message[]>();
       const contextRead = (async () => {
         const history = await historyRead;
         let page = [...history];
@@ -1404,6 +1409,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, contextBefore);
           if (before <= after + 1n) break;
           page = await api<Message[]>(`/conversations/${s.room.id}/messages?all=true&limit=100&before=${before}`);
+          attachmentPages.set(before, page);
           attachmentHistory.push(...page);
         }
         const attachments: BotGroupAttachment[] = [];
@@ -1484,7 +1490,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         while (page.length === 100) {
           const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, BigInt(execution.context_seq) + 1n);
           if (before <= BigInt(previous.after) + 1n) break;
-          page = await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
+          const cached = threadRootId ? undefined : attachmentPages.get(before);
+          page = cached ?? await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
           textHistory.push(...page.filter(m => BigInt(m.seq) > BigInt(previous.after) && !textHistory.some(known => known.id === m.id)));
         }
       }
@@ -1583,6 +1590,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         || peerExecutionFailures.coverage !== 'sources'
         || previous?.hadPeerFailures
       ));
+      const promptFailures = peerExecutionFailures && !showFailureRule
+        ? { coverage: peerExecutionFailures.coverage, failures: peerExecutionFailures.failures }
+        : peerExecutionFailures;
       const showBackgroundRule = Boolean(currentBackground) || Boolean(previous && previous.background !== currentBackground);
       const corrections = new Set(previous ? additions.filter(m => previous.seen.has(m.id)).map(m => m.id) : []);
       const prepareHistory = (context: typeof conversation | typeof recoveryConversation) => {
@@ -1594,6 +1604,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const historyBlock = !trimmed ? context : 'thread' in context
           ? { thread: { ...context.thread, replies: kept, earlierRepliesOmitted: true } }
           : { messages: kept, earlierMessagesOmitted: true };
+        if (!showFailureRule) return { historyBlock, omitted, failures: promptFailures };
         let failures = peerExecutionFailures;
         if (trimmed && failures) {
           const ids = new Set(kept.map(view => view.id));
@@ -1732,9 +1743,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(s.room.id);
     } catch (error) {
-      if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError) {
-        await postCapabilityNotice(run, error instanceof ReadOnlyEngineUnsupportedError
-          ? 'READ_ONLY_ENGINE_UNSUPPORTED' : 'CHAT_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
+      if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError || isReadOnlyEngineUnsupportedError(error)) {
+        const noticeCode: BotGroupCapabilityNoticeCode = error instanceof ChatOnlyEngineUnsupportedError
+          ? 'CHAT_ONLY_ENGINE_UNSUPPORTED'
+          : 'READ_ONLY_ENGINE_UNSUPPORTED';
+        const threadRootId = error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError
+          ? error.threadRootId
+          : run.noticeThreadRootId;
+        await postCapabilityNotice(run, noticeCode, threadRootId);
         if (!run.plan && !run.execution.mask_owner_id) {
           await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
           return;
@@ -2016,8 +2032,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
     if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
-    if (terminal.outcome === 'error' && terminal.capabilityNotice) {
-      const notice = postCapabilityNotice(run, terminal.capabilityNotice, run.noticeThreadRootId);
+    const capabilityNotice = terminal.capabilityNotice
+      ?? (terminal.readOnlyEngineUnsupported ? 'READ_ONLY_ENGINE_UNSUPPORTED' : undefined);
+    if (!run.settlement && terminal.outcome === 'error' && capabilityNotice) {
+      const notice = postCapabilityNotice(run, capabilityNotice, run.noticeThreadRootId);
       if (!run.plan && !run.execution.mask_owner_id) {
         const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
         await Promise.all([notice, settlement]);

@@ -236,6 +236,8 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     await vi.advanceTimersByTimeAsync(30000);
     expect(inputs('nova')).toHaveLength(2);
     const state = payload(inputs('nova').at(-1)!.message).peerExecutionFailures;
+    expect(state.sourceMessageIds).toContain(assignment.id);
+    expect(inputs('nova').at(-1)!.message).toContain('peerExecutionFailures is the current failure snapshot');
     expect(state.failures).toEqual([expect.objectContaining({ sourceMessageId: assignment.id, botName: 'Pico', code: 'AUTH_REQUIRED', epoch: 1 })]);
     await settle('nova', 'Pico 本次失败');
     failed.epoch++;
@@ -243,8 +245,12 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(post('@Nova 再确认', { mentions: [bots[0].id], ...location }));
     await vi.advanceTimersByTimeAsync(30000);
     expect(inputs('nova')).toHaveLength(3);
-    expect(payload(inputs('nova').at(-1)!.message).peerExecutionFailures.failures).toEqual([]);
-    expect(inputs('nova').at(-1)!.message).not.toContain('AUTH_REQUIRED');
+    const recovered = inputs('nova').at(-1)!.message;
+    expect(payload(recovered).peerExecutionFailures).toMatchObject({
+      coverage: 'sources', sourceMessageIds: expect.arrayContaining([assignment.id]), failures: [],
+    });
+    expect(recovered).toContain('peerExecutionFailures is the current failure snapshot');
+    expect(recovered).not.toContain('AUTH_REQUIRED');
   });
 
   it('names a failed own companion as the participants do when a namesake shares the group', async () => {
@@ -307,6 +313,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     if (status === 403) expect(inputs()).toHaveLength(0);
     else {
       const data = payload(inputs('nova')[0].message).peerExecutionFailures;
+      expect(data.sourceMessageIds).toContain(source.id);
       expect(data.coverage).toBe(status === 404 ? 'recent-executions' : 'unavailable');
       expect(data.failures).toHaveLength(status === 404 ? 1 : 0);
     }
@@ -1032,6 +1039,35 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(payload(prompt).earlierMessagesOmitted).toBe(true);
   });
 
+  it('reads overlapping attachment and text pages once per companion while keeping separate cursors', async () => {
+    deps.readLaneContext = () => ({ key: 'native-context', contextTokens: 1000 });
+    trigger(post('先看背景'));
+    await vi.advanceTimersByTimeAsync(2000);
+    for (const bot of bots) await settle(bot.local, '收到');
+
+    const oldest = post('早期正文', { media: ['old.png'] });
+    for (let i = 0; i < 110; i++) post(`前段 ${i}`);
+    const boundary = post('附件已读到这里');
+    const fresh = post('新增图片', { media: ['fresh.png'] });
+    for (let i = 0; i < 110; i++) post(`后段 ${i}`);
+    const added = messages.slice(messages.indexOf(oldest)).map(m => m.id);
+    fixture.handle.mockClear();
+    trigger(post('继续'), { attachment_after_seq: boundary.seq });
+    await vi.advanceTimersByTimeAsync(2000);
+
+    for (const bot of bots) {
+      const next = inputs(bot.local)[1];
+      expect(next.attachments?.map(a => a.id)).toEqual([fresh.content[1].mediaId]);
+      const ids = payload(next.message).messages.map((m: { id: string }) => m.id);
+      expect(ids.slice(-added.length)).toEqual(added);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+    const pages = fixture.handle.mock.calls.map(([route]) => route)
+      .filter(route => route.startsWith(`/conversations/${roomId}/messages?all=true&limit=100&before=`));
+    expect(new Set(pages).size).toBe(3);
+    for (const page of new Set(pages)) expect(pages.filter(route => route === page)).toHaveLength(bots.length);
+  });
+
   it('delivers the current request file even behind another execution watermark', async () => {
     const request = post('大家看下这张图', { media: ['board.png'] });
     trigger(request, { attachment_after_seq: request.seq });
@@ -1349,6 +1385,9 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(post('@Nova 再确认下时间', { mentions: [bots[0].id] }));
     await vi.advanceTimersByTimeAsync(2000);
     const second = inputs('nova')[1]!.message;
+    for (const prompt of [first, second, inputs('nova')[1]!.persistedContent!]) {
+      expect(payload(prompt).peerExecutionFailures).toStrictEqual({ coverage: 'sources', failures: [] });
+    }
     expect(second).toContain('Group chat turn: reply to currentRequest.');
     expect(second).toContain('group history in this turn is incremental');
     expect(second).not.toContain('currentRequest was posted in the main group.');
