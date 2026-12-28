@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { buildUserProvider } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import type { CustomProviderConfig, ProviderView } from '@cindy/model-providers';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -55,6 +55,7 @@ function installProviderIpc(busyCodexTasks: string[]) {
   hostReloads = 0;
   const core = createProviderMutationCore({
     isOrganizationManagedProviderId: () => false,
+    listPresets: () => BUNDLED_CATALOG.presets!,
     refreshCatalog: async () => {},
     beginRouteMutation: () => () => {},
     broadcastChanged: () => {},
@@ -89,8 +90,9 @@ function installProviderIpc(busyCodexTasks: string[]) {
   });
 }
 
-async function chooseChatCompletions() {
-  const provider = { ...buildUserProvider(stored), connected: true } as ProviderView;
+async function chooseChatCompletions(shownModelsUrl?: string) {
+  const provider = { ...buildUserProvider(stored, { presets: BUNDLED_CATALOG.presets }), connected: true } as ProviderView;
+  if (shownModelsUrl) provider.routing.codex!.modelsUrl = shownModelsUrl;
   const model = provider.models.codex![0]!;
   render(
     <MemoryRouter>
@@ -149,6 +151,29 @@ it('saves the protocol without asking when no Codex task is running', async () =
   expect(hostReloads).toBe(1);
   expect(screen.queryByText(CONFIRM_TITLE)).toBeNull();
   expect(screen.queryByText(SAVE_FAILED)).toBeNull();
+});
+
+it('keeps a saved models URL that the view showed differently', async () => {
+  installProviderIpc([]);
+  stored.runtimes.codex!.modelsUrl = 'https://relay.example/v1/models';
+  stored.runtimes.codex!.catalogPresetId = 'deepseek';
+  stored.runtimes.codex!.models[0]!.api = 'openai-responses';
+  const view = buildUserProvider(stored, { presets: BUNDLED_CATALOG.presets });
+  expect(view.routing.codex!.modelsUrl).toBe(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!.runtimes.codex!.modelsUrl);
+  expect(view.routing.codex!.modelsUrl).not.toBe(stored.runtimes.codex!.modelsUrl);
+  await chooseChatCompletions();
+  await waitFor(() => expect(savedProtocol()).toBe('openai-completions'));
+  expect(stored.runtimes.codex!.modelsUrl).toBe('https://relay.example/v1/models');
+});
+
+it('keeps the saved connection when a protocol edit conflicts with a new models URL', async () => {
+  installProviderIpc([]);
+  stored.runtimes.codex!.modelsUrl = 'https://relay.example/v1/models';
+  const before = structuredClone(stored);
+  await chooseChatCompletions('https://supplier.example/v1/models');
+  expect((await screen.findAllByText(i18n.t('settings.providers.custom.toast.connectionChanged'))).length).toBeGreaterThan(0);
+  expect(stored).toEqual(before);
+  expect(hostReloads).toBe(0);
 });
 
 it.each([

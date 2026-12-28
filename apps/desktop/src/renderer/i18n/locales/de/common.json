@@ -5011,6 +5011,7 @@
           "saveFailed": "Speichern fehlgeschlagen",
           "deleted": "Anbieter gelöscht",
           "deleteFailed": "Löschen fehlgeschlagen",
+          "connectionChanged": "Die Verbindungseinstellungen dieses Anbieters wurden gerade an anderer Stelle geändert. Schließe den Dialog und öffne ihn erneut, bevor du Änderungen vornimmst.",
           "credentialsNotWritten": "Die Cindy-Desktop-App verwendet gerade die Einstellungen. Diese Verbindung wurde daher nicht vollständig gespeichert, möglicherweise fehlt ihr Schlüssel. Öffne sie gleich noch einmal, prüfe sie und gib den Schlüssel erneut ein."
         },
         "deleteConfirm": {

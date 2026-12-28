@@ -56,6 +56,7 @@ import {
   type RuntimeFillDialogState,
 } from '@/components/settings/CustomProviderRuntimeFillOverlay';
 import { extractIpcError } from '@/utils/ipcError';
+import { customProviderEndpoints, isProviderConnectionChanged } from '@/../shared/customProviderUpdate';
 import {
   customProviderPartialSaveMessage,
   customProviderWireProtocolForSave,
@@ -65,7 +66,7 @@ import {
 import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
 import type { CodexImageGenerationRestartPolicy } from '@/../shared/customProviderUpdate';
 import { uniqueCustomProviderId } from '@/lib/customProviderId';
-import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
+import { modelsAfterProviderEndpointEdit } from '@/../shared/customProviderEndpointEdit';
 import {
   areProviderRequestUrlsAllowed,
   canSendHydratedApiKey,
@@ -1927,9 +1928,9 @@ export function ProviderConnectionDialog({
     if (initial?.auth?.native) {
       setSaving(true);
       try {
-        await api.updateCustomProvider({ ...initial, name: trimmedName }, {});
+        await api.updateCustomProvider({ ...initial, name: trimmedName }, {}, { originalEndpoints: customProviderEndpoints(initial) });
         onSaved();
-      } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
+      } catch (error) { toast.error(t(isProviderConnectionChanged(error) ? 'settings.providers.custom.toast.connectionChanged' : 'settings.providers.custom.toast.saveFailed')); }
       finally { setSaving(false); }
       return;
     }
@@ -2205,7 +2206,7 @@ export function ProviderConnectionDialog({
     setSaving(true);
     try {
       if (editing) {
-        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings' });
+        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings', originalEndpoints: initial && customProviderEndpoints(initial) });
         if (result?.ok === false) {
           setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
           savingRef.current = false;
@@ -2226,7 +2227,8 @@ export function ProviderConnectionDialog({
       onSaved();
     } catch (e) {
       const ipc = extractIpcError(e);
-      toast.error(customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+      toast.error(isProviderConnectionChanged(e) ? t('settings.providers.custom.toast.connectionChanged')
+        : customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
       savingRef.current = false;
       setSaving(false);
     }
@@ -2266,6 +2268,7 @@ export function ProviderConnectionDialog({
         const options = {
           source: 'manual-settings' as const,
           codexImageGenerationRestartPolicy: policy,
+          ...(editing && initial && { originalEndpoints: customProviderEndpoints(initial) }),
         };
         const result = editing
           ? await api.updateCustomProvider(pending.config, pending.keys, options)
@@ -2288,12 +2291,13 @@ export function ProviderConnectionDialog({
         onSaved();
       } catch (error) {
         const ipc = extractIpcError(error);
-        toast.error(customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+        toast.error(isProviderConnectionChanged(error) ? t('settings.providers.custom.toast.connectionChanged')
+          : customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
         savingRef.current = false;
         setSaving(false);
       }
     },
-    [editing, onSaved, t],
+    [editing, initial, onSaved, t],
   );
 
   const detectionAuthFailed = !editing && detection?.signature === detectionSignature &&

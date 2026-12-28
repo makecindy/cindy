@@ -5081,6 +5081,7 @@
           "saveFailed": "Error al guardar",
           "deleted": "Proveedor eliminado",
           "deleteFailed": "Error al eliminar",
+          "connectionChanged": "La configuración de conexión de este proveedor acaba de cambiar en otro lugar. Cierra y vuelve a abrir el editor antes de hacer cambios.",
           "credentialsNotWritten": "La app de escritorio de Cindy está usando la configuración, así que esta conexión no se guardó por completo y puede que le falte la clave. Ábrela de nuevo en un momento, revísala y vuelve a introducir la clave."
         },
         "deleteConfirm": {

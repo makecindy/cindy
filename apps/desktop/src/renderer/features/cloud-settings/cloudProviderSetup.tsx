@@ -209,7 +209,9 @@ export function useCloudProviderSetup({
             : value({ op: 'custom-create', config: config as never, options })
         ) as never;
       },
-      async updateCustomProvider(config, keys, options) {
+      async updateCustomProvider(config, keys, allOptions) {
+        const { originalEndpoints: _local, ...forwarded } = allOptions ?? {};
+        const options = Object.keys(forwarded).length ? forwarded : undefined;
         const stored = { ...config, id: storedCustomProviderId(config.id) };
         const split = splitProviderSecrets(stored, keys);
         return (

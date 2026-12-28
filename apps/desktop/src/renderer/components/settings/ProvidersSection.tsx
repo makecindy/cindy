@@ -80,6 +80,7 @@ import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import {
   MODEL_DISCOVERY_CONTEXT_CHANGED,
   isCompleteModelListing,
+  customProviderEndpoints, isProviderConnectionChanged,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
@@ -3234,6 +3235,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       setWithdrawnReview(null);
       try {
         const config = providerViewToCustomProviderConfig(p);
+        const originalEndpoints = customProviderEndpoints(config);
         let added = 0;
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
@@ -3311,7 +3313,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         }
         if (!refreshedAgents.size) {
           if (flashAccessRevoked) {
-            const saved = await confirmProviderChange(options => pageApi.customProviders.update(config, {}, options));
+            const saved = await confirmProviderChange(options => pageApi.customProviders.update(config, {}, { ...options, originalEndpoints }));
             if (!saved) return;
             refetch();
           }
@@ -3333,6 +3335,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const saved = await confirmProviderChange(async (options) => {
           const result = await pageApi.customProviders.update(config, {}, {
             ...options,
+            originalEndpoints,
             ...(providerSpeechSetup(p) ? { speechReferenceRefreshAgents: [...refreshedAgents] } : {}),
             ...(Object.keys(listingReceipts).length ? { listingReceipts } : {}),
           });
@@ -3374,8 +3377,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           toast.success(t('settings.providers.models.refreshNoNew'));
         }
         refetch();
-      } catch {
-        toast.error(t('settings.providers.models.refreshFailed'));
+      } catch (error) {
+        toast.error(t(isProviderConnectionChanged(error) ? 'settings.providers.custom.toast.connectionChanged' : 'settings.providers.models.refreshFailed'));
       } finally {
         finishProviderRefresh(p.id);
       }

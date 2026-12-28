@@ -673,6 +673,8 @@ describe('ProvidersSection — 双栏管理', () => {
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
     const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
+    expect(vi.mocked(updateCustomProvider).mock.lastCall![2]!.originalEndpoints!.codex!.baseUrl)
+      .toBe(saved.runtimes.codex!.baseUrl);
     expect(Object.values(saved.runtimes).flatMap(runtime => runtime!.models)
       .filter(model => model.missingUpstream)).toEqual([]);
     expect(toast.info).not.toHaveBeenCalled();
@@ -903,7 +905,7 @@ describe('ProvidersSection — 双栏管理', () => {
       if (kind === 'hidden') expect(speech[0].defaultEnabled).toBe(false);
       expect(setModelVisibilities).not.toHaveBeenCalled();
       expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-        .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
+        .toEqual({ source: 'manual-settings', originalEndpoints: expect.any(Object), speechReferenceRefreshAgents: ['codex'] });
       if (kind === 'missing') {
         expect(toast.success).toHaveBeenLastCalledWith('settings.providers.models.refreshSpeechAdded');
         const persisted = structuredClone(saved);
@@ -930,7 +932,7 @@ describe('ProvidersSection — 双栏管理', () => {
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
     expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-      .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
+      .toEqual({ source: 'manual-settings', originalEndpoints: expect.any(Object), speechReferenceRefreshAgents: ['codex'] });
     expect(buildUserProvider(saved, { modelRegistry }).audioModels?.map(model => model.id))
       .toEqual([discovered.id]);
     expect(saved.runtimes.codex!.models.find(model => model.id === discovered.id)?.mode).toBeUndefined();
@@ -1044,7 +1046,8 @@ describe('ProvidersSection — 双栏管理', () => {
       expect(saved.runtimes.codex!.models.some(model => model.id === 'speech-2.8-turbo')).toBe(false);
       expect(saved.runtimes.pi!.models).toEqual(expect.arrayContaining(config.runtimes.pi.models));
       expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-        .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: kind === 'failed-target' ? ['pi'] : ['codex', 'pi'] });
+        .toEqual({ source: 'manual-settings', originalEndpoints: expect.any(Object),
+          speechReferenceRefreshAgents: kind === 'failed-target' ? ['pi'] : ['codex', 'pi'] });
       expect(setModelVisibilities).not.toHaveBeenCalled();
     },
   );
@@ -1089,7 +1092,7 @@ describe('ProvidersSection — 双栏管理', () => {
       const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
       expect(saved.runtimes.codex!.models[0]).toMatchObject(config.runtimes.codex!.models[0]);
       expect(updateCustomProvider).toHaveBeenNthCalledWith(1, saved, {}, {
-        source: 'manual-settings', speechReferenceRefreshAgents: ['codex'],
+        source: 'manual-settings', originalEndpoints: expect.any(Object), speechReferenceRefreshAgents: ['codex'],
       });
       expect(confirmSpy).toHaveBeenCalledTimes(action === 'idle' ? 0 : 1);
       if (action !== 'idle') expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -1100,7 +1103,7 @@ describe('ProvidersSection — 双栏管理', () => {
       expect(updateCustomProvider).toHaveBeenCalledTimes(action === 'cancel' || action === 'idle' ? 1 : 2);
       if (action === 'interrupt' || action === 'no-add-on-retry') {
         expect(updateCustomProvider).toHaveBeenNthCalledWith(2, saved, {}, {
-          source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt',
+          source: 'manual-settings', originalEndpoints: expect.any(Object), codexImageGenerationRestartPolicy: 'interrupt',
           speechReferenceRefreshAgents: ['codex'],
         });
       }
@@ -1338,7 +1341,7 @@ describe('ProvidersSection — 双栏管理', () => {
         expect.objectContaining({ id: 'new-model', discoveredMetadata: { nativeApi: 'openai-responses' } }),
         ...(hasModels ? [expect.objectContaining({ id: 'old-model', contextWindow: 64000, defaultEnabled: false })] : []),
       ]) }) }),
-    }), {}, { source: 'manual-settings' });
+    }), {}, { source: 'manual-settings', originalEndpoints: expect.any(Object) });
     const saved = vi.mocked(updateCustomProvider).mock.calls[0]![0];
     for (const modelId of ['new-model', 'chat-model']) {
       const model = saved.runtimes.codex?.models.find(model => model.id === modelId);

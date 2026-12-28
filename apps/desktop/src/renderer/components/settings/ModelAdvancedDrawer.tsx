@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
+import { customProviderEndpoints, isProviderConnectionChanged } from '@/../shared/customProviderUpdate';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
@@ -336,10 +337,11 @@ export function ModelAdvancedDrawer({
     if (source) save = () => source.editModel(provider, agent, modelId, edit);
     else {
       const config = providerViewToCustomProviderConfig(provider);
+      const originalEndpoints = customProviderEndpoints(config);
       if (!applyCustomModelEdit(config, agent, modelId, edit)) return;
       save = async () => {
         const owner = getDataOwnerGeneration();
-        const result = await updateCustomProvider(config, {}, { source: 'manual-settings' });
+        const result = await updateCustomProvider(config, {}, { source: 'manual-settings', originalEndpoints });
         if (result.ok || !isDataOwnerGenerationCurrent(owner)) return;
         if (result.confirmationRequired !== 'codex-image-generation-reload' || !dialog) return false;
         const confirmed = await dialog.confirm({
@@ -353,14 +355,16 @@ export function ModelAdvancedDrawer({
         return (await updateCustomProvider(config, {}, {
           source: 'manual-settings',
           codexImageGenerationRestartPolicy: 'interrupt',
+          originalEndpoints,
         })).ok;
       };
     }
     setSaving(true);
     try {
       if (await save() === false) toast.error(t('settings.providers.custom.toast.saveFailed'));
-    } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
-    finally { setSaving(false); }
+    } catch (error) {
+      toast.error(t(isProviderConnectionChanged(error) ? 'settings.providers.custom.toast.connectionChanged' : 'settings.providers.custom.toast.saveFailed'));
+    } finally { setSaving(false); }
   };
   const setImageCapability = async (value: string, kind: 'image' | 'video' = 'image') => {
     const agent = kind === 'image' ? imageAgent : videoAgent;

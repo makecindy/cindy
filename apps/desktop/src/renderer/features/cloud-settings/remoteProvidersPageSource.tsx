@@ -625,7 +625,7 @@ function remoteApi(latest: { current: RemoteProvidersData }): ProvidersPageSourc
   };
   type UpdateArgs = Parameters<ProvidersPageSourceApi['customProviders']['update']>;
   const updateCustom = async (...[config, keys, options]: UpdateArgs) => {
-    const { source, codexImageGenerationRestartPolicy, ...local } = options ?? {};
+    const { source, codexImageGenerationRestartPolicy, originalEndpoints: _local, ...local } = options ?? {};
     if (Object.keys(keys ?? {}).length || Object.values(local).some((value) => value !== undefined))
       return unsupported();
     return (await send({

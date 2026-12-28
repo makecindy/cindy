@@ -1,9 +1,15 @@
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDeletion } from '../model-groups/sourceStatus.js';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 
 import {
+  buildUserProvider,
+  canonicalProviderEndpoint,
+  defaultWireProtocol,
   isByokProviderId,
+  PI_MODEL_APIS,
   runtimeCustomProviderId,
   storedCustomProviderId,
   type AgentKind,
@@ -19,11 +25,13 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { appendSpeechModels, missingSpeechReference } from '../../shared/speechProviderSetup.js';
 import {
-  PROVIDER_CREDENTIALS_NOT_WRITTEN,
+  PROVIDER_CREDENTIALS_NOT_WRITTEN, PROVIDER_CONNECTION_CHANGED, connectionSettings, customProviderAuthBinding, writtenAddress,
   type CodexImageGenerationRestartPolicy,
+  type CustomProviderEndpoints,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
+import { modelsAfterProviderEndpointEdit } from '../../shared/customProviderEndpointEdit.js';
 import { createLogger } from '../logger.js';
 import { removeConfirmedWithdrawnModels, validateCustomProviderConfig } from '../maker-host/custom-provider-store.js';
 import type * as CustomProviderStore from '../maker-host/custom-provider-store.js';
@@ -56,6 +64,24 @@ export function parseRuntimeKeys(input: unknown): RuntimeKeys | null {
   return Object.fromEntries(entries) as RuntimeKeys;
 }
 
+const routeSchema = z.strictObject({
+  baseUrl: z.string(), requestPath: z.string(),
+  wireProtocol: z.enum(['anthropic-messages', 'openai-responses', 'openai-chat', 'google-generative-ai']),
+});
+const endpointSchema = z.partialRecord(z.enum(['claude-code', 'codex', 'pi']), routeSchema.extend({
+  noAuth: z.literal(true).optional(),
+  authBinding: z.string().optional(),
+  modelsUrl: z.string(), routes: z.record(z.string(), routeSchema.nullable()),
+  modelApis: z.record(z.string(), z.strictObject({
+    api: z.enum(PI_MODEL_APIS).optional(),
+    piApi: z.enum(PI_MODEL_APIS).optional(),
+    interfaceId: z.string().trim().min(1).max(256).optional(),
+  })).optional(),
+  protocolCapabilities: z.strictObject({
+    supportsDeferredTools: z.boolean(), supportsImageGeneration: z.boolean(),
+  }).optional(),
+}));
+
 export function parseCustomProviderUpdateOptions(input: unknown, creating = false): CustomProviderUpdateOptions | null {
   if (input === undefined) return {};
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
@@ -63,8 +89,10 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
   }
   const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
+  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts' && key !== 'originalEndpoints'))
     return null;
+  const originals = (input as Record<string, unknown>).originalEndpoints;
+  if (originals !== undefined && (creating || !endpointSchema.safeParse(originals).success)) return null;
   const source = (input as Record<string, unknown>).source;
   if (source !== undefined && source !== 'manual-settings') return null;
   const policy = (input as Record<string, unknown>).codexImageGenerationRestartPolicy;
@@ -102,7 +130,134 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
       .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
     ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
+    ...(originals ? { originalEndpoints: originals as CustomProviderEndpoints } : {}),
   };
+}
+
+type EndpointSnapshot = NonNullable<CustomProviderEndpoints[AgentKind]>;
+
+function credentialEndpoints({ baseUrl, modelsUrl, requestPath, wireProtocol, routes }: EndpointSnapshot) {
+  return { baseUrl, modelsUrl, requestPath, wireProtocol,
+    routes: Object.fromEntries(Object.entries(routes).filter(([, route]) => route)),
+  };
+}
+
+function displayedCredentialEndpoints(view: ReturnType<typeof buildUserProvider>, agent: AgentKind) {
+  const routing = view.routing[agent];
+  if (!routing) return undefined;
+  return credentialEndpoints(connectionSettings({
+    baseUrl: routing.upstream ?? '', modelsUrl: routing.modelsUrl,
+    requestPath: routing.requestPath, wireProtocol: routing.wireProtocol,
+    models: (view.models[agent] ?? []).filter(model => !model.presetMedia).map(({ id, name, route }) => ({ id, name, route })),
+  }, agent));
+}
+
+function keepUneditedEndpoints(
+  config: CustomProviderConfig, previous: CustomProviderConfig, originals: CustomProviderEndpoints, keys: RuntimeKeys,
+  replacedHeaders: ReadonlySet<AgentKind>, presets: readonly ProviderPreset[],
+): CustomProviderConfig {
+  const next = structuredClone(config);
+  const shown = buildUserProvider(previous, { presets });
+  const agents = VALID_AGENTS as readonly AgentKind[];
+  const savedAuth = customProviderAuthBinding(previous);
+  const submittedAuth = customProviderAuthBinding(config);
+  const authSnapshots = new Set(Object.values(originals).map(original =>
+    original?.authBinding ?? (original?.noAuth ? 'none' : undefined)));
+  const [authAtOpen] = authSnapshots;
+  const groupAuthAndEndpoints = previous.auth?.method === 'oauth' || config.auth?.method === 'oauth'
+    || savedAuth !== submittedAuth || (authAtOpen !== undefined && authAtOpen !== savedAuth);
+  const googleKey = agents.some(agent => keys[agent]?.trim() && isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl));
+  for (const agent of agents) {
+    const runtime = next.runtimes[agent], saved = previous.runtimes[agent], original = originals[agent];
+    if (!runtime || !saved || !original) continue;
+    const receivesCredential = keys[agent]?.trim() || replacedHeaders.has(agent)
+      || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
+    const current = connectionSettings(saved, agent);
+    const submitted = connectionSettings(runtime, agent);
+    const shownRuntime = shown.routing[agent];
+    const displayed = {
+      ...current,
+      baseUrl: writtenAddress(shownRuntime?.upstream),
+      modelsUrl: writtenAddress(shownRuntime?.modelsUrl),
+      protocolCapabilities: {
+        supportsDeferredTools: shownRuntime?.supportsDeferredTools === true,
+        supportsImageGeneration: shownRuntime?.supportsImageGeneration === true,
+      },
+    };
+    const ids = Object.keys(original.routes).filter(id => Object.hasOwn(submitted.routes, id));
+    const presetBase = presets.find(preset => preset.id === saved.catalogPresetId)?.runtimes[agent]?.baseUrl;
+    const routeAt = (routes: typeof current.routes, id: string) => Object.hasOwn(routes, id) ? routes[id] : null;
+    const displayedRoute = (route: ReturnType<typeof routeAt>) => route && presetBase
+      ? { ...route, baseUrl: canonicalProviderEndpoint(presetBase, route.baseUrl) ?? route.baseUrl }
+      : route;
+    type Snapshot = NonNullable<CustomProviderEndpoints[AgentKind]>;
+    const comparable = ({ baseUrl, modelsUrl, requestPath, wireProtocol, routes, modelApis, protocolCapabilities }: Snapshot) => ({
+      baseUrl, modelsUrl, requestPath, wireProtocol,
+      routes: ids.map(id => displayedRoute(routeAt(routes, id))),
+      ...(original.modelApis && { modelApis: ids.map(id => modelApis && Object.hasOwn(modelApis, id) ? modelApis[id] : {}) }),
+      ...(original.protocolCapabilities && { protocolCapabilities }),
+    });
+    const same = (a: Snapshot, b: Snapshot) => isDeepStrictEqual(comparable(a), comparable(b));
+    const changed = !same(displayed, original);
+    if (receivesCredential && (changed || current.baseUrl !== original.baseUrl ||
+      ids.some(id => !isDeepStrictEqual(routeAt(current.routes, id), routeAt(original.routes, id))))) continue;
+    if (!changed) {
+      if (submitted.baseUrl === original.baseUrl) runtime.baseUrl = saved.baseUrl;
+      if (submitted.modelsUrl === original.modelsUrl) runtime.modelsUrl = saved.modelsUrl;
+      continue;
+    }
+    if (!same(submitted, original) && !same(submitted, displayed))
+      throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+    const models = modelsAfterProviderEndpointEdit(runtime.models, runtime.baseUrl, saved.baseUrl);
+    const savedModels = new Map(saved.models.map(model => [model.id, model]));
+    runtime.baseUrl = saved.baseUrl;
+    runtime.modelsUrl = saved.modelsUrl;
+    runtime.requestPath = saved.requestPath;
+    runtime.wireProtocol = saved.wireProtocol;
+    runtime.supportsDeferredTools = saved.supportsDeferredTools;
+    runtime.models = models.map(model => {
+      if (!Object.hasOwn(original.routes, model.id)) return model;
+      const latest = savedModels.get(model.id);
+      return { ...model, route: latest?.route, api: latest?.api, piApi: latest?.piApi, interfaceId: latest?.interfaceId };
+    });
+    const supportsResponses = (runtime.wireProtocol ?? defaultWireProtocol(agent)) === 'openai-responses'
+      || runtime.models.some(model => model.route?.wireProtocol === 'openai-responses');
+    runtime.supportsImageGeneration = supportsResponses ? saved.supportsImageGeneration : undefined;
+  }
+  if (groupAuthAndEndpoints) {
+    const hasAuthSnapshot = authSnapshots.size === 1 && authAtOpen !== undefined;
+    if (!hasAuthSnapshot && savedAuth !== submittedAuth)
+      throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+
+    const matchesOpen = (config: CustomProviderConfig, projected?: typeof shown) => agents.every(agent => {
+      const original = originals[agent];
+      const runtime = config.runtimes[agent];
+      if (!original || !runtime) return !original && !runtime;
+      const endpoints = projected ? displayedCredentialEndpoints(projected, agent)
+        : credentialEndpoints(connectionSettings(runtime, agent));
+      return isDeepStrictEqual(endpoints, credentialEndpoints(original));
+    });
+    if ((hasAuthSnapshot && savedAuth !== authAtOpen) || !matchesOpen(previous, shown)) {
+      const keepsSavedEndpoints = (candidate: CustomProviderConfig) => {
+        const projected = buildUserProvider(candidate, { presets });
+        return agents.every(agent => {
+          const runtime = candidate.runtimes[agent], saved = previous.runtimes[agent];
+          return runtime?.baseUrl === saved?.baseUrl && runtime?.modelsUrl === saved?.modelsUrl
+            && runtime?.catalogPresetId === saved?.catalogPresetId && runtime?.piCatalogProviderId === saved?.piCatalogProviderId
+            && isDeepStrictEqual(displayedCredentialEndpoints(projected, agent), displayedCredentialEndpoints(shown, agent));
+        });
+      };
+      const editedBinding = (hasAuthSnapshot && submittedAuth !== authAtOpen) || !matchesOpen(config);
+      if ((editedBinding && (submittedAuth !== savedAuth || !keepsSavedEndpoints(config)))
+        || Object.values(keys).some(key => key?.trim())
+        || agents.some(agent => Object.keys(config.runtimes[agent]?.headers ?? {}).length))
+        throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+
+      next.auth = previous.auth;
+      if (!keepsSavedEndpoints(next)) throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+    }
+  }
+  return next;
 }
 
 export interface ProviderMutationDeps {
@@ -178,39 +333,6 @@ export interface ProviderMutationEnvironment {
   withDeletionPrecondition?<T>(providerId: string, run: () => Promise<T>): Promise<T>;
 }
 
-function sortedStringRecord(
-  value: Record<string, string> | undefined,
-): Record<string, string> | undefined {
-  if (!value) return undefined;
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
-}
-
-function oauthDescriptorSignature(config: CustomProviderConfig | null): string | null {
-  if (config?.auth?.method !== 'oauth') return null;
-  if (config.auth.native) return `native:${config.auth.native}`;
-  const oauth = config.auth.oauth;
-  const common = {
-    tokenUrl: oauth.tokenUrl,
-    clientId: oauth.clientId,
-    scopes: oauth.scopes,
-    modelsDiscoveryUrl: oauth.modelsDiscoveryUrl,
-  };
-  return oauth.flow === 'device-code'
-    ? JSON.stringify({
-        ...common,
-        flow: 'device-code',
-        deviceAuthorizationUrl: oauth.deviceAuthorizationUrl,
-        extraDeviceParams: sortedStringRecord(oauth.extraDeviceParams),
-      })
-    : JSON.stringify({
-        ...common,
-        flow: 'authorization-code',
-        authorizeUrl: oauth.authorizeUrl,
-        redirectPort: oauth.redirectPort,
-        extraAuthParams: sortedStringRecord(oauth.extraAuthParams),
-      });
-}
-
 function oauthRuntimeEndpointSignature(config: CustomProviderConfig | null): string | null {
   if (config?.auth?.method !== 'oauth') return null;
   return JSON.stringify((['claude-code', 'codex', 'pi'] as const).map((agent) => {
@@ -252,6 +374,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
   const withdrawalReviews = new Map<string, {
     revision: number; owner: ReturnType<typeof captureProviderOwnerSession>; superseded: AbortSignal[];
   }>();
+  const currentWithdrawalReview = (providerId: string) => {
+    const review = withdrawalReviews.get(providerId);
+    return review && !review.superseded.some(signal => signal.aborted)
+      && providerMutationOwnerMatches(review.owner) && review.revision === getProviderRouteCredentialRevision(providerId)
+      ? review : undefined;
+  };
   const listingReceipts = new Map<string, { providerId: string; agent: AgentKind; revision: number; configGeneration: symbol | undefined;
     owner: ReturnType<typeof captureProviderOwnerSession>; listing: ProviderListing }>();
   const listingReceiptIssuer = randomUUID();
@@ -290,6 +418,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
     listings: ReadonlyMap<string, ProviderListing> = new Map(),
     complete = false,
     freshSourceModels?: Map<AgentKind, Set<string>>,
+    preserveMissingOnRename = false,
   ): CustomProviderConfig => ({ ...config, runtimes: Object.fromEntries(
     Object.entries(config.runtimes).map(([agent, runtime]) => {
       if (!runtime) return [agent, runtime];
@@ -345,7 +474,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
         const missingUpstream = listedUpstream && !listing?.ids.has(model.id) && (complete
           ? submittedMissing === true
-          : priorModel?.missingUpstream && (listings.size > 0 || submittedMissing === true));
+          : priorModel?.missingUpstream && (listings.size > 0 || submittedMissing === true || preserveMissingOnRename));
         const glmRow = model.id === GLM_REALTIME_FLASH && (isGlmApiBase(runtime.baseUrl) || isGlmPresetRoute(runtime.baseUrl, runtime.catalogPresetId)
           || (prior && (isGlmApiBase(prior.baseUrl) || isGlmPresetRoute(prior.baseUrl, prior.catalogPresetId))));
         const savedModel = glmRow && !(accepted && signatures.length) && !hasGlmFlashDiscovery(priorModel)
@@ -956,12 +1085,10 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const previous = await store.getCustomProvider(config.id);
         assertProviderMutationOwner(ownerAtIngress);
         if (!previous) throwIpcError('NOT_FOUND', `custom provider '${config.id}' not found`);
-        const review = options.removeWithdrawnModels ? withdrawalReviews.get(config.id) : undefined;
+        const review = options.removeWithdrawnModels ? currentWithdrawalReview(config.id) : undefined;
         if (options.removeWithdrawnModels) {
           if (Object.keys(keys).length) throwIpcError('INVALID_PARAMS', 'withdrawal removal cannot change credentials');
-          if (!review || review.superseded.some(signal => signal.aborted)
-            || !providerMutationOwnerMatches(review.owner) || review.revision !== getProviderRouteCredentialRevision(config.id))
-            return { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] };
+          if (!review) return { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] };
           const result = removeConfirmedWithdrawnModels(previous, options.removeWithdrawnModels);
           config = result.config;
           withdrawnResult = { removed: result.removed, goneIds: result.goneIds };
@@ -978,8 +1105,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           const validation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!validation.ok) throwIpcError(validation.code, validation.message);
           separated = splitCustomProviderHeaders(config);
-        } else if (resolveLatest) {
-          config = resolveLatest(previous);
+        } else if (resolveLatest || options.originalEndpoints) {
+          config = resolveLatest?.(previous) ?? keepUneditedEndpoints(config, previous, options.originalEndpoints!, keys,
+            new Set(effectiveProviderHeaderMutations(config.id,
+              planProviderHeaderMutations(config, separated.headers, 'update', previous)
+                .filter(mutation => mutation.replacement !== null)).map(mutation => mutation.agent)),
+            deps.listPresets());
           const latestValidation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!latestValidation.ok) throwIpcError(latestValidation.code, latestValidation.message);
           separated = splitCustomProviderHeaders(config);
@@ -1000,13 +1131,18 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             speechReferenceAdded = true;
           }
         }
+        const listings = new Map<string, ProviderListing>();
+        for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
+          const listing = consumeListingReceipt(receipt, config.id, agent as AgentKind);
+          if (listing) listings.set(agent, listing);
+          else if (options.originalEndpoints) throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+        }
         generation = beginOAuthMutation(config.id);
         const authMethodChanged =
           (previous.auth?.method ?? 'apiKey') !== (config.auth?.method ?? 'apiKey');
-        const oauthDescriptorChanged =
-          oauthDescriptorSignature(previous) !== oauthDescriptorSignature(config);
         const oauthBindingChanged =
-          oauthDescriptorChanged
+          ((previous.auth?.method === 'oauth' || config.auth?.method === 'oauth')
+            && customProviderAuthBinding(previous) !== customProviderAuthBinding(config))
           || oauthRuntimeEndpointSignature(previous) !== oauthRuntimeEndpointSignature(config);
         const shouldResetOAuth = authMethodChanged || oauthBindingChanged;
         assertProviderMutationOwner(ownerAtIngress);
@@ -1026,15 +1162,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           config.id,
           planProviderHeaderMutations(config, separated.headers, 'update', previous),
         );
-        const listings = new Map<string, ProviderListing>();
-        for (const [agent, receipt] of Object.entries(options.listingReceipts ?? {})) {
-          const listing = consumeListingReceipt(receipt, config.id, agent as AgentKind);
-          if (listing) listings.set(agent, listing);
-        }
         const complete = listings.size > 0 && Object.keys(config.runtimes).every(agent => listings.get(agent)?.complete);
         const freshSourceModels = new Map<AgentKind, Set<string>>();
         separated.config = sanitizeModelSources(separated.config, previous, keys, separated.headers,
-          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels);
+          new Set([...keyMutations, ...headerMutations].map(mutation => mutation.agent)), listings, complete, freshSourceModels,
+          options.originalEndpoints !== undefined && config.name !== previous.name);
         const codexCredentialGenerationChanged =
           keyMutations.some((mutation) => mutation.agent === 'codex') ||
           headerMutations.some((mutation) => mutation.agent === 'codex') ||
@@ -1149,7 +1281,11 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           }
         }
         modelSourceConfigGenerations.set(config.id, Symbol(config.id));
-        withdrawalReviews.delete(config.id);
+        const preserveReview = !stopped && !credentialFailure && !codexHostChangeRequired
+          && !options.listingReceipts && !keyMutations.length && !headerMutations.length
+          && updated.name !== previous.name && isDeepStrictEqual(updated, { ...previous, name: updated.name })
+          && currentWithdrawalReview(config.id) !== undefined;
+        if (!preserveReview) withdrawalReviews.delete(config.id);
         await afterChange(
           codexHostPrepared,
           codexHostChangeRequired || stopped || rollbackFailed ? commitRouteMutation : undefined,

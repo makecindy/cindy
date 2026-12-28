@@ -5011,6 +5011,7 @@
           "saveFailed": "Save failed",
           "deleted": "Provider deleted",
           "deleteFailed": "Delete failed",
+          "connectionChanged": "This provider’s connection settings just changed elsewhere. Close and reopen the editor before making changes.",
           "credentialsNotWritten": "The Cindy desktop app is using the settings, so this connection wasn’t fully saved and may be missing its key. Open it again in a moment, check it and enter the key again."
         },
         "deleteConfirm": {

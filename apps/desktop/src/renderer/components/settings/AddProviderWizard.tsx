@@ -59,7 +59,7 @@ import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaIns
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { SettingsTextInput } from './SettingsTextInput';
-import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
+import { modelsAfterProviderEndpointEdit } from '@/../shared/customProviderEndpointEdit';
 import { parseContextTokenInput } from '../../../shared/modelContextLimit';
 import {
   MAX_CONTEXT_WINDOW_BUDGET,

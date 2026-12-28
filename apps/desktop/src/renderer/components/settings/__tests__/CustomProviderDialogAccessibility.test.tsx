@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
 import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
+import { customProviderEndpoints } from '@/../shared/customProviderUpdate';
 import { toast } from '@/lib/toast';
 
 import codexPackage from '../../../../../../../tools/codex-package/latest.json';
@@ -653,6 +654,7 @@ describe('ProviderConnectionDialog accessibility', () => {
     await user.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
     await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledWith(
       { ...initial, name: 'Renamed native' }, {},
+      { originalEndpoints: customProviderEndpoints(initial) },
     ));
   });
 
@@ -1033,7 +1035,7 @@ describe('ProviderConnectionDialog accessibility', () => {
     expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledWith(
       expect.any(Object),
       {},
-      { source: 'manual-settings' },
+      { source: 'manual-settings', originalEndpoints: expect.any(Object) },
     );
     expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(2);
 
@@ -1129,6 +1131,7 @@ describe('ProviderConnectionDialog accessibility', () => {
       {
         source: 'manual-settings',
         codexImageGenerationRestartPolicy: 'interrupt',
+        originalEndpoints: expect.any(Object),
       },
     );
   });

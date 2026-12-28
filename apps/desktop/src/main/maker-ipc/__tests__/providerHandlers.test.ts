@@ -20,8 +20,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 
 import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, ProviderPreset, ProviderView } from '@cindy/model-providers';
-import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, appendProviderRequestPath, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
+import { customProviderEndpoints } from '../../../shared/customProviderUpdate.js';
 
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import { beginAppSessionBoundary } from '../../appSessionState.js';
@@ -55,6 +56,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
 import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
 import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
+import { withoutProviderHeaderCredentials } from '../../maker-host/provider-public-view.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { extractIpcError } from '../../../renderer/utils/ipcError';
@@ -2454,7 +2456,10 @@ describe('provider:custom:* CRUD handlers', () => {
     const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
       agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
     }) as Promise<{ listingReceipt: string }>;
-    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: (await fetch()).listingReceipt } });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      originalEndpoints: customProviderEndpoints(config),
+      listingReceipts: { codex: (await fetch()).listingReceipt },
+    });
     const remove = (modelId: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
       removeWithdrawnModels: [{ agent: 'codex', modelId }],
     });
@@ -2496,6 +2501,81 @@ describe('provider:custom:* CRUD handlers', () => {
     if (change === 'headers') runtime.headers = { 'X-Project': 'another' };
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, change === 'key' ? { codex: 'new-key' } : {});
     expect(await status()).toBeUndefined();
+  });
+
+  it('discards a refresh saved after the provider endpoint changed', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    await createCustomProvider(config);
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete: true, models: [{ id: 'old-only', name: 'Old only' }] }),
+    }));
+    const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as { listingReceipt: string };
+    const originalEndpoints = customProviderEndpoints(config);
+    const latest = structuredClone(config);
+    latest.runtimes.codex!.baseUrl = 'https://other.example/v1';
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, latest, {});
+    const saved = await getCustomProvider(config.id);
+    runtime.models.push({ id: 'old-only', name: 'Old only', listedUpstream: true });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      originalEndpoints, listingReceipts: { codex: result.listingReceipt },
+    })).rejects.toThrow(/provider-connection-changed/);
+    expect(await getCustomProvider(config.id)).toEqual(saved);
+  });
+
+  it.each([
+    'name only', 'partial refresh', 'account switch', 'address', 'headers', 'key', 'model edit',
+  ] as const)('checks the withdrawal review when renaming an open connection after %s', async (change) => {
+    mountDb();
+    const harness = new IpcHarness();
+    const initial = structuredClone(validConfig);
+    const runtime = initial.runtimes.codex!;
+    runtime.models[0]!.listedUpstream = true;
+    runtime.models.push({ id: 'other', name: 'Other' });
+    await createCustomProvider(initial);
+    let owner = { dataOwnerId: 'owner-a', generation: 1 };
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      currentOwnerSession: () => owner,
+      readCustomProviderKeyForMutation: () => 'old-key',
+      beginRouteMutation: beginProviderRouteMutation,
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetchModels = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: initial.id,
+    }) as Promise<{ listingReceipt: string }>;
+    const result = await fetchModels();
+    const refreshed = structuredClone(initial);
+    refreshed.runtimes.codex!.models[0]!.missingUpstream = true;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, refreshed, {}, {
+      listingReceipts: { codex: result.listingReceipt },
+    });
+    expect((await getCustomProvider(initial.id))?.runtimes.codex!.models[0]!.missingUpstream).toBe(true);
+    if (change === 'partial refresh') {
+      complete = false;
+      await fetchModels();
+    }
+    if (change === 'account switch') owner = { dataOwnerId: 'owner-b', generation: 2 };
+    const renamed = { ...structuredClone(initial), name: 'Renamed' };
+    if (change === 'address') renamed.runtimes.codex!.baseUrl = 'https://other.example/v1';
+    if (change === 'headers') renamed.runtimes.codex!.headers = { 'X-Project': 'another' };
+    if (change === 'model edit') renamed.runtimes.codex!.models[1]!.name = 'Edited model';
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, renamed, change === 'key' ? { codex: 'new-key' } : {}, {
+      source: 'manual-settings', originalEndpoints: customProviderEndpoints(initial),
+    })).resolves.toEqual({ ok: true });
+    const saved = await getCustomProvider(initial.id);
+    expect(saved?.name).toBe('Renamed');
+    expect(saved?.runtimes.codex!.models[0]!.missingUpstream)
+      .toBe(['address', 'headers', 'key'].includes(change) ? undefined : true);
+    const targets = [{ agent: 'codex', modelId: runtime.models[0]!.id }];
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, saved, {}, { removeWithdrawnModels: targets }))
+      .toMatchObject({ withdrawnRemoved: change === 'name only' ? targets : [] });
+    expect((await getCustomProvider(initial.id))?.runtimes.codex!.models.map(model => model.id))
+      .toEqual(change === 'name only' ? ['other'] : runtime.models.map(model => model.id));
   });
 
   it('cannot renew a withdrawal with an older listing after a newer partial response', async () => {
@@ -7043,7 +7123,8 @@ it.each([undefined, 'https://api.minimax.io/v1/old-models'])(
     const presets: ProviderPreset[] = [{ id: 'minimax-api', name: 'MiniMax API', runtimes: {
       codex: { baseUrl: 'https://api.minimax.io/v1', modelsUrl: 'https://api.minimax.io/v1/current-models', models: [] },
     } }];
-    registerProviderHandlers(harness, makeDeps({ listPresets: () => presets }));
+    const deps = makeDeps({ listPresets: () => presets });
+    registerProviderHandlers(harness, deps);
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
     const projected = buildUserProvider(config, { presets });
     const request = providerViewToCustomProviderConfig({ ...projected, connected: true } as ProviderView);
@@ -7056,6 +7137,7 @@ it.each([undefined, 'https://api.minimax.io/v1/old-models'])(
     expect((await getCustomProvider(config.id))?.runtimes.codex).toEqual({
       ...config.runtimes.codex, models: [...config.runtimes.codex!.models, ...request.runtimes.codex!.models],
     });
+    expect(deps.removeCustomProviderKey).not.toHaveBeenCalled();
   },
 );
 
@@ -8246,4 +8328,689 @@ it('reads and clears a manual route context override through the model tools', a
     await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: null } });
     await check(null);
   } finally { await server.close(); }
+});
+
+describe('saving a connection keeps the addresses the user did not edit', () => {
+  const official = BUNDLED_CATALOG.presets!.find((item) => item.id === 'deepseek')!.runtimes.codex!;
+  const relay = 'https://relay.example.test/v1';
+  const stored = (catalogPresetId: string | undefined, baseUrl: string, modelsUrl?: string) => ({
+    baseUrl, ...(modelsUrl ? { modelsUrl } : {}), ...(catalogPresetId ? { catalogPresetId } : {}),
+    models: [{ id: 'my-model', name: 'My model' }],
+  });
+  const ownRelay = stored('deepseek', relay, `${relay}/models`);
+
+  async function openEditor(
+    runtime: NonNullable<CustomProviderConfig['runtimes']['codex']>,
+    auth?: CustomProviderConfig['auth'],
+  ) {
+    mountDb();
+    const keys = new Map<string, string>([['codex', 'fake-old-key']]);
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      listPresets: () => BUNDLED_CATALOG.presets!,
+      readCustomProviderKeyForMutation: vi.fn((_id, agent) => keys.get(agent) ?? null),
+      storeCustomProviderKey: vi.fn((_id, agent, key) => { keys.set(agent, key); return true; }),
+      removeCustomProviderKey: vi.fn((_id, agent) => { keys.delete(agent); return { success: true }; }),
+    }));
+    await createCustomProvider({ id: 'mine', name: 'Mine', auth, runtimes: { codex: runtime } });
+    const view = buildUserProvider((await getCustomProvider('mine'))!, { presets: BUNDLED_CATALOG.presets });
+    const opened = providerViewToCustomProviderConfig({ ...view, connected: true } as ProviderView);
+    const save = (
+      edit: Partial<NonNullable<CustomProviderConfig['runtimes']['codex']>> = {},
+      newKeys: Record<string, string> = {},
+      originals: unknown = customProviderEndpoints(opened),
+    ) => {
+      const request = structuredClone(opened);
+      request.name = 'Renamed';
+      Object.assign(request.runtimes.codex!, edit);
+      return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, request, newKeys,
+        { source: 'manual-settings', ...(originals ? { originalEndpoints: originals } : {}) });
+    };
+    const saved = async () => (await getCustomProvider('mine'))!;
+    return { harness, keys, opened, save, saved };
+  }
+
+  it.each([
+    ['preset relay with its own models URL', ownRelay],
+    ['preset relay without a models URL', stored('deepseek', relay)],
+    ['preset address without a models URL', stored('deepseek', official.baseUrl)],
+    ['preset address with a trailing slash', stored('deepseek', `${official.baseUrl}/`, official.modelsUrl)],
+    ['both addresses equal to the preset', stored('deepseek', official.baseUrl, official.modelsUrl)],
+    ['relay without a preset', stored(undefined, relay, `${relay}/models`)],
+  ])('keeps the key and both addresses on rename: %s', async (_name, runtime) => {
+    const { keys, save, saved } = await openEditor(runtime);
+    await expect(save()).resolves.toEqual({ ok: true });
+    const after = await saved();
+    expect(after.name).toBe('Renamed');
+    expect(after.runtimes.codex!.baseUrl).toBe(runtime.baseUrl);
+    expect(after.runtimes.codex!.modelsUrl).toBe(runtime.modelsUrl);
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+
+  it('treats a trailing slash typed by the user as the same address', async () => {
+    const { keys, opened, save, saved } = await openEditor(ownRelay);
+    await save({ baseUrl: `${opened.runtimes.codex!.baseUrl}/` });
+    expect((await saved()).runtimes.codex!.baseUrl).toBe(relay);
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+
+  it.each([
+    ['baseUrl', 'https://other.example.test/v1'],
+    ['modelsUrl', 'https://other.example.test/v1/models'],
+  ] as const)('still removes the old key after a real %s edit', async (field, url) => {
+    const { keys, save, saved } = await openEditor(ownRelay);
+    await save({ [field]: url });
+    expect((await saved()).runtimes.codex![field]).toBe(url);
+    expect(keys.has('codex')).toBe(false);
+  });
+
+  it.each([
+    ['baseUrl', stored(undefined, `${relay}/models?namespace=team/`), `${relay}/models?namespace=team`],
+    ['modelsUrl', stored(undefined, relay, `${relay}/models?namespace=team/#part/`), `${relay}/models?namespace=team#part/`],
+  ] as const)('saves a query value edit that removes a slash from %s', async (field, runtime, url) => {
+    const { keys, save, saved } = await openEditor(runtime);
+    await expect(save({ [field]: url })).resolves.toEqual({ ok: true });
+    expect((await saved()).runtimes.codex![field]).toBe(url);
+    expect(keys.has('codex')).toBe(false);
+  });
+
+  it('keeps the remote API key connection while renaming a stale no-auth connection', async () => {
+    const { harness, opened, keys, save, saved } = await openEditor(
+      stored(undefined, 'http://127.0.0.1:14567/v1'), { method: 'none' },
+    );
+    expect(opened.auth?.method).toBe('none');
+    const moved = stored(undefined, relay, `${relay}/models`);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+      { id: 'mine', name: 'Mine', auth: { method: 'apiKey' }, runtimes: { codex: moved } },
+      { codex: 'fake-remote-key' });
+    const remote = await saved();
+    await expect(save({}, { codex: 'fake-stale-key' })).rejects.toThrow(/provider-connection-changed/);
+    await expect(save({ headers: { Authorization: 'Bearer fake-stale-header' } })).rejects.toThrow(/provider-connection-changed/);
+    await expect(save({ baseUrl: 'http://127.0.0.1:14568/v1' })).rejects.toThrow(/provider-connection-changed/);
+    expect(await saved()).toEqual(remote);
+    expect(keys.get('codex')).toBe('fake-remote-key');
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ name: 'Renamed', runtimes: { codex: moved } });
+    expect((await saved()).auth?.method ?? 'apiKey').toBe('apiKey');
+    expect(keys.get('codex')).toBe('fake-remote-key');
+  });
+
+  it('renames a stale connection when the merged models no longer support image generation', async () => {
+    const initial = { ...stored(undefined, relay), wireProtocol: 'openai-chat' as const };
+    const { harness, opened, save, saved } = await openEditor(initial);
+    expect(opened.runtimes.codex!.wireProtocol).toBe('openai-chat');
+    const responses = { id: 'responses', name: 'Responses',
+      route: { baseUrl: relay, wireProtocol: 'openai-responses' as const } };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      id: 'mine', name: 'Mine', runtimes: { codex: {
+        ...initial, models: [...initial.models, responses], supportsImageGeneration: true,
+      } },
+    });
+    expect((await saved()).runtimes.codex!.supportsImageGeneration).toBe(true);
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ name: 'Renamed', runtimes: { codex: initial } });
+    expect((await saved()).runtimes.codex!.supportsImageGeneration).not.toBe(true);
+  });
+
+  it('keeps an address and key saved elsewhere while this editor was open', async () => {
+    const { harness, keys, save, saved } = await openEditor(ownRelay);
+    const moved = stored('deepseek', 'https://moved.example.test/v1', 'https://moved.example.test/v1/models');
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+      { id: 'mine', name: 'Mine', runtimes: { codex: moved } }, { codex: 'fake-new-key' });
+    await save();
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: moved.baseUrl, modelsUrl: moved.modelsUrl });
+    expect(keys.get('codex')).toBe('fake-new-key');
+  });
+
+  it.each([
+    ['own relay', ownRelay],
+    ['preset address with its own models URL', stored('deepseek', `${official.baseUrl}/`, `${relay}/models`)],
+  ])('keeps both addresses when only the key is replaced: %s', async (_name, runtime) => {
+    const { keys, save, saved } = await openEditor(runtime);
+    await save({}, { codex: 'fake-typed-key' });
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+  });
+
+  it('uses the shown addresses for a new key when the base URL was changed elsewhere', async () => {
+    const { harness, keys, opened, save, saved } = await openEditor(ownRelay);
+    const moved = stored('deepseek', 'https://moved.example.test/v1', 'https://moved.example.test/v1/models');
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+      { id: 'mine', name: 'Mine', runtimes: { codex: moved } }, { codex: 'fake-other-key' });
+    await save({}, { codex: 'fake-typed-key' });
+    const { baseUrl, modelsUrl } = opened.runtimes.codex!;
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl, modelsUrl });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+  });
+
+  it('saves the normalised template address with a new key and keeps the models URL', async () => {
+    const host = 'https://relay.example.test';
+    const { keys, opened, save, saved } = await openEditor(stored('sub2api', host, `${host}/own-models`));
+    expect(opened.runtimes.codex!.baseUrl).toBe(`${host}/v1`);
+    await save({}, { codex: 'fake-typed-key' });
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: `${host}/v1`, modelsUrl: `${host}/own-models` });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+  });
+
+  it('recognizes the displayed model route when a preset added /v1 to the stored route', async () => {
+    const host = 'https://relay.example.test';
+    const runtime = stored('sub2api', host, `${host}/own-models`);
+    const initial = { ...runtime, models: runtime.models.map(model => ({
+      ...model, route: { baseUrl: host, wireProtocol: 'openai-responses' as const },
+    })) };
+    const { keys, opened, save, saved } = await openEditor(initial);
+    const projected = buildUserProvider(await saved(), { presets: BUNDLED_CATALOG.presets });
+    const route = projected.models.codex![0]!.route!;
+    expect(route.baseUrl).toBe(`${host}/v1`);
+    const shown = structuredClone(opened);
+    shown.runtimes.codex!.models[0]!.route = route;
+    await expect(save({ requestPath: '/model/responses', models: shown.runtimes.codex!.models },
+      {}, customProviderEndpoints(shown))).resolves.toEqual({ ok: true });
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: host, requestPath: '/model/responses' });
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+
+  it('does not copy a new Gemini key to a runtime moved onto Gemini elsewhere', async () => {
+    mountDb();
+    const binding = await import('../../maker-host/gemini-image-connection.js');
+    const selected = vi.spyOn(binding, 'geminiImageConnectionId').mockReturnValue('google');
+    const keys = new Map<string, string>();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: (_id, agent) => keys.get(agent) ?? null,
+      storeCustomProviderKey: (_id, agent, key) => { keys.set(agent, key); return true; },
+      removeCustomProviderKey: (_id, agent) => { keys.delete(agent); return { success: true }; },
+    }));
+    const rt = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', wireProtocol: 'openai-chat' as const, models: [] };
+    const shown = { ...rt, baseUrl: 'https://proxy.example.test/v1' };
+    const opened = { id: 'google', name: 'Google', runtimes: { codex: rt, pi: shown } };
+    try {
+      await createCustomProvider(opened);
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+        { ...opened, runtimes: { codex: rt, pi: { ...rt, modelsUrl: 'https://elsewhere.example.test/models' } } });
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, opened, { codex: 'fake-typed-key' },
+        { originalEndpoints: customProviderEndpoints(opened) });
+      const { pi } = (await getCustomProvider('google'))!.runtimes;
+      expect(pi).toMatchObject({ baseUrl: shown.baseUrl });
+      expect(pi!.modelsUrl).toBeUndefined();
+      expect(keys.get('pi')).toBeUndefined();
+    } finally {
+      selected.mockRestore();
+    }
+  });
+
+  it('leaves a request without original addresses as before', async () => {
+    const { keys, opened, save, saved } = await openEditor(ownRelay);
+    await expect(save({}, {}, null)).resolves.toEqual({ ok: true });
+    expect((await saved()).runtimes.codex!.modelsUrl).toBe(opened.runtimes.codex!.modelsUrl);
+    expect(keys.has('codex')).toBe(false);
+  });
+
+  it.each([
+    { requestPath: 1 }, { wireProtocol: 'invalid' }, { routes: [] }, { secret: 'hidden' },
+    { routes: { model: { baseUrl: relay, wireProtocol: 'openai-chat', requestPath: '', headers: {} } } },
+    { routes: { model: { baseUrl: relay, wireProtocol: 'openai-chat', requestPath: 42 } } },
+  ])('rejects an invalid connection snapshot: %j', async edit => {
+    const { opened, save, saved } = await openEditor(ownRelay);
+    const codex = { ...customProviderEndpoints(opened).codex, ...edit };
+    await expect(save({}, {}, { codex })).rejects.toThrow(/INVALID_PARAMS/);
+    expect((await saved()).name).toBe('Mine');
+  });
+
+  it.each([
+    'codex', [], { unknown: { baseUrl: relay } }, { codex: relay }, { codex: {} },
+    { codex: { baseUrl: relay, headers: 'x' } }, { codex: { baseUrl: relay, modelsUrl: 1 } },
+  ])('rejects malformed original addresses without saving: %j', async (originals) => {
+    const { keys, save, saved } = await openEditor(ownRelay);
+    await expect(save({}, {}, originals)).rejects.toThrow(/INVALID_PARAMS/);
+    expect((await saved()).name).toBe('Mine');
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+});
+
+describe('saving a connection from a stale editor', () => {
+  const relay = 'https://relay.example.test/v1';
+  const moved = 'https://moved.example.test/v1';
+  type Runtime = NonNullable<CustomProviderConfig['runtimes']['codex']>;
+  const runtimeAt = (baseUrl: string, extra: Partial<Runtime> = {}): Runtime => ({
+    baseUrl, modelsUrl: `${baseUrl}/models`, models: [{ id: 'my-model', name: 'My model' }], ...extra,
+  });
+  const routed = (baseUrl: string, routeUrl: string): Runtime => runtimeAt(baseUrl, {
+    models: [{ id: 'my-model', name: 'My model', route: { baseUrl: routeUrl, wireProtocol: 'openai-responses' } }],
+  });
+
+  async function openEditor(initial: Runtime, agent: 'codex' | 'claude-code' | 'pi' = 'codex') {
+    mountDb();
+    const keys = new Map<string, string>();
+    const headers = new Map<string, Record<string, string>>();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: (_id, agent) => keys.get(agent) ?? null,
+      storeCustomProviderKey: (_id, agent, key) => { keys.set(agent, key); return true; },
+      removeCustomProviderKey: (_id, agent) => { keys.delete(agent); return { success: true }; },
+      readCustomProviderHeadersForMutation: (_id, agent) => headers.get(agent) ?? null,
+      storeCustomProviderHeaders: (_id, agent, value) => { headers.set(agent, value); return true; },
+      removeCustomProviderHeaders: (_id, agent) => { headers.delete(agent); return { success: true }; },
+    }));
+    const write = (channel: string, runtime: Runtime, newKeys: Record<string, string> = {}) =>
+      harness.invoke(channel, { id: 'mine', name: 'Mine', runtimes: { [agent]: runtime } }, newKeys);
+    await write(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, initial);
+    const row = async () => (await getCustomProvider('mine'))!;
+    const current = await row();
+    const view = buildUserProvider({ ...current, runtimes: { [agent]: {
+      ...current.runtimes[agent]!, ...(headers.get(agent) ? { headers: headers.get(agent) } : {}),
+    } } }, {});
+    const opened = providerViewToCustomProviderConfig(withoutProviderHeaderCredentials({ ...view, connected: true } as ProviderView));
+    return {
+      keys, headers, opened,
+      elsewhere: (runtime: Runtime, newKeys?: Record<string, string>) =>
+        write(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, runtime, newKeys),
+      save: (edit: Partial<Runtime> = {}, newKeys: Record<string, string> = {}) => {
+        const request = structuredClone(opened);
+        request.name = 'Renamed';
+        Object.assign(request.runtimes[agent]!, edit);
+        return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, request, newKeys,
+          { source: 'manual-settings', originalEndpoints: customProviderEndpoints(opened) });
+      },
+      row, saved: async () => (await row()).runtimes[agent]!,
+    };
+  }
+
+  it.each(['api', 'piApi'] as const)('keeps a concurrent model protocol and route selected by %s', async field => {
+    const agent = field === 'api' ? 'codex' : 'pi';
+    const oldRoute = { baseUrl: `${relay}/before`, wireProtocol: 'openai-responses' as const };
+    const initial = runtimeAt(relay, {
+      wireProtocol: 'openai-responses',
+      models: [{ id: 'my-model', name: 'Old model', [field]: 'openai-responses', route: oldRoute }],
+    });
+    const { elsewhere, save, saved, row } = await openEditor(initial, agent);
+    const updatedRoute = { baseUrl: `${relay}/after`, wireProtocol: 'openai-chat' as const };
+    await elsewhere({ ...initial, models: [{ ...initial.models[0]!, [field]: 'openai-completions', route: updatedRoute }] });
+    await expect(save()).resolves.toEqual({ ok: true });
+
+    const provider = buildUserProvider(await row());
+    expect(provider.models[agent]![0]!.route).toMatchObject(updatedRoute);
+    expect((await saved()).models[0]).toMatchObject({ [field]: 'openai-completions', route: updatedRoute });
+  });
+
+  it.each([
+    ['codex', 'supportsImageGeneration', 'openai-responses'],
+    ['claude-code', 'supportsDeferredTools', 'anthropic-messages'],
+  ] as const)('keeps a concurrent %s protocol together with %s eligibility', async (agent, capability, wireProtocol) => {
+    const initial = runtimeAt(relay, { wireProtocol, [capability]: true });
+    const { elsewhere, save, saved } = await openEditor(initial, agent);
+    await elsewhere({ ...initial, wireProtocol: 'openai-chat', [capability]: false });
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ wireProtocol: 'openai-chat' });
+    expect((await saved())[capability]).not.toBe(true);
+  });
+
+  it('accepts a deliberate API-only edit and detects concurrent API-only edits on an inherited route', async () => {
+    const model = { id: 'my-model', name: 'My model', api: 'openai-responses' as const };
+    const initial = runtimeAt(relay, { wireProtocol: 'openai-responses', models: [model] });
+    const { elsewhere, save, saved } = await openEditor(initial);
+    await expect(save({ models: [{ ...model, api: 'openai-completions' }] })).resolves.toEqual({ ok: true });
+    expect((await saved()).models[0]).toMatchObject({ api: 'openai-completions' });
+
+    await elsewhere({ ...initial, models: [{ ...model, api: 'google-generative-ai' }] });
+    await expect(save({ models: [{ ...model, api: 'openai-completions' }] })).rejects.toThrow(/provider-connection-changed/);
+    expect((await saved()).models[0]).toMatchObject({ api: 'google-generative-ai' });
+  });
+
+  it('keeps a switch turned off elsewhere even when the protocol was not changed', async () => {
+    const initial = runtimeAt(relay, { wireProtocol: 'openai-responses', supportsImageGeneration: true });
+    const { elsewhere, save, saved } = await openEditor(initial);
+    await elsewhere({ ...initial, supportsImageGeneration: false });
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect((await saved()).supportsImageGeneration).not.toBe(true);
+  });
+
+  it.each(['Authorization', 'x-api-key', 'api-key'])(
+    'never stores a new %s header against an address changed elsewhere', async (name) => {
+      const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { [name]: 'fake-first' } }));
+      await elsewhere(runtimeAt(moved));
+      await save({ headers: { [name]: 'fake-typed' } });
+      expect(headers.get('codex')).toEqual({ [name]: 'fake-typed' });
+      expect(await saved()).toMatchObject({ baseUrl: relay, modelsUrl: `${relay}/models` });
+    });
+
+  it.each([
+    ['the other save dropped the header', undefined],
+    ['the other save replaced the header', { Authorization: 'fake-other' }],
+  ])('never stores a re-entered old header against the new address: %s', async (_name, other) => {
+    const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { Authorization: 'fake-first' } }));
+    await elsewhere(runtimeAt(moved, other ? { headers: other } : {}));
+    await save({ headers: { Authorization: 'fake-first' } });
+    expect(headers.get('codex')).toEqual({ Authorization: 'fake-first' });
+    expect((await saved()).baseUrl).toBe(relay);
+  });
+
+  it('keeps the other save when the editor is only renamed, because it is never given the saved header', async () => {
+    const { opened, headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { Authorization: 'fake-first' } }));
+    expect(opened.runtimes.codex!.headers).toBeUndefined();
+    await elsewhere(runtimeAt(moved, { headers: { Authorization: 'fake-other' } }));
+    await save();
+    expect(headers.get('codex')).toEqual({ Authorization: 'fake-other' });
+    expect((await saved()).baseUrl).toBe(moved);
+  });
+
+  it('keeps the new address when the editor only resends the header already saved for it', async () => {
+    const same = { 'X-Trace': 'fake-trace' };
+    const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: same }));
+    await elsewhere(runtimeAt(moved, { headers: same }));
+    await save({ headers: same });
+    expect(headers.get('codex')).toEqual(same);
+    expect(await saved()).toMatchObject({ baseUrl: moved, modelsUrl: `${moved}/models` });
+  });
+
+  it('never stores a new key against a model list address changed elsewhere', async () => {
+    const { keys, elsewhere, save, saved } = await openEditor(runtimeAt(relay));
+    await elsewhere(runtimeAt(relay, { modelsUrl: `${moved}/models` }), { codex: 'fake-other-key' });
+    await save({}, { codex: 'fake-typed-key' });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+    expect((await saved()).modelsUrl).toBe(`${relay}/models`);
+  });
+
+  it.each([
+    ['route equal to the address', relay, moved],
+    ['route with its own path', `${relay}/responses-route`, `${moved}/other-route`],
+  ])('keeps model routes on the address kept from another save: %s', async (_name, before, after) => {
+    const { elsewhere, save, saved } = await openEditor(routed(relay, before));
+    await elsewhere(routed(moved, after));
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ baseUrl: moved, models: [{ id: 'my-model', route: { baseUrl: after } }] });
+  });
+
+  it('moves the route of a model added in this editor to the kept address', async () => {
+    const { opened, elsewhere, save, saved } = await openEditor(routed(relay, relay));
+    await elsewhere(runtimeAt(moved, { models: [{ id: 'other-model', name: 'Other' }] }));
+    await expect(save({ models: [...opened.runtimes.codex!.models, {
+      id: 'added', name: 'Added', route: { baseUrl: `${relay}/added`, wireProtocol: 'openai-responses' },
+    }] })).resolves.toEqual({ ok: true });
+    const result = await saved();
+    expect(result.baseUrl).toBe(moved);
+    expect(result.models[0]!.route).toBeUndefined();
+    expect(result.models[1]).toMatchObject({ id: 'added', route: { baseUrl: `${new URL(moved).origin}/v1/added` } });
+  });
+
+  it.each<[string, { route?: string }, string]>([
+    ['moved with the address', { route: '/v2/route-b' }, '/v2/route-b'],
+    ['removed there', {}, '/v2'],
+  ])('never restores a stale model route after a path-only move on the same origin: %s', async (_name, other, expected) => {
+    const origin = new URL(relay).origin;
+    const { keys, elsewhere, save, saved } = await openEditor(routed(relay, `${origin}/v1/route-a`));
+    await elsewhere(other.route ? routed(`${origin}/v2`, `${origin}${other.route}`) : runtimeAt(`${origin}/v2`), { codex: 'fake-other-key' });
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(keys.get('codex')).toBe('fake-other-key');
+    const result = await saved();
+    expect(result.baseUrl).toBe(`${origin}/v2`);
+    expect(result.models[0]!.route?.baseUrl ?? result.baseUrl).toBe(origin + expected);
+    if (!other.route) expect(result.models[0]!.route).toBeUndefined();
+  });
+
+  it('rejects a protocol change when the route has moved elsewhere', async () => {
+    const origin = new URL(relay).origin;
+    const { opened, elsewhere, save, saved, keys, row } = await openEditor(routed(relay, `${origin}/v1/route-a`));
+    await elsewhere(routed(`${origin}/v2`, `${origin}/v2/route-b`), { codex: 'fake-new' });
+    const before = await row();
+    await expect(save({ models: [{ ...opened.runtimes.codex!.models[0]!, route: { baseUrl: `${origin}/v1/route-a`, wireProtocol: 'openai-chat' } }] })).rejects.toThrow(/provider-connection-changed/);
+    expect(await row()).toEqual(before);
+    expect(keys.get('codex')).toBe('fake-new');
+    expect((await saved()).models).toMatchObject([{ route: { baseUrl: `${origin}/v2/route-b`, wireProtocol: 'openai-responses' } }]);
+  });
+
+  it.each([
+    ['removed', '/responses'],
+    ['removed model', '/responses'],
+    ['new route', '/v2/route-b/custom/responses'],
+    ['same protocol', '/v2/route-b/custom/responses'],
+    ['changed protocol', '/v2/route-b/custom/responses'],
+    ['runtime path', '/runtime/custom/responses'],
+    ['runtime only', '/runtime/custom/responses'],
+    ['unchanged', '/v1/route-a/responses'],
+  ])('resolves the full request URL after saving a model path: %s', async (kind, expected) => {
+    const origin = new URL(relay).origin;
+    const initial = routed(relay, origin + '/v1/route-a');
+    initial.models[0]!.route!.requestPath = '/v1/route-a/responses';
+    initial.requestPath = '/v1/old-runtime/responses';
+    if (kind === 'runtime only' || kind === 'new route') initial.models = runtimeAt(relay).models;
+    const { keys, elsewhere, save, saved, opened, row } = await openEditor(initial);
+    if (kind !== 'unchanged') {
+      const updated = kind === 'same protocol' || kind === 'changed protocol' || kind === 'new route'
+        ? routed(origin, origin + '/v2/route-b') : runtimeAt(origin);
+      if (updated.models[0]!.route) updated.models[0]!.route.requestPath = '/v2/route-b/custom/responses';
+      if (kind === 'removed model') updated.models = [{ id: 'other', name: 'Other' }];
+      if (kind.startsWith('runtime')) updated.requestPath = '/runtime/custom/responses';
+      await elsewhere(updated, { codex: 'fake-new' });
+    }
+    const model = opened.runtimes.codex!.models[0]!;
+    if (kind === 'changed protocol') {
+      const before = await row();
+      await expect(save({ models: [{ ...model, route: { ...model.route!, wireProtocol: 'openai-chat' } }] }))
+        .rejects.toThrow(/provider-connection-changed/);
+      expect(await row()).toEqual(before);
+    } else await save();
+    const runtime = await saved();
+    const { providerRoutingForModel } = await import('../../maker-host/provider-route.js');
+    const { relativeProviderRequestPath } = await import('../../maker-host/codex-custom-provider-route.js');
+    const provider = buildUserProvider({ id: 'mine', name: 'Renamed', runtimes: { codex: runtime } }, {});
+    const route = providerRoutingForModel(provider, 'codex', 'my-model')!;
+    const chat = route.wireProtocol === 'openai-chat';
+    expect(chat).toBe(false);
+    const path = route.requestPath ?? (chat ? '/chat/completions' : '/responses');
+    const relative = relativeProviderRequestPath(route.upstream, path);
+    expect(relative).not.toBeNull();
+    expect(appendProviderRequestPath(route.upstream, relative!)).toBe(origin + expected);
+    if (kind === 'unchanged') expect(runtime.models[0]!.route!.requestPath).toBe('/v1/route-a/responses');
+    else {
+      expect(keys.get('codex')).toBe('fake-new');
+      expect(runtime.requestPath).toBe(kind.startsWith('runtime') ? '/runtime/custom/responses' : undefined);
+    }
+  });
+
+  it.each<[string, string, boolean]>([
+    ['typed', '/second/responses', true],
+    ['cleared', '/second/responses', true],
+    ['addedRoute', '/second/responses', true],
+    ['newModel', '/added/custom', false],
+    ['movedRoute', '/next/responses', false],
+    ['deletedModel', '/second/responses', false],
+    ['runtime', '/second/responses', false],
+    ['typedBase', '/second/responses', true],
+    ['unchanged', '/v1/typed/responses', false],
+    ['identical', '/second/responses', false],
+    ['renamed', '/second/chat', false],
+    ['onlyRoute', '/next/responses', false],
+    ['localProtocol', '/v1/chat/completions', false],
+  ])('compares connection edits before saving: %s', async (kind, expected, conflict) => {
+    const origin = new URL(relay).origin;
+    const initial = ['deletedModel', 'movedRoute', 'onlyRoute'].includes(kind) ? routed(relay, relay + '/old') : runtimeAt(relay);
+    initial.requestPath = '/first/responses';
+    if (initial.models[0]!.route) initial.models[0]!.route.requestPath = '/first/legacy';
+    const { keys, headers, elsewhere, save, saved, row } = await openEditor(initial);
+    const updated = ['movedRoute', 'onlyRoute'].includes(kind)
+      ? routed(kind === 'onlyRoute' ? relay : origin, origin + '/next') : runtimeAt(origin);
+    updated.requestPath = kind === 'onlyRoute' ? initial.requestPath : '/second/responses';
+    if (kind === 'deletedModel') updated.models = [{ id: 'another', name: 'Other' }];
+    if (kind === 'renamed') Object.assign(updated, { wireProtocol: 'openai-chat', requestPath: '/second/chat' });
+    const concurrent = kind !== 'unchanged' && kind !== 'localProtocol';
+    if (concurrent) await elsewhere({ ...updated, headers: { 'X-Trace': 'fake-current' } }, { codex: 'fake-new' });
+    const before = await row();
+    const edit: Partial<Runtime> = {};
+    if (kind === 'typed' || kind === 'unchanged') edit.requestPath = '/typed/responses';
+    if (kind === 'cleared') edit.requestPath = undefined;
+    if (kind === 'typedBase') Object.assign(edit, { baseUrl: origin + '/typed', requestPath: '/typed/responses' });
+    if (kind === 'localProtocol') Object.assign(edit, { wireProtocol: 'openai-chat', requestPath: undefined });
+    if (kind === 'identical') Object.assign(edit, updated);
+    if (kind === 'addedRoute' || kind === 'newModel') edit.models = [{
+      id: kind === 'newModel' ? 'new' : 'my-model', name: 'My model',
+      route: { baseUrl: origin + '/added', wireProtocol: 'openai-responses', requestPath: '/added/custom' },
+    }];
+    if (conflict) {
+      await expect(save(edit)).rejects.toThrow(/provider-connection-changed/);
+      expect(await row()).toEqual(before);
+    } else {
+      await expect(save(edit)).resolves.toEqual({ ok: true });
+      expect((await row()).name).toBe('Renamed');
+    }
+    if (concurrent) {
+      expect(keys.get('codex')).toBe('fake-new');
+      expect(headers.get('codex')).toEqual({ 'X-Trace': 'fake-current' });
+    }
+    const { providerRoutingForModel } = await import('../../maker-host/provider-route.js');
+    const { relativeProviderRequestPath } = await import('../../maker-host/codex-custom-provider-route.js');
+    const provider = buildUserProvider({ id: 'mine', name: 'Mine', runtimes: { codex: await saved() } }, {});
+    const route = providerRoutingForModel(provider, 'codex', kind === 'newModel' ? 'new' : 'my-model')!;
+    const chat = route.wireProtocol === 'openai-chat';
+    expect(chat).toBe(kind === 'renamed' || kind === 'localProtocol');
+    const path = relativeProviderRequestPath(route.upstream, route.requestPath ?? (chat ? '/chat/completions' : '/responses'));
+    expect(appendProviderRequestPath(route.upstream, path!)).toBe(origin + expected);
+  });
+});
+describe('saving a stale provider authentication binding', () => {
+  const methods = ['none', 'apiKey', 'oauth'] as const;
+  type Method = (typeof methods)[number];
+  const provider = (method: Method, server: string, login = server): CustomProviderConfig => ({
+    id: 'oauth-race',
+    name: 'Original',
+    auth: method === 'oauth' ? { method, oauth: {
+      authorizeUrl: `https://${login}.example.test/authorize`,
+      tokenUrl: `https://${login}.example.test/token`,
+      clientId: 'fixture-desktop',
+      scopes: 'openid',
+      modelsDiscoveryUrl: `https://${login}.example.test/models`,
+    } } : { method },
+    runtimes: { codex: {
+      baseUrl: method === 'none' ? `http://127.0.0.1:${server === 'first' ? 18001 : 18002}/v1` : `https://${server}.example.test/v1`,
+      models: [{ id: 'model', name: 'Model' }],
+    } },
+  });
+
+  async function editors(original: CustomProviderConfig, saved: CustomProviderConfig, legacy = false) {
+    mountDb();
+    const oauthCancel = vi.fn();
+    const removeOAuthCredentials = vi.fn(() => () => true);
+    const storeCustomProviderKey = vi.fn(() => true);
+    const removeCustomProviderKey = vi.fn(() => ({ success: true }));
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({ oauthCancel, removeOAuthCredentials, storeCustomProviderKey, removeCustomProviderKey }));
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, original);
+    const shown = buildUserProvider((await getCustomProvider(original.id))!, { presets: [] });
+    const opened = providerViewToCustomProviderConfig({ ...shown, connected: true } as ProviderView);
+    const before = customProviderEndpoints(opened);
+    if (legacy) delete before.codex!.authBinding;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, saved,
+      saved.auth?.method === 'apiKey' ? { codex: 'fixture-key' } : {});
+    const stored = (await getCustomProvider(original.id))!;
+    oauthCancel.mockClear();
+    removeOAuthCredentials.mockClear();
+    storeCustomProviderKey.mockClear();
+    removeCustomProviderKey.mockClear();
+    const save = (edit?: (config: CustomProviderConfig) => void) => {
+      const renamed = { ...structuredClone(opened), name: 'Renamed' };
+      edit?.(renamed);
+      return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, renamed, {}, { originalEndpoints: before });
+    };
+    const expectBinding = async (name: string) => {
+      const after = (await getCustomProvider(original.id))!;
+      expect({ name: after.name, auth: after.auth, baseUrl: after.runtimes.codex!.baseUrl }).toEqual({
+        name, auth: stored.auth, baseUrl: stored.runtimes.codex!.baseUrl,
+      });
+      expect(oauthCancel).not.toHaveBeenCalled();
+      expect(removeOAuthCredentials).not.toHaveBeenCalled();
+      expect(storeCustomProviderKey).not.toHaveBeenCalled();
+      expect(removeCustomProviderKey).not.toHaveBeenCalled();
+    };
+    return { save, expectBinding, oauthCancel, removeOAuthCredentials };
+  }
+
+  it.each([
+    ['address and descriptor', 'second', 'second'],
+    ['address only', 'second', 'first'],
+    ['descriptor only', 'first', 'second'],
+  ])('retains the current OAuth %s on a stale rename', async (_label, server, login) => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), provider('oauth', server, login));
+    await expect(save()).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it.each([
+    ['address changed on both sides', provider('oauth', 'second', 'first'), (config: CustomProviderConfig) => {
+      config.runtimes.codex!.baseUrl = 'https://third.example.test/v1';
+    }],
+    ['descriptor changed here, address changed there', provider('oauth', 'second', 'first'), (config: CustomProviderConfig) => {
+      config.auth = provider('oauth', 'first', 'third').auth;
+    }],
+    ['address changed here, descriptor changed there', provider('oauth', 'first', 'second'), (config: CustomProviderConfig) => {
+      config.runtimes.codex!.baseUrl = 'https://third.example.test/v1';
+    }],
+    ['descriptor changed on both sides', provider('oauth', 'first', 'second'), (config: CustomProviderConfig) => {
+      config.auth = provider('oauth', 'first', 'third').auth;
+    }],
+  ] as const)('rejects a stale binding edit: %s', async (_label, elsewhere, edit) => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), elsewhere);
+    await expect(save(edit)).rejects.toThrow(/provider-connection-changed/);
+    await expectBinding('Original');
+  });
+
+  it('accepts two editors choosing the same new OAuth binding', async () => {
+    const current = provider('oauth', 'second');
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), current);
+    await expect(save(config => {
+      config.auth = current.auth;
+      config.runtimes.codex!.baseUrl = current.runtimes.codex!.baseUrl;
+    })).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it('fails closed when a legacy snapshot cannot identify the OAuth descriptor', async () => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), provider('oauth', 'second'), true);
+    await expect(save()).rejects.toThrow(/provider-connection-changed/);
+    await expectBinding('Original');
+  });
+
+  it('rejects adding a model route while retaining newer OAuth settings', async () => {
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), provider('oauth', 'first', 'second'));
+    await expect(save(config => {
+      config.runtimes.codex!.models.push({
+        id: 'new-model', name: 'New model',
+        route: { baseUrl: 'https://first.example.test/alternate/v1', wireProtocol: 'openai-responses' },
+      });
+    })).rejects.toThrow(/provider-connection-changed/);
+    await expectBinding('Original');
+  });
+
+  it('accepts equivalent authorization-code descriptors during rename', async () => {
+    const config = provider('oauth', 'first');
+    const { save, expectBinding } = await editors(config, provider('oauth', 'second', 'first'));
+    await expect(save(edited => {
+      if (edited.auth?.oauth && edited.auth.oauth.flow !== 'device-code')
+        edited.auth.oauth.flow = 'authorization-code';
+    })).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it('retains a device-code descriptor with the latest address', async () => {
+    const current = provider('oauth', 'second');
+    current.auth = { method: 'oauth', oauth: {
+      flow: 'device-code',
+      deviceAuthorizationUrl: 'https://second.example.test/device',
+      tokenUrl: 'https://second.example.test/token',
+      clientId: 'fixture-desktop',
+      scopes: 'openid',
+      extraDeviceParams: { audience: 'fixture-device' },
+    } };
+    const { save, expectBinding } = await editors(provider('oauth', 'first'), current);
+    await expect(save()).resolves.toEqual({ ok: true });
+    await expectBinding('Renamed');
+  });
+
+  it.each(methods.flatMap(from => methods.filter(to => to !== from).map(to => [from, to] as const)))(
+    'keeps the latest address and authentication when %s changed to %s',
+    async (from, to) => {
+      const { save, expectBinding } = await editors(provider(from, 'first'), provider(to, 'second'));
+      await expect(save()).resolves.toEqual({ ok: true });
+      await expectBinding('Renamed');
+    },
+  );
 });

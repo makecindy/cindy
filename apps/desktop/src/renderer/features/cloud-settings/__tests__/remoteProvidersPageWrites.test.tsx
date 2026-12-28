@@ -188,6 +188,11 @@ function changes(): Array<[string, () => Promise<unknown>, Record<string, unknow
     ['custom save', () => api.customProviders.update({ id: 'custom-1', name: 'Lab', runtimes: {} } as never, {},
       { codexImageGenerationRestartPolicy: 'interrupt' }),
       { op: 'custom-update', config: expect.objectContaining({ name: 'Lab' }), options: { codexImageGenerationRestartPolicy: 'interrupt' } }],
+    ['custom save keeps original addresses local', () => api.customProviders.update({ id: 'custom-1', name: 'Lab', runtimes: {} } as never, {},
+      { source: 'manual-settings', originalEndpoints: { codex: {
+        baseUrl: 'https://old.example/v1', modelsUrl: '', requestPath: '', wireProtocol: 'openai-responses', routes: {},
+      } } }),
+      { op: 'custom-update', config: expect.objectContaining({ name: 'Lab' }), options: { source: 'manual-settings' } }],
     ['custom delete', () => api.customProviders.delete('custom-1', stamp as never),
       { op: 'custom-delete', providerId: storedCustomProviderId('custom-1') }],
     ['model visibility', async () => captured.models!.setModelVisibilities('custom-1', [{ agent: 'pi', modelId: 'm1' }] as never, false),

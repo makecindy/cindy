@@ -5081,6 +5081,7 @@
           "saveFailed": "Falha ao salvar",
           "deleted": "Provedor excluído",
           "deleteFailed": "Falha ao excluir",
+          "connectionChanged": "As configurações de conexão deste provedor acabaram de ser alteradas em outro lugar. Feche e reabra o editor antes de fazer alterações.",
           "credentialsNotWritten": "O app de desktop do Cindy está usando as configurações, então esta conexão não foi salva por completo e pode estar sem a chave. Abra-a de novo daqui a pouco, confira e informe a chave novamente."
         },
         "deleteConfirm": {
