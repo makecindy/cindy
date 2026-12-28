@@ -502,6 +502,15 @@ async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: Abor
   }
 }
 
+async function resolveWorktreeSource(baseRepo: string, sourceBranch: string, signal?: AbortSignal) {
+  if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
+    const localRef = `refs/heads/${sourceBranch}`;
+    const local = await verifyWorktreeSource(baseRepo, localRef, signal);
+    if (local) return local;
+  }
+  return verifyWorktreeSource(baseRepo, sourceBranch, signal);
+}
+
 interface WorktreeNameReadSources {
   exec: typeof gitExec;
   entries: readonly WorktreeMeta[];
@@ -1851,14 +1860,7 @@ async function createWorktreeInner(
       }
     }
 
-    const verifiedSource = await timed('verify source', async () => {
-      if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
-        const localRef = `refs/heads/${sourceBranch}`;
-        const local = await verifyWorktreeSource(baseRepo, localRef, signal);
-        if (local) return local;
-      }
-      return verifyWorktreeSource(baseRepo, sourceBranch, signal);
-    });
+    const verifiedSource = await timed('verify source', () => resolveWorktreeSource(baseRepo, sourceBranch, signal));
     if (!verifiedSource) {
       return {
         ok: false,
@@ -3203,12 +3205,15 @@ export async function discardPrecreatedWorktree(
         ['rev-parse', '--verify', `${branchRef}^{commit}`],
         meta.baseRepo,
       );
-      const { stdout } = await gitExec(
-        ['rev-list', '--count', `${meta.sourceBranch}..${meta.branch}`],
-        meta.baseRepo,
-      );
-      if (stdout.trim() === '0' && branchTip.trim()) {
-        branchTipToDelete = branchTip.trim();
+      const source = await resolveWorktreeSource(meta.baseRepo, meta.sourceBranch);
+      if (source) {
+        const { stdout } = await gitExec(
+          ['rev-list', '--count', `${source.ref}..${branchRef}`],
+          meta.baseRepo,
+        );
+        if (stdout.trim() === '0' && branchTip.trim()) {
+          branchTipToDelete = branchTip.trim();
+        }
       }
     } catch {
       branchTipToDelete = null;

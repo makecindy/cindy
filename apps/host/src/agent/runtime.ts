@@ -1,3 +1,4 @@
+import { withServicePath } from '../service-path.js';
 import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
@@ -15,6 +16,7 @@ import path from 'node:path';
 import { mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readModelGroupRoutedAccount } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -97,6 +99,7 @@ import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main
 import { createMacosHeadlessChromeShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
+import { heavyCommandLimit } from '../../../desktop/src/main/maker-host/cpu-pressure.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
@@ -146,6 +149,8 @@ export interface HostAgentGraphOptions {
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
   companion?: ReturnType<typeof createHostCompanionStart>;
+  resolveSessionEnvironment?: AgentDeps['resolveSessionEnvironment'];
+  servicePath?: Promise<void>;
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
@@ -213,12 +218,18 @@ function bindAuthOwner<T extends AuthAdapter>(adapter: T): T {
 }
 
 
+function claudeAccountEnv(account: NonNullable<AuthAdapterOptions['nativeSubscriptionAccount']>): Record<string, string> {
+  account.assertCurrent();
+  return account.defaultProfile ? {} : { CLAUDE_CONFIG_DIR: account.configDir };
+}
+
 export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undefined, resolveRoute: HostProviderRouteResolver = missingRouteResolver, cli?: HostProviderConfig['claudeNative'],
   isProfileHeld: () => boolean = notHeld) {
   const owner = activeOwnerScopeKey();
   const current = () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
   return bindAuthOwner({
     async getState(opts?: AuthAdapterOptions) {
+      if (opts?.nativeSubscriptionAccount) return opts.nativeSubscriptionAccount.readState();
       if (opts?.providerId && !['xd', 'cindy', 'anthropic'].includes(opts.providerId)) {
         try { await resolveRoute(opts.providerId, 'claude-code'); return { authenticated: true, authSource: 'api-key', identity: opts.providerId }; }
         catch { return { authenticated: false, errorReason: 'not_connected' }; }
@@ -246,6 +257,8 @@ export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undef
       unbindNativeProviderAuth('anthropic', { revoked: true });
     },
     async getAuthEnv(opts?: AuthAdapterOptions) {
+      const networkEnv = async () => (cli ? cli.claudeCliNetworkEnv() : {});
+      if (opts?.nativeSubscriptionAccount) return { ...(await networkEnv()), ...claudeAccountEnv(opts.nativeSubscriptionAccount) };
       const custom = opts?.providerId && !['xd', 'cindy', 'anthropic'].includes(opts.providerId) ? await resolveRoute(opts.providerId, 'claude-code') : null;
       if (custom) {
         return {
@@ -253,7 +266,7 @@ export function createClaudeSubscriptionAuth(gateway: HostGateway | null | undef
           ANTHROPIC_API_KEY: custom.apiKey ?? 'cindy-keyless-provider',
         };
       }
-      return cli ? cli.claudeCliNetworkEnv() : {};
+      return networkEnv();
     },
   });
 }
@@ -317,9 +330,7 @@ function createClaudeProxyAuth(gateway: HostGateway | null | undefined, native: 
     },
     async getAuthEnv(opts?: AuthAdapterOptions): Promise<Record<string, string>> {
       if (opts?.nativeSubscriptionAccount) {
-        const account = opts.nativeSubscriptionAccount;
-        account.assertCurrent();
-        return { ...(await networkEnv()), ...(!account.defaultProfile ? { CLAUDE_CONFIG_DIR: account.configDir } : {}) };
+        return { ...(await networkEnv()), ...claudeAccountEnv(opts.nativeSubscriptionAccount) };
       }
       const env: Record<string, string> = {};
       if (opts?.providerId && subscriptionAccountKind(opts.providerId) === 'claude') {
@@ -347,7 +358,7 @@ export function createClaudeGatewayAuth(gateway: HostGateway | null | undefined,
   if (proxy) return createClaudeProxyAuth(gateway, native, proxy, cli, grok, isProfileHeld);
   return bindAuthOwner({
     async getState(opts?: AuthAdapterOptions) {
-      if (opts?.providerId === 'anthropic' || opts?.credentialMode === 'oauth-bearer') return native.getState(opts);
+      if (opts?.nativeSubscriptionAccount || opts?.providerId === 'anthropic' || opts?.credentialMode === 'oauth-bearer') return native.getState(opts);
       if (!opts?.providerId && !opts?.credentialMode && !gateway?.credential) return native.getState(opts);
       if (opts?.providerId && opts.providerId !== 'xd' && opts.providerId !== 'cindy') {
         try { await resolveRoute(opts.providerId, 'claude-code'); return { authenticated: true, authSource: 'api-key', identity: opts.providerId }; }
@@ -360,7 +371,7 @@ export function createClaudeGatewayAuth(gateway: HostGateway | null | undefined,
     cancelLogin: () => native.cancelLogin(),
     logout: () => native.logout(),
     async getAuthEnv(opts?: AuthAdapterOptions) {
-      if (opts?.providerId === 'anthropic' || opts?.credentialMode === 'oauth-bearer') return native.getAuthEnv(opts);
+      if (opts?.nativeSubscriptionAccount || opts?.providerId === 'anthropic' || opts?.credentialMode === 'oauth-bearer') return native.getAuthEnv(opts);
       const custom = opts?.providerId && !['xd', 'cindy'].includes(opts.providerId) ? await resolveRoute(opts.providerId, 'claude-code') : null;
       if (custom) {
         return {
@@ -709,7 +720,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   }) : null;
   const piModelResolvers = createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
-    readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
+    readMaxConcurrent: () => {
+      const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
+      return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
+    },
     log: LOGGER.child('command-gate'),
   });
   const claudeCommandGate: ClaudeCommandGateAdapter = {
@@ -731,16 +745,15 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     }),
   };
   const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
-  const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
+  const claudeAuth = createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
+    options.isProfileHeld);
+  const claudeAgent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
     resolveLocalMcpDuplicateChoices: options.resolveLocalMcpDuplicateChoices,
     claudeHooks: undefined,
     claudeCommandGate,
-    auth: withClaudeSkillPreparation(
-      createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
-        options.isProfileHeld),
-      options.sharedGlobalSkills),
+    auth: withServicePath(withClaudeSkillPreparation(claudeAuth, options.sharedGlobalSkills), options.servicePath),
     runtimeConfig: Object.assign(runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
       { readNativeMemoryEnabled: nativeMemory('claudeCode') }),
     binaryPath: options.binaryPath,
@@ -774,7 +787,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getRemoteAgentFileOps: undefined,
     remoteCcQueryFactory: undefined,
     resolveRemoteClaudeRoute: undefined,
-    resolveSessionEnvironment: undefined,
+    resolveSessionEnvironment: options.resolveSessionEnvironment,
     scanLocalCustomizations: undefined,
   })) : null;
   const codexRuntimePorts = options.codexRuntime?.deps ?? {
@@ -796,7 +809,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,
-        auth: codexAuth,
+        auth: withServicePath(codexAuth, options.servicePath),
         ...options.mcpRuntime.codexDeps,
         ...codexRuntimePorts,
         isCurrentCodexImport: input => isCurrentCodexImport(path.join(options.userDataDir, 'codex-home'), input),
@@ -844,7 +857,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         getRemoteCodexTransport: options.sshCodex?.getRemoteCodexTransport,
         prepareCodexHostToolCatalog: undefined,
         prepareCodexSkills: undefined,
-        resolveSessionEnvironment: undefined,
+        resolveSessionEnvironment: options.resolveSessionEnvironment,
         scanLocalCustomizations: undefined,
       }))
     : null;
@@ -873,7 +886,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_CODEX_READS,
         ...PORTS_ONLY_CLAUDE_AND_CODEX_READ,
-        auth: piAuth,
+        auth: withServicePath(piAuth, options.servicePath),
         getLocalPiHttpsProxy: async env => hasProxyEnvConfig(env)
           ? undefined
           : ensureCliProxyBridge(resolveHostOutboundProxy),
@@ -967,10 +980,13 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         remotePiSkipMcpBridge: undefined,
         resolveRemotePiBinaryPath: undefined,
         resolvePiProjectTrustInput: undefined,
-        resolveSessionEnvironment: undefined,
+        resolveSessionEnvironment: options.resolveSessionEnvironment,
         scanLocalCustomizations: undefined,
       }))
     : null;
+  const agent = claudeAgent && (config.claudeAccounts?.wrap(claudeAgent, {
+    getState: claudeAuth.getState, readProviderGroupBinding: options.readProviderGroupBinding, routedAccount: readModelGroupRoutedAccount,
+  }) ?? claudeAgent);
   const agents = {
     ...(agent ? { 'claude-code': agent } : {}),
     ...(codex ? { codex } : {}),
