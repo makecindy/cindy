@@ -19,7 +19,11 @@ vi.mock('node:child_process', async (importOriginal) => ({
   }),
 }));
 
-describe.skipIf(process.platform === 'win32')('POSIX worktree size fallback', () => {
+vi.mock('../windowsDirectorySizeCore', () => ({
+  measureWindowsDirectory: async () => 'unavailable',
+}));
+
+describe('worktree size fallback', () => {
   let root: string;
   let file: string;
   let controller: AbortController;
@@ -50,13 +54,21 @@ describe.skipIf(process.platform === 'win32')('POSIX worktree size fallback', ()
     });
 
     const result = await estimateDirectoryDiskBytes(root, 'before-removal');
-    expect(execFile).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['-sk', root]), expect.anything(), expect.any(Function));
+    if (process.platform === 'win32') {
+      expect(execFile).not.toHaveBeenCalled();
+    } else {
+      expect(execFile).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['-sk', root]), expect.anything(), expect.any(Function));
+    }
     expect(result).toMatchObject({ bytes: 3, approximate: true });
   });
 
   it('keeps complete reads exact and skips symbolic links', async () => {
     const link = path.join(root, 'link');
-    await fs.symlink(file, link);
+    if (process.platform === 'win32') {
+      await fs.symlink(path.join(root, 'nested'), link, 'junction');
+    } else {
+      await fs.symlink(file, link);
+    }
     const lstat = vi.spyOn(fs, 'lstat');
     await expect(estimateDirectoryDiskBytes(root, 'before-removal')).resolves.toMatchObject({ bytes: 8, approximate: false });
     expect(lstat.mock.calls.some(([target]) => target === link)).toBe(false);
