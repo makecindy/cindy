@@ -505,6 +505,7 @@ async function codexOrPiBoundaryFixture(
     withConversation: boolean;
     secondTurn?: boolean;
     priorDepartureSwitch?: Record<string, unknown>;
+    unansweredUserBeforeBoundary?: boolean;
     switchContent?: Record<string, unknown>;
     rebuildContent?: Record<string, unknown>;
     replayedAssistantAfterBoundary?: boolean;
@@ -539,6 +540,18 @@ async function codexOrPiBoundaryFixture(
   if (opts.priorDepartureSwitch) {
     insert.run('b0', 'b0', 'source', 'agent_switch', JSON.stringify(opts.priorDepartureSwitch), 2500, null, null);
   }
+  if (opts.unansweredUserBeforeBoundary) {
+    insert.run(
+      'q-src',
+      'q-src',
+      'source',
+      'user',
+      JSON.stringify({ text: '带图重发源消息', images: [{ path: '/tmp/shared-recovery.png' }], files: [] }),
+      2800,
+      null,
+      null,
+    );
+  }
   if (boundaryRole === 'agent_switch') {
     insert.run(
       'b1',
@@ -558,6 +571,28 @@ async function codexOrPiBoundaryFixture(
       null,
       null,
     );
+    if (opts.replayedAssistantAfterBoundary) {
+      insert.run(
+        'a-replay',
+        'a-replay',
+        'source',
+        'assistant',
+        JSON.stringify('切换重发后的真实回复'),
+        3500,
+        null,
+        agentKind === 'codex'
+          ? JSON.stringify({
+              turnCompleted: true,
+              nativeForkAnchor: {
+                agentKind: 'codex',
+                kind: 'turn',
+                sdkSessionId: 'source-native',
+                id: 'turn-replay-1',
+              },
+            })
+          : null,
+      );
+    }
     if (opts.hiddenTurnAfterBoundary) {
       insert.run(
         'u-hidden',
@@ -1384,6 +1419,80 @@ for (const withConversation of [true, false] as const) {
     assert.equal(f.sdk(), 'source-native');
     assert.equal(f.markers().length, 1);
   });
+
+  for (const agentKind of ['codex', 'pi'] as const) {
+    test(`${agentKind} host rewind keeps native rollback after completed shared-account switch source replay (withConversation=${withConversation})`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+        withConversation,
+        unansweredUserBeforeBoundary: true,
+        switchContent: {
+          fromAgentKind: agentKind,
+          toAgentKind: agentKind,
+          fromSdkSessionId: 'old-shared-native',
+          resumed: false,
+          nativeHistory: 'fallback',
+          handoff: 'shared recovery handoff',
+          consumed: true,
+          attribution: { at: '2026-12-28T00:00:00.000Z', by: 'provider-group', reason: 'unavailable' },
+        },
+        replayedAssistantAfterBoundary: true,
+      });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 1);
+      assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+      if (agentKind === 'codex') {
+        assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-replay-1');
+      }
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 0);
+    });
+
+    test(`${agentKind} host rewind keeps native rollback when outputless shared-account switch source replay is verified retained (withConversation=${withConversation})`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+        withConversation,
+        unansweredUserBeforeBoundary: true,
+        switchContent: {
+          fromAgentKind: agentKind,
+          toAgentKind: agentKind,
+          fromSdkSessionId: 'old-shared-native',
+          resumed: false,
+          nativeHistory: 'fallback',
+          handoff: 'shared recovery handoff',
+          consumed: true,
+          attribution: { at: '2026-12-28T00:00:00.000Z', by: 'provider-group', reason: 'unavailable' },
+        },
+        ...(agentKind === 'codex'
+          ? {
+              targetAssistantAgentMeta: {
+                turnCompleted: true,
+                nativeForkAnchor: {
+                  agentKind: 'codex',
+                  kind: 'turn',
+                  sdkSessionId: 'source-native',
+                  id: 'turn-q1',
+                },
+              },
+              activeNativeTurns: [
+                { id: 'turn-shared-replay', startedAt: 3 },
+                { id: 'turn-q1', startedAt: 4 },
+              ],
+            }
+          : {
+              activeBranchUserEntryIds: ['pi-entry-shared-replay', 'pi-entry-q1'],
+            }),
+      });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 1);
+      assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+      if (agentKind === 'codex') {
+        assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-shared-replay');
+      }
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 0);
+    });
+  }
 }
 
 test('claude-code rewinds a queued batch only after every message was confirmed', async t => {

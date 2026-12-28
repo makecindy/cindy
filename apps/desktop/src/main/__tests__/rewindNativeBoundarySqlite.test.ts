@@ -2608,4 +2608,192 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
     expect(await findPendingAgentHandoff('sess-1')).toBeNull();
   });
+
+  it.each(['codex', 'pi'] as const)(
+    '$0: keeps native rollback when editing the next message after a completed shared-account switch source replay',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切账号前背景' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切账号前回复') });
+      insertMessage({
+        id: 'u2',
+        role: 'user',
+        createdAt: 3000,
+        content: JSON.stringify({ text: '带图重发源消息', images: [{ path: '/tmp/shared-recovery.png' }], files: [] }),
+      });
+      insertMessage({
+        id: 'switch-fallback',
+        role: 'agent_switch',
+        createdAt: 3500,
+        content: JSON.stringify({
+          fromAgentKind: agent,
+          toAgentKind: agent,
+          fromSdkSessionId: 'old-shared-native',
+          resumed: false,
+          nativeHistory: 'fallback',
+          handoff: 'shared recovery handoff',
+          consumed: true,
+          attribution: { at: '2026-12-28T00:00:00.000Z', by: 'provider-group', reason: 'unavailable' },
+        }),
+      });
+      insertMessage({
+        id: 'a2-replay',
+        role: 'assistant',
+        createdAt: 3600,
+        content: JSON.stringify('共享账号恢复重发后的回复'),
+        agentMeta:
+          agent === 'codex'
+            ? JSON.stringify({
+                turnCompleted: true,
+                nativeForkAnchor: {
+                  agentKind: 'codex',
+                  kind: 'turn',
+                  sdkSessionId: fakeSession.sdkSessionId,
+                  id: 'turn-shared-replay',
+                },
+              })
+            : null,
+      });
+      insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '恢复后下一条可见消息' }) });
+      insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('恢复后下一条回复') });
+
+      await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      expect(commitRewindFilesMock).toHaveBeenCalledWith(
+        '',
+        '',
+        agent === 'codex'
+          ? expect.objectContaining({ tailTurnsToDrop: 1, lastTurnId: 'turn-shared-replay' })
+          : expect.objectContaining({ tailTurnsToDrop: 1 }),
+      );
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$0: keeps native rollback when an outputless shared-account switch source replay is verified retained by live probe',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      if (agent === 'pi') {
+        fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['pi-entry-u2-replay', 'pi-entry-u3']);
+      } else {
+        fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+          { id: 'turn-shared-replay', startedAt: 3 },
+          { id: 'turn-u3', startedAt: 5 },
+        ]);
+      }
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切账号前背景' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切账号前回复') });
+      insertMessage({
+        id: 'u2',
+        role: 'user',
+        createdAt: 3000,
+        content: JSON.stringify({ text: '带图无输出重发源消息', images: [{ path: '/tmp/shared-recovery.png' }], files: [] }),
+      });
+      insertMessage({
+        id: 'switch-fallback',
+        role: 'agent_switch',
+        createdAt: 3500,
+        content: JSON.stringify({
+          fromAgentKind: agent,
+          toAgentKind: agent,
+          fromSdkSessionId: 'old-shared-native',
+          resumed: false,
+          nativeHistory: 'fallback',
+          handoff: 'shared recovery handoff',
+          consumed: true,
+          attribution: { at: '2026-12-28T00:00:00.000Z', by: 'provider-group', reason: 'unavailable' },
+        }),
+      });
+      insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '恢复后下一条可见消息' }) });
+      insertMessage({
+        id: 'a3',
+        role: 'assistant',
+        createdAt: 6000,
+        content: JSON.stringify('恢复后下一条回复'),
+        agentMeta:
+          agent === 'codex'
+            ? JSON.stringify({
+                turnCompleted: true,
+                nativeForkAnchor: {
+                  agentKind: 'codex',
+                  kind: 'turn',
+                  sdkSessionId: fakeSession.sdkSessionId,
+                  id: 'turn-u3',
+                },
+              })
+            : null,
+      });
+
+      await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      expect(commitRewindFilesMock).toHaveBeenCalledWith(
+        '',
+        '',
+        agent === 'codex'
+          ? expect.objectContaining({ tailTurnsToDrop: 1, lastTurnId: 'turn-shared-replay' })
+          : expect.objectContaining({ tailTurnsToDrop: 1 }),
+      );
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$0: still rebuilds when an outputless shared-account switch source replay is absent from live session',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      if (agent === 'pi') {
+        fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['pi-entry-u3']);
+      } else {
+        fakeSession.getActiveNativeTurns = vi.fn(async (): Promise<ActiveNativeTurn[]> => [
+          { id: 'turn-u3', startedAt: 6 },
+        ]);
+      }
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切账号前背景' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切账号前回复') });
+      insertMessage({
+        id: 'u2',
+        role: 'user',
+        createdAt: 3000,
+        content: JSON.stringify({ text: '未进入新会话的源消息' }),
+      });
+      insertMessage({
+        id: 'switch-fallback',
+        role: 'agent_switch',
+        createdAt: 3500,
+        content: JSON.stringify({
+          fromAgentKind: agent,
+          toAgentKind: agent,
+          fromSdkSessionId: 'old-shared-native',
+          resumed: false,
+          nativeHistory: 'fallback',
+          handoff: 'shared recovery handoff',
+          consumed: true,
+          attribution: { at: '2026-12-28T00:00:00.000Z', by: 'provider-group', reason: 'unavailable' },
+        }),
+      });
+      insertMessage({ id: 'u3', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '恢复后下一条可见消息' }) });
+      insertMessage({ id: 'a3', role: 'assistant', createdAt: 6000, content: JSON.stringify('恢复后下一条回复') });
+
+      await commitRewindAtMessage('sess-1', 'u3', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+      const pending = await findPendingAgentHandoff('sess-1');
+      expect(pending).toContain('切账号前背景');
+      expect(pending).toContain('未进入新会话的源消息');
+      expect(pending).not.toContain('恢复后下一条可见消息');
+    },
+  );
 });

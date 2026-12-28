@@ -8,10 +8,12 @@ import {
   collectCodexRowTurnIds,
   hasLinkedPiUserEntry,
   hasRetainedPiNativeUserBeforeTail,
+  isCompletedMainThreadAssistantRow,
   isIntactNativeRelocationBoundary,
   isIntactParkedReturnBoundary,
   isMainThreadUserRow,
   isNativeTurnOutputRow,
+  isUnattributedReplayAssistantRow,
   loadRewindContext,
   readCodexActiveNativeTurns,
   readLiveCodexFailedSamplingTurnId,
@@ -84,7 +86,14 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     CASE WHEN role IN ('agent_switch', 'user', 'assistant') THEN content ELSE '' END AS content,
     CASE WHEN role IN ('agent_switch', 'context_rebuild') AND json_valid(content) AND json_type(content, '$.consumed') = 'true' THEN 1 ELSE 0 END AS boundaryConsumed,
     CASE WHEN role = 'agent_switch' AND json_valid(content) AND json_type(content, '$.resumed') = 'true' THEN 1 ELSE 0 END AS boundaryResumed,
-    CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.sourceUserClientId') = 'text' THEN json_extract(content, '$.sourceUserClientId') ELSE NULL END AS rebuildSourceUserClientId,
+    CASE WHEN role IN ('agent_switch', 'context_rebuild') AND json_valid(content) AND json_type(content, '$.sourceUserClientId') = 'text' THEN json_extract(content, '$.sourceUserClientId') ELSE NULL END AS rebuildSourceUserClientId,
+    CASE WHEN role = 'context_rebuild' AND json_valid(content) AND json_type(content, '$.reason') = 'text' THEN json_extract(content, '$.reason') ELSE NULL END AS boundaryReason,
+    CASE WHEN role = 'agent_switch' AND json_valid(content) AND COALESCE(json_extract(content, '$.nativeHistory'), '') = 'fallback' THEN 1 ELSE 0 END AS fallbackNativeHistory,
+    CASE WHEN role = 'agent_switch' AND json_valid(content) AND (
+      (json_type(content, '$.refusedTurnClientId') = 'text' AND length(json_extract(content, '$.refusedTurnClientId')) > 0)
+      OR json_type(content, '$.accountReplay') = 'object'
+      OR COALESCE(json_extract(content, '$.switchReason'), '') = 'quota-rebalance'
+    ) THEN 1 ELSE 0 END AS hasSwitchReplayMeta,
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
     AND role IN ('user','assistant','tool_use','tool_result','thinking','agent_switch','context_rebuild')
@@ -94,6 +103,9 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
       boundaryConsumed: number;
       boundaryResumed: number;
       rebuildSourceUserClientId: string | null;
+      boundaryReason: string | null;
+      fallbackNativeHistory: number;
+      hasSwitchReplayMeta: number;
     })[];
   const index = rows.findIndex(row => row.id === anchor.id);
   if (index < 0) return { kind: 'changed' as const };
@@ -123,26 +135,24 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     boundaryCreatedAt = boundary.createdAt;
     boundaryResumed = boundary.boundaryResumed === 1;
     if (!isIntactParkedReturnBoundary(boundary)) {
+      const beforeBoundary = before.slice(0, lastBoundaryIndex);
       const afterBoundary = before.slice(lastBoundaryIndex + 1);
-      const hasPriorUser = before.slice(0, lastBoundaryIndex).some(row => row.role === 'user');
+      const hasPriorUser = beforeBoundary.some(row => row.role === 'user');
       const hasVisibleUserAfter = afterBoundary.some(row => isEditableVisibleUserRow(row));
       const liveSdkSessionId = nativeId(session.sdkSessionId) ?? undefined;
-      const hasConsumedSourceReplay =
-        boundary.role === 'context_rebuild' &&
+      const hasExplicitSourceReplay =
         boundary.boundaryConsumed === 1 &&
-        typeof boundary.rebuildSourceUserClientId === 'string' &&
-        boundary.rebuildSourceUserClientId.length > 0;
+        ((typeof boundary.rebuildSourceUserClientId === 'string' && boundary.rebuildSourceUserClientId.length > 0) ||
+          (boundary.role === 'context_rebuild' && boundary.boundaryReason === 'native-session-recovery') ||
+          (boundary.role === 'agent_switch' && boundary.hasSwitchReplayMeta === 1));
       const hiddenUserIndex =
         boundary.boundaryConsumed === 1
           ? afterBoundary.findIndex(row => row.role === 'user' && isMainThreadUserRow(row))
           : -1;
       const hasConsumedHiddenUser = hiddenUserIndex >= 0;
-      const outputRows = hasConsumedSourceReplay
-        ? afterBoundary
-        : hasConsumedHiddenUser
-          ? afterBoundary.slice(hiddenUserIndex + 1)
-          : [];
+      const outputRows = boundary.boundaryConsumed === 1 ? afterBoundary : [];
       const hasNativeOutputAfter = outputRows.some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
+      const hasUnattributedReplayAssistantAfter = outputRows.some(row => isUnattributedReplayAssistantRow(row));
       let hasRetainedCodexFailedSamplingTurn = false;
       if (!hasNativeOutputAfter && session.agentKind === 'codex' && liveSdkSessionId) {
         for (let i = outputRows.length - 1; i >= 0; i -= 1) {
@@ -155,6 +165,30 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
           break;
         }
       }
+      let hasFallbackSwitchSourceReplay = false;
+      if (
+        boundary.boundaryConsumed === 1 &&
+        boundary.fallbackNativeHistory === 1 &&
+        !hasExplicitSourceReplay &&
+        !hasConsumedHiddenUser &&
+        !hasUnattributedReplayAssistantAfter
+      ) {
+        let latestPriorUserIndex = -1;
+        for (let i = beforeBoundary.length - 1; i >= 0; i -= 1) {
+          const row = beforeBoundary[i]!;
+          if (row.role === 'user' && isMainThreadUserRow(row)) {
+            latestPriorUserIndex = i;
+            break;
+          }
+        }
+        hasFallbackSwitchSourceReplay =
+          latestPriorUserIndex >= 0 &&
+          !beforeBoundary.slice(latestPriorUserIndex + 1).some(row => isCompletedMainThreadAssistantRow(row));
+      }
+      const hasConsumedSourceReplay =
+        hasExplicitSourceReplay ||
+        hasUnattributedReplayAssistantAfter ||
+        hasFallbackSwitchSourceReplay;
       const hasAcceptedPiHiddenTurnAfter =
         session.agentKind === 'pi' &&
         boundary.boundaryConsumed === 1 &&

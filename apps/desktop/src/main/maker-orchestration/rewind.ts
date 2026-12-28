@@ -380,6 +380,30 @@ export function resolveRetainedCodexTurnBeforeTarget(
   return { status: 'none' };
 }
 
+export function isCompletedMainThreadAssistantRow(row: {
+  role: string;
+  content: string;
+  agentMeta: string | null;
+}): boolean {
+  if (row.role !== 'assistant' || isSyntheticAssistantRow(row)) return false;
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (meta && hasSubagentParent({ agentMeta: meta })) return false;
+  const pending = meta?.samplingAttemptPending;
+  return !(meta?.failedSamplingAttempt || (pending !== undefined && pending !== false));
+}
+
+export function isUnattributedReplayAssistantRow(row: {
+  role: string;
+  content: string;
+  agentMeta: string | null;
+}): boolean {
+  if (row.role !== 'assistant' || isSyntheticAssistantRow(row)) return false;
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (!meta || hasSubagentParent({ agentMeta: meta })) return false;
+  const pending = meta.samplingAttemptPending;
+  return Boolean(meta.failedSamplingAttempt || (pending !== undefined && pending !== false));
+}
+
 export function isNativeTurnOutputRow(
   row: { role: string; content: string; agentMeta: string | null },
   liveSdkSessionId?: string,
@@ -459,7 +483,14 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
         THEN 1 ELSE 0 END`,
       boundaryResumed: sql<number>`CASE WHEN ${messages.role} = 'agent_switch' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.resumed') = 'true' THEN 1 ELSE 0 END`,
       consumed: sql<number>`CASE WHEN ${messages.role} IN ('agent_switch', 'context_rebuild') AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.consumed') = 'true' THEN 1 ELSE 0 END`,
-      sourceUserClientId: sql<string | null>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.sourceUserClientId') = 'text' THEN json_extract(${messages.content}, '$.sourceUserClientId') ELSE NULL END`,
+      sourceUserClientId: sql<string | null>`CASE WHEN ${messages.role} IN ('agent_switch', 'context_rebuild') AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.sourceUserClientId') = 'text' THEN json_extract(${messages.content}, '$.sourceUserClientId') ELSE NULL END`,
+      boundaryReason: sql<string | null>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.reason') = 'text' THEN json_extract(${messages.content}, '$.reason') ELSE NULL END`,
+      fallbackNativeHistory: sql<number>`CASE WHEN ${messages.role} = 'agent_switch' AND json_valid(${messages.content}) AND COALESCE(json_extract(${messages.content}, '$.nativeHistory'), '') = 'fallback' THEN 1 ELSE 0 END`,
+      hasSwitchReplayMeta: sql<number>`CASE WHEN ${messages.role} = 'agent_switch' AND json_valid(${messages.content}) AND (
+        (json_type(${messages.content}, '$.refusedTurnClientId') = 'text' AND length(json_extract(${messages.content}, '$.refusedTurnClientId')) > 0)
+        OR json_type(${messages.content}, '$.accountReplay') = 'object'
+        OR COALESCE(json_extract(${messages.content}, '$.switchReason'), '') = 'quota-rebalance'
+      ) THEN 1 ELSE 0 END`,
     })
     .from(messages)
     .where(
@@ -527,18 +558,14 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
   }
 
   const earliestHiddenMainThreadUser = usersAfterBoundary.find((row) => isMainThreadUserRow(row));
-  const hasConsumedSourceReplay =
-    latestBoundary.role === 'context_rebuild' &&
+  const hasExplicitSourceReplay =
     latestBoundary.consumed === 1 &&
-    typeof latestBoundary.sourceUserClientId === 'string' &&
-    latestBoundary.sourceUserClientId.length > 0;
+    ((typeof latestBoundary.sourceUserClientId === 'string' && latestBoundary.sourceUserClientId.length > 0) ||
+      (latestBoundary.role === 'context_rebuild' && latestBoundary.boundaryReason === 'native-session-recovery') ||
+      (latestBoundary.role === 'agent_switch' && latestBoundary.hasSwitchReplayMeta === 1));
   const hasConsumedHiddenUser = latestBoundary.consumed === 1 && Boolean(earliestHiddenMainThreadUser);
-  const outputStart = hasConsumedSourceReplay
-    ? { createdAt: latestBoundary.createdAt, rowid: latestBoundary.rowid }
-    : hasConsumedHiddenUser && earliestHiddenMainThreadUser
-      ? { createdAt: earliestHiddenMainThreadUser.createdAt, rowid: earliestHiddenMainThreadUser.rowid }
-      : null;
-  if (outputStart) {
+  let hasUnattributedReplayAssistantAfterBoundary = false;
+  if (latestBoundary.consumed === 1) {
     const replayOutputs = await db
       .select({
         rowid: messageRowid,
@@ -554,8 +581,8 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
           isNull(messages.rewindAt),
           sql`${messages.role} IN ('assistant', 'tool_use', 'tool_result', 'thinking')`,
           or(
-            gt(messages.createdAt, outputStart.createdAt),
-            and(eq(messages.createdAt, outputStart.createdAt), gt(messageRowid, outputStart.rowid)),
+            gt(messages.createdAt, latestBoundary.createdAt),
+            and(eq(messages.createdAt, latestBoundary.createdAt), gt(messageRowid, latestBoundary.rowid)),
           ),
           or(
             lt(messages.createdAt, target.createdAt),
@@ -587,10 +614,17 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
             };
       }
     }
+    hasUnattributedReplayAssistantAfterBoundary = replayOutputs.some((row) =>
+      isUnattributedReplayAssistantRow(row),
+    );
   }
 
-  const [priorUser] = await db
-    .select({ rowid: messageRowid })
+  const priorUsers = await db
+    .select({
+      rowid: messageRowid,
+      createdAt: messages.createdAt,
+      agentMeta: messages.agentMeta,
+    })
     .from(messages)
     .where(
       and(
@@ -604,10 +638,60 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
         ),
       ),
     )
-    .limit(1);
-  if (!priorUser) {
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(latestBoundary.consumed === 1 && latestBoundary.fallbackNativeHistory === 1 ? 20 : 1);
+  if (priorUsers.length === 0) {
     return { rebuild: false };
   }
+
+  let hasFallbackSwitchSourceReplay = false;
+  if (
+    latestBoundary.consumed === 1 &&
+    latestBoundary.fallbackNativeHistory === 1 &&
+    !hasExplicitSourceReplay &&
+    !hasConsumedHiddenUser &&
+    !hasUnattributedReplayAssistantAfterBoundary
+  ) {
+    const latestPriorMainUser = priorUsers.find((row) => isMainThreadUserRow(row));
+    if (latestPriorMainUser) {
+      const priorAssistants = await db
+        .select({
+          role: messages.role,
+          content: messages.content,
+          agentMeta: messages.agentMeta,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.role, 'assistant'),
+            isNull(messages.rewindAt),
+            or(
+              gt(messages.createdAt, latestPriorMainUser.createdAt),
+              and(
+                eq(messages.createdAt, latestPriorMainUser.createdAt),
+                gt(messageRowid, latestPriorMainUser.rowid),
+              ),
+            ),
+            or(
+              lt(messages.createdAt, latestBoundary.createdAt),
+              and(
+                eq(messages.createdAt, latestBoundary.createdAt),
+                lt(messageRowid, latestBoundary.rowid),
+              ),
+            ),
+          ),
+        );
+      hasFallbackSwitchSourceReplay = !priorAssistants.some((row) =>
+        isCompletedMainThreadAssistantRow(row),
+      );
+    }
+  }
+
+  const hasConsumedSourceReplay =
+    hasExplicitSourceReplay ||
+    hasUnattributedReplayAssistantAfterBoundary ||
+    hasFallbackSwitchSourceReplay;
 
   if (
     (agentKind === 'pi' || agentKind === 'codex') &&
