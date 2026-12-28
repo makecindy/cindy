@@ -28,8 +28,26 @@ export interface CompanionActionConfirmation {
   confirmLabel: string;
 }
 
+export interface CompanionActionSnapshot {
+  panelId: string;
+  actionId: string;
+  host: string;
+  botId: string;
+  revision: string;
+  payload: Record<string, string | boolean>;
+}
+
+export interface CompanionMemoryEditSnapshot {
+  resourceId: string;
+  revision: string;
+  title: string;
+  body: string;
+}
+
 export declare function isCompanionActionReady(fields: CompanionFormField[], values: Record<string, string | boolean>): boolean;
 export declare function companionActionConfirmation(action: { label?: string; confirmation?: Partial<CompanionActionConfirmation> | null }): CompanionActionConfirmation;
+export declare function companionActionDecision(action: { confirmation: CompanionActionConfirmation | null }, confirmationOpen: boolean, confirmed?: boolean): 'confirm' | 'ignore' | 'execute';
+export declare function companionActionSnapshotMatches(expected: CompanionActionSnapshot, current: CompanionActionSnapshot): boolean;
 
 export interface CompanionListEntry {
   id: string;

@@ -42,19 +42,31 @@ export function isCompanionActionReady(fields, values) {
   const source = values && typeof values === 'object' ? values : {};
   return fields.every((field) => {
     if (!field || field.required !== true) return true;
-    if (field.kind === 'toggle') return source[field.id] === true;
+    if (field.kind === 'toggle') return true;
     return typeof source[field.id] === 'string' && source[field.id].trim().length > 0;
   });
 }
 
 export function companionActionConfirmation(action) {
-  const label = safeString(action?.label) || '执行操作';
+  const label = safeString(action?.label) || safeString(action?.id);
   const raw = action?.confirmation && typeof action.confirmation === 'object' ? action.confirmation : {};
   return {
     title: safeString(raw.title) || label,
     body: safeString(raw.body) || label,
     confirmLabel: safeString(raw.confirmLabel) || label,
   };
+}
+
+export function companionActionDecision(action, confirmationOpen, confirmed = false) {
+  if (action?.confirmation && !confirmed) return confirmationOpen ? 'ignore' : 'confirm';
+  return 'execute';
+}
+
+export function companionActionSnapshotMatches(expected, current) {
+  if (!expected || !current) return false;
+  return expected.panelId === current.panelId && expected.actionId === current.actionId
+    && expected.host === current.host && expected.botId === current.botId && expected.revision === current.revision
+    && JSON.stringify(expected.payload) === JSON.stringify(current.payload);
 }
 
 function normalizeField(field, values, locale) {
