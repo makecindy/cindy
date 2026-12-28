@@ -161,6 +161,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   const bootstrapped = [];
   const nativeStarts = [];
   const turns = [];
+  const groupMessages = [];
   const fixtureAgent = agentKind => ({
     capabilities: Object.fromEntries(['switchModel', 'effort', 'setPermissionModeMidSession', 'rewind', 'memory']
       .map(key => [key, (key === 'switchModel' || (key === 'effort' && agentKind === 'codex')) ? { supported: true } : { supported: false, reason: 'not-implemented' }]).concat([['permissionModes', []]])),
@@ -480,6 +481,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     boundModel: () => runtimeSelection,
+    notifications: () => ({ feishu: () => null, async publishWecom(markdown) { groupMessages.push(markdown.split('\n')[0]); } }),
     readyWaitMs: 50,
     getManagedWorktreeReadinessForSession: async (_id, dir) =>
       fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
@@ -1119,6 +1121,51 @@ setInterval(() => {}, 1000);
     assert.deepEqual(task.route(), task.own);
     await invoke('delete', plan.id);
   }
+  const eventScheduler = hostScheduler.mcp.getScheduler();
+  const pullRequest = 'https://github.com/fixture/repo/pull/7';
+  for (const [name, fields, event] of [
+    ['review', { prTrigger: { url: pullRequest, change: 'review' } }, saved => ({ kind: 'watch', expectedSchedule: saved,
+      trigger: { kind: 'watch', source: 'pr-status', detail: pullRequest } })],
+    ['webhook', { webhookTrigger: { events: ['issues'] } }, () => ({ kind: 'webhook',
+      webhook: { deliveryId: 'fixture-delivery', event: 'issues', repository: 'fixture/repo', receivedAt: Date.now() } })],
+  ]) {
+    const task = await boundTask(`own-model-${name}`);
+    await task.say('warm up');
+    const plan = await task.plan({ ...chosen('codex'), ...fields, manual: true, recurring: true, intervalMs: undefined,
+      notify: { ...input.notify, wecomGroup: true } });
+    const arrive = async () => eventScheduler.dispatchEvent(plan.id, event(await eventScheduler.get(plan.id)));
+    const told = () => groupMessages.filter(line => line.includes(plan.name));
+    const readRow = () => opened.db.prepare('SELECT * FROM sessions WHERE id = ?').get(task.id);
+    const untouched = readRow();
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: before the event';
+    await assert.rejects(arrive(), /HOST_PROFILE_IN_USE_BY_DESKTOP/, `${name}: an event that arrives while held is refused`);
+    assert.deepEqual([readRow(), task.turnsOf('automation'), told()], [untouched, [], []], `${name}: no model is picked while held`);
+    hold = null;
+    const switching = Promise.withResolvers(), release = Promise.withResolvers();
+    const closeSession = maker.closeSession;
+    maker.closeSession = async (id, ...rest) => {
+      if (id === task.id) { switching.resolve(true); await release.promise; }
+      return closeSession.call(maker, id, ...rest);
+    };
+    const interrupted = arrive();
+    assert.ok(await Promise.race([switching.promise, delay(10_000, false)]), `${name}: the switch reaches the running Agent`);
+    maker.closeSession = closeSession;
+    hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: model switch';
+    const halfway = readRow();
+    release.resolve();
+    assert.equal((await interrupted).deferred, true, `${name}: the event stays with its sender`);
+    assert.deepEqual([readRow(), task.turnsOf('automation'), told()], [halfway, [], []], `${name}: nothing is picked or sent once held`);
+    hold = null;
+    await arrive();
+    const [run, ...extra] = await task.settled(plan);
+    assert.deepEqual([run.status, run.sessionId, extra, task.turnsOf('automation')],
+      ['success', task.id, [], [['codex', 'chosen-model']]], JSON.stringify(run));
+    for (let remaining = 100; remaining > 0 && !told().length; remaining--) await delay(50);
+    assert.equal(told().length, 1, `${name}: one message for one run`);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
   for (const [name, fields, reason] of [
     ['gone', { ...chosen('claude-code'), model: 'removed-model' }, /removed-model/],
     ['elsewhere', { ...chosen('claude-code'), model: 'fixture-model', providerId: 'remote-provider', modelAgentDeviceId: remotePeer },
@@ -1136,7 +1183,7 @@ setInterval(() => {}, 1000);
     assert.deepEqual(task.route(), task.own);
     await invoke('delete', plan.id);
   }
-  console.log('PASS linked session automations: chosen model for the run, own model for the next message, busy, picked, held, removed and other-device cases');
+  console.log('PASS linked session automations: chosen model for the run, own model for the next message, busy, picked, held, pull request and webhook events, removed and other-device cases');
   for (const agentKind of ['pi', 'claude-code', 'codex']) {
     const targetId = `bound-${agentKind}-fixture`;
     const sentBefore = sent.length;

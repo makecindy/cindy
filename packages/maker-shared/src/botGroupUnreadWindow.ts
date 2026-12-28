@@ -55,11 +55,15 @@ export function unreadWindowStart(
   group: BotGroupDetail | null,
   read: string | undefined,
   tailFloor?: string | number | bigint | null,
+  resumeSequence?: string,
 ) {
-  if (!group?.serverBacked || !group.hasMoreBefore || group.serverUnread?.count === 0 || read === undefined || !/^\d+$/.test(read)) return null;
+  if (!group?.serverBacked || !group.hasMoreBefore) return null;
   const oldest = continuousTailFloor(group, tailFloor);
-  if (oldest === null || oldest <= BigInt(read)) return null;
-  return read;
+  if (oldest === null) return null;
+  const anchor = parseSequence(resumeSequence);
+  if (anchor !== null && anchor > 0n) return anchor < oldest ? String(anchor - 1n) : null;
+  if (group.serverUnread?.count === 0 || read === undefined || !/^\d+$/.test(read)) return null;
+  return oldest > BigInt(read) ? read : null;
 }
 
 export function mergeReadingMessages(older: BotGroupMessageView[], newer: BotGroupMessageView[]) {
@@ -79,10 +83,11 @@ export class BotGroupUnreadWindow {
     read: string | undefined,
     verified: boolean,
     tailFloor?: string | number | bigint | null,
+    resumeSequence?: string,
   ) {
     if (this.closed || !group) return null;
     if (this.entry !== undefined) return this.entry;
-    const cursor = unreadWindowStart(group, read, tailFloor);
+    const cursor = unreadWindowStart(group, read, tailFloor, resumeSequence);
     this.tailFloor = cursor !== null ? continuousTailFloor(group, tailFloor) : null;
     if (verified) this.entry = cursor;
     return cursor;
