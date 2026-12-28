@@ -525,6 +525,13 @@ describe('latexToUnicodeApproximation', () => {
     expect(latexToUnicodeApproximation('\\frac{a}{b}\\displaystyle x')).toBe('(a/b)x');
   });
 
+  it('keeps fraction parentheses when a delimiter-less environment is followed by an atom', () => {
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\frac{a}{b}\\end{matrix}^2')).toBe('(a/b)²');
+    expect(latexToUnicodeApproximation('\\begin{matrix}\\frac{a}{b}\\end{matrix}x')).toBe('(a/b)x');
+    expect(latexToUnicodeApproximation('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}^2')).toBe('(a/b)²');
+    expect(latexToUnicodeApproximation('\\begin{bmatrix}\\frac{a}{b}\\end{bmatrix}x')).toBe('[a/b]x');
+  });
+
   it('样式/上下限修饰命令被丢弃且不误伤同前缀命令', () => {
     expect(latexToUnicodeApproximation('\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}')).toBe('lim_(x→+∞)x^(1/√x)');
     expect(latexToUnicodeApproximation('\\lim\\limits_{x\\to 0}\\frac{\\sin x}{x}=1')).toBe('lim_(x→ 0)(sin x)/x=1');
@@ -664,6 +671,14 @@ describe('tokenizeInlineMath', () => {
     expect(plain('\\frac{a}{b}\\left[x+y\\right]')).toBe('(a/b)[x+y]');
     expect(plain('\\frac{a}{b}\\left|x\\right|')).toBe('(a/b)|x|');
     expect(plain('\\frac{a}{b}\\displaystyle x')).toBe('(a/b)x');
+  });
+
+  it('keeps fraction parentheses when a delimiter-less environment is followed by an atom', () => {
+    const plain = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+    expect(plain('\\begin{matrix}\\frac{a}{b}\\end{matrix}^2')).toBe('(a/b)²');
+    expect(plain('\\begin{matrix}\\frac{a}{b}\\end{matrix}x')).toBe('(a/b)x');
+    expect(plain('\\begin{pmatrix}\\frac{a}{b}\\end{pmatrix}^2')).toBe('(a/b)²');
+    expect(plain('\\begin{bmatrix}\\frac{a}{b}\\end{bmatrix}x')).toBe('[a/b]x');
   });
 
   it('preserves nested subscript boundaries inside superscripts', () => {

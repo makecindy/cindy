@@ -727,8 +727,16 @@ function replaceLatexStructures(source: string, depth: number): string {
       if (cmdEnd === pos + 1) break;
       const cmdName = source.slice(pos + 1, cmdEnd);
       if (cmdName === 'left') return '\\';
-      if (cmdName === 'right' || cmdName === 'end') return ')';
+      if (cmdName === 'right') return ')';
       if (cmdName === 'begin') return '(';
+      if (cmdName === 'end') {
+        const envStart = skipSpace(cmdEnd);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
+        if (environmentDelimiters(envName)) return ')';
+        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
+        continue;
+      }
       if (LATEX_IGNORE_MODIFIERS.has(cmdName)) {
         pos = skipSpace(cmdEnd);
         continue;
@@ -1007,8 +1015,16 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
       if (cmdEnd === pos + 1) break;
       const cmdName = source.slice(pos + 1, cmdEnd);
       if (cmdName === 'left') return '\\';
-      if (cmdName === 'right' || cmdName === 'end') return ')';
+      if (cmdName === 'right') return ')';
       if (cmdName === 'begin') return '(';
+      if (cmdName === 'end') {
+        const envStart = skipSpace(cmdEnd);
+        const envEnd = source[envStart] === '{' ? groupEnds.get(envStart) : undefined;
+        const envName = envEnd != null ? source.slice(envStart + 1, envEnd).trim() : '';
+        if (environmentDelimiters(envName)) return ')';
+        pos = skipSpace(envEnd != null ? envEnd + 1 : cmdEnd);
+        continue;
+      }
       if (LATEX_IGNORE_MODIFIERS.has(cmdName)) {
         pos = skipSpace(cmdEnd);
         continue;
