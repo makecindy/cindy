@@ -26462,6 +26462,11 @@
     "noEvents": "Ainda não há eventos. Crie uma tarefa e envie uma mensagem para ver o fluxo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Nenhum pedido seu abrange este passo.",
+      "guestNoRequest": "Outra pessoa iniciou isto, e a mensagem não diz o que fazer.",
+      "guestMemory": "Outra pessoa quer ler ou alterar a sua memória guardada."
+    },
     "toasts": {
       "googleConnected": "Google ligado",
       "codexConnected": "Conta ChatGPT ligada",

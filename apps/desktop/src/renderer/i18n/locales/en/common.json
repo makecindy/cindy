@@ -26133,6 +26133,11 @@
     "noEvents": "No events yet. Create a session and send a message to see the stream."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No request from you covers this step.",
+      "guestNoRequest": "Someone else started this, and their message doesn't say what to do.",
+      "guestMemory": "Someone else wants to read or change your saved memory."
+    },
     "toasts": {
       "googleConnected": "Google connected",
       "codexConnected": "ChatGPT account connected",

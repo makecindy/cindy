@@ -25956,6 +25956,11 @@
     "noEvents": "이벤트가 없습니다. 작업을 만들고 메시지를 보내 스트림을 확인하세요."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "이 단계에 대한 사용자의 요청을 찾지 못했습니다.",
+      "guestNoRequest": "다른 사람이 시작했으며 메시지에 할 일이 적혀 있지 않습니다.",
+      "guestMemory": "다른 사람이 저장된 메모리를 읽거나 변경하려고 합니다."
+    },
     "toasts": {
       "googleConnected": "Google에 연결됨",
       "codexConnected": "ChatGPT 계정 연결됨",
