@@ -1,3 +1,5 @@
+import { RelaySettings } from './relaySettings';
+import { ComputerSettings } from './computerSettings';
 import { accountUrl, request } from './platform';
 import { openControllerLink } from './controllerLink';
 import { feedbackError, feedbackText } from './interfaceFeedback';
@@ -42,10 +44,15 @@ function cleanAliases(raw) {
 
 export class SettingsService {
   constructor(app) {
+    this.relays = new RelaySettings(app);
     this.app = app;
   }
 
   async invokePeer(hostId, channel, args) {
+    return this.invokePeerWithOptions(hostId, channel, args, {});
+  }
+
+  async invokePeerWithOptions(hostId, channel, args, options) {
     const app = this.app;
     if (!app.session || !app.client || !hostId || !app.available(hostId)) {
       throw feedbackError('action_unavailable');
@@ -60,7 +67,10 @@ export class SettingsService {
     };
     if (!client.isLinkReady?.(hostId)) await openControllerLink(client, hostId);
     guard();
-    const reply = await client.invoke(hostId, { channel, args }, undefined, { beforeDispatch: guard });
+    const reply = await client.invoke(hostId, { channel, args }, undefined, {
+      preSend: options.preSend, noResultCache: options.noResultCache, onRequestWritten: options.onRequestWritten,
+      beforeDispatch: () => { guard(); options.preSend?.(); }
+    });
     guard();
     if (!reply?.ok) {
       const err = new Error(reply?.error?.message || '请求失败');
@@ -68,6 +78,10 @@ export class SettingsService {
       throw err;
     }
     return reply.result;
+  }
+
+  computerSettings() {
+    return new ComputerSettings(this);
   }
 
   onlineHosts() {

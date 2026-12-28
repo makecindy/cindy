@@ -12,6 +12,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isSharedPermissionMode } from '@cindy/maker-shared/permission-mode';
 import {
   normalizeNewSessionAgentKind,
+  normalizeNewTaskDefaultPermission,
   resolvePermissionModeForNewSessionAgent,
   sanitizeCustomModelGroupId,
   type NewSessionAgentKind,
@@ -21,6 +22,7 @@ import {
   type NewSessionRuntime,
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
+  type NewTaskDefaultPermission,
 } from '@/session/newSession';
 import {
   isPluginEngineEffort,
@@ -53,13 +55,14 @@ let cachedPreferences: {
   preferences: NewSessionStoredPreferences;
 } | null = null;
 let mutationSeq = 0;
+let pendingDefaultPermissionSaves = 0;
 
 subscribeMobileAuthOwner(() => {
   cachedPreferences = null;
 });
 
 export function peekNewSessionPreferences(): NewSessionStoredPreferences | null {
-  if (!cachedPreferences) return null;
+  if (!cachedPreferences || pendingDefaultPermissionSaves > 0) return null;
   const owner = getMobileAuthOwner();
   if (
     cachedPreferences.accountKey !== owner.accountKey
@@ -94,7 +97,7 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
       if (isMobileAuthOwnerCurrent(owner) && relayGeneration === getSelfHostedRelayRouteGeneration()) {
         const latest = peekNewSessionPreferences();
         if (latest) return latest;
-        return loadNewSessionPreferences(owner.accountKey);
+        return readNewSessionPreferences();
       }
     } else {
       cachedPreferences = {
@@ -105,8 +108,11 @@ export async function readNewSessionPreferences(): Promise<NewSessionStoredPrefe
       return preferences;
     }
   }
+  const ownerCurrent = isMobileAuthOwnerCurrent(owner);
+  if (ownerCurrent && mutationSeq !== seqBeforeLoad) return readNewSessionPreferences();
   return {
     ...preferences,
+    ...(ownerCurrent ? {} : { defaultPermissionMode: 'unreadable' as const }),
     workingDirByDevice: {},
     worktreeModeByProject: {},
     workspaceKindByDevice: {},
@@ -153,9 +159,13 @@ function modelGroupStorageKey(accountId: string): string {
   return `${STORAGE_KEY}.model-groups.${encodeURIComponent(accountId)}`;
 }
 
+function defaultPermissionStorageKey(accountId: string): string {
+  return `${STORAGE_KEY}.default-permission.${encodeURIComponent(accountId)}`;
+}
+
 async function loadNewSessionPreferences(accountId: string): Promise<NewSessionStoredPreferences> {
   const scope = getColdStartScope();
-  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes, modelGroups, worktreeModes] = await Promise.all([
+  const [raw, directories, workspaceKinds, remoteAgents, pluginEngines, runtimes, modelGroups, worktreeModes, defaultPermission] = await Promise.all([
     AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
     accountId ? AsyncStorage.getItem(workingDirStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(workspaceKindStorageKey(accountId)).catch(() => null) : null,
@@ -164,6 +174,7 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     accountId ? AsyncStorage.getItem(runtimeStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(modelGroupStorageKey(accountId)).catch(() => null) : null,
     accountId ? AsyncStorage.getItem(worktreeStorageKey(accountId)).catch(() => null) : null,
+    accountId ? AsyncStorage.getItem(defaultPermissionStorageKey(accountId)).catch(() => 'unreadable') : null,
   ]);
   let preferences = emptyPreferences();
   try {
@@ -208,10 +219,39 @@ async function loadNewSessionPreferences(accountId: string): Promise<NewSessionS
     if (worktreeModes) preferences.worktreeModeByProject = normalizeWorktreeModes(JSON.parse(worktreeModes));
   } catch {
   }
+  if (defaultPermission !== null) {
+    preferences.defaultPermissionMode = normalizeNewTaskDefaultPermission(defaultPermission) ?? 'unreadable';
+  }
   return preferences;
 }
 
 let writeChain: Promise<void> = Promise.resolve();
+
+export function saveNewTaskDefaultPermission(mode: NewTaskDefaultPermission | null): Promise<void> {
+  const owner = getMobileAuthOwner();
+  pendingDefaultPermissionSaves += 1;
+  mutationSeq += 1;
+  const next = writeChain.then(async () => {
+    try {
+      if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) {
+        throw new Error('NEW_TASK_DEFAULT_PERMISSION_ACCOUNT_CHANGED');
+      }
+      const key = defaultPermissionStorageKey(owner.accountKey);
+      if (mode) await AsyncStorage.setItem(key, mode);
+      else await AsyncStorage.removeItem(key);
+      if (cachedPreferences?.accountKey !== owner.accountKey) return;
+      const { defaultPermissionMode: _previous, ...preferences } = cachedPreferences.preferences;
+      cachedPreferences = {
+        ...cachedPreferences,
+        preferences: { ...preferences, ...(mode ? { defaultPermissionMode: mode } : {}) },
+      };
+    } finally {
+      pendingDefaultPermissionSaves -= 1;
+    }
+  });
+  writeChain = next.catch(() => undefined);
+  return next;
+}
 
 export function applyNewSessionModelPreferencePatch(
   current: NewSessionStoredPreferences,
@@ -326,6 +366,7 @@ async function writeNewSessionPreferences(
   const workspaceKindByDeviceChanged =
     (workingDirDeviceId && workingDirValue) || (workspaceKindDeviceId && workspaceKindValue);
   const next: NewSessionStoredPreferences = {
+    ...(current.defaultPermissionMode ? { defaultPermissionMode: current.defaultPermissionMode } : {}),
     agentKind: patch.agentKind ?? current.agentKind,
     workspaceKind: patch.workspaceKind ?? current.workspaceKind,
     device: patch.device
@@ -461,6 +502,7 @@ export function clearNewSessionPreferences(): Promise<void> {
       await AsyncStorage.removeItem(pluginEngineStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(runtimeStorageKey(owner.accountKey));
       await AsyncStorage.removeItem(modelGroupStorageKey(owner.accountKey));
+      await AsyncStorage.removeItem(defaultPermissionStorageKey(owner.accountKey));
     }
   });
   writeChain = next.catch(() => undefined);

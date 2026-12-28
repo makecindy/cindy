@@ -37,12 +37,12 @@ export interface DeviceLinkCreateArgs {
 }
 
 export function buildDeviceLinkCreateArgs(p: DeviceLinkCreateParams): DeviceLinkCreateArgs {
-  const dir = p.workingDir?.trim();
+  const hasDir = Boolean(p.workingDir?.trim());
   return {
     agentKind: p.agentKind === 'cc' ? 'claude-code' : p.agentKind,
     ...(p.id ? { id: p.id } : {}),
-    ...(dir ? { workingDir: dir } : {}),
-    workspaceKind: dir ? 'project' : 'dialogue',
+    ...(hasDir ? { workingDir: p.workingDir } : {}),
+    workspaceKind: hasDir ? 'project' : 'dialogue',
     model: p.model,
     effort: p.effort ?? '',
     permissionMode: p.permissionMode,

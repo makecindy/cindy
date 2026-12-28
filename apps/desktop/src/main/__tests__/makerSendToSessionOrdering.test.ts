@@ -839,15 +839,20 @@ describe('sendToSession ordering', () => {
       'const opts = buildCreateOptsWithStderr({',
     );
     expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts, assertStartup);');
-    expectOrder(
-      resumeBranch,
-      '...directoryGrantsForRuntime(storedExtraDirs),',
-      'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
+    expect(resumeBranch).not.toContain('applySessionContextWindowBudgetToCreateOpts');
+    const makerHostSource = readFileSync(
+      new URL('../maker-host/index.ts', import.meta.url),
+      'utf8',
+    );
+    const prepareStartOptionsBlock = extractBetween(
+      makerHostSource,
+      'prepareStartOptions: async (sessionId, opts) => {',
+      'await preparePersistedOrcaSessionStart(sessionId, opts as MakerSessionCreateOpts);',
     );
     expectOrder(
-      resumeBranch,
-      'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
-      'await bootstrapSession(opts, assertStartup);',
+      prepareStartOptionsBlock,
+      'if (persisted?.agentDeviceId) opts.agentDeviceId = persisted.agentDeviceId;',
+      'await applySessionContextWindowBudgetToCreateOpts(',
     );
     expect(serviceDepsBlock).toContain('resumeWorkerSession: async (target) => {');
     expect(serviceDepsBlock).toContain('await orcaWorkerResumeScheduler.request(target);');
@@ -1049,6 +1054,10 @@ describe('sendToSession ordering', () => {
       'function queuedMessageSource(',
     );
     const localArchive = extractBetween(serviceArchiveBlock, 'if (!remote) {', '\n    try {');
+    const archiveWithBothChecks = [
+      'const archiveSession = () => deps.archiveWorkerSession(',
+      'worker.sessionId, params.beforeArchive, ...(params.assertCurrent ? [params.assertCurrent] as const : []));',
+    ].join('\n        ');
 
     const desktopEndBinding = extractDesktopOrcaTeamEndBindingSource();
     expect(desktopEndBinding).toContain('clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),');
@@ -1058,13 +1067,13 @@ describe('sendToSession ordering', () => {
     expect(source).toContain('archiveWorker: (params) => orcaTeamService.archiveWorker(params),');
     expect(archiveCleanup).toContain('clearRuntimeState(link.workerSessionId);');
     expect(serviceArchiveBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
-    expect(serviceArchiveBlock).toContain('const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
+    expect(serviceArchiveBlock).toContain(archiveWithBothChecks);
     expect(serviceArchiveBlock).toContain('if (params.writer) await params.writer.archive(worker, archiveSession);');
     expect(serviceArchiveBlock).toContain('else await archiveSession();');
     expect(serviceArchiveBlock).toContain("await deps.updateWorkerStatus(worker.id, 'done');");
     expectOrder(localArchive, 'clearArchiveState(link);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
-    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
-    expectOrder(serviceArchiveBlock, 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);', 'if (params.writer) await params.writer.archive(worker, archiveSession);');
+    expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", archiveWithBothChecks);
+    expectOrder(serviceArchiveBlock, archiveWithBothChecks, 'if (params.writer) await params.writer.archive(worker, archiveSession);');
     expectOrder(serviceArchiveBlock, 'else await archiveSession();', "await deps.updateWorkerStatus(worker.id, 'done');");
     expectOrder(serviceArchiveBlock, 'else await archiveSession();', 'if (remote) clearArchiveState(link);');
   });

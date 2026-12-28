@@ -1,6 +1,7 @@
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
+import { createChatReconnectBackoff, type ChatConnectionEnd } from '@cindy/maker-shared/chat-reconnect';
 import { readTranscriptPage } from '../../../desktop/src/main/companion-cloud/room.js';
 import { readPreference } from '../../../desktop/src/main/companion-cloud/store.js';
 import { COMPANION_SESSION_CLEAR_KEY, parseCompanionSessionClear } from '../../../desktop/src/main/companion-cloud/uploader.js';
@@ -144,7 +145,7 @@ export function startHostCompanionRuntime(ports: {
   let connecting = false;
   let actorCursor = '0';
   let retry: ReturnType<typeof setTimeout> | undefined;
-  let reconnectDelay = RECONNECT_MIN_MS;
+  const backoff = createChatReconnectBackoff({ baseMs: RECONNECT_MIN_MS, maxMs: RECONNECT_MAX_MS });
   let identityBlocked = false;
   let registeredHuman: string | undefined;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -811,13 +812,11 @@ export function startHostCompanionRuntime(ports: {
     socket?.terminate();
   }
 
-  function disconnected() {
+  function disconnected(end?: ChatConnectionEnd) {
     if (!current() || identityBlocked || retry) return;
-    const delay = reconnectDelay + Math.floor(Math.random() * reconnectDelay / 4);
     retry = setTimeout(() => { retry = undefined; void connect(); },
-      Math.min(2_147_483_647, Math.max(delay, gate.until - Date.now())));
+      Math.min(2_147_483_647, Math.max(backoff.nextDelay(end), gate.until - Date.now())));
     retry.unref?.();
-    reconnectDelay = Math.min(RECONNECT_MAX_MS, reconnectDelay * 2);
   }
 
   function send(ws: WebSocket, frame: object) {
@@ -835,33 +834,30 @@ export function startHostCompanionRuntime(ports: {
       socket = ws;
       let awaitingPong = false;
       let authorized = false;
-      let subscriptionAcknowledged = false;
+      let healthySince: number | undefined;
       let recoveredCursor = false;
       let unsubscribedPings = 0;
       const ping = setInterval(() => {
         if (socket !== ws || !current()) { ws.terminate(); return; }
         if (ws.readyState !== ws.OPEN) return;
         if (!authorized || awaitingPong) { ws.terminate(); return; }
-        if (!subscriptionAcknowledged && ++unsubscribedPings >= 2) { ws.terminate(); return; }
+        if (healthySince === undefined && ++unsubscribedPings >= 2) { ws.terminate(); return; }
         awaitingPong = true;
         ws.ping();
       }, SOCKET_PING_MS);
       ping.unref?.();
-      ws.on('pong', () => {
-        if (awaitingPong && subscriptionAcknowledged) reconnectDelay = RECONNECT_MIN_MS;
-        awaitingPong = false;
-      });
+      ws.on('pong', () => { awaitingPong = false; });
       ws.on('open', () => {
         lastToken = ports.token();
         if (!lastToken) { ws.close(); return; }
         send(ws, { type: 'auth', token: lastToken });
       });
       ws.on('error', () => { if (socket === ws) ws.terminate(); });
-      ws.on('close', () => {
+      ws.on('close', (closeCode?: number) => {
         clearInterval(ping);
         if (socket !== ws) return;
         socket = null;
-        disconnected();
+        disconnected({ closeCode, healthySince });
       });
       let subscribe: string | null = null;
       ws.on('message', raw => {
@@ -902,6 +898,8 @@ export function startHostCompanionRuntime(ports: {
             else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) actorCursor = head;
             else { ws.terminate(); return; }
             recoveredCursor = true;
+            healthySince = undefined;
+            unsubscribedPings = 0;
             changesMissed = true;
             invalidate(); catchUp = true;
             void refresh().then(() => {
@@ -911,15 +909,14 @@ export function startHostCompanionRuntime(ports: {
             });
             return;
           }
-          if (event.type === 'subscribed') { subscriptionAcknowledged = true; return; }
+          if (event.type === 'subscribed') { healthySince ??= Date.now(); return; }
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
               || event.changes.some((change: { type?: unknown } | null) => typeof change?.type !== 'string')) {
             ws.terminate();
             return;
           }
-          reconnectDelay = RECONNECT_MIN_MS;
-          subscriptionAcknowledged = true;
+          healthySince ??= Date.now();
           recoveredCursor = false;
           const actorChanged = event.changes.some((change: { type?: unknown }) => change?.type === 'actor.changed');
           const hints = new Map<string, string>();
@@ -1181,7 +1178,7 @@ export function startHostCompanionRuntime(ports: {
         registeredHuman = undefined;
         ports.entry.setIdentityBlocked(false);
         actorCursor = '0';
-        reconnectDelay = RECONNECT_MIN_MS;
+        backoff.reset();
       }
       return refreshAndConnect();
     },

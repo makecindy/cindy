@@ -191,7 +191,13 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
 }));
 
-vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mocks.readSessionInboxFacts }));
+vi.mock('../../localDb/sessionInboxFacts.js', () => ({
+  readSessionInboxFacts: mocks.readSessionInboxFacts,
+  readSessionInboxFactsBatch: async (ids: readonly string[]) => new Map(
+    (await Promise.all(ids.map(async (id) => [id, await mocks.readSessionInboxFacts(id)] as const)))
+      .flatMap(([id, facts]) => (facts ? [[id, facts] as const] : [])),
+  ),
+}));
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
@@ -2300,6 +2306,24 @@ describe('AgentIslandService native publishing', () => {
     });
   });
 
+  it('names the folder a session approval opens in the island hint', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn((_state: AgentIslandDisplayState) => true);
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
+    syncEnabledForTest(service, publish);
+    handleInteractionRequestForTest(service, { sessionId: 's1' }, {
+      kind: 'permission', requestId: 'req-1', toolName: 'Write', input: { file_path: '/repo/app/a.ts' },
+      suggestions: [
+        { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/app/**' }] },
+        { type: 'addDirectories', directories: ['/shared'], destination: 'session' },
+      ],
+    });
+    const hint = publish.mock.calls.at(-1)?.[0].sessions[0]?.permissionAction?.sessionScope;
+    expect(hint).toContain('/repo/app');
+    expect(hint).toContain('/shared');
+    expect(hint).not.toContain('{{');
+  });
+
   it('clears the island permission prompt immediately after native approval succeeds', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
@@ -3403,6 +3427,216 @@ describe('AgentIslandService native publishing', () => {
       mocks.opendir.mockRejectedValue(tccDeniedError());
       service.handleAgentEvent({ sessionId: 's2', agentKind: 'claude-code' }, event);
       await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('shows macOS folder guidance for CLI Operation not permitted output and skips ordinary Permission denied', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-perm-denied',
+            fullText: `cat: ${protectedFolderFile('Desktop', 'secret.txt')}: Permission denied`,
+            isError: true,
+          },
+        },
+      );
+      await Promise.resolve();
+      expect(mocks.opendir).not.toHaveBeenCalled();
+      expect(mocks.showMessageBox).not.toHaveBeenCalled();
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-cli-eperm',
+            fullText: `ls: ${path.join(homedir(), 'Desktop')}: Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('guides for Documents when Desktop is readable and precedes the Documents EPERM line or shares an EPERM output', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === documentsDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-mixed-lines',
+            fullText: `Scanning ${desktopDir}:\nEPERM: operation not permitted, scandir '${documentsDir}'`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Documents folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('guides for an adjacent-line denied folder when the folder on the EPERM line itself is readable', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === desktopDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-adjacent-line-fallback',
+            fullText: `copy from '${path.join(desktopDir, 'a')}'\n  to '${path.join(documentsDir, 'b')}': Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.opendir).toHaveBeenCalledWith(documentsDir, { bufferSize: 1 });
+      expect(mocks.opendir).toHaveBeenCalledWith(desktopDir, { bufferSize: 1 });
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('continues probing remaining protected folder candidates when the first candidate is readable', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === documentsDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: {
+            toolUseId: 'tool-multi-candidate',
+            fullText: `ls: ${desktopDir}: Operation not permitted\nls: ${documentsDir}: Operation not permitted`,
+            isError: true,
+          },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.opendir).toHaveBeenCalledWith(desktopDir, { bufferSize: 1 });
+      expect(mocks.opendir).toHaveBeenCalledWith(documentsDir, { bufferSize: 1 });
+      expect(mocks.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({
+        message: 'Cindy cannot access your Documents folder',
+      }));
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('guides only once for Desktop when both Desktop and Documents are denied, then guides for Documents when repeated', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const desktopDir = path.join(homedir(), 'Desktop');
+    const documentsDir = path.join(homedir(), 'Documents');
+    try {
+      const { AgentIslandService } = await import('../service.js');
+      const service = new AgentIslandService({
+        getMainWindow: () => null,
+        nativeHost: { failed: false, publish: vi.fn(() => true) },
+      });
+      mocks.opendir.mockImplementation(async (dirPath: unknown) => {
+        if (dirPath === desktopDir || dirPath === documentsDir) throw tccDeniedError();
+        return { read: async () => null, close: async () => {} };
+      });
+      const fullText = `ls: ${desktopDir}: Operation not permitted\nls: ${documentsDir}: Operation not permitted`;
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: { toolUseId: 'tool-both-denied-1', fullText, isError: true },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(1));
+      expect(mocks.showMessageBox).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        message: 'Cindy cannot access your Desktop folder',
+      }));
+
+      service.handleAgentEvent(
+        { sessionId: 's1', agentKind: 'claude-code' },
+        {
+          type: 'tool_result_full',
+          source: 'claude-code',
+          data: { toolUseId: 'tool-both-denied-2', fullText, isError: true },
+        },
+      );
+
+      await vi.waitFor(() => expect(mocks.showMessageBox).toHaveBeenCalledTimes(2));
+      expect(mocks.showMessageBox).toHaveBeenNthCalledWith(2, expect.objectContaining({
+        message: 'Cindy cannot access your Documents folder',
+      }));
     } finally {
       platformSpy.mockRestore();
     }
@@ -9740,6 +9974,39 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       }),
     );
   });
+
+  it('invokes onMarked before publishing manual unread session activity snapshots', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const order: string[] = [];
+    const focusedWindow = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      webContents: { id: 902 },
+    } as unknown as BrowserWindow;
+    const service = new AgentIslandService({
+      getMainWindow: () => focusedWindow,
+      nativeHost: { failed: false, publish: () => true, playSound: () => true },
+      onSessionActivityChange: (activity) => {
+        if (activity.some((item) => item.sessionId === 's-order' && item.attention)) {
+          order.push('publish-activity');
+        }
+      },
+    });
+    service.setEnabled(true);
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Order Test',
+      archivedAt: null,
+    } as never);
+
+    const marked = await service.handleManualUnreadMarked('s-order', (result) => {
+      order.push(`marked:${result.completionToken}`);
+    });
+
+    expect(marked.marked).toBe(true);
+    expect(marked.completionToken).toMatch(/^manual:/);
+    expect(order).toEqual([`marked:${marked.completionToken}`, 'publish-activity']);
+  }, 20_000);
 });
 
 describe('restored unread results in the phone share', () => {
@@ -10386,6 +10653,63 @@ describe('async questions handed off across a restart', () => {
     const service = await restart(await quitAsking({ minutes: 0 }));
     expect(view(service)).toMatchObject({ waitingCount: 1, restored: ['s1'] });
     expect(until(service)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+  });
+
+  it('reports a restored question as waiting in the full active-session list used by phones', async () => {
+    const service = await restart(await quitAsking());
+    expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    expect(service.listRestoredActiveSessions().some((row) => row.sessionId === 's1')).toBe(false);
+
+    const both = await restart(await quitAsking({ unread: true }));
+    expect(both.listRestoredActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+  });
+
+  it('does not stamp a restored question with fresh activity times on every list read', async () => {
+    const service = await restart(await quitAsking());
+    const base = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      clock.mockReturnValue(base);
+      const first = service.listRestoredActiveSessions();
+      clock.mockReturnValue(base + 60_000);
+      const second = service.listRestoredActiveSessions();
+      expect(first).toEqual([expect.objectContaining({
+        sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+      })]);
+      expect(first).toEqual(second);
+      expect(first[0]).not.toHaveProperty('activityStartedAtMs');
+      expect(first[0]).not.toHaveProperty('activityLastActivityAtMs');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps the restored unread timestamps when the same task is waiting for an answer', async () => {
+    const service = await restart(await quitAsking({
+      asking: false, unread: true, source: () => [{ sessionId: 's1', minutes: 120 }],
+    }));
+    const rows = service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1');
+    expect(rows).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+    expect(rows[0]?.activityStartedAtMs).toEqual(expect.any(Number));
+    expect(rows[0]?.activityStartedAtMs).toBeGreaterThan(0);
+    expect(rows[0]?.activityLastActivityAtMs).toEqual(rows[0]?.activityStartedAtMs);
+  });
+
+  it('keeps reporting a restored question after an ordinary message in the same task', async () => {
+    const service = await restart(await quitAsking());
+    service.handleUserPrompt(meta, 'also add charts', { clientId: 'user-1' });
+    service.handleAgentEvent(meta, doneEvent());
+    expect(service.getForegroundTaskActivity().waitingCount).toBe(1);
+    expect(service.listRestoredActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
+      sessionId: 's1', activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
   });
 
   it('does not extend the deadline when the result was viewed long before quitting', async () => {

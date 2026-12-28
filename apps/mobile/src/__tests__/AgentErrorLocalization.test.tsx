@@ -108,6 +108,22 @@ it('keeps the scheduled retry visible, opens the picker without resending and di
   expect(retry).toHaveBeenCalledOnce();
 });
 
+it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemini switch suggestion', async () => {
+  await i18n.changeLanguage('en');
+  const error = 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
+  const wait = { resumeAt: Date.now() + 36 * 3600_000 };
+  const change = vi.fn();
+  const [historical] = normalizeRemoteMessages([row(error)]);
+  expect(historical.body).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  expect(localizeAgentError(undefined, null, 'Third party quota exhausted')).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'acp-request-failed', errorRetryText: 'original', usageLimitWait: wait } as InputProjection}
+    onChangeModel={change} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('Third-party model limit reached');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.waitDetails"]')!.click());
+  expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
+});
+
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
   const message = 'Snapshot operation deadline exceeded';
@@ -865,7 +881,18 @@ describe('Pi catalog miss on a retryable user queue head', () => {
       onChangeModel={openPicker} onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()} {...opts} />));
   };
 
-  it.each([error, error + ' Choose a different model for this task.'])('opens the picker without retrying: %s', async message => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance outside queue recovery (%s)', code => {
+    const wrapped = error.replace('LAZY_CREATE_FAILED', code);
+    expect(localizeAgentError(undefined, null, wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+    expect(localizeUnclassifiedAgentError(wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+  });
+
+  it.each([
+    error,
+    error + ' Choose a different model for this task.',
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'),
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') + ' Choose a different model for this task.',
+  ])('opens the picker without retrying: %s', async message => {
     retry.mockClear();
     openPicker.mockClear();
     await show({ error: message });
@@ -892,7 +919,8 @@ describe('Pi catalog miss on a retryable user queue head', () => {
   });
 
   it.each([
-    { error: 'Upstream said: ' + error }, { error: error + '\n' }, { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { error: 'Upstream said: ' + error }, { error: error + '\n' },
+    { error: 'Upstream said: ' + error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
     { recovery: null }, { recovery: { kind: 'active-turn', clientId: 'a' } },
     { pendingQueue: [{ clientId: 'a', held: true }] }, { pendingQueue: [{ clientId: 'x' }, { clientId: 'a' }] },
     { pendingQueue: [] }, { tailRecovery: null }, { tailRecovery: { id: 't', action: 'dismiss' } },

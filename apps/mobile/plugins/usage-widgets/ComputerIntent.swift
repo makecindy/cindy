@@ -58,7 +58,9 @@ struct AccountEntity: AppEntity {
 
   var displayRepresentation: DisplayRepresentation {
     let logo = sourceLogo ?? widgetDisplayLogo(id: key.id, name: key.name, logo: key.logo)
-    let image = logo.map { DisplayRepresentation.Image(named: "logo-\($0)") }
+    let image = logo.map {
+      $0 == "route" ? DisplayRepresentation.Image(systemName: "sparkles") : DisplayRepresentation.Image(named: "logo-\($0)")
+    }
     return DisplayRepresentation(title: "\(title ?? key.name)", subtitle: subtitle.map { "\($0)" }, image: image)
   }
 }
@@ -77,7 +79,7 @@ struct AccountQuery: EntityQuery {
       let key = AccountKey(encoded: $0)
       let found = key.locate(in: sources, accounts: snapshot?.sources ?? [])
       let entry = found.flatMap { $0.node.id == $0.top.id ? $0.top : nil }
-      return AccountEntity(key: key, sourceLogo: found?.top.displayLogo, subtitle: entry?.pickerSubtitle, title: entry?.name)
+      return AccountEntity(key: key, sourceLogo: found?.node.displayLogo, subtitle: entry?.pickerSubtitle, title: entry?.name)
     }
   }
 

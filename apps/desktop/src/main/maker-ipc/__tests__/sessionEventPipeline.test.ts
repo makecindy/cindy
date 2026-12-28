@@ -1,4 +1,10 @@
-import { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { ScriptTarget, transpileModule } from 'typescript';
+import { createMessagePersistence, type MessagePersistencePorts } from '../../messagePersistBroadcaster.js';
+import { isSessionTurnDispatchBoundaryBusy } from '../sessionTurnActivityTracker.js';
+import { UsageLimitAutoResume, isUsageLimitWaitRowCurrent, usageLimitSavedRoute } from '../usageLimitAutoResume.js';
+import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn.js';
 import { acceptSharedTurnValue } from '../../remote-agent/sharedTurnValue.js';
 import { createGuestProviderRouteBinder } from '../../remote-agent/host/providerAccess.js';
@@ -44,7 +50,7 @@ import { createContextOverflowRollover } from '../contextOverflowRollover.js';
 import { setMainLocale } from '../../i18n.desktop.js';
 import { installSessionTurnObserver } from '../sessionTurnObserver.js';
 import { onChannelTurn } from '../channelTurnSignal.js';
-import { createSessionBindingLifecycle } from '../sessionBindingLifecycle.js';
+import { createSessionBindingLifecycle, runSessionCloseCleanup } from '../sessionBindingLifecycle.js';
 import { SessionListActivityTracker, SessionTurnActivityTracker } from '../sessionTurnActivityTracker.js';
 import { ProductTurnWallClockTracker, ProductTurnUsageTargetTracker } from '../turnWallClock.js';
 import { ClaudeOutputLagTimingGuard } from '../../usage/modelUsageDelta.js';
@@ -187,6 +193,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
+  onEngineUserMessage: effects.fn('onEngineUserMessage'),
   onAgentTaskUpdateEvent: effects.fn('onAgentTaskUpdateEvent'),
   onThinkingEvent: effects.fn('onThinkingEvent'),
   onToolResultEvent: effects.fn('onToolResultEvent'),
@@ -323,7 +330,7 @@ function captureContextWrites() {
   return { sqlite, db, writes };
 }
 
-function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex') {
+function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex', turnStallMs = 0) {
   const log = {
     trace: vi.fn(),
     debug: vi.fn(),
@@ -355,7 +362,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     handle,
     capabilities: {} as never,
     logger: log,
-    turnStallMs: 0,
+    turnStallMs,
   });
   const activity = new SessionTurnActivityTracker();
   const listActivity = new SessionListActivityTracker(effects.fn('list-activity'));
@@ -1061,7 +1068,17 @@ describe('production Session event pipeline', () => {
         sdkError: 'stream_closed',
         reason: 'upstream',
         errorStatus: 529,
-        toolLoop: { kind: 'pingpong', count: 4, detail: 'provider text' },
+        toolLoop: {
+          kind: 'pingpong',
+          count: 4,
+          detail: 'provider text',
+          invalidArgs: {
+            toolName: 'mcp:cindy_helper:call_tool',
+            errorCode: 'INVALID_ARGS',
+            missing: ['args'],
+            hint: 'forged detail',
+          },
+        },
         outputLimit: { outputTokens: 64, reasoningTokens: 65 },
         usageLimit: true,
         usageResetAt: 1_800_000_000_000,
@@ -1075,7 +1092,15 @@ describe('production Session event pipeline', () => {
           sdkError: 'stream_closed',
           reason: 'upstream',
           errorStatus: 529,
-          toolLoop: { kind: 'pingpong', count: 4 },
+          toolLoop: {
+            kind: 'pingpong',
+            count: 4,
+            invalidArgs: {
+              toolName: 'mcp:cindy_helper:call_tool',
+              errorCode: 'INVALID_ARGS',
+              missing: ['args'],
+            },
+          },
           outputLimit: { outputTokens: 64 },
           usageLimit: true,
           usageResetAt: 1_800_000_000_000,
@@ -1702,7 +1727,34 @@ describe('production Session event pipeline', () => {
     },
   );
 
-  it('retains the persisted Claude context when a resumed turn stops before usage', async () => {
+  it('preserves persisted Pi usage for empty failed Done and accepts authoritative zero compaction', async () => {
+    const h = harness(undefined, 'pi');
+    const { sqlite, db, writes } = captureContextWrites();
+    try {
+      sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(180_000, 1_000_000, 1_000_000);
+      h.emit(event('status', { isRunning: false, status: 'Done', contextTokens: 0, contextWindow: 1_000_000 }, { source: 'pi' }));
+      await Promise.all(writes);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      expect(sqlite.prepare('SELECT context_tokens FROM sessions').get()).toEqual({ context_tokens: 180_000 });
+      h.emit(event('status', { isRunning: false, status: 'Done', contextTokens: 0, contextWindow: 1_000_000,
+        contextSnapshotAuthoritative: true }, { source: 'pi', turnScope: 'background' }));
+      await Promise.all(writes);
+      expect(sqlite.prepare('SELECT context_tokens FROM sessions').get()).toEqual({ context_tokens: 0 });
+    } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
+      await h.dispose();
+    }
+  });
+
+  it.each([
+    ['empty result', undefined, undefined, { input_tokens: 0, output_tokens: 0 }],
+    ['output-only result', undefined, undefined, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+    ['zero-prompt delta', undefined, { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['zero-prompt delta after measured start', { input_tokens: 320_000 }, { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result after measured start', { input_tokens: 320_000 }, { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('retains the persisted Claude context when a resumed turn stops with %s', async (_label, startUsage, deltaUsage, resultUsage) => {
     const h = harness(undefined, 'claude-code');
     const { sqlite, db, writes } = captureContextWrites();
     const tracker = new UsageTracker();
@@ -1710,10 +1762,7 @@ describe('production Session event pipeline', () => {
     const queue = createAsyncQueue<AgentEvent>();
     try {
       sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(320_000, 1_048_576, 1_048_576);
-      translateSdkMessage({
-        type: 'result', subtype: 'success', result: 'stopped', total_cost_usd: 0,
-        usage: { input_tokens: 0, output_tokens: 0 },
-      }, queue, {
+      const ctx = {
         rt: newRuntimeState(),
         turn: {
           text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false,
@@ -1727,12 +1776,32 @@ describe('production Session event pipeline', () => {
         getSdkSessionId: () => 'native-history', onSessionId: vi.fn(), getLogTitle: () => undefined,
         getModelContextWindow: () => 1_048_576,
         tracker, preserveUnmeasuredContext: true,
-      });
+      };
+      if (startUsage) {
+        translateSdkMessage({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { id: 'measured-request', usage: startUsage } },
+        }, queue, ctx);
+      }
+      if (deltaUsage) {
+        translateSdkMessage({
+          type: 'stream_event',
+          event: { type: 'message_delta', usage: deltaUsage },
+        }, queue, ctx);
+      }
+      translateSdkMessage({
+        type: 'result', subtype: 'success', result: 'stopped', total_cost_usd: 0,
+        ...(resultUsage ? { usage: resultUsage } : {}),
+      }, queue, ctx);
       queue.end();
       h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
       for await (const translated of queue) h.emit(translated);
       await Promise.all(writes);
-      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      if (startUsage) {
+        expect(effects.fn('recordSessionContextSnapshot')).toHaveBeenCalledWith('task', 320_000, 1_048_576);
+      } else {
+        expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      }
       const reopened = new Database(sqlite.serialize());
       try {
         const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };
@@ -1740,6 +1809,37 @@ describe('production Session event pipeline', () => {
         expect(resolveModelSwitchContextTokens(row, tracker.snapshot().contextTokens)).toEqual({
           contextTokensKnown: true, contextTokens: 320_000,
         });
+      } finally { reopened.close(); }
+    } finally {
+      await Promise.all(writes);
+      clearCurrentDbClient(db);
+      sqlite.close();
+      await h.dispose();
+    }
+  });
+
+  it('retains the persisted Pi context when a resumed turn stops before usage', async () => {
+    const h = harness(undefined, 'pi');
+    const { sqlite, db, writes } = captureContextWrites();
+    const ctx = createPiTranslateContext(h.deps.log);
+    ctx.contextWindow = 200_000;
+    ctx.preserveUnmeasuredContext = true;
+    const queue = createAsyncQueue<AgentEvent>();
+    try {
+      sqlite.prepare('UPDATE sessions SET context_tokens = ?, context_window = ?, context_window_runtime = ?').run(320_000, 200_000, 200_000);
+      translatePiEvent({ type: 'agent_start' }, queue, ctx);
+      translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+      queue.end();
+      h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+      for await (const translated of queue) {
+        if (translated.type === 'status') h.emit(translated);
+      }
+      await Promise.all(writes);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      const reopened = new Database(sqlite.serialize());
+      try {
+        const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };
+        expect(row).toEqual({ contextTokens: 320_000, contextWindow: 200_000 });
       } finally { reopened.close(); }
     } finally {
       await Promise.all(writes);
@@ -2174,6 +2274,25 @@ describe('production Session event pipeline', () => {
         sessionId: 'task',
         status: 'error',
         diagnostic: expectedDiagnostic,
+      }),
+    );
+    await h.dispose();
+  });
+
+  it.each(['max_tokens', 'max_turn_requests'])('reports ACP %s as a Worker failure with partial output', async (stopReason) => {
+    const h = harness();
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }, { source: undefined, sessionInstanceId: h.session.instanceId, sessionTurnGeneration: 0 }));
+    await microtasks();
+    expect(h.deps.onPluginTaskTerminal).toHaveBeenCalledWith('task', {
+      instanceId: h.session.instanceId, generation: 0,
+    }, 'completed', undefined, undefined);
+    expect(h.deps.onSuccessfulProductTurn).toHaveBeenCalledTimes(1);
+    expect(h.deps.onUnsuccessfulProductTurn).not.toHaveBeenCalled();
+    expect(h.deps.orcaTeamServiceForEvents.handleWorkerTerminalTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'error', finalText: 'partial', diagnostic: `Turn ended with status: ${stopReason}`,
       }),
     );
     await h.dispose();
@@ -5547,6 +5666,22 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.emit(event('done', {
+      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
+    }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+      activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
+    }));
+    await h.dispose();
+  });
+
   it.each([false, true])('preserves a confirmed Codex budget error for the group notice (recovery pending=%s)', async pending => {
     const h = harness();
     const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
@@ -5899,6 +6034,276 @@ it.each([
   },
 );
 
+it('continues a local ACP Lead after a quota reset when the errored runtime self-closes', async () => {
+  vi.useFakeTimers();
+  const pushed: Array<AgentEvent | null> = [];
+  const wakeup: { current: (() => void) | null } = { current: null };
+  let running = false;
+  const handle = {
+    id: 'provider', agentKind: 'acp', model: 'fixture',
+    send: vi.fn(async () => { running = true; }),
+    close: vi.fn(async () => { pushed.push(null); wakeup.current?.(); }),
+    isTurnRunning: () => running,
+    setInteractionResolver: vi.fn(),
+    async *events() {
+      for (;;) {
+        while (pushed.length === 0) await new Promise<void>((resolve) => { wakeup.current = resolve; });
+        const next = pushed.shift()!;
+        if (next === null) return;
+        if (next.type === 'done'
+          || (next.type === 'error' && (next.data as { isTerminal?: boolean } | null)?.isTerminal === true)) running = false;
+        yield next;
+      }
+    },
+  } as unknown as AgentSessionHandle;
+  const h = harness(handle, 'acp');
+  h.deps.redactEventForRenderer.mockImplementation(value => value);
+  const id = h.session.id;
+  const resetAt = Date.now() + 120_000;
+  const resumeAt = resetAt + 75_000;
+  const generation = 1;
+  let liveSession: Session | null = h.session;
+  const send = vi.fn<ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent']>(
+    async (_id, _message, _createOpts, opts) => {
+      opts.onVendorTurnReserved?.(generation);
+      await opts.persistUserMessage?.onPersisted?.();
+      return { kind: 'session-dispatch', source: 'acp', dispatched: true };
+    },
+  );
+  const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
+    sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(async () => {}), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
+    emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
+    getAgentKind: () => null, getSdkSessionId: async () => 'native',
+    getTurnSessionIdentity: () => liveSession,
+    getTurnGeneration: () => liveSession?.getTurnGeneration() ?? null,
+    hasAssistantProgressAfter: async () => false,
+    onUsageLimitedTurnError: (sid, signals, _item, token) => {
+      const liveAcpResetAt = coordinator.isDirectAcpLeadUsageLimitRecovery(sid, token) ? signals.usageResetAt : undefined;
+      void usage.onTurnError(sid, signals, token, liveAcpResetAt !== undefined ? { liveAcpResetAt } : undefined);
+    },
+  });
+  const usage = new UsageLimitAutoResume({
+    now: Date.now, random: () => 0.5, setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    canSwitchAccount: async () => false, saveWait: async () => true,
+    isEligible: async () => true, resolveResetAt: async (_id, signals) => signals.usageResetAt ?? null,
+    arm: (sid, token, at) => coordinator.armUsageLimitWait(sid, token, at),
+    isCurrent: (sid, token) => coordinator.isUsageLimitWaitCurrent(sid, token),
+    cancel: (sid, token) => { coordinator.cancelUsageLimitWait(sid, token); },
+    continueSession: (sid, token, info) => coordinator.continueAfterUsageLimitReset(sid, token, info),
+    log: () => {},
+  });
+  const deps = { ...h.dependencies, redactEventForRenderer: (value: AgentEvent) => value, agentInputCoordinatorHolder: coordinator };
+  const wire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+  const input: AgentInputQueuedMessage = {
+    clientId: 'report', text: 'review requires changes', persistedContent: 'review requires changes',
+    origin: { kind: 'orca', senderLabel: 'Reviewer', displayText: 'review requires changes' },
+    autoReviewUserText: { kind: 'delegated-continuation' },
+    model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+    createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused', orcaRole: 'lead' },
+    chatMessage: { clientId: 'report', role: 'user', content: 'review requires changes', createdAt: new Date().toISOString() },
+  };
+  let closedCleanupPreserved = false;
+  let cleaned = false;
+  const offStatus = h.session.onStatusChange((status) => {
+    if (status !== 'closed' || cleaned) return;
+    cleaned = true;
+    const runtimeSelfClose = h.session.wasClosedByRuntime();
+    const preserveAutoResumeIntent = runtimeSelfClose && coordinator.hasUsageLimitRecovery(id);
+    closedCleanupPreserved = preserveAutoResumeIntent;
+    runSessionCloseCleanup(preserveAutoResumeIntent, {
+      cleanupInteractions: () => {},
+      preserveAutoResume: () => {},
+      resetAutoResume: () => { usage.noteSessionClosed(id); },
+      shouldPreserveInputBoundary: () => false,
+      closeInputCoordinator: (options) => coordinator.onSessionClosed(id, { ...options, wakeQueuedInput: runtimeSelfClose }),
+      cleanupRuntimeState: () => { liveSession = null; },
+    });
+  });
+  try {
+    const directSend = h.session.send('review requires changes', {
+      onAccepted: () => {
+        coordinator.rememberDirectLeadReport(h.session, h.session.getTurnGeneration(), input, coordinator.getInputAbortSignal(id));
+      },
+    });
+    expect(await directSend).toEqual({ accepted: true });
+    const identity = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: generation };
+    pushed.push(
+      event('tool_use', { toolUseId: 'tool', toolName: 'Edit', input: {} }, identity),
+      event('tool_result_full', { toolUseId: 'tool', fullText: 'ok', isError: false }, identity),
+      event('tool_result', { summary: 'done', toolUseIds: ['tool'] }, identity),
+      event('error', { message: 'ACP quota reached', reason: 'acp-usage-limit', usageResetAt: resetAt, isTerminal: true }, identity),
+    );
+    wakeup.current?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(coordinator.getProjection(id).usageLimitWait).toEqual({ resumeAt });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(cleaned).toBe(true);
+    expect(h.session.wasClosedByRuntime()).toBe(true);
+    expect(closedCleanupPreserved).toBe(true);
+    await vi.advanceTimersByTimeAsync(resumeAt - Date.now() + 300_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
+    expect(send.mock.calls[0]![2].agentKind).toBe('acp');
+    expect(coordinator.getProjection(id)).toMatchObject({ usageLimitWait: null, error: null });
+  } finally {
+    offStatus();
+    wire();
+    usage.dispose();
+    coordinator.onSessionClosed(id);
+    await h.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['agent switch', 'device switch', 'archived'] as const)(
+  'does not continue a self-closed local ACP Lead after %s', async scenario => {
+    vi.useFakeTimers();
+    const pushed: Array<AgentEvent | null> = [];
+    const wakeup: { current: (() => void) | null } = { current: null };
+    let running = false;
+    const handle = {
+      id: 'provider', agentKind: 'acp', model: 'fixture',
+      send: vi.fn(async () => { running = true; }),
+      close: vi.fn(async () => { pushed.push(null); wakeup.current?.(); }),
+      isTurnRunning: () => running,
+      setInteractionResolver: vi.fn(),
+      async *events() {
+        for (;;) {
+          while (pushed.length === 0) await new Promise<void>((resolve) => { wakeup.current = resolve; });
+          const next = pushed.shift()!;
+          if (next === null) return;
+          if (next.type === 'done'
+            || (next.type === 'error' && (next.data as { isTerminal?: boolean } | null)?.isTerminal === true)) running = false;
+          yield next;
+        }
+      },
+    } as unknown as AgentSessionHandle;
+    const h = harness(handle, 'acp');
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const id = h.session.id;
+    const resetAt = Date.now() + 120_000;
+    const resumeAt = resetAt + 75_000;
+    const generation = 1;
+    let liveSession: Session | null = h.session;
+    const row = {
+      status: 'active', agentKind: 'acp', providerId: null as string | null, model: 'fixture',
+      agentDeviceId: null as string | null, remoteHostId: null as string | null,
+      clearedAt: null as number | null, userSendAt: null as number | null,
+    };
+    const send = vi.fn<ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent']>(
+      async (_id, _message, _createOpts, opts) => {
+        opts.onVendorTurnReserved?.(generation);
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'acp', dispatched: true };
+      },
+    );
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(async () => {}), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
+      emitProjection: vi.fn(), isTurnRunning: () => h.session.isTurnRunning(), hasPendingInteraction: () => false,
+      getAgentKind: () => null, getSdkSessionId: async () => 'native',
+      getTurnSessionIdentity: () => liveSession,
+      getTurnGeneration: () => liveSession?.getTurnGeneration() ?? null,
+      hasAssistantProgressAfter: async () => false,
+      onUsageLimitedTurnError: (sid, signals, _item, token) => {
+        if (!coordinator.isDirectAcpLeadUsageLimitRecovery(sid, token) || signals.usageResetAt === undefined) return;
+        const savedAt = Date.now();
+        void (async () => {
+          if (row.status !== 'active') {
+            coordinator.cancelUsageLimitWait(sid, token);
+            return;
+          }
+          await usage.onTurnError(sid, signals, token, {
+            liveAcpResetAt: signals.usageResetAt,
+            liveAcpGuard: { savedAt, route: usageLimitSavedRoute(row) },
+          });
+        })();
+      },
+    });
+    const eligibility = createAutomaticContinueEligibility({
+      ownerEpoch: () => 'owner',
+      isPaused: sid => coordinator.isExecutionPaused(sid),
+      readSession: async () => ({ ...row }),
+      isShared: () => false,
+      goalOwnsRecovery: async () => false,
+      readCompanion: async () => null,
+      ownsCompanionInput: () => false,
+    });
+    const usage = new UsageLimitAutoResume({
+      now: Date.now, random: () => 0.5, setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      canSwitchAccount: async () => false, saveWait: async () => true,
+      isEligible: eligibility.usageLimit,
+      isLiveAcpWaitValid: async (_sid, guard) => isUsageLimitWaitRowCurrent({ ...row }, guard),
+      resolveResetAt: async (_id, signals) => signals.usageResetAt ?? null,
+      arm: (sid, token, at) => coordinator.armUsageLimitWait(sid, token, at),
+      isCurrent: (sid, token) => coordinator.isUsageLimitWaitCurrent(sid, token),
+      cancel: (sid, token) => { coordinator.cancelUsageLimitWait(sid, token); },
+      continueSession: (sid, token, info) => coordinator.continueAfterUsageLimitReset(sid, token, info),
+      log: () => {},
+    });
+    const deps = { ...h.dependencies, redactEventForRenderer: (value: AgentEvent) => value, agentInputCoordinatorHolder: coordinator };
+    const wire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+    const input: AgentInputQueuedMessage = {
+      clientId: 'report', text: 'review requires changes', persistedContent: 'review requires changes',
+      origin: { kind: 'orca', senderLabel: 'Reviewer', displayText: 'review requires changes' },
+      autoReviewUserText: { kind: 'delegated-continuation' },
+      model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+      createOpts: { agentKind: 'claude-code', model: 'fixture', workingDir: '/unused', orcaRole: 'lead' },
+      chatMessage: { clientId: 'report', role: 'user', content: 'review requires changes', createdAt: new Date().toISOString() },
+    };
+    let cleaned = false;
+    const offStatus = h.session.onStatusChange((status) => {
+      if (status !== 'closed' || cleaned) return;
+      cleaned = true;
+      const runtimeSelfClose = h.session.wasClosedByRuntime();
+      const preserveAutoResumeIntent = runtimeSelfClose && coordinator.hasUsageLimitRecovery(id);
+      runSessionCloseCleanup(preserveAutoResumeIntent, {
+        cleanupInteractions: () => {},
+        preserveAutoResume: () => {},
+        resetAutoResume: () => { usage.noteSessionClosed(id); },
+        shouldPreserveInputBoundary: () => false,
+        closeInputCoordinator: (options) => coordinator.onSessionClosed(id, { ...options, wakeQueuedInput: runtimeSelfClose }),
+        cleanupRuntimeState: () => { liveSession = null; },
+      });
+    });
+    try {
+      const directSend = h.session.send('review requires changes', {
+        onAccepted: () => {
+          coordinator.rememberDirectLeadReport(h.session, h.session.getTurnGeneration(), input, coordinator.getInputAbortSignal(id));
+        },
+      });
+      expect(await directSend).toEqual({ accepted: true });
+      const identity = { sessionInstanceId: h.session.instanceId, sessionTurnGeneration: generation };
+      pushed.push(
+        event('tool_use', { toolUseId: 'tool', toolName: 'Edit', input: {} }, identity),
+        event('tool_result_full', { toolUseId: 'tool', fullText: 'ok', isError: false }, identity),
+        event('tool_result', { summary: 'done', toolUseIds: ['tool'] }, identity),
+        event('error', { message: 'ACP quota reached', reason: 'acp-usage-limit', usageResetAt: resetAt, isTerminal: true }, identity),
+      );
+      wakeup.current?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(coordinator.getProjection(id).usageLimitWait).toEqual({ resumeAt });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(cleaned).toBe(true);
+      expect(h.session.wasClosedByRuntime()).toBe(true);
+      if (scenario === 'agent switch') Object.assign(row, { agentKind: 'claude-code', model: 'other-model' });
+      else if (scenario === 'device switch') row.agentDeviceId = 'device-2';
+      else row.status = 'archived';
+      await vi.advanceTimersByTimeAsync(resumeAt - Date.now() + 300_000);
+      expect(send).not.toHaveBeenCalled();
+      expect(coordinator.getProjection(id).usageLimitWait).toBeNull();
+    } finally {
+      offStatus();
+      wire();
+      usage.dispose();
+      coordinator.onSessionClosed(id);
+      await h.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
 it('publishes a direct report terminal while the provider send is unresolved', async () => {
   const events = createAsyncQueue<AgentEvent>();
   const sendEntered = deferred();
@@ -6150,6 +6555,16 @@ describe('claude turn model mismatch detection', () => {
         ...(expectedProviderName ? { providerName: expectedProviderName } : {}),
       },
     });
+  });
+
+  it('stores a user message reported by the engine without sending it as an agent event', () => {
+    const h = harness(undefined, 'acp');
+    const data = { text: 'remote question', receivedAt: 1, sourcePlugin: { pluginId: 'sample-plugin' } };
+
+    h.emit(event('user_message', data, { source: undefined }));
+
+    expect(effects.fn('onEngineUserMessage')).toHaveBeenCalledExactlyOnceWith('task', data);
+    expect(h.deps.broadcastToAllWindows).not.toHaveBeenCalled();
   });
 
   it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {
@@ -6508,6 +6923,208 @@ describe('auto-resume turn-ended marker hold', () => {
       expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
     } finally {
       await h.dispose();
+    }
+  });
+});
+
+describe('queued turns whose terminal arrives late', () => {
+  function compileReconcile(scope: Record<string, unknown>) {
+    const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(/\r\n?/g, '\n');
+    const start = source.indexOf('  const sealLostTerminalPersistState = ');
+    const reconcile = source.indexOf('  const reconcileSessionTurnIdle = ', start);
+    const end = source.indexOf('\n  };\n', reconcile);
+    if (start < 0 || reconcile < start || end < reconcile) throw new Error('reconcileSessionTurnIdle not found');
+    const code = transpileModule(source.slice(start, end + 6), {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    return new Function(...Object.keys(scope), `${code}; return reconcileSessionTurnIdle;`)(
+      ...Object.values(scope),
+    ) as (task: string, reason: string) => boolean;
+  }
+
+  function message(clientId: string): AgentInputQueuedMessage {
+    return {
+      clientId, text: clientId, persistedContent: clientId,
+      model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+      createOpts: { agentKind: 'codex', model: 'fixture', workingDir: '/unused' },
+      chatMessage: { clientId, role: 'user', content: clientId, createdAt: '2026-12-27T00:00:00Z' },
+    };
+  }
+
+  async function firstTurnAwaitingTerminal(turnStallMs = 0) {
+    const events = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const providerSend = vi.fn(async () => { running = true; });
+    const h = harness({
+      id: 'native', agentKind: 'codex', model: 'fixture',
+      send: providerSend, isTurnRunning: () => running,
+      setInteractionResolver() {}, events: () => events, async close() { events.end(); },
+    } as unknown as AgentSessionHandle, 'codex', turnStallMs);
+    const id = h.session.id;
+
+    const meta = new Map<string, Record<string, unknown>>();
+    const boundaries: Array<[string, unknown]> = [];
+    const persistence = createMessagePersistence({
+      assistantSamplingSettlements: { put: vi.fn(), list: () => [], acknowledge: vi.fn() },
+      broadcastTap: { captureDataOwnerBroadcastScope: () => null, isDataOwnerBroadcastScopeCurrent: () => true },
+      commitMessageMediaRefs: vi.fn(async () => {}),
+      broadcastMessageRow: vi.fn(), broadcastMessageDeleted: vi.fn(),
+      discardPersistedAssistantMessage: vi.fn(async () => true),
+      broadcastMessageAgentMetaUpdate: vi.fn(async () => true),
+      createDbMessage: vi.fn(async (_id: string, row: { clientId: string; agentMeta?: object | null }) => {
+        meta.set(row.clientId, { ...row.agentMeta });
+        return row;
+      }),
+      findVisibleToolUseMessageByAliases: vi.fn(async () => null),
+      patchMessageAgentMetaWithResult: vi.fn(async (_id: string, clientId: string, patch: Record<string, unknown>) => {
+        if ('turnCompleted' in patch) boundaries.push([clientId, patch.turnCompleted]);
+        meta.set(clientId, { ...meta.get(clientId), ...patch });
+        return true;
+      }),
+      updateDbMessageContent: vi.fn(async () => true),
+      materializeToolProcessMedia: vi.fn(async () => []),
+      onErrorPersisted: vi.fn(),
+    } as unknown as MessagePersistencePorts);
+    for (const name of [
+      'consumeLastAssistantPersistId', 'consumeLastTopLevelAssistantPersistId', 'flushAssistantBlock',
+      'flushOrphanToolResults', 'markAssistantTurnCompleted', 'markAssistantTurnFailed',
+      'isSuccessfulCodexDoneEventData', 'resetTurnPersistState', 'noteTurnStarted', 'drainPersistQueue',
+      'onAssistantTextEvent',
+    ] as const) effects.fn(name).mockImplementation(persistence[name] as never);
+    const noop = () => {};
+    const reconcile = vi.fn(compileReconcile({
+      ...Object.fromEntries([
+        'sealAssistantBlockForLateFinal', 'consumeLastAssistantPersistId', 'consumeLastTopLevelAssistantPersistId',
+        'flushOrphanToolResults', 'markAssistantTurnFailed', 'clearCodexPlanRowsForSession', 'resetTurnPersistState',
+      ].map(name => [name, persistence[name as keyof typeof persistence]])),
+      pendingFailedTurnAssistantPersistId: h.deps.pendingFailedTurnAssistantPersistId,
+      lookupStableSessionForTurnBoundary: () => ({ status: 'found', session: h.session }),
+      hasPendingAgentInteractionForSession: () => false,
+      log: h.deps.log,
+      sessionTurnActivityTracker: h.activity,
+      sessionListActivityTracker: h.deps.sessionListActivityTracker,
+      turnNotificationRegistry: { clearSession: noop },
+      getAgentIslandService: () => null,
+      sessionTurnLeaseTracker: { markTurnEnded: noop },
+      notifyGoalIdleAfterTurnSettled: noop, clearHeldTurnEndForAutoResume: noop,
+      markTurnEndedAfterPersistDrain: noop, noteClaudeSessionTurnState: noop,
+      settlePendingCredentialSwitch: noop, settlePendingSessionRuntimeControlHolder: null,
+      deferredCodexRestartHolder: null, gatewayCodexRestartHolder: null,
+      agentInputCoordinatorHolder: { onExternalTurnSettled: (task: string) => coordinator.onExternalTurnSettled(task) },
+      refreshRemoteCodexMcpOnTurnSettledHolder: null, attemptBotCompactRuntimeRefresh: noop,
+    }));
+
+    const sent: string[] = [];
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (_id, value, _createOpts, opts) => {
+        sent.push(String((value as { content: unknown }).content));
+        await h.session.send(value as never, { onTurnReserved: opts.onVendorTurnReserved });
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'codex', dispatched: true };
+      },
+      steerToAgent: vi.fn(async () => {}), abortSession: vi.fn(async () => {}), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
+      emitProjection: vi.fn(), hasPendingInteraction: () => false,
+      isTurnRunning: task => isSessionTurnDispatchBoundaryBusy(h.activity, task, h.session),
+      isLiveTurnRunning: () => h.session.isTurnRunning(),
+      isLiveSessionPresent: () => true,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => 'native',
+      getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
+      getObservedCurrentTurnTerminal: () => h.session.getObservedCurrentTurnTerminal(),
+      reconcileTurnIdle: task => reconcile(task, 'authoritative-idle'),
+    });
+    const deps = {
+      ...h.dependencies,
+      redactEventForRenderer: (value: AgentEvent) => value,
+      isFencedStaleSessionTerminal: (task: string, value: AgentEvent) => coordinator.isFencedStaleTerminal(task, value),
+      agentInputCoordinatorHolder: coordinator,
+    } as unknown as SessionEventDependencies;
+    const unwire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+
+    coordinator.enqueue(id, message('first'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(['first']);
+    const settle = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await persistence.drainPersistQueue();
+    };
+    const replyAndGoIdle = async (reply: string) => {
+      events.push(event('status', { isRunning: true }));
+      events.push(event('text', { agentMessageId: reply, text: reply, isFinal: true, isFullText: true }));
+      await settle(0);
+      running = false;
+      expect(h.session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'none' });
+    };
+    await replyAndGoIdle('first-reply');
+    return {
+      sent, reconcile, settle, replyAndGoIdle,
+      projection: () => coordinator.getProjection(id),
+      boundaries: () => boundaries.map(([, completed]) => completed),
+      enqueue: async (clientId: string) => { coordinator.enqueue(id, message(clientId)); await settle(0); },
+      finish: async (sessionTurnGeneration: number) => {
+        events.push(event('done', { raw: { status: 'completed' } }, {
+          sessionInstanceId: h.session.instanceId, sessionTurnGeneration,
+        }));
+        await settle(0);
+      },
+      dispose: async () => { unwire(); coordinator.onSessionClosed(id); await h.dispose(); },
+    };
+  }
+
+  it('keeps the second reply completed and sends the third message once after it ends', async () => {
+    const t = await firstTurnAwaitingTerminal();
+    try {
+      await t.enqueue('second');
+      await t.finish(1);
+      await t.enqueue('third');
+      expect(t.sent).toEqual(['first', 'second']);
+      await t.replyAndGoIdle('second-reply');
+      await t.settle(4_000);
+      expect(t.reconcile).not.toHaveBeenCalled();
+      expect(t.sent).toEqual(['first', 'second']);
+      await t.finish(2);
+      await t.settle(10_000);
+      expect(t.boundaries()).toEqual([true, true]);
+      expect(t.sent).toEqual(['first', 'second', 'third']);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it('ends a second turn whose terminal never arrives through the session stall limit', async () => {
+    const t = await firstTurnAwaitingTerminal(45 * 60_000);
+    try {
+      await t.enqueue('second');
+      await t.finish(1);
+      await t.enqueue('third');
+      await t.replyAndGoIdle('second-reply');
+      await t.settle(44 * 60_000);
+      expect(t.reconcile).not.toHaveBeenCalled();
+      expect(t.sent).toEqual(['first', 'second']);
+      await t.settle(3 * 60_000);
+      expect(t.projection()).toMatchObject({
+        error: expect.stringContaining('no activity at all for 45 minutes'),
+        recovery: { kind: 'active-turn' },
+      });
+      expect(t.sent).toEqual(['first', 'second']);
+      expect(t.boundaries()).toEqual([true, false]);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it('still reconciles the first turn after the existing wait when its terminal never arrives', async () => {
+    const t = await firstTurnAwaitingTerminal();
+    try {
+      await t.enqueue('second');
+      await t.settle(2_750);
+      expect(t.reconcile).not.toHaveBeenCalled();
+      await t.settle(500);
+      expect(t.reconcile).toHaveBeenCalledOnce();
+      expect(t.boundaries()).toEqual([false]);
+      expect(t.sent).toEqual(['first', 'second']);
+    } finally {
+      await t.dispose();
     }
   });
 });
