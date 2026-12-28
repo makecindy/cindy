@@ -43,6 +43,7 @@ vi.mock('@/session/SheetModal', () => ({
 }));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
+const appChanges = vi.hoisted(() => new Set<(state: string) => void>());
 const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
 vi.mock('@legendapp/list/react-native', async () => {
   const { useState } = await import('react');
@@ -84,6 +85,13 @@ vi.mock('react-native', async () => {
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
   return { Platform: { OS: 'ios' }, View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+    AppState: {
+      currentState: 'active',
+      addEventListener(_event: string, listener: (state: string) => void) {
+        appChanges.add(listener);
+        return { remove: () => appChanges.delete(listener) };
+      },
+    },
     Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
@@ -108,7 +116,7 @@ vi.mock('lucide-react-native', async () => {
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
-    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended' || key === 'interaction.permission.sessionAllowScope'
       ? i18n.t(key, { ...options, lng: 'en' }) : key,
     i18n: { language: 'en' },
   }),
@@ -264,6 +272,74 @@ it('queues a submit before the voice handle exists without pretending to record'
   await act(async () => finish());
   expect(resolveInteraction).toHaveBeenCalledOnce();
   expect(JSON.stringify(resolveInteraction.mock.calls[0])).toContain('最终回答');
+});
+
+it('unlocks a backgrounded voice submit before its old stop settles and ignores the late text', async () => {
+  const stopping = Promise.withResolvers<void>();
+  const stop = vi.fn(() => stopping.promise);
+  const cancel = vi.fn(async () => undefined);
+  voiceStarter.start.mockImplementationOnce(async (input) => {
+    input.onListening();
+    input.setText('已听写');
+    return { stop: async () => { await stop(); input.setText('迟到的尾句'); }, cancel };
+  }).mockImplementationOnce(async (input) => {
+    input.onListening();
+    return { stop: vi.fn(), cancel: vi.fn(async () => undefined) };
+  });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [{ question: 'Answer?' }],
+  } }]);
+  await act(async () => root.render(<AskCardAuthContext.Provider value={{
+    getAccessToken: async () => null, refreshAccessToken: async () => null, apiFetch: async () => null,
+  }}><Harness /></AskCardAuthContext.Provider>));
+  const mic = () => host.querySelector<HTMLButtonElement>('[data-testid="interaction.ask.voice"]')!;
+  const submit = () => host.querySelector<HTMLButtonElement>('[data-testid="interaction.ask.submitButton"]')!;
+  const answer = () => host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')!.value;
+  await click('interaction.ask.voice');
+  await click('interaction.ask.submitButton');
+  expect(stop).toHaveBeenCalledOnce();
+  expect(submit().disabled).toBe(true);
+  await act(async () => appChanges.forEach(listener => listener('background')));
+  await act(async () => appChanges.forEach(listener => listener('active')));
+  expect(mic().disabled).toBe(false);
+  expect(submit().disabled).toBe(false);
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(answer()).toBe('已听写');
+  await click('interaction.ask.voice');
+  expect(voiceStarter.start).toHaveBeenCalledTimes(2);
+  await act(async () => stopping.resolve());
+  expect(mic().getAttribute('aria-label')).toBe('session.common.voiceStopRecording');
+  expect(answer()).toBe('已听写');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+});
+
+it('keeps the new recording and answer when a stop from before backgrounding rejects late', async () => {
+  const stopping = Promise.withResolvers<void>();
+  const cancel = vi.fn(async () => undefined);
+  voiceStarter.start.mockImplementation(async (input) => {
+    input.onListening();
+    input.setText('已听写');
+    return { stop: () => stopping.promise, cancel };
+  });
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [{ question: 'Answer?' }],
+  } }]);
+  await act(async () => root.render(<AskCardAuthContext.Provider value={{
+    getAccessToken: async () => null, refreshAccessToken: async () => null, apiFetch: async () => null,
+  }}><Harness /></AskCardAuthContext.Provider>));
+  await click('interaction.ask.voice');
+  await click('interaction.ask.voice');
+  await act(async () => appChanges.forEach(listener => listener('background')));
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(appChanges.size).toBe(0);
+  expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')!.value).toBe('已听写');
+  await act(async () => appChanges.forEach(listener => listener('active')));
+  await click('interaction.ask.voice');
+  expect(voiceStarter.start).toHaveBeenCalledTimes(2);
+  await act(async () => stopping.reject(new Error('late')));
+  expect(host.querySelector('[data-testid="interaction.ask.voiceError"]')).toBeNull();
+  expect(host.querySelector('[data-testid="interaction.ask.voice"]')!.getAttribute('aria-label')).toBe('session.common.voiceStopRecording');
+  expect(resolveInteraction).not.toHaveBeenCalled();
 });
 
 it('continues a second dictation after the first sentence and shows processing while stopping', async () => {
@@ -724,10 +800,23 @@ it.each([false, true])('renders IM source once with companion=%s and keeps the o
   }
 });
 
-it('submits the host-provided Codex session approval from the shared guest always-allow button', async () => {
-  const suggestions = [{ type: 'codexSessionApproval', destination: 'session' }];
+it.each([false, true])('names the folder a session approval opens with companion=%s', async companion => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'permission', requestId, toolName: 'Shell', input: { command: 'git status' }, suggestions,
+    kind: 'permission', requestId, toolName: 'Write', input: { file_path: '/repo/app/a.ts' },
+    suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/app/**' }] }],
+  } }]);
+  await act(async () => root.render(<Harness companion={companion} />));
+  expect(host.querySelector('[data-testid="interaction.permission.sessionAllowScope"]')?.textContent).toContain('/repo/app');
+});
+
+it.each([
+  ['Codex session approval', 'Shell', { command: 'git status' }, { type: 'codexSessionApproval', destination: 'session' }],
+  ['file edit folder', 'Write', { file_path: '/repo/a.ts' },
+    { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/**' }] }],
+])('submits the host-provided %s from the shared guest always-allow button', async (_label, toolName, input, suggestion) => {
+  const suggestions = [suggestion];
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'permission', requestId, toolName, input, suggestions,
   } }]);
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   resolveInteraction.mockResolvedValueOnce({ accepted: true });

@@ -1654,3 +1654,12 @@ describe('interaction shared model', () => {
     expect(describePermissionAction('apply_patch', { path: '/a.ts', patch: '*** Delete File: /b.ts' }).preview).toContain('*** Delete File: /b.ts');
   });
 });
+
+describe('会话授权范围', () => {
+  it('附加文件夹写明修改仍按当前权限', () => {
+    expect(buildPermissionReviewPresentation({
+      kind: 'permission', requestId: 'req-1', toolName: 'Bash', input: { command: 'ls /shared' },
+      suggestions: [{ type: 'addDirectories', directories: ['/shared'], destination: 'session' }],
+    }).sessionAllowScope).toEqual(['访问「/shared」中的文件（修改按当前权限）']);
+  });
+});

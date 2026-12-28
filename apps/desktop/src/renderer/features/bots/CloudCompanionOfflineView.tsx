@@ -23,6 +23,7 @@ import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './Bot
 import { ensureBotProfilesLoaded } from './botStore';
 import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
+import { showCompanionHomeChange } from './companionHomeNotice';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
 import { BotConfigSyncDialog } from './BotConfigSyncDialog';
@@ -59,7 +60,8 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
   const navigate = useNavigate();
   const conflict = useCompanionCindyConflictAction();
   const devices = useDeviceLinkDeviceList();
-  const recoveryHere = localCompanionNeedsRecovery(useCompanionCloud(), botId);
+  const cloud = useCompanionCloud();
+  const recoveryHere = localCompanionNeedsRecovery(cloud, botId);
   const device = deviceName.trim() || t('bots.cloud.unknownDevice');
   const identity = useMemo<BotChatIdentity>(() => ({ id: botId, deviceId, deviceName: device, name, avatar, avatarColor, sessionId: null, canonicalChat: !recoveryHere }),
     [botId, deviceId, device, name, avatar, avatarColor, recoveryHere]);
@@ -164,6 +166,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
       const result = options ? await api.takeOverCompanion(botId, options) : await api.takeOverCompanion(botId);
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (result.ok) {
+        if (deviceId !== cloud.selfDeviceId) showCompanionHomeChange(t, name);
         await ensureBotProfilesLoaded(true).catch(() => undefined);
         refreshCompanionCloud();
         navigate(`/bots/${encodeURIComponent(botId)}`);

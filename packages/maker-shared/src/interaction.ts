@@ -1,6 +1,7 @@
 import { formatCommandArguments } from './commandDisplay.js';
 import { findInlineCodeRanges } from './mathMarkdown.js';
 import { permissionPreviewText, type PermissionFileChange } from './permissionPreview.js';
+import { describeSessionPermissionScope } from './permissionSuggestionScope.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { unwrapCindyCallTool, unwrapCindyCallToolEnvelope, unwrapOrcaCallTool, unwrapOrcaCallToolEnvelope } from './cindyCallTool.js';
 export * from './permissionPreview.js';
@@ -394,6 +395,7 @@ export interface PermissionReviewPresentation {
   autoReviewQuotaExhausted?: true;
   autoReviewReason: string | null;
   canAlwaysAllow: boolean;
+  sessionAllowScope?: readonly string[];
   code: string;
   description: string | null;
   riskSummary: string | null;
@@ -560,7 +562,12 @@ export function buildPermissionReviewPresentation(
   const input = permissionInput(request);
   const action = describePermissionAction(toolName, input);
   const riskSummary = permissionRiskSummary(request, localizer);
-  const canAlwaysAllow = sessionScopedPermissionSuggestions(request.suggestions).length > 0;
+  const sessionSuggestions = sessionScopedPermissionSuggestions(request.suggestions);
+  const canAlwaysAllow = sessionSuggestions.length > 0;
+  const sessionAllowScope = describeSessionPermissionScope(sessionSuggestions, {
+    editFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeEditFolder', `修改「${path}」中的文件`, { path }),
+    accessFolder: (path) => presentationText(localizer, 'interaction.presentation.permission.scopeAccessFolder', `访问「${path}」中的文件（修改按当前权限）`, { path }),
+  });
   const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
   const sourceDescription = permissionSourceDescription(request);
   let description = permissionDescription(request);
@@ -578,6 +585,7 @@ export function buildPermissionReviewPresentation(
     autoReviewReason: permissionAutoReviewUnavailable(request) ? null : permissionAutoReviewReason(request),
     ...(sourceDescription ? { sourceDescription } : {}),
     canAlwaysAllow,
+    ...(sessionAllowScope ? { sessionAllowScope } : {}),
     code: permissionPreviewText(action, {
       maxLength: permissionActionShownWhole(action) ? Number.POSITIVE_INFINITY : PERMISSION_CODE_MAX,
       localizer,
