@@ -52,8 +52,8 @@ export const PLUGIN_UI_IPC: readonly HostIpcEntry[] = [
     params: [request],
     result: { type: 'json' },
   },
-    nativeInterest(PLUGIN_UI_NATIVE_INTEREST, false),
-    nativeInterest(PLUGIN_UI_NATIVE_INTEREST_V2, true),
+  nativeInterest(PLUGIN_UI_NATIVE_INTEREST, false),
+  nativeInterest(PLUGIN_UI_NATIVE_INTEREST_V2, true),
   {
     channel: PLUGIN_UI_VIEWS, contractVersion: 1, audience: ['local'], access: 'write', readActions: PLUGIN_UI_VIEW_READS, nativeOnly: true,
     sender: 'trusted-app-renderer', documentScope: 'connection', timeoutMs: 100_000,
