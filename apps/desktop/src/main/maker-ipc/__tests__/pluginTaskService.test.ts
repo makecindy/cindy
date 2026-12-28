@@ -3067,6 +3067,7 @@ it.each([
         ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(deps));
       const result = { outcome: 'routed', supportsDeferredSessionSelection: true, route: b, groupName: 'New route', modelName: b.model, sourceName: b.providerId };
       const writeModel = vi.fn(async () => { await db.exec('UPDATE sessions SET model=? WHERE id=?', [b.model, task.taskId]); return true; });
+      const recordToolRoute = vi.fn();
       const pick = compile(callback + '\nreturn switchTaskByModelGroup;', {
         ...modelRoute, useCallback: (fn: unknown) => fn, sessionId: task.taskId, session: a,
         getDataOwnerGeneration: ownerContext.activeDataOwnerId,
@@ -3076,7 +3077,7 @@ it.each([
         t: (key: string) => key, modelGroupsTaskDeviceId: undefined, hasPendingAgentSendDispatch: () => false,
         beginAgentSwitchOperation: () => () => {}, sessionNavigationVersionRef: { current: 1 },
         resolveModelGroup: async () => result, setDetachedBindingKey: () => {},
-        noteSafetyRefusalModelSwitched: vi.fn(),
+        noteSafetyRefusalModelSwitched: vi.fn(), recordToolRoute,
         toast: { success: () => {}, warning: () => {} }, pluginEngineSwitchSelectRef: { current: writeModel },
         isPluginEngineEffort: () => true, uiLocale: 'en', modelGroupSwitchLocationName: (id: string) => id,
         modelGroupSwitchFailedText: () => 'failed', modelGroupSwitchUnavailableText: () => 'unavailable',
@@ -3089,6 +3090,7 @@ it.each([
         },
       });
       expect(await pick(route)).toBe(true);
+      expect(recordToolRoute.mock.calls).toEqual(immediate ? [] : [[route, b.model]]);
       if (!immediate) {
         expect((await readRow()).model).toBe(a.model);
         expect((await store.read(task.taskId))?.choice).toMatchObject({ kind: 'route', selection: route });

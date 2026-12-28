@@ -9,7 +9,8 @@ import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
-import { readSessionInboxFacts, type SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../localDb/sessionInboxFacts.js';
+import { InboxFactsCache } from './inboxFactsCache.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
   isTerminalAgentErrorEvent,
@@ -25,9 +26,9 @@ import {
   type SessionActivitySnapshot,
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
+import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
-import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -162,6 +163,7 @@ import {
   buildAllSessionActivitySnapshots,
   readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
+  canResolveOnAgentIsland,
   closeAgentIslandSessionPreservingUnread,
   completeAgentIslandSessionWithoutAttention,
   createAgentIslandUserPromptRollbackToken,
@@ -192,6 +194,7 @@ import {
   setAgentIslandPointerZones,
   setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
+  setAgentIslandSessionScopeDescriber,
   setAgentIslandSessionSidebarHidden,
   setAgentIslandStrings,
   setAgentIslandToolWording,
@@ -219,6 +222,7 @@ import {
   writeAgentIslandLayoutPreference,
   writeAgentIslandLayoutPreferences,
 } from './layoutPreferenceStore.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
@@ -226,9 +230,10 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
 import { tapWindowBroadcast, getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import { hasTaskChangeListener, publishTaskChange } from '../localDb/taskEvents.js';
+import { taskStateActivityChanged } from './sessionActivityChanges.js';
 import {
   beginProtectedFolderCheck,
-  detectProtectedFolderEperm,
+  detectProtectedFolderEperms,
   endProtectedFolderCheck,
   markEpermGuidanceShown,
   openFolderPrivacySettings,
@@ -446,9 +451,14 @@ export class AgentIslandService {
   private publishTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
-  private readonly inboxFacts = new Map<string, { stamp: string; facts: SessionInboxFacts | null }>();
-  private readonly inboxFactsLoading = new Map<string, { stamp: string; token: number }>();
-  private inboxFactsReadSeq = 0;
+  private readonly inboxFacts = new InboxFactsCache({
+    read: readSessionInboxFactsBatch,
+    databaseEpoch: () => getCurrentDbClientSnapshot()?.clientEpoch,
+    refresh: () => { this.collectTaskOverview(Date.now(), { loadMissing: false }); },
+    onChanged: () => this.notifyTaskOverview(),
+    onReadFailed: (error, detail) => log.warn('session inbox facts load failed', { ...detail, error: describeErrorChain(error) }),
+    onReadRecovered: (detail) => log.info('session inbox facts load recovered', detail),
+  });
   private inboxWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private sidebarVisibility: {
     hiddenSessionIds: Set<string>;
@@ -500,10 +510,12 @@ export class AgentIslandService {
   private hydratedManualUnreadScopeKey: string | null = null;
   private readonly handedOffUnreadIds = new Set<string>();
   private readonly restoredAwaitingQuestions = new Map<string, number>();
+  private readonly restoredAwaitingInputs = new Map<string, Set<string>>();
   private readonly orcaWorkerLeads = new Map<string, string | null>();
   private readonly orcaWorkerLeadsLoading = new Set<string>();
   private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
   private unreadHandoffWritten = false;
+  private handoffPendingQuestions: Map<string, number> | null = null;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
     sessionId: string;
@@ -549,6 +561,10 @@ export class AgentIslandService {
       this.publish();
     });
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
+    setAgentIslandSessionScopeDescriber(this.state, (suggestions) => describeSessionPermissionScope(suggestions, {
+      editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder').replace('{{path}}', () => path),
+      accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder').replace('{{path}}', () => path),
+    })?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null);
     registerCompletedUnreadHandoff(() => this.handOffCompletedUnread());
     this.getLocalizedStrings(true);
     this.layoutPreferencesByDisplayId = readAgentIslandLayoutPreferences();
@@ -629,6 +645,7 @@ export class AgentIslandService {
       log.warn('Agent Island permission action ignored: request not found', { requestId, action: action.action });
       return;
     }
+    if (!canResolveOnAgentIsland(entry.request)) return;
     if (!this.permissionResolver) {
       log.warn('Agent Island permission action ignored: resolver not registered', { requestId, action: action.action });
       return;
@@ -1154,8 +1171,7 @@ export class AgentIslandService {
     this.emitSessionActivityTransitions([], Date.now());
     this.metadataCache.clear();
     this.metadataLoading.clear();
-    this.inboxFacts.clear();
-    this.inboxFactsLoading.clear();
+    this.inboxFacts.reset();
     clearTimeout(this.inboxWakeTimer);
     this.inboxWakeTimer = undefined;
     this.sidebarVisibility = null;
@@ -1186,6 +1202,9 @@ export class AgentIslandService {
     this.manualUnreadEntries.clear();
     this.hydratedManualUnreadScopeKey = null;
     this.restoredAwaitingQuestions.clear();
+    this.restoredAwaitingInputs.clear();
+    this.handoffPendingQuestions = null;
+    this.unreadHandoffWritten = false;
     clearTimeout(this.restoredAwaitingTimer);
     this.orcaWorkerLeads.clear();
     this.userPromptRollbackTokens.clear();
@@ -1302,12 +1321,12 @@ export class AgentIslandService {
     }
     if (process.platform === 'darwin' && event.type === 'tool_result_full') {
       const data = event.data as { fullText?: string; isError?: boolean } | undefined;
-      const folderKind = data?.isError !== false && data?.fullText
-        ? detectProtectedFolderEperm(data.fullText)
-        : null;
-      if (folderKind) {
-        void this.resolveProtectedFolderDenial(folderKind).catch((error: unknown) => {
-          log.warn('protected folder guidance flow failed', { kind: folderKind, error });
+      const folderKinds = data?.isError !== false && data?.fullText
+        ? detectProtectedFolderEperms(data.fullText)
+        : [];
+      if (folderKinds.length > 0) {
+        void this.resolveProtectedFolderDenials(folderKinds).catch((error: unknown) => {
+          log.warn('protected folder guidance flow failed', { kinds: folderKinds, error });
         });
       }
     }
@@ -1381,7 +1400,7 @@ export class AgentIslandService {
 
   handleScheduleEvent(event: SchedulerEvent): void {
     if (event.type === 'changed' || event.type === 'skipped') {
-      for (const sessionId of [...this.inboxFacts.keys()]) this.handleSessionInboxFactsChanged(sessionId);
+      if (this.inboxFacts.markAllStale()) this.notifyTaskOverview();
     }
     if (event.type === 'silenced') {
       this.markSilencedScheduleRun(event.runId, event.sessionId);
@@ -1880,6 +1899,9 @@ export class AgentIslandService {
     this.handedOffUnreadIds.clear();
     const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
     this.restoredAwaitingQuestions.clear();
+    this.restoredAwaitingInputs.clear();
+    this.handoffPendingQuestions = null;
+    this.unreadHandoffWritten = false;
     for (const { sessionId, until } of handoff.awaitingQuestions) {
       if (this.archivedSessionIds.has(sessionId)) continue;
       this.restoredAwaitingQuestions.set(sessionId, until);
@@ -1910,13 +1932,17 @@ export class AgentIslandService {
       }
       const now = Date.now();
       const awaiting = new Map(this.restoredAwaitingQuestions);
-      let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
-      try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
-      for (const { sessionId, minutes } of pending) {
-        const session = this.state.sessions.get(sessionId);
-        const from = session?.running ? now : session?.lastActivityAt;
-        if (from !== undefined && !isOrcaWorkerForActivity(sessionId)) awaiting.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+      if (!this.handoffPendingQuestions) {
+        this.handoffPendingQuestions = new Map();
+        let pending: ReturnType<typeof listPendingAsyncQuestions> = [];
+        try { pending = listPendingAsyncQuestions(); } catch (err) { log.warn('async question handoff list failed', { error: String(err) }); }
+        for (const { sessionId, minutes } of pending) {
+          const session = this.state.sessions.get(sessionId);
+          const from = session?.running ? now : session?.lastActivityAt;
+          if (from !== undefined && !isOrcaWorkerForActivity(sessionId)) this.handoffPendingQuestions.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+        }
       }
+      for (const [sessionId, until] of this.handoffPendingQuestions) awaiting.set(sessionId, until);
       writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting]
         .flatMap(([sessionId, until]) => until > now && !this.archivedSessionIds.has(sessionId) ? [{ sessionId, until }] : []));
       this.unreadHandoffWritten = true;
@@ -1926,16 +1952,30 @@ export class AgentIslandService {
   }
 
   forgetRestoredAwaitingQuestion(sessionId: string): void {
+    this.restoredAwaitingInputs.delete(sessionId);
+    this.handoffPendingQuestions?.delete(sessionId);
     if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
     this.scheduleRestoredAwaitingExpiry();
     this.notifyTaskOverview();
+    this.replaySessionActivity(undefined, sessionId);
     for (const win of BrowserWindow.getAllWindows()) {
       if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
     }
   }
 
-  noteAskUserFollowUp(sessionId: string, clientId: unknown): void {
-    if (this.restoredAwaitingQuestions.size > 0 && parseAskUserFollowUpClientId(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+  noteUserInput(sessionId: string, clientId: string): void {
+    if (!this.restoredAwaitingQuestions.has(sessionId) && !this.handoffPendingQuestions?.has(sessionId)) return;
+    const inputs = this.restoredAwaitingInputs.get(sessionId) ?? new Set<string>();
+    inputs.add(clientId);
+    this.restoredAwaitingInputs.set(sessionId, inputs);
+  }
+
+  noteInputAccepted(sessionId: string, clientId: string): void {
+    if (this.restoredAwaitingInputs.get(sessionId)?.has(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+  }
+
+  noteAcceptedUserInput(sessionId: string): void {
+    this.forgetRestoredAwaitingQuestion(sessionId);
   }
 
   listRestoredAwaitingQuestions(): string[] {
@@ -1944,9 +1984,9 @@ export class AgentIslandService {
 
   restoredAwaitingQuestionTasks(): StartupInterruptedTask[] {
     const now = Date.now();
-    const rows = this.restoredAwaitingRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)?.facts
+    const rows = this.restoredAwaitingRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)
       && !isLocalActivitySuppressed(sessionId) && !isSessionHiddenSync(sessionId));
-    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now).map(({ sessionId, title }) => {
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId), now).map(({ sessionId, title }) => {
       if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
       return { sessionId, title, startedAt: 0, direct: true, interruptions: [[sessionId, 0]] };
     });
@@ -1992,7 +2032,10 @@ export class AgentIslandService {
     this.persistManualUnreadStore();
   }
 
-  async handleManualUnreadMarked(sessionId: string): Promise<MarkSessionUnreadResult> {
+  async handleManualUnreadMarked(
+    sessionId: string,
+    onMarked?: (result: MarkSessionUnreadResult) => void,
+  ): Promise<MarkSessionUnreadResult> {
     if (!sessionId || this.archivedSessionIds.has(sessionId)) return { marked: false };
     this.ensureManualUnreadHydrated();
     const opSeq = this.bumpManualUnreadOpSeq(sessionId);
@@ -2019,6 +2062,7 @@ export class AgentIslandService {
       completionToken: result.completionToken,
     });
     this.persistManualUnreadStore();
+    onMarked?.(result);
     this.publish();
     return result;
   }
@@ -2158,13 +2202,19 @@ export class AgentIslandService {
     };
   }
 
-  private async resolveProtectedFolderDenial(kind: ProtectedFolderKind): Promise<void> {
-    if (!beginProtectedFolderCheck(kind)) return;
+  private async resolveProtectedFolderDenials(kinds: readonly ProtectedFolderKind[]): Promise<void> {
+    for (const kind of kinds) {
+      if (await this.resolveProtectedFolderDenial(kind)) return;
+    }
+  }
+
+  private async resolveProtectedFolderDenial(kind: ProtectedFolderKind): Promise<boolean> {
+    if (!beginProtectedFolderCheck(kind)) return false;
     try {
       const access = await probeProtectedFolderAccess(kind);
       if (access !== 'denied') {
         log.debug(`protected folder guidance skipped: kind=${kind} access=${access}`);
-        return;
+        return false;
       }
       markEpermGuidanceShown(kind);
       try {
@@ -2173,6 +2223,7 @@ export class AgentIslandService {
         releaseEpermGuidance(kind);
         log.warn('failed to show folder access guidance', { kind, error });
       }
+      return true;
     } finally {
       endProtectedFolderCheck(kind);
     }
@@ -2476,28 +2527,33 @@ export class AgentIslandService {
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
     const now = Date.now();
+    const { rows, restored } = this.collectTaskOverview(now, { loadMissing: true });
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId), now)
+      .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId));
+  }
+
+  private collectTaskOverview(now: number, { loadMissing }: { loadMissing: boolean }) {
     this.ensureManualUnreadHydrated();
     const restored = buildRestoredUnreadTaskOverview(this.state, now).flatMap((row) => {
       if (this.archivedSessionIds.has(row.sessionId) || isLocalActivitySuppressed(row.sessionId)) return [];
       const meta = this.metadataCache.get(row.sessionId);
-      if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
+      if (loadMissing && meta?.companion === undefined) this.ensureMetadata(row.sessionId);
       return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    const extra = new Map([...this.leadRunningRows(now), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
+    const extra = new Map([...this.leadRunningRows(now, loadMissing), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
     for (const row of rows) extra.delete(row.sessionId);
     this.refreshInboxFacts([...rows, ...extra.values()], now);
-    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
-      .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
+    return { rows, restored };
   }
 
   getPhoneTaskOverview(): AgentIslandSessionSnapshot[] {
     const rows = this.getLocalTaskOverview();
     const now = Date.now();
-    const leads = this.leadRunningRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)?.facts
+    const leads = this.leadRunningRows(now).filter(({ sessionId }) => this.inboxFacts.get(sessionId)
       && !rows.some((row) => row.sessionId === sessionId));
-    return [...rows, ...keepInboxCountedTasks(leads, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)];
+    return [...rows, ...keepInboxCountedTasks(leads, (sessionId) => this.inboxFacts.get(sessionId), now)];
   }
 
   handleOrcaWorkerChanged(leadSessionId: string): void {
@@ -2505,22 +2561,22 @@ export class AgentIslandService {
     this.notifyTaskOverview();
   }
 
-  private leadRunningRows(now: number): AgentIslandSessionSnapshot[] {
-    return [...this.leadsWithRunningWorkers()].flatMap((sessionId) => {
+  private leadRunningRows(now: number, loadMissing = true): AgentIslandSessionSnapshot[] {
+    return [...this.leadsWithRunningWorkers(loadMissing)].flatMap((sessionId) => {
       if (this.archivedSessionIds.has(sessionId) || isLocalActivitySuppressed(sessionId)) return [];
-      if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
+      if (loadMissing && !this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
       return [{ sessionId, phase: 'running', attention: false, lastActivityAt: now,
         title: this.metadataCache.get(sessionId)?.title ?? '' } as AgentIslandSessionSnapshot];
     });
   }
 
-  private leadsWithRunningWorkers(): Set<string> {
+  private leadsWithRunningWorkers(loadMissing = true): Set<string> {
     const leads = new Set(orcaWorkerSource?.runningRemoteLeads() ?? []);
     for (const [sessionId, session] of this.state.sessions) {
       if (!session.running || session.sourceDeviceId !== null || !isOrcaWorkerForActivity(sessionId)) continue;
       const lead = this.orcaWorkerLeads.get(sessionId);
       if (lead) leads.add(lead);
-      else if (lead === undefined) this.resolveOrcaWorkerLead(sessionId);
+      else if (loadMissing && lead === undefined) this.resolveOrcaWorkerLead(sessionId);
     }
     return leads;
   }
@@ -2536,32 +2592,12 @@ export class AgentIslandService {
   }
 
   private refreshInboxFacts(rows: readonly AgentIslandSessionSnapshot[], now: number): void {
-    const ids = new Set(rows.map((row) => row.sessionId));
-    for (const id of this.inboxFacts.keys()) if (!ids.has(id)) this.inboxFacts.delete(id);
-    for (const id of this.inboxFactsLoading.keys()) if (!ids.has(id)) this.inboxFactsLoading.delete(id);
+    this.inboxFacts.sync(new Map(rows.map((row) =>
+      [row.sessionId, row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`])));
     let wakeAt = Infinity;
     for (const row of rows) {
-      const stamp = row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`;
-      const cached = this.inboxFacts.get(row.sessionId);
-      if (cached?.facts) wakeAt = Math.min(wakeAt, taskInboxWakeAt(cached.facts, cached.facts.autoRuns, now));
-      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId)?.stamp === stamp) continue;
-      const token = ++this.inboxFactsReadSeq;
-      this.inboxFactsLoading.set(row.sessionId, { stamp, token });
-      void readSessionInboxFacts(row.sessionId)
-        .then((facts) => {
-          if (this.inboxFactsLoading.get(row.sessionId)?.token !== token) return;
-          this.inboxFactsLoading.delete(row.sessionId);
-          const previous = this.inboxFacts.get(row.sessionId);
-          this.inboxFacts.set(row.sessionId, { stamp, facts });
-          if (JSON.stringify(previous?.facts ?? null) !== JSON.stringify(facts)) this.notifyTaskOverview();
-        })
-        .catch((err) => {
-          if (this.inboxFactsLoading.get(row.sessionId)?.token === token) this.inboxFactsLoading.delete(row.sessionId);
-          log.warn('session inbox facts load failed', {
-            sessionId: row.sessionId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
+      const facts = this.inboxFacts.get(row.sessionId);
+      if (facts) wakeAt = Math.min(wakeAt, taskInboxWakeAt(facts, facts.autoRuns, now));
     }
     clearTimeout(this.inboxWakeTimer);
     this.inboxWakeTimer = undefined;
@@ -2587,10 +2623,7 @@ export class AgentIslandService {
         policyChanged = true;
       }
     }
-    const cached = this.inboxFacts.get(sessionId);
-    if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
-    const hadLoading = this.inboxFactsLoading.delete(sessionId);
-    const hadCachedOrLoading = Boolean(cached) || hadLoading;
+    const hadCachedOrLoading = this.inboxFacts.discard(sessionId);
     if (policyChanged) {
       this.publish();
     } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {
@@ -2631,11 +2664,26 @@ export class AgentIslandService {
   }
 
   listRestoredActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
-    return this.listRestoredUnreadRows().map((row) => ({
-      sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
-      activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
-      ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
-    }));
+    const restored = new Map<string, { sessionId: string } & Record<string, unknown>>();
+    for (const row of this.listRestoredUnreadRows()) {
+      restored.set(row.sessionId, {
+        sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
+        activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
+        ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
+      });
+    }
+    for (const task of this.restoredAwaitingQuestionTasks()) {
+      const existing = restored.get(task.sessionId);
+      restored.set(task.sessionId, {
+        sessionId: task.sessionId,
+        agentKind: existing?.agentKind ?? this.metadataCache.get(task.sessionId)?.agentKind,
+        workDir: '', capabilities: undefined, isTurnRunning: false,
+        activityPhase: 'needs-interaction', activityAttention: true,
+        ...(typeof existing?.activityStartedAtMs === 'number' ? { activityStartedAtMs: existing.activityStartedAtMs } : {}),
+        ...(typeof existing?.activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs: existing.activityLastActivityAtMs } : {}),
+      });
+    }
+    return [...restored.values()];
   }
 
   subscribeTaskOverview(listener: () => void): () => void {
@@ -2688,11 +2736,7 @@ export class AgentIslandService {
       const previous = this.sessionActivitySubscriptionCursor.get(sessionId) ?? null;
       const current = next.get(sessionId) ?? null;
       if (previous && current && sessionActivitySnapshotsEqual(previous, current)) continue;
-      if (hasTaskChangeListener('state') && (!previous || !current
-        || previous.phase !== current.phase || previous.currentTurnActive !== current.currentTurnActive
-        || previous.turnGeneration !== current.turnGeneration || previous.startedAtMs !== current.startedAtMs
-        || previous.recordStatus !== current.recordStatus || previous.gracefulStopState !== current.gracefulStopState
-        || previous.interactionKind !== current.interactionKind)) {
+      if (hasTaskChangeListener('state') && taskStateActivityChanged(previous, current)) {
         publishTaskChange({ kind: 'state', sessionId, state: {
           activity: current ? canonicalSessionActivity(current) : null, changedAtMs,
         } }, getSafeDataOwnerPushStamp());

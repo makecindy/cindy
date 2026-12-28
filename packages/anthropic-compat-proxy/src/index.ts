@@ -57,6 +57,7 @@ export { socks5Connect, Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 export {
   createInstructionsInjectionTransform,
   createInstructionsRegistry,
+  inputHasDeveloperInstructions,
 } from './instructions-injection.js';
 export {
   createActiveStripTransform,

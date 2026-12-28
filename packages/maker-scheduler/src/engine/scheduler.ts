@@ -151,7 +151,7 @@ export interface RunNowOptions {
   webhook?: FireContext['webhook'];
   trigger?: ScheduleRunTrigger;
   mrObservation?: ScheduleRun['mrObservation'];
-  onRunCreated?: () => Promise<void>;
+  onRunCreated?: (runId: string) => Promise<void>;
 }
 
 export type ScheduleDispatchEvent =
@@ -351,7 +351,7 @@ export interface SchedulerOptions {
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean | 'sleep-catch-up';
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create' | 'resume' | 'update', previous?: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
@@ -2427,7 +2427,7 @@ export class Scheduler extends EventEmitter {
     }
     if (!recovery && options?.onRunCreated) {
       try {
-        await options.onRunCreated();
+        await options.onRunCreated(runId);
       } catch (error) {
         await this.storage.deleteRun(runId).catch(() => undefined);
         throw error;
@@ -2476,6 +2476,11 @@ export class Scheduler extends EventEmitter {
     if ((await this.storage.get(scheduleId))?.source === 'bot')
       throw new Error(`Schedule not found: ${scheduleId}`);
     return this.storage.listRuns(scheduleId, limit);
+  }
+
+  async findRun(scheduleId: string, runId: string): Promise<ScheduleRun | null> {
+    if (this.storage.getRun) return this.storage.getRun(runId);
+    return (await this.listRuns(scheduleId, Number.MAX_SAFE_INTEGER)).find(run => run.id === runId) ?? null;
   }
 
   async deleteRun(runId: string): Promise<void> {
@@ -2572,7 +2577,7 @@ export class Scheduler extends EventEmitter {
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
-    this.assertScheduleAvailable?.(schedule);
+    this.assertScheduleAvailable?.(schedule, 'create');
     await this.validateModelSelection?.(schedule);
     this.assertWorkingDirNotFenced(schedule);
     const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));
@@ -2720,7 +2725,7 @@ export class Scheduler extends EventEmitter {
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
     }
-    this.assertScheduleAvailable?.(candidate);
+    this.assertScheduleAvailable?.(candidate, 'update', existing);
     await this.validateModelSelection?.(candidate, existing);
     const shouldReactivateExpired =
       existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
@@ -2909,7 +2914,7 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
-    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
+    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing, 'resume');
     const now = this.clock.now();
     nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
     const next = existing.manual

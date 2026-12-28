@@ -1137,3 +1137,78 @@ it('honors an active server Retry-After after leaving and rejoining a shared tas
     stop?.();
   }
 });
+it.each([
+  { scenario: 'one hour Retry-After', retryAfter: '3600', rollback: 'none' as const },
+  { scenario: 'clock rollback before rejoin', retryAfter: '180', rollback: 'before' as const },
+  { scenario: 'clock rollback after rejoin', retryAfter: '180', rollback: 'after' as const },
+])('caps and tracks the shared task Retry-After across leaving and rejoining ($scenario)', async ({ retryAfter, rollback }) => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    let transportAttempt = 0;
+    fake.http.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/join')) return admitted();
+      if (url.endsWith('/leave')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'left' });
+      if (!url.endsWith('/sharing/transport')) throw new Error('Unexpected request');
+      transportAttempt += 1;
+      if (transportAttempt === 1) return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': retryAfter } });
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const guest = { deviceId: context.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } as typeof networkOwner;
+      const delegation = createDelegation(networkOwner, networkBootstrap.ownerCertificate, {
+        kind: 'shared-task', resourceId: receipt.resourceId, guest,
+        scope: { memberId: 'guest-member', guestSubject: agentNetSharingSubject('guest', 'global', 'global'), memberVersion: 1 },
+      });
+      return Response.json({ id: delegation.id, status: 'ready', networkId: receipt.networkId, rootPublicKey: receipt.rootPublicKey,
+        certificate: networkBootstrap.ownerCertificate, delegation });
+    });
+    vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(async () => {
+      const socket = Object.assign(new EventEmitter(), {
+        readyState: 1, bufferedAmount: 0, useSessions: vi.fn(), replaceClient: vi.fn(async () => undefined),
+        send: vi.fn((raw: string) => {
+          const frame = JSON.parse(raw);
+          if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({
+            v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1, deviceId: context.deviceId, userId: 'guest', capabilities: ['shared-task-v1'] },
+          })));
+        }),
+        close: vi.fn((code = 1000, reason = '') => {
+          if (socket.readyState === 3) return;
+          socket.readyState = 3; socket.emit('close', code, reason);
+        }),
+        terminate: vi.fn(() => { socket.close(); }),
+      });
+      return socket as unknown as AgentNetSocket;
+    });
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+      getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindMobileAgentNetSharing(primary, options, context);
+    const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+    await vi.advanceTimersByTimeAsync(10);
+    primary.start();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(transportAttempt).toBe(1);
+
+    await requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/' + receipt.resourceId + '/leave', { method: 'POST' }, context, vi.fn());
+    expect(book().routes[0].retired).toBe(true);
+    if (rollback === 'before') vi.setSystemTime(Date.now() - 3_600_000);
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportAttempt).toBe(1);
+    if (rollback === 'after') vi.setSystemTime(Date.now() - 3_600_000);
+    if (retryAfter === '3600') {
+      await vi.advanceTimersByTimeAsync(599_000);
+      expect(transportAttempt).toBe(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+    } else {
+      await vi.advanceTimersByTimeAsync(181_000);
+    }
+    expect(transportAttempt).toBe(2);
+    expect(primary.connectionFor(peer).getConnectionIssue()).toBeNull();
+  } finally {
+    primary?.stop();
+    stop?.();
+  }
+});

@@ -120,6 +120,113 @@ describe('worktree recovery with real Git', () => {
     return meta;
   };
 
+  it.each(['reserved', 'precreated', 'other-device', 'dirty'] as const)(
+    'second remote task preserves an active first checkout (%s) while post-restart leftovers still clean up', async (phase) => {
+      const {
+        precreateRemoteDraftWorktree,
+        recoverPendingRemotePrecreatedWorktrees,
+        __testing,
+      } = await import('../../renderer/features/cc-agent/remotePrecreatedWorktree');
+      await import('../worktree/WorktreeManagerPorts.desktop');
+      const manager = await import('../worktree/WorktreeManager');
+      const { registerPrecreatedWorktreeDiscardHandler } = await import('../maker-ipc/precreatedWorktreeDiscardHandler');
+      const ledger = new Map<string, import('../../shared/remotePrecreatedWorktreeLedger').PendingRemotePrecreatedWorktree>();
+      vi.stubGlobal('localStorage', { getItem: () => null });
+      __testing.resetActiveWorktreeCreations();
+      __testing.setLedgerApi({
+        list: async () => ({ records: [...ledger.values()], storageReadable: true }),
+        register: async (record) => { ledger.set(record.sessionId, record); return { persisted: true }; },
+        forget: async (target) => { ledger.delete(target.sessionId); return { persisted: true }; },
+      });
+      const handle = vi.fn();
+      registerPrecreatedWorktreeDiscardHandler({ handle } as never, {
+        assertCaller: () => {},
+        withSessionLock: async (_id, task) => task(),
+        isSessionClaimed: async () => false,
+        discard: manager.discardPrecreatedWorktree,
+        discardByRecoveryKey: manager.discardPrecreatedWorktreeByRecoveryKey,
+      });
+      const discard = handle.mock.calls[0][1];
+      const started = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<void>();
+      const first = `first-${phase}`;
+      const directory = path.join(repo, '.cindy-worktrees', first);
+      const discarded: string[] = [];
+      const invoke = async (channel: string, [arg]: unknown[]) => {
+        if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] no session yet');
+        if (channel === 'worktree:discard-precreated') {
+          const result = await discard({}, arg);
+          if (result.discarded) discarded.push((arg as { sessionId: string }).sessionId);
+          return result;
+        }
+        if (channel !== 'worktree:create') throw new Error(channel);
+        const id = (arg as { sessionId: string }).sessionId;
+        const meta = {
+          ...(arg as WorktreeMeta),
+          path: path.join(repo, '.cindy-worktrees', id),
+          branch: `cindy/${id}`,
+          generation: `gen-${id}`,
+          createdAt: new Date().toISOString(),
+        };
+        await git(repo, 'worktree', 'add', '-b', meta.branch, meta.path, 'main');
+        state.registry.set(id, meta);
+        if (id === first) {
+          if (phase === 'dirty') await fs.writeFile(path.join(directory, 'draft.txt'), 'local change');
+          started.resolve();
+          if (phase === 'reserved') await ready.promise;
+        }
+        return { ok: true, meta };
+      };
+      const start = (id: string, deviceId = 'host-a') => precreateRemoteDraftWorktree({
+        sessionId: id,
+        dataOwnerId: 'fixture-owner',
+        deviceId,
+        baseRepo: repo,
+        name: id,
+        sourceBranch: 'main',
+        resolveName: async () => id,
+        makeRecoveryKey: () => `fixture-recovery-${id}`,
+        isCurrent: () => true,
+        progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+        invoke,
+      });
+      try {
+        const a = start(first);
+        if (phase === 'reserved') await Promise.race([started.promise, a]); else await a;
+        expect(ledger.get(first)?.phase).toBe(phase === 'reserved' ? 'reserved' : 'precreated');
+        expect(await fs.readFile(path.join(directory, 'tracked.txt'), 'utf8')).toBe('base\n');
+        const b = await start(`second-${phase}`, phase === 'other-device' ? 'host-b' : 'host-a');
+        ready.resolve();
+        expect(await a).toMatchObject({ ok: true, path: directory });
+        expect(b).toMatchObject({ ok: true });
+        if (phase === 'dirty') {
+          expect(await fs.readFile(path.join(directory, 'draft.txt'), 'utf8')).toBe('local change');
+        }
+        expect(discarded).toEqual([]);
+        expect(syncFs.existsSync(directory)).toBe(true);
+        expect(state.registry.has(first)).toBe(true);
+        expect(await git(repo, 'branch', '--list', `cindy/${first}`)).toContain(`cindy/${first}`);
+
+        if (phase === 'precreated') {
+          __testing.resetActiveWorktreeCreations();
+          const recovered = await recoverPendingRemotePrecreatedWorktrees({
+            deviceId: 'host-a',
+            dataOwnerId: 'fixture-owner',
+            invoke,
+          });
+          expect(recovered).toMatchObject({ attempted: 2, recovered: 2, retained: 0, storageReadable: true });
+          expect(discarded).toEqual(expect.arrayContaining([first, `second-${phase}`]));
+          expect(syncFs.existsSync(directory)).toBe(false);
+        }
+      } finally {
+        ready.resolve();
+        __testing.resetActiveWorktreeCreations();
+        __testing.setLedgerApi(null);
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it.each(['direct', 'registration', 'database'] as const)('explains worktree retention from Pi records via %s', async (source) => {
     const name = `pi-recycle-${source}`;
     const meta = await createFixture(name);

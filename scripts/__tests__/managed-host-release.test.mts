@@ -350,7 +350,7 @@ test('offline preflight reports layout only and rejects a changed installed cand
   const ok = check();
   assert.equal(ok.status, 0, ok.stderr);
   assert.deepEqual(JSON.parse(ok.stdout), { ...f.target, ...f.build.pin, packagedLayout: true, releaseAuthorized: false });
-  const original = f.bundle().toString();
+  const original = f.bundle().entry.toString();
   await f.pack(original.replace(commit, 'c'.repeat(40)) + '\n// ' + commit);
   const wrong = check();
   assert.equal(wrong.status, 1);
@@ -403,11 +403,15 @@ test('late Windows signature sweep preserves only the top-level Host and the dae
 test('bundling rejects unrelated, split, overwritten and ambiguous Desktop release pins', async t => {
   const f = await fixture(t);
   const { sha256, modules } = f.build.pin;
-  const code = f.bundle().toString();
+  const code = f.bundle().entry.toString();
   await f.pack(code, 'other.js');
   await assert.rejects(f.stage(), /Desktop release pin/);
   assert.equal(fs.existsSync(f.installed), false);
   const decoy = 'const unrelated = ' + JSON.stringify(f.build.pin) + ';';
+  const extraArg = code.replace(/(\.record)\)/, '$1,0)');
+  const fewerParams = code.replace(/function ([\w$]+)\(([\w$]+,[\w$]+,[\w$]+),[\w$]+\)/, 'function $1($2)');
+  assert.notEqual(extraArg, code);
+  assert.notEqual(fewerParams, code);
   for (const bad of [
     decoy, 'throw Error("never run"); //' + sha256,
     code.replace(sha256, '0'.repeat(64)) + decoy,
@@ -418,9 +422,119 @@ test('bundling rejects unrelated, split, overwritten and ambiguous Desktop relea
     code.replace('sha256:', 'other:0,sha256:'),
     code.replace('.sourceCommit===', '.unrelated==='),
     code.replace(/([\w$]+)=\{sha256:[^}]*}/, '$&;$1.commit="changed";'),
+    extraArg,
+    fewerParams,
     'const a="' + sha256 + '",b="' + commit + '",c="' + modules + '";',
   ]) {
     await assert.rejects(stageManagedHost(f.build, f.resources, f.target, () => Buffer.from(bad)), /Desktop release pin/);
     assert.equal(fs.existsSync(f.installed), false);
+  }
+});
+
+test('split main entry wrapper resolves local chunks for bundling and offline preflight and rejects unsafe wrappers', async t => {
+  const f = await fixture(t);
+  const archive = join(f.resources, 'app.asar');
+  const appDir = join(path.dirname(f.resources), '..', 'split-app');
+  const buildDir = join(appDir, '.vite', 'build');
+  fs.mkdirSync(buildDir, { recursive: true });
+  const mainChunk = await compileEntry(f.build.pin, true);
+  async function packSplit(files: Record<string, string>) {
+    fs.rmSync(buildDir, { recursive: true, force: true });
+    fs.mkdirSync(buildDir, { recursive: true });
+    fs.writeFileSync(join(appDir, 'package.json'), JSON.stringify({ main: '.vite/build/index.js' }));
+    for (const [name, content] of Object.entries(files)) {
+      const dest = join(buildDir, name);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, content);
+    }
+    uncache(archive);
+    await finished(await createPackage(appDir, archive));
+  }
+  const wrapper = '"use strict";require("./windows-temp-startup-fixture.js");require("./index-fixture.js");require("electron");require("node:fs");require("original-fs");';
+  await packSplit({
+    'index.js': wrapper,
+    'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
+    'index-fixture.js': mainChunk,
+  });
+  await f.stage();
+  const ok = offlineCheck(f);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(ok.stdout), { ...f.target, ...f.build.pin, packagedLayout: true, releaseAuthorized: false });
+
+  fs.rmSync(f.installed, { recursive: true, force: true });
+  const badChunk = mainChunk.replace(commit, 'b'.repeat(40));
+  const invalidCases: Record<string, Record<string, string>> = {
+    'chained sibling alongside valid launch': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': '"use strict";require("./nested.js");',
+      'nested.js': badChunk,
+      'index-fixture.js': mainChunk,
+    },
+    'wrong commit in split chunk': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
+      'index-fixture.js': badChunk,
+    },
+    'extra arg in split chunk': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': 'exports.windowsTempStartup = null;',
+      'index-fixture.js': mainChunk.replace(/(\.record)\)/, '$1,0)'),
+    },
+    'duplicate launch across required chunks': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': mainChunk,
+      'index-fixture.js': mainChunk,
+    },
+    'conditional require wrapper': {
+      'index.js': '"use strict";if(false)require("./index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'try-catch require wrapper': {
+      'index.js': '"use strict";try{require("./index-fixture.js");}catch{}',
+      'index-fixture.js': mainChunk,
+    },
+    'parent traversal require': {
+      'index.js': '"use strict";require("../index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'nested traversal require': {
+      'index.js': '"use strict";require("./sub/../../index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'bare specifier traversal alongside valid local chunk': {
+      'index.js': 'require("phantom/../../.vite/build/uninspected.js");require("./index-fixture.js");',
+      'uninspected.js': 'const = ;',
+      'index-fixture.js': mainChunk,
+    },
+    'backslash traversal require': {
+      'index.js': '"use strict";require("./sub\\\\index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'absolute require': {
+      'index.js': '"use strict";require("/index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+    'no local chunks': {
+      'index.js': '"use strict";require("electron");require("node:fs");',
+      'index-fixture.js': mainChunk,
+    },
+    'syntax error in sibling chunk': {
+      'index.js': wrapper,
+      'windows-temp-startup-fixture.js': 'function broken(',
+      'index-fixture.js': mainChunk,
+    },
+    'chained wrapper rejected': {
+      'index.js': '"use strict";require("./hop.js");',
+      'hop.js': '"use strict";require("./index-fixture.js");',
+      'index-fixture.js': mainChunk,
+    },
+  };
+  for (const [label, files] of Object.entries(invalidCases)) {
+    await packSplit(files);
+    await assert.rejects(f.stage(), /Desktop release pin/, label);
+    assert.equal(fs.existsSync(f.installed), false, label);
+    const offline = offlineCheck(f);
+    assert.equal(offline.status, 1, label);
+    assert.match(offline.stderr, /Desktop release pin/, label);
   }
 });

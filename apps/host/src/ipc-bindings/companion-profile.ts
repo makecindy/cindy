@@ -49,7 +49,7 @@ export function captureCompanionProfileReplyScope(ports: CompanionProfileIpcPort
     && databaseIsCurrent();
 }
 
-function acquireOwner(ports: CompanionProfileIpcPorts, ctx: HostIpcHandlerContext) {
+export function acquireOwner(ports: CompanionProfileIpcPorts, ctx: HostIpcHandlerContext) {
   const snapshot = getCurrentDbClientSnapshot();
   const isCurrent = captureCompanionProfileReplyScope(ports);
   if (!snapshot || snapshot.userId !== ctx.owner.dataOwnerId) {
@@ -66,7 +66,7 @@ function acquireOwner(ports: CompanionProfileIpcPorts, ctx: HostIpcHandlerContex
   return { snapshot, client: snapshot.client, userDataDir: ownerScopedUserDataPath(), assertCurrent };
 }
 
-function captureInvitationAdmission(ports: CompanionProfileIpcPorts, owner: HostIpcHandlerContext['owner'],
+export function captureInvitationAdmission(ports: CompanionProfileIpcPorts, owner: HostIpcHandlerContext['owner'],
   snapshot: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>) {
   const admit = captureHostTaskWriteAdmission(ports, { owner });
   return () => {
@@ -86,7 +86,7 @@ async function resolveCompanionRoute(ports: CompanionProfileIpcPorts, config: Re
   return resolved;
 }
 
-function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileIpcPorts, botId: string,
+export function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileIpcPorts, botId: string,
   owner: Pick<ReturnType<typeof acquireOwner>, 'client' | 'userDataDir'>, assertWritable: () => void, retry = false) {
   const { t } = createMainI18n(() => []);
   assertWritable();

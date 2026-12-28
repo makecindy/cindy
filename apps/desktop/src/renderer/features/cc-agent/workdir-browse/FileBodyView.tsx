@@ -96,6 +96,7 @@ function PdfPreview(props: ComponentProps<typeof LazyPdfPreview>) {
 }
 
 const MARKDOWN_AUTOSAVE_DELAY_MS = 900;
+const MARKDOWN_AUTOSAVE_PAUSED_BADGE_DELAY_MS = 1_500;
 const CONTEXT_MENU_VIEWPORT_PADDING = 8;
 const CONTEXT_MENU_ESTIMATED_WIDTH = 168;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 40;
@@ -132,6 +133,7 @@ export interface FileBodyViewProps {
     truncated: boolean;
     resolvedPath?: string;
   }) => void;
+  onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
   jumpQuery?: string | null;
   jumpLine?: number | null;
   onSearchJumpConsumed?: () => void;
@@ -151,6 +153,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     relPath,
     content,
     onSaved,
+    onPdfRenderStateChange,
     allowEdit = true,
     visible = true,
     autosaveReady = true,
@@ -321,10 +324,26 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const csvTable = showCsvPreview && sameCsvFile ? csvPreview.table : null;
   const isText = content.kind === 'text';
   const isTruncated = content.kind === 'text' && content.truncated;
-  const canEdit = allowEdit && relPath !== null && isText && !isTruncated;
+  const isNotUtf8 = content.kind === 'text' && content.notUtf8 === true;
+  const canEdit = allowEdit && relPath !== null && isText && !isTruncated && !isNotUtf8;
   const isMarkdown =
     relPath !== null && detectRenderable(relPath).kind === 'markdown';
   const alwaysEdit = canEdit;
+  const markdownAutosavePausedWithEdits = isMarkdown && canEdit && dirty && !autosaveReady;
+  const markdownBadgeScope = `${workdir}\0${remoteHostId ?? ''}\0${deviceId ?? ''}\0${relPath ?? ''}`;
+  const [markdownBadgeShownScope, setMarkdownBadgeShownScope] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMarkdownBadgeShownScope(null);
+    if (!markdownAutosavePausedWithEdits) return;
+    const timer = window.setTimeout(() => {
+      setMarkdownBadgeShownScope(markdownBadgeScope);
+    }, MARKDOWN_AUTOSAVE_PAUSED_BADGE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [markdownAutosavePausedWithEdits, markdownBadgeScope]);
+
+  const showMarkdownPausedUnsaved =
+    markdownAutosavePausedWithEdits && markdownBadgeShownScope === markdownBadgeScope;
 
   const markdownOutlineSource =
     isMarkdown && content.kind === 'text' ? (markdownDraft ?? content.content) : '';
@@ -396,7 +415,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
 
   useEffect(() => {
     if (dirty) return;
-    if (editMode && !alwaysEdit) return;
+    if (editMode && !alwaysEdit && !isNotUtf8) return;
     if (content.kind !== 'text') return;
     const editor = editorRef.current;
     if (!editor) return;
@@ -408,7 +427,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setBaseline(content.content, content.resolvedPath);
     if (isMarkdown) setMarkdownDraft(null);
     editor.setValue(content.content);
-  }, [content, editMode, dirty, alwaysEdit, isMarkdown, setBaseline]);
+  }, [content, editMode, dirty, alwaysEdit, isNotUtf8, isMarkdown, setBaseline]);
 
   useEffect(() => {
     if (!alwaysEdit) return;
@@ -466,6 +485,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
       return false;
     }
+    if (isNotUtf8) {
+      const message = t('ccAgent.workdirBrowse.fileBody.notUtf8');
+      setSaveError(message);
+      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
+      return false;
+    }
     const originalUsesCRLF = original.includes('\r\n');
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
@@ -487,7 +512,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           const message = res.message.includes('FILE_TARGET_CHANGED')
             ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
             : res.message.includes('FILE_NOT_UTF8')
-              ? t('ccAgent.workdirBrowse.fileBody.notUtf8') : res.message;
+              ? t('ccAgent.workdirBrowse.fileBody.notUtf8')
+              : res.message.includes('FILE_ACCESS_ACL')
+                ? t('ccAgent.workdirBrowse.fileBody.accessAcl') : res.message;
           if (isCurrent()) setSaveError(message);
           toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
           return false;
@@ -526,7 +553,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     } finally {
       if (saveInFlightRef.current?.promise === run) saveInFlightRef.current = null;
     }
-  }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
+  }, [allowEdit, isNotUtf8, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
 
   useEffect(() => {
     writeToDiskRef.current = writeToDisk;
@@ -772,6 +799,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
+        onPdfRenderStateChange={onPdfRenderStateChange}
       />
     );
   }
@@ -825,10 +853,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (isPdfPath(content.stat.relPath)) {
       return (
         <PdfPreview
+          key={content.stat.relPath}
           workdir={workdir}
           relPath={content.stat.relPath}
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
+          onRenderStateChange={
+            onPdfRenderStateChange
+              ? (renderState) =>
+                  onPdfRenderStateChange(renderState === 'error', { relPath: content.stat.relPath })
+              : undefined
+          }
         />
       );
     }
@@ -918,9 +953,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           isCsv ? 'top-[52px]' : 'top-[14px]',
         )}
       >
-        {!barVisible && canEdit && !isMarkdown && (alwaysEdit ? dirty || saving : editMode) && (
-          <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
-        )}
+        {!barVisible &&
+          canEdit &&
+          (isMarkdown ? showMarkdownPausedUnsaved : alwaysEdit ? dirty || saving : editMode) && (
+            <EditingChip dirty={dirty} compact={alwaysEdit} saving={saving} />
+          )}
         {showOutlineToggle &&
           (isWideForOutline ? (
             <Tip text={t('ccAgent.workdirBrowse.fileBody.outline.showTooltip')}>
@@ -1097,6 +1134,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 {t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}
               </div>
             )}
+            {content.notUtf8 && (
+              <div className="shrink-0 border-b border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-1.5 text-12 text-[var(--text-secondary)]">
+                {t('ccAgent.workdirBrowse.fileBody.notUtf8Notice')}
+              </div>
+            )}
             <div className="min-h-0 flex-1">
               <SpreadsheetTable
                 rows={csvTable.rows}
@@ -1118,7 +1160,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
               ((showSvgPreview && !content.truncated) || showCsvPreview) && 'invisible',
             )}
           >
-            {content.truncated && (
+            {(content.truncated || content.notUtf8) && (
               <div className="flex-none px-[30px] py-3">
                 <div
                   className={cn(
@@ -1126,7 +1168,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                     'border-[var(--cmd-palette-border)] bg-[var(--chat-input-chip-bg)] text-[var(--settings-section-desc)]',
                   )}
                 >
-                  {t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}
+                  {content.notUtf8 && <div>{t('ccAgent.workdirBrowse.fileBody.notUtf8Notice')}</div>}
+                  {content.truncated && <div>{t('ccAgent.workdirBrowse.fileBody.truncatedNotice')}</div>}
                 </div>
               </div>
             )}
@@ -1157,7 +1200,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                       ? 'markdown'
                       : undefined
                 }
-                readOnly={!editMode}
+                readOnly={!editMode || isNotUtf8}
                 initialScrollTop={scrollAnchor?.top}
                 initialScrollLine={scrollAnchor?.line}
                 initialScrollOffset={scrollAnchor?.offset}
@@ -1345,6 +1388,7 @@ function CachedFileView({
   stale,
   progress,
   visible,
+  onPdfRenderStateChange,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
@@ -1352,6 +1396,7 @@ function CachedFileView({
   visible: boolean;
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
+  onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
   const { t } = useTranslation();
   return (
@@ -1368,7 +1413,13 @@ function CachedFileView({
         </div>
       )}
       <div className="min-h-0 flex-1">
-        <CachedFileBody workdir={workdir} stat={stat} cachePath={cachePath} visible={visible} />
+        <CachedFileBody
+          workdir={workdir}
+          stat={stat}
+          cachePath={cachePath}
+          visible={visible}
+          onPdfRenderStateChange={onPdfRenderStateChange}
+        />
       </div>
     </div>
   );
@@ -1435,11 +1486,13 @@ function CachedFileBody({
   stat,
   cachePath,
   visible,
+  onPdfRenderStateChange,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   visible: boolean;
+  onPdfRenderStateChange?: (failed: boolean, target: { relPath: string; cachePath?: string }) => void;
 }) {
   const sep = Math.max(cachePath.lastIndexOf('/'), cachePath.lastIndexOf('\\'));
   const cacheDir = cachePath.slice(0, sep);
@@ -1477,7 +1530,22 @@ function CachedFileBody({
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
   }
   if (isPdf) {
-    return <PdfPreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
+    return (
+      <PdfPreview
+        key={cachePath}
+        cached
+        workdir={cacheDir}
+        relPath={cacheBase}
+        size={stat.size}
+        mtimeMs={stat.mtimeMs}
+        onRenderStateChange={
+          onPdfRenderStateChange
+            ? (renderState) =>
+                onPdfRenderStateChange(renderState === 'error', { relPath: stat.relPath, cachePath })
+            : undefined
+        }
+      />
+    );
   }
   if (isXlsx) {
     return (

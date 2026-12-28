@@ -40,6 +40,7 @@ import { createBotChannelLanes } from './botChannelLaneCore.js';
 import { isBotVisibleRemotely } from './botRemoteVisibility.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from './botRemoteSessionAccess.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
+import { writeImportedBotInvitation } from './botImportedInvitationCore.js';
 import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
 import {
   botInboxSnooze, botTopicReadKey, clampBotTopicReadAt, countCanonicalUnread, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
@@ -355,10 +356,11 @@ function readCanonicalChatPreview(
   db: ReturnType<typeof getDbClient>['drizzle'],
   canonicalSessionId: string | null,
   clearedAt: number | null,
+  assertCurrent: () => void,
   repliesOnly = false,
 ) {
   return readBotDirectoryChatPreview(db, canonicalSessionId, clearedAt,
-    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly);
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly, assertCurrent);
 }
 
 export async function readBotSettingsProfile(botId: string) {
@@ -520,14 +522,14 @@ async function readBotRemoteResourceSource(
   owner.assertCurrent();
   if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
   owner.assertCurrent();
-  const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null);
+  const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, owner.assertCurrent);
   const [version] = await db.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
   const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
-  const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
+  const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, owner.assertCurrent, true);
   const mainReadAt = topicReader.readPositions().get(profile.id) ?? 0;
   const unreadCount = await countCanonicalUnread(db, canonicalSessionId, canonical?.clearedAt ?? null, mainReadAt || null,
-    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId));
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), owner.assertCurrent);
   const activeTopics = await client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId]);
   owner.assertCurrent();
   const topics = [...(await topicReader.read(activeTopics.map(topic => topic.sessionId), owner.assertCurrent)).values()];
@@ -845,25 +847,9 @@ export async function createBotProfile(...args: Parameters<typeof profileWriter.
 export async function prepareImportedBotInvitation(botId: string, requestId: string, locale?: string,
   opening?: BotPackageOpening): Promise<void> {
   const owner = captureBotOperationOwner();
-  const client = getDbClient();
-  const [profile] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-  owner.assertCurrent();
-  if (!profile || profile.status === 'deleting' || profile.status === 'archived') throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const [version] = await client.drizzle.select().from(botProfileVersions).where(and(
-    eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion),
-  )).limit(1);
-  owner.assertCurrent();
-  if (!version) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const config = parseJson(version.capabilitiesJson);
-  if (config.invitation) return;
-  await client.tx('bots.updateProfile', { id: botId, expectedCurrentVersion: profile.currentVersion,
-    identitySource: version.identitySource,
-    capabilitiesJson: JSON.stringify({ ...config, invitation: { id: `import-welcome:${requestId}`,
-      stage: 'welcome', locale: readBotInvitationLocale(locale), avatarRequested: false,
-      ...(opening ? { opening } : {}) } }),
-    profileContentChanged: true, now: Date.now(),
-  });
-  owner.assertCurrent();
+  const prepared = await writeImportedBotInvitation({ client: getDbClient(), assertCurrent: () => owner.assertCurrent() },
+    { botId, requestId, locale: readBotInvitationLocale(locale), opening });
+  if (!prepared) return;
   broadcastBotProfileChanged({ botId, change: 'updated' });
   queueBotInvitation(botId);
 }

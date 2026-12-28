@@ -625,6 +625,16 @@ describe('PtyManager.resize', () => {
     expect(lastSpawn!.__resizes).toEqual([]);
   });
 
+  it('停止后、进程退出前 resize 忽略', () => {
+    const mgr = makeManager();
+    const owner = makeFakeWebContents() as unknown as WebContents;
+    mgr.create({ id: 't1', cwd: '/tmp', cols: 80, rows: 24, owner });
+    mgr.stop('t1');
+    expect(lastSpawn!.__killed).toBe(true);
+    mgr.resize('t1', 100, 30);
+    expect(lastSpawn!.__resizes).toEqual([]);
+  });
+
   it('exit 后 resize 忽略', () => {
     const mgr = makeManager();
     const owner = makeFakeWebContents() as unknown as WebContents;

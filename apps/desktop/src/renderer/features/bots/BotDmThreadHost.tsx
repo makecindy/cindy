@@ -88,7 +88,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     }
     setIndexOpen(previous => !previous);
   }, [rightSidebarHost, rootSessionId, useNativeSidebar]);
-  const [open, setOpen] = useState<{ rootSessionId: string; rootClientId: string; state: BotDmThreadPanelState; focusMessageId?: string } | null>(null);
+  const [open, setOpen] = useState<{ rootSessionId: string; rootClientId: string; state: BotDmThreadPanelState; focusMessageId?: string; focusNonce?: number } | null>(null);
   const threadLayoutRef = useRef<HTMLDivElement>(null);
   const threadResize = useThreadPanelResize(
     threadLayoutRef,
@@ -212,7 +212,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     if (projection.status === 'active' && !projection.threadLinkArchived) {
       attempt.current += 1;
       setOpen({ rootSessionId: origin, rootClientId: projection.threadRoot.rootClientId,
-        state: { kind: 'ready', sessionId: linked }, focusMessageId });
+        state: { kind: 'ready', sessionId: linked }, focusMessageId, focusNonce: attempt.current });
       return;
     }
     if (openSessionId === linked) return;
@@ -291,8 +291,10 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
             rootClientId={open.rootClientId}
             state={open.state}
             focusMessageId={open.focusMessageId}
+            focusNonce={open.focusNonce}
             mentions={mentions}
             replyCount={openThread?.replyCount}
+            lastAssistantAt={open.state.kind === 'ready' && openThread?.sessionId === open.state.sessionId ? openThread.lastAssistantAt : undefined}
             onRetry={() => ensure(open.rootClientId)}
             onClose={close}
             resize={threadResize}

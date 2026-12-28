@@ -43,6 +43,7 @@ import {
   Check,
   CircleUserRound,
   LayoutList,
+  List,
   AlertTriangle,
   AppWindow,
   Archive,
@@ -69,6 +70,7 @@ import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
 import { RailPanelBody, RailPanelHead, RailPanelShell } from '@/features/cc-agent/sidebar/RailPanelShell';
 import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
+import { COMPACT_TEAMMATE_ROW_CLASS } from './teammateRowStyle';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -146,6 +148,7 @@ import {
   readLocallyHiddenBotGroupIds,
   readPinnedBotGroups,
   readTeammatesSectionCollapsed,
+  readLastTeammatesListMode,
   readTeammatesViewMode,
   type TeammatesViewMode,
   unpinBotGroup,
@@ -192,6 +195,12 @@ const AVATAR_SLOT_PX = 44;
 const PIN_DIVIDER_EXTRA_PX = 9;
 const CHAT_PREVIEW_LIMIT = 5;
 const localActivityAt = (bot: BotProfile) => withLatestTopicMessage(bot).lastMessageAt ?? bot.createdAt;
+const TEAMMATE_VIEWS = [
+  { mode: 'icons', label: 'bots.list.viewIcons', Icon: CircleUserRound },
+  { mode: 'list', label: 'ccAgent.sidebar.viewStyleListWide', Icon: LayoutList },
+  { mode: 'compact', label: 'bots.list.viewCompact', Icon: List },
+] as const;
+
 const NO_ICON_TASK_ENTRIES: readonly IconStripPartnerTaskEntry[] = [];
 
 function avatarRowCapacityForWidth(width: number, reservePx = 0): number {
@@ -955,7 +964,14 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
   const attentionChats = visibleChats.filter(entry =>
     (keepSelectedChat && entry === selectedChat) || needsAttention(entry));
   const displayedChats = collapsed ? attentionChats : showAllChats ? visibleChats : previewChats;
-  const collapsedAvatars = viewMode === 'list' && collapsed && showCollapsedAvatars;
+  const compact = viewMode === 'compact';
+  const ViewIcon = TEAMMATE_VIEWS.find(view => view.mode === viewMode)?.Icon ?? LayoutList;
+  const expandAllChats = () => {
+    if (collapsed) toggleCollapsed();
+    if (viewMode === 'icons') changeViewMode(readLastTeammatesListMode(dataOwnerId));
+    setShowAllChats(true);
+  };
+  const collapsedAvatars = viewMode !== 'icons' && collapsed && showCollapsedAvatars;
   const showIconStrip = viewMode === 'icons' || collapsedAvatars;
   const iconChats = collapsed && !collapsedAvatars ? attentionChats : visibleChats;
 
@@ -1363,6 +1379,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
     return (
       <BotGroupSidebarRow
         key={groupKey}
+        compact={compact}
         group={group}
         bots={bots}
         selected={group.id === selectedGroupId}
@@ -1789,7 +1806,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
       const cindyDirect = local ? botOpenRoute(local) : { to: currentCindy.route };
       return (
         <div key="cindy-devices" className="min-w-0">
-          <CindyDeviceRow current={currentCindy} options={cindyOptions}
+          <CindyDeviceRow compact={compact} current={currentCindy} options={cindyOptions}
             status={cindyRowStatus}
             catState={cindyCatState}
             selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
@@ -1904,7 +1921,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               }}
               className={cn(
                 'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+                compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS,
               )}>
               <span className="relative flex shrink-0">
                 <TeammateAvatar
@@ -1922,7 +1939,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                     }),
                     interactive: true,
                   })}
-                  size="row"
+                  size={compact ? 'strip' : 'row'}
                 />
               </span>
               <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
@@ -1944,7 +1961,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               </span>
             </button>
             {remoteHasNested ? (
-              <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(remoteKey)}</span>
+              <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(remoteKey)}</span>
             ) : null}
           </div>
           {renderNestedTasks(
@@ -2030,7 +2047,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             const rect = event.currentTarget.getBoundingClientRect();
             openContextMenu('bot', bot.id, event.currentTarget, rect.left + 10, rect.bottom);
           }}
-          className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
+          className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', compact ? COMPACT_TEAMMATE_ROW_CLASS : SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
         >
           <span className="relative flex shrink-0">
             <TeammateAvatar
@@ -2046,7 +2063,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                 }),
                 interactive: true,
               })}
-              size="row"
+              size={compact ? 'strip' : 'row'}
             />
           </span>
           <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
@@ -2088,7 +2105,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
           </span>
         </button>
         {localHasNested ? (
-          <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(localRowKey)}</span>
+          <span className={cn('absolute right-2 z-10 flex items-center', compact ? 'bottom-1' : 'bottom-2')}>{renderNestedToggle(localRowKey)}</span>
         ) : null}
       </div>
       {renderNestedTasks(
@@ -2225,11 +2242,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
               <button
                 type="button"
                 data-teammate-header-unread
-                onClick={() => {
-                  if (collapsed) toggleCollapsed();
-                  if (viewMode === 'icons') changeViewMode('list');
-                  setShowAllChats(true);
-                }}
+                onClick={expandAllChats}
                 aria-label={ordinaryGroupUnreadLabel}
                 className="inline-flex shrink-0 items-center rounded-full outline-none transition-opacity hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -2263,19 +2276,19 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
             <DropdownMenuTrigger asChild>
               <Tip text={t('ccAgent.sidebar.viewStyle')} side="bottom">
                 <button type="button" aria-label={t('ccAgent.sidebar.viewStyle')} className={HEADER_ICON_BUTTON_CLASS}>
-                  {viewMode === 'icons' ? <CircleUserRound size={13} /> : <LayoutList size={13} />}
+                  <ViewIcon size={13} />
                 </button>
               </Tip>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {(['icons', 'list'] as const).map(mode => (
+              {TEAMMATE_VIEWS.map(({ mode, label, Icon }) => (
                 <DropdownMenuItem key={mode} onSelect={() => changeViewMode(mode)}>
-                  {mode === 'icons' ? <CircleUserRound size={15} /> : <LayoutList size={15} />}
-                  <span>{t(mode === 'icons' ? 'bots.list.viewIcons' : 'ccAgent.sidebar.viewStyleListWide')}</span>
+                  <Icon size={15} />
+                  <span>{t(label)}</span>
                   {viewMode === mode && <Check size={15} className="ml-auto" />}
                 </DropdownMenuItem>
               ))}
-              {viewMode === 'list' ? (
+              {viewMode !== 'icons' ? (
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuCheckboxItem checked={showCollapsedAvatars} onCheckedChange={changeCollapsedAvatars}>
@@ -2454,7 +2467,7 @@ export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inbo
                   <Tip text={moreLabel} side="bottom">
                     <button
                       type="button"
-                      onClick={() => { if (collapsed) toggleCollapsed(); changeViewMode('list'); setShowAllChats(true); }}
+                      onClick={expandAllChats}
                       aria-label={moreLabel}
                       className="group/overflow flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-11 font-medium tabular-nums text-[var(--sidebar-nav-text)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >

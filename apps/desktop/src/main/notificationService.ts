@@ -777,6 +777,16 @@ function assertValidSessionEventPayload(
   }
 }
 
+function windowsSessionToastXml(id: string, title: string, body: string, silent: boolean): string {
+  const escape = (text: string) => text
+    .replace(/[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, ' ')
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  const detail = body ? `<text>${escape(body)}</text>` : '';
+  const audio = silent ? '<audio silent="true"/>' : '';
+  return `<toast launch="type=click&amp;tag=${escape(id)}"><visual><binding template="ToastGeneric">`
+    + `<text>${escape(title)}</text>${detail}</binding></visual>${audio}</toast>`;
+}
+
 function showDesktopToast(
   safeTitle: string, kind: SessionEventKind, onClick: () => void, previewBody?: string,
   teammate = false, avatarJpeg?: string, keepSystemSound = false, replyKey?: string,
@@ -796,13 +806,11 @@ function showDesktopToast(
   }
 
   const avatar = avatarJpeg ? nativeImage.createFromBuffer(Buffer.from(avatarJpeg, 'base64')) : undefined;
-  const notif = new Notification({
-    title: teammate && safeTitle.trim().toLowerCase() === 'cindy'
-      ? CLIENT_NOTIFICATION_NAME : `${CLIENT_NOTIFICATION_NAME} · ${safeTitle}`,
-    body,
-    silent: !keepSystemSound && shouldSilenceTaskNotification(kind),
-    ...(avatar && !avatar.isEmpty() ? { icon: avatar } : devNotificationIcon ? { icon: devNotificationIcon } : {}),
-  });
+  const title = teammate && safeTitle.trim().toLowerCase() === 'cindy'
+    ? CLIENT_NOTIFICATION_NAME : `${CLIENT_NOTIFICATION_NAME} · ${safeTitle}`;
+  const silent = !keepSystemSound && shouldSilenceTaskNotification(kind);
+  const icon = avatar && !avatar.isEmpty() ? avatar : devNotificationIcon;
+  const notif = new Notification({ title, body, silent, ...(icon ? { icon } : {}) });
   const replyScope = replyKey ? replyNotificationScopes.get(replyKey) ?? {
     active: new Set<Notification>(), nextOrder: 0, shownOrder: 0,
   } as ReplyNotificationScope : undefined;
@@ -827,9 +835,12 @@ function showDesktopToast(
     catch (error) { log.warn('[notification] failed to dismiss notification:', error); }
   };
 
-  notif.on('click', () => {
-    onClick();
-  });
+  if (process.platform === 'win32' && !icon && notif.id) {
+    notif.toastXml = windowsSessionToastXml(notif.id, title, body, silent);
+    notif.once('click', onClick);
+  } else {
+    notif.on('click', onClick);
+  }
   notif.on('failed', (_e, error) => {
     log.warn('[notification] failed to show:', error);
   });

@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { DOMParser } from '@xmldom/xmldom';
 import type { Session } from '@cindy/maker-core';
 import type { BrowserWindow } from 'electron';
 import Database from 'better-sqlite3';
@@ -29,6 +30,8 @@ let keepNotificationsOpen = false;
 let notificationSupported = true;
 
 class FakeNotification extends EventEmitter {
+  readonly id = 'toast-' + notificationInstances.length;
+  toastXml = '';
   visible = false;
   readonly close = vi.fn(() => { this.visible = false; });
   constructor(readonly options: { body?: string }) {
@@ -535,6 +538,50 @@ describe('notificationService — channels 分发', () => {
     await invokeHandler({ sessionId: 'original', title: 'Reply', kind: 'done' });
     notificationInstances.at(-1)!.emit('click');
     expect(openMainWindowSession).toHaveBeenLastCalledWith('original', { messageClientId: 'reply-original' });
+  });
+
+  it('routes Windows toast activations by notification tag and handles a duplicate click only once', async () => {
+    const { initNotificationService, showDesktopSessionEvent } = await freshService();
+    const { openMainWindowSession } = await import('../deepLink');
+    vi.mocked(openMainWindowSession).mockClear();
+    initNotificationService({ ...baseDeps(makeFeishuIm(null)), shouldSilenceTaskNotification: kind => kind === 'done' });
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    try {
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      keepNotificationsOpen = true;
+      showDesktopSessionEvent(() => null, {
+        sessionId: 'completed-task', deviceId: 'remote-pc', messageClientId: 'last-reply',
+        title: 'A & <B> 🌲', body: 'Result <ok> & done', kind: 'done',
+      });
+      showDesktopSessionEvent(() => null, { sessionId: 'other-task', title: 'Other\u0000task', kind: 'error' });
+      const [first, second] = notificationInstances;
+      const parseToast = (notification: FakeNotification) => {
+        expect(notification.toastXml).toBeTruthy();
+        const doc = new DOMParser().parseFromString(notification.toastXml, 'application/xml');
+        const args = new URLSearchParams(doc.documentElement!.getAttribute('launch')!);
+        expect([...args]).toEqual([['type', 'click'], ['tag', notification.id]]);
+        return { doc, tag: args.get('tag') };
+      };
+      const { doc, tag } = parseToast(first!);
+      expect(doc.getElementsByTagName('text').item(0)?.textContent).toBe('Cindy · A & <B> 🌲');
+      expect(doc.getElementsByTagName('text').item(1)?.textContent).toBe('Result <ok> & done');
+      expect(doc.getElementsByTagName('audio').item(0)?.getAttribute('silent')).toBe('true');
+      const other = parseToast(second!);
+      expect(other.doc.getElementsByTagName('audio')).toHaveLength(0);
+      expect(other.doc.getElementsByTagName('text').item(0)?.textContent).toBe('Cindy · Other task');
+      const activated = notificationInstances.find(notification => notification.id === tag)!;
+      activated.emit('click');
+      activated.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledExactlyOnceWith('completed-task', {
+        deviceId: 'remote-pc', messageClientId: 'last-reply',
+      });
+      ownerScopeCurrent = false;
+      second!.emit('click');
+      expect(openMainWindowSession).toHaveBeenCalledTimes(1);
+    } finally {
+      keepNotificationsOpen = false;
+      Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('does not suppress an unread thread merely because its group is focused', async () => {
@@ -2049,6 +2096,15 @@ describe('macOS latest session reply notification', () => {
     deliver('First notice', { kind, sessionId });
     deliver('Second notice', { kind, sessionId });
     expect(bodies()).toEqual(['First notice', 'Second notice']);
+  });
+
+  it('keeps native avatar notifications on Windows', () => {
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+    deliver('Reply', { teammate: true, avatarJpeg: 'YQ==' });
+    expect(notificationInstances[0]!.toastXml).toBe('');
+    expect(notificationCtor).toHaveBeenLastCalledWith(expect.objectContaining({
+      icon: expect.objectContaining({ bytes: Buffer.from('a') }),
+    }));
   });
 
   it('keeps the previous reply when the replacement is muted or unsupported', () => {

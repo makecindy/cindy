@@ -528,6 +528,17 @@ describe('one Cindy entry across devices', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/cloud/cindy-default');
   });
 
+  it('uses compact avatars for remote and multi-device rows without losing the device picker', async () => {
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
+    mocks.remoteBots = [remote('cloud', 'Cloud'), { ...remote('other', 'Office'), id: 'custom', preview: 'Custom preview' }];
+    writeTeammatesViewMode('fixture-owner', 'compact');
+    await renderSidebar();
+    expect(screen.getByText('Custom preview').closest('button')!.querySelector('.w-9.h-9')).toBeTruthy();
+    expect(screen.getByTestId('cindy-device-row').querySelector('.w-9.h-9')).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: /bots.devicePicker.switchDevice/ })).toBeTruthy();
+    expect(screen.getByText('Local preview')).toBeTruthy();
+  });
+
   it('defaults to local Cindy while leaving custom same-name teammates separate', async () => {
     mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' }), templateId: 'cindy' }];
     mocks.remoteBots = [remote('cloud', 'Cloud'), remote('mac', 'Mac'), { ...remote('other', 'Office'), id: 'custom', preview: 'Custom preview' }];
@@ -783,6 +794,34 @@ describe('teammate host labels', () => {
 describe('TeammatesSection header', () => {
   const header = () => screen.getByRole('button', { name: 'bots.title' });
 
+  it('switches to compact rows with previews and restores them after a collapsed remount', async () => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer', lastMessagePreview: 'Draft ready', lastMessageAt: Date.now() })];
+    mocks.unread = { writer: 1 };
+    await renderSidebar();
+    const openViewMenu = () => fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    const row = () => screen.getByText('Writer').closest('button')!;
+    expect(row().querySelector('.w-11')).toBeTruthy();
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewCompact' }));
+    expect(row().querySelector('.w-9')).toBeTruthy();
+    expect(row().textContent).toContain('Draft ready');
+    expect(row().querySelector('[data-teammate-timestamp]')?.textContent).toBeTruthy();
+    expect(row().querySelector('[data-teammate-status="unread"]')).toBeTruthy();
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' }));
+    fireEvent.click(header());
+    cleanup();
+    await renderSidebar();
+    expect(screen.queryByText('Draft ready')).toBeNull();
+    expect(screen.getByRole('button', { name: /^Writer/ })).toBeTruthy();
+    fireEvent.click(header());
+    expect(row().querySelector('.w-9')).toBeTruthy();
+    expect(row().textContent).toContain('Draft ready');
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    expect(row().querySelector('.w-11')).toBeTruthy();
+  });
+
   it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
     mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' })];
     mocks.unread = { unread: 1 };
@@ -887,7 +926,9 @@ describe('TeammatesSection header', () => {
     expect(reader()).not.toBeNull();
   });
 
-  it.each([false, true])('folds avatar overflow into +N and opens the full list (collapsed avatars: %s)', async collapsedAvatars => {
+  it.each([
+    ['list', false], ['list', true], ['compact', false], ['compact', true],
+  ] as const)('folds avatar overflow into +N and restores the %s list (collapsed avatars: %s)', async (mode, collapsedAvatars) => {
     const original = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
@@ -899,6 +940,7 @@ describe('TeammatesSection header', () => {
       mocks.profiles = Array.from({ length: 6 }, (_, index) => bot({ id: `bot-${index}`, name: `Mate ${index}` }));
       mocks.unread = { 'bot-5': 1 };
       mocks.params = { botId: 'bot-4' };
+      writeTeammatesViewMode('fixture-owner', mode);
       if (collapsedAvatars) {
         writeCollapsedTeammateAvatars('fixture-owner', true);
         writeTeammatesSectionCollapsed('fixture-owner', true);
@@ -912,7 +954,7 @@ describe('TeammatesSection header', () => {
       const more = screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' });
       fireEvent.click(more);
       expect(header().getAttribute('aria-expanded')).toBe('true');
-      expect(readTeammatesViewMode('fixture-owner')).toBe('list');
+      expect(readTeammatesViewMode('fixture-owner')).toBe(mode);
       expect(screen.getByText('Mate 5')).toBeTruthy();
     } finally {
       globalThis.ResizeObserver = original;
@@ -1405,6 +1447,48 @@ describe('TeammatesSection rows', () => {
     fireEvent(pin, new MouseEvent('pointerup', { bubbles: true, button: 0 }));
     fireEvent.click(pin);
     expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+  });
+
+  it.each(['local', 'remote'])('highlights the hit item at the fractional Open/Hide edge for a %s teammate', async location => {
+    const id = 'bot-1';
+    const name = 'PR steward';
+    if (location === 'local') mocks.profiles = [bot({ id, name })];
+    else mocks.remoteBots = [{
+      id, name, deviceId: 'peer', deviceName: 'Peer', avatar: '🤖', avatarColor: 'blue',
+      description: '', preview: '', activityAt: 1, sessionId: 'peer-chat', online: true, pinned: false,
+    }];
+    const openWindow = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { platform: 'linux', maker: { openSessionInNewWindow: openWindow } });
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText(name));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    const hide = screen.getByRole('menuitem', { name: 'bots.list.hide' });
+    const panel = screen.getByRole('menu');
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(new DOMRect(220, 216, 220, 200));
+    vi.spyOn(open, 'getBoundingClientRect').mockReturnValue(new DOMRect(221, 253.015625, 208, 32.015625));
+    vi.spyOn(hide, 'getBoundingClientRect').mockReturnValue(new DOMRect(221, 285.03125, 208, 32.015625));
+
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (_x: number, y: number) => y >= 285 ? hide : open,
+    });
+    try {
+      fireEvent.pointerMove(hide, { clientX: 276, clientY: 285 });
+      await waitFor(() => expect(hide.hasAttribute('data-menu-active')).toBe(true));
+      expect(open.hasAttribute('data-menu-active')).toBe(false);
+
+      fireEvent.pointerMove(open, { clientX: 276, clientY: 284 });
+      await waitFor(() => expect(open.hasAttribute('data-menu-active')).toBe(true));
+      fireEvent.click(open, { clientX: 276, clientY: 284 });
+      const route = location === 'local' ? '/bots/bot-1' : '/bots/remote/peer/bot-1';
+      expect(openWindow).toHaveBeenCalledExactlyOnceWith(route, undefined, undefined);
+      expect(mocks.setBotHidden).not.toHaveBeenCalled();
+      expect(readHiddenRemoteBotKeys('fixture-owner')).toEqual([]);
+    } finally {
+      if (original) Object.defineProperty(document, 'elementFromPoint', original);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
   });
 
   it('does not hide a teammate when a press on Open in New Window ends on Hide', async () => {
@@ -1951,7 +2035,7 @@ it.each([
     avatar: '🤖', avatarColor: 'blue', description: '', preview: '', activityAt: 1, sessionId: 'peer-chat', online: true }] : [];
   const summary: workspaceData.BotWorkspaceTasksSummary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
   };
@@ -2011,7 +2095,7 @@ it.each(['rejected', 'owner-changed'] as const)('keeps task completions unacknow
     openSessionInNewWindow: vi.fn(() => opening.promise) } };
   const summary: workspaceData.BotWorkspaceTasksSummary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
   };
@@ -2640,7 +2724,7 @@ it('acknowledges the initial selected partner snapshot after hydration, but keep
 
 it('consumes a loaded empty initial snapshot so later completions are not automatically acknowledged', async () => {
   const empty = {
-    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [], silentTasks: [],
+    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [],
     inboxCount: 0, workingCount: 0, snoozedCount: 0, archivedCount: 0,
     awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [], initialSnapshotReady: true,
   } as workspaceData.BotWorkspaceTasksSummary;
@@ -2695,6 +2779,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
       snoozed: [],
       archived: [],
       silentTasks: [],
+      channelTasks: [],
       inboxCount: 1,
       workingCount: 0,
       snoozedCount: 0,
@@ -2760,7 +2845,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
 it('keeps a new Cindy result visible when the same selected conversation is regrouped across device rows', async () => {
   const makeSummary = (completion: string): workspaceData.BotWorkspaceTasksSummary => ({
     allTasks: [], sidebarTasks: [{ session: { id: 'cindy-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], channelTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: [completion], initialSnapshotReady: true,
   });
@@ -2830,6 +2915,7 @@ it('keeps multi-device Cindy and single-device Cindy task-done ack consistent ac
       snoozed: [],
       archived: [],
       silentTasks: [],
+      channelTasks: [],
       inboxCount: 1,
       workingCount: 0,
       snoozedCount: 0,
