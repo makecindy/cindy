@@ -676,12 +676,16 @@ do {
     transferClipboardText(board, request: ["content": ["text": value], "version": String(board.changeCount)],
       allowed: { true }, commit: commit)
   }
+  func readBoard(allowed: () -> Bool = { true }) -> [String: String] {
+    transferClipboardText(board, request: ["version": String(board.changeCount), "selection": false],
+      allowed: allowed, commit: { preconditionFailure("unexpected write") })
+  }
   let sample = "sample 中文\n🎉"
   let version = write(sample)["version"]
   precondition(version == String(board.changeCount))
   precondition(board.string(forType: .string) == sample)
   let request: [String: Any] = ["version": String(board.changeCount), "selection": false]
-  precondition(transferClipboardText(board, request: request, allowed: { true }, commit: { false })["text"] == sample)
+  precondition(readBoard()["text"] == sample)
   precondition(write("cancelled", commit: { false })["error"] == "DESKTOP_CLIPBOARD_UNAVAILABLE")
   precondition(write("stale", commit: {
     board.clearContents()
@@ -691,9 +695,24 @@ do {
   precondition(transferClipboardText(board, request: request, allowed: { true }, commit: { false })["error"] == "DESKTOP_CLIPBOARD_CHANGED")
   precondition(transferClipboardText(board, request: request, allowed: { false }, commit: { true })["error"] == "DESKTOP_CLIPBOARD_UNAVAILABLE")
   board.clearContents()
-  board.setString("fixture", forType: .string)
+  precondition(readBoard()["error"] == "CLIPBOARD_EMPTY")
+  var checks = 0
+  precondition(readBoard(allowed: {
+    checks += 1
+    return checks == 1
+  })["error"] == "DESKTOP_CLIPBOARD_UNAVAILABLE")
+  checks = 0
+  precondition(readBoard(allowed: {
+    checks += 1
+    if checks == 2 { board.clearContents() }
+    return true
+  })["error"] == "DESKTOP_CLIPBOARD_CHANGED")
+  precondition(write("fixture")["version"] == String(board.changeCount))
+  precondition(readBoard()["text"] == "fixture")
   board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-  let concealed: [String: Any] = ["version": String(board.changeCount), "selection": false]
-  precondition(transferClipboardText(board, request: concealed, allowed: { true }, commit: { false })["error"] == "CLIPBOARD_UNSUPPORTED")
+  precondition(readBoard()["error"] == "CLIPBOARD_UNSUPPORTED")
+  board.clearContents()
+  precondition(board.setString("", forType: .string))
+  precondition(readBoard()["error"] == "CLIPBOARD_UNSUPPORTED")
 }
 print("native clipboard passed")

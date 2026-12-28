@@ -62,6 +62,16 @@ async function fixture(control = true, supported = true, platform: 'win32' | 'da
 }
 
 describe('Mac standby clipboard', () => {
+  it('preserves empty, unsupported and unavailable snapshots for the sync engine', async () => {
+    const h = await fixture(true, true, 'darwin');
+    await h.sync();
+    for (const error of ['CLIPBOARD_EMPTY', 'CLIPBOARD_UNSUPPORTED', 'DESKTOP_CLIPBOARD_UNAVAILABLE']) {
+      h.transfer.mockResolvedValueOnce(JSON.stringify({ error }));
+      await expect(h.content('copy', { sync: true, inline: true, version: '42' })).rejects.toThrow(error);
+    }
+    expect(h.input).not.toHaveBeenCalled();
+  });
+
   it('syncs without keystrokes and pastes once after a verified manual write', async () => {
     const h = await fixture(true, true, 'darwin');
     expect(h.caps).toMatchObject({ clipboardContent: true, clipboardText: true });
