@@ -703,12 +703,43 @@ const LATEX_COMMAND_RENDERERS: Record<string, LatexCommandRenderer> = {
   bmod: { arity: 0, skip: 0, render: () => 'mod' },
 };
 
+function isAlreadyWrappedAtom(text: string): boolean {
+  const t = text.trim();
+  if (t.length < 2) return false;
+  if (t.startsWith('|') && t.endsWith('|')) {
+    return t.indexOf('|', 1) === t.length - 1;
+  }
+  const open = t[0];
+  const close = open === '(' ? ')' : open === '[' ? ']' : null;
+  if (!close || t[t.length - 1] !== close) return false;
+  const stack: string[] = [];
+  for (let i = 0; i < t.length; i += 1) {
+    const ch = t[i];
+    if (ch === '(' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === ')' || ch === ']') {
+      const expected = ch === ')' ? '(' : '[';
+      if (stack[stack.length - 1] !== expected) return false;
+      stack.pop();
+      if (stack.length === 0) return i === t.length - 1;
+    }
+  }
+  return false;
+}
+
+function groupLatexScriptBase(base: string): string {
+  if (Array.from(base).length <= 1) return base;
+  if (LATEX_FUNCTION_NAMES.has(base)) return base;
+  if (isAlreadyWrappedAtom(base)) return base;
+  return `(${base})`;
+}
+
 function latexScriptAbove(base: string, script: string): string {
-  return `${base}${Array.from(script).length === 1 ? `^${script}` : `^(${script})`}`;
+  return `${groupLatexScriptBase(base)}${Array.from(script).length === 1 ? `^${script}` : `^(${script})`}`;
 }
 
 function latexScriptBelow(base: string, script: string): string {
-  return `${base}${Array.from(script).length === 1 ? `_${script}` : `_(${script})`}`;
+  return `${groupLatexScriptBase(base)}${Array.from(script).length === 1 ? `_${script}` : `_(${script})`}`;
 }
 
 function isLatexRelationFollower(source: string, at: number): boolean {
@@ -870,7 +901,7 @@ function replaceLatexStructures(source: string, depth: number): string {
       for (let index = 0; index < renderer.arity; index += 1) {
         const arg = readArg(cursor, nesting);
         if (!arg) break;
-        if (!scanOnly) args.push(flattenLatex(replaceLatexStructures(arg.text, nesting + 1), true));
+        if (!scanOnly) args.push(flattenLatex(replaceLatexStructures(arg.text.trim(), nesting + 1), true, false));
         cursor = arg.end;
       }
       if (scanOnly) return remember({ text: source.slice(start, cursor), end: cursor });
@@ -967,30 +998,6 @@ const LOWERCASE_GREEK_RE = /^[\u03b1-\u03c9\u03d1\u03d5\u03f1\u03f5]+$/;
 const LATEX_IGNORE_MODIFIERS = new Set(['left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'biggl', 'biggr', 'Biggl', 'Biggr']);
 const LATEX_UPRIGHT_WRAPPERS = new Set(['text', 'mathrm', 'mathbf', 'mathsf', 'mathtt', 'operatorname', 'textbf']);
 const LATEX_SPACE_COMMANDS = new Set([',', ';', ':', ' ', 'quad', 'qquad']);
-
-function isAlreadyWrappedAtom(text: string): boolean {
-  const t = text.trim();
-  if (t.length < 2) return false;
-  if (t.startsWith('|') && t.endsWith('|')) {
-    return t.indexOf('|', 1) === t.length - 1;
-  }
-  const open = t[0];
-  const close = open === '(' ? ')' : open === '[' ? ']' : null;
-  if (!close || t[t.length - 1] !== close) return false;
-  const stack: string[] = [];
-  for (let i = 0; i < t.length; i += 1) {
-    const ch = t[i];
-    if (ch === '(' || ch === '[') {
-      stack.push(ch);
-    } else if (ch === ')' || ch === ']') {
-      const expected = ch === ')' ? '(' : '[';
-      if (stack[stack.length - 1] !== expected) return false;
-      stack.pop();
-      if (stack.length === 0) return i === t.length - 1;
-    }
-  }
-  return false;
-}
 
 function segmentsPlainText(segments: readonly InlineMathSegment[]): string {
   return segments.map((s) => s.text).join('');
@@ -1200,7 +1207,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         for (let index = 0; index < renderer.arity; index += 1) {
           const arg = readArg(cursor, depth);
           if (!arg) break;
-          args.push(flattenedArgText(tokenizeInlineMathRange(arg.text, upright, depth + 1)));
+          args.push(flattenedArgText(tokenizeInlineMathRange(arg.text.trim(), upright, depth + 1)));
           cursor = arg.end;
         }
         if (args.length > 0 || renderer.arity === 0) {
@@ -1417,7 +1424,7 @@ export function tokenizeInlineMath(latex: string): InlineMathSegment[] {
   return segments;
 }
 
-function flattenLatex(latex: string, keepEscaped = false): string {
+function flattenLatex(latex: string, keepEscaped = false, trimEdges = true): string {
   let s = latex;
 
   s = s.replace(/\\(?:left|right|[bB]igg?[lr]?(?![a-zA-Z])|displaystyle|textstyle|scriptstyle|scriptscriptstyle|limits|nolimits|nonumber|notag)\s*/g, '');
@@ -1464,7 +1471,8 @@ function flattenLatex(latex: string, keepEscaped = false): string {
 
   s = stripLatexGrouping(s, keepEscaped);
 
-  return s.replace(/[ \t]+/g, ' ').trim();
+  const collapsed = s.replace(/[ \t]+/g, ' ');
+  return trimEdges ? collapsed.trim() : collapsed;
 }
 
 function stripLatexGrouping(text: string, keepEscaped = false): string {

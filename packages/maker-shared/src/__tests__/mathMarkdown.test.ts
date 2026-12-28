@@ -767,6 +767,26 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ['overset 的复合基线要括起来', '\\overset{2}{x+y}', '(x+y)^2', '(x+y)²'],
+    ['underset 的复合基线要括起来', '\\underset{i}{a+b}', '(a+b)_i', '(a+b)ᵢ'],
+    ['已经括起来的基线不再套一层', '\\overset{2}{(x+y)}', '(x+y)^2', '(x+y)²'],
+    ['单字符基线不括', '\\overset{2}{x}', 'x^2', 'x²'],
+    ['函数名基线不括', '\\underset{n}{\\lim}', 'lim_n', 'limₙ'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['textcolor 参数里的文字空格不被吃掉', '\\textcolor{red}{\\text{if }}x>0', 'if x>0', 'if x>0'],
+    ['textcolor 参数里的显式空格不被吃掉', '\\textcolor{red}{a\\,}b', 'a b', 'a b'],
+    ['textcolor 参数边上的普通空白仍然被掐掉', '\\textcolor{red}{ x }y', 'xy', 'xy'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
   it('畸形输入不会把分享预览卡住', () => {
     const malformed = `${'\\boxed'.repeat(24)}{x}`;
     expect(latexToUnicodeApproximation(malformed)).toContain('x');
