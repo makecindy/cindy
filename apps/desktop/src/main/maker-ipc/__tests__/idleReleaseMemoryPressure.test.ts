@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostMemorySampler, type HostMemoryReader, type HostMemorySnapshot } from '../../remote-agent/host/idleReclaimPolicy';
 import { createClaudeIdleReleaseWatcher, createIdleReleaseMemoryPressure, type IdleClaudeSession } from '../claudeIdleReleaseWatcher';
 
-const probe = vi.hoisted(() => ({ execFile: vi.fn(), codeSpace: vi.fn() }));
+const probe = vi.hoisted(() => ({
+  execFile: vi.fn(), codeSpace: vi.fn(), retainedHeap: vi.fn((): number | undefined => undefined),
+}));
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual, execFile: probe.execFile, default: { ...actual, execFile: probe.execFile } };
@@ -13,6 +15,7 @@ vi.mock('../../process-monitor/v8-code-space.js', () => ({
   V8_CODE_RANGE_LIMIT_BYTES: 256 * 2 ** 20,
   readV8CodeSpace: probe.codeSpace,
 }));
+vi.mock('../../process-monitor/v8-retained-heap.js', () => ({ readV8RetainedHeapBytes: probe.retainedHeap }));
 
 const low = { totalBytes: 8 * 2 ** 30, availableBytes: 512 * 2 ** 20 };
 const recovered = { ...low, availableBytes: 4 * 2 ** 30 };
@@ -245,6 +248,7 @@ describe('default macOS sampling failure', () => {
       used_heap_size: heap * heapLimit, heap_size_limit: heapLimit,
     }) as ReturnType<typeof v8.getHeapStatistics>);
     probe.codeSpace.mockImplementation(() => ({ usedBytes: 0, committedBytes: code * codeLimit }));
+    probe.retainedHeap.mockReturnValue(undefined);
     probe.execFile.mockImplementation((file: string, ...rest: unknown[]) => {
       const done = rest.at(-1) as (error: Error | null, value?: { stdout: string }) => void;
       if (file.endsWith('sysctl')) return done(null, { stdout: '1' });
@@ -274,6 +278,27 @@ describe('default macOS sampling failure', () => {
       v8HeapUsedBytes: heap * heapLimit, v8HeapLimitBytes: heapLimit,
       v8CodeCommittedBytes: code * codeLimit, v8CodeLimitBytes: codeLimit,
     });
+  });
+
+  it.each([
+    ['claude-code', 'ample'], ['codex', 'ample'], ['acp', 'ample'], ['codex', 'fail'], ['acp', 'fail'],
+  ] as const)('keeps idle %s runtimes when uncollected garbage fills the heap and vm_stat is %s', async (kind, mode) => {
+    vmStat = mode;
+    heap = 0.6;
+    probe.retainedHeap.mockReturnValue(0.27 * heapLimit);
+    const f = fixture(unusedReader, kind, createIdleReleaseMemoryPressure(undefined, Date.now, { v8HeapOnly: kind === 'claude-code' }));
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    await f.watcher.scanNow();
+    expect(f.closes).toEqual([]);
+
+    probe.retainedHeap.mockReturnValue(0.56 * heapLimit);
+    vi.setSystemTime(360_000);
+    await f.watcher.scanNow();
+    expect(f.closes).toEqual([360_000]);
+    expect(f.released).toHaveBeenCalledWith(kind, 360_000, expect.objectContaining({
+      pressureSources: ['v8-heap'], v8HeapUsedBytes: 0.6 * heapLimit, v8HeapRetainedBytes: 0.56 * heapLimit,
+    }));
   });
 
   function idle(kind: 'codex' | 'acp' = 'codex', pressure = createIdleReleaseMemoryPressure(), count = 3) {

@@ -33,7 +33,8 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 
 | 字段 | 含义 |
 | --- | --- |
-| `main.rss`、`main.heapUsed`、`main.external`、`main.arrayBuffers` | 进程常驻集、主线程已用堆、外部内存和其中的二进制缓冲，单位 MiB |
+| `main.rss`、`main.heapUsed`、`main.external`、`main.arrayBuffers` | 进程常驻集、主线程已用堆、外部内存和其中的二进制缓冲，单位 MiB。`main.heapUsed` 包含尚未回收的垃圾，短时冲高后回落不等于泄漏 |
+| `mainHeapRetainedBytes` | 最近一次主 GC 之后主线程的已用堆字节数，接近仍被引用的对象大小。判断泄漏看这一项的走势。启动后还没有发生主 GC 时省略 |
 | `mainCodeSpaceUsedBytes`、`mainCodeSpaceCommittedBytes` | 主进程 V8 机器码空间（`code_space` 与 `code_large_object_space`）的已用与已提交字节数。不含 Worker 的用量。arm64 上机器码使用进程级 256 MiB 保留区，独立于堆上限；已提交量达到其 55% 时触发空闲会话回收，降到 40% 以下时解除 |
 | `mainV8CodeAndMetadataBytes`、`mainV8BytecodeAndMetadataBytes`、`mainV8ExternalScriptSourceBytes`、`mainV8CpuProfilerMetadataBytes` | 主进程 `v8.getHeapCodeStatistics()` 提供的聚合字节数，分别是代码及元数据、字节码及元数据、外部脚本源，以及 V8 提供时的 CPU profiler 元数据。不含 Worker 的用量。这些类别不是正则编译专属的用量，也不等于机器码空间的已提交量，彼此不要相加；V8 未提供或读数非有限非负数的字段会省略，不按 0 记录 |
 | `processPrivateKiB`、`processSharedKiB` | Electron 可提供时记录进程私有与共享内存 |
@@ -44,7 +45,7 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
-对照本地 `released idle runtime` 和远程 `gently reclaiming cold idle run` 日志时，查看 `trigger=memory-pressure` 的记录。`pressureSources` 列出决策样本中达到触发条件的所有信号，可同时包含可用内存不足（`available`）、系统告警（`system`）、压缩内存（`compressed`）、V8 堆（`v8-heap`）和机器码（`v8-code`）。单独出现 `hysteresis` 表示本次没有信号达到进入阈值，但尚未退出压力状态。样本中有读数时，日志还记录 `v8HeapUsedBytes`、`v8HeapLimitBytes`、`v8CodeCommittedBytes` 和 `v8CodeLimitBytes`。这些是回收决策使用的数值，判断回收效果还要看后续的 `memory-usage`。
+对照本地 `released idle runtime` 和远程 `gently reclaiming cold idle run` 日志时，查看 `trigger=memory-pressure` 的记录。`pressureSources` 列出决策样本中达到触发条件的所有信号，可同时包含可用内存不足（`available`）、系统告警（`system`）、压缩内存（`compressed`）、V8 堆（`v8-heap`）和机器码（`v8-code`）。单独出现 `hysteresis` 表示本次没有信号达到进入阈值，但尚未退出压力状态。`v8-heap` 按最近一次主 GC 之后的占用（`v8HeapRetainedBytes`）与堆上限之比判断，还没有发生主 GC 时才用 `v8HeapUsedBytes`：V8 允许已用堆涨到“存活量与上限的中点”附近才做主 GC，存活量不变时 `v8HeapUsedBytes` 也会反复越过进入阈值。样本中有读数时，日志还记录 `v8HeapUsedBytes`、`v8HeapRetainedBytes`、`v8HeapLimitBytes`、`v8CodeCommittedBytes` 和 `v8CodeLimitBytes`。这些是回收决策使用的数值，判断回收效果还要看后续的 `memory-usage`。
 
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
 

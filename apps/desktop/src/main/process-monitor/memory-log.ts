@@ -1,5 +1,6 @@
 import { getHeapStatistics } from 'node:v8';
 import { readV8CodeSpace, readV8HeapCodeStatistics } from './v8-code-space.js';
+import { readV8RetainedHeapBytes, startV8RetainedHeapTracking } from './v8-retained-heap.js';
 import { sampleWorkerMemory } from './worker-memory.js';
 import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 
@@ -86,6 +87,7 @@ export interface MemoryLogDeps {
 export function startMemoryLog(deps: MemoryLogDeps): () => void {
   let stopped = false;
   let busy = false;
+  startV8RetainedHeapTracking();
   const timer = setInterval(async () => {
     if (stopped || busy) return;
     markMainLoopOperation('timer:memory-log');
@@ -96,6 +98,7 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
       const heap = getHeapStatistics();
       const counters = deps.counters?.();
       const codeSpace = readV8CodeSpace();
+      const retainedHeapBytes = readV8RetainedHeapBytes();
       let codeStatistics: ReturnType<typeof readV8HeapCodeStatistics> = {};
       try {
         codeStatistics = readV8HeapCodeStatistics();
@@ -107,6 +110,7 @@ export function startMemoryLog(deps: MemoryLogDeps): () => void {
       deps.log.info(formatMemorySample(main, metrics, {
         ...counters,
         mainHeapPhysicalBytes: heap.total_physical_size,
+        ...(retainedHeapBytes !== undefined ? { mainHeapRetainedBytes: retainedHeapBytes } : {}),
         mainV8MallocBytes: heap.malloced_memory,
         mainCodeSpaceUsedBytes: codeSpace.usedBytes,
         mainCodeSpaceCommittedBytes: codeSpace.committedBytes,

@@ -5,6 +5,11 @@ import { sampleWorkerMemory, trackMemoryWorker } from '../worker-memory.js';
 
 import { createEventLoopDelayCounters, formatMemorySample, startMemoryLog } from '../memory-log.js';
 
+const retainedHeap = vi.hoisted(() => vi.fn((): number | undefined => undefined));
+vi.mock('../v8-retained-heap.js', () => ({
+  readV8RetainedHeapBytes: retainedHeap,
+  startV8RetainedHeapTracking: () => undefined,
+}));
 const v8Probe = vi.hoisted(() => ({
   getHeapStatistics: null as null | (() => unknown),
   getHeapSpaceStatistics: null as null | (() => unknown),
@@ -185,6 +190,7 @@ describe('startMemoryLog V8 heap code statistics', () => {
     ];
     let current = 0;
     const log = { info: vi.fn(), warn: vi.fn() };
+    retainedHeap.mockReturnValueOnce(undefined).mockReturnValueOnce(90_000_000);
     v8Probe.getHeapStatistics = () => ({
       total_physical_size: samples[current].heapPhysical,
       malloced_memory: samples[current].heapMalloc,
@@ -224,7 +230,9 @@ describe('startMemoryLog V8 heap code statistics', () => {
     expect(first).not.toContain('processes=');
 
     expect(second).toContain('sample main{rss=240 heapUsed=110 heapTotal=130 external=11 arrayBuffers=6}');
+    expect(first).not.toContain('mainHeapRetainedBytes=');
     expect(sampleCounter(second, 'mainHeapPhysicalBytes')).toBe(160_000_000);
+    expect(sampleCounter(second, 'mainHeapRetainedBytes')).toBe(90_000_000);
     expect(sampleCounter(second, 'mainV8MallocBytes')).toBe(1_200_000);
     expect(sampleCounter(second, 'mainCodeSpaceUsedBytes')).toBe(5 * MB);
     expect(sampleCounter(second, 'mainCodeSpaceCommittedBytes')).toBe(17 * MB);

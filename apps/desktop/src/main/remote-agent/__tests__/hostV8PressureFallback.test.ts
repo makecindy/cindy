@@ -5,7 +5,9 @@ import path from 'node:path';
 import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const probe = vi.hoisted(() => ({ execFile: vi.fn(), codeSpace: vi.fn() }));
+const probe = vi.hoisted(() => ({
+  execFile: vi.fn(), codeSpace: vi.fn(), retainedHeap: vi.fn((): number | undefined => undefined),
+}));
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual, execFile: probe.execFile, default: { ...actual, execFile: probe.execFile } };
@@ -14,6 +16,7 @@ vi.mock('../../process-monitor/v8-code-space.js', () => ({
   V8_CODE_RANGE_LIMIT_BYTES: 256 * 2 ** 20,
   readV8CodeSpace: probe.codeSpace,
 }));
+vi.mock('../../process-monitor/v8-retained-heap.js', () => ({ readV8RetainedHeapBytes: probe.retainedHeap }));
 
 import v8 from 'node:v8';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
@@ -80,6 +83,7 @@ beforeEach(() => {
   clock = 1_000;
   probe.execFile.mockReset();
   probe.codeSpace.mockReset();
+  probe.retainedHeap.mockReset();
   vi.spyOn(v8, 'getHeapStatistics').mockImplementation(() => ({
     used_heap_size: HEAP_LIMIT * 0.1,
     heap_size_limit: HEAP_LIMIT,
@@ -100,7 +104,17 @@ afterEach(() => {
 });
 
 describe('remote agent host pressure fallback when macOS system memory sampling fails', () => {
-  it('reclaims an idle remote agent run under V8 code space pressure when injected macOS sampling fails', async () => {
+  it.each([
+    { reading: 'V8 code space pressure', used: 0.1, retained: undefined, code: 0.59, sources: ['v8-code'] },
+    { reading: 'retained V8 heap pressure', used: 0.6, retained: 0.56, code: 0.1, sources: ['v8-heap'] },
+    { reading: 'a heap filled by uncollected garbage', used: 0.6, retained: 0.27, code: 0.1, sources: null },
+  ])('reclaims an idle remote agent run only for real pressure: $reading', async ({ used, retained, code, sources }) => {
+    vi.mocked(v8.getHeapStatistics).mockImplementation(() => ({
+      used_heap_size: HEAP_LIMIT * used, heap_size_limit: HEAP_LIMIT,
+    }) as ReturnType<typeof v8.getHeapStatistics>);
+    probe.retainedHeap.mockReturnValue(retained === undefined ? undefined : HEAP_LIMIT * retained);
+    const codeBytes = Math.round(CODE_LIMIT * code);
+    probe.codeSpace.mockReturnValue({ usedBytes: codeBytes, committedBytes: codeBytes });
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const started = whenStarted();
     const info = vi.fn();
@@ -155,12 +169,17 @@ describe('remote agent host pressure fallback when macOS system memory sampling 
       await vi.advanceTimersByTimeAsync(5_000);
       await settle();
       const rows = await pollRows();
+      if (!sources) {
+        expect(rows.find((row: { t?: string }) => row.t === 'closed')).toBeUndefined();
+        expect(host.limitUsage().total).toBe(1);
+        return;
+      }
       expect(rows.find((row: { t?: string }) => row.t === 'closed')).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
       await host.handle('controller-1', { op: 'close', runId: RUN_1, mode: 'close', reason: 'navigation' });
       expect(host.limitUsage().total).toBe(0);
       expect(info).toHaveBeenCalledWith('remote agent: gently reclaiming cold idle run', expect.objectContaining({
-        trigger: 'memory-pressure', pressureSources: ['v8-code'],
-        v8CodeCommittedBytes: Math.round(CODE_LIMIT * 0.59), v8CodeLimitBytes: CODE_LIMIT,
+        trigger: 'memory-pressure', pressureSources: sources,
+        v8CodeCommittedBytes: codeBytes, v8CodeLimitBytes: CODE_LIMIT,
       }));
     } finally {
       await host.dispose();

@@ -4,6 +4,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import v8 from 'node:v8';
 import { readV8CodeSpace, V8_CODE_RANGE_LIMIT_BYTES } from '../../process-monitor/v8-code-space.js';
+import { readV8RetainedHeapBytes } from '../../process-monitor/v8-retained-heap.js';
 
 const execFileAsync = promisify(execFile);
 const GIB = 1024 * 1024 * 1024;
@@ -17,6 +18,7 @@ export interface HostMemorySnapshot {
   pressureLevel?: HostMemoryPressureLevel;
   compressedBytes?: number;
   v8HeapUsedBytes?: number;
+  v8HeapRetainedBytes?: number;
   v8HeapLimitBytes?: number;
   v8CodeCommittedBytes?: number;
   v8CodeLimitBytes?: number;
@@ -187,14 +189,14 @@ export function memoryDangerThresholds(
 
 export type V8PressureSnapshot = Pick<
   HostMemorySnapshot,
-  'v8HeapUsedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
+  'v8HeapUsedBytes' | 'v8HeapRetainedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
 >;
 
 function v8PressureRatios(snapshot: V8PressureSnapshot) {
   const heapRatio = snapshot.v8HeapUsedBytes !== undefined
     && snapshot.v8HeapLimitBytes !== undefined
     && snapshot.v8HeapLimitBytes > 0
-    ? snapshot.v8HeapUsedBytes / snapshot.v8HeapLimitBytes
+    ? Math.min(snapshot.v8HeapUsedBytes, snapshot.v8HeapRetainedBytes ?? Infinity) / snapshot.v8HeapLimitBytes
     : undefined;
   const codeRatio = snapshot.v8CodeCommittedBytes !== undefined
     && snapshot.v8CodeLimitBytes !== undefined
@@ -222,10 +224,11 @@ export function pressureLogFields(
   if (enter > 0 && heapRatio !== undefined && heapRatio >= enter) pressureSources.push('v8-heap');
   if (enter > 0 && codeRatio !== undefined && codeRatio >= enter) pressureSources.push('v8-code');
   if (!pressureSources.length) pressureSources.push('hysteresis');
-  const { v8HeapUsedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = snapshot;
+  const { v8HeapUsedBytes, v8HeapRetainedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = snapshot;
   return {
     pressureSources,
     ...(heapRatio !== undefined ? { v8HeapUsedBytes, v8HeapLimitBytes } : {}),
+    ...(heapRatio !== undefined && v8HeapRetainedBytes !== undefined ? { v8HeapRetainedBytes } : {}),
     ...(codeRatio !== undefined ? { v8CodeCommittedBytes, v8CodeLimitBytes } : {}),
   };
 }
@@ -249,8 +252,10 @@ export function readProcessV8HeapSnapshot(): V8PressureSnapshot | null {
   if (!Number.isFinite(stats.used_heap_size) || !Number.isFinite(stats.heap_size_limit) || stats.heap_size_limit <= 0) {
     return null;
   }
+  const retainedBytes = readV8RetainedHeapBytes();
   return {
     v8HeapUsedBytes: stats.used_heap_size,
+    ...(retainedBytes !== undefined ? { v8HeapRetainedBytes: retainedBytes } : {}),
     v8HeapLimitBytes: stats.heap_size_limit,
     ...(V8_CODE_RANGE_LIMIT_BYTES !== undefined
       ? { v8CodeCommittedBytes: readV8CodeSpace().committedBytes, v8CodeLimitBytes: V8_CODE_RANGE_LIMIT_BYTES }
@@ -306,7 +311,7 @@ export function evaluateMemoryPressure(
 
 export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | undefined): HostMemorySnapshot | null {
   if (!sample) return null;
-  const { totalBytes, availableBytes, pressureLevel, compressedBytes, v8HeapUsedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = sample;
+  const { totalBytes, availableBytes, pressureLevel, compressedBytes, v8HeapUsedBytes, v8HeapRetainedBytes, v8HeapLimitBytes, v8CodeCommittedBytes, v8CodeLimitBytes } = sample;
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (!Number.isFinite(availableBytes) || availableBytes < 0 || availableBytes > totalBytes) return null;
   const validPressure = pressureLevel === 'normal' || pressureLevel === 'warn' || pressureLevel === 'critical'
@@ -324,7 +329,13 @@ export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | unde
     && Number.isFinite(v8HeapLimitBytes)
     && v8HeapUsedBytes >= 0
     && v8HeapLimitBytes > 0
-    ? { v8HeapUsedBytes, v8HeapLimitBytes }
+    ? {
+        v8HeapUsedBytes,
+        v8HeapLimitBytes,
+        ...(v8HeapRetainedBytes !== undefined && Number.isFinite(v8HeapRetainedBytes) && v8HeapRetainedBytes >= 0
+          ? { v8HeapRetainedBytes }
+          : {}),
+      }
     : undefined;
   const validV8Code = v8CodeCommittedBytes !== undefined
     && v8CodeLimitBytes !== undefined
