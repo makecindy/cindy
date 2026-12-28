@@ -27293,7 +27293,8 @@
       "starting": "Iniciando…",
       "cancel": "Cancelar",
       "failed": "Falha ao criar meta",
-      "busy": "Outra criação já está em andamento. Tente novamente em instantes."
+      "busy": "Outra criação já está em andamento. Tente novamente em instantes.",
+      "attachmentsNotIncluded": "Anexos, imagens e comentários de página na caixa de entrada não são incluídos na meta e permanecerão na caixa de entrada."
     },
     "usageLimitedUntil": "retoma {{time}}",
     "capacityRetryAt": "Nova tentativa às {{time}}",

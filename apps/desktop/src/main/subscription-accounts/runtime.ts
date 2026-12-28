@@ -3734,6 +3734,12 @@ export async function readRemoteSubscriptionAccountHandoff(
   return remote;
 }
 
+function handoffAgentKind(agentKind: string): AgentKind | undefined {
+  if (agentKind === 'cc' || agentKind === 'claude-code') return 'claude-code';
+  if (agentKind === 'codex' || agentKind === 'pi') return agentKind;
+  return undefined;
+}
+
 export async function needsSubscriptionAccountHandoff(
   sessionId: string,
   row: RemoteTaskAccountRow,
@@ -3762,17 +3768,30 @@ export async function needsSubscriptionAccountHandoff(
   const binding = readAccountBinding(`task:${sessionId}`, provider)
     ?? readAccountBinding(`native:${row.sdkSessionId}`, provider);
   if (!binding && provider === 'openai' && !legacyCodexDefault(provider)) return false;
+  const agent = handoffAgentKind(row.agentKind);
+  const apiKeyAgent = provider === 'openai' && (agent === 'codex' || agent === 'pi') ? agent : undefined;
+  const acquireCandidate = (providerId: string) => apiKeyAgent
+    ? acquireSubscriptionAccount(providerId, row.model ?? undefined, [], false, {
+      includeApiKeys: true, agent: apiKeyAgent, resuming: false,
+    })
+    : acquireSubscriptionAccount(providerId, row.model ?? undefined, [], false, {
+      ...(agent ? { agent } : {}), resuming: false,
+    });
   if (binding && local && local.providerId !== (binding.via ?? provider)
     && accountProviderId(provider, binding.accountId) !== local.providerId) {
-    const candidate = await acquireSubscriptionAccount(local.providerId, row.model ?? undefined, [], false, { resuming: false });
+    const candidate = await acquireCandidate(local.providerId);
     candidate?.release();
     return true;
   }
   const id = binding?.accountId ?? 'default';
-  if (!id || !pool.accounts.some(a => a.id === id && a.paused)) return false;
+  const pausedBound = !!id && (pool.accounts.some(a => a.id === id && a.paused)
+    || (!!apiKeyAgent && apiKeyPoolMember(id)?.paused === true));
+  if (!pausedBound) return false;
   const owner = accountProviderId(provider, id);
-  if ((pool.disconnected && owner === provider) || providerAccounts(provider, pool.accounts, owner).length < 2) return false;
-  const candidate = await acquireSubscriptionAccount(owner, row.model ?? undefined, [], false, { resuming: false });
+  const memberCount = providerAccounts(provider, pool.accounts, owner).length
+    + (apiKeyAgent ? apiKeyPoolMembers(owner).length : 0);
+  if ((pool.disconnected && owner === provider) || memberCount < 2) return false;
+  const candidate = await acquireCandidate(owner);
   candidate?.release();
   return true;
 }

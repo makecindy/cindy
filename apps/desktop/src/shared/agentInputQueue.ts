@@ -232,12 +232,20 @@ export interface QuietTurnArchiveInput {
   priorArchivedAt?: number | null;
 }
 
+export type OrcaPeerMessageKind = 'request' | 'notice' | 'reply' | 'correction';
+
 export interface OrcaPeerDelivery {
   peerRole: 'peer';
   steerState?: 'uncertain';
   steerMessageUuid?: string;
   steerSessionInstanceId?: string;
   steerTurnGeneration?: number;
+  messageKind?: OrcaPeerMessageKind;
+  expectsReply?: boolean;
+  replyToMessageId?: string;
+  correctsMessageId?: string;
+  assignmentId?: string;
+  linkEpoch?: number;
 }
 
 export function isOrcaPeerDeliveryItem(
@@ -265,9 +273,16 @@ export function stripUncertainPeerSteerState(item: AgentInputQueuedMessage): Age
   ) {
     return item;
   }
+  const {
+    steerState: _steerState,
+    steerMessageUuid: _steerMessageUuid,
+    steerSessionInstanceId: _steerSessionInstanceId,
+    steerTurnGeneration: _steerTurnGeneration,
+    ...rest
+  } = peer;
   return {
     ...item,
-    orcaPeerDelivery: { peerRole: 'peer' },
+    orcaPeerDelivery: { ...rest, peerRole: 'peer' },
   };
 }
 
