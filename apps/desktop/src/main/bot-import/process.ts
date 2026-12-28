@@ -65,7 +65,7 @@ export function runImportedProcess(input: {
   });
 }
 
-const CREDENTIAL_SETTING_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|PASS_PHRASE|AUTH|CREDENTIAL|COOKIE|PRIVATE|SIGNING)|(?:^|_)(?:WEBHOOK_URL|DSN|PAT|PIN|OTP|TOTP|PASSCODE|JWT|BEARER|CERT|CERTIFICATE|PEM|SALT|MNEMONIC|SEED|RECOVERY)$|^CODE$|^(?:command_(?:literal|argument|input)|content_retry)_/i;
+const CREDENTIAL_SETTING_NAME = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|PASS_PHRASE|AUTH|CREDENTIAL|COOKIE|PRIVATE|SIGNING)|(?:^|_)(?:PASS|PWD|CRED|CREDS|PSK|HMAC|SIGNATURE|ACCESS_ID|SESSION_ID|WEBHOOK_URL|DSN|PAT|PIN|OTP|TOTP|PASSCODE|JWT|BEARER|CERT|CERTIFICATE|PEM|SALT|MNEMONIC|SEED|RECOVERY)(?:_|$)|^CODE$|^(?:command_(?:literal|argument|input)|content_retry)_/i;
 
 const KNOWN_SECRET_VALUE = /^(?:sk-(?:proj-|ant-|or-|live-|test-|svcacct-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA|AIDA|AROA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{16,}|pk_live_[A-Za-z0-9]{16,}|rk_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=_-]{16,}|SG\.[A-Za-z0-9_-]{16,}|dop_v1_[a-f0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|\d{6,15}:[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,})$|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 
@@ -118,19 +118,28 @@ function hasConnectionCredentials(value: string): boolean {
   return CONNECTION_PASSWORD_PARAM.test(value);
 }
 
+function isReadableIdentifier(value: string): boolean {
+  if (!/^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)+$/.test(value)) return false;
+  return value.split(/[._-]/).every(part =>
+    /^(?:[A-Z][a-z]{1,20}|[a-z]{2,20}|[A-Z]{2,6}|v?\d{1,3})$/.test(part),
+  );
+}
+
 function isHighEntropySecret(value: string): boolean {
   if (value.length < 20 || value.length > 4096 || /\s/.test(value)) return false;
   if (/^[0-9a-f]{32,}$/i.test(value)) return shannonEntropy(value) >= 3.0;
   if (!/^[A-Za-z0-9._~+/=-]+$/.test(value)) return false;
   if (/^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])/.test(value) && value.includes('/')) return false;
-  let classes = 0;
-  if (/[a-z]/.test(value)) classes++;
-  if (/[A-Z]/.test(value)) classes++;
-  if (/\d/.test(value)) classes++;
-  if (/[._~+/=-]/.test(value)) classes++;
+  if (isReadableIdentifier(value)) return false;
+  const hasLower = /[a-z]/.test(value);
+  const hasUpper = /[A-Z]/.test(value);
+  const hasDigit = /\d/.test(value);
+  const hasBase64Symbol = /[+/=]/.test(value);
+  const hasOtherSymbol = /[._~-]/.test(value);
+  const classes = Number(hasLower) + Number(hasUpper) + Number(hasDigit) + Number(hasBase64Symbol || hasOtherSymbol);
   const entropy = shannonEntropy(value);
-  if (classes >= 3 && entropy >= 3.5) return true;
-  return value.length >= 24 && /[a-zA-Z]/.test(value) && /\d/.test(value) && entropy >= 3.5;
+  if (classes >= 3 && (hasDigit || hasBase64Symbol) && entropy >= 3.5) return true;
+  return value.length >= 24 && (hasLower || hasUpper) && hasDigit && entropy >= 3.5;
 }
 
 function isSecretLikeValue(value: string): boolean {

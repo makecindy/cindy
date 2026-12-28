@@ -309,3 +309,60 @@ it('still masks credential-named short values and secret-like values under ordin
     expect(output, `chunk size ${size}`).toBe(expected);
   }
 });
+
+it('masks password and credential aliases before scalar exemptions without affecting pass-containing ordinary settings', () => {
+  const credentialAliases = {
+    DB_PASS: '123456',
+    DB_PWD: 'local',
+    PASS: 'false',
+    PWD: 'off',
+    DB_CRED: 'auto',
+    VPN_PSK: 'none',
+    API_ACCESS_ID: '300',
+    SESSION_ID: '42',
+    WEBHOOK_SIGNATURE: 'strict',
+  };
+  for (const [name, value] of Object.entries(credentialAliases)) {
+    const items = [{ view: { id: `env-${name}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(`secret=${value}`, masks)).not.toContain(value);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(`secret=${value}`, true)).not.toContain(value);
+    }
+  }
+  const safeLookalikes = { BYPASS_PROXY: 'false', COMPASS_MODE: 'auto', PASSTHROUGH_ENABLED: 'true' };
+  const safeItems = Object.entries(safeLookalikes).map(([name, value], index) => ({
+    view: { id: `safe-${index}`, name, category: 'connections' as const, selected: false },
+    env: { [name]: value },
+  }));
+  const text = 'false auto true';
+  expect(redactEnvironmentValues(text, safeLookalikes)).toBe(text);
+  expect(redactEnvironmentValues(text, previewImportRedactions(safeItems))).toBe(text);
+});
+
+it('preserves readable public identifiers while still masking real secrets under public setting names', () => {
+  const readableIdentifiers = [
+    { name: 'FEISHU_BOT_NAME', value: 'My-Personal-Assistant' },
+    { name: 'FEISHU_BOT_NAME', value: 'My-Personal-Assistant-2' },
+    { name: 'FEISHU_BOT_NAME', value: 'GitHub-Issue-Triage-Bot' },
+    { name: 'TERMINAL_SSH_USER', value: 'My-Personal-User-Name' },
+  ];
+  for (const { name, value } of readableIdentifiers) {
+    const items = [{ view: { id: `id-${value}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    const sentence = `You are ${value}.`;
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(sentence, masks)).toBe(sentence);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(sentence, true)).toBe(sentence);
+    }
+  }
+  const secretBotValues = [
+    ['sk', 'ant', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
+    'k9Xm2Qp7Lw4Vn8Zr1Yt5aB3c',
+    'AbCdEfGhIjKl+MnOpQrStUv==',
+    'postgres://alice:s3cr3tpass@db.example.invalid:5432/app',
+  ];
+  for (const secret of secretBotValues) {
+    expect(redactEnvironmentValues(`bot=${secret}`, { FEISHU_BOT_NAME: secret })).toBe('bot=[FEISHU_BOT_NAME]');
+  }
+});

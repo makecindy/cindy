@@ -527,6 +527,9 @@ it('keeps ordinary imported env values readable in run_command output while mask
     HERMES_HUMAN_DELAY_MODE: 'off',
     TERMINAL_LIFETIME_SECONDS: '300',
     CAMOFOX_ADOPT_EXISTING_TAB: 'false',
+    FEISHU_BOT_NAME: 'My-Personal-Assistant',
+    DB_PASS: '123456',
+    DB_PWD: '987654',
     OPENAI_API_KEY: ['sk', 'proj', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
     CUSTOM_SETTING: 'xK9mP2vQ7nR4wL8zT5yB1cD6',
   };
@@ -545,11 +548,13 @@ it('keeps ordinary imported env values readable in run_command output while mask
   try {
     const result = await client.callTool({
       name: 'run_command',
-      arguments: { command: 'printf "local agent off 300 false %s %s" "$OPENAI_API_KEY" "$CUSTOM_SETTING"' },
+      arguments: { command: 'printf "local agent off 300 false My-Personal-Assistant %s %s %s %s" "$DB_PASS" "$DB_PWD" "$OPENAI_API_KEY" "$CUSTOM_SETTING"' },
     });
     expect(result.isError).toBe(false);
     const text = (result.content as Array<{ text: string }>)[0]!.text;
-    expect(text).toContain('local agent off 300 false');
+    expect(text).toContain('local agent off 300 false My-Personal-Assistant');
+    expect(text).not.toContain(env.DB_PASS);
+    expect(text).not.toContain(env.DB_PWD);
     expect(text).not.toContain(env.OPENAI_API_KEY);
     expect(text).not.toContain(env.CUSTOM_SETTING);
   } finally {
