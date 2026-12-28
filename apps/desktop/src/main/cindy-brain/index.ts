@@ -222,7 +222,7 @@ import {
 import { capturePluginInteraction, createCardReplyOwnership, currentPendingSnapshot, currentPluginMedia, localCardActionReply, recordCurrentViewActivation, confirmPluginInteraction, pingPluginLogic, currentPluginInteractionGuard, runImmediatePluginInteraction, dispatchPluginPipe, isCurrentPluginInteraction, requireCurrentPluginInteraction, runPluginInteraction } from './pluginInteractionCommandsCore.js';
 import { createPluginWindowReplies, resolvePluginWindowReply } from './pluginWindowRepliesCore.js';
 import { captureLibraryRelocationReceipt, confirmLibraryDelete, captureLibrarySelection, finishLibraryRelocation, legacyLibraryReattachSelection, refreshPluginLibraryGrant, withCapturedLibraryLock, type LibraryGrantWriter } from './pluginLibraryCommandsCore.js';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import { onAppSessionInvalidated } from '../appSessionState.js';
 import { GHOST_FORM_TIMEOUT_MS } from '../../shared/ghostForm.js';
 import { GHOST_CONFIRM_TIMEOUT_MS } from '../../shared/ghost.js';
@@ -693,7 +693,7 @@ import { GhostSavedCredentialManager } from './ghostSavedCredentials.js';
 import { isReusableSavedSecret } from '../../shared/pluginAccountReuse.js';
 import { listReusableAccounts } from './listReusableAccounts.js';
 import { withGhostOauthMutationLock } from './ghostOauthMutationLock.js';
-import { ghostOauthReconnectHintsFor } from './ghostOauthReconnectHints.js';
+import { ghostOauthReconnectHintsFor, withoutReconnectSuggestions } from './ghostOauthReconnectHints.js';
 import { createGhostOauthOwnerReconciliationGate } from './ghostOauthOwnerReconciliation.js';
 import { cancelActiveGhostOauthFlow } from './ghostOauthFlow.js';
 import { mapGhostOauthConnectError } from './ghostOauthSetupError.js';
@@ -1605,6 +1605,11 @@ function withGhostRestartState(ghost: InstalledGhost): DesktopInstalledGhost {
   return pluginRetirement.hasFailed(installedGhostStoragePart(ghost))
     ? { ...ghost, restartRequired: true }
     : ghost;
+}
+
+function ghostListReply(event: IpcMainEvent, result: { ghosts: InstalledGhost[] }): { ghosts: InstalledGhost[] } {
+  return { ghosts: isTrustedAppRendererEvent(event)
+    ? result.ghosts.map(withGhostRestartState) : withoutReconnectSuggestions(result.ghosts) };
 }
 
 function projectGhostForRenderer(
@@ -11162,10 +11167,7 @@ export function registerGhostIpc(
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
   ipcMain.on('ghosts:list', (event) => {
-    const result = displayList();
-    event.returnValue = isTrustedAppRendererEvent(event)
-      ? { ghosts: result.ghosts.map(withGhostRestartState) }
-      : result;
+    event.returnValue = ghostListReply(event, displayList());
   });
   ipcMain.handle(GHOST_COMPOSER_LIST_CHANNEL, withGhostComposerHostRead(createGhostComposerListHandler({
     list: availableGhosts,
@@ -12545,10 +12547,11 @@ function broadcastGhostsChanged(
   invalidateAgentSkillListCache();
   const rosterChanged = !opts?.projectionOnly;
   const withRestartState = visible.map(withGhostRestartState);
-  if (withRestartState.some(ghost => ghost.restartRequired)) {
+  if (withRestartState.some(ghost => ghost.restartRequired || ghost.oauthReauthorizationSuggested)) {
+    const forGuests = withoutReconnectSuggestions(visible);
     for (const window of BrowserWindow.getAllWindows()) {
       if (window.isDestroyed()) continue;
-      const ghosts = isTrustedAppRendererWindow(window) ? withRestartState : visible;
+      const ghosts = isTrustedAppRendererWindow(window) ? withRestartState : forGuests;
       sendGhostWindowPush(window, 'ghosts:changed', { ghosts, rosterChanged });
     }
   } else {

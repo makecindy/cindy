@@ -17,14 +17,15 @@ export function provideGhostReconnectLookup(lookup: ReconnectLookup): () => void
 export function projectGhostRoster(ghosts: InstalledGhost[]): InstalledGhost[] {
   if (!ghosts.length) return ghosts;
   const activity = readGhostActivityTimestampsById(ghosts);
-  let lookup = reconnectLookup;
+  const lookup = reconnectLookup;
+  let warned = false;
   return ghosts.map(ghost => {
     const timestamps = activity.get(installedGhostStoragePart(ghost));
     let oauthReauthorizationSuggested: ReturnType<ReconnectLookup>;
     try { oauthReauthorizationSuggested = lookup?.(ghost); }
     catch {
-      lookup = null;
-      log.warn('plugin reconnect suggestions omitted', { code: 'RECONNECT_HINT_UNREADABLE' });
+      if (!warned) log.warn('plugin reconnect suggestions omitted', { code: 'RECONNECT_HINT_UNREADABLE' });
+      warned = true;
     }
     return timestamps || oauthReauthorizationSuggested
       ? { ...ghost, ...timestamps, ...(oauthReauthorizationSuggested ? { oauthReauthorizationSuggested } : {}) } : ghost;

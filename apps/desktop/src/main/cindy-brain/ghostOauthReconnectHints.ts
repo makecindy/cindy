@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import type { InstalledGhost } from '../../shared/ghost.js';
+
 export interface GhostOauthReconnectHints {
   isEmpty(): boolean;
   matches(accountKey: string, readCredential: () => string | null): boolean;
@@ -44,6 +46,14 @@ export function ghostOauthReconnectHintsFor(ownerDirectory: string): GhostOauthR
     hintsByOwnerDirectory.set(ownerDirectory, hints);
   }
   return hints;
+}
+
+export function withoutReconnectSuggestions(ghosts: InstalledGhost[]): InstalledGhost[] {
+  return ghosts.map(ghost => {
+    if (!ghost.oauthReauthorizationSuggested) return ghost;
+    const { oauthReauthorizationSuggested: _suggestion, ...rest } = ghost;
+    return rest;
+  });
 }
 
 export function formatOauthReconnectSuggestion(reused: boolean): string {

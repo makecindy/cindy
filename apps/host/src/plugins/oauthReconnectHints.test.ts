@@ -153,9 +153,12 @@ test('a closed runtime cannot add a late suggestion after its successor refreshe
   assert.equal(second.suggested(), false);
 });
 
-test('the plugin list stays available when suggestions cannot be read', t => {
-  const release = provideGhostReconnectLookup(() => { throw new Error('unreadable'); });
+test('one unreadable plugin keeps the list and the suggestions of other plugins', t => {
+  const release = provideGhostReconnectLookup(ghost => {
+    if (ghost.manifest.id === 'target') throw new Error('unreadable');
+    return {};
+  });
   t.after(release);
   const ghosts = [{ manifest: { id: 'target' } }, { manifest: { id: 'other' } }] as unknown as InstalledGhost[];
-  assert.deepEqual(projectGhostRoster(ghosts), ghosts);
+  assert.deepEqual(projectGhostRoster(ghosts), [ghosts[0], { ...ghosts[1], oauthReauthorizationSuggested: {} }]);
 });

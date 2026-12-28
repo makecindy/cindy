@@ -158,9 +158,10 @@ describe('a server suggestion to reconnect a Jira account', () => {
   it('ends when the account reconnects without a new credential', async () => {
     const h = setup();
     await h.token();
-    h.onAccountConnected.mockImplementation(() => { expect(h.suggestion()).toBeUndefined(); });
+    const seen: unknown[] = [];
+    h.onAccountConnected.mockImplementation(() => { seen.push(h.suggestion()); });
     await expect(h.connect()).resolves.toMatchObject({ ok: true, account: { id: 'one' } });
-    expect(h.onAccountConnected).toHaveBeenCalledOnce();
+    expect(seen).toEqual([undefined]);
     expect(h.data.get(`${SOURCE}/${KEY}-rt-one`)).toBe('fixture-refresh-one');
     expect(h.suggestion()).toBeUndefined();
   });
@@ -171,10 +172,12 @@ describe('a server suggestion to reconnect a Jira account', () => {
     replaced.data.set(`${SOURCE}/${KEY}-rt-one`, 'fixture-refresh-rotated');
     expect(replaced.suggestion()).toBeUndefined();
 
-    const disconnected = setup();
+    const hints = ghostOauthReconnectHintsFor(nextOwner());
+    const disconnected = setup({ hints: () => hints });
     await disconnected.token();
+    expect(hints.isEmpty()).toBe(false);
     expect(disconnected.manager.disconnectAccount(SOURCE, KEY, 'one')).toBe(true);
-    expect(disconnected.suggestion()).toBeUndefined();
+    expect(hints.isEmpty()).toBe(true);
   });
 
   it.each([
@@ -245,6 +248,29 @@ describe('a reconnect suggestion that arrives late', () => {
     release.open();
     await expect(pending).resolves.not.toHaveProperty('reauthorizationSuggested');
     expect(h.suggestion()).toBeUndefined();
+  });
+
+  it.each(['the plugin declaration changes', 'the account expires', 'the account is removed'])('is ignored when %s while it waits for the lock', async change => {
+    const waiting = gate();
+    const release = gate();
+    const hints = ghostOauthReconnectHintsFor(nextOwner());
+    let current = true;
+    const h = lateFailure({
+      isConnectTargetCurrent: () => current,
+      withMutationLock: async (_id, task) => { waiting.open(); await release.opened; return task(); },
+    }, () => hints);
+    h.answer.open();
+    const pending = h.token();
+    await waiting.opened;
+    if (change === 'the plugin declaration changes') current = false;
+    else {
+      const accounts = change === 'the account is removed' ? [row('two')] : [{ ...row('one'), status: 'expired' }, row('two')];
+      h.data.set(`${SOURCE}/${KEY}-accounts`, JSON.stringify({ defaultAccountId: 'one', accounts }));
+    }
+    release.open();
+    await pending;
+    expect(hints.isEmpty()).toBe(true);
+    expect(h.onAccountStatusChanged).not.toHaveBeenCalled();
   });
 
   it('is ignored after a newer refresh already succeeded with the same credential', async () => {
