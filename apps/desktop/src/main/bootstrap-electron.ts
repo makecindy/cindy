@@ -73,6 +73,8 @@ import { registerComposerClipboardIpc } from './composerClipboardIpc.js';
 import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
+import { createHostPluginViews } from './mcp-apps/hostPluginViews.js';
+import { PLUGIN_UI_ACTIONS, PLUGIN_UI_VIEWS } from '../../../../packages/maker-shared/src/hostIpcEntries/pluginUi.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { configureHostRtcTrafficBridge } from './device-link/linkTraffic.desktop';
@@ -789,6 +791,7 @@ import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
 import {
   listRegisteredLocalAgentProcesses,
+  resolveAgentProcessRegistration,
   type RegisteredLocalAgentProcess,
 } from './process-monitor/codex-process-registry.js';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
@@ -995,6 +998,7 @@ import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerU
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
 import { configureRemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
 import { createProviderShareDesktopCutover } from './host-window-adapters/providerShareCutover.desktop.js';
+import { createProviderGroupDesktopCutover } from './provider-group/providerGroupCutover.desktop.js';
 import { listWorkerAgentLocations } from './maker-ipc/workerAgentLocations.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
@@ -1686,6 +1690,7 @@ import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
 import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
 import { displayPricingProvider } from './usage/referenceModelPricing.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
+import { readHostProviderShareReserve } from './device-link/providerShareReserveRuntime.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
 import { writeTempFile, materializeDirectSendOssAttachments } from './maker-ipc/normalizeAttachments.desktop.js';
 import { listActiveClaudeBackgroundActivitySessions } from './maker-host/claude-session-background-activity.js';
@@ -1946,6 +1951,10 @@ const providerShare = createProviderShareDesktopCutover({
   hostClientMode,
   currentOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
 });
+const providerGroup = createProviderGroupDesktopCutover({
+  hostClientMode,
+  currentOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+});
 if (hostClientMode) {
   console.log('[bootstrap-electron] client mode requested at startup');
 }
@@ -2143,6 +2152,7 @@ function installHostClientMode(): boolean {
     isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
     sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
   });
+  let pluginViews: ReturnType<typeof createHostPluginViews> | undefined;
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
@@ -2464,12 +2474,20 @@ function installHostClientMode(): boolean {
   const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
   const localAgentControls = hostLocalAgentControls(HOST_IPC_ENTRIES);
   const relayHostControls = selfHostedRelayHostControls(HOST_IPC_ENTRIES);
+  const pluginAppEntry = findHostIpcEntry(PLUGIN_UI_VIEWS)!, pluginActionEntry = findHostIpcEntry(PLUGIN_UI_ACTIONS)!;
+  pluginViews = createHostPluginViews({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    invoke: (request, document) => ipcProxy.invoke(request.action === 'plugin-action' ? pluginActionEntry : pluginAppEntry, [request], document),
+  });
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
     openGithubSignIn,
-    nativeControls: [...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
-    aliases: [HOST_PLUGIN_UI_ALIAS],
+    nativeControls: [pluginAppEntry, pluginActionEntry, ...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
+    aliases: [{ ...HOST_PLUGIN_UI_ALIAS, invoke: pluginViews.invoke },
+      { ...HOST_PLUGIN_UI_ALIAS, channel: 'maker:redeem-composer-attachment-drag', invoke: pluginViews.redeemDrag }],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -3292,6 +3310,7 @@ function installHostClientMode(): boolean {
     onPluginPush: (channel, payload, ownerStamp) => {
       if (relayHost.receive(channel, payload, ownerStamp)) return;
       if (providerShare.windows.route(channel, payload, ownerStamp)) return;
+      if (providerGroup.receivePush(channel, payload, ownerStamp)) return;
       if (isDocumentScopedImPushChannel(channel)) {
         feishuRegistrationPush.receive(channel, payload, ownerStamp);
         return;
@@ -3446,6 +3465,7 @@ function installHostClientMode(): boolean {
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
         'ghosts:ui-prompts-changed',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
+        'ghosts:assistant-message-rewritten', 'ghosts:assistant-message-pending',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
         MAKER_PUSH.BOT_GROUP_CHANGED, MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, APP_SETTINGS_CHANGED,
@@ -3469,6 +3489,7 @@ function installHostClientMode(): boolean {
         return;
       }
       if (relayPluginWindowOpen(channel, payload)) return;
+      if (pluginViews?.receive(channel, payload)) return;
       hostPluginConfirmations.handleHostPrompt(channel, payload);
     },
     onTerminalData: (payload, ownerStamp) => {
@@ -4626,7 +4647,20 @@ const resourceUsageWindowController = new ResourceUsageWindowController({
     return owner;
   },
 });
-registerResourceUsageWindowIpc({ controller: resourceUsageWindowController });
+async function monitoredSessionTitle(id: string): Promise<string | null> {
+  const row = await getSessionRowSnapshot(id);
+  if (!row || row.status === 'deleted') return null;
+  return row.title?.trim() || t('ui.untitledTask');
+}
+
+registerResourceUsageWindowIpc({
+  controller: resourceUsageWindowController,
+  navigation: {
+    registration: resolveAgentProcessRegistration,
+    available: async (id) => !!(await monitoredSessionTitle(id)),
+    openSession: (id) => openMainWindowSession(id, { focus: true }),
+  },
+});
 const viewerRelay = hostClientMode
   ? createViewerRelay(() => hostManagementIpcProxy, sender => capturePickerDocument?.(sender))
   : undefined;
@@ -4802,8 +4836,13 @@ registerAwayGuardIpc({
 registerProcessMonitorIpc({
   listLocalAgentProcesses: listLocalWindowsAgentProcesses,
   allowsSampling: (sender) => resourceUsageWindowController.allowsProcessMonitorSampling(sender),
-  resolveSessionLabel: async (sessionId) =>
-    (await getSessionRowSnapshot(sessionId))?.title ?? null,
+  resolveSessionLabel: monitoredSessionTitle,
+  isSessionBusy: (id) => {
+    const session = getMakerIfReady()?.getSession(id);
+    return isSessionInTurn(id) || isSessionTurnPendingCompletion(id) ||
+      !!session?.isTurnRunning() || (session?.listBackgroundTasks().length ?? 0) > 0 ||
+      getClaudeSessionBackgroundActivity(id);
+  },
 });
 
 registerLayoutIpc();
@@ -4812,6 +4851,7 @@ setCodexImageAuthBinding({
   acquireAuth: createCodexImageAuthAcquirer({
     resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
     getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth,
+    readRemoteReservePercent: readHostProviderShareReserve,
   }),
   hasAuth: (providerId) => codexAccountState(providerId).authenticated,
   hasPoolImageAuth: hasCreatedOpenAiImageAuth,
@@ -12446,11 +12486,11 @@ async function initializeReadyDesktop(): Promise<void> {
   setLocalPeerAppUpdateHandler(peerAppUpdateHandler);
   setPeerAppUpdateRemoteHandler(peerAppUpdateHandler);
   onQuit('remote-device-settings', registerRemoteDeviceSettings());
-  registerProviderGroupIpc({ reshare: providerGroupReshare });
+  if (!providerGroup.hostOwnsGroups) registerProviderGroupIpc({ reshare: providerGroupReshare });
   registerSubscriptionAccountsIpc();
   if (!hostClientMode) startUpgradeSplitRepair();
-  registerProviderGroupRemoteHandler({ onGroupChanged: () => providerGroupReshare.kick('group') });
-  registerProviderGroupReshare();
+  registerProviderGroupRemoteHandler(providerGroup.remoteHandlerOptions(() => providerGroupReshare.kick('group')));
+  if (!providerGroup.hostOwnsGroups) registerProviderGroupReshare();
   onQuit('file-peers', registerFilePeerIpc());
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(

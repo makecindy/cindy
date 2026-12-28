@@ -95,6 +95,11 @@
       "followAppHint": "S'applique à toute l'application avec cet ami. Suit actuellement le fond d'écran de l'application : {{name}}.",
       "companionHint": "S'applique à toute l'application avec cet ami. Choisissez Suivre l'app pour revenir au fond d'écran de l'application."
     },
+    "workerReports": {
+      "title": "Rapports des Workers",
+      "preview": "Aperçu",
+      "oneLine": "Une ligne"
+    },
     "userBubble": {
       "title": "Couleur de mes bulles",
       "presets": "Couleur",
@@ -690,7 +695,9 @@
     "cameraNeeded": "Cindy a besoin de l'appareil photo pour scanner",
     "grantCamera": "Autoriser l'appareil photo",
     "openSettings": "Ouvrir les Réglages",
-    "wrongCode": "Ce n'est pas un code de connexion Cindy"
+    "wrongCode": "Ce n'est pas un code de connexion Cindy",
+    "switchMessage": "Si vous continuez, ce téléphone passera au compte connecté sur cet ordinateur. Annulez si vous n'avez pas lancé cette opération sur votre propre ordinateur.",
+    "switchDevice": "Nom de l'ordinateur dans le lien (non vérifié) : {{name}}"
   },
   "voice": {
     "sectionTitle": "Voix",

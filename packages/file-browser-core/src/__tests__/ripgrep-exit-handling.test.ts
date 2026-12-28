@@ -157,6 +157,13 @@ describe('listAllFiles error handling', () => {
     expect(result.files).toEqual(['file1.ts', 'file2.js']);
   });
 
+  it.skipIf(process.platform === 'win32')('keeps literal backslashes distinct from POSIX path separators', async () => {
+    spawnHandler = () => createFakeChild(0, ['./docs\\report.txt', './docs/report.txt'], '\0');
+    const { listAllFiles } = await import('../listAllFiles.js');
+    const result = await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' });
+    expect(result.files).toEqual(['docs\\report.txt', 'docs/report.txt']);
+  });
+
   it('preserves newlines and split UTF-8 characters in NUL-delimited file names', async () => {
     const child = createSigtermIgnoringChild();
     spawnHandler = (_, args) => {
@@ -515,6 +522,9 @@ describe('RipgrepSearcher fatal exit handling', () => {
       ['rg 14+', `rg: ${workdir}: ${denied}\n`, {}],
       ['rg 13', `${workdir}: ${denied}\n`, {}],
       ['a trailing slash', `rg: ${workdir}/: ${denied}\n`, { workdir: `${workdir}/` }],
+      ['trailing slashes omitted by rg', `rg: ${workdir}: ${denied}\n`, { workdir: `${workdir}///` }],
+      ['internal slashes preserved', `rg: ${workdir}///src: ${denied}\n`, { workdir: `${workdir}///src//` }],
+      ['the filesystem root', `rg: /: ${denied}\n`, { workdir: '///' }],
       ['rg 14+ searching .', `rg: .: ${denied}\n`, { projectRootOnly: true }],
       ['rg 13 searching .', `.: ${denied}\n`, { projectRootOnly: true }],
       ['another error besides a skipped path', `rg: ${workdir}/data: ${denied}\nrg: unexpected failure\n`, {}],

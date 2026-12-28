@@ -459,6 +459,27 @@ export function mergeIncomingAttachments(
   return result;
 }
 
+type LocalImageMigration = { fromUrl: string; toUrl: string; ext: string; mimeType: string; size: number };
+const localImageMigrations = new Map<string, LocalImageMigration>();
+const localImageMigrationKey = (id: string, url: string) => `${id}\n${url}`;
+
+function withMigratedImageUrl(file: AttachedFile, info: LocalImageMigration): AttachedFile {
+  return {
+    ...file,
+    url: info.toUrl,
+    path: file.path === info.fromUrl ? info.toUrl : file.path,
+    ext: file.ext || info.ext,
+    mimeType: file.mimeType || info.mimeType,
+    size: file.size || info.size,
+    ...(file.annotationSourceUrl === info.fromUrl ? { annotationSourceUrl: info.toUrl } : {}),
+  };
+}
+
+export function withRecordedImageMigration(file: AttachedFile): AttachedFile {
+  const info = file.url ? localImageMigrations.get(localImageMigrationKey(file.id, file.url)) : undefined;
+  return info ? withMigratedImageUrl(file, info) : file;
+}
+
 const syncBridge = createComposerDraftSyncBridge({
   beginLocalImageAdd: (localKey, id, url, knownIds) => {
     const key = draftKey(localKey);
@@ -467,6 +488,27 @@ const syncBridge = createComposerDraftSyncBridge({
     if (!url) return { confirm: () => { add.pendingInline = false; } };
     const current = draftImageGenerations.get(key)?.get(id);
     return current?.url === url ? current : startImageGeneration(key, id, url);
+  },
+  migrateLocalImageUrl: (localKey, id, info) => {
+    flushDraft(localKey);
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (!existing) return null;
+    const index = existing.attachments.findIndex((file) => file.id === id && file.url === info.fromUrl);
+    if (index < 0) return null;
+    const { fromUrl, toUrl, ext, mimeType, size } = info;
+    const migration = { fromUrl, toUrl, ext, mimeType, size };
+    localImageMigrations.set(localImageMigrationKey(id, fromUrl), migration);
+    const migrated = withMigratedImageUrl(existing.attachments[index]!, migration);
+    localAttachmentOrder(key, info.knownIds).adds.set(id, { url: info.toUrl, pendingInline: false });
+    const generation = draftImageGenerations.get(key)?.get(id);
+    if (generation) generation.url = info.toUrl;
+    else startImageGeneration(key, id, info.toUrl);
+    const attachments = existing.attachments.map((item, idx) => (idx === index ? migrated : item));
+    storeDraft(key, { ...existing, attachments });
+    notifyDraftListeners(key, 'host-sync');
+    syncDraftUrlsToMain();
+    return migrated;
   },
   observeLocalImage: (localKey, incoming) => {
     const key = draftKey(localKey);
@@ -995,7 +1037,15 @@ export function saveDraft(
 export function captureDraftRecoveryScope(sessionId: string) {
   const token = captureDraftDiscardToken(sessionId);
   return {
+    flush: () => {
+      if (!isDraftDiscardTokenCurrent(token)) return;
+      draftFlushers.get(token.ownerScopedKey)?.();
+    },
     get: () => drafts.get(token.ownerScopedKey),
+    clearVoiceDictation: () => {
+      if (!isDraftDiscardTokenCurrent(token)) return;
+      voiceDictatedDraftKeys.delete(token.ownerScopedKey);
+    },
     save: (draft: ComposerDraft) => {
       if (!isDraftDiscardTokenCurrent(token)) return;
       saveDraftAtKey(sessionId, token.ownerScopedKey, draft, {

@@ -37,7 +37,7 @@ import { mediaTypeForLibraryPath } from './runtime/ghostFiles.js';
 import { GHOST_UI_PROMPTS_CHANGED, pluginUiPromptDeclined, pluginUiPromptSuppressed, deferPluginUiPrompt, declinePluginUiPrompt } from './pluginUiPreferences.js';
 import { ghostPermissionItems, isByokAcpBridgeManifest } from '../../shared/ghost.js';
 import { refreshPluginApps, listPluginHostUi, readPluginHostUi } from '../mcp-integrations/plugin-app-registry.js';
-import { configurePluginSettings } from '../app-settings/plugins.js';
+import { configurePluginSettings, pluginSettingsEntries } from '../app-settings/plugins.js';
 import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { isGhostHostUiSettingValue, type PluginUsageOperationFact, type PluginUsageSource } from '@cindy/plugin-protocol';
 import { hasActivePluginAppInstance, revokePluginAppServers, stopPluginAppInstance } from '../mcp-apps/runtime.js';
@@ -489,9 +489,6 @@ import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   type GhostAppRegion,
-  GHOST_CARD_HEIGHT_DEFAULT,
-  GHOST_CARD_HEIGHT_MAX,
-  GHOST_CARD_HEIGHT_MIN,
   GHOST_INSTALL_MANIFEST_MAX_BYTES,
   GHOST_MEDIA_CAPABILITIES,
   GHOST_NETWORK_MAX_CONNECTIONS_PER_DECL,
@@ -785,7 +782,8 @@ import {
   upsertGhostCard,
 } from './cardStoreDb.js';
 import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
-import { runAssistantReplyHook } from './assistantReplyHook.js';
+import { buildAssistantRenderCard } from './assistantRenderCard.js';
+import { hasEnabledAssistantReplyHook, runAssistantReplyHook } from './assistantReplyHook.js';
 
 import {
   deriveCindyMediaConfig,
@@ -3871,9 +3869,7 @@ export function broadcastGhostMessageRewritten(payload: {
 }
 
 export function hasEnabledGhostAssistantHook(): boolean {
-  return availableGhosts().some(
-    (g) => g.enabled && g.manifest.subscribe?.hooks?.includes('will-assistant-message'),
-  );
+  return hasEnabledAssistantReplyHook(availableGhosts());
 }
 
 function broadcastGhostAssistantRewritten(
@@ -3909,50 +3905,23 @@ async function applyGhostAssistantRenderCard(
   ownerStamp?: DataOwnerPushStamp,
 ): Promise<void> {
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  const sanitized = sanitizeGhostCardHtml(card.html);
-  if (!sanitized.ok) {
+  const built = buildAssistantRenderCard(sessionId, clientId, card);
+  if (!built.ok) {
     log.warn('ghost assistant render card rejected by sanitizer', {
       sessionId,
-      reason: sanitized.reason,
+      reason: built.reason,
     });
     return;
   }
-  const heightRaw =
-    typeof card.height === 'number' && Number.isFinite(card.height)
-      ? Math.round(card.height)
-      : GHOST_CARD_HEIGHT_DEFAULT;
-  const height = Math.min(GHOST_CARD_HEIGHT_MAX, Math.max(GHOST_CARD_HEIGHT_MIN, heightRaw));
-  const now = Date.now();
-  await upsertGhostCard({
-    callId: clientId,
-    ghostId: card.ghostId,
-    sessionId,
-    html: sanitized.html,
-    height,
-    v: 1,
-    updatedAt: now,
-  }).catch((err) => {
+  await upsertGhostCard(built.row).catch((err) => {
     log.warn('ghost assistant render card persist failed', {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
   });
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  trackCardPrRefs({ sessionId, html: sanitized.html });
-  broadcastGhostWindowPush(
-    GHOST_CARD_UPDATED_CHANNEL,
-    {
-      callId: clientId,
-      sessionId,
-      ghostId: card.ghostId,
-      toolUseId: null,
-      html: sanitized.html,
-      animatedHtml: null,
-      height,
-      turnCard: true,
-    },
-    ownerStamp,
-  );
+  trackCardPrRefs(built.row);
+  broadcastGhostWindowPush(GHOST_CARD_UPDATED_CHANNEL, built.update, ownerStamp);
 }
 
 export function runGhostAssistantReplyHook(
@@ -10058,13 +10027,7 @@ export function registerGhostIpc(
   });
   ghostSetupKvStore = ghostKv;
   configurePluginSettings({
-    entries: () => [...listPluginHostUi()].flatMap(entry => entry.host.settings?.length ? [{
-      instance: entry.config.plugin!.instance, title: entry.ghost.manifest.name, settings: entry.host.settings,
-      assertCurrent: () => {
-        entry.config.plugin!.assertCurrent();
-        if (readPluginHostUi(entry.config.plugin!.instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-      },
-    }] : []),
+    entries: () => pluginSettingsEntries(listPluginHostUi(), readPluginHostUi),
     read: instance => ghostKv.read(instance),
     write: (instance, value) => {
       ghostKv.write(instance, value);

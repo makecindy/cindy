@@ -896,7 +896,9 @@ interface SessionInputState {
   sessionRunningRetryOwnerKey: string | ActiveTurn | null;
   sessionRunningRetryDelayMs: number | null;
   sessionRunningRetryToken: symbol | null;
+  sessionRunningRetrySource: EngineTurnRef | null;
   staleLiveIdleSinceMs: number | null;
+  staleLiveIdleTurn: EngineTurnRef | null;
   staleLiveIdleDelayMs: number;
   fencedStaleTerminal: { instanceId: string; generation: number } | null;
   suppressedTerminalError: {
@@ -994,7 +996,9 @@ function createInitialInputState(
     sessionRunningRetryOwnerKey: null,
     sessionRunningRetryDelayMs: null,
     sessionRunningRetryToken: null,
+    sessionRunningRetrySource: null,
     staleLiveIdleSinceMs: null,
+    staleLiveIdleTurn: null,
     staleLiveIdleDelayMs: SESSION_RUNNING_RETRY_DELAY_MS,
     fencedStaleTerminal,
     suppressedTerminalError: null,
@@ -1068,6 +1072,17 @@ function isProviderGroupSwitchHoldLive(state: SessionInputState): boolean {
     state.error !== null &&
     state.autoResumePending === null
   );
+}
+
+interface EngineTurnRef {
+  activeTurn: ActiveTurn | null;
+  instanceId: string | null;
+  generation: number | null;
+}
+
+function compareEngineTurnIds(a: EngineTurnRef, b: EngineTurnRef): 'same' | 'different' | 'unknown' {
+  if (a.instanceId === null || b.instanceId === null || a.generation === null || b.generation === null) return 'unknown';
+  return a.instanceId === b.instanceId && a.generation === b.generation ? 'same' : 'different';
 }
 
 function readSessionInstanceId(identity: object | null | undefined): string | null {
@@ -1856,9 +1871,10 @@ export class AgentInputCoordinator {
 
   private observeIdleHead(sessionId: string, state: SessionInputState) {
     const previous = this.idleHeads.get(state);
-    const head = state.pendingQueue[0];
+    const head = this.drainQueueHead(sessionId, state);
     const gate = head && this.explainDrainBlockGate(sessionId, state, undefined, head);
-    const eligible = head && (gate === null || gate === 'credential-switch-gate' || gate === 'recovery-pending')
+    const eligible = head && (gate === null || gate === 'credential-switch-gate' || gate === 'recovery-pending'
+      || gate === 'bot-capability-refresh' || gate === 'bot-route-busy')
       && !head.held && !head.silent && !head.botTaskCoordination && !head.sharedTaskAuthor
       && sanitizeSourceMessageClientId(head.clientId) === head.clientId && !isHiddenPendingQueueClientId(head.clientId)
       && !state.queuePaused && !state.queueInteractionLocks.length
@@ -4078,6 +4094,16 @@ export class AgentInputCoordinator {
       this.noteUserAction(sessionId);
     } else {
       this.clearErrorUnlessQueueHeadBlocked(state);
+    }
+    const stall = this.getQueueStall(sessionId);
+    if (stall?.reason === 'dispatch_blocked') {
+      const head = this.drainQueueHead(sessionId, state);
+      const refreshWait = head?.clientId === stall.queuedMessageId
+        ? this.botCapabilityRefreshWaits.get(head)
+        : undefined;
+      if (refreshWait?.waiting && !refreshWait.timer) {
+        refreshWait.waiting = false;
+      }
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'resume');
@@ -6852,6 +6878,26 @@ export class AgentInputCoordinator {
     return this.deps.isTurnRunning(sessionId) === true;
   }
 
+  private readEngineTurn(sessionId: string, state: SessionInputState): EngineTurnRef {
+    const generation = this.deps.getTurnGeneration?.(sessionId);
+    return {
+      activeTurn: state.activeTurn,
+      instanceId: readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId)),
+      generation: typeof generation === 'number' ? generation : null,
+    };
+  }
+
+  private mustWaitForTerminalOfLaterTurn(
+    sessionId: string,
+    state: SessionInputState,
+    source: EngineTurnRef,
+  ): boolean {
+    if (state.activeTurn === null || state.activeTurn === source.activeTurn) return false;
+    if (compareEngineTurnIds(source, this.readEngineTurn(sessionId, state)) === 'same') return false;
+    return this.deps.isLiveSessionPresent?.(sessionId) === true &&
+      this.readObservedCurrentTurnTerminal(sessionId)?.kind === 'none';
+  }
+
   private staleLiveIdleDelayMs(sessionId: string): number {
     return this.deps.isLiveSessionPresent?.(sessionId) === true &&
       this.readObservedCurrentTurnTerminal(sessionId)?.kind === 'none'
@@ -6909,9 +6955,15 @@ export class AgentInputCoordinator {
     }
 
     const delayMs = this.staleLiveIdleDelayMs(sessionId);
-    if (state.staleLiveIdleSinceMs == null || state.staleLiveIdleDelayMs !== delayMs) {
+    const turn = this.readEngineTurn(sessionId, state);
+    const timed = state.staleLiveIdleTurn;
+    const ids = timed ? compareEngineTurnIds(timed, turn) : 'unknown';
+    const turnChanged = timed !== null &&
+      (ids === 'different' || (ids === 'unknown' && timed.activeTurn !== turn.activeTurn));
+    if (state.staleLiveIdleSinceMs == null || state.staleLiveIdleDelayMs !== delayMs || turnChanged) {
       state.staleLiveIdleSinceMs = Date.now();
       state.staleLiveIdleDelayMs = delayMs;
+      state.staleLiveIdleTurn = turn;
     }
     if (Date.now() - state.staleLiveIdleSinceMs < delayMs) {
       return false;
@@ -9432,8 +9484,14 @@ export class AgentInputCoordinator {
       this.explainDrainBlockGate(sessionId, state) === 'dispatch-boundary-busy';
   }
 
-  private scheduleSessionRunningRetry(sessionId: string, reason: string, queuedTurn?: ActiveTurn): void {
+  private scheduleSessionRunningRetry(
+    sessionId: string,
+    reason: string,
+    queuedTurn?: ActiveTurn,
+    inheritedSource?: EngineTurnRef | null,
+  ): void {
     const state = this.getState(sessionId);
+    const source = queuedTurn ? null : inheritedSource ?? this.readEngineTurn(sessionId, state);
     const policy = this.getSessionRunningRetryPolicy(sessionId, state, queuedTurn);
     if (state.sessionRunningRetryTimer) {
       if (
@@ -9441,6 +9499,7 @@ export class AgentInputCoordinator {
         state.sessionRunningRetryOwnerKey === policy.ownerKey &&
         state.sessionRunningRetryDelayMs === policy.delayMs
       ) {
+        state.sessionRunningRetrySource = source;
         return;
       }
       this.clearSessionRunningRetry(state);
@@ -9451,6 +9510,7 @@ export class AgentInputCoordinator {
     state.sessionRunningRetryOwnerKey = policy.ownerKey;
     state.sessionRunningRetryDelayMs = policy.delayMs;
     state.sessionRunningRetryToken = retryToken;
+    state.sessionRunningRetrySource = source;
     state.sessionRunningRetryTimer = setTimeout(() => {
       const latest = this.getState(sessionId);
       if (
@@ -9459,11 +9519,13 @@ export class AgentInputCoordinator {
       ) {
         return;
       }
+      const retrySource = latest.sessionRunningRetrySource;
       latest.sessionRunningRetryTimer = null;
       latest.sessionRunningRetryGeneration = null;
       latest.sessionRunningRetryOwnerKey = null;
       latest.sessionRunningRetryDelayMs = null;
       latest.sessionRunningRetryToken = null;
+      latest.sessionRunningRetrySource = null;
       if (latest.generation !== generation) return;
       if (queuedTurn) {
         if (latest.activeTurn !== queuedTurn) return;
@@ -9484,12 +9546,16 @@ export class AgentInputCoordinator {
       }
       if (latest.pendingQueue.length === 0 && latest.pendingCompacts.length === 0) return;
       if (this.isDispatchBoundaryBusy(sessionId, latest)) {
+        if (retrySource && this.mustWaitForTerminalOfLaterTurn(sessionId, latest, retrySource)) {
+          this.scheduleSessionRunningRetry(sessionId, reason, undefined, retrySource);
+          return;
+        }
         if (this.tryReconcileStaleDispatchBoundary(sessionId, latest)) {
           this.scheduleDrain(sessionId, 'session-running-retry-reconciled');
           return;
         }
         if (queuedTurn && policy.delayMs === SESSION_RUNNING_RETRY_DELAY_MS) latest.staleLiveIdleSinceMs = null;
-        this.scheduleSessionRunningRetry(sessionId, reason, queuedTurn);
+        this.scheduleSessionRunningRetry(sessionId, reason, queuedTurn, latest.activeTurn && retrySource);
         return;
       }
       this.scheduleDrain(sessionId, `session-running-retry:${reason}`);
@@ -9540,7 +9606,7 @@ export class AgentInputCoordinator {
     if (state.activeTurn !== null) {
       const owner = state.sessionRunningRetryOwnerKey;
       if (state.sessionRunningRetryTimer && (owner === null || typeof owner === 'string')) {
-        this.scheduleSessionRunningRetry(sessionId, reason);
+        this.scheduleSessionRunningRetry(sessionId, reason, undefined, state.sessionRunningRetrySource);
       } else if (hasRunnableQueueHead && this.canCheckQueuedTurn(sessionId, state, state.activeTurn)) {
         this.scheduleSessionRunningRetry(sessionId, reason, state.activeTurn);
       }
@@ -9562,6 +9628,7 @@ export class AgentInputCoordinator {
     state.sessionRunningRetryOwnerKey = null;
     state.sessionRunningRetryDelayMs = null;
     state.sessionRunningRetryToken = null;
+    state.sessionRunningRetrySource = null;
   }
 
   private requeuePreservedUndispatchedAutoResume(

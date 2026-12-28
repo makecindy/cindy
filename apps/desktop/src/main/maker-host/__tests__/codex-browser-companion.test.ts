@@ -605,7 +605,6 @@ describe('prepareCodexBrowserCompanion', () => {
 
   it.skipIf(process.platform === 'win32')('probes Chrome through the clean node_repl transport at session time', async () => {
     const fakeNodeRepl = [
-      `#!${process.execPath}`,
       "const readline = require('node:readline');",
       "const input = readline.createInterface({ input: process.stdin });",
       "input.on('line', (line) => {",
@@ -634,11 +633,11 @@ describe('prepareCodexBrowserCompanion', () => {
       '',
     ].join('\n');
     const { codexHome, homeDir, nodeRepl, signedPluginRoot } = await setup({
-      nodeReplContent: fakeNodeRepl,
+      nodeReplContent: `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`,
     });
     const signedBrowserClient = path.join(signedPluginRoot, 'scripts', 'browser-client.mjs');
     await fs.writeFile(
-      nodeRepl,
+      `${nodeRepl}.cjs`,
       fakeNodeRepl.replace(
         "      && code.includes('agent.browsers.list()')",
         `      && code.includes(${JSON.stringify(signedBrowserClient)})\n      && code.includes('agent.browsers.list()')`,

@@ -15,7 +15,7 @@ import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
 import { invokeHostLibraryPickWindow } from './host-window-adapters/hostLibraryPickWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
-import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
+import { invokeProviderImport, observeProviderImportChannel } from './provider-import/providerImportWindowCore.js';
 import { invokeMarketSourcePickWindow } from './host-window-adapters/marketSourcePickWindowCore.js';
 import { invokeCardActionWithMailPicker } from './host-window-adapters/cardMailAttachmentWindowCore.js';
 import { invokeSessionShareImport, isSessionShareWindowChannel } from './session-share/sessionShareWindowCore.js';
@@ -172,6 +172,7 @@ const PLUGIN_APPROVAL_PATHS = new Set([
   hostIpcPath('ghosts:update'),
   hostIpcPath('ghosts:request-task-approval'),
   hostIpcPath('ghosts:request-ui-approval'),
+  hostIpcPath('plugin-ui:actions'),
 ]);
 
 const SCHEDULE_V2_CHANNELS = new Set([
@@ -1695,6 +1696,16 @@ export function registerHostIpcProxies(input: {
       }
       const dispatch = () =>
         input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      if (entry.channel === 'maker:provider:import:preview' ||
+          entry.channel === 'maker:provider:import:cancel' ||
+          entry.channel === 'maker:provider:import:local-edit') {
+        return observeProviderImportChannel(
+          document,
+          entry.channel,
+          args,
+          () => privacyDispatch(entry.channel, args, dispatch),
+        );
+      }
       if (isMarketShareGuardedChannel(entry.channel)) {
         return marketShareGuard.invoke({
           channel: entry.channel,
@@ -1716,6 +1727,12 @@ export function registerHostIpcProxies(input: {
       input.ipcMain.removeHandler(alias.channel);
       rawHandle(alias.channel, async (event, ...args) => {
         admit(event);
+        if (alias.invoke) {
+          const current = currentDocument(event.sender);
+          input.proxy.captureWindow?.(event, current);
+          const handled = alias.invoke(event, args, { id: current.id, signal: current.abort.signal });
+          if (handled) return handled;
+        }
         return handle(event, ...alias.map(args));
       });
       registered.push(alias.channel);
@@ -1728,4 +1745,5 @@ export interface HostIpcChannelAlias {
   readonly channel: string;
   readonly entry: string;
   readonly map: (args: readonly unknown[]) => unknown[];
+  readonly invoke?: (event: IpcMainInvokeEvent, args: readonly unknown[], document: { id: string; signal: AbortSignal }) => Promise<unknown> | undefined;
 }

@@ -1,4 +1,4 @@
-import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
+import { HISTORY_VIEW_GAP_MAX_PAGES, HistoryViewController, historyLoadedItems, historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteMessage } from './types';
 import { clearHistoryDisk, flushParkedHistoryDiskWrites, historyDiskAuthority, isHistorySnapshotWritten, parkHistoryDiskWrite, readHistoryViewCache, writeHistoryDisk } from './remoteHistoryDiskCache';
@@ -73,8 +73,9 @@ export function countRemoteHistoryHolders(): { historyConsumerCount: number; det
 export function countHeldHistoryMessages(): number {
   let count = 0;
   for (const { view } of views.values()) {
-    const { items, details } = view.getSnapshot();
-    for (const item of historyViewLeaves(items)) if (item.type === 'messages') count += item.messages.length;
+    const snapshot = view.getSnapshot();
+    const { details } = snapshot;
+    for (const item of historyViewLeaves(historyLoadedItems(snapshot))) if (item.type === 'messages') count += item.messages.length;
     for (const { messages } of details.values()) count += messages.length;
   }
   return count;
@@ -148,7 +149,7 @@ export function hasActiveRemoteHistoryView(): boolean {
 
 export function detachedRemoteHistorySnapshot(deviceId: string, sessionId: string) {
   const entry = views.get(keyFor(deviceId, sessionId));
-  return entry && !entry.consumers && entry.view.getSnapshot().ready && !entry.view.isBridgingGap()
+  return entry && !entry.consumers && entry.view.getSnapshot().ready
     ? entry.view.getSnapshot()
     : null;
 }

@@ -14,6 +14,7 @@ export interface CommandConcurrencyGate {
   acquire(args: {
     toolUseId: string;
     sessionId: string;
+    heavy?: boolean;
     signal?: AbortSignal;
     subagentId?: string;
   }): Promise<CommandGateAdmission>;
@@ -27,7 +28,7 @@ export interface CommandConcurrencyGate {
 }
 
 export interface CommandConcurrencyGateOptions {
-  readMaxConcurrent: () => number;
+  readMaxConcurrent: () => number | { total: number; heavy: number };
   log: CommandGateLogger;
   queueWaitMaxMs?: number;
   runningTtlMs?: number;
@@ -40,6 +41,7 @@ const DEFAULT_RUNNING_TTL_MS = 30 * 60_000;
 const DEFAULT_REPUMP_INTERVAL_MS = 1_000;
 
 interface RunningEntry {
+  heavy: boolean;
   toolUseId: string;
   sessionId: string;
   admittedAt: number;
@@ -51,6 +53,7 @@ function slotKey(sessionId: string, toolUseId: string): string {
 }
 
 interface Waiter {
+  heavy: boolean;
   toolUseId: string;
   sessionId: string;
   subagentId?: string;
@@ -85,20 +88,27 @@ export function createCommandConcurrencyGate(
     (repumpTimer as { unref?: () => void }).unref?.();
   }
 
-  function readLimit(): number {
+  function readLimit(): { total: number; heavy: number } {
     try {
       const limit = options.readMaxConcurrent();
-      return Number.isFinite(limit) ? limit : 0;
+      if (typeof limit === 'object') return limit;
+      const total = Number.isFinite(limit) ? limit : 0;
+      return { total, heavy: total };
     } catch (err) {
       log.warn('command gate limit read failed, treating as unlimited', {
         error: err instanceof Error ? err.message : String(err),
       });
-      return 0;
+      return { total: 0, heavy: 0 };
     }
   }
 
-  function hasFreeSlot(limit: number): boolean {
-    return limit <= 0 || running.size < limit;
+  function heavySlotAvailable(limit: { total: number; heavy: number }): boolean {
+    if (limit.total <= 0 || limit.heavy >= limit.total) return true;
+    let active = 0;
+    for (const item of running.values()) {
+      if (item.heavy && ++active >= limit.heavy) return false;
+    }
+    return true;
   }
 
   function sweepStaleRunning(): void {
@@ -116,11 +126,12 @@ export function createCommandConcurrencyGate(
     }
   }
 
-  function admit(toolUseId: string, sessionId: string, subagentId?: string): void {
+  function admit(toolUseId: string, sessionId: string, heavy: boolean, subagentId?: string): void {
     running.set(slotKey(sessionId, toolUseId), {
       toolUseId,
       sessionId,
       admittedAt: now(),
+      heavy,
       ...(subagentId ? { subagentId } : {}),
     });
   }
@@ -144,9 +155,11 @@ export function createCommandConcurrencyGate(
     sweepStaleRunning();
     while (queue.length > 0) {
       const limit = readLimit();
-      if (!hasFreeSlot(limit)) return;
-      const waiter = queue.shift()!;
-      admit(waiter.toolUseId, waiter.sessionId, waiter.subagentId);
+      if (limit.total > 0 && running.size >= limit.total) return;
+      const index = heavySlotAvailable(limit) ? 0 : queue.findIndex(waiter => !waiter.heavy);
+      if (index < 0) return;
+      const waiter = queue.splice(index, 1)[0]!;
+      admit(waiter.toolUseId, waiter.sessionId, waiter.heavy, waiter.subagentId);
       settleWaiter(waiter, 'queued');
     }
   }
@@ -154,26 +167,29 @@ export function createCommandConcurrencyGate(
   function acquire(args: {
     toolUseId: string;
     sessionId: string;
+    heavy?: boolean;
     signal?: AbortSignal;
     subagentId?: string;
   }): Promise<CommandGateAdmission> {
-    const { toolUseId, sessionId, signal, subagentId } = args;
+    const { toolUseId, sessionId, signal, subagentId, heavy = false } = args;
     if (signal?.aborted) {
       return Promise.resolve('aborted');
     }
     pump();
-    if (running.has(slotKey(sessionId, toolUseId))) {
-      admit(toolUseId, sessionId, subagentId);
+    const active = running.get(slotKey(sessionId, toolUseId));
+    if (active) {
+      admit(toolUseId, sessionId, active.heavy || heavy, subagentId ?? active.subagentId);
       return Promise.resolve('immediate');
     }
     const limit = readLimit();
-    if (queue.length === 0 && hasFreeSlot(limit)) {
-      admit(toolUseId, sessionId, subagentId);
+    if ((limit.total <= 0 || running.size < limit.total) && (!heavy || heavySlotAvailable(limit))) {
+      admit(toolUseId, sessionId, heavy, subagentId);
       return Promise.resolve('immediate');
     }
 
     return new Promise<CommandGateAdmission>((resolve) => {
       const waiter: Waiter = {
+        heavy,
         toolUseId,
         sessionId,
         ...(subagentId ? { subagentId } : {}),
@@ -181,13 +197,13 @@ export function createCommandConcurrencyGate(
         signal,
         timer: setTimeout(() => {
           if (!removeWaiter(waiter)) return;
-          admit(toolUseId, sessionId, subagentId);
+          admit(toolUseId, sessionId, heavy, subagentId);
           log.warn('command gate queue wait timed out, admitting over limit', {
             toolUseId,
             sessionId,
             waitedMs: queueWaitMaxMs,
             running: running.size,
-            limit: readLimit(),
+            limit: readLimit().total,
           });
           settleWaiter(waiter, 'wait-timeout');
         }, queueWaitMaxMs),
@@ -208,7 +224,8 @@ export function createCommandConcurrencyGate(
         sessionId,
         running: running.size,
         queued: queue.length,
-        limit,
+        limit: limit.total,
+        heavyLimit: limit.heavy,
       });
     });
   }
