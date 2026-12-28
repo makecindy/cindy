@@ -211,6 +211,23 @@ it('preserves the adopted host pin for explicit navigate opens on the current ho
   expect(h.controller.getContext()?.sessionId).toBe('s3');
 });
 
+it('focuses a hidden detached host for a queued explicit-navigate plugin task open', async () => {
+  const h = makeHarness({ detached: true }, { resolveHostContext: () => null });
+  h.controller.setContext({ ...ctx, sessionId: 's2' });
+  h.controller.prewarm();
+  const win = h.windows[0];
+  markReady(h.controller, win);
+  win.show.mockClear();
+  win.showInactive.mockClear();
+  win.focus.mockClear();
+  const command = { type: 'open-plugin-task' as const, sessionId: 's1', instanceId: 'sim', navigate: true };
+  await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated: false })).resolves.toBe('queued');
+  h.controller.setContext(ctx);
+  expect(win.show).toHaveBeenCalledTimes(1);
+  expect(win.focus).toHaveBeenCalledTimes(1);
+  expect(win.showInactive).not.toHaveBeenCalled();
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 

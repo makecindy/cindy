@@ -384,9 +384,11 @@ export class RsbWindowController {
         ? { ...request.command, userInitiated: request.userInitiated === true }
         : request.command;
     const userInitiated = request.userInitiated !== false;
+    const navigate = (command.type === 'open-plugin-task' || command.type === 'open-plugin-view')
+      && command.navigate === true;
     if (!this.deps.settings.read().detached) return 'attached';
     if (command.type === 'open-plugin-view') {
-      if (allowOpen) await this.ensureOpenForAutomation({ userInitiated, navigate: command.navigate === true });
+      if (allowOpen) await this.ensureOpenForAutomation({ userInitiated, navigate });
       if (!this.deps.settings.read().detached) return 'attached';
       const win = this.winRef;
       if (!win || win.isDestroyed() || !this.presentationReady || !this.visible) return 'stale-context';
@@ -436,6 +438,7 @@ export class RsbWindowController {
         if (!this.isOpen() || !this.presentationReady) {
           this.open({
             userInitiated,
+            ...(navigate ? { navigate: true } : {}),
             sessionId: hostSessionId,
           });
         } else {
@@ -455,7 +458,7 @@ export class RsbWindowController {
         this.pinnedSessionId !== hostSessionId;
       if (holdPin) this.pinnedSessionId = hostSessionId;
       try {
-        await this.ensureOpenForAutomation({ userInitiated });
+        await this.ensureOpenForAutomation({ userInitiated, ...(navigate ? { navigate: true } : {}) });
       } catch (err) {
         if (holdPin && this.pinnedSessionId === hostSessionId) this.clearPinnedSession();
         if (!this.deps.settings.read().detached) return 'attached';
