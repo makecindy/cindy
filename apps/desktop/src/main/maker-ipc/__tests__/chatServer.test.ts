@@ -131,7 +131,7 @@ import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAG
 import { t } from '../../i18n.desktop.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
-import { botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { authorizeGroupTool, reportGroupTaskCreated } from '../botGroupToolAuthorization.js';
 import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { createAutoPermissionReviewer, type AutoPermissionReviewerDeps } from '../../maker-host/auto-permission-reviewer.js';
@@ -6323,6 +6323,29 @@ describe('Chat Server result delivery and refresh', () => {
     expect(notice).toMatchObject({ sequence: 7, authorName: 'Bot', runtimeFailureCode: code === 'private token and path' ? 'RUNTIME_ERROR' : code });
     expect(notice.runtimeFailureReason).toBe(code === 'RUNTIME_TIMEOUT' ? 'unclaimed_timeout' : undefined);
     expect(JSON.stringify(notice)).not.toContain('private token and path');
+  });
+
+  it('keeps the terminal status on the executor and sends only the public failure code', async () => {
+    await start();
+    const failureDiagnostic = buildBotGroupLocalFailureDiagnostic({ raw: { status: 'interrupted' } }, 'runtime', 'lane');
+    await service.settleLaneTurn({ ...terminal, outcome: 'error', failureCode: 'RUNTIME_ERROR', failureDiagnostic });
+    const sent = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:RUNTIME_ERROR' });
+    expect(JSON.stringify(sent)).not.toContain('interrupted');
+    fixture.handle.mockImplementation(route => route.includes('/execution-failures?')
+      ? { body: [{ ...execution, status: 'failed', failure_code: 'RUNTIME_ERROR' }] } : response(route));
+    const read = async () => {
+      const result = await service.getGroup(roomId, { sourceMessageIds: [execution.source_message_id] });
+      if (!result.ok) throw new Error(result.errorCode);
+      return result.group.executionFailures;
+    };
+    expect(await read()).toMatchObject([{ code: 'RUNTIME_ERROR', localDiagnostic: { summary: 'Turn ended with status: interrupted' } }]);
+    service.dispose();
+    service = startServer();
+    const other = await read();
+    expect(other).toMatchObject([{ code: 'RUNTIME_ERROR' }]);
+    expect(other?.[0]).not.toHaveProperty('localDiagnostic');
   });
 
   it.each(['failed', 'queued', 'running', 'succeeded', 'cancelled'])('returns failure state separately from the requested message page (status: %s)', async status => {

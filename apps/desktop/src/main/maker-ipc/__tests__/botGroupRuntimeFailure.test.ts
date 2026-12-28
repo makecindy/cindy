@@ -1,7 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
-import { botGroupRuntimeFailureCode, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 
 describe('group runtime failure diagnostics', () => {
+  it('keeps explicit runtime errors ahead of stop statuses and still redacts and bounds the summary', () => {
+    const failure = { stopReason: 'max_tokens', message: 'Failed in /home/private/repo ' + 'x'.repeat(500) };
+    const { summary } = buildBotGroupLocalFailureDiagnostic(failure, 'runtime');
+    expect(summary).toMatch(/^Failed in <path> x+…$/);
+    expect(summary).toHaveLength(400);
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'failed', code: 'NETWORK_ERROR' }, 'runtime').summary).toBe('NETWORK_ERROR');
+  });
+
+  it('never projects arbitrary status text, reply content or non-runtime statuses into a diagnostic', () => {
+    const failure = { stopReason: 'private value', status: 'completed', raw: { status: 'private' }, result: 'partial reply' };
+    expect(buildBotGroupLocalFailureDiagnostic(failure, 'runtime').summary).toBe('Unknown runtime failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'cancelled' }, 'dispatch').summary).toBe('Unknown runtime failure');
+  });
+
   it.each([
     ['NO_MODEL', 'MODEL_UNAVAILABLE'],
     ['[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details', 'REMOTE_DEVICE_LIMIT'],
