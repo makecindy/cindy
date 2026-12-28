@@ -14,6 +14,7 @@ export type GenerateRemoteText = (
   options: Pick<Start, 'providerId' | 'model' | 'agentKind' | 'systemPrompt' | 'maxTokens' | 'disableReasoning'> & {
     source: string;
     timeoutMs: number;
+    reservePercent?: number;
     signal: AbortSignal;
     beforeDispatch: () => Promise<boolean>;
     onText: (text: string) => void;
@@ -36,6 +37,18 @@ function unavailable(): never {
 }
 
 export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
+  type Stage = 'authorize' | 'resolve' | 'reserve' | 'generate' | 'usage';
+  const failures = new Map<Stage, string>();
+  function report(stage: Stage, error: unknown) {
+    const code = error instanceof Error && 'code' in error && error.code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED'
+      ? 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' : 'REMOTE_AGENT_UNAVAILABLE';
+    if (failures.get(stage) === code) return;
+    failures.set(stage, code);
+    deps.log?.warn('remote text failed', { stage, code });
+  }
+  function recovered(stage: Stage) {
+    if (failures.delete(stage)) deps.log?.info('remote text recovered', { stage });
+  }
   const jobs = new Map<string, Job>();
   const trusted = (controller: string) => !isScopedPeer(controller)
     && deps.controllerTrust?.(controller) === 'owner' && deps.isControllerAuthorized(controller);
@@ -60,23 +73,28 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
     const admission = deps.textAdmission;
     const generation = admission?.holdGeneration();
     const { providerId, model, agentKind, prompt, systemPrompt, maxTokens, disableReasoning } = request;
-    const allowed = () => {
+    const allowed = (purpose?: 'text-result') => {
       try {
         admission?.assertWritable();
-        return admission?.holdGeneration() === generation && deps.isOwnerCurrent(owner) && trusted(controller)
-          && deps.providerAccess?.isAllowed(providerId, controller, model) === true;
-      } catch { return false; }
+        const permitted = admission?.holdGeneration() === generation && deps.isOwnerCurrent(owner) && trusted(controller)
+          && deps.providerAccess?.isAllowed(providerId, controller, model, undefined, purpose) === true;
+        if (permitted && !purpose) recovered('authorize');
+        return permitted;
+      } catch (error) {
+        report('authorize', error);
+        return false;
+      }
     };
     if (!allowed()) unavailable();
     const job: Job = {
-      controller, allowed, abort: new AbortController(), done: false, output: '',
+      controller, allowed: () => allowed('text-result'), abort: new AbortController(), done: false, output: '',
       expiry: setTimeout(() => release(key, job), 90_000),
     };
     job.expiry.unref?.();
     jobs.set(key, job);
     const current = () => !job.abort.signal.aborted && allowed();
     const update = (value: string, done: boolean) => {
-      if (!current() || value.length > REMOTE_TEXT_OUTPUT_CHARS || !value.startsWith(job.output)) {
+      if (job.abort.signal.aborted || !job.allowed() || value.length > REMOTE_TEXT_OUTPUT_CHARS || !value.startsWith(job.output)) {
         release(key, job);
         return;
       }
@@ -102,24 +120,36 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
             cacheReadTokens, cacheCreateTokens, sdkCostUsd: 0,
           }],
         });
-      } catch {
-        deps.log?.warn('remote text usage record failed', { requestId: request.requestId });
+        recovered('usage');
+      } catch (error) {
+        report('usage', error);
       }
     }
+    let stage: Stage = 'resolve';
     async function run() {
       const selected = await deps.providerAccess?.resolve(agentKind, model, providerId, controller);
       if (selected !== providerId || !current()) return release(key, job);
+      recovered('resolve');
+      stage = 'reserve';
+      const reservePercent = deps.textReservePercent?.(providerId);
+      recovered('reserve');
+      stage = 'generate';
       const result = await generate(prompt, {
         providerId, model, agentKind, systemPrompt, maxTokens, disableReasoning,
+        ...(reservePercent ? { reservePercent } : {}),
         source: 'remote-text', timeoutMs: 60_000, signal: job.abort.signal,
         beforeDispatch: async () => current(), onText: text => update(text.trim(), false),
         onUsage: (tokens, route) => recordUsage(tokens, route.model),
       });
+      if (result.ok) recovered('generate');
       if (result.ok && !countedTurn) recordUsage({}, model, true);
       if (result.ok) update(result.text, true);
       else release(key, job);
     }
-    void run().catch(() => release(key, job));
+    void run().catch(error => {
+      if (!job.abort.signal.aborted) report(stage, error);
+      release(key, job);
+    });
   }
 
   async function handle(controller: string, request: Request): Promise<RemoteTextReply> {

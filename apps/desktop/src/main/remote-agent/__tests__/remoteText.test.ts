@@ -30,7 +30,11 @@ function setup(generate: GenerateRemoteText, overrides: Partial<RemoteAgentHostD
   return host;
 }
 
-afterEach(async () => { await Promise.all(hosts.splice(0).map(host => host.dispose())); });
+afterEach(async () => {
+  access.assertOwnerTokenLimit.mockReset();
+  access.allows.mockReset();
+  await Promise.all(hosts.splice(0).map(host => host.dispose()));
+});
 
 it('rejects shared and relayed callers and scopes reads and releases to the initiating device', async () => {
   const generate = vi.fn<GenerateRemoteText>().mockResolvedValue({ ok: true, text: 'answer' });
@@ -78,6 +82,14 @@ it('never exposes provider errors or returns text after revocation', async () =>
   await expect(second.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });
 
+const access = vi.hoisted(() => ({
+  assertOwnerTokenLimit: vi.fn(), allows: vi.fn(() => true),
+}));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../device-link/remoteModelAccess.js', () => ({ remoteModelAccess: { allows: access.allows, subscribe: () => () => {} } }));
+vi.mock(import('../../device-link/providerShareBudgetRuntime.js'), async original => ({
+  ...await original(), assertOwnerTokenLimit: access.assertOwnerTokenLimit,
+}));
 vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: vi.fn(), remoteBackgroundInvoke: vi.fn() }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({}));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: vi.fn() }));
@@ -87,29 +99,43 @@ vi.mock('../../device-link/providerShareUsageStore.js', () => ({
 }));
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({ requestExplicitUtilityText: vi.fn(), requestUtilityText: vi.fn() }));
 
-it('wires Desktop hosting to the explicit local text entry', async () => {
+vi.mock('../../device-link/providerShareReserveRuntime.js', () => ({
+  readHostProviderShareReserve: () => 35,
+  resolveDesktopHostedReservePercent: ({ providerId, guest }: { providerId: string; guest: boolean }) =>
+    providerId === 'provider-a' && !guest ? 35 : undefined,
+}));
+
+function desktopPorts() {
   const capture = vi.spyOn(runHost, 'createRemoteAgentHost').mockImplementationOnce(() => { throw new Error('captured'); });
   try {
     expect(() => installRemoteAgentHost({
       getTextGenerator: () => requestExplicitUtilityText,
       userDataDir: 'unused', getMaker: () => { throw new Error('unexpected'); }, settleContextWindowBudget: () => null,
     })).toThrow('captured');
-    const generate = capture.mock.calls[0][0].getTextGenerator?.();
-    expect(generate).toBeDefined();
-    const host = setup(generate!);
-    vi.mocked(requestExplicitUtilityText).mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [] });
-    await host.handle('a', start);
-    await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
-    expect(requestExplicitUtilityText).toHaveBeenCalledExactlyOnceWith('hello', expect.objectContaining({ model: 'sample' }));
+    return capture.mock.calls[0][0];
   } finally {
     capture.mockRestore();
   }
+}
+
+it('wires Desktop hosting to the explicit local text entry', async () => {
+  const ports = desktopPorts();
+  const generate = ports.getTextGenerator?.();
+  expect(generate).toBeDefined();
+  const host = setup(generate!, {
+    textReservePercent: ports.textReservePercent,
+    providerAccess: { ...ports.providerAccess!, resolve: async () => start.providerId },
+  });
+  vi.mocked(requestExplicitUtilityText).mockResolvedValue({ ok: false, reason: 'no_candidate', attempts: [] });
+  await host.handle('a', start);
+  await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  expect(requestExplicitUtilityText).toHaveBeenCalledExactlyOnceWith('hello', expect.objectContaining({ model: 'sample', reservePercent: 35 }));
 });
 
 function hostPorts(getOneShot: () => { requestExplicitUtilityText: GenerateRemoteText } | undefined,
   holdGeneration = () => 0, assertWritable = () => {}) {
   return createHostBuiltinRemoteHosting({
-    readInheritedReserve: () => 0,
+    readInheritedReserve: () => 25,
     readBoundSubscriptionBelowReserve: async () => undefined,
     readBoundPluginEngineBelowReserve: async () => undefined,
     getMaker: () => null, getOneShot, textAdmission: { holdGeneration, assertWritable }, piAgentHome: () => 'unused',
@@ -135,7 +161,7 @@ it('resolves the live Host generator and reads its exact result in chunks withou
   expect(await host.handle('a', read)).toEqual({ text: text.slice(0, -1), done: false });
   expect(await host.handle('a', { ...read, offset: REMOTE_TEXT_CHUNK_CHARS })).toEqual({ text: '尾', done: true });
   expect(fake).toHaveBeenCalledExactlyOnceWith('hello', expect.objectContaining({
-    providerId: 'provider-a', model: 'sample', agentKind: 'pi', systemPrompt: 'brief', maxTokens: 256, disableReasoning: true,
+    reservePercent: 25, providerId: 'provider-a', model: 'sample', agentKind: 'pi', systemPrompt: 'brief', maxTokens: 256, disableReasoning: true,
   }));
   await host.handle('a', release);
   await expect(host.handle('a', read)).rejects.toThrow();
@@ -225,4 +251,60 @@ it('counts a successful turn without a usage receipt only once', async () => {
   expect(recordOwnerUsage).toHaveBeenCalledExactlyOnceWith('a', expect.objectContaining({
     samples: [expect.objectContaining({ turns: 1, model: start.model, inputTokens: 0 })],
   }));
+});
+
+it('logs a controlled resolution failure once until recovery without exposing request data', async () => {
+  const log = { info: vi.fn(), warn: vi.fn() };
+  const generate = vi.fn<GenerateRemoteText>().mockResolvedValue({ ok: true, text: 'ok' });
+  let blocked = true;
+  const host = setup(generate, { log, providerAccess: {
+    resolve: async () => {
+      if (blocked) throw Object.assign(new Error('private detail'), { code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED' });
+      return start.providerId;
+    },
+    isAllowed: () => true,
+  } });
+  async function denied() {
+    await host.handle('a', start);
+    await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  }
+  await denied();
+  await denied();
+  expect(generate).not.toHaveBeenCalled();
+  expect(log.warn).toHaveBeenCalledExactlyOnceWith('remote text failed', {
+    stage: 'resolve', code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED',
+  });
+  blocked = false;
+  await host.handle('a', start);
+  expect(await host.handle('a', read)).toEqual({ text: 'ok', done: true });
+  await host.handle('a', release);
+  expect(log.info).toHaveBeenCalledWith('remote text recovered', { stage: 'resolve' });
+  blocked = true;
+  await denied();
+  expect(log.warn).toHaveBeenCalledTimes(2);
+});
+
+it('delivers the paid result at the token limit but blocks another dispatch and revoked reads', async () => {
+  let used = 98;
+  access.assertOwnerTokenLimit.mockImplementation(() => {
+    if (used >= 100) throw new Error('quota');
+  });
+  const generate = vi.fn<GenerateRemoteText>(async (_, options) => {
+    await options.onUsage({ inputTokens: 3 }, {});
+    return { ok: true, text: 'paid' };
+  });
+  const host = setup(generate, {
+    recordOwnerUsage: (_, usage) => { used += usage.samples[0].inputTokens; },
+    providerAccess: {
+      ...desktopPorts().providerAccess!,
+      resolve: async () => start.providerId,
+    },
+  });
+  await host.handle('a', start);
+  expect(await host.handle('a', read)).toEqual({ text: 'paid', done: true });
+  expect(used).toBe(101);
+  await expect(host.handle('a', { ...start, requestId: randomUUID() })).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  expect(generate).toHaveBeenCalledOnce();
+  access.allows.mockReturnValueOnce(false);
+  await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
 });

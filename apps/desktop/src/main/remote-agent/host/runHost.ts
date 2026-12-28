@@ -295,6 +295,7 @@ type HostedModelList<Model> = (controller: string, isGuest: boolean,
   options?: { relay?: string; reshareKey?: string }) => Promise<Model[]> | Model[];
 
 export interface RemoteAgentHostDeps {
+  textReservePercent?(providerId: string): number | undefined;
   getTextGenerator?(): GenerateRemoteText | undefined;
   textAdmission?: { holdGeneration(): number; assertWritable(): void };
   runtimeSelectionDeviceId?(): string | null | undefined;
@@ -354,7 +355,7 @@ export interface RemoteAgentHostDeps {
         effort: Parameters<NonNullable<AgentSessionHandle['setEffort']>>[0] | null;
         fastMode: boolean | 'ultrafast';
       } }): Promise<string | null>;
-    isAllowed(providerId: string, controller: string, model?: string, sessionId?: string): boolean;
+    isAllowed(providerId: string, controller: string, model?: string, sessionId?: string, purpose?: 'text-result'): boolean;
     models?(kind: RemoteAgentKind, providerId: string, controller: string, sessionId?: string): Promise<string[]>;
     restricted?(providerId: string, controller: string, sessionId?: string): boolean;
   };

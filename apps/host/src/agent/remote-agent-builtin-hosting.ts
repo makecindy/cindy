@@ -84,7 +84,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission'>;
+>> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission' | 'textReservePercent'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -101,6 +101,19 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
   };
   const providerOpenTo = (controller: string, providerId: string): boolean =>
     !isProviderSharePeer(controller) && ports.isRemoteProviderInvocationAllowed(providerId);
+  const hostReserveFor = (providerId: string) => {
+    const inherited = ports.readInheritedReserve(providerId);
+    let hostReserve = inherited;
+    try {
+      const rule = ports.modelAccess()?.read(providerId);
+      if (rule && !rule.shareReservePercentUnreadable) {
+        hostReserve = resolveEffectiveHostShareReserve(rule.shareReservePercent, inherited);
+      }
+    } catch {
+      hostReserve = inherited;
+    }
+    return hostReserve;
+  };
   const modelAllowed = (providerId: string, model: string): boolean => {
     try { return ports.modelAccess()?.allows(providerId, model) === true; }
     catch { return false; }
@@ -145,6 +158,9 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       bindHostedSessionProvider(hostSessionId, providerId, allowsModel),
     ownerModelAllowed: (hostSessionId, providerId, kind, model) => hasHostedSessionModelAccess(hostSessionId)
       && hostedProviderOffersModel(hostSessionId, providerId, kind, model),
+    textReservePercent: providerId => resolveEffectiveHostedReservePercent({
+      hostReserve: hostReserveFor(providerId), guest: false,
+    }),
     providerAccess: {
       async models(kind, providerId, controller) {
         if (!providerOpenTo(controller, providerId)) return [];
@@ -183,16 +199,7 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
     },
     async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
-      const inherited = ports.readInheritedReserve(providerId);
-      let hostReserve = inherited;
-      try {
-        const rule = ports.modelAccess()?.read(providerId);
-        if (rule && !rule.shareReservePercentUnreadable) {
-          hostReserve = resolveEffectiveHostShareReserve(rule.shareReservePercent, inherited);
-        }
-      } catch {
-        hostReserve = inherited;
-      }
+      const hostReserve = hostReserveFor(providerId);
       const effectiveReserve = resolveEffectiveHostedReservePercent({
         hostReserve,
         controllerReserve: controllerReservePercent,
