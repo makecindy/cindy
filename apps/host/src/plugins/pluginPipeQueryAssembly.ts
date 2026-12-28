@@ -17,6 +17,9 @@ import {
   type HostPluginTaskControlPorts,
   type HostPluginTaskWindow,
 } from './pluginTaskControlsCore.js';
+import {
+  createHostPluginImProjects, createImProjectService, imProjectPermissionCeiling, preparePluginImProjectFollow, type HostPluginImProjectPorts,
+} from './pluginImProjectsCore.js';
 import { preparePluginPageTask } from './pluginPageTasksCore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { createHash } from 'node:crypto';
@@ -63,6 +66,7 @@ import {
   type HostPluginPipeQueries,
   type HostPluginPipeQueryContext,
   type HostPluginPipeTargetsPorts,
+  type HostPluginPipeTasksPorts,
 } from './pluginPipeQueryCore.js';
 import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
 import { createHostPluginTargetProjects } from './pluginTargetProjectCore.js';
@@ -84,6 +88,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   execution(): HostPluginTaskExecutionPorts | undefined;
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
+  imProjects?: HostPluginImProjectPorts;
   remoteDevices?: HostPluginObserveDevicePorts;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
@@ -600,6 +605,11 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     projects: guard => listTargetCandidates('project', guard),
   });
 
+  const targetApproval = (pluginId: string) => {
+    const ghost = deps.getGhost(pluginId);
+    return hasPluginTargetApproval(ghost) && ghost?.approval.state === 'approved' ? ghost.approval.revision : null;
+  };
+  const imProjects = deps.imProjects && createHostPluginImProjects({ ...deps.imProjects, approval: targetApproval });
   const targetDelivery = createHostPluginTargetDelivery({
     projects: targetProjects,
     worktrees: targetWorktrees,
@@ -608,10 +618,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       const { client, check } = captureDb(guard);
       return createPluginTargetStore(client, check);
     },
-    approvalRevision(pluginId) {
-      const ghost = deps.getGhost(pluginId);
-      return hasPluginTargetApproval(ghost) && ghost?.approval.state === 'approved' ? ghost.approval.revision : null;
-    },
+    approvalRevision: targetApproval,
     delegation: {
       revision(pluginId) {
         const ghost = deps.getGhost(pluginId);
@@ -920,8 +927,9 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           request, pluginId, client, check, queue: execution.tasks.queue(),
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
-          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
+          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle, sessionPatched: execution.sessionPatched,
           ...(deps.invocations ? { invocations: deps.invocations } : {}),
+          ...(imProjects ? { imProjects } : {}),
         });
         return serializeWrite(async () => {
           const result = await run();
@@ -1043,6 +1051,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           modelRouteSources: deps.modelRouteSources,
           readSession: id => readPluginTaskSession(client, id, check),
           getGhost: deps.getGhost,
+          ...(imProjects ? { imProjects } : {}),
         });
         return serializeWrite(run);
       },
@@ -1115,6 +1124,45 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         });
         return serializeWrite(run);
       },
+      canImProjects: () => Boolean(imProjects && deps.taskControls?.()?.runtime),
+      canRestoreImProject: () => Boolean(deps.taskControls?.()?.restore),
+      ...(imProjects ? {
+        async imProject(pluginId, request, assertAllowed) {
+          const following = request.kind === 'followImProject';
+          const execution = deps.execution();
+          const controls = deps.taskControls?.();
+          if (following && (!execution?.tasks || !controls?.runtime)) {
+            throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Task operation is unavailable');
+          }
+          const admit = request.kind === 'imProjects' || request.kind === 'imProjectConfig' ? undefined : execution?.capture();
+          const { client, check } = captureTaskDb(() => {
+            assertAllowed();
+            admit?.();
+            if (following && (deps.execution() !== execution || deps.taskControls?.() !== controls)) {
+              throw new PluginTaskError('PERMISSION_DENIED', 'Task runtime changed');
+            }
+          });
+          if (request.kind === 'imProjects') return imProjects.list(pluginId, check);
+          const input = {
+            pluginId, client, check, imProjects,
+            readSession: (id: string) => readPluginTaskSession(client, id, check),
+            ceiling: () => imProjectPermissionCeiling(
+              pluginTaskDefaultsOf(deps.getGhost(pluginId), readPluginTaskConfig(pluginId, { allowMigrate: false }))),
+          };
+          if (request.kind === 'followImProject') {
+            return serializeWrite(preparePluginImProjectFollow({
+              ...input, request, control: controls!.runtime!, tasks: execution!.tasks!, restore: controls!.restore,
+              modelRouteSources: deps.modelRouteSources,
+            }));
+          }
+          const service = createImProjectService(input);
+          if (request.kind === 'imProjectConfig') return imProjects.config(pluginId, request.imProject, service);
+          return imProjects.confirm({
+            ...input, request, service, serialize: serializeWrite,
+            pluginName: deps.getGhost(pluginId)?.manifest.name ?? pluginId,
+          });
+        },
+      } satisfies Pick<HostPluginPipeTasksPorts, 'imProject'> : {}),
       canPage: () => Boolean(deps.pageViews?.() && availableExecution()?.sessionPatched),
       page(pluginId, request, assertWritable) {
         const execution = deps.execution();

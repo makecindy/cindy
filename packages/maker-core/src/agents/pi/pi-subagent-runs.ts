@@ -11,8 +11,8 @@ import {
 } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { splitJsonlLines } from '../shared/jsonl-lines.js';
 
 import type {
   SubagentControlAction,
@@ -1496,22 +1496,12 @@ export async function readPiSubagentTranscriptPage(
     if (start > opened.size) throw new Error('PI Subagent transcript cursor exceeds file size');
     let offset = start;
     const input = createReadStream(opened.file, { encoding: 'utf8', start });
-    const lines = createInterface({ input, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        const lineOffset = offset;
-        offset += Buffer.byteLength(line, 'utf8') + 1;
-        const entry = transcriptEntry(generation, lineOffset, line);
-        if (entry) entries.push(entry);
-        if (entries.length >= limit) {
-          lines.close();
-          input.destroy();
-          break;
-        }
-      }
-    } finally {
-      lines.close();
-      input.destroy();
+    for await (const { line, endingBytes } of splitJsonlLines(input)) {
+      const lineOffset = offset;
+      offset += Buffer.byteLength(line, 'utf8') + endingBytes;
+      const entry = transcriptEntry(generation, lineOffset, line);
+      if (entry) entries.push(entry);
+      if (entries.length >= limit) break;
     }
     cursorIndex = index;
     cursorOffset = offset;

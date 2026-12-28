@@ -9,9 +9,13 @@ import { buildDialogueWorkspaceDir, ensureDialogueWorkspaceDir } from '../../../
 import type { LocalRouteAdmissionOpts } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
 import { readHostCreateSessionOpts } from '../create-session-request.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { HostTaskExecutionFacts } from './send-preflight.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { parseTypedError } from '../typed-error.mjs';
+import { isDeviceAgentTask, type HostTaskExecutionFacts } from './send-preflight.js';
 import { storedSessionOptions } from './input-queue.mjs';
-import { remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
+import { assertCreateRemoteTargetSupported, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
+
+const log = createLogger('host-session-create');
 
 const sameDir = (a?: string | null, b?: string | null) => (a ? path.resolve(a) : '') === (b ? path.resolve(b) : '');
 
@@ -48,6 +52,7 @@ export interface HostRuntimeSessionCreatePorts {
   isPiSelectionInvalid(): boolean;
   assertProviderExecutionSupported(id: string, providerId?: string | null, nativeId?: string | null): void;
   admitLocalRoute(opts: LocalRouteAdmissionOpts): Promise<void>;
+  prepareDeviceAgentAccess?(agentDeviceId: string): Promise<() => void>;
   isDirectoryUnclaimed?(id: string, path: string): Promise<boolean>;
   readStoredSession(id: string): Promise<StoredTaskRow | null>;
 }
@@ -110,7 +115,8 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
     const hasAnyEngine = typeof graph.hasEngine === 'function'
       ? (graph.maker.listAvailableAgents?.().length ?? 0) > 0 || graph.hasEngine('acp')
       : (graph.maker.listAvailableAgents?.().length ?? 1) > 0;
-    if (!hasAnyEngine) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
+    const wantsRemoteAgent = remoteTargetKindOf(input) !== null;
+    if (!hasAnyEngine && !wantsRemoteAgent) throwHostEngineUnavailable(ports.isPiSelectionInvalid());
     const stored = await queryHostSessionUnderLock(ports, id, guard);
     rowState = stored ? 'existing' : 'absent';
     if (review && stored) {
@@ -120,7 +126,8 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       return { row: rowState, runtime: undefined, createdRuntime: undefined, result: { sessionId: id } };
     }
     if (stored?.orcaRemoteLead) throwIpcError('PRECONDITION_FAILED', 'This Worker must be opened from its Lead');
-    if (stored && (stored.status !== 'active' || stored.remoteHostId || stored.agentDeviceId ||
+    if (stored && (stored.status !== 'active' || stored.remoteHostId ||
+        (stored.agentDeviceId && !isDeviceAgentTask({ ...stored, source: stored.source ?? 'desktop' })) ||
         (stored.source && stored.source !== 'desktop'))) {
       throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
     }
@@ -138,22 +145,34 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       opts.deferRuntimeStart = false;
       opts.writableDirs = [];
     }
-    const remoteTarget = remoteTargetKindOf(opts);
-    if (remoteTarget) throwRemoteTargetUnavailable(remoteTarget, 'This execution route is not assembled in the Host yet');
+    if (stored && opts.agentDeviceId === undefined && stored.agentDeviceId) opts.agentDeviceId = stored.agentDeviceId;
+    assertCreateRemoteTargetSupported(opts);
+    const agentDeviceId = opts.agentDeviceId || null;
+    let assertAgentAccess: (() => void) | undefined;
+    if (agentDeviceId) {
+      if (review || !ports.prepareDeviceAgentAccess)
+        throwRemoteTargetUnavailable(remoteTargetKindOf(opts)!, 'This execution route is not assembled in the Host yet');
+      assertAgentAccess = await ports.prepareDeviceAgentAccess(agentDeviceId);
+      assertCurrent();
+    }
     if (opts.orcaRole)
       throw new Error('[NOT_SUPPORTED] This execution route is not assembled in the Host yet');
     if (stored && (!sameDir(stored.workingDir, opts.workingDir) || stored.orcaRole || stored.parentSessionId ||
+        (stored.agentDeviceId || null) !== agentDeviceId ||
         (stored.workspaceKind && opts.workspaceKind && stored.workspaceKind !== opts.workspaceKind) ||
         (stored.agentKind === 'cc' ? 'claude-code' : stored.agentKind) !== opts.agentKind))
       throwIpcError('PRECONDITION_FAILED', 'This task id already belongs to a different task');
-    ports.assertProviderExecutionSupported(id, stored ? stored.providerId : opts.providerId, stored?.sdkSessionId);
+    if (!agentDeviceId) ports.assertProviderExecutionSupported(id, stored ? stored.providerId : opts.providerId, stored?.sdkSessionId);
     const startOpts = stored ? {
       ...opts, ...storedSessionOptions(stored), extraDirs: stored.extraDirs, writableDirs: stored.writableDirs, id,
       workspaceKind: stored.workspaceKind === 'dialogue' ? 'dialogue' as const : opts.workspaceKind ?? 'project' as const,
     } : opts;
-    await ports.admitLocalRoute(startOpts);
-    assertCurrent();
-    ports.assertProviderExecutionSupported(id, startOpts.providerId, stored?.sdkSessionId);
+    if (assertAgentAccess) assertAgentAccess();
+    else {
+      await ports.admitLocalRoute(startOpts);
+      assertCurrent();
+      ports.assertProviderExecutionSupported(id, startOpts.providerId, stored?.sdkSessionId);
+    }
     if (allocateAt !== undefined) {
       ensureDialogueWorkspaceDir(id, allocateAt, (path, identity) => { createdDirectory = { path, identity }; });
     }
@@ -161,6 +180,7 @@ export async function createHostSessionUnderLock(ports: HostRuntimeSessionCreate
       id, title: opts.title, agentKind: opts.agentKind, workingDir: opts.workingDir, workspaceKind: opts.workspaceKind,
       model: opts.model, permissionMode: opts.permissionMode, effort: opts.effort, providerId: opts.providerId,
       fastMode: opts.fastMode, planModeEnabled: opts.planMode, extraDirs: opts.extraDirs, writableDirs: opts.writableDirs,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
     }, {
       assertCurrent, expectedWorkspaceKind: input.intentStartedAt !== undefined ? opts.workspaceKind : undefined,
       beforeInsert() { assertCurrent(); rowState = 'unknown'; },
@@ -218,5 +238,13 @@ export async function createHostRuntimeSession(ports: HostRuntimeSessionCreatePo
   } };
   const create = () => createHostSessionUnderLock(ports, raw, id, admission);
   try { return (await (locked ? create() : withSendToSessionLock(id, create, undefined, admission.signal))).result; }
-  catch (error) { throw error instanceof HostSessionCreationFailure ? error.cause : error; }
+  catch (error) {
+    const cause = error instanceof HostSessionCreationFailure ? error.cause : error;
+    log.warn('session creation failed', {
+      sessionId: id, target: remoteTargetKindOf(raw) ?? 'local',
+      row: error instanceof HostSessionCreationFailure ? error.row : 'unknown',
+      code: parseTypedError(cause)?.code ?? 'UNKNOWN',
+    });
+    throw cause;
+  }
 }
