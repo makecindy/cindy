@@ -549,4 +549,173 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(getDraft(sessionId)).toBeUndefined();
     expect(selection.isCollapsed).toBe(false);
   });
+
+  it('dismisses on outside clicks and does not reopen a stale selection on unrelated mouseups', async () => {
+    const stream = await renderMessages(vi.fn(async () => true));
+    const message = screen.getByText(assistantText);
+    const outside = screen.getByText('Outside the message stream');
+    const quote = { name: 'chat.quote.addToChat' };
+
+    selectText(message);
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+
+    fireEvent.mouseDown(outside, { button: 0 });
+    expect(screen.queryByRole('button', quote)).toBeNull();
+    fireEvent.mouseUp(outside, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.queryByRole('button', quote)).toBeNull();
+
+    fireEvent.mouseDown(stream, { button: 0 });
+    fireEvent.mouseUp(stream, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.queryByRole('button', quote)).toBeNull();
+
+    fireEvent.mouseDown(message, { button: 0 });
+    selectText(screen.getByText(userText));
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+  });
+
+  it('keeps a drag selection started inside the stream working when released outside', async () => {
+    await renderMessages();
+    const message = screen.getByText(assistantText);
+    const outside = screen.getByText('Outside the message stream');
+    const startNode = document.createTreeWalker(message, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(startNode, 0);
+    range.setEnd(startNode, startNode.textContent!.length);
+    Object.defineProperty(range, 'getClientRects', {
+      value: () => [new DOMRect(120, 100, 160, 20)],
+    });
+
+    fireEvent.mouseDown(message, { button: 0 });
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(outside, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+  });
+
+  it('does not reopen after scroll or copy until the user makes a fresh selection', async () => {
+    const stream = await renderMessages();
+    const message = screen.getByText(assistantText);
+    const quote = { name: 'chat.quote.addToChat' };
+
+    const selection = selectText(message);
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+
+    fireEvent.mouseDown(stream, { button: 0 });
+    fireEvent.scroll(stream);
+    expect(screen.queryByRole('button', quote)).toBeNull();
+    fireEvent.mouseUp(stream, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.queryByRole('button', quote)).toBeNull();
+
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    selectText(message);
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+
+    fireEvent.copy(message);
+    expect(screen.queryByRole('button', quote)).toBeNull();
+    fireEvent.mouseDown(stream, { button: 0 });
+    fireEvent.mouseUp(stream, { button: 0 });
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.queryByRole('button', quote)).toBeNull();
+  });
+
+  it('cancels a pending mouseup frame when scrolling occurs before the frame flushes', async () => {
+    const stream = await renderMessages();
+    const message = screen.getByText(assistantText);
+    const textNode = document.createTreeWalker(message, NodeFilter.SHOW_TEXT).nextNode()!;
+    const range = document.createRange();
+    range.setStart(textNode, 0);
+    range.setEnd(textNode, textNode.textContent!.length);
+    Object.defineProperty(range, 'getClientRects', {
+      value: () => [new DOMRect(120, 100, 160, 20)],
+    });
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    fireEvent.mouseUp(message, { button: 0 });
+    fireEvent.scroll(stream);
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
+
+  it('dismisses on external focus, window blur, Escape, and secondary-button clicks while keeping native quote working', async () => {
+    await renderMessages();
+    const message = screen.getByText(assistantText);
+    const quote = { name: 'chat.quote.addToChat' };
+    const outsideInput = document.createElement('textarea');
+    document.body.appendChild(outsideInput);
+    try {
+      const selection = selectText(message);
+      expect(screen.getByRole('button', quote)).toBeTruthy();
+      fireEvent.focusIn(outsideInput);
+      expect(screen.queryByRole('button', quote)).toBeNull();
+
+      act(() => {
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      selectText(message);
+      expect(screen.getByRole('button', quote)).toBeTruthy();
+      fireEvent.blur(window);
+      expect(screen.queryByRole('button', quote)).toBeNull();
+
+      act(() => {
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      selectText(message);
+      expect(screen.getByRole('button', quote)).toBeTruthy();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('button', quote)).toBeNull();
+
+      act(() => {
+        selection.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
+      });
+      selectText(message);
+      expect(screen.getByRole('button', quote)).toBeTruthy();
+      fireEvent.mouseDown(message, { button: 2 });
+      fireEvent.mouseUp(message, { button: 2 });
+      act(() => { vi.advanceTimersByTime(16); });
+      expect(screen.queryByRole('button', quote)).toBeNull();
+
+      act(() => nativeAddToChat());
+      expect(getDraft(sessionId)?.text?.content?.[0]?.content?.[0]?.attrs?.text).toBe(assistantText);
+    } finally {
+      outsideInput.remove();
+    }
+  });
+
+  it('does not show the floating menu when the selection is scrolled outside the container viewport', async () => {
+    const stream = await renderMessages();
+    Object.defineProperty(stream, 'clientWidth', { configurable: true, value: 600 });
+    Object.defineProperty(stream, 'clientHeight', { configurable: true, value: 300 });
+    vi.spyOn(stream, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 600, 300));
+
+    selectText(screen.getByText(assistantText), screen.getByText(assistantText), 0, undefined, [new DOMRect(120, 40, 160, 20)]);
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
+
+  it('clears the floating menu when switching to another session', async () => {
+    const containerRef = createRef<HTMLDivElement>();
+    const streamView = (activeSessionId: string) => createElement('div', { ref: containerRef },
+      createElement('p', null, assistantText),
+      createElement(SelectionQuoteButton, { sessionId: activeSessionId, containerRef }),
+    );
+    const { rerender } = render(streamView('session-a'));
+    selectText(screen.getByText(assistantText));
+    expect(screen.getByRole('button', { name: 'chat.quote.addToChat' })).toBeTruthy();
+
+    rerender(streamView('session-b'));
+    expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
+  });
 });

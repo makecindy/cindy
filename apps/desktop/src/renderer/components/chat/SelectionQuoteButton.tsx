@@ -37,6 +37,63 @@ interface RectBounds {
   height: number;
 }
 
+interface SelectionRangeSnapshot {
+  startContainer: Node;
+  startOffset: number;
+  endContainer: Node;
+  endOffset: number;
+}
+
+function captureRangeSnapshot(range: Range): SelectionRangeSnapshot {
+  return {
+    startContainer: range.startContainer,
+    startOffset: range.startOffset,
+    endContainer: range.endContainer,
+    endOffset: range.endOffset,
+  };
+}
+
+function isSameRangeSnapshot(
+  a: SelectionRangeSnapshot | null,
+  b: SelectionRangeSnapshot | null,
+): boolean {
+  return (
+    a !== null &&
+    b !== null &&
+    a.startContainer === b.startContainer &&
+    a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer &&
+    a.endOffset === b.endOffset
+  );
+}
+
+function isAnchorVisible(bounds: RectBounds, container: HTMLElement): boolean {
+  if (
+    window.innerWidth > 0 &&
+    window.innerHeight > 0 &&
+    (bounds.bottom <= 0 ||
+      bounds.top >= window.innerHeight ||
+      bounds.right <= 0 ||
+      bounds.left >= window.innerWidth)
+  ) {
+    return false;
+  }
+  if (container.clientWidth > 0 && container.clientHeight > 0) {
+    const containerRect = container.getBoundingClientRect();
+    if (
+      containerRect.width > 0 &&
+      containerRect.height > 0 &&
+      (bounds.bottom <= containerRect.top ||
+        bounds.top >= containerRect.bottom ||
+        bounds.right <= containerRect.left ||
+        bounds.left >= containerRect.right)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
@@ -292,7 +349,11 @@ export function SelectionQuoteButton({
   }, []);
 
   useEffect(() => {
-    const readSelectionInStream = (): SelectionAnchor | null => {
+    setAnchor(null);
+  }, [sessionId, draftKey]);
+
+  useEffect(() => {
+    const readCurrentRange = (): Range | null => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
       const container = containerRef.current;
@@ -304,11 +365,24 @@ export function SelectionQuoteButton({
       ) {
         return null;
       }
+      return range;
+    };
+
+    const readCurrentSnapshot = (): SelectionRangeSnapshot | null => {
+      const range = readCurrentRange();
+      return range ? captureRangeSnapshot(range) : null;
+    };
+
+    const readSelectionInStream = (): SelectionAnchor | null => {
+      const sel = window.getSelection();
+      const container = containerRef.current;
+      const range = readCurrentRange();
+      if (!sel || !container || !range) return null;
       const raw = getQuoteText?.() ?? readQuoteText(sel, range);
       if (!raw.trim()) return null;
       const text = raw.replace(/^[\r\n]+/, '').replace(/[\r\n]+$/, '');
       const floatingAnchor = getFloatingAnchor(sel, range);
-      if (!floatingAnchor) return null;
+      if (!floatingAnchor || !isAnchorVisible(floatingAnchor.bounds, container)) return null;
       const selection = isAssistantBodySelection(range, container)
         ? text.slice(0, SELECTION_MAX_CHARS) : null;
 
@@ -316,28 +390,126 @@ export function SelectionQuoteButton({
     };
 
     let selectionFrame = 0;
-    const onMouseUp = () => {
+    let pointerGesture: 'none' | 'container' | 'outside' | 'pill' | 'ignored' = 'none';
+    let dismissedSnapshot: SelectionRangeSnapshot | null = null;
+    let hiddenSnapshotAtMouseDown: SelectionRangeSnapshot | null = null;
+
+    const dismissMenu = () => {
       cancelAnimationFrame(selectionFrame);
-      selectionFrame = requestAnimationFrame(() => setAnchor(readSelectionInStream()));
+      selectionFrame = 0;
+      dismissedSnapshot = readCurrentSnapshot();
+      if (anchorRef.current) setAnchor(null);
     };
+
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (target instanceof Node && pillRef.current?.contains(target)) {
+        pointerGesture = 'pill';
+        hiddenSnapshotAtMouseDown = null;
+        return;
+      }
+      if (event.button !== 0) {
+        pointerGesture = 'ignored';
+        hiddenSnapshotAtMouseDown = null;
+        dismissMenu();
+        return;
+      }
+      const container = containerRef.current;
+      if (container && target instanceof Node && container.contains(target)) {
+        pointerGesture = 'container';
+        hiddenSnapshotAtMouseDown = anchorRef.current ? null : readCurrentSnapshot();
+        return;
+      }
+      pointerGesture = 'outside';
+      hiddenSnapshotAtMouseDown = null;
+      dismissMenu();
+    };
+
+    const onMouseUp = (event: MouseEvent) => {
+      const gesture = pointerGesture;
+      const snapshotBeforePress = hiddenSnapshotAtMouseDown;
+      pointerGesture = 'none';
+      hiddenSnapshotAtMouseDown = null;
+      if (event.button !== 0) return;
+      if (gesture === 'pill' || gesture === 'outside' || gesture === 'ignored') return;
+      cancelAnimationFrame(selectionFrame);
+      selectionFrame = requestAnimationFrame(() => {
+        selectionFrame = 0;
+        if (document.visibilityState === 'hidden') {
+          if (anchorRef.current) setAnchor(null);
+          return;
+        }
+        const currentSnapshot = readCurrentSnapshot();
+        if (!currentSnapshot) {
+          dismissedSnapshot = null;
+          if (anchorRef.current) setAnchor(null);
+          return;
+        }
+        if (
+          isSameRangeSnapshot(currentSnapshot, dismissedSnapshot) ||
+          isSameRangeSnapshot(currentSnapshot, snapshotBeforePress)
+        ) {
+          return;
+        }
+        dismissedSnapshot = null;
+        setAnchor(readSelectionInStream());
+      });
+    };
+
     const onCopy = () => {
-      cancelAnimationFrame(selectionFrame);
-      setAnchor(null);
+      dismissMenu();
     };
+
     const onSelectionChange = () => {
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed) {
+      const currentSnapshot = readCurrentSnapshot();
+      if (!currentSnapshot) {
+        dismissedSnapshot = null;
         cancelAnimationFrame(selectionFrame);
+        selectionFrame = 0;
         if (anchorRef.current) setAnchor(null);
         return;
       }
+      if (!isSameRangeSnapshot(currentSnapshot, dismissedSnapshot)) {
+        dismissedSnapshot = null;
+      }
       if (!anchorRef.current) return;
       cancelAnimationFrame(selectionFrame);
+      selectionFrame = 0;
       setAnchor(readSelectionInStream());
     };
+
     const onScrollOrResize = () => {
-      if (anchorRef.current) setAnchor(null);
+      if (anchorRef.current || selectionFrame !== 0) {
+        dismissMenu();
+      }
     };
+
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (pillRef.current?.contains(target)) return;
+      if (containerRef.current?.contains(target)) return;
+      dismissMenu();
+    };
+
+    const onWindowBlur = () => {
+      pointerGesture = 'none';
+      hiddenSnapshotAtMouseDown = null;
+      dismissMenu();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        onWindowBlur();
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && (anchorRef.current || selectionFrame !== 0)) {
+        dismissMenu();
+      }
+    };
+
     const container = containerRef.current;
     if (container) container.dataset.selectionQuoteContext = '';
     if (dismissOnCopy) container?.addEventListener('copy', onCopy);
@@ -345,17 +517,27 @@ export function SelectionQuoteButton({
       const currentSelection = readSelectionInStream();
       if (currentSelection) commitQuote(currentSelection);
     });
+    document.addEventListener('mousedown', onMouseDown, true);
     document.addEventListener('mouseup', onMouseUp);
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('scroll', onScrollOrResize, true);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    document.addEventListener('keydown', onKeyDown);
     window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       cancelAnimationFrame(selectionFrame);
       if (dismissOnCopy) container?.removeEventListener('copy', onCopy);
+      document.removeEventListener('mousedown', onMouseDown, true);
       document.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('scroll', onScrollOrResize, true);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('blur', onWindowBlur);
       unsubscribeAddToChat();
       if (container?.dataset.selectionQuoteContext === '') {
         delete container.dataset.selectionQuoteContext;
