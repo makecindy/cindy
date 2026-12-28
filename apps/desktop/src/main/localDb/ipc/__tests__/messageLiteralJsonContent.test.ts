@@ -547,7 +547,21 @@ describe('literal JSON and numeric message content round-trip', () => {
     expect(hits).toHaveLength(1);
   });
 
-  it('decodes scalar JSON user turns losslessly for handoff and replay history', async () => {
+  it('decodes scalar JSON user turns and preserves legacy quoted rows in handoff and replay history', async () => {
+    h.sqlite!
+      .prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        'legacy-goal-1',
+        'legacy-goal-1',
+        's1',
+        'user',
+        '"legacy quoted objective"',
+        JSON.stringify({ goalObjective: { mode: 'goal' } }),
+        5,
+      );
+
     const inputs = ['1.10', '1234567890123456789', '"hello"', JSON_WITH_TEXT_KEY];
     for (const [index, text] of inputs.entries()) {
       await createMessage('s1', {
@@ -561,14 +575,16 @@ describe('literal JSON and numeric message content round-trip', () => {
 
     const handoffRows = await listMessagesForAgentHandoff('s1', null, undefined, 'replay');
     expect(handoffRows.map((row) => row.content)).toEqual([
-      '1.10',
-      '1234567890123456789',
-      '"hello"',
+      '"legacy quoted objective"',
+      { text: '1.10' },
+      { text: '1234567890123456789' },
+      { text: '"hello"' },
       { text: JSON_WITH_TEXT_KEY },
     ]);
 
     const replayPage = await readReplayHistoryPage('s1');
     expect(replayPage.messages.map((row) => row.clientId)).toEqual([
+      'legacy-goal-1',
       'handoff-u-0',
       'handoff-u-1',
       'handoff-u-2',
@@ -581,6 +597,7 @@ describe('literal JSON and numeric message content round-trip', () => {
       sessionId: 's1',
       reason: 'agent-switch',
     });
+    expect(handoffText).toContain('[User]\n"legacy quoted objective"');
     expect(handoffText).toContain('[User]\n1.10');
     expect(handoffText).toContain('[User]\n1234567890123456789');
     expect(handoffText).toContain('[User]\n"hello"');

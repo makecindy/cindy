@@ -695,10 +695,7 @@ export function serializeMessageContent(role: string | undefined, value: unknown
   }
   if (role === 'user') {
     if (isSerializedUserContentEnvelope(parsed)) return value;
-    if (parsed !== null && typeof parsed === 'object') {
-      return JSON.stringify({ text: value });
-    }
-    return JSON.stringify(value);
+    return JSON.stringify({ text: value });
   }
   return value;
 }

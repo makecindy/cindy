@@ -92,9 +92,6 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
     const receipt = meta.autoReviewUserText;
     if (receipt.trim() && receipt === row.content) return true;
     const envelope = JSON.parse(row.content);
-    if (typeof envelope === 'string' && row.content === row.content.trim()) {
-      return receipt.trim().length > 0 && envelope === receipt;
-    }
     if (typeof envelope?.text !== 'string' || envelope.orcaSource) return false;
     const intent = currentAutoReviewResourceIntent(envelope, envelope.text);
     const references = envelope.agentReferences;
@@ -220,21 +217,6 @@ function parseRawHistoryRow(r: {
       try {
         const parsed: unknown = JSON.parse(r.content);
         if (isStructuredPersistedUserContent(parsed)) {
-          content = parsed;
-        }
-      } catch {
-      }
-    } else if (
-      !isVerbatimReceiptText &&
-      typeof r.content === 'string' &&
-      r.content.length >= 2 &&
-      r.content[0] === '"' &&
-      r.content[r.content.length - 1] === '"' &&
-      r.content === r.content.trim()
-    ) {
-      try {
-        const parsed: unknown = JSON.parse(r.content);
-        if (typeof parsed === 'string') {
           content = parsed;
         }
       } catch {

@@ -6717,14 +6717,23 @@ describe('Teammate task delivery and group lane messages', () => {
       expect(await service.sendToUser(input)).toEqual(first);
       expect(await service.sendToUser({ ...input, message: message + ' changed' }))
         .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      if (message === '123') {
+        expect(await service.sendToUser({ ...input, message: '"123"' }))
+          .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      }
+      if (message === '"Private reply"') {
+        expect(await service.sendToUser({ ...input, message: 'Private reply' }))
+          .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
+      }
       expect(h.sqlite!.prepare("SELECT count(*) FROM messages WHERE client_id LIKE 'bot-group-private:%'").pluck().get()).toBe(1);
     } finally { release(); }
   });
 
   it.each([
     { message: '"hello"', conflicting: 'hello' },
+    { message: '"123"', conflicting: '123' },
     { message: '[{"type":"text","text":"hi"}]', conflicting: 'hi' },
-    { message: '123', conflicting: '123 changed' },
+    { message: '123', conflicting: '"123"' },
   ])('preserves raw equality when retrying legacy persisted private text: $message', async ({ message, conflicting }) => {
     await seedPair(); seedGroupLane();
     const release = registerGroupToolAuthority('group-lane', { botId: 'bot-a', mode: 'owner',

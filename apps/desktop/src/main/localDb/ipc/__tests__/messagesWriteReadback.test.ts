@@ -709,7 +709,7 @@ describe('message write paths avoid large-content readback', () => {
         role: 'user',
         content: '123',
       });
-      expect(numericLike.content).toBe('123');
+      expect(numericLike.content).toEqual({ text: '123' });
 
       const objectContent = await createMessage('s1', {
         clientId: 'c-obj',
