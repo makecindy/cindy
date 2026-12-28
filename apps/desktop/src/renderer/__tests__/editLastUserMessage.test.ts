@@ -14,8 +14,17 @@ vi.mock('@/lib/sessionsBus', () => ({
   emitPatch: vi.fn(),
 }));
 vi.mock('@/lib/composerDraftStore', () => ({
+  areAttachedFileSnapshotsEqual: vi.fn(() => false),
+  captureDraftRecoveryScope: vi.fn(() => ({
+    flush: vi.fn(),
+    get: vi.fn(() => undefined),
+    clearVoiceDictation: vi.fn(),
+    save: vi.fn(),
+  })),
+  draftHasContent: vi.fn(() => false),
   saveDraft: vi.fn(),
   plainTextToTiptapDoc: vi.fn((s: string) => ({ type: 'doc', text: s })),
+  tiptapDocHasContent: vi.fn((doc: unknown) => Boolean(doc)),
 }));
 vi.mock('@/lib/httpClient', () => ({
   ApiError: class ApiError extends Error {

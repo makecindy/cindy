@@ -29,9 +29,15 @@ export interface TeamEnableMember extends OrcaQueuedMember {
 export function getTeamEnableDisplay(run: TeamEnableRun, snapshot: OrcaMemberCreationQueueSnapshot, t: TFunction, workers: readonly WorkerInfo[]) {
   const workersById = new Map(workers.map(worker => [worker.workerId, worker]));
   const createdWorkers = new Set<string>();
+  const reconciledWorkers = new Map(snapshot.reconciliation?.map(({ memberId, worker }) => [memberId, worker.workerId]));
   const planned = run.members.map(({ id, form, botName }, index) => {
     const { label, progress } = snapshot.members[index];
     if (progress.status === 'created') createdWorkers.add(progress.workerId);
+    else if (progress.status === 'uncertain') {
+      const workerId = reconciledWorkers.get(id)
+        ?? (label ? snapshot.roster?.find(worker => worker.label === label)?.workerId : undefined);
+      if (workerId) createdWorkers.add(workerId);
+    }
     return {
       workerId: id,
       role: form.role,

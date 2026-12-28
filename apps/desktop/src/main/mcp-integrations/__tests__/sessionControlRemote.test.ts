@@ -162,6 +162,7 @@ function createRoundTripFixture(
       sessionId === 'studio-task'
         ? {
             ok: true,
+            queueStall: { queuedMessageId: 'q-1', reason: 'dispatch_blocked' },
             messages: queue.map((item, position) => ({
               queuedMessageId: item.clientId,
               position,
@@ -365,6 +366,7 @@ describe('createRemoteSessionControl', () => {
       });
       expect(await f.remote.listSessionQueue('studio-1', 'studio-task')).toMatchObject({
         ok: true,
+        queueStall: { queuedMessageId: 'q-1', reason: 'dispatch_blocked' },
         messages: [{ queuedMessageId: 'q-1', content: 'initial prompt' }],
       });
 
@@ -509,6 +511,46 @@ describe('createRemoteSessionControl', () => {
         : { ok: true, result: { ok: false, errorCode, message: peerMessage } },
     });
     expect(await remote.listSessionQueue('studio-1', 'studio-task')).toEqual({ ok: false, errorCode, message });
+  });
+
+  it('preserves queueStall behind held or orca rows and drops held or stale stalls', async () => {
+    const query = async (
+      messages: Array<Record<string, unknown>>,
+      queueStall: { queuedMessageId: string; reason: string },
+    ) => {
+      const remote = createRemoteSessionControl({
+        captureAccess: () => () => {},
+        resolveSender: async () => ({ sessionId: 'lead-1' }),
+        invoke: async (_device, _channel, args) => (args[0] as { action: string }).action === 'task-action-capability'
+          ? { ok: true, result: { sessionControlVersion: 1 } }
+          : { ok: true, result: { ok: true, messages, queueStall } },
+      });
+      return remote.listSessionQueue('studio-1', 'studio-task');
+    };
+    const msg = (queuedMessageId: string, position: number, extra?: Record<string, unknown>) => ({
+      queuedMessageId, position, source: 'user', sourceLabel: null, enqueuedAtMs: 1000,
+      content: queuedMessageId, consuming: false, ...extra,
+    });
+
+    expect(await query(
+      [msg('keep', 0, { held: true }), msg('probe', 1, { held: false }), msg('second', 2, { held: false })],
+      { queuedMessageId: 'probe', reason: 'dispatch_blocked' },
+    )).toMatchObject({ ok: true, queueStall: { queuedMessageId: 'probe', reason: 'dispatch_blocked' } });
+
+    expect(await query(
+      [msg('bridge', 0, { source: 'orca', held: false }), msg('probe', 1, { held: false })],
+      { queuedMessageId: 'probe', reason: 'dispatch_blocked' },
+    )).toMatchObject({ ok: true, queueStall: { queuedMessageId: 'probe', reason: 'dispatch_blocked' } });
+
+    expect(await query(
+      [msg('keep', 0, { held: true }), msg('probe', 1, { held: false })],
+      { queuedMessageId: 'keep', reason: 'dispatch_blocked' },
+    )).not.toHaveProperty('queueStall');
+
+    expect(await query(
+      [msg('first', 0, { held: false }), msg('probe', 1, { held: false })],
+      { queuedMessageId: 'probe', reason: 'dispatch_blocked' },
+    )).not.toHaveProperty('queueStall');
   });
 
   it('refuses old peers without sessionControlVersion and reports unknown outcomes on in-flight failures without retrying', async () => {

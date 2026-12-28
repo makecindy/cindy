@@ -817,6 +817,16 @@ test('post-dispatch network failure and unconfirmed partial commit keep anti-dup
   assert.equal(f.commits(), 1);
 });
 
+function isSubmissionAdmission(): boolean {
+  const previous = Error.stackTraceLimit;
+  try {
+    Error.stackTraceLimit = Math.max(previous, 32);
+    return (new Error().stack ?? '').includes('admitContributionSubmit');
+  } finally {
+    Error.stackTraceLimit = previous;
+  }
+}
+
 test('same-account auth refresh during submission admission succeeds while foreign switch, ABA switch, and sign-out abort before dispatch', async t => {
   const f = await createHarness(t);
   const a = await f.openWindow();
@@ -832,7 +842,7 @@ test('same-account auth refresh during submission admission succeeds while forei
   t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
     const target = String(args[0]);
     if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
-      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      && isSubmissionAdmission()) {
       gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
@@ -929,7 +939,7 @@ test('cancel and pre-dispatch tamper during submission admission stop before pre
   t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
     const target = String(args[0]);
     if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
-      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      && isSubmissionAdmission()) {
       gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
@@ -1021,7 +1031,7 @@ test('dead-window unconfirmed commit reconciles from same-account replacement wi
   t.mock.method(fs.promises, 'opendir', async (...args: Parameters<typeof origOpendir>) => {
     const target = String(args[0]);
     if (gate && gate.armed && (target === gate.dir || /^\/(?:\.vol|dev\/fd|proc\/self\/fd)\//.test(target))
-      && (new Error().stack ?? '').includes('admitContributionSubmit')) {
+      && isSubmissionAdmission()) {
       gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;

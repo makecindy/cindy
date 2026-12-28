@@ -15,10 +15,12 @@ import {
   createOrcaRemoteWorkerHost,
   createOrcaRemoteWorkerSessionOpener,
   registerOrcaRemoteWorkerHandlers,
+  resolveRemoteDeviceWorkerSelection,
   type OrcaRemoteWorkerCaller,
   type OrcaRemoteWorkerExistingSession,
   type OrcaRemoteWorkerHostDeps,
 } from '../orcaRemoteWorkerHost.js';
+import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog.js';
 import type { OrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { remoteAgentInvoker } from '../../remote-agent/controller/runClient.js';
 
@@ -890,4 +892,195 @@ it('keeps the worktree request outside the legacy receiver before session writes
   expect(registry.has(ORCA_REMOTE_WORKER_WORKTREE_CHANNEL)).toBe(false);
   expect(deps.openSession).not.toHaveBeenCalled();
   expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+});
+
+describe('remote agentDeviceId Worker model visibility', () => {
+  const remoteLead = {
+    leadDeviceId: 'lead-pc',
+    leadDeviceName: 'Lead',
+    leadSessionId: 'lead-1',
+    leadTitle: 'Lead',
+    workerLabel: 'worker',
+  };
+
+  function makeRemoteCatalog(opts: {
+    wholeHidden?: boolean;
+    overrides?: Record<string, boolean>;
+    includeVisible?: boolean;
+    providers?: Array<Record<string, unknown>>;
+  } = {}) {
+    const model = (id: string, defaultEnabled = true) => ({
+      id,
+      name: id,
+      contextWindow: 128_000,
+      efforts: ['medium', 'high'],
+      defaultEffort: 'medium',
+      defaultEnabled,
+    });
+    const providers = opts.providers ?? [
+      {
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'builtin',
+        connected: true,
+        remoteInvocationEnabled: true,
+        ...(opts.wholeHidden ? { hidden: true } : {}),
+        agents: ['codex'],
+        routing: { codex: {} },
+        models: {
+          codex: [
+            model('gpt-shared'),
+            ...(opts.includeVisible === false ? [] : [model('gpt-visible')]),
+          ],
+        },
+      },
+      {
+        id: 'alternate',
+        name: 'Alternate',
+        source: 'builtin',
+        connected: true,
+        remoteInvocationEnabled: true,
+        agents: ['codex'],
+        routing: { codex: {} },
+        models: {
+          codex: [
+            model('gpt-shared'),
+          ],
+        },
+      },
+    ];
+    return vi.fn(async () => ({
+      ok: true,
+      result: {
+        providers,
+        modelVisibilityOverrides: opts.overrides ?? {},
+      },
+    }));
+  }
+
+  function makeOpener(invoke: ReturnType<typeof makeRemoteCatalog>) {
+    const openSession = vi.fn(async (input, persist) => {
+      const row = {
+        id: input.id,
+        workingDir: String(input.body.workingDir ?? ''),
+        model: String(input.body.model ?? ''),
+        providerId: input.body.providerId ?? null,
+        agentDeviceId: input.body.agentDeviceId ?? null,
+        agentKind: String(input.body.agentKind ?? 'codex'),
+        effort: String(input.body.effort ?? ''),
+        fastMode: Boolean(input.body.fastMode),
+      };
+      await persist(row, () => {});
+      return { row };
+    });
+    const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
+      openSession: openSession as never,
+      insertSession: vi.fn(async () => {}),
+      bootstrapSession: vi.fn(async () => {}),
+      broadcastSessionCreated: vi.fn(),
+      resolveAgentSelection: input => resolveRemoteDeviceWorkerSelection(
+        input,
+        async (deviceId, options) => (await readDeviceProviderCatalog(invoke, deviceId, {
+          ...options,
+          readDisableOverrides: () => ({ disabledModels: {}, disabledProviders: {}, hiddenProviders: {} }),
+        })).views,
+      ),
+    });
+    return { opener, openSession };
+  }
+
+  it('skips whole-hidden providers and hidden models when model and providerId are omitted', async () => {
+    const invoke = makeRemoteCatalog({
+      wholeHidden: true,
+      overrides: { 'codex:alternate:gpt-shared': false },
+      providers: [
+        {
+          id: 'hidden-provider',
+          name: 'Hidden',
+          source: 'builtin',
+          connected: true,
+          hidden: true,
+          remoteInvocationEnabled: true,
+          agents: ['codex'],
+          routing: { codex: {} },
+          models: {
+            codex: [{ id: 'gpt-from-hidden-provider', name: 'Hidden', contextWindow: 128_000, efforts: [], defaultEffort: null, defaultEnabled: true }],
+          },
+        },
+        {
+          id: 'alternate',
+          name: 'Alternate',
+          source: 'builtin',
+          connected: true,
+          remoteInvocationEnabled: true,
+          agents: ['codex'],
+          routing: { codex: {} },
+          models: {
+            codex: [
+              { id: 'gpt-shared', name: 'Shared', contextWindow: 128_000, efforts: [], defaultEffort: null, defaultEnabled: true },
+              { id: 'gpt-visible', name: 'Visible', contextWindow: 128_000, efforts: [], defaultEffort: null, defaultEnabled: true },
+            ],
+          },
+        },
+      ],
+    });
+    const { opener, openSession } = makeOpener(invoke);
+    const result = await opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', permissionMode: 'auto' },
+      remoteLead,
+    );
+    expect(result).toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'alternate', model: 'gpt-visible' });
+    expect(openSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.objectContaining({ providerId: 'alternate', model: 'gpt-visible' }),
+      }),
+      expect.any(Function),
+    );
+  });
+
+  it('routes an explicit model to the visible provider when the default provider is hidden or hides the model', async () => {
+    const invokeWholeHidden = makeRemoteCatalog({ wholeHidden: true });
+    const first = makeOpener(invokeWholeHidden);
+    await expect(first.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).resolves.toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'alternate', model: 'gpt-shared' });
+
+    const invokeModelHidden = makeRemoteCatalog({ overrides: { 'codex:openai:gpt-shared': false } });
+    const second = makeOpener(invokeModelHidden);
+    await expect(second.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).resolves.toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'alternate', model: 'gpt-shared' });
+  });
+
+  it('preserves an explicit providerId even when that provider or model is hidden', async () => {
+    const invoke = makeRemoteCatalog({ wholeHidden: true, overrides: { 'codex:openai:gpt-shared': false } });
+    const { opener } = makeOpener(invoke);
+    await expect(opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', providerId: 'openai', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).resolves.toMatchObject({ agentDeviceId: 'provider-pc', providerId: 'openai', model: 'gpt-shared' });
+  });
+
+  it('rejects with PROVIDER_ROUTE_UNAVAILABLE when providerId is omitted and no visible model matches', async () => {
+    const invokeAllHidden = makeRemoteCatalog({
+      wholeHidden: true,
+      overrides: { 'codex:alternate:gpt-shared': false },
+    });
+    const first = makeOpener(invokeAllHidden);
+    await expect(first.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', permissionMode: 'auto' },
+      remoteLead,
+    )).rejects.toThrow(/PROVIDER_ROUTE_UNAVAILABLE/);
+    expect(first.openSession).not.toHaveBeenCalled();
+
+    const second = makeOpener(invokeAllHidden);
+    await expect(second.opener(
+      { ...request, agentKind: 'codex', agentDeviceId: 'provider-pc', model: 'gpt-shared', permissionMode: 'auto' },
+      remoteLead,
+    )).rejects.toThrow(/PROVIDER_ROUTE_UNAVAILABLE/);
+    expect(second.openSession).not.toHaveBeenCalled();
+  });
 });

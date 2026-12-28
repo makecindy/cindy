@@ -115,6 +115,8 @@ vi.mock('../../maker-host/newMakerDefaultsCache.js', () => ({
 }));
 vi.mock('../../maker-ipc/pluginEnginesIpc.js', () => ({
   listPluginEngineViews: () => [],
+  listPluginEngineViewsForAdmission: async () => [],
+  readPluginEngineModelCatalog: async () => undefined,
 }));
 vi.mock('../scan.js', () => ({
   resolveSourceSessions: async () => new Map(h.sources),

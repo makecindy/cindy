@@ -610,4 +610,40 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     expect(trigger.textContent).toContain('82%');
     expect(trigger.textContent).not.toContain('0%');
   });
+
+  it('keeps resolved quota and hides excluded empty models[] windows on the default model', async () => {
+    const now = Date.UTC(2026, 11, 14, 7, 30, 0);
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('agy-default-mixed-resolved');
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        getPluginEngineUsage: vi.fn(async () => ({
+          updatedAt: now,
+          windows: [
+            { label: '5h', windowMinutes: 300, remainingPercent: 82, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
+            { label: 'Claude and GPT models · weekly', windowMinutes: 10080, remainingPercent: 0, resetsAt: now + 6 * 86_400_000, models: [] },
+          ],
+        })),
+      },
+    });
+    const i18n = await makeI18n('zh-CN');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip
+          engineKey="_root__cindy-antigravity-acp:agy"
+          providerId="acp-plugin:_root__cindy-antigravity-acp:agy"
+          name="Antigravity"
+          deviceId={null}
+          modelId={PLUGIN_ENGINE_DEFAULT_MODEL}
+          running={false}
+        />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('82%');
+    expect(trigger.textContent).not.toContain('0%');
+  });
 });
