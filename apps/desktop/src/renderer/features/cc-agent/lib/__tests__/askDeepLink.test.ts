@@ -443,13 +443,18 @@ describe('applyAskDeepLink', () => {
   });
 
   it('cancels queued composer submit requests before applying an ask plugin or prompt', async () => {
-    requestComposerSubmit({ storageKey: NEW_MAKER_DRAFT_KEY, attachmentUrl: 'cindy-media://blobs/shot.png' });
+    requestComposerSubmit({
+      storageKey: NEW_MAKER_DRAFT_KEY,
+      payload: { text: 'Translate this screenshot', attachments: [] },
+      onUnsent: () => saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('Translate this screenshot'), attachments: [] }),
+    });
     expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).not.toBeNull();
 
     const { deps, navigate } = makeDeps();
     expect(await applyAskDeepLink({ type: 'ask', plugin: 'workforce-ai-analysis' }, deps)).toBe('opened-new-chat');
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/cc-agent/new');
     expect(peekComposerSubmitRequest(NEW_MAKER_DRAFT_KEY)).toBeNull();
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.text).toEqual(plainTextToTiptapDoc('Translate this screenshot'));
   });
 
   it('serializes back-to-back prompt and plugin-only ask links so the plugin-only link preserves the prompt', async () => {

@@ -37,6 +37,10 @@ import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKe
 import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
 import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import { isValidComposerDraftBlobUrl, type ComposerDraftClearReason } from '@cindy/device-link';
+import {
+  getPendingComposerSubmitAttachmentUrls,
+  subscribePendingComposerSubmitUrls,
+} from './composerActionsBus';
 
 const log = createLogger('ComposerDraftStore');
 
@@ -763,6 +767,7 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
 function persistDraftText(sessionId: string, key: string): void {
   const text = drafts.get(key)?.text ?? null;
   if (isHostComposerDraftBridgeAvailable()) {
+    if (key !== draftKey(sessionId)) return;
     void syncBridge.pushText(sessionId, text);
     return;
   }
@@ -792,6 +797,10 @@ export function syncDraftAttachments(sessionId: string): void {
 
 function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
+  if (key !== draftKey(sessionId)) {
+    persistDraftText(sessionId, key);
+    return;
+  }
   if (isHostComposerDraftBridgeAvailable()) {
     void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
   }
@@ -820,6 +829,7 @@ function dropPersistedDraft(
   if (!isPersistableDraftKey(sessionId, key)) return;
   cancelPersistDraft(key);
   if (isHostComposerDraftBridgeAvailable()) {
+    if (key !== draftKey(sessionId)) return;
     void syncBridge.pushClear(sessionId, reason);
     return;
   }
@@ -1520,7 +1530,12 @@ export function restoreRemoteOptimisticDraft(
 }
 
 export function getAllDraftAttachmentUrls(): string[] {
-  const urls = new Set<string>([...remoteOptimisticAttachmentUrls, ...botGroupOutboxAttachmentUrls, ...botGroupThreadAttachmentUrls]);
+  const urls = new Set<string>([
+    ...remoteOptimisticAttachmentUrls,
+    ...botGroupOutboxAttachmentUrls,
+    ...botGroupThreadAttachmentUrls,
+    ...getPendingComposerSubmitAttachmentUrls(),
+  ]);
   for (const draft of drafts.values()) {
     for (const att of draft.attachments) {
       if (att.url) urls.add(att.url);
@@ -1600,6 +1615,7 @@ function syncDraftUrlsToMain(): void {
     log.warn('draft url report failed:', err);
   }
 }
+subscribePendingComposerSubmitUrls(syncDraftUrlsToMain);
 
 export function appendQuoteToDraft(sessionId: string, quote: ChatQuote): void {
   const existing = getDraft(sessionId);
