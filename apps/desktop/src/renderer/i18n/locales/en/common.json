@@ -10603,6 +10603,8 @@
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
+        "oauthReconnectSuggested": "Account may need to be reconnected",
+        "oauthReconnectSuggestedInSource": "Account may need to be reconnected in {{name}}",
         "installAria": "Install {{name}}"
       },
       "market": {

@@ -1139,6 +1139,9 @@ export interface InstalledGhost {
   oauthAuthorizationExpired?: {
     expiredAccountCount: number;
   };
+  oauthReauthorizationSuggested?: {
+    sourcePluginName?: string;
+  };
 }
 
 export type GhostTrustLevel = 'cindy-official' | 'reviewed' | 'verified-publisher' | 'unverified';

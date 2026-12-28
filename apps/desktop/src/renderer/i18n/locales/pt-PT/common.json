@@ -10706,6 +10706,8 @@
         "manageAction": "Gerir",
         "manageAria": "Gerir {{name}}",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário voltar a ligar",
+        "oauthReconnectSuggested": "Poderá ser necessário voltar a ligar a conta",
+        "oauthReconnectSuggestedInSource": "Poderá ser necessário voltar a ligar a conta em {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {

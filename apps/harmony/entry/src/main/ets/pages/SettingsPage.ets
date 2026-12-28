@@ -14,6 +14,9 @@ import {
   textSizeChoices,
   WallpaperChoice,
 } from '../services/interfacePreferences';
+import { managementText } from '../services/homeManagement';
+import { RelaySettingsSheet } from './RelaySettingsSheet';
+import { ComputerSettingsSheet } from './ComputerSettingsSheet';
 import { SettingsService } from '../services/settingsService';
 import { BubblePicker, bubbleLabel } from './BubblePicker';
 import {
@@ -30,6 +33,7 @@ import { ChoiceRow, OptionRow } from './Controls';
 @Component
 export struct SettingsPage {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
+  @StorageProp('interfaceLocale') private connectionLocale: string = 'zh-CN';
   scroller: Scroller = new Scroller();
   settingsService?: SettingsService;
   dictionary: () => Promise<DictionaryView> = async () => ({ rows: [], available: false });
@@ -44,6 +48,8 @@ export struct SettingsPage {
   @Prop email: string = '';
   @Prop avatar: string = '';
   @Prop relay: string = '';
+  @Prop @Watch('incomingRelay') relayInvitation: number = 0;
+  @State private relayName: string = '';
   @StorageProp('userBubble') private bubble: string = 'default';
   @Prop selfName: string = '';
   @Prop pushPreview: boolean = true;
@@ -74,7 +80,13 @@ export struct SettingsPage {
   openTerms: () => void = () => {};
   logout: () => void = () => {};
 
+  private incomingRelay(): void {
+    if (this.settingsService?.relays.invitation) this.picker = 'relay';
+  }
+
   aboutToAppear(): void {
+    this.relayName = this.settingsService?.relays.name() || '';
+    this.incomingRelay();
     bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
       .then((info: bundleManager.BundleInfo) => { this.version = info.versionName; })
       .catch(() => { this.version = ''; });
@@ -174,15 +186,6 @@ export struct SettingsPage {
           }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 16, right: 16 })
         this.separator()
         OptionRow({ settingsRow: true, label: $r('app.string.settings_notifications'), action: this.openNotifications, control: 'system-notifications' })
-      }
-    }
-  }
-
-  @Builder
-  valueGroup(title: Resource, label: Resource, value: ResourceStr, control: string) {
-    ListItem() {
-      SettingsGroup({ title: title }) {
-        this.valueRow(label, value, control)
       }
     }
   }
@@ -324,6 +327,15 @@ export struct SettingsPage {
   choices() {
     if (this.picker === 'bubble') { BubblePicker() }
     else if (this.picker === 'wallpaper') { WallpaperSheet() }
+    else if (this.picker === 'relay') {
+      RelaySettingsSheet({ api: this.settingsService?.relays, close: () => {
+        this.relayName = this.settingsService?.relays.name() || '';
+        this.picker = '';
+      } })
+    }
+    else if (this.picker === 'mcp' || this.picker === 'global-voice') {
+      ComputerSettingsSheet({ service: this.settingsService, mcp: this.picker === 'mcp' })
+    }
     else if (this.picker === 'voice') { VoiceSettingsSheet({ service: this.settingsService, dictionary: this.dictionary }) }
     else if (this.picker === 'provider-shares') { ProviderSharesSheet({ service: this.settingsService }) }
     else if (this.picker === 'gift-card') { GiftCardSheet({ service: this.settingsService, close: () => { this.picker = ''; } }) }
@@ -361,7 +373,13 @@ export struct SettingsPage {
   build() {
     List({ space: 24, scroller: this.scroller }) {
       ListItem() { this.identity() }
-      this.valueGroup($r('app.string.settings_relay'), $r('app.string.settings_current_relay'), $r('app.string.settings_official_relay'), 'settings-relay')
+      ListItem() {
+        SettingsGroup({ title: $r('app.string.settings_relay') }) {
+          OptionRow({ settingsRow: true, label: $r('app.string.settings_current_relay'),
+            value: this.relayName || $r('app.string.settings_official_relay'), control: 'settings-relay',
+            action: () => { this.picker = 'relay'; } })
+        }
+      }
       ListItem() {
         SettingsGroup({ title: $r('app.string.settings_version') }) {
           if (this.version) { this.valueRow($r('app.string.settings_current_version'), this.version, 'settings-version') }
@@ -373,6 +391,8 @@ export struct SettingsPage {
       this.notifications()
       ListItem() {
         SettingsGroup({ title: $r('app.string.settings_collaboration_group') }) {
+          OptionRow({ settingsRow: true, label: managementText(this.connectionLocale, 'mcp.title'), control: 'settings-mcp', action: () => { this.picker = 'mcp'; } })
+          this.separator()
           OptionRow({ settingsRow: true, label: $r('app.string.guest_title'), control: 'settings-shared-tasks', action: this.openSharedTasks })
           this.separator()
           OptionRow({ settingsRow: true, label: $r('app.string.provider_shares_title'), control: 'settings-provider-shares', action: () => { this.picker = 'provider-shares'; } })
@@ -415,6 +435,8 @@ export struct SettingsPage {
       }
       ListItem() {
         SettingsGroup({ title: $r('app.string.settings_voice') }) {
+          OptionRow({ settingsRow: true, label: managementText(this.connectionLocale, 'callSettings.editGlobalVoice'), control: 'settings-global-voice', action: () => { this.picker = 'global-voice'; } })
+          this.separator()
           OptionRow({ settingsRow: true, label: $r('app.string.settings_voice'), control: 'settings-voice', action: () => { this.picker = 'voice'; } })
         }
       }
@@ -462,9 +484,9 @@ export struct SettingsPage {
       }.padding({ left: 16, right: 16 })
     }.id('settings-scroll').width('100%').height('100%').scrollBar(BarState.Auto).contentStartOffset(4).contentEndOffset(12)
       .bindSheet(!!this.picker, this.choices(), {
-        height: ['bubble', 'language', 'dictionary', 'voice', 'provider-shares', 'account-deletion', 'developer', 'wallpaper'].includes(this.picker) ? SheetSize.LARGE : SheetSize.FIT_CONTENT,
+        height: ['bubble', 'language', 'dictionary', 'voice', 'global-voice', 'mcp', 'relay', 'provider-shares', 'account-deletion', 'developer', 'wallpaper'].includes(this.picker) ? SheetSize.LARGE : SheetSize.FIT_CONTENT,
         dragBar: true,
-        showClose: ['bubble', 'dictionary', 'voice', 'provider-shares', 'account-deletion', 'developer', 'wallpaper', 'gift-card'].includes(this.picker),
+        showClose: ['bubble', 'dictionary', 'voice', 'global-voice', 'mcp', 'relay', 'provider-shares', 'account-deletion', 'developer', 'wallpaper', 'gift-card'].includes(this.picker),
         backgroundColor: $r('app.color.panel'),
         onWillDismiss: (event: DismissSheetAction) => { this.picker = ''; event.dismiss(); }
       })

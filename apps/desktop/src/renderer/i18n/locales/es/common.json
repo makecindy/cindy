@@ -10706,6 +10706,8 @@
         "manageAction": "Administrar",
         "manageAria": "Administrar {{name}}",
         "oauthAuthorizationExpired": "La autorización venció: es necesario volver a conectar",
+        "oauthReconnectSuggested": "Es posible que debas volver a conectar la cuenta",
+        "oauthReconnectSuggestedInSource": "Es posible que debas volver a conectar la cuenta en {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {

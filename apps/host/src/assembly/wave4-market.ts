@@ -109,7 +109,7 @@ const installedGhostFields = {
   approvedCindyModelActions: 'optional', approvedHarnesses: 'optional', approvedByokModelRelay: 'optional',
   deferredDownloadHosts: 'optional', approvedRuntimeDefaultOn: 'optional', approvedComposerPet: 'optional',
   approvedFileOpenerExtensions: 'optional', checksCapabilityApproved: 'optional',
-} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedSessionBadges' | 'approvedMessageActions'>>;
+} as const satisfies ResultFields<Omit<InstalledGhost, 'approvedSessionBadges' | 'approvedMessageActions' | 'oauthReauthorizationSuggested'>>;
 const marketInstallResultFields = {
   'plugin-market:install': {
     result: { ghost: 'required', deferred: 'optional' } satisfies ResultFields<PluginMarketInstallResult>,

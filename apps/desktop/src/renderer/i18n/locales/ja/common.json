@@ -10541,6 +10541,8 @@
         "manageAction": "管理",
         "manageAria": "{{name}} を管理",
         "oauthAuthorizationExpired": "認証期限切れ・再接続が必要",
+        "oauthReconnectSuggested": "アカウントの再接続が必要な可能性があります",
+        "oauthReconnectSuggestedInSource": "アカウントの再接続が必要な可能性があります。「{{name}}」で操作してください",
         "installAria": "{{name}} をインストール"
       },
       "market": {
