@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { LiveCapturePanel } from '../LiveCapturePanel';
+import { RecordingPreview, type RecordingPreviewBridge } from '../RecordingPreview';
 import { RegionScreenshotOverlay } from '../RegionScreenshotOverlay';
 import { nativeAudioStream } from '../../remote-desktop/nativeAudioStream';
 import { CaptureRecorder } from '../captureRecorder';
@@ -268,4 +269,61 @@ it('cancels on Escape in overlay selection and countdown, and finishes into prev
   expect(bridge.cancel).not.toHaveBeenCalled();
   expect(recorder.finish).toHaveBeenCalledOnce();
   expect(bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('session-1', new Uint8Array([9]), 'mp4');
+});
+
+it('ignores auto-repeated Escape in live capture', async () => {
+  const h = await setup();
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+  expect(h.bridge.cancel).not.toHaveBeenCalled();
+  expect(h.recorder.finish).not.toHaveBeenCalled();
+});
+
+it('keeps recording preview open when held Escape repeats across finish handoff', async () => {
+  const h = await setup();
+  const encoded = deferred<Uint8Array<ArrayBuffer>>();
+  h.recorder.finish.mockReturnValueOnce(encoded.promise);
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: false }); });
+  await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+  expect(h.bridge.cancel).not.toHaveBeenCalled();
+  expect(h.recorder.finish).toHaveBeenCalledOnce();
+
+  const clipBytes = new Uint8Array([7]);
+  await act(async () => { encoded.resolve(clipBytes); });
+  expect(h.bridge.previewRecording).toHaveBeenCalledExactlyOnceWith('recording', clipBytes, 'mp4');
+  h.unmount();
+
+  const createObjectURL = URL.createObjectURL;
+  const revokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn(() => 'blob:recording-preview');
+  URL.revokeObjectURL = vi.fn();
+  let previewView: ReturnType<typeof render> | null = null;
+  try {
+    const previewBridge: RecordingPreviewBridge = {
+      ready: vi.fn(),
+      failed: vi.fn(),
+      onBegin: () => () => {},
+      onEnd: () => () => {},
+      painted: vi.fn(),
+      close: vi.fn(),
+      minimize: vi.fn(),
+      save: vi.fn(async () => true),
+      copy: vi.fn(async () => true),
+    };
+    previewView = render(
+      <RecordingPreview
+        document={{ token: 'preview-1', locale: 'en', bytes: clipBytes, format: 'mp4' }}
+        bridge={previewBridge}
+      />,
+    );
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: true }); });
+    expect(previewBridge.close).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.keyDown(window, { key: 'Escape', repeat: false }); });
+    expect(previewBridge.close).toHaveBeenCalledExactlyOnceWith('preview-1');
+  } finally {
+    previewView?.unmount();
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+  }
 });

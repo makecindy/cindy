@@ -200,6 +200,7 @@ export function LiveCapturePanel({ begin, token, bridge, audioOptions }: { begin
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing) return;
       event.preventDefault();
+      if (event.repeat) return;
       if (state.phase === 'ready' || state.phase === 'preparing' || state.phase === 'countdown') {
         bridge.cancel(token);
       } else if (state.phase === 'capturing' || state.phase === 'paused') {
