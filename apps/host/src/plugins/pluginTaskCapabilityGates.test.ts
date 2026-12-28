@@ -7,13 +7,14 @@ import {
   createHostPluginPipeQueryCore, HOST_PLUGIN_TASK_OPERATIONS, type HostPluginPipeQueryContext, type HostPluginPipeQueryPorts,
 } from './pluginPipeQueryCore.js';
 
-const GATES = ['create', 'dispatch', 'im', 'restore', 'write', 'full', 'team', 'readTeam'] as const;
+const GATES = ['create', 'dispatch', 'im', 'restore', 'write', 'full', 'team', 'readTeam', 'model', 'defaultModel', 'preview'] as const;
 type Gate = typeof GATES[number];
 
 const IM = ['imProjects', 'imProjectConfig', 'confirmImPermission', 'followImProject'];
 const TEAM = ['startTeam', 'setTeamPlan', 'releaseWorker'];
 const FLAGS = [
   'imProjects', 'imProjectOverrides', 'imProjectRestore', 'fullAccessWriteRequest', 'teamWorkerPermissions', 'teamArchivedWorkers',
+  'pluginDefaultModel', 'runPreview',
 ] as const;
 const ROUTE = { agentKind: 'cc', providerId: 'xd', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false };
 
@@ -45,6 +46,8 @@ function gated(open: readonly Gate[], options: { writable?: boolean; targets?: b
       canCreate: has('create'), create: unused, canDispatch: has('dispatch'), dispatch: unused,
       canImProjects: has('im'), canRestoreImProject: has('restore'),
       canWriteAccess: has('write'), canFullAccessWriteRequest: has('full'), canTeam: has('team'), canReadTeam: has('readTeam'),
+      canSetModel: has('model'), canPluginDefaultModel: has('defaultModel'), canRunPreview: has('preview'),
+      async setModel(_id, request, check) { ran(request.kind, check); return {}; },
       async imProject(_id, request, check) { ran(request.kind, check); return {}; },
       async requestWriteAccess(_id, request, check) { ran(request.kind, check); return { granted: true, task: view }; },
       async startTeam(_id, request, check) { ran(request.kind, check); return {}; },
@@ -73,8 +76,9 @@ function gated(open: readonly Gate[], options: { writable?: boolean; targets?: b
 }
 
 const offer = (operations: string[], flags: Array<typeof FLAGS[number]> = []) => ({ operations: [...operations].sort(), flags });
-const EVERYTHING = ['create', 'send', 'cancel', 'requestWriteAccess', 'getTeam', ...TEAM, ...IM];
+const EVERYTHING = ['create', 'send', 'cancel', 'requestWriteAccess', 'getTeam', 'setModel', ...TEAM, ...IM];
 const without = (...kinds: string[]) => EVERYTHING.filter(kind => !kinds.includes(kind));
+const flagsWithout = (...gone: Array<typeof FLAGS[number]>) => FLAGS.filter(flag => !gone.includes(flag));
 
 test('one task capability on its own never offers another one', async () => {
   const alone: Record<Gate, ReturnType<typeof offer>> = {
@@ -86,21 +90,28 @@ test('one task capability on its own never offers another one', async () => {
     full: offer(['requestWriteAccess'], ['fullAccessWriteRequest']),
     team: offer(TEAM, ['teamWorkerPermissions']),
     readTeam: offer(['getTeam'], ['teamArchivedWorkers']),
+    model: offer(['setModel']),
+    defaultModel: offer([]),
+    preview: offer([], ['runPreview']),
   };
   assert.deepEqual(await gated([]).offered(), offer([]));
   for (const gate of GATES) assert.deepEqual(await gated([gate]).offered(), alone[gate], gate);
 });
 
 test('losing one task capability takes away only what depends on it', async () => {
+  const shared = ['imProjects', 'imProjectOverrides', 'imProjectRestore'] as const;
   const lost: Record<Gate, ReturnType<typeof offer>> = {
-    create: offer(without('create', ...IM), ['fullAccessWriteRequest', 'teamWorkerPermissions', 'teamArchivedWorkers']),
-    dispatch: offer(without('send', 'cancel', ...IM), ['fullAccessWriteRequest', 'teamWorkerPermissions', 'teamArchivedWorkers']),
-    im: offer(without(...IM), ['fullAccessWriteRequest', 'teamWorkerPermissions', 'teamArchivedWorkers']),
-    restore: offer(EVERYTHING, ['imProjects', 'imProjectOverrides', 'fullAccessWriteRequest', 'teamWorkerPermissions', 'teamArchivedWorkers']),
+    create: offer(without('create', ...IM), flagsWithout(...shared)),
+    dispatch: offer(without('send', 'cancel', ...IM), flagsWithout(...shared)),
+    im: offer(without(...IM), flagsWithout(...shared)),
+    restore: offer(EVERYTHING, flagsWithout('imProjectRestore')),
     write: offer(EVERYTHING, [...FLAGS]),
-    full: offer(EVERYTHING, ['imProjects', 'imProjectOverrides', 'imProjectRestore', 'teamWorkerPermissions', 'teamArchivedWorkers']),
-    team: offer(without(...TEAM), ['imProjects', 'imProjectOverrides', 'imProjectRestore', 'fullAccessWriteRequest', 'teamArchivedWorkers']),
-    readTeam: offer(without('getTeam'), ['imProjects', 'imProjectOverrides', 'imProjectRestore', 'fullAccessWriteRequest', 'teamWorkerPermissions']),
+    full: offer(EVERYTHING, flagsWithout('fullAccessWriteRequest')),
+    team: offer(without(...TEAM), flagsWithout('teamWorkerPermissions')),
+    readTeam: offer(without('getTeam'), flagsWithout('teamArchivedWorkers')),
+    model: offer(without('setModel'), flagsWithout('pluginDefaultModel')),
+    defaultModel: offer(EVERYTHING, flagsWithout('pluginDefaultModel')),
+    preview: offer(EVERYTHING, flagsWithout('runPreview')),
   };
   assert.deepEqual(await gated(GATES).offered(), offer(EVERYTHING, [...FLAGS]));
   for (const gate of GATES) assert.deepEqual(await gated(GATES.filter(open => open !== gate)).offered(), lost[gate], gate);
@@ -113,6 +124,7 @@ const REQUESTS: Record<string, object> = {
   setTeamPlan: { taskId: 't1', plan: { concurrency: 1, items: [{ label: 'one', workingDir: '/tmp', route: ROUTE }] } },
   releaseWorker: { taskId: 't1', workerId: 'w1', completedAt: 1 },
   getTeam: { taskId: 't1' },
+  setModel: { taskId: 't1', expectedRevision: 1, route: 'plugin-default' },
   imProjects: {},
   imProjectConfig: { imProject: 'chat' },
   confirmImPermission: { imProject: 'chat', permissionMode: 'auto', conversation: { label: 'Crew', kind: 'group' } },

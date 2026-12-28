@@ -6,6 +6,8 @@ export interface McpProviderContext {
   agentKind: AgentKind;
   workingDir: string;
   memoryScopeKey?: string;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   vendorOptions?: Record<string, unknown>;
   sessionId?: string;
   sessionInstanceId?: string;

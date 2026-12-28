@@ -5790,6 +5790,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     baseRepo: string;
   }): Promise<import('../shared/worktreeSparseProfile').ListSparseProfilesResp> =>
     ipcRenderer.invoke('worktree:list-sparse-profiles', req),
+  worktreeBaseStatus: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus> =>
+    ipcRenderer.invoke('worktree:base-status', sessionId),
+  worktreeRefreshBase: (
+    sessionId: string,
+  ): Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult> =>
+    ipcRenderer.invoke('worktree:refresh-base', sessionId),
   worktreeRemovalPreview: (sessionId: string): Promise<import('../shared/worktreeRecycle').WorktreeRemovalPreview> =>
     ipcRenderer.invoke('worktree:removal-preview', sessionId),
   worktreeRestoreStatus: (sessionId: string): Promise<unknown> =>

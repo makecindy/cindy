@@ -914,7 +914,7 @@
       "detailNote": "L'Agent s'exécute sur l'ordinateur de {{name}} ou sur un autre ordinateur choisi par {{name}}, avec sa connexion et son quota. Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche. Pour l'utiliser, choisissez-le dans la liste des modèles lorsque vous démarrez une tâche.",
       "credentialConsent": {
         "label": "Faire confiance à {{name}}",
-        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, comme pour vos propres fournisseurs. S'applique uniquement à cet ordinateur.",
+        "description": "Lorsque cette option est activée, les tâches qui utilisent ce partage ne demandent plus de confirmation avant de lire des clés ou d'autres informations sensibles, et les projets ordinaires peuvent utiliser la mémoire locale du projet (sans mémoire personnelle ni d'autres projets). S'applique uniquement à cet ordinateur.",
         "ariaLabel": "Faire confiance à {{name}} ({{provider}})",
         "writeFailed": "Impossible d'enregistrer le paramètre de confiance"
       },
@@ -11528,6 +11528,7 @@
         "heroUsage": "Total des utilisations",
         "heroWeeklyUsage": "Appels sur 7 jours",
         "heroWeeklyUsageExplanation": "Appels aux fonctions de l’extension enregistrés par Cindy sur 7 jours, toutes versions confondues, y compris les appels automatiques et ceux qui ont échoué.",
+        "pendingUpdate": "La version {{value}} a été téléchargée. Pour éviter toute interruption, le plugin se mettra à jour automatiquement dès qu’il ne sera plus utilisé.",
         "heroInstalledVersion": "Version installée",
         "heroListedVersion": "Version publiée",
         "heroLatestUpdate": "Dernière mise à jour",
@@ -11868,6 +11869,8 @@
         "managingDeviceCaption": "Gestion à distance",
         "managingCloudCaption": "Gestion de Cloud Cindy",
         "managingDescription": "Les modifications sont enregistrées sur cet ordinateur.",
+        "accountReconnect": "Le compte doit peut-être être reconnecté sur {{device}}",
+        "accountReconnectInSource": "Le compte doit peut-être être reconnecté sur {{device}}, dans le plugin qui le fournit",
         "viewingTarget": "Installé sur {{device}}",
         "unsupported": "La version de Cindy sur {{device}} ne prend pas encore en charge la gestion à distance. Vous pouvez voir ici ses plugins installés. Pour installer, mettre à jour, désinstaller, activer, désactiver ou configurer des plugins et gérer les paramètres des projets, mettez à jour Cindy sur cet ordinateur.",
         "refresh": "Actualiser les plugins",
@@ -19947,7 +19950,7 @@
       "sessionApprovalHint": "Ignore les confirmations d’identifiants suivantes dans cette tâche. Changer de mode d’autorisation ou de mode Plan, ou quitter Cindy, nécessite une nouvelle confirmation.",
       "trustHint": "Faire confiance à {{name}} pour ne plus demander à chaque fois",
       "trustHintWithProvider": "Faire confiance à {{name}} ({{provider}}) pour ne plus demander à chaque fois",
-      "trustScope": "S’applique uniquement à ce partage sur cet ordinateur. Modifiable à tout moment dans Paramètres → Fournisseurs.",
+      "trustScope": "Autorise aussi la mémoire locale du projet pour les projets ordinaires (sans mémoire personnelle). S’applique uniquement à ce partage sur cet ordinateur ; modifiable à tout moment dans Paramètres → Fournisseurs.",
       "trustAction": "Faire confiance et autoriser"
     },
     "mediaDownload": {
@@ -20446,6 +20449,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Utiliser le Texte Original",
     "rateLimited": "Trop de requêtes vocales. Patientez un instant, puis réessayez.",
+    "localModelUnavailable": "Le modèle de reconnaissance sur cet ordinateur est indisponible. Téléchargez-le à nouveau dans les réglages de voix ou désactivez « Toujours reconnaître sur cet ordinateur ».",
     "status": {
       "listening": "Saisie vocale",
       "submitting": "Finalisation",
@@ -21122,6 +21126,54 @@
         "unknown": "Erreur inconnue"
       },
       "dismissTitle": "Pas maintenant"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Impossible de récupérer la base « {{target}} » à cause d’une erreur réseau ; la copie locale est utilisée.",
+        "auth": "Impossible de récupérer la base « {{target}} » suite à un échec d’authentification Git ; la copie locale est utilisée.",
+        "timeout": "Délai dépassé lors de la récupération de la base « {{target}} » ; la copie locale est utilisée.",
+        "notOnRemote": "La branche de base « {{target}} » n’existe plus sur le dépôt distant ; la copie locale est utilisée.",
+        "localAhead": "Ce worktree a été créé depuis une branche locale en avance sur « {{target}} » afin de préserver les commits non poussés.",
+        "noDefaultBranch": "Impossible de déterminer la branche distante par défaut ; la branche locale est utilisée.",
+        "unknown": "Impossible de récupérer la base « {{target}} » ; la copie locale est utilisée."
+      },
+      "hints": {
+        "network": "Vérifiez votre connexion réseau, proxy ou VPN puis réessayez.",
+        "auth": "Mettez à jour vos identifiants Git ou clés SSH pour ce dépôt puis réessayez.",
+        "timeout": "Le dépôt distant n’a pas répondu à temps. Réessayez lorsque la connexion est stable.",
+        "notOnRemote": "Vérifiez si la branche distante a été supprimée ou renommée, ou choisissez une autre base.",
+        "localAhead": "Continuez sur cette branche ou poussez vos commits ; réessayez une fois le dépôt distant aligné.",
+        "noDefaultBranch": "Vérifiez la connexion distante et la branche par défaut puis réessayez.",
+        "unknown": "Consultez le résumé expurgé de l’erreur Git puis réessayez."
+      },
+      "fetchedNotFastForwardedTitle": "« {{target}} » a été récupéré, sans avance rapide automatique.",
+      "blocked": {
+        "dirty": "L’espace de travail contient des modifications non validées ou des fichiers non suivis ; il est resté intact.",
+        "unmerged": "L’espace de travail contient des conflits de fusion non résolus ; il est resté intact.",
+        "gitOperationInProgress": "Une opération Git (merge, rebase ou cherry-pick) est en cours ; le worktree est resté intact.",
+        "localCommits": "Cette branche de worktree contient déjà des commits locaux ; aucune avance rapide automatique n’a été effectuée.",
+        "diverged": "Cette branche a divergé de la base distante ; aucune avance rapide automatique n’a été effectuée.",
+        "detachedHead": "Ce worktree est en mode HEAD détaché ; aucune avance rapide automatique n’a été effectuée.",
+        "branchChanged": "Ce worktree n’est plus sur sa branche d’origine ; aucune avance rapide automatique n’a été effectuée.",
+        "pendingCheckout": "Ce worktree est en attente de checkout ; effectuez le checkout avant de synchroniser la base.",
+        "backgroundCheckout": "Le checkout en arrière-plan est encore en cours ; attendez la fin puis réessayez.",
+        "busy": "Une tâche est en cours dans ce worktree ; attendez la fin du tour puis réessayez.",
+        "noRemote": "Aucune branche distante de référence n’a été trouvée pour ce worktree.",
+        "notFastForward": "La branche actuelle ne peut pas être avancée rapidement vers la base distante.",
+        "noWorktree": "Cette tâche ne dispose plus d’un worktree géré actif.",
+        "statusCheckFailed": "Impossible de vérifier l’état de l’espace de travail ; il est resté intact par sécurité."
+      },
+      "retryAction": "Réessayer",
+      "retrying": "Nouvelle tentative…",
+      "retryTitle": "Récupérer à nouveau la base distante et avancer rapidement si le worktree est propre et sans commit local",
+      "retryDisabledBusy": "Attendez la fin du tour en cours avant de réessayer",
+      "retryInvokeFailed": "Échec de la nouvelle tentative de récupération de la base.",
+      "updated": "Worktree avancé rapidement vers « {{target}} ».",
+      "updatedWithCount": "Worktree avancé rapidement vers « {{target}} » (+{{count}} commits).",
+      "upToDate": "La base « {{target}} » est déjà à jour.",
+      "showDetails": "Afficher l’erreur Git",
+      "hideDetails": "Masquer l’erreur Git",
+      "dismissTitle": "Fermer l’avis"
     },
     "media": {
       "clickToZoom": "Cliquer pour agrandir",
@@ -26473,6 +26525,11 @@
     "noEvents": "Aucun événement pour l'instant. Créez une tâche et envoyez un message pour voir le flux."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "Aucune demande de votre part ne couvre cette étape.",
+      "guestNoRequest": "Quelqu'un d'autre a lancé cette action, et son message ne dit pas quoi faire.",
+      "guestMemory": "Quelqu'un d'autre veut lire ou modifier votre mémoire enregistrée."
+    },
     "toasts": {
       "googleConnected": "Google connecté",
       "codexConnected": "Compte ChatGPT connecté",
