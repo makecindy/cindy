@@ -80,11 +80,12 @@ import {
 import { snapshotManagedSkillGrants } from '../shared/managed-skill-policy.js';
 import type { AgentCredentialMode } from '../../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
-import type {
-  Capabilities,
-  ManualCompactResult,
-  EffortDescriptor,
-  PermissionModeDescriptor,
+import {
+  NotSupportedError,
+  type Capabilities,
+  type ManualCompactResult,
+  type EffortDescriptor,
+  type PermissionModeDescriptor,
 } from '../../types/capabilities.js';
 import type {
   AgentEvent,
@@ -278,7 +279,7 @@ import {
 import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
-import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
+import { listCodexTerminalTurnIds, resolveForkTurnAnchor } from './fork-turn-anchor.js';
 import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
@@ -15256,6 +15257,20 @@ assertRouteCurrent();
           insertions: 0,
           deletions: 0,
         };
+      },
+
+      async getActiveBranchUserEntryIds(): Promise<string[]> {
+        if (!codexUserAgentAtLeast(initResp.userAgent, [0, 153, 4])) {
+          throw new NotSupportedError('activeBranchUserEntryIds', {
+            supported: false,
+            reason: 'not-implemented',
+          });
+        }
+        assertCurrentHost('thread/turns/list');
+        return listCodexTerminalTurnIds(
+          (method, params) => host.request<ThreadTurnsListResponse>(method, params as ThreadTurnsListParams),
+          threadId,
+        );
       },
 
       finalDispatchGuard: !hosted && !opts.remoteHostId,

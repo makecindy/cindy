@@ -42,3 +42,41 @@ export async function resolveForkTurnAnchor(
   }
   throw new Error('Codex fork turn boundary is unavailable in native history');
 }
+
+export async function listCodexTerminalTurnIds(
+  request: (method: string, params: ThreadTurnsListParams) => Promise<ThreadTurnsListResponse>,
+  threadId: string,
+): Promise<string[]> {
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  const seenTurns = new Set<string>();
+  const turnIds: string[] = [];
+  for (let page = 0; page < 100; page += 1) {
+    const response = await request(Method.ThreadTurnsList, {
+      threadId,
+      ...(cursor ? { cursor } : {}),
+      limit: 100,
+      sortDirection: 'desc',
+      itemsView: 'notLoaded',
+    });
+    if (!Array.isArray(response.data)) {
+      throw new Error('Codex turn history response is invalid');
+    }
+    for (const turn of response.data) {
+      if (!turn.id || seenTurns.has(turn.id) || !['completed', 'failed', 'interrupted'].includes(turn.status)) {
+        throw new Error('Codex active turn probe requires a stable terminal turn history');
+      }
+      seenTurns.add(turn.id);
+      turnIds.push(turn.id);
+    }
+    if (!response.nextCursor) {
+      return turnIds.reverse();
+    }
+    if (seenCursors.has(response.nextCursor)) {
+      throw new Error('Codex turn history pagination did not converge');
+    }
+    seenCursors.add(response.nextCursor);
+    cursor = response.nextCursor;
+  }
+  throw new Error('Codex turn history pagination exceeded limit');
+}

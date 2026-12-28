@@ -12,6 +12,7 @@ import {
   isMainThreadUserRow,
   isNativeTurnOutputRow,
   loadRewindContext,
+  readLiveCodexFailedSamplingTurnId,
   readPiActiveBranchUserEntryIds,
   type RewindOrchestrationPorts,
 } from '../../../../desktop/src/main/maker-orchestration/rewind.js';
@@ -107,7 +108,8 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     }
   }
   let blockedByBoundary = false;
-  let needsPiRetainedTurnTreeCheck = false;
+  let needsNativeRetainedTurnProbe = false;
+  let retainedCodexLastTurnId: string | undefined;
   if (lastBoundaryIndex >= 0) {
     const boundary = before[lastBoundaryIndex]!;
     if (!isIntactParkedReturnBoundary(boundary)) {
@@ -120,17 +122,29 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
         boundary.boundaryConsumed === 1 &&
         typeof boundary.rebuildSourceUserClientId === 'string' &&
         boundary.rebuildSourceUserClientId.length > 0;
-      const hasReplayedSourceTurnAfter =
-        hasConsumedSourceReplay &&
-        afterBoundary.some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
       const hiddenUserIndex =
         boundary.boundaryConsumed === 1
           ? afterBoundary.findIndex(row => row.role === 'user' && isMainThreadUserRow(row))
           : -1;
       const hasConsumedHiddenUser = hiddenUserIndex >= 0;
-      const hasCompletedHiddenTurnAfter =
-        hasConsumedHiddenUser &&
-        afterBoundary.slice(hiddenUserIndex + 1).some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
+      const outputRows = hasConsumedSourceReplay
+        ? afterBoundary
+        : hasConsumedHiddenUser
+          ? afterBoundary.slice(hiddenUserIndex + 1)
+          : [];
+      const hasNativeOutputAfter = outputRows.some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
+      let hasRetainedCodexFailedSamplingTurn = false;
+      if (!hasNativeOutputAfter && session.agentKind === 'codex' && liveSdkSessionId) {
+        for (let i = outputRows.length - 1; i >= 0; i -= 1) {
+          const failedTurnId = readLiveCodexFailedSamplingTurnId(outputRows[i]!, liveSdkSessionId);
+          if (!failedTurnId) continue;
+          hasRetainedCodexFailedSamplingTurn = true;
+          if (!outputRows.slice(i + 1).some(row => row.role === 'user')) {
+            retainedCodexLastTurnId = failedTurnId;
+          }
+          break;
+        }
+      }
       const hasAcceptedPiHiddenTurnAfter =
         session.agentKind === 'pi' &&
         boundary.boundaryConsumed === 1 &&
@@ -138,11 +152,13 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
       blockedByBoundary =
         hasPriorUser &&
         !hasVisibleUserAfter &&
-        !hasReplayedSourceTurnAfter &&
-        !hasCompletedHiddenTurnAfter &&
+        !hasNativeOutputAfter &&
+        !hasRetainedCodexFailedSamplingTurn &&
         !hasAcceptedPiHiddenTurnAfter;
-      needsPiRetainedTurnTreeCheck =
-        blockedByBoundary && session.agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser);
+      needsNativeRetainedTurnProbe =
+        blockedByBoundary &&
+        (session.agentKind === 'pi' || session.agentKind === 'codex') &&
+        (hasConsumedSourceReplay || hasConsumedHiddenUser);
     }
   }
   return {
@@ -150,31 +166,36 @@ function inspectNativeBoundary(db: Database.Database, session: Session, anchor: 
     before,
     tailTurnsToDrop: turns.length,
     blockedByBoundary,
-    needsPiRetainedTurnTreeCheck,
+    needsNativeRetainedTurnProbe,
+    retainedCodexLastTurnId,
   };
 }
 
-function needsPiRetainedTurnTreeCheck(db: Database.Database, session: Session, anchor: Anchor): boolean {
+function needsNativeRetainedTurnProbe(db: Database.Database, session: Session, anchor: Anchor): boolean {
   const inspection = inspectNativeBoundary(db, session, anchor);
-  return inspection.kind === 'ready' && inspection.needsPiRetainedTurnTreeCheck;
+  return inspection.kind === 'ready' && inspection.needsNativeRetainedTurnProbe;
 }
 
 function nativePlan(
   db: Database.Database,
   session: Session,
   anchor: Anchor,
-  piActiveUserEntryIds?: readonly string[] | null,
+  nativeActiveTurnIds?: readonly string[] | null,
 ): NativePlan {
   const inspection = inspectNativeBoundary(db, session, anchor);
   if (inspection.kind === 'changed') return changed();
   if (inspection.kind === 'unsupported') return unsupported();
-  if (
-    inspection.blockedByBoundary &&
-    !(
-      inspection.needsPiRetainedTurnTreeCheck &&
-      hasRetainedPiNativeUserBeforeTail(piActiveUserEntryIds, inspection.tailTurnsToDrop, anchor.agentMeta)
-    )
-  ) {
+  const hasRetainedProbedTurn =
+    inspection.needsNativeRetainedTurnProbe &&
+    (session.agentKind === 'pi'
+      ? hasRetainedPiNativeUserBeforeTail(nativeActiveTurnIds, inspection.tailTurnsToDrop, anchor.agentMeta)
+      : session.agentKind === 'codex' &&
+        Boolean(
+          nativeActiveTurnIds &&
+            inspection.tailTurnsToDrop > 0 &&
+            nativeActiveTurnIds.length > inspection.tailTurnsToDrop,
+        ));
+  if (inspection.blockedByBoundary && !hasRetainedProbedTurn) {
     return unsupported();
   }
   const { before, tailTurnsToDrop } = inspection;
@@ -182,7 +203,14 @@ function nativePlan(
     acp: unsupported,
     pi: () => ({ user: '', prior: '', options: { tailTurnsToDrop } }),
     codex: () => {
-      const lastTurnId = resolveCodexTurnAnchor(before, session.sdkSessionId);
+      const probedLastTurnId =
+        hasRetainedProbedTurn && nativeActiveTurnIds
+          ? nativeActiveTurnIds[nativeActiveTurnIds.length - tailTurnsToDrop - 1]
+          : undefined;
+      const lastTurnId =
+        resolveCodexTurnAnchor(before, session.sdkSessionId) ??
+        inspection.retainedCodexLastTurnId ??
+        probedLastTurnId;
       const forkAtTimestampMs = lastTurnId ? undefined : resolveCodexForkEventTimestamp(before);
       const rewindsToNativeThreadStart = !lastTurnId && forkAtTimestampMs === undefined &&
         isCodexNativeThreadStart(before, session.sdkSessionId);
@@ -274,21 +302,24 @@ export function bindRewindCommitSource(ports: RewindSources) {
     if (restore && !workspace) return unsupported();
     const targetClientId = context?.targetClientId ?? repeated?.head ?? clientId;
     const anchor = withDb(db => readAnchor(db, task, targetClientId));
-    let piActiveUserEntryIds: readonly string[] | null | undefined;
+    let nativeActiveTurnIds: readonly string[] | null | undefined;
     if (
       !repeated &&
       !replayed &&
-      original?.agentKind === 'pi' &&
+      (original?.agentKind === 'pi' || original?.agentKind === 'codex') &&
       original.getStatus() === 'active' &&
       !original.isTurnRunning() &&
-      withDb(db => needsPiRetainedTurnTreeCheck(db, original, anchor))
+      withDb(db => needsNativeRetainedTurnProbe(db, original, anchor))
     ) {
       const probe = await readPiActiveBranchUserEntryIds(original);
       assertWriter();
       if (probe.status !== 'ok') {
-        throwIpcError('REWIND_UNSUPPORTED_HISTORY', 'Unable to inspect live Pi session history before rewind');
+        throwIpcError(
+          'REWIND_UNSUPPORTED_HISTORY',
+          `Unable to inspect live ${original.agentKind === 'pi' ? 'Pi' : 'Codex'} session history before rewind`,
+        );
       }
-      piActiveUserEntryIds = probe.entryIds;
+      nativeActiveTurnIds = probe.entryIds;
     }
     const plan = () => withDb(db => {
       if (original && !retired && (original.getStatus() !== 'active' || original.isTurnRunning()))
@@ -297,8 +328,8 @@ export function bindRewindCommitSource(ports: RewindSources) {
           directory !== physicalHistoryDirectory(task.workDir) ||
           !isDeepStrictEqual(readAnchor(db, task, targetClientId), anchor)) return changed();
       if (!replayed) {
-        if (piActiveUserEntryIds !== undefined && !isDeepStrictEqual(readRevision(db), revision)) return changed();
-        return nativePlan(db, original!, anchor, piActiveUserEntryIds);
+        if (nativeActiveTurnIds !== undefined && !isDeepStrictEqual(readRevision(db), revision)) return changed();
+        return nativePlan(db, original!, anchor, nativeActiveTurnIds);
       }
       if (!isDeepStrictEqual(readRevision(db), revision)) return changed();
       return { user: '', prior: '' };

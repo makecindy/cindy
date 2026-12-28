@@ -209,6 +209,30 @@ export function hasRetainedPiNativeUserBeforeTail(
   return true;
 }
 
+export function readLiveCodexFailedSamplingTurnId(
+  row: { role: string; content: string; agentMeta: string | null },
+  liveSdkSessionId?: string,
+): string | null {
+  if (!liveSdkSessionId || row.role !== 'assistant' || isSyntheticAssistantRow(row)) {
+    return null;
+  }
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  if (!meta || hasSubagentParent({ agentMeta: meta })) return null;
+  const failed = meta.failedSamplingAttempt;
+  if (!failed || typeof failed !== 'object' || Array.isArray(failed)) {
+    return null;
+  }
+  const record = failed as { threadId?: unknown; turnId?: unknown };
+  if (
+    record.threadId === liveSdkSessionId &&
+    typeof record.turnId === 'string' &&
+    record.turnId.length > 0
+  ) {
+    return record.turnId;
+  }
+  return null;
+}
+
 export function isNativeTurnOutputRow(
   row: { role: string; content: string; agentMeta: string | null },
   liveSdkSessionId?: string,
@@ -242,6 +266,11 @@ export function isNativeTurnOutputRow(
   return true;
 }
 
+interface NativeBoundaryRewindCheck {
+  rebuild: boolean;
+  retainedCodexAnchor?: { sdkSessionId: string; lastTurnId: string };
+}
+
 async function rewindsFirstVisibleUserAfterNativeBoundary(
   sessionId: string,
   target: { createdAt: number; rowid: number; agentMeta: string | null },
@@ -254,11 +283,11 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
         getSessionTree?: () => Promise<SessionTreeSnapshot>;
       }
     | undefined,
-): Promise<boolean> {
+): Promise<NativeBoundaryRewindCheck> {
   const db = getDbClient().drizzle;
   const clearedAt = await rereadSessionClearedAt(sessionId);
   if (clearedAt !== null && target.createdAt <= clearedAt) {
-    return false;
+    return { rebuild: false };
   }
   const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
   const notIntactNativeRelocation = sql`CASE WHEN ${messages.role} = 'agent_switch'
@@ -299,7 +328,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   if (!latestBoundary || latestBoundary.intactParkedReturn === 1) {
-    return false;
+    return { rebuild: false };
   }
 
   const usersAfterBoundary = await db
@@ -337,7 +366,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
       }),
     )
   ) {
-    return false;
+    return { rebuild: false };
   }
 
   if (
@@ -345,7 +374,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     latestBoundary.consumed === 1 &&
     usersAfterBoundary.some((row) => isMainThreadUserRow(row) && hasLinkedPiUserEntry(row))
   ) {
-    return false;
+    return { rebuild: false };
   }
 
   const earliestHiddenMainThreadUser = usersAfterBoundary.find((row) => isMainThreadUserRow(row));
@@ -363,6 +392,8 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
   if (outputStart) {
     const replayOutputs = await db
       .select({
+        rowid: messageRowid,
+        createdAt: messages.createdAt,
         role: messages.role,
         content: sql<string>`CASE WHEN ${messages.role} = 'assistant' THEN ${messages.content} ELSE '' END`,
         agentMeta: messages.agentMeta,
@@ -382,9 +413,30 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
             and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
           ),
         ),
-      );
+      )
+      .orderBy(asc(messages.createdAt), asc(messageRowid));
     if (replayOutputs.some((row) => isNativeTurnOutputRow(row, liveSdkSessionId))) {
-      return false;
+      return { rebuild: false };
+    }
+    if (agentKind === 'codex' && liveSdkSessionId) {
+      const lastUserAfterBoundary = usersAfterBoundary.at(-1);
+      for (let i = replayOutputs.length - 1; i >= 0; i -= 1) {
+        const row = replayOutputs[i]!;
+        const failedTurnId = readLiveCodexFailedSamplingTurnId(row, liveSdkSessionId);
+        if (!failedTurnId) continue;
+        const hasLaterUser = Boolean(
+          lastUserAfterBoundary &&
+            (lastUserAfterBoundary.createdAt > row.createdAt ||
+              (lastUserAfterBoundary.createdAt === row.createdAt &&
+                lastUserAfterBoundary.rowid > row.rowid)),
+        );
+        return hasLaterUser
+          ? { rebuild: false }
+          : {
+              rebuild: false,
+              retainedCodexAnchor: { sdkSessionId: liveSdkSessionId, lastTurnId: failedTurnId },
+            };
+      }
     }
   }
 
@@ -405,26 +457,40 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     )
     .limit(1);
   if (!priorUser) {
-    return false;
+    return { rebuild: false };
   }
 
-  if (agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser) && liveSdkSessionId) {
+  if (
+    (agentKind === 'pi' || agentKind === 'codex') &&
+    (hasConsumedSourceReplay || hasConsumedHiddenUser) &&
+    liveSdkSessionId
+  ) {
     const probe = await readPiActiveBranchUserEntryIds(makerSession);
     if (probe.status !== 'ok') {
       throw rewindError(
         'REWIND_UNSUPPORTED_HISTORY',
-        'Unable to inspect live Pi session history before rewind',
+        `Unable to inspect live ${agentKind === 'pi' ? 'Pi' : 'Codex'} session history before rewind`,
       );
     }
     if (probe.entryIds.length > 0) {
       const tailTurns = await loadTailUserTurns(sessionId, target);
-      if (hasRetainedPiNativeUserBeforeTail(probe.entryIds, tailTurns.length, target.agentMeta)) {
-        return false;
+      if (agentKind === 'pi') {
+        if (hasRetainedPiNativeUserBeforeTail(probe.entryIds, tailTurns.length, target.agentMeta)) {
+          return { rebuild: false };
+        }
+      } else if (tailTurns.length > 0 && probe.entryIds.length > tailTurns.length) {
+        const retainedTurnId = probe.entryIds[probe.entryIds.length - tailTurns.length - 1];
+        return retainedTurnId
+          ? {
+              rebuild: false,
+              retainedCodexAnchor: { sdkSessionId: liveSdkSessionId, lastTurnId: retainedTurnId },
+            }
+          : { rebuild: false };
       }
     }
   }
 
-  return true;
+  return { rebuild: true };
 }
 
 async function targetHasNewerVisibleUserMessage(
@@ -487,6 +553,7 @@ interface RewindContext {
   assistantUuid?: string;
   userUuid?: string;
   tailTurnsToDrop?: number;
+  retainedCodexAnchor?: { sdkSessionId: string; lastTurnId: string };
   queuedBatchMessages?: RewindBatchMessage[];
   codexUserMessages?: CodexRewindUserMessage[];
   preserveMessageUuid?: string;
@@ -685,18 +752,18 @@ export async function loadRewindContext(
     )
     .limit(1);
 
-  const rewindsAfterNativeBoundary =
-    !detachedResetEngine &&
-    !boundaryAfterTarget &&
-    (agentKind === 'codex' || agentKind === 'pi') &&
-    (await rewindsFirstVisibleUserAfterNativeBoundary(
-      sessionId,
-      target,
-      boundaryRole,
-      agentKind,
-      activeSdkSessionId(makerSession?.sdkSessionId),
-      makerSession,
-    ));
+  const boundaryCheck: NativeBoundaryRewindCheck =
+    !detachedResetEngine && !boundaryAfterTarget && (agentKind === 'codex' || agentKind === 'pi')
+      ? await rewindsFirstVisibleUserAfterNativeBoundary(
+          sessionId,
+          target,
+          boundaryRole,
+          agentKind,
+          activeSdkSessionId(makerSession?.sdkSessionId),
+          makerSession,
+        )
+      : { rebuild: false };
+  const rewindsAfterNativeBoundary = boundaryCheck.rebuild;
 
   if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget || rewindsAfterNativeBoundary) {
     const tailTurns = await loadTailUserTurns(sessionId, target);
@@ -741,6 +808,7 @@ export async function loadRewindContext(
       ...(queuedBatchMessages ? { queuedBatchMessages } : {}),
       agentKind,
       tailTurnsToDrop: tailTurns.length,
+      ...(boundaryCheck.retainedCodexAnchor ? { retainedCodexAnchor: boundaryCheck.retainedCodexAnchor } : {}),
       codexUserMessages,
     };
   }
@@ -1016,7 +1084,7 @@ async function assertClearGenerationUnchanged(
 async function loadCodexRewindNativeBoundary(
   ports: RewindOrchestrationPorts,
   sessionId: string,
-  ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid'>,
+  ctx: Pick<RewindContext, 'targetCreatedAt' | 'targetRowid' | 'retainedCodexAnchor'>,
   liveSdkSessionId: string | undefined,
 ): Promise<{
   sdkSessionId?: string;
@@ -1054,7 +1122,9 @@ async function loadCodexRewindNativeBoundary(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(200);
   const rows = [...recent].reverse();
-  const lastTurnId = resolveCodexTurnAnchor(rows, sdkSessionId);
+  const retainedLastTurnId =
+    ctx.retainedCodexAnchor?.sdkSessionId === sdkSessionId ? ctx.retainedCodexAnchor.lastTurnId : undefined;
+  const lastTurnId = resolveCodexTurnAnchor(rows, sdkSessionId) ?? retainedLastTurnId;
   if (lastTurnId) return { sdkSessionId, lastTurnId, expectedClearedAt: clearedAt };
   const forkAtTimestampMs = resolveCodexForkEventTimestamp(rows);
   if (forkAtTimestampMs !== undefined) return { sdkSessionId, forkAtTimestampMs, expectedClearedAt: clearedAt };

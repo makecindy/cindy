@@ -508,6 +508,7 @@ async function codexOrPiBoundaryFixture(
     switchContent?: Record<string, unknown>;
     rebuildContent?: Record<string, unknown>;
     replayedAssistantAfterBoundary?: boolean;
+    failedReplayAgentMeta?: Record<string, unknown>;
     hiddenTurnAfterBoundary?: 'completed' | 'incomplete' | 'accepted-pi-no-output';
     targetAgentMeta?: Record<string, unknown>;
     activeBranchUserEntryIds?: string[];
@@ -635,6 +636,17 @@ async function codexOrPiBoundaryFixture(
               },
             })
           : null,
+      );
+    } else if (opts.failedReplayAgentMeta) {
+      insert.run(
+        'a-replay-failed',
+        'a-replay-failed',
+        'source',
+        'assistant',
+        JSON.stringify('部分输出后失败'),
+        3500,
+        null,
+        JSON.stringify(opts.failedReplayAgentMeta),
       );
     }
   }
@@ -827,7 +839,7 @@ for (const agentKind of ['codex', 'pi'] as const) {
         consumed: true,
       },
       replayedAssistantAfterBoundary: false,
-      ...(agentKind === 'pi' ? { activeBranchUserEntryIds: ['pi-entry-q1'] } : {}),
+      activeBranchUserEntryIds: ['entry-q1'],
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
@@ -856,7 +868,7 @@ for (const agentKind of ['codex', 'pi'] as const) {
     const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
       withConversation: false,
       hiddenTurnAfterBoundary: 'incomplete',
-      ...(agentKind === 'pi' ? { activeBranchUserEntryIds: ['pi-entry-q1'] } : {}),
+      activeBranchUserEntryIds: ['entry-q1'],
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
@@ -883,6 +895,7 @@ test('codex host native-only rewind does not treat piEntryId on an outputless hi
   const f = await codexOrPiBoundaryFixture(t, 'codex', 'agent_switch', {
     withConversation: false,
     hiddenTurnAfterBoundary: 'accepted-pi-no-output',
+    activeBranchUserEntryIds: ['turn-q1'],
   });
   await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(f.nativeCalls.length, 0);
@@ -1182,6 +1195,77 @@ for (const withConversation of [true, false] as const) {
     assert.equal(f.closes(), 0);
     assert.equal(f.sdk(), 'source-native');
     assert.equal(f.markers().length, 0);
+  });
+
+  test(`codex host rewind keeps native rollback when an overflow replay emitted failedSamplingAttempt on the live thread (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'codex', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      failedReplayAgentMeta: {
+        failedSamplingAttempt: {
+          threadId: 'source-native',
+          turnId: 'turn-replay-failed',
+          attempt: 1,
+          itemId: 'partial-1',
+        },
+        samplingAttemptPending: false,
+        turnCompleted: false,
+      },
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-replay-failed');
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+
+  test(`codex host rewind keeps native rollback when an unattributed failed overflow replay is verified retained by live turn probe (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'codex', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      failedReplayAgentMeta: { failedSamplingAttempt: true },
+      activeBranchUserEntryIds: ['turn-replay-failed', 'turn-q1'],
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.nativeCalls[0]?.lastTurnId, 'turn-replay-failed');
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+
+  test(`codex host rewind aborts without closing or rebuilding when an unattributed failed overflow replay cannot be probed (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'codex', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      failedReplayAgentMeta: { failedSamplingAttempt: true },
+    });
+    await assert.rejects(f.run('q1'), { code: 'REWIND_UNSUPPORTED_HISTORY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
   });
 }
 
