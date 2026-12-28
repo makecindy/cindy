@@ -1936,10 +1936,14 @@ export function installRemoteAgentHost(options: {
           const plan = (avoid: ReadonlySet<string>) => groupRelay.plan({ kind: target.agentKind as 'claude-code' | 'codex' | 'pi',
             model: target.model, providerId: target.groupProviderId,
             exclude: avoid, reshareKey: reshareKeyForGuest(controller) }).catch(() => null);
+          const protectSwitch = () => usage.protectDirectTaskSwitch(
+            directTaskContext(controller, request.sessionId).identity, target.generation);
           let next = await plan(canChangeAccount ? new Set() : exclude);
           if (canChangeAccount) {
             if (!valid()) return {};
             if (next?.kind === 'member' && next.agentDeviceId === target.executorDeviceId) {
+              const issueBy = await protectSwitch();
+              if (!valid() || Date.now() >= issueBy) return {};
               const token = target.kind === 'live' && next.providerId === target.providerId && liveDirectTargetAllowed(target.route)
                 ? host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true)
                 : undefined;
@@ -1954,8 +1958,9 @@ export function installRemoteAgentHost(options: {
           const canMove = next?.kind === 'member' || (next?.kind === 'local'
             && options.getMaker().listAvailableAgents().includes(target.agentKind as 'claude-code' | 'codex' | 'pi'));
           if (!valid() || !next || !canMove || (next.kind === 'member' && exclude.has(next.memberKey))) return {};
-          const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId,
-            exclude);
+          const issueBy = await protectSwitch();
+          if (!valid() || Date.now() >= issueBy) return {};
+          const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude);
           if (!token) return {};
           directSwitchIssued.set(key, { generation: target.generation,
             executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });

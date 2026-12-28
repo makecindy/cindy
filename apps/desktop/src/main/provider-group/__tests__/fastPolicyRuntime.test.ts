@@ -538,7 +538,9 @@ describe('durable direct task routing', () => {
     expect(await allocate('history')).not.toBeNull();
     state.planDevice = 'two';
     const direct = state.hostDeps!.directGuestExecution!;
+    const protect = vi.spyOn(state.usage!, 'protectDirectTaskSwitch');
     const { token } = await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'history' });
+    expect(protect).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'history' }), expect.any(String));
     expect(token).toBeTruthy();
     await expect(direct.switched!(guestPeer, 'history', 'wrong-token')).resolves.toBe(false);
     expect(await locate('history')).toEqual({ deviceId: 'one' });

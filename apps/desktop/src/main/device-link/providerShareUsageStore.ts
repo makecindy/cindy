@@ -92,6 +92,7 @@ export type ProviderShareDirectTaskIdentity = Pick<ProviderShareDirectReceiptRou
 export interface ProviderShareDirectTaskLocation extends Omit<ProviderShareDirectReceiptRoute,
   'expiresAt' | 'createdAt' | 'committedAt' | 'revokedAt'> {
   committedAt: number;
+  switchProtectedUntil?: number;
 }
 
 export interface ProviderShareDirectCleanupTarget {
@@ -283,7 +284,9 @@ function parseDirectTaskLocation(value: unknown): ProviderShareDirectTaskLocatio
   if (!route || route.committedAt === undefined) return null;
   const { expiresAt, createdAt, revokedAt, ...location } = route;
   void expiresAt; void createdAt; void revokedAt;
-  return { ...location, committedAt: route.committedAt };
+  const until = 'switchProtectedUntil' in value ? value.switchProtectedUntil : undefined;
+  return { ...location, committedAt: route.committedAt,
+    ...(typeof until === 'number' && Number.isSafeInteger(until) && until > 0 ? { switchProtectedUntil: until } : {}) };
 }
 
 const directCleanupKey = (target: Omit<ProviderShareDirectCleanupTarget, 'cleanupEpoch'>) => JSON.stringify([
@@ -545,7 +548,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     const pendingTargets = new Set<string>();
     for (const [key, target] of directCleanupTargets) if (target.pendingId) pendingTargets.add(key);
     for (const [key, location] of directTaskLocations) {
-      if (location.committedAt > cutoff || active.has(key)
+      if (location.committedAt > cutoff || (location.switchProtectedUntil ?? 0) > at || active.has(key)
         || (pendingMembers.size && pendingMembers.has(memberGenerationKey(location)))
         || (pendingTargets.size && pendingTargets.has(directCleanupKey(location)))) continue;
       yield { key, committedAt: location.committedAt };
@@ -1289,6 +1292,20 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       return findDirectTaskLocation({ ownerScope, ownerDeviceId, shareId, memberId, guestDeviceId, sessionId });
     },
     findDirectTaskLocation,
+    protectDirectTaskSwitch(task: ProviderShareDirectTaskIdentity, generation: string): Promise<number> {
+      return serializeMutation(async () => {
+        await loadAsync();
+        const previous = findDirectTaskLocation(task);
+        if (!previous || previous.generation !== generation) return 0;
+        const key = directTaskLocationKey(task);
+        const issueBy = now() + 60_000;
+        const updated = { ...previous, switchProtectedUntil: issueBy + 120_000 };
+        directTaskLocations.set(key, updated);
+        try { await writeChanges({ locationsSet: [[key, updated]] }); }
+        catch (error) { directTaskLocations.set(key, previous); throw error; }
+        return issueBy;
+      });
+    },
     clearDirectTaskLocation,
     markDirectTaskRelayed: clearDirectTaskLocation,
     async enqueueDirectCleanup(ownerScope: string,

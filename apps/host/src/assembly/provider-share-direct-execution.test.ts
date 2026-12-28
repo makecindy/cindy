@@ -188,6 +188,21 @@ test('a released task can offer a switch from durable history after restart', as
   assert.equal(await cold.locate!(peer, locate), null);
 });
 
+test('an outstanding historical switch survives location expiry until confirmation', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await fixture(t);
+  const generation = await f.allocate();
+  await f.direct.release(peer, release(generation));
+  t.mock.timers.tick(120 * 86_400_000 - 60_000);
+  const cold = f.build(f.start());
+  const { token } = await cold.switch(peer, change(generation));
+  assert.ok(token);
+  t.mock.timers.tick(90_000);
+  await f.open().flush();
+  assert.equal(await cold.switched!(peer, sessionId, token), true);
+  assert.equal(await cold.locate!(peer, locate), null);
+});
+
 for (const transition of ['released', 'confirmed', 'reissued', 'expired']) {
   test('ordinary open cannot relay a replacement after the old ticket is ' + transition, async t => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

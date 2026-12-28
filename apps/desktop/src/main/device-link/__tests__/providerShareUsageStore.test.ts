@@ -527,6 +527,8 @@ describe('provider share usage store', () => {
     const provisional = { ...route, sessionId: renewing.sessionId, generation: '33333333-3333-4333-8333-333333333333' };
     const victim = { ...route, sessionId: 'task-9', committedAt: now - 400, executorDeviceId: 'old-pc' };
     const locations = Array.from({ length: 20_000 }, (_, index) => ({ ...route, sessionId: `task-${index}`, committedAt: now }));
+    const switching = { ...route, sessionId: 'task-7', committedAt: now - 700 };
+    locations[7] = switching;
     locations[3] = active;
     locations[6] = renewing;
     locations[9] = victim;
@@ -534,6 +536,8 @@ describe('provider share usage store', () => {
       directTaskLocations: locations, directReceiptRoutes: [active, provisional], directCleanupTargets: [{ ...victim, cleanupEpoch: 7 }],
     }));
     const store = createProviderShareUsageStore(file, { now: () => now });
+    expect(await store.protectDirectTaskSwitch(switching, 'wrong-generation')).toBe(0);
+    expect(await store.protectDirectTaskSwitch(switching, switching.generation)).toBeGreaterThan(now);
     const standby = { ...route, sessionId: 'standby', standbyOnly: true as const, standbyLimit: 1 };
     await store.registerDirectReceiptRoute(standby);
     await store.commitDirectReceiptRoute(standby);
@@ -554,7 +558,7 @@ describe('provider share usage store', () => {
     expect(store.findDirectTaskLocation(renewing)?.generation).toBe(renewing.generation);
     const delta = JSON.parse(fs.readFileSync(`${file}.delta.json`, 'utf8')).directTaskLocations;
     expect(delta.del).toHaveLength(1);
-    expect(delta.set).toMatchObject([{ sessionId: overflow.sessionId }]);
+    expect(delta.set).toMatchObject([{ sessionId: switching.sessionId }, { sessionId: overflow.sessionId }]);
     const renewed = { ...route, sessionId: 'task-0', model: 'gpt-new',
       generation: '22222222-2222-4222-8222-222222222222' };
     await store.registerDirectReceiptRoute(renewed);
@@ -562,11 +566,17 @@ describe('provider share usage store', () => {
     const restarted = createProviderShareUsageStore(file, { now: () => now });
     expect(restarted.findDirectTaskLocation(victim)).toBeNull();
     expect(restarted.findDirectTaskLocation(overflow)).not.toBeNull();
+    expect(restarted.findDirectTaskLocation(switching)?.committedAt).toBe(switching.committedAt);
     expect(restarted.findDirectTaskLocation(renewed)).toMatchObject({ model: 'gpt-new' });
     expect(restarted.findDirectTaskLocation({ ...route, sessionId: 'task-19999' })).not.toBeNull();
     await restarted.flush();
     const compacted = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(compacted.directTaskLocations).toHaveLength(20_000);
+    const later = createProviderShareUsageStore(file, { now: () => now + 180_000 });
+    const another = { ...route, sessionId: 'another' };
+    await later.registerDirectReceiptRoute(another);
+    await later.commitDirectReceiptRoute(another);
+    expect(later.findDirectTaskLocation(switching)).toBeNull();
     expect(compacted.directCleanupTargets).toContainEqual(expect.objectContaining({ executorDeviceId: 'old-pc', cleanupEpoch: 7 }));
     expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(victim)).toBeNull();
   });
