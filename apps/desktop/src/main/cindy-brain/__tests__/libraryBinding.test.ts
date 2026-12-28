@@ -1226,4 +1226,42 @@ describe('validateLibraryCandidateLocation', () => {
     }
     expect(toLibraryValidationMessage({ message: '目录必须是绝对路径' }, (k) => i18n.t(k, 'en'))).toBe('目录必须是绝对路径');
   });
+
+  it('目标为当前作品库自身、子目录、父目录或符号链接指向内部 → PATH_INVALID；同级前缀相似目录放行', async () => {
+    const currentLibraryRoot = path.join(tmp, 'external', GHOST_ID);
+    await fs.promises.mkdir(path.join(currentLibraryRoot, 'sub'), { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const linkToCurrent = path.join(tmp, 'link-current');
+    await fs.promises.symlink(currentLibraryRoot, linkToCurrent, linkType);
+
+    for (const bad of [
+      currentLibraryRoot,
+      `${currentLibraryRoot}${path.sep}`,
+      path.join(currentLibraryRoot, 'sub'),
+      path.join(currentLibraryRoot, 'uncreated', 'deep'),
+      path.dirname(currentLibraryRoot),
+      linkToCurrent,
+      path.join(linkToCurrent, 'uncreated'),
+    ]) {
+      const res = await validateLibraryCandidateLocation({
+        candidate: bad,
+        ghostId: GHOST_ID,
+        currentLibraryRoot,
+        deps,
+      });
+      expect(res.ok, bad).toBe(false);
+      if (!res.ok) expect(res.errorCode, bad).toBe('PATH_INVALID');
+    }
+    expect(fs.existsSync(path.join(currentLibraryRoot, 'uncreated'))).toBe(false);
+
+    const sibling = `${currentLibraryRoot}-2`;
+    const allowed = await validateLibraryCandidateLocation({
+      candidate: sibling,
+      ghostId: GHOST_ID,
+      currentLibraryRoot,
+      deps,
+    });
+    expect(allowed.ok).toBe(true);
+    if (allowed.ok) expect(allowed.libraryRoot).toBe(path.join(sibling, GHOST_ID));
+  });
 });

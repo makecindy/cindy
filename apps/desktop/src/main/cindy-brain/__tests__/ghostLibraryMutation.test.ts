@@ -211,4 +211,27 @@ describe('Host Library mutation isolation', () => {
     expect(await fixture.binding.getBinding('helper')).toBeNull();
     expect(fs.readFileSync(fixture.userPath('libraries', 'helper', 'data.sqlite'), 'utf8')).toBe('original data');
   });
+
+  it('rejects relocating a custom library into itself or its subdirectory and keeps the binding readable', async () => {
+    const fixture = harness();
+    fixture.resume.resolve();
+    await expect(fixture.relocate({ sender: fixture.sender }, 'helper', fixture.candidate)).resolves.toEqual({ ok: true });
+    const customRoot = path.join(fixture.candidate, 'helper');
+    const metadata = path.join(customRoot, '.cindy-library');
+    fs.mkdirSync(metadata, { recursive: true });
+    fs.writeFileSync(path.join(metadata, 'meta.json'), JSON.stringify({ version: 1, ghostId: 'helper', createdAt: 1 }));
+    const bindingBefore = await fixture.binding.getBinding('helper');
+
+    for (const target of [customRoot, path.join(customRoot, 'nested-sub')]) {
+      const res = await fixture.relocate({ sender: fixture.sender }, 'helper', target);
+      expect(res).toMatchObject({ ok: false, message: expect.stringContaining('作品库') });
+    }
+
+    expect(await fixture.binding.getBinding('helper')).toEqual(bindingBefore);
+    const resolved = await fixture.binding.resolveLibraryRoot('helper');
+    expect(resolved).toMatchObject({ kind: 'custom', root: path.join(fs.realpathSync(fixture.candidate), 'helper') });
+    expect(fs.readFileSync(path.join(customRoot, 'data.sqlite'), 'utf8')).toBe('original data');
+    expect(fs.existsSync(path.join(customRoot, 'nested-sub'))).toBe(false);
+    expect(fs.readdirSync(fixture.candidate).some((entry) => entry.startsWith('helper.migrated-'))).toBe(false);
+  });
 });

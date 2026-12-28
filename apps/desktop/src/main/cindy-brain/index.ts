@@ -12141,9 +12141,12 @@ export function registerGhostIpc(
       return { ok: false as const, cancelled: true as const };
     }
     const candidate = picked.filePaths[0];
+    const storagePart = libraryStorageKeyFor(id) ?? id;
+    const resolution = await getGhostLibraryBindingStore().resolveLibraryRoot(storagePart);
     const validation = await validateLibraryCandidateLocation({
       candidate,
-      ghostId: id,
+      ghostId: storagePart,
+      currentLibraryRoot: resolution.root ?? undefined,
       deps: {
         assertCurrent: requireCurrentPluginInteraction,
         getFile: () => ownerScopedUserDataPath('libraries-binding.json'),

@@ -114,4 +114,105 @@ describe('migrateGhostLibrary', () => {
     }
     expect(fs.existsSync(path.join(fromRoot, 'canvases', 'c1', 'canvas.sqlite'))).toBe(true);
   });
+
+  it('目标位置为当前作品库目录自身(含尾部斜杠) → precheck 拒，原目录与位置记录完好且不产生 .migrated-*', async () => {
+    for (const target of [fromRoot, `${fromRoot}${path.sep}`]) {
+      candidate = target;
+      const res = await run();
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.phase).toBe('precheck');
+        expect(res.message).toContain('作品库');
+      }
+      expect(appliedBindings).toEqual([]);
+      expect(fs.existsSync(path.join(fromRoot, 'canvases', 'c1', 'a.png'))).toBe(true);
+      expect(fs.existsSync(path.join(fromRoot, GHOST_ID))).toBe(false);
+      const siblings = await fs.promises.readdir(path.dirname(fromRoot));
+      expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
+    }
+  });
+
+  it('目标目录展开后等于当前作品库目录(选中当前父目录) → precheck 拒，原目录与位置记录完好', async () => {
+    candidate = path.dirname(fromRoot);
+    const res = await run();
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.phase).toBe('precheck');
+    expect(appliedBindings).toEqual([]);
+    expect(await fs.promises.readFile(path.join(fromRoot, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+    const siblings = await fs.promises.readdir(path.dirname(fromRoot));
+    expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
+  });
+
+  it('目标位置为当前作品库内部已存在或尚未创建的子目录 → precheck 拒且不写入新目录，原目录完好', async () => {
+    const existingSub = path.join(fromRoot, 'canvases');
+    const missingSub = path.join(fromRoot, 'not-yet-created', 'deeper');
+    for (const target of [existingSub, missingSub]) {
+      candidate = target;
+      const res = await run();
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.phase).toBe('precheck');
+    }
+    expect(appliedBindings).toEqual([]);
+    expect(fs.existsSync(path.join(fromRoot, 'not-yet-created'))).toBe(false);
+    expect(fs.existsSync(path.join(existingSub, GHOST_ID))).toBe(false);
+    expect(await fs.promises.readFile(path.join(fromRoot, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+    const siblings = await fs.promises.readdir(path.dirname(fromRoot));
+    expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
+  });
+
+  it('目标位置经符号链接指向当前作品库、其内部子目录或当前父目录 → precheck 拒，原目录完好', async () => {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const linkToRoot = path.join(tmp, 'link-to-root');
+    const linkToSub = path.join(tmp, 'link-to-sub');
+    const linkToParent = path.join(tmp, 'link-to-parent');
+    await fs.promises.symlink(fromRoot, linkToRoot, linkType);
+    await fs.promises.symlink(path.join(fromRoot, 'canvases'), linkToSub, linkType);
+    await fs.promises.symlink(path.dirname(fromRoot), linkToParent, linkType);
+
+    const targets = [
+      linkToRoot,
+      path.join(linkToRoot, 'nested-new'),
+      linkToSub,
+      path.join(linkToSub, 'nested-new'),
+      linkToParent,
+    ];
+    for (const target of targets) {
+      candidate = target;
+      const res = await run();
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.phase).toBe('precheck');
+    }
+    expect(appliedBindings).toEqual([]);
+    expect(fs.existsSync(path.join(fromRoot, 'nested-new'))).toBe(false);
+    expect(fs.existsSync(path.join(fromRoot, 'canvases', 'nested-new'))).toBe(false);
+    expect(await fs.promises.readFile(path.join(fromRoot, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+    const siblings = await fs.promises.readdir(path.dirname(fromRoot));
+    expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(false);
+  });
+
+  it('大小写不敏感文件系统下仅大小写不同的当前作品库路径及子目录 → precheck 拒', async () => {
+    const upperRoot = path.join(path.dirname(fromRoot), GHOST_ID.toUpperCase());
+    const caseInsensitive = fs.existsSync(upperRoot);
+    if (!caseInsensitive) return;
+    for (const target of [upperRoot, path.join(upperRoot, 'fresh-sub')]) {
+      candidate = target;
+      const res = await run();
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.phase).toBe('precheck');
+    }
+    expect(appliedBindings).toEqual([]);
+    expect(fs.existsSync(path.join(fromRoot, 'fresh-sub'))).toBe(false);
+  });
+
+  it('边界对照:同级前缀相似目录 → 正常允许迁移，不误拦', async () => {
+    candidate = `${fromRoot}-2`;
+    const res = await run();
+    if (!res.ok) throw new Error(res.message);
+    expect(res.files).toBe(2);
+    expect(appliedBindings).toEqual([candidate]);
+    expect(await fs.promises.readFile(path.join(candidate, GHOST_ID, 'canvases', 'c1', 'a.png'), 'utf8')).toBe('asset-bytes');
+    const siblings = await fs.promises.readdir(path.dirname(fromRoot));
+    expect(siblings.some((entry) => entry.startsWith(`${GHOST_ID}.migrated-`))).toBe(true);
+    expect(fs.existsSync(fromRoot)).toBe(false);
+  });
 });

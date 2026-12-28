@@ -75,14 +75,13 @@ export async function migrateGhostLibrary(req: {
     deps,
     getDiskFreeBytes: deps.getDiskFreeBytes,
     allowInsideManagedRoot: req.allowInsideManagedRoot,
+    currentLibraryRoot: fromRoot,
   });
   if (!validation.ok) return { ok: false, phase: 'precheck', message: validation.message };
   const toRoot = path.join(candidate, ghostId);
   try {
     await fs.promises.stat(toRoot);
-    if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
-      return { ok: false, phase: 'precheck', message: '目标位置已存在同名目录;请换一个位置或先清理' };
-    }
+    return { ok: false, phase: 'precheck', message: '目标位置已存在同名目录;请换一个位置或先清理' };
   } catch {
   }
   const manifest = await collectManifest(fromRoot);
