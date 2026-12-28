@@ -1232,12 +1232,23 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }
   const cachedReadSequence = awaitingServerBoundary ? state.group.readSequence : undefined;
   const unreadBoundary = unreadBoundaryRef.current.boundary;
-  const boundarySequence = cachedReadSequence ?? (unreadBoundary?.kind === 'sequence' ? unreadBoundary.sequence : undefined);
-  const firstUnreadId = useMemo(
-    () => findFirstUnreadBotGroupMessageId(rows, cachedReadSequence === undefined ? unreadBoundary
-      : { kind: 'sequence', sequence: cachedReadSequence, throughSequence: BigInt(latestSequence) }, undefined, start !== null && start !== '0' && start === boundarySequence),
-    [rows, unreadBoundary, cachedReadSequence, latestSequence, start, boundarySequence],
-  );
+  const canLoadEarlier = start !== null && !showTail
+    ? reading.before !== null : state.kind === 'ready' && timelineHasMoreBefore(state);
+  const firstSequence = realMessages[0]?.serverSequence ?? realMessages[0]?.sequence;
+  const firstUnreadId = useMemo(() => {
+    const boundary = cachedReadSequence === undefined ? unreadBoundary
+      : { kind: 'sequence' as const, sequence: cachedReadSequence, throughSequence: BigInt(latestSequence) };
+    const fromBoundary = !showTail && boundary?.kind === 'sequence' && start === boundary.sequence;
+    let earlierRead = fromBoundary && start !== '0';
+    if (savedPosition && canLoadEarlier && !fromBoundary && firstSequence !== undefined
+      && boundary?.kind === 'sequence' && /^\d+$/.test(boundary.sequence)) {
+      const read = BigInt(boundary.sequence);
+      const first = BigInt(firstSequence);
+      if (first > read + 1n) return null;
+      earlierRead = first === read + 1n && read > 0n;
+    }
+    return findFirstUnreadBotGroupMessageId(rows, boundary, undefined, earlierRead);
+  }, [rows, unreadBoundary, cachedReadSequence, latestSequence, start, savedPosition, canLoadEarlier, firstSequence, showTail]);
   const messageNavigationVisible = !sharing && !accessRefused && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<{ groupId: string; messageId: string } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
@@ -1301,8 +1312,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     () => (state.kind === 'ready' ? mergeBotGroupPlans([...page.plans, ...state.olderPlans], state.group.plans) : []),
     [state, page.plans],
   );
-  const hasMoreBefore =
-    state.kind === 'ready' && timelineHasMoreBefore(state);
 
   const openSettings = useCallback(() => {
     if (direct) return;
@@ -2388,7 +2397,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       >
         <div ref={contentRef} className="mx-auto flex w-full max-w-[var(--cindy-message-width)] flex-col">
           {separate && page.failed || accessRefused ? <Button onClick={retryForward}>{t('bots.retry')}</Button> : null}
-          {!accessRefused && (start !== null && !showTail ? reading.before !== null : hasMoreBefore) ? (
+          {!accessRefused && canLoadEarlier ? (
             <div className="mb-2 flex justify-center">
               <Button
                 variant="secondary"

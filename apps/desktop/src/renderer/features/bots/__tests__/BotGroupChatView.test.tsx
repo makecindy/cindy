@@ -5796,6 +5796,44 @@ it('restores a partially visible message only in the same group and history, the
   }
 });
 
+it.each(['history', 'latest'])('does not move NEW to the reply after my saved message in a partial %s page', async source => {
+  const row = (sequence: number, isSelf = false) => msg({
+    id: 'm' + sequence, sequence, isSelf, authorKind: isSelf ? 'user' : 'bot', content: 'Message ' + sequence,
+  });
+  const group = (messages: BotGroupMessageView[], more = true) => detail({
+    serverBacked: true, readSequence: '200', hasMoreBefore: more, pageOldestSequence: messages[0]?.sequence, messages,
+  });
+  const saved = [row(289, true), row(290)];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([row(200), row(201), ...saved], false) });
+  const first = renderView();
+  const timeline = await screen.findByTestId('bot-group-timeline');
+  Object.defineProperties(timeline, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+  timeline.getBoundingClientRect = () => new DOMRect(0, 0, 500, 400);
+  timeline.querySelector<HTMLElement>('[data-bot-group-message-id="m289"]')!.getBoundingClientRect = () => new DOMRect(0, -20, 500, 80);
+  timeline.scrollTop = 900;
+  fireEvent.scroll(timeline);
+  first.unmount();
+  clearBotGroupDetails();
+
+  mocks.getBotGroup.mockImplementation(async (_id, options) => {
+    if (options?.beforeSequence === 289) return { ok: true, group: group([row(239, true), row(240)]) };
+    if (options?.beforeSequence === 239) return { ok: true, group: group([row(200), row(201)], false) };
+    if (options?.afterSequence === '288') return { ok: true, group: { ...group(saved), forwardCursor: '290' } };
+    return { ok: true, group: group(source === 'latest' ? saved : [row(1101)]) };
+  });
+  renderView();
+  await screen.findByText('Message 290');
+  expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
+  const earlier = () => fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+  earlier();
+  await screen.findByText('Message 240');
+  expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
+  earlier();
+  await screen.findByText('Message 201');
+  const divider = screen.getByTestId('bot-group-new-messages');
+  expect(divider.nextElementSibling?.getAttribute('data-bot-group-message-id')).toBe('m201');
+});
+
 it('shows the NEW unread divider on the main timeline for local groups, keeps it after read acknowledgement, and breaks author continuation', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   resetBotReadStateForTests();
