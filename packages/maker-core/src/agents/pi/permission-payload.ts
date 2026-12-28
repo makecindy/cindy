@@ -2,9 +2,9 @@ export interface PiPermissionPayload {
   toolName: string;
   input: Record<string, unknown>;
   inputIncomplete: boolean;
-  resolvedCredentialPaths?: unknown;
-  resolvedWritePath?: unknown;
-  resolvedWritableRoots?: unknown;
+  resolvedCredentialPaths?: string[] | null;
+  resolvedWritePath?: string | null;
+  resolvedWritableRoots?: string[] | null;
   controlPlaneWrite?: unknown;
 }
 
@@ -12,6 +12,14 @@ export const PI_QUESTION_PREFLIGHT_TOOL_NAME = 'cindy:ask_user_question_prefligh
 export const PI_SUBAGENT_APPROVAL_BUDGET_BYTES = 512 * 1024;
 export const PI_SUBAGENT_APPROVAL_TOO_LARGE = 'Request too large; split it into smaller operations.';
 export const PI_PERMISSION_UNREADABLE = 'Request unreadable; try a smaller operation.';
+
+const CREDENTIAL_EVIDENCE_TOOLS: ReadonlySet<string> = new Set(['read', 'grep', 'find', 'ls', 'bash', 'powershell']);
+const WRITE_EVIDENCE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit']);
+
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+const parseEvidencePaths = (value: unknown): string[] | null =>
+  Array.isArray(value) && value.length <= 64 && value.every(isNonEmptyString) ? value : null;
 
 export function parsePiPermissionPayload(raw: unknown): PiPermissionPayload | null {
   if (typeof raw !== 'string') return null;
@@ -22,11 +30,18 @@ export function parsePiPermissionPayload(raw: unknown): PiPermissionPayload | nu
   if (typeof toolName !== 'string' || !toolName) return null;
   const input = rest.input === undefined && toolName === PI_QUESTION_PREFLIGHT_TOOL_NAME ? {} : rest.input;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const { resolvedCredentialPaths, resolvedWritePath, resolvedWritableRoots, ...other } = rest;
   return {
-    ...rest,
+    ...other,
     toolName,
     input: input as Record<string, unknown>,
     inputIncomplete: inputIncomplete === true,
+    ...(CREDENTIAL_EVIDENCE_TOOLS.has(toolName)
+      ? { resolvedCredentialPaths: parseEvidencePaths(resolvedCredentialPaths) } : {}),
+    ...(WRITE_EVIDENCE_TOOLS.has(toolName) ? {
+      resolvedWritePath: isNonEmptyString(resolvedWritePath) ? resolvedWritePath : null,
+      resolvedWritableRoots: parseEvidencePaths(resolvedWritableRoots),
+    } : {}),
   };
 }
 

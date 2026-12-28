@@ -113,3 +113,96 @@ describe('补全需要审核的环境变量', () => {
     }
   });
 });
+
+const EXPANDABLE_VALUES = ['$BAR', '${BAR}', '${BAR%?}', '$@', '$(id)', '`id`', '{a,b}', '{1..3}', '*', 'x?', '[ab]'];
+
+describe('包装命令自身的参数里有待展开内容时送审', () => {
+  it.each(EXPANDABLE_VALUES)('env 等包装命令的参数含 %s 时送审', (value) => {
+    for (const command of [
+      `env FOO=${value} ls`,
+      `env FOO=x${value} git status`,
+      `env -u ${value} ls`,
+      `env -C ${value} ls`,
+      `LANG=C env FOO=${value} ls`,
+      `command env FOO=${value} ls`,
+      `(env FOO=${value} ls)`,
+      `pwd && env FOO=${value} ls`,
+      `nice -n${value} ls`,
+      `timeout -s ${value} 5 ls`,
+      `stdbuf -o ${value} ls`,
+      `exec -a ${value} ls`,
+      `caffeinate -t ${value} ls`,
+      `watch -n ${value} ls`,
+      `watch "env FOO=${value} ls"`,
+      `watch "FOO=${value} ls"`,
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+      expect(isReadOnlyShellInspectionCommand(command, roots, opts), command).toBe(false);
+    }
+  });
+
+  it('参数固定的包装命令仍可直接放行', () => {
+    for (const command of [
+      'env FOO=1 ls',
+      "env FOO='x y' ls",
+      'env -i LANG=C ls',
+      'env -u FOO git status',
+      'command ls',
+      'nohup ls',
+      'nice -n 10 ls',
+      'timeout -s KILL 5 git status',
+      'stdbuf -oL ls',
+      'watch -n 1 "ls -l"',
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+  });
+
+  it('被包装的命令自身的参数和直接赋值里引用变量时仍可直接放行', () => {
+    for (const command of [
+      'env LANG=C ls "$HOME/project"',
+      'env LANG=C ls $BAR',
+      'command ls *.ts',
+      'time ls {a,b}',
+      'timeout 5 rg "a{1,3}" src',
+      'nice -n 10 cat "$BAR"',
+      'watch "ls $BAR"',
+      'FOO=$BAR ls',
+      'FOO="${BAR}" git status',
+      'FOO=* ls',
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+  });
+
+  it('以文本传入的命令内容按里面的命令判断', () => {
+    for (const command of [
+      "watch 'ls $BAR'",
+      "watch -n 1 'ls *.ts'",
+      "flock /tmp/l -c 'ls $BAR'",
+      "flock /tmp/l 'ls $BAR'",
+      "sg staff -c 'ls $BAR'",
+      "script -q -c 'ls -l' /dev/null",
+      "script -q -c'ls -l' /dev/null",
+      "script -q --command='ls -l' /dev/null",
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+    for (const run of [
+      (content: string) => `watch '${content}'`,
+      (content: string) => `flock /tmp/l -c '${content}'`,
+      (content: string) => `sg staff -c '${content}'`,
+      (content: string) => `script -q -c '${content}' /dev/null`,
+      (content: string) => `script -q -c'${content}' /dev/null`,
+      (content: string) => `script -q --command='${content}' /dev/null`,
+    ]) {
+      expect(classifyShellCommand(run('npm publish'), roots, opts), run('npm publish')).toBe('prompt');
+      expect(classifyShellCommand(run('env FOO=$BAR ls'), roots, opts), run('env FOO=$BAR ls')).toBe('prompt');
+      expect(classifyShellCommand(run('sudo id'), roots, opts), run('sudo id')).toBe('prompt-each-time');
+    }
+  });
+
+  it.each(["-c 'ls $BAR'", "-c'ls $BAR'", "--command='ls $BAR'", '-c $BAR'])('script %s 含待展开内容时送审', (option) => {
+    expect(classifyShellCommand(`script -q ${option} /dev/null`, roots, opts)).toBe('prompt');
+  });
+});

@@ -13,7 +13,12 @@ type ScannedToken = {
   unresolved: boolean;
 };
 
-export type WrapperWrites = { targets: string[]; unresolved: boolean; shellText: string | null };
+export type WrapperWrites = {
+  targets: string[];
+  unresolved: boolean;
+  shellText: string | null;
+  flockCommandOffset?: number;
+};
 
 function optionKinds(letters: Partial<Record<OptionKind, string>>): Record<string, OptionKind> {
   return Object.fromEntries((Object.entries(letters) as [OptionKind, string][])
@@ -70,9 +75,10 @@ const UNSHARE_OPTIONS: WrapperOptionSpec = {
 };
 
 const FLOCK_OPTIONS: WrapperOptionSpec = {
-  kinds: optionKinds({ flag: 'e F h n o s u V x fcntl verbose', value: 'E w' }),
+  kinds: optionKinds({ flag: 'e F h n o s u V x fcntl verbose', value: 'E w fd start length' }),
   long: {
     close: 'o', 'conflict-exit-code': 'E', exclusive: 'x', fcntl: 'fcntl', help: 'h', nb: 'n', 'no-fork': 'F',
+    fd: 'fd', start: 'start', length: 'length',
     nonblocking: 'n', shared: 's', timeout: 'w', unlock: 'u', verbose: 'verbose', version: 'V', wait: 'w',
   },
 };
@@ -145,6 +151,7 @@ function scanLeadingOptions(
       break;
     }
     if (!isOptionToken(token)) break;
+    if (spec === FLOCK_OPTIONS && (token === '-c' || token === '--command') && ids.includes('fd')) break;
     const scanned = scanOptionToken(token, args[index + 1], spec);
     ids.push(...scanned.ids);
     writes.targets.push(...scanned.writes);
@@ -164,7 +171,13 @@ function watchWrites(args: readonly string[]): WrapperWrites {
 }
 
 function flockWrites(args: readonly string[]): WrapperWrites {
-  const { writes, operands: [, option, ...text] } = scanLeadingOptions(args, FLOCK_OPTIONS);
+  const { writes, ids, operands } = scanLeadingOptions(args, FLOCK_OPTIONS);
+  const command = ids.includes('fd') ? operands : operands.slice(1);
+  const [option, ...text] = command;
+  if (ids.some((id) => id === 'fd' || id === 'start' || id === 'length')) {
+    writes.unresolved = true;
+    writes.flockCommandOffset = args.length - command.length;
+  }
   if (option === '-c' || option === '--command') return { ...writes, shellText: text.join(' ') };
   return { ...writes, unresolved: writes.unresolved || option?.startsWith('-') === true };
 }

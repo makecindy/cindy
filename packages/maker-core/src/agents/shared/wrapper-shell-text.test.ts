@@ -55,6 +55,32 @@ describe('包装命令交给 shell 执行的文字', () => {
   });
 
   it.each([
+    "watch 'ls | wc -l'",
+    "watch -n 2 'ls | sort | head'",
+    "flock /tmp/lock -c 'ls | wc -l'",
+    "sg staff -c 'ls | wc -l'",
+    "script -q -c 'ls | wc -l' /dev/null",
+  ])('管道各段都是只读命令时直接放行:%s', (command) => {
+    expect(classify(command)).toBe('auto-approve');
+  });
+
+  it.each([
+    "watch -n $N 'ls | wc -l'",
+    "env X=$V watch 'ls | wc -l'",
+    "watch 'ls | env X=$V ls'",
+    "watch 'ls | /tmp/wc'",
+    "watch 'ls || wc'",
+    "watch 'ls | wc ; ls'",
+    "watch 'ls | wc > out'",
+    "watch 'ls | wc # note'",
+    "watch 'ls | wc < in'",
+    "watch 'ls | wc |'",
+    "watch 'ls | sort -o out'",
+  ])('管道不能跳过包装参数和各段检查:%s', (command) => {
+    expect(classify(command)).toBe('prompt');
+  });
+
+  it.each([
     "watch ls ';' touch x",
     "watch ls '|' tee x",
     'watch ls \\; touch x',
@@ -129,6 +155,19 @@ describe('包装命令交给 shell 执行的文字', () => {
 describe('远程执行端的危险删除检查', () => {
   const find = (command: string) =>
     findCatastrophicDeleteTarget(command, ['/home/u/repo'], { homeDir: '/home/u', platform: 'linux' })?.reason ?? null;
+
+  it.each([
+    'flock --fd 3',
+    'flock --fd=3',
+    'flock --start 1 /tmp/l',
+    'flock --length 2 /tmp/l',
+    'flock --fcntl --start=1 --length 2 /tmp/l',
+  ])('%s 的选项值不占用命令位置', (prefix) => {
+    expect(find(`${prefix} -c 'ls ; rm -rf ~'`)).toBe('home-dir');
+    expect(find(`${prefix} rm -rf ~`)).toBe('home-dir');
+    expect(classify(`${prefix} -c 'ls ; sudo id'`)).toBe('prompt-each-time');
+    expect(classify(`${prefix} ls`)).toBe('prompt');
+  });
 
   it.each(SHELL_TEXT_FORMS)('%s 里后面的命令同样检查', (_name, wrap) => {
     expect(find(wrap('ls ; rm -rf ~'))).toBe('home-dir');

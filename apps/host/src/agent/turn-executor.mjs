@@ -149,7 +149,7 @@ export function createTurnExecutor(deps) {
   const assertLocalProvider = (id, facts) => {
     const owned = turns.get(id);
     if (owned?.group && owned.running) return;
-    if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+    if (!facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId, facts.agentDeviceId);
   };
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
     isRecoverable: deps.isContextRecoveryOpen, isErrorSuppressed: deps.isSessionErrorSuppressed,
@@ -414,7 +414,7 @@ export function createTurnExecutor(deps) {
     const text = event?.type === 'done' && isSuccessfulAssistantReplyDoneData(event.data) ? event.data?.result : undefined;
     if (!clientId || typeof text !== 'string' || !text || history.hasFailedWrites()) return;
     deps.getTaskRuntimePlugins?.()?.replyFinished?.({ sessionId, clientId, text, model,
-      save: (content, guard) => history.updateMessageContent(sessionId, clientId, content, undefined, guard) });
+      save: (content, guard) => history.updateMessageContent(sessionId, clientId, content, undefined, guard, true) });
   }
 
   function settleTurnBoundary(sessionId, history, event, usageSlot = null) {

@@ -2126,6 +2126,46 @@ it('does not retry a rate-limited POST when a later room settles during delivery
   expect(attempts).toBe(2);
 });
 
+it.each([
+  ['INVALID_PARAMS', 400, true, 'group'], ['INVALID_ATTACHMENT', 400, true, 'group'], ['ATTACHMENT_TOO_LARGE', 413, true, 'group'],
+  ['SLOWMODE_LIMITED', 429, false, 'group'], ['PERMISSION_DENIED', 403, false, 'group'], ['SERVICE_ERROR', 503, false, 'group'],
+  ['INVALID_PARAMS', 400, false, 'direct'], ['INVALID_PARAMS', 400, false, 'uncertain'],
+] as const)('only releases a prepared attachment head after a definitive content rejection (%s %s %s %s)', async (code, status, released, scenario) => {
+  const storage = { getAllKeys: async () => [...h.disk.keys()], getItem: async (key: string) => h.disk.get(key) ?? null,
+    setItem: async (key: string, value: string) => { h.disk.set(key, value); }, removeItem: async (key: string) => { h.disk.delete(key); } };
+  const account = getMobileAuthOwner().accountKey;
+  let store = createDurableOutbox(storage); await store.activate(account);
+  const attachments = [{ id, name: 'report.pdf', path: '', ext: 'pdf', size: 42, mimeType: 'application/pdf', category: 'file' as const }];
+  const enqueue = (clientId: string) => enqueueChatMessage(store, account, id, { clientId, text: clientId,
+    mentions: { all: false, botIds: [] }, ...(scenario === 'direct' ? { conversationKind: 'direct' as const } : {}),
+    ...(clientId === 'head' ? { attachments } : {}) }, 0);
+  await enqueue('head'); await enqueue('next');
+  const posted: string[] = [];
+  const client = createChatServerClient(async <T,>(path: string, method?: string, body?: unknown): Promise<T> => {
+    if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+    if (method !== 'POST') throw new Error('Unexpected ' + path);
+    const { operationId } = body as { operationId: string };
+    posted.push(operationId);
+    if (scenario === 'uncertain' && posted.length === 1) throw new Error('response lost');
+    if (operationId === 'head') throw new ApiError(code, status, 'refused');
+    return { id: self } as T;
+  });
+  const deliver = () => createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: async () => {} }).run();
+  await deliver();
+  if (scenario === 'uncertain') {
+    await deliver();
+    expect(posted).toEqual(['head', 'head']);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: true });
+    return;
+  }
+  expect(posted).toEqual(released ? ['head', 'next'] : ['head']);
+  if (!released) return;
+  store = createDurableOutbox(storage); await store.activate(account);
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed', enqueueStarted: false, chat: { input: { attachments } } });
+  await enqueue('later'); await deliver();
+  expect(posted).toEqual(['head', 'next', 'later']);
+});
+
 it.each([false, true])('cancels a queued chat image during upload persistence without posting or restoring it (unmount: %s)', async unmount => {
   showChat = true;
   await render();
