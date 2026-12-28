@@ -88,6 +88,7 @@ interface ShellScript {
   fallbackText: string;
   fallbackSnippets: string[];
   condExprs: string[];
+  arithExprs: string[];
   uncertainEscape: boolean;
   uncertainExpansions: number[];
 }
@@ -222,7 +223,19 @@ function parseHeredocStart(
   while (index < text.length) {
     const char = text[index]!;
     if (/[\s;&|<>()]/.test(char)) break;
-    if (char === "'") {
+    if (char === '$' && text[index + 1] === "'") {
+      const startPos = index + 2;
+      let close = startPos;
+      while (close < text.length && text[close] !== "'") close += text[close] === '\\' ? 2 : 1;
+      if (close >= text.length) return null;
+      const decoded = decodeAnsiQuote(text.slice(startPos, close));
+      if (decoded === null) return null;
+      end += decoded;
+      quoted = true;
+      index = close + 1;
+    } else if (char === '$' && text[index + 1] === '"') {
+      index += 1;
+    } else if (char === "'") {
       const close = text.indexOf("'", index + 1);
       if (close < 0) return null;
       end += text.slice(index + 1, close);
@@ -316,6 +329,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
   const uncertainExpansions: number[] = [];
   const fallbackSnippets: string[] = [];
   const condExprs: string[] = [];
+  const arithExprs: string[] = [];
   let subDepth = 0;
   let subHasUnresolved = false;
   const subIntVars = new Set<string>();
@@ -604,12 +618,14 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if (word === null) return;
     if (frame.condNextExec) {
       if (word.includes('$(') || word.includes('`')) condExprs.push(word);
+      else if (/[A-Za-z_]/.test(word)) arithExprs.push(word);
       frame.condNextExec = false;
     } else if (word === '-v' || word === '-R') {
       frame.condNextExec = true;
     } else if (COND_ARITH_OP.test(word)) {
-      if (frame.condPrevWord && (frame.condPrevWord.includes('$(') || frame.condPrevWord.includes('`'))) {
-        condExprs.push(frame.condPrevWord);
+      if (frame.condPrevWord) {
+        if (frame.condPrevWord.includes('$(') || frame.condPrevWord.includes('`')) condExprs.push(frame.condPrevWord);
+        else if (/[A-Za-z_]/.test(frame.condPrevWord)) arithExprs.push(frame.condPrevWord);
       }
       frame.condNextExec = true;
     } else {
@@ -719,6 +735,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
       if (frame.arraySubscript && (text[index + 1] === '=' || (text[index + 1] === '+' && text[index + 2] === '='))) {
         const subscript = (frame.word ?? '').slice(1);
         if (subscript.includes('$(') || subscript.includes('`')) condExprs.push(subscript);
+        else if (/[A-Za-z_]/.test(subscript)) arithExprs.push(subscript);
         frame.arraySubscript = false;
       }
       append(char);
@@ -926,6 +943,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
           index += 1;
         } else if (text[index + 1] === ')') {
           const { arithStart, arithPlaceholder } = frame;
+          if (arithStart !== undefined) {
+            const bodyStart = arithStart + (arithPlaceholder === '0' ? 3 : 2);
+            if (bodyStart < index) {
+              const expr = text.slice(bodyStart, index);
+              if (/[A-Za-z_]/.test(expr)) arithExprs.push(expr);
+            }
+          }
           leave(true);
           index += 2;
           if (frames.length === 1 && frame.condStart === undefined && frame.patternStart === undefined && frame.arrayStart === undefined && arithStart !== undefined) {
@@ -1053,7 +1077,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     parts.push(text.slice(cursor));
     fallbackText = parts.join('');
   }
-  return { commands, heredocs, grouped, complete, fallbackText, fallbackSnippets, condExprs, uncertainEscape, uncertainExpansions };
+  return { commands, heredocs, grouped, complete, fallbackText, fallbackSnippets, condExprs, arithExprs, uncertainEscape, uncertainExpansions };
 }
 
 function splitAtSeparators(text: string, splitLines: boolean): ShellCommand[] {
@@ -1313,6 +1337,16 @@ function onlyChecksSyntax({ words, firstRedirect }: ShellCommand): boolean {
   return checksOnly && (index < stripped.length || redirectAt > stripped.length);
 }
 
+function countShellOptionOperands(word: string): number {
+  if (!/^[-+][A-Za-z]+$/.test(word)) return 0;
+  let count = 0;
+  for (let pos = 1; pos < word.length; pos += 1) {
+    const ch = word[pos]!;
+    if (ch === 'o' || ch === 'O') count += 1;
+  }
+  return count;
+}
+
 function posixScriptIndex(args: readonly string[]): number {
   let commandMode = false;
   for (let index = 0; index < args.length; index += 1) {
@@ -1325,7 +1359,7 @@ function posixScriptIndex(args: readonly string[]): number {
       continue;
     }
     if (/^-[A-Za-z]+$/.test(word) && word.includes('c')) commandMode = true;
-    if (/^[-+][A-Za-z]*[oO]$/.test(word)) index += 1;
+    index += countShellOptionOperands(word);
   }
   return -1;
 }
@@ -1417,6 +1451,23 @@ function remoteRunnerArgv(name: string, args: readonly string[]): string[] {
   return [];
 }
 
+function trapHandler(args: readonly string[]): string | null {
+  let index = 0;
+  while (index < args.length) {
+    const word = args[index]!;
+    if (word === '--') {
+      index += 1;
+      break;
+    }
+    if (!/^-[lp]+$/.test(word)) break;
+    return null;
+  }
+  if (index + 1 >= args.length) return null;
+  const action = args[index]!;
+  if (!action || action === '-' || /^\d+$/.test(action)) return null;
+  return action;
+}
+
 function isHighRiskInvocation(name: string, args: readonly string[], redirected: boolean, context: ScanContext): boolean {
   switch (name) {
     case 'sudo':
@@ -1438,6 +1489,10 @@ function isHighRiskInvocation(name: string, args: readonly string[], redirected:
       return hasHighRiskCommand(commandsRunByFind(args, redirected), { ...context, depth: context.depth + 1, outputShown: false });
     case 'eval':
       return isHighRiskScript((args[0] === '--' ? args.slice(1) : args).join(' '), { depth: context.depth + 1, outputShown: false });
+    case 'trap': {
+      const action = trapHandler(args);
+      return action !== null && isHighRiskScript(action, { depth: context.depth + 1, outputShown: false });
+    }
     case 'ssh':
       return sshRemoteScripts(args).some((script) => isHighRiskScript(script, { depth: context.depth + 1, outputShown: false }));
     case 'docker':
@@ -1520,6 +1575,7 @@ function parseArithBuiltin(
   varNameOperands: string[];
   testOperands: string[];
   printfVarTarget?: { varName: string; formatIndex: number };
+  varAssignments: [string, string][];
   addIntVars: string[];
   removeIntVars: string[];
 } {
@@ -1527,6 +1583,7 @@ function parseArithBuiltin(
   const subscriptOperands: string[] = [];
   const varNameOperands: string[] = [];
   const testOperands: string[] = [];
+  const varAssignments: [string, string][] = [];
   let printfVarTarget: { varName: string; formatIndex: number } | undefined;
   const addIntVars: string[] = [];
   const removeIntVars: string[] = [];
@@ -1538,7 +1595,7 @@ function parseArithBuiltin(
   if (name === 'let') {
     const start = args[0] === '--' ? 1 : 0;
     for (let i = start; i < args.length; i += 1) arithOperands.push(args[i]!);
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (ARITH_ASSIGN_BUILTIN.test(name)) {
     let isInt = false;
@@ -1563,7 +1620,7 @@ function parseArithBuiltin(
         removesInt = true;
       }
     }
-    if (printsOrFunc) return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    if (printsOrFunc) return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
     for (; index < args.length; index += 1) {
       const arg = args[index]!;
       const varMatch = /^([A-Za-z_]\w*)(?:\[|\+?=|$)/.exec(arg);
@@ -1571,19 +1628,39 @@ function parseArithBuiltin(
         if (isInt) addIntVars.push(varMatch[1]!);
         else if (removesInt) removeIntVars.push(varMatch[1]!);
       }
-      if (isInt && arg.includes('=')) arithOperands.push(arg);
-      const subMatch = SUBSCRIPT_ASSIGN.exec(arg) ?? SUBSCRIPT_VAR.exec(arg);
-      if (subMatch) subscriptOperands.push(subMatch[2]!);
+      const assign = VAR_ASSIGN.exec(arg);
+      if (assign) varAssignments.push([assign[1]!, assign[2]!]);
+      const subAssign = SUBSCRIPT_ASSIGN.exec(arg);
+      if (subAssign) {
+        subscriptOperands.push(subAssign[2]!);
+        varAssignments.push([subAssign[1]!, subAssign[3]!]);
+      } else {
+        const subVar = SUBSCRIPT_VAR.exec(arg);
+        if (subVar) subscriptOperands.push(subVar[2]!);
+      }
+      if (isInt) {
+        const eq = arg.indexOf('=');
+        if (eq >= 0) arithOperands.push(arg.slice(eq + 1));
+      }
     }
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'readonly' || name === 'export') {
     const start = skipOptions(args, 0);
     for (let i = start; i < args.length; i += 1) {
-      const subMatch = SUBSCRIPT_ASSIGN.exec(args[i]!) ?? SUBSCRIPT_VAR.exec(args[i]!);
-      if (subMatch) subscriptOperands.push(subMatch[2]!);
+      const arg = args[i]!;
+      const assign = VAR_ASSIGN.exec(arg);
+      if (assign) varAssignments.push([assign[1]!, assign[2]!]);
+      const subAssign = SUBSCRIPT_ASSIGN.exec(arg);
+      if (subAssign) {
+        subscriptOperands.push(subAssign[2]!);
+        varAssignments.push([subAssign[1]!, subAssign[3]!]);
+      } else {
+        const subVar = SUBSCRIPT_VAR.exec(arg);
+        if (subVar) subscriptOperands.push(subVar[2]!);
+      }
     }
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'printf') {
     let index = 0;
@@ -1616,7 +1693,7 @@ function parseArithBuiltin(
       const subMatch = SUBSCRIPT_VAR.exec(lastTarget);
       printfVarTarget = { varName: subMatch ? subMatch[1]! : lastTarget, formatIndex: index };
     }
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, printfVarTarget, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, printfVarTarget, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'read') {
     let index = 0;
@@ -1637,7 +1714,7 @@ function parseArithBuiltin(
       index += needsValue ? 2 : 1;
     }
     for (; index < args.length; index += 1) addVarName(args[index]!);
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'unset') {
     let isFunc = false;
@@ -1656,13 +1733,13 @@ function parseArithBuiltin(
     if (!isFunc) {
       for (; index < args.length; index += 1) addVarName(args[index]!);
     }
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'getopts') {
     const start = args[0] === '--' ? 1 : 0;
     const varName = args[start + 1];
     if (varName !== undefined) addVarName(varName);
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'wait') {
     for (let index = 0; index < args.length; index += 1) {
@@ -1678,7 +1755,7 @@ function parseArithBuiltin(
         break;
       }
     }
-    return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+    return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
   }
   if (name === 'test' || name === '[') {
     const limit = name === '[' && args[args.length - 1] === ']' ? args.length - 1 : args.length;
@@ -1693,14 +1770,65 @@ function parseArithBuiltin(
       }
     }
   }
-  return { arithOperands, subscriptOperands, varNameOperands, testOperands, addIntVars, removeIntVars };
+  return { arithOperands, subscriptOperands, varNameOperands, testOperands, varAssignments, addIntVars, removeIntVars };
 }
 
-function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanContext): boolean {
+const MAX_ARITH_VAR_STEPS = 512;
+
+function recordVarValue(varValues: Map<string, Set<string>>, name: string, value: string): void {
+  if (!value || !/[A-Za-z_$`]/.test(value)) return;
+  let set = varValues.get(name);
+  if (!set) {
+    set = new Set();
+    varValues.set(name, set);
+  }
+  if (set.size < 16) set.add(value);
+}
+
+function isHighRiskArithExpr(
+  expr: string,
+  varValues: ReadonlyMap<string, Set<string>>,
+  depth: number,
+  budget: { steps: number },
+  safeVars: Set<string>,
+  seen = new Set<string>(),
+  hops = 0,
+): boolean {
+  if ((expr.includes('$(') || expr.includes('`')) && isHighRiskScript(expr, { depth: depth + 1, outputShown: false }, true)) {
+    return true;
+  }
+  if (!varValues.size || hops > MAX_LAUNCHER_DEPTH) return false;
+  for (const match of expr.matchAll(/[A-Za-z_]\w*/g)) {
+    const ident = match[0]!;
+    if (safeVars.has(ident) || seen.has(ident)) continue;
+    const values = varValues.get(ident);
+    if (!values) continue;
+    budget.steps += 1;
+    if (budget.steps > MAX_ARITH_VAR_STEPS) return true;
+    seen.add(ident);
+    for (const value of values) {
+      if (isHighRiskArithExpr(value, varValues, depth, budget, safeVars, seen, hops + 1)) {
+        seen.delete(ident);
+        return true;
+      }
+    }
+    seen.delete(ident);
+    if (hops === 0) safeVars.add(ident);
+  }
+  return false;
+}
+
+function hasHighRiskCommand(
+  commands: readonly ShellCommand[],
+  context: ScanContext,
+  extraArithExprs: readonly string[] = [],
+): boolean {
   if (context.depth > MAX_LAUNCHER_DEPTH) return true;
   const pipedFetch = new Set<ShellCommand>();
   const argFetch = new Set<ShellCommand>();
   const intVars = new Set<string>();
+  const varValues = new Map<string, Set<string>>();
+  const deferredArithExprs: string[] = extraArithExprs.length ? [...extraArithExprs] : [];
   let savedFetch = false;
   for (const command of commands) {
     const viaPipe = pipedFetch.has(command) && !overridesStdin(command);
@@ -1712,16 +1840,27 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     for (let i = 0; i < prefixEnd; i += 1) {
       const word = command.words[i]!;
       const assign = VAR_ASSIGN.exec(word);
-      if (assign && intVars.has(assign[1]!) && (assign[2]!.includes('$(') || assign[2]!.includes('`'))) {
-        if (isHighRiskScript(assign[2]!, { depth: context.depth + 1, outputShown: false }, true)) return true;
+      if (assign) {
+        recordVarValue(varValues, assign[1]!, assign[2]!);
+        if (intVars.has(assign[1]!)) {
+          if ((assign[2]!.includes('$(') || assign[2]!.includes('`')) && isHighRiskScript(assign[2]!, { depth: context.depth + 1, outputShown: false }, true)) {
+            return true;
+          }
+          if (/[A-Za-z_]/.test(assign[2]!)) deferredArithExprs.push(assign[2]!);
+        }
       }
       const sub = SUBSCRIPT_ASSIGN.exec(word);
       if (sub) {
+        recordVarValue(varValues, sub[1]!, sub[3]!);
         if ((sub[2]!.includes('$(') || sub[2]!.includes('`')) && isHighRiskScript(sub[2]!, { depth: context.depth + 1, outputShown: false }, true)) {
           return true;
         }
-        if (intVars.has(sub[1]!) && (sub[3]!.includes('$(') || sub[3]!.includes('`')) && isHighRiskScript(sub[3]!, { depth: context.depth + 1, outputShown: false }, true)) {
-          return true;
+        if (/[A-Za-z_]/.test(sub[2]!)) deferredArithExprs.push(sub[2]!);
+        if (intVars.has(sub[1]!)) {
+          if ((sub[3]!.includes('$(') || sub[3]!.includes('`')) && isHighRiskScript(sub[3]!, { depth: context.depth + 1, outputShown: false }, true)) {
+            return true;
+          }
+          if (/[A-Za-z_]/.test(sub[3]!)) deferredArithExprs.push(sub[3]!);
         }
       }
     }
@@ -1737,40 +1876,53 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     }
     const headSub = SUBSCRIPT_ASSIGN.exec(head);
     if (headSub) {
+      recordVarValue(varValues, headSub[1]!, headSub[3]!);
       if ((headSub[2]!.includes('$(') || headSub[2]!.includes('`')) && isHighRiskScript(headSub[2]!, { depth: context.depth + 1, outputShown: false }, true)) {
         return true;
       }
-      if (intVars.has(headSub[1]!) && (headSub[3]!.includes('$(') || headSub[3]!.includes('`')) && isHighRiskScript(headSub[3]!, { depth: context.depth + 1, outputShown: false }, true)) {
-        return true;
+      if (/[A-Za-z_]/.test(headSub[2]!)) deferredArithExprs.push(headSub[2]!);
+      if (intVars.has(headSub[1]!)) {
+        if ((headSub[3]!.includes('$(') || headSub[3]!.includes('`')) && isHighRiskScript(headSub[3]!, { depth: context.depth + 1, outputShown: false }, true)) {
+          return true;
+        }
+        if (/[A-Za-z_]/.test(headSub[3]!)) deferredArithExprs.push(headSub[3]!);
       }
     }
     const name = commandName(head);
     const arith = parseArithBuiltin(name, args);
+    for (const [varName, value] of arith.varAssignments) recordVarValue(varValues, varName, value);
     for (const variable of arith.addIntVars) intVars.add(variable);
     for (const variable of arith.removeIntVars) intVars.delete(variable);
     for (const operand of arith.arithOperands) {
       if ((operand.includes('$(') || operand.includes('`')) && isHighRiskScript(operand, { depth: context.depth + 1, outputShown: false }, true)) {
         return true;
       }
+      if (/[A-Za-z_]/.test(operand)) deferredArithExprs.push(operand);
     }
     for (const sub of arith.subscriptOperands) {
       if ((sub.includes('$(') || sub.includes('`')) && isHighRiskScript(sub, { depth: context.depth + 1, outputShown: false }, true)) {
         return true;
       }
+      if (/[A-Za-z_]/.test(sub)) deferredArithExprs.push(sub);
     }
     for (const operand of arith.testOperands) {
       if ((operand.includes('$(') || operand.includes('`')) && isHighRiskScript(operand, { depth: context.depth + 1, outputShown: false }, true)) {
         return true;
       }
+      if (/[A-Za-z_]/.test(operand)) deferredArithExprs.push(operand);
     }
-    if (arith.printfVarTarget && intVars.has(arith.printfVarTarget.varName)) {
+    if (arith.printfVarTarget) {
       const format = args[arith.printfVarTarget.formatIndex]!;
       const values = args.slice(arith.printfVarTarget.formatIndex + 1);
       const { rendered, stripped: strippedFmt, uncertain } = formatPrintf(format, values);
       const candidates = uncertain ? [rendered, strippedFmt, values.join(' '), values.join('\n')] : [rendered];
       for (const candidate of candidates) {
-        if ((candidate.includes('$(') || candidate.includes('`')) && isHighRiskScript(candidate, { depth: context.depth + 1, outputShown: false }, true)) {
-          return true;
+        recordVarValue(varValues, arith.printfVarTarget.varName, candidate);
+        if (intVars.has(arith.printfVarTarget.varName)) {
+          if ((candidate.includes('$(') || candidate.includes('`')) && isHighRiskScript(candidate, { depth: context.depth + 1, outputShown: false }, true)) {
+            return true;
+          }
+          if (/[A-Za-z_]/.test(candidate)) deferredArithExprs.push(candidate);
         }
       }
     }
@@ -1787,6 +1939,16 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     if ((viaPipe && (runsFdAsCode(command, 0) || runsRemoteShell(command))) || (viaArg && consumesArgAsCode(command))) return true;
     const outputShown = context.outputShown && !command.pipesTo && !outputProcs.length && !command.feeds && !command.mayStoreOutput;
     if (isHighRiskInvocation(name, args, command.firstRedirect < Infinity, { ...context, outputShown })) return true;
+  }
+  if (varValues.size && deferredArithExprs.length) {
+    const budget = { steps: 0 };
+    const safeVars = new Set<string>();
+    const checkedExprs = new Set<string>();
+    for (const expr of deferredArithExprs) {
+      if (checkedExprs.has(expr)) continue;
+      checkedExprs.add(expr);
+      if (isHighRiskArithExpr(expr, varValues, context.depth, budget, safeVars)) return true;
+    }
   }
   return false;
 }
@@ -1871,7 +2033,7 @@ function runsFdAsCode(command: ShellCommand, fd: number | null = 0, depth = 0): 
       continue;
     }
     if (/^-[A-Za-z]+$/.test(word) && word.includes('s')) readsStdin = true;
-    if (/^[-+][A-Za-z]*[oO]$/.test(word)) index += 1;
+    index += countShellOptionOperands(word);
   }
   return fd === 0 || fd === null;
 }
@@ -2370,6 +2532,10 @@ function hasUnresolvedExecutable(command: ShellCommand, intVars?: Set<string>): 
   if (name === 'eval' || name === 'source' || name === '.' || WINDOWS_SHELL.test(name)) {
     return args.some((word) => EXPANSION.test(word));
   }
+  if (name === 'trap') {
+    const action = trapHandler(args);
+    return action !== null && EXPANSION.test(action);
+  }
   const arith = parseArithBuiltin(name, args);
   if (intVars) {
     for (const variable of arith.addIntVars) intVars.add(variable);
@@ -2475,7 +2641,7 @@ function classifyFdReader(command: ShellCommand, depth = 0): { rule: FdReaderRul
       continue;
     }
     if (/^-[A-Za-z]+$/.test(word) && word.includes('s')) readsStdin = true;
-    if (/^[-+][A-Za-z]*[oO]$/.test(word)) index += 1;
+    index += countShellOptionOperands(word);
   }
   return { rule: { kind: 'set', fds: new Set([0]) }, safeNonZero };
 }
@@ -2635,7 +2801,7 @@ function isHighRiskScript(text: string, { depth, outputShown }: ScanContext, lit
   if (script.uncertainEscape) return true;
   const { commands, heredocs, grouped, complete } = script;
   const showsOutput = outputShown && complete && !grouped && !commands.some(({ words }) => words[0] !== undefined && GROUPING_WORD.test(words[0]));
-  if (hasHighRiskCommand(commands, { depth, outputShown: showsOutput })) return true;
+  if (hasHighRiskCommand(commands, { depth, outputShown: showsOutput }, script.arithExprs)) return true;
   if (hasHighRiskFedOutput(commands, depth)) return true;
   if (hasLegacyRisk(text, script.uncertainExpansions)) return true;
   if (!literal && !complete && isHighRiskIgnoringQuotes(text, true, depth)) return true;

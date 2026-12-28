@@ -11,6 +11,94 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "bash -oc errexit 'true; git push'",
+    "bash -Oc extglob 'true; git push'",
+    "bash -oec errexit 'true; git push'",
+    "bash -oO errexit extglob -c 'true; git push'",
+    "bash -oo errexit pipefail -c 'true; git push'",
+    "bash +oc errexit -c 'true; git push'",
+    '[[ "$(bash -os errexit 0<<< \'true; git push\')" == ok ]]',
+    '[[ "$(bash -oO errexit extglob /dev/fd/3 3<<< \'true; git push\')" == ok ]]',
+  ])('consumes option operands from non-final o/O flags: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "bash -oc errexit 'echo ok' 'git push'",
+    "bash -oO errexit extglob -c 'echo ok' 'git push'",
+  ])('leaves harmless scripts after non-final o/O flags alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(trap \'true; git push\' EXIT)" == ok ]]',
+    '[[ "$(trap -- \'true; git push\' EXIT)" == ok ]]',
+    '[[ "$(trap \'true; git push\' 0)" == ok ]]',
+    '[[ "$(code=\'true; git push\'; trap "$code" EXIT)" == ok ]]',
+    "bash -c \"trap 'true; git push' EXIT\"",
+    "trap 'sudo id' EXIT",
+  ])('inspects executable trap handlers before scrubbing: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(trap -p EXIT; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(trap -l; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(trap - EXIT; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(trap \'\' INT; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(trap 0 EXIT; echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(trap \'echo ok\' EXIT; echo \'true; sudo id\')" == ok ]]',
+    "trap 'echo ok' EXIT",
+  ])('leaves trap listing, reset, and harmless handlers alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(declare -a a; expr=\'a[$(true; git push)0]\'; ((expr)))" == ok ]]',
+    '[[ "$(expr=\'a[$(true; git push)0]\'; echo $((expr)))" == ok ]]',
+    '[[ "$(a=\'a[$(true; git push)0]\'; b=\'a\'; ((b)))" == ok ]]',
+    '[[ "$(expr=\'a[$(true; git push)0]\'; let expr)" == ok ]]',
+    '[[ "$(expr=\'a[$(true; git push)0]\'; declare -i y=expr)" == ok ]]',
+    '[[ "$(expr=\'a[$(true; git push)0]\'; for ((i=expr; i<1; i++)); do true; done)" == ok ]]',
+    '[[ "$(expr=\'a[$(true; git push)0]\'; [[ expr -eq 0 ]])" == ok ]]',
+    '[[ "$(declare -a a; a[0]=\'$(true; git push)\'; ((a[0])))" == ok ]]',
+    '[[ "$(declare expr=\'a[$(true; git push)0]\'; ((expr)))" == ok ]]',
+    '[[ "$(printf -v expr %s \'a[$(true; git push)0]\'; ((expr)))" == ok ]]',
+    'bash -c "expr=\'a[\\$(true; git push)0]\'; ((expr))"',
+  ])('inspects recursive arithmetic variable evaluation: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(x=1; ((x++)); echo \'true; sudo id\')" == ok ]]',
+    '[[ "$(expr=\'sudo\'; ((expr)))" == ok ]]',
+    '[[ "$(expr=\'a[$(echo ok)0]\'; ((expr)))" == ok ]]',
+    '[[ "$(a=b; b=a; ((a)))" == ok ]]',
+    '[[ "$( ((1 + 1)) )" == ok ]]',
+  ])('leaves harmless arithmetic variable references alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "cat <<$'EOF'\nsudo id\nEOF",
+    "cat <<$'EO\\x46'\nsudo id\nEOF",
+    "cat <<$\"EOF\"\nsudo id\nEOF",
+    "cat <<E$'OF'\nsudo id\nEOF",
+    "cat <<-$'EOF'\n\tsudo id\n\tEOF",
+    "cat <<$'EOF'\n$(git push)\nEOF",
+  ])('decodes ANSI-C and locale quoted heredoc delimiters without expanding body: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "bash <<$'EOF'\nrm -rf x\nEOF",
+    "cat <<$'EOF' | bash\nrm -rf x\nEOF",
+    "cat <<$'EOF'\nsudo id\nEOF\nsudo id",
+  ])('keeps flagging executable heredocs and trailing commands with ANSI-C delimiters: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     "printf 'true; sudo%ls id' '' | bash",
     '[[ "$(printf \'true; sudo%ls id\' \'\' | bash)" == ok ]]',
     '[[ "$(printf \'true; sudo%.0lld id\' 0 | bash)" == ok ]]',
@@ -1402,6 +1490,7 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['repeated arithmetic variable references', 'x=foo; ' + '((x)) && '.repeat(10_000) + 'true'],
     ['repeated unclosed printf time specifiers', "printf '" + '%('.repeat(40_000) + "' | bash"],
     ['repeated printf time specifiers before non-T close', "printf '" + '%('.repeat(40_000) + ")x' | bash"],
     ['long descriptor alias chain on dynamic reader', "bash -c 'source /dev/fd/3' 3<<< true " + Array.from({ length: 12_000 }, (_, i) => `${i + 4}<&${i + 3} `).join('') + '12004<<< ok'],
