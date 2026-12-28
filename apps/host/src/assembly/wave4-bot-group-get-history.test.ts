@@ -297,6 +297,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
   const self = randomUUID();
   const cloud = await chatCloud(t, self, options.kind);
   const changed: string[] = [];
+  const warnings: unknown[][] = [];
   let held = false;
   let hold = 0;
   let skew = 0;
@@ -310,6 +311,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
     const entry = createHostGroupEntry({
       endpoint: () => cloud.endpoint, token: () => 'token', openSocket: async url => new WebSocket(url),
       hasViewer: () => true, now: () => Date.now() + skew, captureAccess: () => () => {}, changed: id => { changed.push(id); },
+      log: { warn: (...args) => { warnings.push(args); } },
       profileHoldGeneration: () => hold, profileHeld: () => held,
       request: (route: string, _signal: AbortSignal, method?: string, body?: unknown) => cloud.request(route, method, body) as never,
     });
@@ -335,7 +337,7 @@ async function rig(t: TestContext, options: { store?: boolean; kind?: 'group' | 
   });
   const savedFile = () => path.join(ownerScopedUserDataPath('chat-history', digest(cloud.endpoint)), `${digest(cloud.room)}.json`);
   return {
-    dir, db, self, cloud, display, savedFile, store, changed,
+    dir, db, self, cloud, display, savedFile, store, changed, warnings,
     get entry() { return entry; },
     get reads() { return reads; },
     restart(between?: () => void) {
@@ -1307,6 +1309,55 @@ for (const covered of [false, true]) {
     assert.deepEqual(await position(), ['120', 0]);
   });
 }
+
+test('group read cache warnings are limited to exhausted conflicts and throttled across reports', async t => {
+  const { r, initial, reportRead, posts } = await unreadRoom(t);
+  const writer = window();
+  const read = { readSeq: '110' };
+  const closing = r.entry.noteReadState(r.cloud.room, read, read, writer.authority.retainWriter());
+  writer.state.open = false;
+  await closing;
+  const interrupted = r.entry.noteReadState(r.cloud.room, read, read);
+  r.hold(true);
+  await interrupted;
+  r.hold(false);
+  assert.deepEqual(r.warnings, []);
+
+  let conflicts = 9;
+  r.entry.useHistoryStore((...args) => {
+    const local = r.store(...args);
+    const other = r.store(...args);
+    return {
+      read: local.read,
+      async write(room, state, delta) {
+        if (conflicts > 0) {
+          await other.write(room, (await other.read(room))!);
+          conflicts--;
+        }
+        return local.write(room, state, delta);
+      },
+    };
+  });
+  const report = () => reportRead(initial.messages.at(-1)!);
+  const warning = ['Host group read cache write failed', { code: 'CHAT_CACHE_CONFLICT' }];
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(conflicts, 6);
+  assert.deepEqual(r.warnings, [warning]);
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(conflicts, 3);
+  assert.deepEqual(r.warnings, [warning]);
+  r.skip(60_000);
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(conflicts, 0);
+  assert.deepEqual(r.warnings, [warning, warning]);
+  assert.equal(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0].read_seq, '100');
+  r.skip(60_000);
+  conflicts = 2;
+  assert.deepEqual(await report(), { ok: true });
+  assert.equal(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0].read_seq, '120');
+  assert.deepEqual(r.warnings, [warning, warning]);
+  assert.equal(posts(), 1);
+});
 
 test('a remote group read after restart updates the saved main page without discarding later unread messages', async t => {
   const { r, get, posts, position } = await unreadRoom(t);

@@ -10,6 +10,7 @@ import { inArray } from 'drizzle-orm';
 import { ZodError } from 'zod';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../../../desktop/src/main/appSessionState.js';
 import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { createLogger, type Logger } from '../../../desktop/src/main/logger.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { createBotGroupRemoteResourceProvider, type BotGroupRemoteService } from '../../../desktop/src/main/maker-ipc/botGroupRemoteResourceCore.js';
@@ -50,6 +51,7 @@ import { createChatThreadIndexCache } from '../../../desktop/src/main/maker-ipc/
 import { createHostGroupExecutionEntry, supportsHostGroupExecution, type HostGroupExecutionBindings, type HostGroupExecutionScope } from './group-execution-entry.js';
 
 const LIST_TTL_MS = 15_000;
+const READ_CONFLICT_WARN_INTERVAL_MS = 60_000;
 const MAX_LIST_PAGES = 10;
 const MAX_GROUPS = 200;
 const MAX_MESSAGES = 100;
@@ -166,6 +168,7 @@ export interface HostGroupEntryPorts {
   token?(): string | null;
   openSocket?(url: URL): Promise<WebSocket>;
   subscribeAuth?(listener: () => void): () => void;
+  log?: Pick<Logger, 'warn'>;
   execution?: {
     deviceId(): string | null;
     companionCanClaim?(botId: string): boolean;
@@ -177,6 +180,8 @@ export interface HostGroupEntryPorts {
 
 export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   const now = ports.now ?? Date.now;
+  const log = ports.log ?? createLogger('host-group');
+  let nextReadConflictWarningAt = 0;
   let disposed = false;
   let authGeneration = 0;
   let execution: (ReturnType<typeof createHostGroupExecutionEntry> & {
@@ -305,7 +310,16 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           muted: typeof row?.muted === 'boolean' ? row.muted : false,
           ...(typeof row?.markedUnread === 'boolean' ? { markedUnread: row.markedUnread } : {}),
           ...(validNotificationScope ? { notificationScope: row.notificationScope } : {}),
-        }, true, true)).catch(() => false);
+        }, true, true)).catch(error => {
+          const { code } = chatErrorDiagnostic(error);
+          if (code !== 'CHAT_CACHE_CONFLICT' || !allowed()) return false;
+          const time = now();
+          if (time >= nextReadConflictWarningAt) {
+            nextReadConflictWarningAt = time + READ_CONFLICT_WARN_INTERVAL_MS;
+            log.warn('Host group read cache write failed', { code });
+          }
+          return false;
+        });
         updatedMain = result === true && !threadRootId;
         if (options?.emitOnlyIfChanged && result !== true) return;
         if ((result === false || (result === true && !hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
