@@ -14,6 +14,7 @@ import {
   mergeBranch,
 } from '../upstreamMerge';
 import { PERSONAL_UPSTREAM_REF } from '../sourceContent';
+import { commitPersonalFiles } from '../localHistory';
 import { makeSourceCheckoutPath } from '../sourcePaths';
 import { runSourceGit } from '../sourceGit';
 import type { CindyMakeMergeState } from '../../../shared/cindyMakeMerge';
@@ -782,6 +783,174 @@ it('migrates old applied-but-uncommitted official files and keeps only personal 
     expect(await h.git(['rev-list', 'main..cindy-personal', '--count'], h.source)).toBe('1');
     expect(await h.git(['status', '--porcelain'], h.source)).toBe('');
     expect(await h.git(['rev-parse', 'HEAD'], h.source)).toBe(second.commit);
+  } finally {
+    await h.clean();
+  }
+}, 60_000);
+
+it.each(['cancel', 'discard'] as const)(
+  'restores personal-upstream on %s after reset interruption so retrying v2 and later v3 preserves official updates',
+  async (abandonMode) => {
+    const h = await fixture(false);
+    try {
+      await writeFile(path.join(h.remote, 'official.txt'), 'official v1\n');
+      await h.commit(h.remote, 'official v1');
+      const v1 = (await h.git(['rev-parse', 'HEAD'], h.remote)).trim();
+      await h.git(['fetch', h.remote, v1], h.source);
+      await h.git(['reset', '--hard', v1], h.source);
+      await h.git(['branch', '--force', 'main', v1], h.source);
+      await h.git(['update-ref', PERSONAL_UPSTREAM_REF, v1], h.source);
+      await writeFile(path.join(h.source, 'feature.txt'), 'local feature\n');
+
+      await writeFile(path.join(h.remote, 'official.txt'), 'official v2\n');
+      await writeFile(path.join(h.remote, 'upstream-v2.txt'), 'new in v2\n');
+      await h.commit(h.remote, 'official v2');
+      const v2 = (await h.git(['rev-parse', 'HEAD'], h.remote)).trim();
+
+      const saved: CindyMakeMergeState[] = [];
+      const crashOnReset: typeof h.git = async (args, cwd, indexFile) => {
+        if (args[0] === 'reset' && args[1] === '--keep')
+          throw Object.assign(new Error('simulated reset interruption'), { code: 'gitFailed' });
+        return h.git(args, cwd, indexFile);
+      };
+      const initial: CindyMakeMergeState = {
+        ...h.state,
+        id: randomUUID(),
+        upstreamCommit: v2,
+        ...(abandonMode === 'discard' ? { taskOwned: true } : {}),
+      };
+      await expect(
+        prepareUpstreamMerge(h.userData, initial, crashOnReset, async (state) => {
+          saved.push(state);
+        }),
+      ).rejects.toThrow('simulated reset interruption');
+
+      expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(v2);
+      const interrupted = saved.at(-1)!;
+      if (abandonMode === 'cancel') {
+        await cancelUpstreamMerge(
+          h.userData,
+          { ...interrupted, status: 'failed', error: 'interrupted' },
+          h.git,
+        );
+      } else {
+        expect(
+          await discardFeatureMerge(
+            h.userData,
+            { ...interrupted, status: 'failed', cancellationRequested: true },
+            h.git,
+            () => true,
+          ),
+        ).toBe(true);
+      }
+
+      expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(v1);
+
+      const retried = await prepareUpstreamMerge(
+        h.userData,
+        { ...h.state, id: randomUUID(), upstreamCommit: v2 },
+        h.git,
+        async () => {},
+      );
+      expect(retried.status).toBe('merged');
+      expect(await readFile(path.join(h.source, 'official.txt'), 'utf8')).toBe('official v2\n');
+      expect(await readFile(path.join(h.source, 'upstream-v2.txt'), 'utf8')).toBe('new in v2\n');
+      expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('local feature\n');
+      expect(await h.git(['diff', '--name-only', 'main..cindy-personal'], h.source)).toBe(
+        'feature.txt',
+      );
+      expect(await h.git(['rev-list', 'main..cindy-personal', '--count'], h.source)).toBe('1');
+      expect(await cleanupMergedCandidate(h.userData, retried, h.git)).toBe(true);
+
+      await writeFile(path.join(h.remote, 'official.txt'), 'official v3\n');
+      await writeFile(path.join(h.remote, 'upstream-v3.txt'), 'new in v3\n');
+      await h.commit(h.remote, 'official v3');
+      const v3 = (await h.git(['rev-parse', 'HEAD'], h.remote)).trim();
+
+      const syncedV3 = await prepareUpstreamMerge(
+        h.userData,
+        { ...h.state, id: randomUUID(), upstreamCommit: v3 },
+        h.git,
+        async () => {},
+      );
+      expect(syncedV3.status).toBe('merged');
+      expect(await readFile(path.join(h.source, 'official.txt'), 'utf8')).toBe('official v3\n');
+      expect(await readFile(path.join(h.source, 'upstream-v2.txt'), 'utf8')).toBe('new in v2\n');
+      expect(await readFile(path.join(h.source, 'upstream-v3.txt'), 'utf8')).toBe('new in v3\n');
+      expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('local feature\n');
+      expect(await h.git(['diff', '--name-only', 'main..cindy-personal'], h.source)).toBe(
+        'feature.txt',
+      );
+      expect(await cleanupMergedCandidate(h.userData, syncedV3, h.git)).toBe(true);
+    } finally {
+      await h.clean();
+    }
+  },
+  60_000,
+);
+
+it('does not reset history onto an ahead personal-upstream when working tree still has old official files', async () => {
+  const h = await fixture(false);
+  try {
+    await h.git(['fetch', '--no-tags', h.remote, h.state.upstreamCommit], h.source);
+    await h.git(['update-ref', PERSONAL_UPSTREAM_REF, h.state.upstreamCommit], h.source);
+    await writeFile(path.join(h.source, 'extra-personal.txt'), 'keep extra edit\n');
+
+    const committed = await commitPersonalFiles(h.git, h.source);
+    expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(
+      h.baselineCommit,
+    );
+    await expect(
+      h.git(['merge-base', '--is-ancestor', h.state.upstreamCommit, committed.commit], h.source),
+    ).rejects.toMatchObject({ code: 'gitFailed' });
+
+    const synced = await prepareUpstreamMerge(
+      h.userData,
+      { ...h.state, id: randomUUID() },
+      h.git,
+      async () => {},
+    );
+    expect(synced.status).toBe('merged');
+    expect(await readFile(path.join(h.source, 'upstream.txt'), 'utf8')).toBe('upstream fix\n');
+    expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('local feature\n');
+    expect(await readFile(path.join(h.source, 'extra-personal.txt'), 'utf8')).toBe(
+      'keep extra edit\n',
+    );
+    expect(await h.git(['diff', '--name-only', 'main..cindy-personal'], h.source)).toBe(
+      'extra-personal.txt\nfeature.txt',
+    );
+  } finally {
+    await h.clean();
+  }
+}, 60_000);
+
+it('does not overwrite personal-upstream on abandon when another update already moved it', async () => {
+  const h = await fixture(false);
+  try {
+    const saved: CindyMakeMergeState[] = [];
+    const crashOnReset: typeof h.git = async (args, cwd, indexFile) => {
+      if (args[0] === 'reset' && args[1] === '--keep')
+        throw Object.assign(new Error('simulated reset interruption'), { code: 'gitFailed' });
+      return h.git(args, cwd, indexFile);
+    };
+    await expect(
+      prepareUpstreamMerge(h.userData, h.state, crashOnReset, async (state) => {
+        saved.push(state);
+      }),
+    ).rejects.toThrow('simulated reset interruption');
+
+    await writeFile(path.join(h.remote, 'other-official.txt'), 'v3\n');
+    await h.commit(h.remote, 'official v3');
+    const v3 = (await h.git(['rev-parse', 'HEAD'], h.remote)).trim();
+    await h.git(['fetch', '--no-tags', h.remote, v3], h.source);
+    await h.git(['update-ref', PERSONAL_UPSTREAM_REF, v3], h.source);
+
+    await cancelUpstreamMerge(
+      h.userData,
+      { ...saved.at(-1)!, status: 'failed', error: 'interrupted' },
+      h.git,
+    );
+    expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(v3);
   } finally {
     await h.clean();
   }

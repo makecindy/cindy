@@ -219,6 +219,50 @@ export async function cleanupMergedCandidate(
   return true;
 }
 
+async function restorePersonalUpstreamBaseline(
+  source: string,
+  state: CindyMakeMergeState,
+  git: MergeGit,
+): Promise<void> {
+  if (state.feature || !rebases(state)) return;
+  const written = state.remote?.base ?? state.upstreamCommit;
+  if (!COMMIT.test(written)) return;
+  const current = (
+    await git(
+      ['rev-parse', '--verify', '--quiet', PERSONAL_UPSTREAM_REF + '^{commit}'],
+      source,
+    ).catch((error) => {
+      if ((error as { exitCode?: number }).exitCode === 1) return '';
+      throw error;
+    })
+  ).trim();
+  if (current !== written) return;
+  const isAncestor = async (ancestor: string, descendant: string) => {
+    try {
+      await git(['merge-base', '--is-ancestor', ancestor, descendant], source);
+      return true;
+    } catch (error) {
+      if ((error as { exitCode?: number }).exitCode === 1) return false;
+      throw error;
+    }
+  };
+  if (await isAncestor(written, 'HEAD')) return;
+  const previous =
+    !state.remote &&
+    state.rebaseBase &&
+    COMMIT.test(state.rebaseBase) &&
+    (await isAncestor(state.rebaseBase, 'HEAD'))
+      ? state.rebaseBase
+      : (
+          await git(['merge-base', 'HEAD', written], source).catch((error) => {
+            if ((error as { exitCode?: number }).exitCode === 1) return '';
+            throw error;
+          })
+        ).trim();
+  if (!COMMIT.test(previous) || previous === written) return;
+  await git(['update-ref', PERSONAL_UPSTREAM_REF, previous, written], source);
+}
+
 export async function cancelUpstreamMerge(
   userData: string,
   state: CindyMakeMergeState,
@@ -260,12 +304,16 @@ export async function cancelUpstreamMerge(
         throw error;
       })
     ).trim();
-    if (!tip) return;
+    if (!tip) {
+      await restorePersonalUpstreamBaseline(source, state, git);
+      return;
+    }
   }
   if (!COMMIT.test(tip)) throw mergeError('unavailable');
   const worktrees = await git(['worktree', 'list', '--porcelain', '-z'], source);
   if (worktrees.split('\0').includes('branch ' + branchRef)) throw mergeError('busy');
   await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
+  await restorePersonalUpstreamBaseline(source, state, git);
 }
 
 export async function discardFeatureMerge(
@@ -320,6 +368,7 @@ export async function discardFeatureMerge(
     return false;
   if (!(await unregistered())) return false;
   if (tip) await git(['update-ref', '--no-deref', '-d', branchRef, tip], source);
+  await restorePersonalUpstreamBaseline(source, state, git);
   return true;
 }
 
@@ -460,7 +509,7 @@ export async function applyUpstreamMerge(
   if (!isCurrent()) throw mergeError('busy');
   if (sourceTree !== tree) await applyContent(git, source, before, tree);
   await git(['update-ref', PERSONAL_UPSTREAM_REF, state.upstreamCommit], source);
-  const adopted = await commitPersonalFiles(git, source);
+  const adopted = await commitPersonalFiles(git, source, { adoptRecordedUpstream: true });
   return {
     ...state,
     status: 'merged',
