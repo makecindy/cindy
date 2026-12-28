@@ -200,7 +200,9 @@ describe('Cindy managed skill catalog', () => {
       }],
       listAvailableGhosts: async () => [],
       getGhostManager: () => ({ verifyApprovedSkillSnapshot: async () => false }),
-      loadGhostFirstPartyFactsForGhost: () => ({ kind: 'missing' }),
+      loadGhostFirstPartyFactsForGhost: (_ghostId, purpose) => ({
+        kind: 'unavailable', reason: 'installed-list-read-failed', purpose, action: 'load-without-privilege',
+      }),
     });
     const scan = () => runWithManagedSkillsRequestScope(() => catalog.listCindyManagedSkills(), { passiveListing: true });
     const codes = () => state.warn.mock.calls.map(([, fields]) => fields.code);
