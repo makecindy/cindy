@@ -262,13 +262,16 @@ export async function computeModelGroupSwitchOffer(
       ])
     : null;
   const diagnostics = recovery?.diagnostics;
+  const failureReasonFor = (key: string, { failures, failureReason }: NonNullable<typeof diagnostics>) => {
+    if (key === currentKey) return failureReason;
+    // A lost connection can exclude other models without retrying them.
+    return failures.get(key) ?? (failureReason === 'retryLimit' ? 'unavailable' : failureReason);
+  };
   const pendingUnavailable: ModelGroupRoute['candidates'] = [];
   const markFailed = (candidate: ModelGroupRoute['candidates'][number]) => {
     if (diagnostics && !candidate.off) {
       const key = modelGroupCandidateKey(candidate);
-      if (key === currentKey || !diagnostics.failures.has(key)) {
-        diagnostics.failures.set(key, diagnostics.failureReason);
-      }
+      diagnostics.failures.set(key, failureReasonFor(key, diagnostics));
     }
     recovery?.recordUnavailable(candidate);
   };
@@ -325,9 +328,9 @@ export async function computeModelGroupSwitchOffer(
       candidates: route.candidates.map((candidate, index) => {
         const modelName = facts?.[index]?.modelName || candidate.model;
         const why = reasons[index];
-        const failure = diagnostics.failures.get(modelGroupCandidateKey(candidate));
-        const reason = why === 'failed' ? failure ?? diagnostics.failureReason
-          : why === 'visited' ? failure ?? 'visited'
+        const key = modelGroupCandidateKey(candidate);
+        const reason = why === 'failed' ? failureReasonFor(key, diagnostics)
+          : why === 'visited' ? diagnostics.failures.get(key) ?? 'visited'
           : why === 'location-blocked' ? 'location'
           : why === 'off' || why === 'limited' || why === 'belowReserve' || why === 'noVision' ? why
           : 'unavailable';

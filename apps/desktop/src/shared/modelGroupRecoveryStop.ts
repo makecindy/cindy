@@ -23,7 +23,8 @@ export function readModelGroupRecoveryStop(value: unknown): ModelGroupRecoverySt
   for (const entry of candidates) {
     if (!entry || !reasons.includes(entry.reason) || typeof entry.modelName !== 'string') return;
     const name = entry.modelName.trim();
-    const modelName = name.length <= MODEL_GROUP_LIMITS.field && /^[\p{L}\p{N}][\p{L}\p{N} ._+()/-]*$/u.test(name)
+    const modelName = name.length <= MODEL_GROUP_LIMITS.field
+      && /^[\p{L}\p{N}][\p{L}\p{N} ._+()/-]*(?::[\p{L}\p{N}._+-]+)?$/u.test(name)
       ? redactSensitiveText(name) : '';
     rows.push({ modelName, reason: entry.reason });
   }

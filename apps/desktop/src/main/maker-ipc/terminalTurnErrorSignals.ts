@@ -99,7 +99,7 @@ export function readTerminalTurnErrorSignals(
       },
   };
   if (errData && typeof errData === 'object') {
-    recoveryStops.set(errData, {});
+    if (!recoveryStops.has(errData)) recoveryStops.set(errData, {});
     retainRecoveryStop(errData, result.signals);
   }
   return result;

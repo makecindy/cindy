@@ -4671,6 +4671,17 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(mapServerMessages([historyError(row)])[0]).toMatchObject({ content: data.message, modelGroupRecoveryStop });
   });
 
+  it('keeps a recovery budget stop when the same terminal event is read again before persistence', async () => {
+    const event = { type: 'error' as const, data: { message: 'Temporary upstream failure' } };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const stop = { stop: 'recovery-budget-exhausted', budget: 'consecutive' } as const;
+    recordRecoveryStop(signals, stop);
+    readTerminalTurnErrorSignals(event, event);
+    onTurnErrorEvent(SESSION, event.data);
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls[0][1].content).toMatchObject({ modelGroupRecoveryStop: stop });
+  });
+
   it('keeps model-group stop details bounded and ignores unrecognized history data', async () => {
     const book = new AutoResumeBookkeeping({
       persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
@@ -4682,6 +4693,10 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [
       { modelName: '/private/user/file', reason: 'limited', sourceName: 'private account' },
       { modelName: 'Model 2', reason: 'retryLimit', raw: 'private message' },
+      { modelName: 'qwen3:32b', reason: 'failed' },
+      { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+      { modelName: 'https://example.com/private', reason: 'off' },
+      { modelName: 'C:/private/file', reason: 'off' },
     ] } as const;
     expect(book.finalizeSuppressedError(SESSION, 1, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(false);
     expect(book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(true);
@@ -4689,13 +4704,19 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(createMessage).toHaveBeenCalledOnce();
     const [, row] = vi.mocked(createMessage).mock.calls[0];
     expect(row.content).toEqual({ ...data, occurredAtMs: expect.any(Number), modelGroupRecoveryStop: {
-      stop: 'candidates-exhausted', candidates: [{ modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' }],
+      stop: 'candidates-exhausted', candidates: [
+        { modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' },
+        { modelName: 'qwen3:32b', reason: 'failed' }, { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+        { modelName: '', reason: 'off' }, { modelName: '', reason: 'off' },
+      ],
     } });
     const history = [row, { ...row, content: 'legacy' }, { ...row, content: {
       message: 'legacy', modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [{ reason: 'unknown' }] },
     } }];
     const mapped = mapServerMessages(history.map(historyError));
-    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({ stop: 'candidates-exhausted' }));
+    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({
+      stop: 'candidates-exhausted', candidates: expect.arrayContaining(modelGroupRecoveryStop.candidates.slice(2, 4)),
+    }));
     expect(mapped.slice(1).map(item => item.modelGroupRecoveryStop)).toEqual([undefined, undefined]);
   });
 

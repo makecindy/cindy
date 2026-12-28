@@ -520,8 +520,10 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
     { alternateFirst: false, limited: false },
     { alternateFirst: true, limited: false },
     { alternateFirst: true, limited: true },
-  ])('recovers ordered ACP quota failures with alternate engine first: $alternateFirst, limited backup: $limited', async ({ alternateFirst, limited }) => {
-    const sessionId = `s-ordered-${alternateFirst}-${limited}`;
+    { alternateFirst: true, limited: false, switchFails: 'unchanged' },
+    { alternateFirst: true, limited: false, switchFails: 'quota' },
+  ])('recovers ordered ACP quota failures %j', async ({ alternateFirst, limited, switchFails }) => {
+    const sessionId = `s-ordered-${alternateFirst}-${limited}-${switchFails}`;
     const first = { agentKind: 'acp' as const, providerId: 'acp-plugin:a:a', model: 'one' };
     const alternate = { ...first, providerId: 'acp-plugin:b:b', model: 'two' };
     const unavailable = { agentKind: 'pi' as const, providerId: 'pi', model: 'three' };
@@ -589,6 +591,10 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       broadcastSessionRuntimeProjection: vi.fn(async () => {}),
       agentSwitchDeps: {} as never,
       performSessionAgentSwitch: (async (_deps: unknown, { model }: { model: string }) => {
+        if (model === last.model) {
+          if (switchFails === 'quota') throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted');
+          if (switchFails === 'unchanged') return { switched: false, engineReady: false };
+        }
         completeSwitch(model);
         return { switched: true, engineReady: true };
       }) as never,
@@ -617,22 +623,22 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
       const transient = (attempt: number) => decide('acp-request-failed', 'Temporary upstream failure', attempt);
       expect(transient(0)).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2 });
       expect(transient(1)).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2 });
-      if (limited) {
+      if (limited || switchFails) {
         expect(transient(2)).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
         const result = await fallback(sessionId, 4, 4, true, () => true, {
           accountUnavailable: false, hasImages: false, failureReason: 'retryLimit',
         });
-        expect(result).toEqual({ session: null, outcome: 'exhausted', modelGroupRecoveryStop: {
+        expect(result).toEqual({ session: null, outcome: switchFails === 'quota' ? 'failed' : 'exhausted', modelGroupRecoveryStop: {
           stop: 'candidates-exhausted',
           candidates: [
             { modelName: 'one', reason: 'limited' },
             { modelName: 'two', reason: 'retryLimit' },
             { modelName: 'three', reason: 'unavailable' },
-            { modelName: 'four', reason: 'limited' },
+            { modelName: 'four', reason: switchFails === 'unchanged' ? 'failed' : 'limited' },
           ],
         } });
         expect(selected).toEqual(['two']);
-        expect(failed).toEqual(['one', 'two']);
+        expect(failed).toEqual(switchFails ? ['one', 'two', 'two'] : ['one', 'two']);
         startSessionRuntimeFallbackTurn(sessionId);
         expect(await fallback(sessionId, 1, 5, true, () => true, {
           accountUnavailable: false, hasImages: false, failureReason: 'limited',
@@ -901,6 +907,43 @@ describe('createSessionRuntimeFallback with plugin engine model groups', () => {
         routeChangeAttribution: { by: 'model-group', reason: 'overload' },
       }),
     );
+  });
+
+  it.each(['no-offer', 'bootstrap', 'deferred'] as const)('preserves group exhaustion when fallback stops at %s', async mode => {
+    const id = `group-exhausted-${mode}`;
+    const current: FallbackRouteProfile = {
+      agentKind: 'pi', model: 'one', providerId: 'src-a', effort: null, fastMode: false,
+    };
+    const stop = { stop: 'candidates-exhausted', candidates: [{ modelName: 'one', reason: 'limited' }] } as const;
+    const fallback = createSessionRuntimeFallback({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({ effective: current, control: getSessionRuntimeControlSnapshot(id) }),
+      canApplyAutomaticRuntimeSelection: () => true,
+      readBotFallbackCandidate: async () => mode === 'no-offer' ? { isBot: false, candidate: null } : {
+        isBot: true, candidate: { ...current, agentKind: mode === 'bootstrap' ? 'codex' : 'pi', model: 'backup' },
+      },
+      readModelGroupFallbackCandidate: async (_id, _current, _visited, recovery) => {
+        recovery.diagnostics?.recordStop(stop);
+        return mode === 'no-offer' ? null : { candidate: null };
+      },
+      readSessionAgentDeviceId: async () => null,
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      getDesktopProviderService: vi.fn() as never,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      applySessionRuntimeSelection: async () => ({ deferred: true, superseded: false }),
+      getPendingCredentialSwitchTarget: () => null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(),
+      agentSwitchDeps: {} as never,
+      performSessionAgentSwitch: async () => ({
+        switched: true, agentKind: 'codex', model: 'backup', engineReady: false, bootstrapError: 'Cannot start',
+      }),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
+    });
+    expect(await fallback(id, 1, 1, true, () => true, {
+      accountUnavailable: true, hasImages: false, failureReason: 'limited',
+    })).toEqual({ session: null, outcome: mode === 'no-offer' ? 'exhausted' : 'failed', modelGroupRecoveryStop: stop });
   });
 
   it.each(['empty-group-initially', 'exhausted-after-group-candidate-fails'] as const)(

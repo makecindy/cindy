@@ -1,6 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { effectiveSourceIdForModel } from '@cindy/model-providers';
+import { makerToDbEngineKind } from '../../shared/agentKindConversion.js';
+import { modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -236,7 +238,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       if (group?.candidate) {
         candidate = group.candidate;
       } else if (groupRecovery && !botFallback.isBot) {
-        if (!group) return { session: null, outcome: 'exhausted' };
+        if (!group) return stopped('exhausted');
         candidate = null;
       }
       let groupLabels = usingGroup ? group?.labels : undefined;
@@ -314,6 +316,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       };
       const advanceConfiguredRoute = async (
         failed: FallbackRouteProfile,
+        message?: string,
       ): Promise<boolean> => {
         if (groupRecovery?.manualOffer) return false;
         if (!await recordFailedCandidate(failed) || !isCurrent()) return false;
@@ -321,6 +324,16 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           const latestControl = getSessionRuntimeControlSnapshot(sessionId);
           if (latestControl.pending || latestControl.generation !== expectedGeneration ||
               !canApplyAutomaticRuntimeSelection(sessionId, latestControl.generation)) return false;
+          // Before a switch commits, the next lookup still sees the old source as current.
+          if (failed !== currentForFallback && failed.providerId && groupRecovery.failureReason && !groupRecovery.manual) {
+            const signals = { reason: 'LAZY_CREATE_FAILED', message };
+            const key = modelGroupCandidateKey({
+              ...failed, providerId: failed.providerId, agentKind: makerToDbEngineKind(failed.agentKind),
+            });
+            sessionRuntimeFallbackFailures(sessionId).set(key, message
+              ? recoveryCandidateFailure(modelGroupSwitchCause(signals, modelGroupFailureScope(signals)))
+              : 'failed');
+          }
           const next = await readGroupCandidate(currentForFallback, latestControl, groupRecovery);
           if (next?.candidate) {
             candidate = next.candidate;
@@ -507,7 +520,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 });
               }
               if (committedGeneration === undefined || result.retryPending || groupRecovery?.manual || !recoverableBootstrap) {
-                return { session: runtimeSession, outcome: 'failed' };
+                return stopped('failed');
               }
               expectedGeneration = committedGeneration;
               currentForFallback = selected;
@@ -573,7 +586,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (usingGroup && !groupRecovery?.manual && await advanceConfiguredRoute(selected)) return 'continue';
               throw error;
             }
-            if (await advanceConfiguredRoute(selected)) return 'continue';
+            if (await advanceConfiguredRoute(selected, errMessage)) return 'continue';
             throw error;
           }
           log.info('automatic Bot runtime fallback switched harness', {
@@ -615,7 +628,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               if (switched === 'continue') continue;
               return switched;
             }
-            if (await advanceConfiguredRoute(selected)) continue;
+            if (await advanceConfiguredRoute(selected, errMessage)) continue;
             throw error;
           }
           if (
@@ -630,7 +643,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 ...(errCode ? { code: errCode } : {}),
               });
             }
-            if (await advanceConfiguredRoute(selected)) continue;
+            if (await advanceConfiguredRoute(selected, errMessage)) continue;
             throw error;
           }
           switchOfferAdmission?.assertCurrent();
@@ -655,7 +668,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
                 ...(retryCode ? { code: retryCode } : {}),
               });
             }
-            if (await advanceConfiguredRoute(selected)) continue;
+            if (await advanceConfiguredRoute(selected, retryMessage)) continue;
             throw retryError;
           }
         }
@@ -669,7 +682,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           );
         }
         if (result.deferred && requireRouteChange) {
-          return { session: runtimeSession, outcome: 'failed' };
+          return stopped('failed');
         }
         log.info('automatic session runtime fallback evaluated', {
           sessionId,
