@@ -73,7 +73,10 @@ export function createHostProductTurn(deps: {
           status: outcome.status,
           finalText: outcome.finalText,
           diagnostic: outcome.diagnostic,
-          capture: team.captureWorkerTerminalTurn(session.id),
+          capture: team.captureWorkerTerminalTurn(session.id, {
+            vendorTurnGeneration: event.sessionTurnGeneration ?? session.getTurnGeneration?.(),
+            sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+          }),
         } };
       }
       return owner;

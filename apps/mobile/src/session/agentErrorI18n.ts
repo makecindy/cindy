@@ -1,4 +1,5 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
 import { WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 import { isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
@@ -150,6 +151,7 @@ export function localizeAgentError(
     actionRequired?: unknown;
     pluginEngineName?: string;
     queuedModelUnavailable?: boolean;
+    networkRecoveryWait?: { reason?: 'network' | 'remote-device' } | null;
   },
 ): string | null {
   if (reason === ACP_ACTION_REQUIRED_REASON) {
@@ -164,6 +166,8 @@ export function localizeAgentError(
   if (companionGuidance) return companionGuidance;
   if (message.includes('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]')) return i18n.t('session.remoteError.REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
   if (reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON) return i18n.t('session.tail.claudeSessionLoginMismatch');
+  const remoteRunKey = remoteRunInterruptionKey(reason, message, providerCtx?.networkRecoveryWait);
+  if (remoteRunKey) return i18n.t(`session.tail.${remoteRunKey}`);
   const budgetGuidance = mobileRequestBudgetGuidance(reason, i18n.t);
   if (budgetGuidance) return budgetGuidance;
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});

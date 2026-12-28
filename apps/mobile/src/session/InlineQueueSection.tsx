@@ -156,6 +156,7 @@ export function InlineQueueSection({
     projection.reconnectHandoff,
     {
       providerId, providerName, actionRequired: projection.actionRequired,
+      networkRecoveryWait: projection.networkRecoveryWait,
       queuedModelUnavailable: projectionErrorKey === 'models.unified.draftModelUnavailable',
       ...(boundByokLoginEngine ? { pluginEngineName: pluginEngineHarnessName(boundByokLoginEngine) } : {}),
     },
