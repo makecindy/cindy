@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { CodexAgent, Session, type Capabilities, type AgentSessionHandle, type Logger, type RewindCommitOptions } from '@cindy/maker-core';
+import { CodexAgent, Session, type Capabilities, type AgentSessionHandle, type Logger, type RewindCommitOptions, type SessionTreeSnapshot } from '@cindy/maker-core';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { openForkDatabase } from '../../test-support/fork-receipt-fixture.js';
 import { createHostMakerLifecycleHooks } from '../runtime.js';
@@ -504,10 +504,13 @@ async function codexOrPiBoundaryFixture(
   opts: {
     withConversation: boolean;
     secondTurn?: boolean;
+    priorDepartureSwitch?: Record<string, unknown>;
     switchContent?: Record<string, unknown>;
     rebuildContent?: Record<string, unknown>;
     replayedAssistantAfterBoundary?: boolean;
     hiddenTurnAfterBoundary?: 'completed' | 'incomplete' | 'accepted-pi-no-output';
+    targetAgentMeta?: Record<string, unknown>;
+    sessionTree?: SessionTreeSnapshot;
   },
 ) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
@@ -528,6 +531,9 @@ async function codexOrPiBoundaryFixture(
   );
   insert.run('q0', 'q0', 'source', 'user', JSON.stringify({ text: '前序对话主题' }), 1000, null, null);
   insert.run('a0', 'a0', 'source', 'assistant', JSON.stringify('前序对话答复'), 2000, null, null);
+  if (opts.priorDepartureSwitch) {
+    insert.run('b0', 'b0', 'source', 'agent_switch', JSON.stringify(opts.priorDepartureSwitch), 2500, null, null);
+  }
   if (boundaryRole === 'agent_switch') {
     insert.run(
       'b1',
@@ -630,7 +636,16 @@ async function codexOrPiBoundaryFixture(
       );
     }
   }
-  insert.run('q1', 'q1', 'source', 'user', JSON.stringify({ text: '边界后首条消息' }), 4000, null, null);
+  insert.run(
+    'q1',
+    'q1',
+    'source',
+    'user',
+    JSON.stringify({ text: '边界后首条消息' }),
+    4000,
+    null,
+    opts.targetAgentMeta ? JSON.stringify(opts.targetAgentMeta) : null,
+  );
   insert.run('a1', 'a1', 'source', 'assistant', JSON.stringify('边界后首条回复'), 5000, null, null);
   if (opts.secondTurn) {
     insert.run('q2', 'q2', 'source', 'user', JSON.stringify({ text: '边界后第二条消息' }), 6000, null, null);
@@ -642,6 +657,7 @@ async function codexOrPiBoundaryFixture(
     id: 'source-native',
     finalDispatchGuard: true,
     setInteractionResolver() {},
+    ...(opts.sessionTree ? { async getSessionTree() { return opts.sessionTree!; } } : {}),
     async commitRewindFiles(_user: string, _prior: string, callOpts?: RewindCommitOptions, beforeDispatch?: () => void) {
       nativeCalls.push(callOpts);
       beforeDispatch?.();
@@ -649,7 +665,10 @@ async function codexOrPiBoundaryFixture(
     },
     async close() { closes += 1; },
   } as unknown as AgentSessionHandle;
-  const capabilities = { rewind: { supported: true } } as Capabilities;
+  const capabilities = {
+    rewind: { supported: true },
+    ...(opts.sessionTree ? { sessionTree: { supported: true } } : {}),
+  } as Capabilities;
   const session = new Session({ id: 'source', agentKind, workDir: root, handle, capabilities, logger, turnStallMs: 0 });
   cleanup.push(() => session.close());
   let live: Session | undefined = session;
@@ -853,6 +872,173 @@ test('codex host native-only rewind does not treat piEntryId on an outputless hi
   const f = await codexOrPiBoundaryFixture(t, 'codex', 'agent_switch', {
     withConversation: false,
     hiddenTurnAfterBoundary: 'accepted-pi-no-output',
+  });
+  await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(f.nativeCalls.length, 0);
+  assert.equal(f.sdk(), 'source-native');
+});
+
+for (const agentKind of ['pi', 'codex'] as const) {
+  for (const withConversation of [true, false] as const) {
+    test(`${agentKind} host rewind keeps native rollback after intact parked session return (withConversation=${withConversation})`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
+        withConversation,
+        priorDepartureSwitch: {
+          fromAgentKind: agentKind,
+          toAgentKind: 'cc',
+          fromSdkSessionId: 'source-native',
+          handoff: 'switch away',
+          resumed: false,
+          consumed: false,
+        },
+        switchContent: {
+          fromAgentKind: 'cc',
+          toAgentKind: agentKind,
+          fromSdkSessionId: null,
+          handoff: '',
+          handoffChars: 0,
+          handoffTokens: 0,
+          handoffWorkLedgerCount: 0,
+          resumed: true,
+          consumed: true,
+        },
+      });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 1);
+      assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+      assert.equal(f.closes(), 0);
+      assert.equal(f.sdk(), 'source-native');
+      assert.equal(f.markers().length, 0);
+    });
+  }
+}
+
+test('pi host native-only rewind refuses first user message after parked return carrying a delta handoff', async t => {
+  const f = await codexOrPiBoundaryFixture(t, 'pi', 'agent_switch', {
+    withConversation: false,
+    priorDepartureSwitch: {
+      fromAgentKind: 'pi',
+      toAgentKind: 'cc',
+      fromSdkSessionId: 'source-native',
+      handoff: 'switch away',
+      resumed: false,
+      consumed: true,
+    },
+    switchContent: {
+      fromAgentKind: 'cc',
+      toAgentKind: 'pi',
+      fromSdkSessionId: 'cc-1',
+      parkedReplayWatermark: { sdkSessionId: 'source-native', createdAt: 2500, rowid: 3 },
+      handoff: 'delta from cc',
+      handoffChars: 13,
+      resumed: true,
+      consumed: true,
+    },
+  });
+  await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(f.nativeCalls.length, 0);
+  assert.equal(f.sdk(), 'source-native');
+});
+
+const piRetainedSourceTree: SessionTreeSnapshot = {
+  leafId: 'pi-entry-a1',
+  activePathIds: ['pi-entry-q0-replay', 'pi-entry-empty-error', 'pi-entry-q1', 'pi-entry-a1'],
+  roots: [
+    {
+      id: 'pi-entry-q0-replay',
+      parentId: null,
+      kind: 'message',
+      role: 'user',
+      preview: '前序对话主题',
+      children: [
+        {
+          id: 'pi-entry-empty-error',
+          parentId: 'pi-entry-q0-replay',
+          kind: 'message',
+          role: 'assistant',
+          preview: '',
+          children: [
+            {
+              id: 'pi-entry-q1',
+              parentId: 'pi-entry-empty-error',
+              kind: 'message',
+              role: 'user',
+              preview: '边界后首条消息',
+              children: [
+                {
+                  id: 'pi-entry-a1',
+                  parentId: 'pi-entry-q1',
+                  kind: 'message',
+                  role: 'assistant',
+                  preview: '边界后首条回复',
+                  children: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+for (const withConversation of [true, false] as const) {
+  test(`pi host rewind keeps native rollback when an outputless overflow source replay is retained on active branch (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'context_rebuild', {
+      withConversation,
+      rebuildContent: {
+        reason: 'context-overflow',
+        sourceUserClientId: 'q0',
+        handoff: 'overflow summary',
+        consumed: true,
+      },
+      replayedAssistantAfterBoundary: false,
+      targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+      sessionTree: piRetainedSourceTree,
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 1);
+  });
+}
+
+test('pi host native-only rewind refuses when an outputless overflow source replay is absent from active branch', async t => {
+  const f = await codexOrPiBoundaryFixture(t, 'pi', 'context_rebuild', {
+    withConversation: false,
+    rebuildContent: {
+      reason: 'context-overflow',
+      sourceUserClientId: 'q0',
+      handoff: 'overflow summary',
+      consumed: true,
+    },
+    replayedAssistantAfterBoundary: false,
+    targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+    sessionTree: {
+      leafId: 'pi-entry-a1',
+      activePathIds: ['pi-entry-q1', 'pi-entry-a1'],
+      roots: [
+        {
+          id: 'pi-entry-q1',
+          parentId: null,
+          kind: 'message',
+          role: 'user',
+          preview: '边界后首条消息',
+          children: [
+            {
+              id: 'pi-entry-a1',
+              parentId: 'pi-entry-q1',
+              kind: 'message',
+              role: 'assistant',
+              preview: '边界后首条回复',
+              children: [],
+            },
+          ],
+        },
+      ],
+    },
   });
   await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(f.nativeCalls.length, 0);

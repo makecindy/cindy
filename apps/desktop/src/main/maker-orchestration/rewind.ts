@@ -24,7 +24,7 @@ import { buildHandoff, extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState';
 import type { Session } from '../../renderer/lib/ccAgent.types';
-import type { Maker, RewindFilesResult } from '@cindy/maker-core';
+import type { Maker, RewindFilesResult, SessionTreeNode, SessionTreeSnapshot } from '@cindy/maker-core';
 import { hasSubagentParent } from '@cindy/maker-shared/message-render';
 
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
@@ -95,14 +95,87 @@ export function isIntactNativeRelocationBoundary(row: { role: string; content: s
   }
 }
 
+export function isIntactParkedReturnBoundary(row: { role: string; content: string }): boolean {
+  if (row.role !== 'agent_switch') return false;
+  try {
+    const parsed = JSON.parse(row.content) as {
+      resumed?: unknown;
+      nativeHistory?: unknown;
+      handoff?: unknown;
+      handoffChars?: unknown;
+      parkedReplayWatermark?: unknown;
+      consumed?: unknown;
+    } | null;
+    if (!parsed || parsed.resumed !== true) return false;
+    if (typeof parsed.nativeHistory === 'string' && parsed.nativeHistory.length > 0) return false;
+    if (typeof parsed.handoff === 'string' && parsed.handoff.length > 0) return false;
+    if (typeof parsed.handoffChars === 'number' && parsed.handoffChars > 0) return false;
+    if (parsed.parkedReplayWatermark !== undefined && parsed.parkedReplayWatermark !== null) return false;
+    return parsed.consumed !== false;
+  } catch {
+    return false;
+  }
+}
+
 export function isMainThreadUserRow(row: { agentMeta: string | null }): boolean {
   const meta = parseAgentMetaRecord(row.agentMeta);
   return !(meta && hasSubagentParent({ agentMeta: meta }));
 }
 
-export function hasLinkedPiUserEntry(row: { agentMeta: string | null }): boolean {
+export function readLinkedPiUserEntryId(row: { agentMeta: string | null }): string | null {
   const meta = parseAgentMetaRecord(row.agentMeta);
-  return typeof meta?.piEntryId === 'string' && meta.piEntryId.length > 0;
+  return typeof meta?.piEntryId === 'string' && meta.piEntryId.length > 0 ? meta.piEntryId : null;
+}
+
+export function hasLinkedPiUserEntry(row: { agentMeta: string | null }): boolean {
+  return readLinkedPiUserEntryId(row) !== null;
+}
+
+export function extractPiActiveBranchUserEntryIds(tree: SessionTreeSnapshot): string[] {
+  const byId = new Map<string, SessionTreeNode>();
+  const stack = [...tree.roots];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    byId.set(node.id, node);
+    for (const child of node.children) {
+      stack.push(child);
+    }
+  }
+  const userIds: string[] = [];
+  for (const id of tree.activePathIds) {
+    const node = byId.get(id);
+    if (node?.kind === 'message' && node.role === 'user') {
+      userIds.push(node.id);
+    }
+  }
+  return userIds;
+}
+
+export async function readPiActiveBranchUserEntryIds(
+  session: { getSessionTree?: () => Promise<SessionTreeSnapshot> } | undefined,
+): Promise<string[] | null> {
+  if (typeof session?.getSessionTree !== 'function') return null;
+  try {
+    const tree = await session.getSessionTree();
+    return extractPiActiveBranchUserEntryIds(tree);
+  } catch {
+    return null;
+  }
+}
+
+export function hasRetainedPiNativeUserBeforeTail(
+  activeUserEntryIds: readonly string[] | null | undefined,
+  tailTurnsToDrop: number,
+  targetAgentMeta: string | null,
+): boolean {
+  if (!activeUserEntryIds || tailTurnsToDrop <= 0 || activeUserEntryIds.length <= tailTurnsToDrop) {
+    return false;
+  }
+  const targetPiEntryId = readLinkedPiUserEntryId({ agentMeta: targetAgentMeta });
+  if (targetPiEntryId) {
+    return activeUserEntryIds.indexOf(targetPiEntryId) > 0;
+  }
+  return true;
 }
 
 export function isNativeTurnOutputRow(
@@ -140,10 +213,11 @@ export function isNativeTurnOutputRow(
 
 async function rewindsFirstVisibleUserAfterNativeBoundary(
   sessionId: string,
-  target: { createdAt: number; rowid: number },
+  target: { createdAt: number; rowid: number; agentMeta: string | null },
   boundaryRole: SQL | undefined,
   agentKind: 'codex' | 'pi',
   liveSdkSessionId: string | undefined,
+  makerSession: { getSessionTree?: () => Promise<SessionTreeSnapshot> } | undefined,
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
   const clearedAt = await rereadSessionClearedAt(sessionId);
@@ -161,6 +235,15 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
       rowid: messageRowid,
       role: messages.role,
       createdAt: messages.createdAt,
+      intactParkedReturn: sql<number>`CASE WHEN ${messages.role} = 'agent_switch'
+        AND json_valid(${messages.content})
+        AND COALESCE(json_type(${messages.content}, '$.resumed'), '') = 'true'
+        AND COALESCE(json_extract(${messages.content}, '$.nativeHistory'), '') = ''
+        AND COALESCE(json_extract(${messages.content}, '$.handoff'), '') = ''
+        AND COALESCE(json_extract(${messages.content}, '$.handoffChars'), 0) = 0
+        AND COALESCE(json_type(${messages.content}, '$.parkedReplayWatermark'), 'null') = 'null'
+        AND COALESCE(json_type(${messages.content}, '$.consumed'), '') != 'false'
+        THEN 1 ELSE 0 END`,
       consumed: sql<number>`CASE WHEN ${messages.role} IN ('agent_switch', 'context_rebuild') AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.consumed') = 'true' THEN 1 ELSE 0 END`,
       sourceUserClientId: sql<string | null>`CASE WHEN ${messages.role} = 'context_rebuild' AND json_valid(${messages.content}) AND json_type(${messages.content}, '$.sourceUserClientId') = 'text' THEN json_extract(${messages.content}, '$.sourceUserClientId') ELSE NULL END`,
     })
@@ -179,7 +262,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     )
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
-  if (!latestBoundary) {
+  if (!latestBoundary || latestBoundary.intactParkedReturn === 1) {
     return false;
   }
 
@@ -265,6 +348,16 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
       );
     if (replayOutputs.some((row) => isNativeTurnOutputRow(row, liveSdkSessionId))) {
       return false;
+    }
+  }
+
+  if (agentKind === 'pi' && hasConsumedSourceReplay && liveSdkSessionId) {
+    const activeUserEntryIds = await readPiActiveBranchUserEntryIds(makerSession);
+    if (activeUserEntryIds && activeUserEntryIds.length > 0) {
+      const tailTurns = await loadTailUserTurns(sessionId, target);
+      if (hasRetainedPiNativeUserBeforeTail(activeUserEntryIds, tailTurns.length, target.agentMeta)) {
+        return false;
+      }
     }
   }
 
@@ -555,6 +648,7 @@ export async function loadRewindContext(
       boundaryRole,
       agentKind,
       activeSdkSessionId(makerSession?.sdkSessionId),
+      makerSession,
     ));
 
   if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget || rewindsAfterNativeBoundary) {
