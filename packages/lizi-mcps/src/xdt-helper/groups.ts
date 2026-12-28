@@ -8,6 +8,7 @@ export type GroupToolOutcome<T extends Record<string, unknown> = Record<string, 
   | { ok: false; errorCode: string; message: string; data?: Record<string, unknown> };
 
 export interface GroupChatToolCallbacks {
+  setAvatar?(input: { callerSessionId?: string; image: string }): Promise<GroupToolOutcome>;
   listGroups(input: {
     callerSessionId?: string;
     query?: string;
@@ -348,5 +349,16 @@ export function registerGroupChatTools(
         present: args.present,
         ...(args.as_teammate !== undefined ? { asTeammate: args.as_teammate } : {}),
       })),
+  });
+
+  const setAvatar = callbacks.setAvatar;
+  if (setAvatar) registry.register({
+    name: 'set_group_avatar',
+    category: 'groups',
+    description: '仅在当前云端群聊中，群主或管理员可通过群助手或自己的伙伴更换群头像。宿主居中裁剪并展示预览，每次须本人确认。取消后不要重试。',
+    inputShape: {
+      image: z.string().trim().min(1).max(256).describe('本次会话生成或用户选定图片的 cindy-media://blobs/ 地址，原样传入。'),
+    },
+    handler: async ({ image }) => toResult(await setAvatar({ callerSessionId: caller(), image })),
   });
 }

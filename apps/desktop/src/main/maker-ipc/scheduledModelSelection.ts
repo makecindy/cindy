@@ -526,7 +526,7 @@ export function createScheduledModelSelectionResolver(deps: {
       if (!deps.resolvePluginEngineSelection) {
         throwIpcError('UNSUPPORTED_CAPABILITY', 'Plugin engines are not available here');
       }
-      return deps.resolvePluginEngineSelection({ ...selection, agentDeviceId, fastMode: false });
+      return deps.resolvePluginEngineSelection({ ...selection, agentDeviceId });
     }
     const builtinSelection: BuiltinScheduledModelSelection = { ...selection, agentKind: selection.agentKind };
     if (target?.remoteHostId && builtinSelection.agentKind === 'codex') {
@@ -581,7 +581,6 @@ export async function applyScheduledModelSelection(
   if (deps.isBusy()) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
   assertScheduledHarnessSupported(target, selection.agentKind, selection.agentDeviceId, selection.providerId);
   const rawResolved = await deps.resolveSelection({ ...selection,
-    ...(selection.agentKind === 'acp' ? { fastMode: false } : {}),
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
   }, target);
