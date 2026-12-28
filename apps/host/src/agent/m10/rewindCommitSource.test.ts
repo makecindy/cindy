@@ -827,6 +827,7 @@ for (const agentKind of ['codex', 'pi'] as const) {
         consumed: true,
       },
       replayedAssistantAfterBoundary: false,
+      ...(agentKind === 'pi' ? { activeBranchUserEntryIds: ['pi-entry-q1'] } : {}),
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
@@ -855,6 +856,7 @@ for (const agentKind of ['codex', 'pi'] as const) {
     const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', {
       withConversation: false,
       hiddenTurnAfterBoundary: 'incomplete',
+      ...(agentKind === 'pi' ? { activeBranchUserEntryIds: ['pi-entry-q1'] } : {}),
     });
     await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
     assert.equal(f.nativeCalls.length, 0);
@@ -1167,6 +1169,19 @@ for (const withConversation of [true, false] as const) {
     assert.equal(f.closes(), 0);
     assert.equal(f.sdk(), 'source-native');
     assert.equal(f.markers().length, 1);
+  });
+
+  test(`pi host rewind aborts without closing or rebuilding when active-branch probe is unsupported (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'agent_switch', {
+      withConversation,
+      hiddenTurnAfterBoundary: 'incomplete',
+      targetAgentMeta: { piEntryId: 'pi-entry-q1' },
+    });
+    await assert.rejects(f.run('q1'), { code: 'REWIND_UNSUPPORTED_HISTORY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 0);
   });
 }
 

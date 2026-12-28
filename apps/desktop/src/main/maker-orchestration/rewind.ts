@@ -388,22 +388,6 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
     }
   }
 
-  if (agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser) && liveSdkSessionId) {
-    const probe = await readPiActiveBranchUserEntryIds(makerSession);
-    if (probe.status === 'failed') {
-      throw rewindError(
-        'REWIND_UNSUPPORTED_HISTORY',
-        'Unable to inspect live Pi session history before rewind',
-      );
-    }
-    if (probe.status === 'ok' && probe.entryIds.length > 0) {
-      const tailTurns = await loadTailUserTurns(sessionId, target);
-      if (hasRetainedPiNativeUserBeforeTail(probe.entryIds, tailTurns.length, target.agentMeta)) {
-        return false;
-      }
-    }
-  }
-
   const [priorUser] = await db
     .select({ rowid: messageRowid })
     .from(messages)
@@ -420,7 +404,27 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
       ),
     )
     .limit(1);
-  return Boolean(priorUser);
+  if (!priorUser) {
+    return false;
+  }
+
+  if (agentKind === 'pi' && (hasConsumedSourceReplay || hasConsumedHiddenUser) && liveSdkSessionId) {
+    const probe = await readPiActiveBranchUserEntryIds(makerSession);
+    if (probe.status !== 'ok') {
+      throw rewindError(
+        'REWIND_UNSUPPORTED_HISTORY',
+        'Unable to inspect live Pi session history before rewind',
+      );
+    }
+    if (probe.entryIds.length > 0) {
+      const tailTurns = await loadTailUserTurns(sessionId, target);
+      if (hasRetainedPiNativeUserBeforeTail(probe.entryIds, tailTurns.length, target.agentMeta)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }
 
 async function targetHasNewerVisibleUserMessage(

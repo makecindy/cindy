@@ -285,10 +285,10 @@ export function bindRewindCommitSource(ports: RewindSources) {
     ) {
       const probe = await readPiActiveBranchUserEntryIds(original);
       assertWriter();
-      if (probe.status === 'failed') {
+      if (probe.status !== 'ok') {
         throwIpcError('REWIND_UNSUPPORTED_HISTORY', 'Unable to inspect live Pi session history before rewind');
       }
-      piActiveUserEntryIds = probe.status === 'ok' ? probe.entryIds : null;
+      piActiveUserEntryIds = probe.entryIds;
     }
     const plan = () => withDb(db => {
       if (original && !retired && (original.getStatus() !== 'active' || original.isTurnRunning()))

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
-import type { SessionTreeSnapshot } from '@cindy/maker-core';
+import { NotSupportedError, type SessionTreeSnapshot } from '@cindy/maker-core';
 
 import type { DbClient } from '../localDb/client/DbClient';
 import { findPendingAgentHandoff, hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
@@ -825,6 +825,7 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
 
   it('pi: rebuilds when only a synthetic user row lies between the boundary and the first visible user message', async () => {
     fakeSession.agentKind = 'pi';
+    fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['pi-entry-u2']);
     insertSession({ agentKind: 'pi' });
     txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -1178,6 +1179,9 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     '$0: still rebuilds when overflow source replay did not produce a completed native turn before target',
     async (agent) => {
       fakeSession.agentKind = agent;
+      if (agent === 'pi') {
+        fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['pi-entry-u3']);
+      }
       insertSession({ agentKind: agent });
       txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -1353,6 +1357,9 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     '$0: still rebuilds when an auto-resume hidden turn after agent_switch has no completed native output',
     async (agent) => {
       fakeSession.agentKind = agent;
+      if (agent === 'pi') {
+        fakeSession.getActiveBranchUserEntryIds = vi.fn(async () => ['pi-entry-u2']);
+      }
       insertSession({ agentKind: agent });
       txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
 
@@ -2172,4 +2179,72 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     expect(commitRewindFilesMock).not.toHaveBeenCalled();
     expect(await findPendingAgentHandoff('sess-1')).toBeNull();
   });
+
+  it.each(['hidden-retry', 'overflow-replay'] as const)(
+    'pi: aborts rewind without closing or rebuilding a device-hosted session when active-branch probe is unsupported (%s)',
+    async (scenario) => {
+      fakeSession.agentKind = 'pi';
+      fakeSession.getActiveBranchUserEntryIds = vi.fn(async (): Promise<string[]> => {
+        throw new NotSupportedError('activeBranchUserEntryIds', { supported: false, reason: 'not-implemented' });
+      });
+      fakeSession.getSessionTree = vi.fn(async (): Promise<SessionTreeSnapshot> => {
+        throw new NotSupportedError('sessionTree', { supported: false, reason: 'not-implemented' });
+      });
+      insertSession({ agentKind: 'pi' });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '前序对话历史' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('前序对话回复') });
+      if (scenario === 'hidden-retry') {
+        insertMessage({
+          id: 'switch-1',
+          role: 'agent_switch',
+          createdAt: 3000,
+          content: JSON.stringify({
+            fromAgentKind: 'cc',
+            toAgentKind: 'pi',
+            fromSdkSessionId: 'cc-old',
+            handoff: 'switch handoff',
+            consumed: true,
+          }),
+        });
+        insertMessage({
+          id: 'hidden-retry',
+          role: 'user',
+          createdAt: 3500,
+          content: JSON.stringify({ text: '设备托管无链接自动重试', images: [{ path: '/tmp/device.png' }], files: [] }),
+          agentMeta: JSON.stringify({ autoResume: true }),
+        });
+      } else {
+        insertMessage({
+          id: 'u-overflow',
+          role: 'user',
+          createdAt: 2500,
+          content: JSON.stringify({ text: '溢出源消息', images: [{ path: '/tmp/device-overflow.png' }], files: [] }),
+        });
+        insertMessage({
+          id: 'rebuild-1',
+          role: 'context_rebuild',
+          createdAt: 3000,
+          rewindAt: 3000,
+          content: JSON.stringify({
+            reason: 'context-overflow',
+            sourceUserClientId: 'u-overflow',
+            handoff: 'overflow summary',
+            consumed: true,
+          }),
+        });
+      }
+      insertMessage({ id: 'u2', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '后续可见消息' }) });
+      insertMessage({ id: 'a2', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续可见回复') });
+
+      await expect(
+        commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false }),
+      ).rejects.toMatchObject({ code: 'REWIND_UNSUPPORTED_HISTORY' });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
 });
