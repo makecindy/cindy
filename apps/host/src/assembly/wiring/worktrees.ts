@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { wireDeviceFileSource } from '../device-file-browser.js';
 import { wireGitReviewSource } from '../device-git-review.js';
 import { ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -21,6 +23,51 @@ export interface WorktreesServices extends Pick<SharedWiringServices,
   readonly platformClient: ReturnType<typeof createPlatformClientBridge> | null;
   readonly plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null;
   readonly profileHolds: ReturnType<typeof createProfileHoldNotifier>;
+}
+
+function normalizeHostWorktreePath(rawPath: string): string {
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync.native(rawPath);
+  } catch {
+    resolved = path.resolve(rawPath);
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isHostWorktreePathOverlap(worktreePath: string, candidatePath: string): boolean {
+  const rel = path.relative(normalizeHostWorktreePath(worktreePath), normalizeHostWorktreePath(candidatePath));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function isWorktreePathBusyInHost(
+  ports: Pick<WorktreesServices, 'inputQueue' | 'agentGraph'>,
+  sessionId: string,
+  worktreePath: string,
+): boolean {
+  const targetSession = ports.agentGraph?.maker.getSession(sessionId);
+  if (
+    ports.inputQueue.isTurnRunning(sessionId)
+    || ports.inputQueue.hasPendingQueuedWork(sessionId)
+    || targetSession?.isTurnRunning() === true
+    || targetSession?.hasPendingHostOperation?.() === true
+    || (targetSession?.listBackgroundTasks?.().length ?? 0) > 0
+  ) {
+    return true;
+  }
+  const sessions = ports.agentGraph?.maker.listActiveSessions() ?? [];
+  for (const session of sessions) {
+    if (session.remoteHostId || session.agentDeviceId || !session.workDir) continue;
+    const busy =
+      session.isTurnRunning()
+      || session.hasPendingHostOperation?.() === true
+      || session.listBackgroundTasks().length > 0
+      || ports.inputQueue.isTurnRunning(session.id)
+      || ports.inputQueue.hasPendingQueuedWork(session.id);
+    if (!busy) continue;
+    if (isHostWorktreePathOverlap(worktreePath, session.workDir)) return true;
+  }
+  return false;
 }
 
 export function wireWorktrees(ports: WorktreesServices) {
@@ -62,6 +109,15 @@ export function wireWorktrees(ports: WorktreesServices) {
       hasLiveSession: sessionId => Boolean(ports.agentGraph?.maker.getSession(sessionId)),
       publishProgress: (payload, ownerStamp) =>
         ports.eventHub.publish({ type: 'plugin_push', channel: 'worktree:create-progress', payload, ownerStamp }),
+      isWorktreePathBusy: (sessionId, worktreePath) => isWorktreePathBusyInHost(ports, sessionId, worktreePath),
+      publishWorktreeChanged: (sessionId, ownerStamp) => {
+        ports.eventHub.publish({
+          type: 'plugin_push',
+          channel: 'worktree:changed',
+          payload: { sessionId },
+          ownerStamp,
+        });
+      },
     },
   } satisfies Partial<HostAssemblySources>;
 }

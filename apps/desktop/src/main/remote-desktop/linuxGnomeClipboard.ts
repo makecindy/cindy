@@ -251,6 +251,13 @@ export class GnomeClipboardClient {
     return reply.version;
   }
 
+  async clear(version: string, check: () => void): Promise<string> {
+    const reply = await this.request({ op: 'clear', version }, 3000, check);
+    if (typeof reply.version !== 'string' || !/^\d{1,128}$/.test(reply.version))
+      throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    return reply.version;
+  }
+
   async read(primary = false): Promise<{ formats: string[]; content: RemoteClipboardContent }> {
     if (primary) {
       await this.version();
@@ -325,6 +332,11 @@ export function readGnomeClipboardSupport(): Promise<boolean> {
 export function readGnomeClipboardVersion(): Promise<string> {
   if (!gnomeClipboardReady()) return Promise.reject(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
   return client.version();
+}
+
+export function clearGnomeClipboard(version: string, check: () => void): Promise<string> {
+  if (!gnomeClipboardReady()) return Promise.reject(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
+  return client.clear(version, check);
 }
 
 export function readGnomeClipboardSnapshot(

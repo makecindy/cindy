@@ -110,6 +110,18 @@ describe('GhostSettingsWebview layout ownership', () => {
     manifest: { id: 'example-plugin', name: 'Example', githubRelease: 'example/plugin', version: '0.2.14', settingsHtml: 'settings.html' },
   } as InstalledGhost;
 
+  it('keeps the local settings form active for updates until it closes', async () => {
+    const acquirePanelSlot = vi.fn().mockResolvedValue({ acquired: true, token: 'settings' });
+    const releasePanelSlot = vi.fn().mockResolvedValue({ released: true });
+    vi.stubGlobal('electronAPI', { ghosts: { acquirePanelSlot, releasePanelSlot } });
+    const { view } = renderSettings();
+    expect(acquirePanelSlot).toHaveBeenCalledOnce();
+    expect(releasePanelSlot).not.toHaveBeenCalled();
+    view.unmount();
+    const [id, , scope] = acquirePanelSlot.mock.calls[0]!;
+    await waitFor(() => expect(releasePanelSlot).toHaveBeenCalledExactlyOnceWith(id, 'settings', scope));
+  });
+
   it('checks once on open and installs the selected GitHub release only on click', async () => {
     const githubRelease = vi.fn()
       .mockResolvedValueOnce({ status: 'available', release: { version: '0.2.15', assetId: 42 } })

@@ -900,7 +900,7 @@
       "detailNote": "Agent 在 {{name}} 的電腦或 {{name}} 安排的其他電腦上執行，使用的是對方的登入和配額。對話內容和 Agent 讀取的檔案內容會經過 {{name}} 的電腦，並儲存在實際執行任務的那台電腦上。新建任務時在模型列表裡選擇它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，和用自己的供應商一樣。只對這台電腦生效。",
+        "description": "開啟後，用這個分享的任務讀取金鑰等敏感資訊時不再跳出確認，並允許一般專案使用本機專案記憶（不含個人與其他專案記憶）。只對這台電腦生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能儲存信任設定"
       },
@@ -1401,6 +1401,9 @@
     "windowsmismatch": "已註冊的服務與目前版本不符。",
     "windowsrefused": "服務正在執行，但未接受這次連線。",
     "windowsinstallRequired": "需先準備鎖定畫面控制元件。",
+    "windowsRegistered": "遠端桌面已關閉，鎖定畫面控制服務仍已安裝。",
+    "windowsPersistentHint": "經管理員確認後，服務會隨 Windows 啟動。此 Windows 使用者的授權在重新啟動和一般更新後仍有效，可隨時移除服務。",
+    "windowsPersistentReady": "此 Windows 使用者已獲授權，重新啟動和一般更新後仍有效。移除服務即可撤銷授權。",
     "windowsSessionHint": "系統管理員授權僅限本次執行，重新啟動或更新 Cindy 後須再次授權。",
     "windowsunavailable": "無法確認鎖定畫面控制狀態，請重新偵測。",
     "windowsEnable": "授權啟用",
@@ -1542,6 +1545,8 @@
       "routeRelay": "中繼",
       "connectionRouteHint": "自動依網路狀況選路；跨境直連卡頓時可切換至中繼。",
       "connectionRouteRelayUnavailable": "目前網路未設定中繼，已自動退回直連。",
+      "floatingWindow": "浮動小視窗",
+      "restoreWindow": "還原視窗",
       "fullscreen": "全螢幕",
       "exitFullscreen": "結束全螢幕",
       "fps": "影格率",
@@ -11356,6 +11361,7 @@
         "heroUsage": "累計使用",
         "heroWeeklyUsage": "近 7 天呼叫次數",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天記錄的各版本插件功能呼叫次數，包含自動呼叫及執行後失敗的呼叫。",
+        "pendingUpdate": "新版本 {{value}} 已下載。插件正在使用中，為避免中斷運作，將在閒置時自動更新。",
         "heroInstalledVersion": "已安裝版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11696,6 +11702,8 @@
         "managingDeviceCaption": "正在遠端管理",
         "managingCloudCaption": "正在管理雲端 Cindy",
         "managingDescription": "變更將儲存在這台電腦上。",
+        "accountReconnect": "帳號可能需要在「{{device}}」上重新連線",
+        "accountReconnectInSource": "帳號可能需要重新連線，請在「{{device}}」上提供該帳號的插件中操作",
         "viewingTarget": "「{{device}}」的已安裝插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支援遠端管理。目前可檢視它的已安裝插件；如需安裝、升級、解除安裝、啟用、停用、設定或專案管理，請先在該電腦更新 Cindy。",
         "refresh": "重新整理插件",
@@ -11769,7 +11777,17 @@
         "anonymousAuthor": "匿名使用者",
         "noReviews": "尚無評價",
         "publicName": "將以 {{name}} 公開",
-        "signIn": "登入後即可評價此插件。"
+        "signIn": "登入後即可評價此插件。",
+        "mood1": "不太好用",
+        "mood2": "有待改進",
+        "mood3": "中規中矩",
+        "mood4": "挺順手的",
+        "mood5": "超好用",
+        "prompt1": "哪裡卡住或踩坑了？說說具體問題…",
+        "prompt2": "哪裡不太順手？說說希望改進的地方…",
+        "prompt3": "整體還行，有哪些地方可以做得更好？",
+        "prompt4": "喜歡它的哪一點？還有什麼期待？",
+        "prompt5": "最驚豔你的用法是什麼？推薦給其他人吧"
       },
       "usage": {
         "downloadExplanation": "累計下載請求次數：成功取得安裝包下載位址後計一次，包括更新、重新安裝及重新取得位址的重試；不代表成功安裝次數。",
@@ -19613,7 +19631,7 @@
       "sessionApprovalHint": "本任務後續憑證操作不再額外確認；切換權限模式、計畫模式或結束 Cindy 後需再次確認。",
       "trustHint": "信任 {{name}} 後不再每次跳出確認",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）後不再每次跳出確認",
-      "trustScope": "只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
+      "trustScope": "同時允許一般專案使用本機專案記憶（不含個人記憶）。只對這台電腦的這個分享生效，可在「設定 → 模型供應商」隨時關閉。",
       "trustAction": "信任並允許"
     },
     "mediaDownload": {
@@ -20090,6 +20108,7 @@
   "voiceInputOverlay": {
     "useOriginal": "採用原文",
     "rateLimited": "語音請求過於頻繁，請稍後再試。",
+    "localModelUnavailable": "本機辨識模型暫時無法使用，請在語音設定中重新下載，或關閉「一律用本機辨識」。",
     "status": {
       "listening": "語音輸入中",
       "submitting": "正在確認",
@@ -20764,6 +20783,54 @@
         "unknown": "未知錯誤"
       },
       "dismissTitle": "暫不恢復"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "網路異常，未能拉取最新基線「{{target}}」，目前沿用本機副本。",
+        "auth": "Git 驗證或憑證失效，未能拉取最新基線「{{target}}」，目前沿用本機副本。",
+        "timeout": "拉取最新基線「{{target}}」逾時，目前沿用本機副本。",
+        "notOnRemote": "遠端分支「{{target}}」不存在或已刪除，目前沿用本機副本。",
+        "localAhead": "本機分支領先遠端「{{target}}」，已依本機分支建立以保留未推送提交。",
+        "noDefaultBranch": "未能解析遠端預設分支，目前沿用本機分支。",
+        "unknown": "未能拉取最新基線「{{target}}」，目前沿用本機副本。"
+      },
+      "hints": {
+        "network": "請檢查網路連線、Proxy 或 VPN 後點擊重試。",
+        "auth": "請檢查或更新此儲存庫的 Git 憑證與 SSH 金鑰後點擊重試。",
+        "timeout": "遠端回應較慢，可在連線穩定後點擊重試。",
+        "notOnRemote": "請確認遠端分支是否已刪除或改名，或改選其他基線分支。",
+        "localAhead": "可直接基於目前本機提交繼續工作；待遠端同步後再重試即可檢查快進。",
+        "noDefaultBranch": "請確認遠端儲存庫連線與預設分支設定後重試。",
+        "unknown": "可展開查看去敏後的 Git 錯誤摘要，排查後點擊重試。"
+      },
+      "fetchedNotFastForwardedTitle": "遠端基線「{{target}}」已拉取更新，未自動快進。",
+      "blocked": {
+        "dirty": "目前工作區有未提交變更或未追蹤檔案，為避免覆蓋內容已保持原樣。",
+        "unmerged": "目前工作區有未解決的合併衝突，已保持原樣。",
+        "gitOperationInProgress": "目前 worktree 正在進行合併、變基或揀選操作，已保持原樣。",
+        "localCommits": "目前分支已有本機新提交，為避免改寫歷史未自動快進。",
+        "diverged": "目前分支與遠端基線已分叉，未自動快進。",
+        "detachedHead": "目前 worktree 處於游離 HEAD 狀態，未自動快進。",
+        "branchChanged": "目前 worktree 已切換至其他分支，未自動快進。",
+        "pendingCheckout": "此 worktree 尚未檢出，請先檢出後再同步基線。",
+        "backgroundCheckout": "此 worktree 仍在背景檢出，請等待檢出完成後重試。",
+        "busy": "目前任務正在執行中，請等待本輪結束後再重試。",
+        "noRemote": "找不到此 worktree 對應的遠端基線分支。",
+        "notFastForward": "目前分支無法以快進方式更新至遠端基線。",
+        "noWorktree": "此任務目前沒有可更新的受管 worktree。",
+        "statusCheckFailed": "無法確認工作區是否乾淨，為安全起見未自動快進。"
+      },
+      "retryAction": "重試",
+      "retrying": "重試中…",
+      "retryTitle": "重新拉取遠端基線；worktree 乾淨且無本機新提交時自動快進更新",
+      "retryDisabledBusy": "任務執行中，請等待本輪結束後再重試",
+      "retryInvokeFailed": "重試拉取基線失敗。",
+      "updated": "已拉取並快進至最新「{{target}}」。",
+      "updatedWithCount": "已拉取並快進至最新「{{target}}」（更新 {{count}} 個提交）。",
+      "upToDate": "基線「{{target}}」已是最新。",
+      "showDetails": "查看 Git 錯誤",
+      "hideDetails": "收起 Git 錯誤",
+      "dismissTitle": "關閉提示"
     },
     "media": {
       "clickToZoom": "點選放大",
@@ -25953,6 +26020,11 @@
     "noEvents": "尚無事件。建立任務並傳送訊息以檢視流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "沒找到你對這一步的明確要求。",
+      "guestNoRequest": "發起人不是你，訊息裡也沒說要做什麼。",
+      "guestMemory": "其他人想讀取或修改你儲存的記憶。"
+    },
     "toasts": {
       "googleConnected": "Google 已連線",
       "codexConnected": "ChatGPT 帳號已連線",
