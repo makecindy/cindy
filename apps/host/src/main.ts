@@ -98,12 +98,7 @@ import { getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newM
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
-import {
-  confirmCompanionDeleted, createCompanionImCleanup, hasOfficialCompanionAssignmentInState,
-  hasOfficialCompanionAssignmentOnDisk, hasResidualCompanionIm,
-} from './agent/companionImCleanupCore.js';
-import { captureCompanionOfficialAssignments } from './agent/m8/companionOfficialAssignmentsCore.js';
-import { OFFICIAL_SETTINGS_FILE } from './official-settings-file.js';
+import { assembleHostCompanionImCleanup } from './assembly/companion-im-cleanup.js';
 import { companionMcpProviders, createHostCompanionRecovery } from './assembly/companion-imports.js';
 import type { CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
 import { restoreServicePath } from './service-path.js';
@@ -4252,32 +4247,12 @@ const wave4Wiring = createWave4Wiring(() => hostWiringServices, {
   },
   deletion: { suspend: deletionFlight.suspend, busy: () => accountSwitcher.isBusy(), handoff: () => withNativeSkillHandoff(() => {}) },
 });
-function hasHostOfficialCompanionAssignment(botId: string) {
-  const live = captureOfficialIm()?.officialSettings();
-  return live && telegram?.officialInboxScope()?.settingsFile === OFFICIAL_SETTINGS_FILE
-    ? hasOfficialCompanionAssignmentInState(live.store.get().companionBotIds, botId)
-    : hasOfficialCompanionAssignmentOnDisk(ownerScopedUserDataPath(), getActiveAppSession().dataOwnerId ?? '', botId);
-}
-function hostCompanionImCleanup() {
-  if (!ownerCredentials) throw new Error('IM_SECRET_STORE_UNAVAILABLE');
-  const officialAdmission = () => telegram?.officialInboxScope()?.settingsFile === OFFICIAL_SETTINGS_FILE ? (sessionControlAdmission?.current() ?? null) : null;
-  const push = (channel: string, payload: unknown) => eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() });
-  return createCompanionImCleanup({
-    profileDir: resolveHostDataDir(), ownerId: () => getActiveAppSession().dataOwnerId ?? '', ownerRoot: () => ownerScopedUserDataPath(), credentials: ownerCredentials,
-    async archiveLanes(routeKeyPrefix, assertCurrent) {
-      assertCurrent();
-      const snapshot = getCurrentDbClientSnapshot();
-      if (!snapshot) throw new Error('OWNER_CHANGED');
-      const res = await snapshot.client.tx<{ archivedSessionIds: string[] }>('bots.archiveChannelLanes', { routeKey: null, routeKeyPrefix, now: Date.now() }, undefined, assertCurrent);
-      assertCurrent();
-      return res.archivedSessionIds;
-    },
-    liveTeammate: () => wave4.teammateCleanup(), onWechatSettingsChanged: payload => push('wechatBot:channel-settings-changed', payload),
-    captureOfficialAssignments: () => officialAdmission() && captureOfficialIm()?.officialSettings()
-      ? captureCompanionOfficialAssignments({ admission: officialAdmission, settings: () => captureOfficialIm()?.officialSettings() ?? null, broadcast: payload => push(HOOK_CONTROL_EVENT.STATUS_CHANGED, payload) }, companionLog) : null,
-    hasOfficialAssignment: hasHostOfficialCompanionAssignment, log: companionLog,
-  });
-}
+const hostCompanionImCleanup = assembleHostCompanionImCleanup({
+  credentials: () => ownerCredentials, officialSettingsFile: () => telegram?.officialInboxScope()?.settingsFile,
+  officialAdmission: () => sessionControlAdmission?.current() ?? null, officialSettings: () => captureOfficialIm()?.officialSettings() ?? null,
+  liveTeammate: () => wave4.teammateCleanup(), isCloudConfirmedDeleted: id => companionAssembly?.runtime()?.isConfirmedDeleted(id) ?? Promise.resolve(false),
+  publishPluginPush: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }), log: companionLog,
+});
 
 const wave4 = createWave4RuntimeOwners({
   signedOut: wave4Wiring.signedOut,
@@ -4285,10 +4260,7 @@ const wave4 = createWave4RuntimeOwners({
   admission: () => profileOccupancy.admission,
   heldReason: hostWriteRefusal,
   captureDocument: (req, lease) => hostConfirmations?.captureDocument(req, readSessionOwnerStamp, lease) ?? null,
-  sweepDeletedConnections: assertCurrent => hostCompanionImCleanup().sweepConfirmedDeleted((botId, check) => confirmCompanionDeleted(botId, {
-    readProfileStatus: async id => (await (getCurrentDbClientSnapshot() ?? (() => { throw new Error('OWNER_CHANGED'); })()).client.drizzle.select({ status: botProfiles.status }).from(botProfiles).where(eq(botProfiles.id, id)).limit(1))[0]?.status ?? null,
-    isCloudConfirmedDeleted: id => companionAssembly?.runtime()?.isConfirmedDeleted(id) ?? Promise.resolve(false),
-  }, check), assertCurrent),
+  sweepDeletedConnections: hostCompanionImCleanup.sweepDeletedConnections,
   orca: () => orca, maker: () => agentGraph?.maker ?? null,
   git: { isTurnRunning: inputQueue.isTurnRunning,
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
@@ -6628,7 +6600,7 @@ function startDeviceLink(): void {
         for (const { id, status, source } of states) eventHub.publish({ type: 'session_changed', action: 'update',
           sessionId: id, status, patch: { status, source } });
       },
-      cleanupIm: (botId, assertCurrent) => hostCompanionImCleanup().cleanupForBot(botId, assertCurrent),
+      cleanupIm: hostCompanionImCleanup.cleanupForBot,
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence, expectedClearBoundaryMs) =>
         insertSessionMessage(id, body, { expectedClearBoundaryMs, assertCommit: fence.assertCurrent }),
@@ -6668,7 +6640,7 @@ function startDeviceLink(): void {
     },
     supportsProjectAutomation: hostScheduler.supportsProjectAutomation,
     onProfileChanged: publishCompanionProfileChanged,
-    hasResidualIm: botId => hasResidualCompanionIm(botId, ownerScopedUserDataPath(), hasHostOfficialCompanionAssignment),
+    hasResidualIm: hostCompanionImCleanup.hasResidualIm,
     changed() {
       eventHub.publish({ type: 'companion_roster_changed' });
       eventHub.publish({ type: 'plugin_push', channel: 'maker:companion-cloud:changed',
