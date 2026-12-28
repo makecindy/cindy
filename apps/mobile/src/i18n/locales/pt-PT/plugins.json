@@ -154,6 +154,10 @@
     "computerSettings": "Para configurar este plugin, abra os respetivos detalhes em Cindy → Plugins no computador.",
     "computerSettingsTitle": "Conclua a configuração no computador",
     "runtimeIssue": "O plugin parou inesperadamente. Tente abri-lo novamente ou utilizá-lo numa tarefa.",
+    "accountReconnect": {
+      "here": "Abra este plugin no Cindy em {{device}} para voltar a ligar a conta ou tente novamente mais tarde.",
+      "source": "Esta conta é fornecida por outro plugin. Volte a ligá-la nesse plugin, no Cindy em {{device}}, ou tente novamente mais tarde."
+    },
     "runtimeFused": "O plugin parou após falhas repetidas. Desative-o e volte a ativá-lo para tentar novamente.",
     "status": {
       "offline": "Computador offline. Volte a ligar para utilizar este plugin.",
@@ -371,6 +375,7 @@
       "resultUnknown": "Resultado não confirmado",
       "writeFailed": "Falha na operação de definições",
       "readFailed": "Não foi possível carregar as definições",
+      "accountReconnect": "Poderá ser necessário voltar a ligar a conta",
       "managementFailed": "Falha na operação",
       "confirmation": "Rever permissões do plugin"
     },

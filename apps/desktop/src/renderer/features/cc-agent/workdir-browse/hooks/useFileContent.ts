@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { createLogger } from '@/lib/logger';
 import { observeFileTransferProgress, type FileTransferProgress } from '@/lib/fileTransferProgress';
@@ -122,6 +122,12 @@ export function useFileContent(
   visible = true,
 ): UseFileContentReturn {
   const contentCacheScope = fileContentScope(workdir, remoteHostId, deviceId);
+  const target = useMemo(() => ({ scope: contentCacheScope, relPath }), [contentCacheScope, relPath]);
+  const openTarget = useRef<typeof target | null>(null);
+  useLayoutEffect(() => {
+    openTarget.current = target;
+    return () => { openTarget.current = null; };
+  }, [target]);
   const getWatchedContent = useCallback(() => {
     if (!relPath || !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) return null;
     return getCachedFileContent(contentCacheScope, relPath);
@@ -572,9 +578,24 @@ export function useFileContent(
     setRefreshTick((t) => t + 1);
   }, [contentCacheScope, workdir, relPath]);
 
+  const verifyDisk = useCallback(() => {
+    if (visibleRef.current && silentRead.current) {
+      silentRead.current();
+    } else {
+      readEpoch.current++;
+      setAwaitingVerification(true);
+    }
+  }, []);
+
   const setLocal = useCallback(
     (data: { content: string; size: number; mtimeMs: number; truncated: boolean; resolvedPath?: string }) => {
       if (!relPath) return;
+      const current = openTarget.current;
+      if (current !== target) {
+        invalidateCachedFile(contentCacheScope, relPath);
+        if (current?.scope === contentCacheScope && current.relPath === relPath) verifyDisk();
+        return;
+      }
       const queue = readQueue.current;
       const hasPendingReread = Boolean(
         queue && queue.relPath === relPath && (queue.running || queue.pending || queue.failures > 0),
@@ -605,16 +626,9 @@ export function useFileContent(
           resolvedPath: data.resolvedPath,
         },
       });
-      if (hasPendingReread || hasPendingInitialLoad) {
-        if (visibleRef.current && silentRead.current) {
-          silentRead.current();
-        } else {
-          readEpoch.current++;
-          setAwaitingVerification(true);
-        }
-      }
+      if (hasPendingReread || hasPendingInitialLoad) verifyDisk();
     },
-    [contentCacheScope, workdir, relPath],
+    [contentCacheScope, workdir, relPath, target, verifyDisk],
   );
 
   let content = getVisibleFileContentState(state, workdir, relPath);
