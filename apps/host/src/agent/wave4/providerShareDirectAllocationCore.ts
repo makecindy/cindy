@@ -240,10 +240,21 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
 
   const acceptRelay: DirectGuest['acceptRelay'] = async (controller, sessionId, hasNativeHistory) => {
     const ctx = pin(controller, sessionId);
+    let releaseLocation: (() => void) | null = null;
     await queue.task(ctx.task, async () => {
-      const location = await transaction(ctx.auth, async store => ctx.read(store).location);
-      if (!location) return;
-      requireAccess(!hasNativeHistory && await retire(ctx, location.generation, true), 'history');
+      try {
+        const location = await transaction(ctx.auth, async store => {
+          const { location } = ctx.read(store);
+          if (!location) return null;
+          requireAccess(!hasNativeHistory, 'history');
+          releaseLocation = await store.reserveDirectTaskLocation(location);
+          requireAccess(releaseLocation, 'history');
+          return location;
+        });
+        if (location) requireAccess(await retire(ctx, location.generation, true), 'history');
+      } finally {
+        releaseLocation?.();
+      }
     });
     ctx.auth.current();
   };

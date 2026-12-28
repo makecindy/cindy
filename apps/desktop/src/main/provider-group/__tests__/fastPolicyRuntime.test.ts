@@ -692,6 +692,30 @@ describe('durable direct task routing', () => {
     expect(await locate('history')).toEqual({ deviceId: 'one' });
   });
 
+  it('ordinary relay retains a released location while another task holds the delegation grant', async () => {
+    let ledgerTime = Date.now() - 120 * 86_400_000;
+    await installDirectHost(() => ledgerTime);
+    const first = await allocate('history');
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    const direct = state.hostDeps!.directGuestExecution!;
+    await direct.release(guestPeer, { op: 'direct-release', sessionId: 'history', generation: first.generation });
+    const usage = state.usage!;
+    const register = usage.registerDirectReceiptRoute.bind(usage);
+    let relayed: Promise<void> | undefined;
+    vi.spyOn(usage, 'registerDirectReceiptRoute').mockImplementationOnce(async route => {
+      relayed = direct.acceptRelay!(guestPeer, 'history', false);
+      ledgerTime = Date.now();
+      await usage.flush();
+      return register(route);
+    });
+    const sibling = await allocate('sibling');
+    expect(relayed).toBeDefined();
+    await expect(relayed).resolves.toBeUndefined();
+    expect(sibling?.generation).toBeTruthy();
+    expect(await locate('history')).toBeNull();
+    expect(await locate('sibling')).toEqual({ deviceId: 'one' });
+  });
+
   it('retains historical affinity on release but clears it on accepted fresh O fallback', async () => {
     await installDirectHost();
     const first = await allocate('history');

@@ -1220,10 +1220,13 @@ export function installRemoteAgentHost(options: {
         let finish!: () => void;
         const turn = new Promise<void>((resolve) => { finish = resolve; });
         allocations.set(key, turn);
+        let releaseLocation: (() => void) | null = null;
         try {
           const { identity, location } = directTaskContext(controller, sessionId);
           if (!location) return;
           if (hasNativeHistory) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Native history belongs to its original executor');
+          releaseLocation = await usage.reserveDirectTaskLocation(location);
+          if (!releaseLocation) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Provider share assignment changed');
           await withDelegationGrant(JSON.stringify([identity.shareId, identity.memberId,
             identity.guestDeviceId, location.executorDeviceId]), async () => {
             const current = directTaskContext(controller, sessionId);
@@ -1243,6 +1246,7 @@ export function installRemoteAgentHost(options: {
             void revokeRetiredDirectReceiptRoutes(key, routes);
           });
         } finally {
+          releaseLocation?.();
           if (allocations.get(key) === turn) allocations.delete(key);
           finish();
         }

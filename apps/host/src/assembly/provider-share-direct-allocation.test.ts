@@ -384,6 +384,21 @@ test('a relay waits for allocation to settle on the same queue', async t => {
   assert.ok(f.calls.includes('revoke-' + generation));
 });
 
+test('ordinary relay retains its location while revocation crosses the pruning deadline', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = await fixture(t);
+  await f.allocate();
+  let revoked = false;
+  f.scope.transport.revoke = async () => {
+    t.mock.timers.tick(120 * 86_400_000);
+    await f.open().flush();
+    revoked = true;
+  };
+  await f.direct.acceptRelay(peer, sessionId, false);
+  assert.equal(revoked, true);
+  assert.equal(await f.direct.locate(peer, locate), null);
+});
+
 test('a queued allocation cannot follow the same member into a new epoch', async t => {
   const f = await fixture(t);
   const entered = Promise.withResolvers<void>();
