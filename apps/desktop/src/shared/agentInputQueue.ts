@@ -125,6 +125,7 @@ export interface AgentInputChatMessage {
   images?: Array<AgentInputImageRef | AgentInputFallbackImage>;
   files?: Array<{ name: string; path: string; url?: string }>;
   quotesEncoded?: boolean;
+  literalText?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: Array<{ start: number; end: number; display: string }>;
   slashCommandRanges?: Array<{ start: number; end: number }>;
