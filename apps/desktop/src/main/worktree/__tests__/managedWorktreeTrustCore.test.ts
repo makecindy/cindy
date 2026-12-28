@@ -41,6 +41,11 @@ describe('isManagedWorktreeOfTrustedRepository', () => {
 
     const absolute = setupManagedWorktree('abs', `${path.join(root, 'repo', '.git')}\n`);
     await expect(isManagedWorktreeOfTrustedRepository(absolute.worktree, absolute.readCommonDir)).resolves.toBe(true);
+
+    const relativeLinks = setupManagedWorktree('rel-links', '../..\n');
+    fs.writeFileSync(path.join(relativeLinks.worktree, '.git'), 'gitdir: ../../.git/worktrees/rel-links\n');
+    fs.writeFileSync(path.join(relativeLinks.adminDir, 'gitdir'), '../../../.cindy-worktrees/rel-links/.git\n');
+    await expect(isManagedWorktreeOfTrustedRepository(relativeLinks.worktree, relativeLinks.readCommonDir)).resolves.toBe(true);
   });
 
   it('normalizes symlinks when comparing commondir with the trusted repository common directory', async () => {
@@ -75,6 +80,47 @@ describe('isManagedWorktreeOfTrustedRepository', () => {
     fs.symlinkSync(symlinkedAdmin.adminDir, adminAlias, 'junction');
     fs.writeFileSync(path.join(symlinkedAdmin.worktree, '.git'), `gitdir: ${adminAlias}\n`);
     await expect(isManagedWorktreeOfTrustedRepository(symlinkedAdmin.worktree, symlinkedAdmin.readCommonDir)).resolves.toBe(false);
+
+    fs.writeFileSync(path.join(symlinkedAdmin.worktree, '.git'), `gitdir: ${adminAlias}/\n`);
+    await expect(isManagedWorktreeOfTrustedRepository(symlinkedAdmin.worktree, symlinkedAdmin.readCommonDir)).resolves.toBe(false);
+  });
+
+  it('rejects pointers that combine a symlink with parent directory traversal', async () => {
+    const sample = setupManagedWorktree('sample', '../..\n');
+    const attackerDeep = path.join(root, 'attacker', 'deep');
+    const attackerTarget = path.join(attackerDeep, 'a', 'b');
+    const fakeAdmin = path.join(attackerDeep, 'repo', '.git', 'worktrees', 'sample');
+    fs.mkdirSync(attackerTarget, { recursive: true });
+    fs.mkdirSync(fakeAdmin, { recursive: true });
+    const link = path.join(root, 'attacker', 'link');
+    fs.symlinkSync(attackerTarget, link, 'junction');
+
+    fs.writeFileSync(
+      path.join(sample.worktree, '.git'),
+      `gitdir: ${path.join(root, 'attacker', 'link')}/../../repo/.git/worktrees/sample\n`,
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(sample.worktree, sample.readCommonDir)).resolves.toBe(false);
+
+    fs.writeFileSync(
+      path.join(sample.worktree, '.git'),
+      'gitdir: ../../../attacker/link/../../repo/.git/worktrees/sample\n',
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(sample.worktree, sample.readCommonDir)).resolves.toBe(false);
+
+    const badBacklink = setupManagedWorktree('bad-backlink', '../..\n');
+    fs.writeFileSync(
+      path.join(badBacklink.adminDir, 'gitdir'),
+      `${path.join(root, 'attacker', 'link')}/../../repo/.cindy-worktrees/bad-backlink/.git\n`,
+    );
+    await expect(isManagedWorktreeOfTrustedRepository(badBacklink.worktree, badBacklink.readCommonDir)).resolves.toBe(false);
+
+    const badCommon = setupManagedWorktree('bad-common', `${path.join(root, 'attacker', 'link')}/../../repo/.git\n`);
+    await expect(isManagedWorktreeOfTrustedRepository(badCommon.worktree, badCommon.readCommonDir)).resolves.toBe(false);
+
+    const realWorktree = setupManagedWorktree('real-wt', '../..\n');
+    const symlinkedWorktree = path.join(root, 'repo', '.cindy-worktrees', 'sym-wt');
+    fs.symlinkSync(realWorktree.worktree, symlinkedWorktree, 'junction');
+    await expect(isManagedWorktreeOfTrustedRepository(symlinkedWorktree, realWorktree.readCommonDir)).resolves.toBe(false);
   });
 
   it('rejects missing, empty, whitespace, multiline, symlinked, or non-file commondir entries', async () => {

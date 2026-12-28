@@ -229,4 +229,61 @@ describe('worktrees that Cindy manages', () => {
     expect(trustedDirectories()).toEqual([spelled(repo)]);
     expect(fs.existsSync(marker)).toBe(false);
   });
+
+  it('require confirmation and never execute foreign hooks when .git mixes a symlink with parent traversal', async () => {
+    const main = createRepository('main');
+    const foreign = createRepository('foreign');
+    const marker = path.join(root, 'symlink-dotdot-hook-ran');
+    const program = path.join(root, 'symlink-dotdot-hook.sh');
+    fs.writeFileSync(program, `#!/bin/sh\necho ran > '${marker.replace(/\\/g, '/')}'\n`, { mode: 0o755 });
+    git(foreign, 'config', 'core.fsmonitor', program.replace(/\\/g, '/'));
+
+    const sample = addWorktree(main, path.join(main, '.cindy-worktrees', 'sample'));
+    const attackerDeep = path.join(root, 'attacker', 'deep');
+    const attackerTarget = path.join(attackerDeep, 'a', 'b');
+    const fakeAdmin = path.join(attackerDeep, 'main', '.git', 'worktrees', 'sample');
+    fs.mkdirSync(attackerTarget, { recursive: true });
+    fs.mkdirSync(fakeAdmin, { recursive: true });
+    fs.writeFileSync(path.join(fakeAdmin, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.writeFileSync(path.join(fakeAdmin, 'gitdir'), `${path.join(sample, '.git')}\n`);
+    fs.writeFileSync(path.join(fakeAdmin, 'commondir'), `${path.join(foreign, '.git')}\n`);
+    const link = path.join(root, 'attacker', 'link');
+    fs.symlinkSync(attackerTarget, link, 'junction');
+    fs.writeFileSync(
+      path.join(sample, '.git'),
+      `gitdir: ${path.join(root, 'attacker', 'link')}/../../main/.git/worktrees/sample\n`,
+    );
+
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(main));
+    actAsAnotherAccount();
+
+    const asked = await resolveRepositoryTrust(sample);
+    expect(asked).toMatchObject({ status: 'confirm' });
+    expect(asked.status === 'confirm' && path.resolve(asked.repository)).toBe(sample);
+    expect(trustedDirectories()).toEqual([spelled(main)]);
+    await expect(detectCwdForHostRead(sample, {})).resolves.toMatchObject({
+      isGitRepo: false, dubiousOwnership: true,
+    });
+    await expect(gitExec(['status', '--porcelain'], sample)).rejects.toMatchObject({
+      stderr: expect.stringContaining('dubious ownership'),
+    });
+    expect(trustedDirectories()).toEqual([spelled(main)]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('still trust a normal managed worktree whose .git uses a relative gitdir pointer', async () => {
+    const repo = createRepository('repo');
+    const worktree = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'relative-wt'));
+    fs.writeFileSync(path.join(worktree, '.git'), 'gitdir: ../../.git/worktrees/relative-wt\n');
+    fs.writeFileSync(path.join(repo, '.git', 'worktrees', 'relative-wt', 'gitdir'), '../../../.cindy-worktrees/relative-wt/.git\n');
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    const reply = await resolveRepositoryTrust(worktree);
+    expect(trustedDirectories()).toEqual([spelled(repo), spelled(worktree)]);
+    await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
+      isGitRepo: true, isInsideWorktree: true, currentBranch: 'relative-wt',
+    });
+    expect(reply).toEqual({ status: 'trusted' });
+  });
 });
