@@ -1191,7 +1191,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             liveSessionBeforeRouteChange = maker.getSession(sessionId);
             const coldPiRehydrationOutcome = classifyColdPiRehydrationOutcome({
               rehydrationFailed: coldPiRehydrationFailed,
-              liveAfterBootstrap: liveSessionBeforeRouteChange !== undefined,
+              liveAfterBootstrap: !!liveSessionBeforeRouteChange,
             });
             coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';
             if (coldPiRehydrationOutcome === 'fail-closed') {

@@ -1683,9 +1683,14 @@ describe('session runtime control wiring', () => {
     const catchOnly = setModel.slice(rehydrateCall, postRehydrate);
     expect(catchOnly).toContain('} catch (error) {');
     expect(catchOnly).toContain('logColdPiRehydrationFailure({ log }, coldPiFailureContext, error);');
-    expect(catchOnly).toContain('coldPiRouteWithoutLiveWindowCheck = true;');
+    expect(catchOnly).toContain('coldPiRehydrationFailed = true;');
+    expect(catchOnly).not.toContain('coldPiRouteWithoutLiveWindowCheck = true;');
     expect(catchOnly).not.toContain('throwIpcError');
     expect(catchOnly).not.toContain('reportColdPiRehydrationFailure');
+    const recovery = setModel.slice(postRehydrate, setModel.indexOf('rehydratedColdPiRuntime = liveSessionBeforeRouteChange;'));
+    expect(recovery).toContain('rehydrationFailed: coldPiRehydrationFailed,');
+    expect(recovery).toContain('liveAfterBootstrap: !!liveSessionBeforeRouteChange,');
+    expect(recovery).toContain("coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';");
   });
 
   it('skips the cold Pi window rehydration when the live usage leaves the target headroom', () => {
