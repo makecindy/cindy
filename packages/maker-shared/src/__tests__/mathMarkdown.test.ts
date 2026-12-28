@@ -759,6 +759,14 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expected);
   });
 
+  it.each([
+    ['带星号的 tag 命令先吃掉星号再跳编号', 'x=1\\tag*{1}', 'x=1'],
+    ['普通 tag 命令仍然丢掉编号', 'x=1\\tag{1}', 'x=1'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
   it('畸形输入不会把分享预览卡住', () => {
     const malformed = `${'\\boxed'.repeat(24)}{x}`;
     expect(latexToUnicodeApproximation(malformed)).toContain('x');

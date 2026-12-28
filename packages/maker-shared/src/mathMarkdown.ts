@@ -698,6 +698,7 @@ const LATEX_COMMAND_RENDERERS: Record<string, LatexCommandRenderer> = {
   color: { arity: 2, skip: 1, render: ([content = '']) => content },
   textcolor: { arity: 2, skip: 1, render: ([content = '']) => content },
   tag: { arity: 1, skip: 1, render: () => '' },
+  'tag*': { arity: 1, skip: 1, render: () => '' },
   pmod: { arity: 1, skip: 0, render: ([a = '']) => (a ? `(mod ${a})` : '(mod)') },
   bmod: { arity: 0, skip: 0, render: () => 'mod' },
 };
@@ -751,6 +752,12 @@ const SUBSCRIPT_MAP: Record<string, string> = {
 
 function getOwnRecordValue<T>(map: Record<string, T>, key: string): T | undefined {
   return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
+function extendStarredCommandEnd(source: string, start: number, end: number): number {
+  if (source[end] !== '*') return end;
+  const starred = `${source.slice(start + 1, end)}*`;
+  return getOwnRecordValue(LATEX_COMMAND_RENDERERS, starred) == null ? end : end + 1;
 }
 
 function mapAllChars(text: string, map: Record<string, string>): string | null {
@@ -843,6 +850,7 @@ function replaceLatexStructures(source: string, depth: number): string {
     let end = start + 1;
     while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
     if (end === start + 1) end = Math.min(source.length, end + 1);
+    end = extendStarredCommandEnd(source, start, end);
     const raw = { text: source.slice(start, end), end };
     const name = source.slice(start + 1, end);
     if (LATEX_STYLE_MODIFIERS.has(name)) {
@@ -1057,6 +1065,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
     let end = start + 1;
     while (end < source.length && /[a-zA-Z]/.test(source[end])) end += 1;
     if (end === start + 1) end = Math.min(source.length, end + 1);
+    end = extendStarredCommandEnd(source, start, end);
     const raw = { text: source.slice(start, end), end };
     const name = source.slice(start + 1, end);
     const fraction = name === 'frac' || name === 'dfrac' || name === 'tfrac';
@@ -1171,6 +1180,7 @@ function tokenizeInlineMathRange(source: string, upright: boolean, depth: number
         i = Math.min(source.length, i + 2);
         continue;
       }
+      end = extendStarredCommandEnd(source, i, end);
       const name = source.slice(i + 1, end);
 
       if (LATEX_IGNORE_MODIFIERS.has(name) || LATEX_STYLE_MODIFIERS.has(name)) {
