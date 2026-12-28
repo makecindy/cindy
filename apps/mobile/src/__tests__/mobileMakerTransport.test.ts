@@ -269,6 +269,25 @@ describe("mobile maker transport", () => {
       authOwnerTesting.reset(); vi.clearAllMocks();
     }
   });
+  it('fetches a video cover without ever downloading the video from a computer that cannot make one', async () => {
+    const url = 'xdt-file://open?path=%2Fexports%2Fclip.mp4';
+    const cover = { ossKey: '', size: 4, mimeType: 'image/jpeg', inlineBase64: 'anBlZw==' };
+    const invoke = vi.fn(async (): Promise<unknown> => cover);
+    const maker = createMobileMakerTransport({ deviceId: 'cover-host', invoke: invoke as RemoteInvoke });
+    const load = () => maker.fetchRemoteMedia(url, { thumbnail: true, stream: false });
+    expect(await load()).toEqual(cover);
+    expect(invoke.mock.calls).toEqual([['cover-host', 'device-link:media:fetch',
+      [{ url, prepareOnly: true, metadataOnly: true, thumbnail: true }]]].map(call => expect.arrayContaining(call)));
+    for (const older of [
+      { ossKey: '', size: 9, mimeType: 'video/mp4', version: 'a'.repeat(64), transferRequired: true },
+      { ossKey: '', size: 9, mimeType: 'video/mp4', inlineBase64: 'dmlkZW8=' },
+    ]) {
+      invoke.mockClear();
+      invoke.mockResolvedValue(older);
+      await expect(load()).rejects.toThrow('VIDEO_COVER_UNAVAILABLE');
+      expect(invoke).toHaveBeenCalledOnce();
+    }
+  });
   it('reads through an older shared host without sending unknown metadata-only fields', async () => {
     const result = { ossKey: '', size: 3, mimeType: 'text/plain', inlineBase64: 'YWJj' };
     const invoke = vi.fn(async (_device, _channel, [request]) => {

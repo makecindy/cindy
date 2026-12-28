@@ -182,6 +182,37 @@ export class PersonalRemoteError extends Error {
 }
 const remoteError = (code: CindyMakeRemoteError) => new PersonalRemoteError(code);
 
+const CURL_TLS_ERRORS = new Set([35, 60, 91]);
+const CURL_TLS_BACKEND = /^(?:SSL(?:\/TLS)?|TLS|OpenSSL|LibreSSL|BoringSSL|GnuTLS|schannel)(?:\/\d[\w.-]*)?[:\s]/i;
+
+function hasTlsDiagnostic(text: string): boolean {
+  return text.split(/[\r\n]/).some((line) => {
+    const diagnostic = line
+      .trimStart()
+      .replace(/^\[stderr truncated\]\s*/i, '')
+      .replace(/^remote:\s+/i, '')
+      .replace(/^(?:fatal|error):\s+/i, '');
+    const curl = /^(?:RPC failed;\s*)?(?:HTTP \d+\s+)?curl(?: (\d+)|: \((\d+)\))(?:\s+|$)/i.exec(
+      diagnostic,
+    );
+    const message = curl ? diagnostic.slice(curl[0].length) : diagnostic;
+    if (curl) {
+      const code = Number(curl[1] ?? curl[2]);
+      if (CURL_TLS_ERRORS.has(code) || CURL_TLS_BACKEND.test(message)) return true;
+      if (/^SSL(?:Read|Write)\(\)(?:[:\s]|$)/i.test(message)) return true;
+    }
+    return (
+      /^(?:OpenSSL )?SSL(?:_(?:connect|read|write)\b|_ERROR_| routines\b)/i.test(message) ||
+      /^(?:[\da-f]+:)?error:[\da-f]+:SSL routines:/i.test(message) ||
+      /^schannel: .*SSL\/TLS connection failed\b/i.test(message) ||
+      /^GnuTLS(?:_handshake\b| (?:recv|send) error)/i.test(message) ||
+      /^(?:SSL(?:\/TLS)?|TLS(?:v[\d.]+)?) (?:peer certificate|certificate|handshake|connect(?:ion)?|alert|error)\b/i.test(
+        message,
+      )
+    );
+  });
+}
+
 export function classifyRemoteGitError(error: unknown): CindyMakeRemoteError {
   if (error instanceof PersonalRemoteError) return error.code;
   const failure = error as { code?: unknown; stderr?: unknown } | undefined;
@@ -196,9 +227,10 @@ export function classifyRemoteGitError(error: unknown): CindyMakeRemoteError {
   )
     return 'github';
   if (
-    /(could not resolve host|failed to connect|timed out|connection (?:reset|refused|was reset)|unable to access|network is unreachable|ssl|tls)/i.test(
+    /(could not resolve host|failed to connect|timed out|connection (?:reset|refused|was reset)|unable to access|network is unreachable)/i.test(
       text,
-    )
+    ) ||
+    hasTlsDiagnostic(text)
   )
     return 'network';
   return 'failed';

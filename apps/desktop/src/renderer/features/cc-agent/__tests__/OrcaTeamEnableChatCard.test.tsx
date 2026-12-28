@@ -8,10 +8,12 @@ import { SystemCard } from '@/components/chat/SystemCard';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { ORCA_WORKER_PROJECT_REJECTION_MESSAGES } from '../../../../shared/orca-worker-project';
 import type { AgentInputProjection } from '../../../../shared/agentInputQueue';
 import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
 import { revalidateWorkersProjection } from '../hooks/workerProjectionStore';
 import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
+import { useOrcaTeamCanvasProgress } from '../OrcaTeamEnableProgress';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
@@ -625,4 +627,112 @@ it('badges only the member created through the merged source route it followed f
   const single = within(singleRow!).getByRole('img', { name: 'Claude Code' });
   expect(single.querySelector('[data-model-icon="anthropic"]')).toBeTruthy();
   expect(single.querySelector('[data-route-source-mark]')).toBeNull();
+});
+
+it.each([
+  {
+    name: 'NO_PROVIDER_FOR_AGENT',
+    cause: new Error('[NO_PROVIDER_FOR_AGENT] no provider'),
+    formPatch: {},
+    expected: '远程设备没有为该 Agent 连接可用的模型供应商。请在远程设备上完成连接后重试。',
+    unexpected: '当前设备没有为该 Agent 连接可用的模型供应商',
+  },
+  {
+    name: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+    cause: new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel not allowed'),
+    formPatch: {},
+    expected: '远程设备的版本过旧，暂不支持协同',
+    unexpected: '开启协同失败',
+  },
+  {
+    name: 'rejected remote directory',
+    cause: new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable}`),
+    formPatch: { workingDir: '/missing/project', projectPath: '/missing/project' },
+    expected: '任务所在电脑 上找不到这个目录或不允许使用。Worker 没有创建。',
+    unexpected: '所选模型或协同配置已不可用',
+  },
+])('shows remote guidance on the status card and progress panel when adding a single Worker fails on a remote Lead ($name)', async ({ name, cause, formPatch, expected, unexpected }) => {
+  const lead = `remote-single-failure-${name}`;
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    leadDeviceId: 'host-b',
+    expectedTeamId: activeTeam.teamId,
+    single: true,
+    members: [{ ...members[0]!, form: { ...members[0]!.form, ...formPatch } }],
+    append: async () => ({ status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause } }),
+    readActiveTeamState: async () => activeTeam,
+  }, draft, undefined, { appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  const row = within(screen.getByRole('listitem'));
+  expect(row.getByText(text => text.includes(expected))).toBeTruthy();
+  expect(row.queryByText(text => text.includes(unexpected))).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
+  expect(orcaTeamEnableRuns.getSnapshot().viewing?.run).toBe(run);
+  const { result } = renderHook(() => useOrcaTeamCanvasProgress(run, {
+    appending: Boolean(run.appendTeam),
+    onBackground: vi.fn(),
+    onClose: vi.fn(),
+    onEscape: vi.fn(),
+    onDone: () => true,
+    onSwitchToSingle: vi.fn(),
+  }));
+  const panel = render(<>{result.current?.details()}</>);
+  expect(within(panel.container).getByText(expected)).toBeTruthy();
+});
+
+it('shows the remote Lead computer name when a rejected directory fails with a named canvas', async () => {
+  const lead = 'remote-single-dir-named';
+  const cause = new Error(`[INVALID_PARAMS] ${ORCA_WORKER_PROJECT_REJECTION_MESSAGES.workingDirUnavailable}`);
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    leadDeviceId: 'host-b',
+    expectedTeamId: activeTeam.teamId,
+    members: [{ ...members[0]!, form: { ...members[0]!.form, workingDir: '/missing/project', projectPath: '/missing/project' } }],
+    append: async () => ({ status: 'not-created', leadSessionId: lead, error: { code: 'OTHER', cause } }),
+    readActiveTeamState: async () => activeTeam,
+  }, draft, undefined, {
+    viewId,
+    appendTeam: { id: activeTeam.teamId, existingMembers: [] },
+    canvas: { lead: { name: lead, computer: { name: 'Mac Studio', platform: 'darwin', isCurrent: false } }, devices: [], members: {} },
+  })!;
+  await run.queue.start();
+
+  render(<LeadTimeline sessionId={lead} />);
+  expect(within(screen.getByRole('listitem')).getByText(text =>
+    text.includes('Mac Studio 上找不到这个目录或不允许使用。Worker 没有创建。'))).toBeTruthy();
+});
+
+it('shows remote guidance in the progress panel when viewing a failed single Worker run on a remote Lead', async () => {
+  const lead = 'remote-single-progress-failure';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead,
+    leadDeviceId: 'host-b',
+    expectedTeamId: activeTeam.teamId,
+    single: true,
+    members: [members[0]!],
+    append: async () => ({
+      status: 'not-created',
+      leadSessionId: lead,
+      error: { code: 'OTHER', cause: new Error('[NO_PROVIDER_FOR_AGENT] no provider') },
+    }),
+    readActiveTeamState: async () => activeTeam,
+  }, draft, undefined, { appendTeam: { id: activeTeam.teamId, existingMembers: [] } })!;
+  await run.queue.start();
+
+  const { result } = renderHook(() => useOrcaTeamCanvasProgress(run, {
+    appending: true,
+    onBackground: vi.fn(),
+    onClose: vi.fn(),
+    onEscape: vi.fn(),
+    onDone: () => true,
+    onSwitchToSingle: vi.fn(),
+  }));
+  render(<>{result.current?.details()}</>);
+  expect(screen.getByText('远程设备没有为该 Agent 连接可用的模型供应商。请在远程设备上完成连接后重试。')).toBeTruthy();
 });

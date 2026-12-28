@@ -25,6 +25,7 @@ export const DEVICE_MEDIA_NOTES = {
   paths: 'A Cindy profile holds sign-ins and databases, and Desktop and the Hosts of both regions each have one next to the other. Inside any of them only owned media, files that arrived for a session or a group of this account, and the folders where Cindy keeps workspaces can be read. A task that was started in another folder of a profile does not open that folder. The profiles and their workspace folders are the ones the file browser uses. Folders of hidden companions stay hidden, also from a guest whose task is outside of them. A shared-task guest is held to the task by the shared check before these.',
   replies: 'Failures reach the other device as text, so a failure that names a path on this computer is replaced.',
   uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. An object that was uploaded earlier is not handed out then either. An upload stops when the guest or the device that asked for it loses access, or when remote control is turned off. Another one that waited for the same upload then starts its own. Small files are still sent inside the reply.',
+  covers: 'Host has no system thumbnails, so a request for a video cover gets the file facts without a picture and the other device shows its file icon. Nothing is uploaded for it.',
   ssh: 'Files of an SSH task are not served yet and answer REMOTE_UNSUPPORTED.',
 };
 
@@ -164,6 +165,7 @@ export function createDeviceMedia(ports: DeviceMediaPorts) {
   const media = createMediaFetch({
     access: ports.access,
     resolveImage, resolveBlob, assertLocalMediaPath,
+    loadVideoCover: async () => null,
     async resolveVideo(url) {
       const video = resolveVideo(url);
       await assertShown(url);

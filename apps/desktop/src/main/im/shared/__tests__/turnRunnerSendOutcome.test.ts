@@ -2728,11 +2728,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   );
 
   it.each([
-    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false), true],
-    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false), true],
-    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true), false],
-    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false), true],
-    ['wechat', () => createWechatTurnPermissionPolicy('unknown'), false],
+    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false)!, true],
+    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false)!, true],
+    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false)!, true],
+    ['wechat', () => createWechatTurnPermissionPolicy('unknown')!, false],
   ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy, memoryNeedsOwner) => {
     const terminal = deferred<void>();
     const ended = deferred<void>();
@@ -9588,6 +9587,162 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(onTurnComplete).toHaveBeenCalledTimes(1);
       } finally {
         await freshRunner?.disposeAllSessions();
+        mocks.desktopSessionRows.mockResolvedValue([]);
+        vi.useRealTimers();
+      }
+    });
+
+    it('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted so the next IM message rebuilds', async () => {
+      vi.useFakeTimers();
+      let catalogRunner: ReturnType<typeof createTurnRunner> | null = null;
+      try {
+        const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+        const staleCatalogError = {
+          message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        };
+        const sentMessages: unknown[] = [];
+        const createdOpts: Array<{ id?: string; resumeSessionId?: string }> = [];
+        let makerEventListeners: Array<(event: MakerEvent) => void> = [];
+        const makeAcpHarness = () => {
+          const h = createSessionHarness(async (msg) => {
+            sentMessages.push(msg);
+            return { accepted: true };
+          }, SESSION_ID);
+          Object.assign(h.session, {
+            agentKind: 'acp',
+            resumedFromNativeSession: false,
+          });
+          return h;
+        };
+        const firstHarness = makeAcpHarness();
+        const secondHarness = makeAcpHarness();
+        const thirdHarness = makeAcpHarness();
+        const fourthHarness = makeAcpHarness();
+        const harnessSequence = [
+          firstHarness.session,
+          secondHarness.session,
+          thirdHarness.session,
+          fourthHarness.session,
+        ];
+        const agyRow: ImSessionRow = {
+          id: SESSION_ID,
+          workingDir: '/tmp/workspace',
+          workspaceKind: 'project',
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          permissionMode: 'default',
+          fastMode: false,
+          sdkSessionId: null,
+          remoteHostId: null,
+          providerId: agyProvider,
+          agentDeviceId: null,
+        };
+        mocks.findActiveSession.mockResolvedValue(agyRow);
+        mocks.peekSessionById.mockResolvedValue(agyRow);
+        mocks.desktopSessionRows.mockResolvedValue([{ ...agyRow, status: 'active' }]);
+
+        let activeSession: Session | undefined = firstHarness.session;
+        let createCall = 0;
+        const closeSessionIfCurrent = vi.fn(async (target: Session, reason = 'runtime-refresh') => {
+          if (activeSession === target) {
+            activeSession = undefined;
+            const targetHarness = [firstHarness, secondHarness, thirdHarness, fourthHarness]
+              .find((entry) => entry.session === target);
+            targetHarness?.getStatus.mockReturnValue('closed');
+            for (const listener of [...makerEventListeners]) {
+              listener({
+                type: 'session:closed',
+                sessionId: SESSION_ID,
+                session: target,
+                reason,
+              } as MakerEvent);
+            }
+          }
+          return 'closed' as const;
+        });
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async (opts: { id?: string; resumeSessionId?: string }) => {
+            createdOpts.push({ ...opts });
+            const next = harnessSequence[createCall] ?? fourthHarness.session;
+            createCall += 1;
+            activeSession = next;
+            return next;
+          }),
+          closeSessionIfCurrent,
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+
+        catalogRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          prepareUnhealthySession: vi.fn(async () => false),
+        });
+        const firstDone = vi.fn();
+        await catalogRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'first prompt hits stale catalog',
+          attachments: [],
+          userMessageId: 'msg-agy-catalog-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-catalog-1' },
+          onTurnComplete: firstDone,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        firstHarness.emit({ type: 'error', data: staleCatalogError });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(firstHarness.session, 'runtime-refresh');
+        expect(sentMessages[1]).toEqual({ type: 'user', content: 'first prompt hits stale catalog' });
+
+        Object.assign(secondHarness.session, { resumedFromNativeSession: true });
+        secondHarness.emit({ type: 'error', data: staleCatalogError });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(secondHarness.session, 'runtime-refresh');
+        expect(sentMessages[2]).toEqual({ type: 'user', content: 'first prompt hits stale catalog' });
+
+        Object.assign(thirdHarness.session, { resumedFromNativeSession: true });
+        thirdHarness.emit({ type: 'error', data: staleCatalogError });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(firstDone).toHaveBeenCalledTimes(1);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(
+          thirdHarness.session,
+          'runtime-refresh',
+          { afterCurrentTurn: true },
+        );
+
+        const secondDone = vi.fn();
+        await catalogRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'follow-up after catalog exhaustion',
+          attachments: [],
+          userMessageId: 'msg-agy-catalog-2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-catalog-2' },
+          onTurnComplete: secondDone,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(activeSession).toBe(fourthHarness.session);
+        expect(sentMessages[3]).toEqual({ type: 'user', content: 'follow-up after catalog exhaustion' });
+
+        fourthHarness.emit({ type: 'error', data: { ...staleCatalogError, sdkError: 'model_not_found' } });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(secondDone).toHaveBeenCalledTimes(1);
+        expect(closeSessionIfCurrent).not.toHaveBeenCalledWith(
+          fourthHarness.session,
+          'runtime-refresh',
+          { afterCurrentTurn: true },
+        );
+      } finally {
+        await catalogRunner?.disposeAllSessions();
         mocks.desktopSessionRows.mockResolvedValue([]);
         vi.useRealTimers();
       }

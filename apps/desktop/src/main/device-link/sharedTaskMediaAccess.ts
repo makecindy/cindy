@@ -4,7 +4,8 @@ import { sessionCanRead } from '../cindy-media/ledger.js';
 import { getSessionFsSnapshot } from '../localDb/sessionFsSnapshot.js';
 import { getDbClient } from '../localDb/client/current.js';
 import type { SharedTaskPeerCapture } from './sharedTaskDispatch.js';
-import { sharedTaskReferencesFile } from './sharedTaskFileReferences.js';
+import { openSharedTaskPathScope } from './sharedTaskPathScope.js';
+import { isTaskStorage, sharedTaskReferencesFile } from './sharedTaskFileReferences.js';
 import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 
 function deny(): never { throw new Error('[PERMISSION_DENIED] Media does not belong to this shared task'); }
@@ -51,10 +52,11 @@ export async function assertSharedTaskMedia(url: string, capture: SharedTaskPeer
   if (!resolvedFile.ok) throw resolvedFile.error;
   const file = resolvedFile.realPath;
   const relative = path.relative(root, file);
+  const kept = (await openSharedTaskPathScope(snapshot.workingDir)).hides(file);
   if (!capture.isCurrent()) deny();
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    if (!await sharedTaskReferencesFile(requested, snapshot.workingDir, capture) || !capture.isCurrent()) deny();
-    return { file };
+  if (kept || relative.startsWith('..') || path.isAbsolute(relative)) {
+    const filesOnly = kept && !await isTaskStorage(file, sessionId);
+    if (!await sharedTaskReferencesFile(requested, snapshot.workingDir, capture, filesOnly) || !capture.isCurrent()) deny();
   }
-  return root;
+  return { file };
 }
