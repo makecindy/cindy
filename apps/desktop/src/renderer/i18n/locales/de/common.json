@@ -7863,7 +7863,8 @@
           "failed": {
             "deploy": "Bereitstellung nicht abgeschlossen",
             "upgrade": "Aktualisierung nicht abgeschlossen",
-            "uninstall": "Entfernung nicht abgeschlossen"
+            "uninstall": "Entfernung nicht abgeschlossen",
+            "update": "Aktualisierung nicht abgeschlossen"
           },
           "elapsed": "Verstrichen: {{time}}",
           "logs": "Bereitstellungsprotokoll",
@@ -7889,7 +7890,9 @@
             "verify": "Erreichbarkeit von diesem Computer prüfen",
             "finish": "Fertig",
             "remove": "Dienst stoppen und Dateien löschen"
-          }
+          },
+          "updateIncompleteHint": "Die letzte Aktualisierung wurde nicht abgeschlossen. Die Relay-Konfiguration auf dem Server wurde möglicherweise geändert; starte die Aktualisierung erneut.",
+          "retryUpdate": "Aktualisierung wiederholen"
         },
         "server": {
           "inUse": "In Verwendung",

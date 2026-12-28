@@ -7944,7 +7944,8 @@
           "failed": {
             "deploy": "Le déploiement n'a pas abouti",
             "upgrade": "La mise à niveau n'a pas abouti",
-            "uninstall": "La suppression n'a pas abouti"
+            "uninstall": "La suppression n'a pas abouti",
+            "update": "La mise à jour n’a pas abouti"
           },
           "elapsed": "Temps écoulé : {{time}}",
           "logs": "Journal du déploiement",
@@ -7970,7 +7971,9 @@
             "verify": "Vérifier que cet ordinateur peut le joindre",
             "finish": "Terminé",
             "remove": "Arrêter le service et supprimer les fichiers"
-          }
+          },
+          "updateIncompleteHint": "La dernière mise à jour n’a pas abouti. La configuration du relais sur le serveur a peut-être été modifiée ; réessayez la mise à jour.",
+          "retryUpdate": "Réessayer la mise à jour"
         },
         "server": {
           "inUse": "Utilisé",
