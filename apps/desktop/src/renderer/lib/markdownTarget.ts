@@ -1,3 +1,4 @@
+import { localMediaUrlPaths } from '../../shared/localMediaUrl';
 import {
   classifyMarkdownHref,
   looksLikeDirectoryPath,
@@ -218,25 +219,15 @@ export function classifyMarkdownLinkTarget(
   let raw = normalizeSandboxHref(href?.trim() ?? '');
   let managedFile = false;
   if (raw.startsWith('xdt-file://')) {
-    try {
-      let filePath = raw.startsWith('xdt-file:///')
-        ? decodeURIComponent(raw.slice('xdt-file://'.length).split(/[?#]/, 1)[0])
-        : null;
-      if (!filePath) {
-        const url = new URL(raw);
-        filePath = url.searchParams.get('path');
-        if (!filePath && !url.hostname) filePath = decodeURIComponent(url.pathname);
-      }
-      if (filePath && /^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
-      if (
-        filePath &&
-        !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
-        (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
-      ) {
-        raw = filePath;
-        managedFile = true;
-      }
-    } catch {
+    let [filePath] = localMediaUrlPaths(raw);
+    if (filePath && /^\/[A-Za-z]:\//.test(filePath)) filePath = filePath.slice(1);
+    if (
+      filePath &&
+      !/\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(filePath) &&
+      (filePath.startsWith('/') || WINDOWS_ABSOLUTE_PATH_RE.test(filePath))
+    ) {
+      raw = filePath;
+      managedFile = true;
     }
   }
   if (!raw) return { kind: 'plain-text', href: raw, reason: 'empty' };

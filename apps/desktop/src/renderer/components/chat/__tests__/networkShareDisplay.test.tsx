@@ -11,6 +11,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
 vi.mock('../ImageLightbox', () => ({
   ImageLightbox: ({ src }: { src: string }) => <span data-testid="lightbox" data-src={src} />,
 }));
+vi.mock('../lazyPreviewLightboxes', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lazyPreviewLightboxes')>()),
+  TextLightbox: ({ filePath }: { filePath: string }) => <span data-testid="file-preview" data-path={filePath} />,
+}));
 
 import { NETWORK_FILE_KEY_PARAM } from '../../../../shared/networkPath';
 import { parseRemoteMediaUrl, rewriteToRemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
@@ -34,7 +38,7 @@ function install(platform = 'win32') {
     platform,
     networkFileKey: platform === 'win32' ? KEY : '',
     resolvePathBatch: vi.fn(async (_params: { hrefs: string[] }) => ({})),
-    resolvePath: vi.fn(async ({ href }: { href: string }) => ({ status: 'unique', candidates: [href], kind: 'file' })),
+    resolvePath: vi.fn(async ({ href }: { href: string }) => ({ status: 'unique', candidates: [decodeURIComponent(href)], kind: 'file' })),
     fsBrowse: { statPath: vi.fn(async (path: string) => ({ kind: 'file', resolvedPath: path, birthtimeMs: 10, mtimeMs: 10 })) },
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
@@ -55,6 +59,28 @@ const loaded = (container: HTMLElement) =>
   [...container.querySelectorAll('img[src], audio[src], video[src], source[src]')].map((el) => el.getAttribute('src'));
 const keyedUrl = (path: string, scheme = 'xdt-file') =>
   `${scheme}://local/?path=${encodeURIComponent(path)}&${NETWORK_FILE_KEY_PARAM}=${KEY}`;
+
+async function expectOpened(path: string) {
+  if (/\.png$/.test(path)) {
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl(path.replace(/\\/g, '/')));
+  } else {
+    expect((await screen.findByTestId('file-preview')).dataset.path).toBe(path);
+  }
+}
+
+const MIXED_ADDRESSES = [
+  ['xdt-file:////nas/share/a.png?path=C:/proj/safe.png', '//nas/share/a.png'],
+  ['xdt-image:////nas/share/a.png?path=C:/proj/safe.png', '//nas/share/a.png'],
+  ['xdt-file:///%2Fnas/share/a.png?path=C%3A%2Fproj%2Fsafe.png', '//nas/share/a.png'],
+  ['xdt-file:////nas/share/a.png?v=1&path=C:/proj/safe.png#path=x', '//nas/share/a.png'],
+  ['xdt-file:////nas/share/a.png?path=C:/proj/safe.png&network-key=guess', '//nas/share/a.png'],
+  ['xdt-file:///C:/proj/safe.png?path=//nas/share/a.png', 'C:/proj/safe.png'],
+  ['xdt-file:///?path=//nas/share/a.png', '//nas/share/a.png'],
+  ['xdt-file://local/?path=C:/proj/safe.png&path=//nas/share/a.png', 'C:/proj/safe.png'],
+  ['xdt-file://local/?path=//nas/share/a.png&path=C:/proj/safe.png', '//nas/share/a.png'],
+  ['xdt-file://other/x.png?path=%2F%2Fnas%2Fshare%2Fa.png', '//nas/share/a.png'],
+  ['xdt-file://local/?path=/\t/nas/share/a.png', '//nas/share/a.png'],
+] as const;
 
 const SPELLINGS = [
   '//nas/share/a.png',
@@ -116,7 +142,76 @@ describe('messages that mention a Windows network share', () => {
     expect(api.resolvePath).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('link', { name: path }));
-    await waitFor(() => expect(api.resolvePath).toHaveBeenCalledWith({ href: path, workingDir: 'C:\\proj', refresh: true }));
+    if (path.endsWith('.txt')) {
+      await waitFor(() => expect(api.resolvePath).toHaveBeenCalledWith({ href: path, workingDir: 'C:\\proj', refresh: true }));
+    }
+    await expectOpened(path);
+  });
+
+  it.each(MIXED_ADDRESSES)('does not load %s by itself', (src) => {
+    install();
+    expect(normalizeMarkdownImageSrc(src, 'C:\\proj', true)).toBeUndefined();
+    expect(normalizeMarkdownImageSrc(src, 'C:\\proj', true, { kind: 'device', deviceId: 'dev-1' })).toBeUndefined();
+    expect(resolveImageSrcToUrl(src, 'C:\\proj')).toBeNull();
+  });
+
+  it.each(MIXED_ADDRESSES.filter(([src]) => !src.includes('\t')))('shows %s as a link that opens the path it names', async (src, path) => {
+    install();
+    const { container } = show(rich('image', src));
+    await act(async () => {});
+    expect(loaded(container)).toEqual([]);
+    expect(container.innerHTML).not.toContain(KEY);
+
+    fireEvent.click(screen.getByRole('link', { name: path }));
+    const opened = (await screen.findByTestId('lightbox')).dataset.src;
+    expect(opened).toBe(path.startsWith('//') ? keyedUrl(path) : `xdt-file://local/?path=${encodeURIComponent(path)}`);
+  });
+
+  it('checks an address the browser cannot parse as a URL', () => {
+    install();
+    const NativeURL = URL;
+    vi.stubGlobal('URL', class extends NativeURL {
+      constructor(url: string, base?: string) {
+        if (/^xdt-[a-z]+:\/\/\//.test(url)) throw new TypeError('Invalid URL');
+        super(url, base);
+      }
+    });
+    try {
+      for (const scheme of ['xdt-file', 'xdt-image', 'xdt-audio']) {
+        expect(normalizeMarkdownImageSrc(`${scheme}:///%2Fnas/share/a.png`, 'C:\\proj', true)).toBeUndefined();
+        expect(normalizeMarkdownImageSrc(`${scheme}:///%2Fnas/share/a.png`, '//nas/share/task', true))
+          .toBe(keyedUrl('//nas/share/a.png', scheme === 'xdt-audio' ? scheme : 'xdt-file'));
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('checks a local path after its parent segments are resolved', () => {
+    install();
+    expect(normalizeMarkdownImageSrc('/x/../??/UNC/nas/share/a.png', 'C:\\proj', true)).toBeUndefined();
+    expect(resolveImageSrcToUrl('/x/../??/UNC/nas/share/a.png', 'C:\\proj')).toBeNull();
+  });
+
+  it('keeps the key out of a link until it is clicked', async () => {
+    install();
+    const { container } = show('[photo](xdt-file:////nas/share/a.png?path=C:/proj/safe.png)');
+    await act(async () => {});
+    expect(loaded(container)).toEqual([]);
+    expect(container.innerHTML).not.toContain(KEY);
+    fireEvent.click(screen.getByRole('link', { name: 'photo' }));
+    await expectOpened('//nas/share/a.png');
+  });
+
+  it('issues no key for an address that also names another share', () => {
+    install();
+    for (const src of [
+      'xdt-file:////nas/share/a.png?path=//nas2/share/b.png',
+      'xdt-file://local/?path=//nas/share/a.png&path=//nas2/share/b.png',
+      'xdt-audio://local/?path=//nas/share/a.mp3&path=//nas2/share/b.mp3',
+    ]) {
+      expect(normalizeMarkdownImageSrc(src, '//nas/share/task', true)).toBeUndefined();
+    }
   });
 
   it('keeps a share path in a question openable without checking it first', async () => {
@@ -162,6 +257,13 @@ describe('messages that mention a Windows network share', () => {
     ['a backtick and spaces', '![a](xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fmy%20%60plot%60%20%231.png)', '//nas/share/my `plot` #1.png'],
     ['a # in an audio file', '[a](xdt-audio://local/?path=%2F%2Fnas%2Fshare%2Ftake%231.mp3)', '//nas/share/take#1.mp3'],
     ['a # in a rich video', rich('video', '//nas/share/clip#1.mp4'), '//nas/share/clip#1.mp4'],
+    ['a literal %20', '![a](xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fphoto%2520final.png)', '//nas/share/photo%20final.png'],
+    ['a literal %20 in a plain path', '![a](<//nas/share/photo%20final.png>)', '//nas/share/photo%20final.png'],
+    ['a literal %2F', '![a](xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa%252Fb.png)', '//nas/share/a%2Fb.png'],
+    ['a literal %25', '![a](xdt-file:////nas/share/100%2525.png)', '//nas/share/100%25.png'],
+    ['a literal %20 in an audio file', '[a](xdt-audio://local/?path=%2F%2Fnas%2Fshare%2Ftake%25201.mp3)', '//nas/share/take%201.mp3'],
+    ['a literal %20 in a rich video', rich('video', 'xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fclip%25201.mp4'), '//nas/share/clip%201.mp4'],
+    ['a line-like ending', rich('image', '//nas/share/a.png:12'), '//nas/share/a.png:12'],
   ])('keeps media with %s openable', async (_label, content, path) => {
     const api = install();
     const { container } = show(content);
@@ -171,10 +273,8 @@ describe('messages that mention a Windows network share', () => {
     expect(api.resolvePath).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('link', { name: path }));
-    await waitFor(() => expect(api.resolvePath).toHaveBeenCalledWith({ href: path, workingDir: 'C:\\proj', refresh: true }));
-    if (path.endsWith('.png')) {
-      expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl(path));
-    }
+    await expectOpened(path);
+    expect(api.resolvePath).not.toHaveBeenCalled();
   });
 
   it('opens clicked generated files on another share with the key', async () => {

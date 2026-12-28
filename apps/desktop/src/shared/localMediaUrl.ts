@@ -1,0 +1,27 @@
+import { stripWindowsDriveUriSlash } from './pathText';
+
+const LOCAL_MEDIA_URL_RE = /^xdt-(?:file|image|audio|video):\/\/([^?#]*)(?:\?([^#]*))?/;
+
+function parseLocalMediaUrl(url: string): { hostlessPath: string | null; query: URLSearchParams } | null {
+  const match = LOCAL_MEDIA_URL_RE.exec(url.replace(/[\t\n\r]/g, ''));
+  if (!match) return null;
+  const query = new URLSearchParams(match[2] ?? '');
+  if (!match[1].startsWith('/') || match[1] === '/') return { hostlessPath: null, query };
+  let decoded = match[1];
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+  }
+  return { hostlessPath: stripWindowsDriveUriSlash(decoded), query };
+}
+
+export function localMediaUrlPaths(url: string): string[] {
+  const parsed = parseLocalMediaUrl(url);
+  if (!parsed) return [];
+  const paths = [parsed.hostlessPath, ...parsed.query.getAll('path')];
+  return [...new Set(paths.filter((path): path is string => Boolean(path)))];
+}
+
+export function localMediaUrlRevision(url: string): string | undefined {
+  return parseLocalMediaUrl(url)?.query.get('v') ?? undefined;
+}

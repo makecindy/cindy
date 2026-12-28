@@ -149,6 +149,36 @@ describe('Windows network shares while a message is displayed', () => {
     expect(touched).toEqual([`realpath \\\\nas\\share\\${name}`]);
   });
 
+  it.each([
+    'xdt-file://local/?path=C:/pics/a.png&path=//nas/share/b.png',
+    'xdt-file://local/?path=C:/pics/a.png&path=C:/pics/b.png',
+    'xdt-file:///C:/pics/a.png?path=C:/pics/b.png',
+    'xdt-audio://local/?path=C:/pics/a.mp3&path=C:/pics/b.mp3',
+  ])('refuses %s because it names two files', async (url) => {
+    expect((await load(`${url}&${NETWORK_FILE_KEY_PARAM}=${networkFileKey}`)).ok).toBe(false);
+    expect(touched).toEqual([]);
+  });
+
+  it.each([
+    ['xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fphoto%2520final.png', '//nas/share/photo%20final.png'],
+    ['xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa%252Fb.png', '//nas/share/a%2Fb.png'],
+    ['xdt-file://nas/share/a.png?path=C:/pics/safe.png', 'C:/pics/safe.png'],
+    ['xdt-file://local/?path=/\t/nas/share/a.png', '//nas/share/a.png'],
+    ['xdt-audio://local/?path=//nas/share/a%2520b.mp3#path=C:/x.mp3', '//nas/share/a%20b.mp3'],
+  ])('takes the same path from %s as the message view', async (url, expected) => {
+    const { localMediaUrlPaths } = await import('../../shared/localMediaUrl');
+    expect(localMediaUrlPaths(url)).toEqual([expected]);
+    const [address, hash] = url.split('#');
+    await load(`${address}&${NETWORK_FILE_KEY_PARAM}=${networkFileKey}${hash ? `#${hash}` : ''}`);
+    expect(touched).toEqual([`realpath ${expected.replace(/\//g, '\\')}`]);
+  });
+
+  it('keeps an encoded tab as part of a local path', async () => {
+    await load('xdt-file://local/?path=/%09/nas/share/a.png');
+    expect(touched).toHaveLength(1);
+    expect(touched[0]).not.toContain('\\\\');
+  });
+
   it('hands the key to app windows through their startup arguments', () => {
     expect(readNetworkFileKeyFromArgv(['electron', ...networkFileKeyArguments()])).toBe(networkFileKey);
     expect(readNetworkFileKeyFromArgv(['electron'])).toBe('');

@@ -1204,30 +1204,27 @@ async function activateResolvedLocalTarget(
   });
 }
 
-export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: string; onPreviewOpenChange?: (open: boolean) => void }) {
-  return <FileReferenceParts parts={splitQuestionReferences(text)} fromBarePath onPreviewOpenChange={onPreviewOpenChange} />;
-}
-
-function UnloadedShareMedia({ path }: { path: string }) {
-  return <FileReferenceParts parts={[{ text: path, href: path }]} />;
-}
-
-function FileReferenceParts({ parts, fromBarePath, onPreviewOpenChange }: {
-  parts: ReturnType<typeof splitQuestionReferences>;
-  fromBarePath?: boolean;
-  onPreviewOpenChange?: (open: boolean) => void;
-}) {
-  const ctx = useChatSessionFile();
+function useInlineFilePreviews() {
   const [image, setImage] = useState<string | null>(null);
   const [file, setFile] = useState<{ path: string; name: string; line?: number } | null>(null);
   const [model, setModel] = useState<string | null>(null);
-  const previewOpen = !!(image || file || model);
+  const previews = <>
+    {image && <ImageLightbox src={image} onClose={() => setImage(null)} />}
+    {file && <TextLightbox filePath={file.path} fileName={file.name} initialLine={file.line} onClose={() => setFile(null)} />}
+    {model && <ModelLightbox source={{ kind: 'local', absPath: model }} onClose={() => setModel(null)} />}
+  </>;
+  return { previews, previewOpen: !!(image || file || model), setImage, setFile, setModel };
+}
+
+export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: string; onPreviewOpenChange?: (open: boolean) => void }) {
+  const ctx = useChatSessionFile();
+  const { previews, previewOpen, setImage, setFile, setModel } = useInlineFilePreviews();
   useEffect(() => {
     onPreviewOpenChange?.(previewOpen);
     return () => onPreviewOpenChange?.(false);
   }, [previewOpen, onPreviewOpenChange]);
   return <>
-    {parts.map((part, index) => part.href ? (
+    {splitQuestionReferences(text).map((part, index) => part.href ? (
       <MarkdownTargetLink
         key={index}
         href={part.href}
@@ -1236,7 +1233,7 @@ function FileReferenceParts({ parts, fromBarePath, onPreviewOpenChange }: {
         remoteMediaOrigin={toRemoteMediaOrigin(ctx.origin, ctx.workingDir)}
         isStreaming={false}
         allowPrivilegedLinks
-        fromBarePath={fromBarePath}
+        fromBarePath
         showFileIcon={false}
         anchorProps={{}}
         setLightboxSrc={setImage}
@@ -1244,9 +1241,28 @@ function FileReferenceParts({ parts, fromBarePath, onPreviewOpenChange }: {
         setModelLightboxPath={setModel}
       >{part.text}</MarkdownTargetLink>
     ) : part.text)}
-    {image && <ImageLightbox src={image} onClose={() => setImage(null)} />}
-    {file && <TextLightbox filePath={file.path} fileName={file.name} initialLine={file.line} onClose={() => setFile(null)} />}
-    {model && <ModelLightbox source={{ kind: 'local', absPath: model }} onClose={() => setModel(null)} />}
+    {previews}
+  </>;
+}
+
+function UnloadedShareMedia({ path }: { path: string }) {
+  const ctx = useChatSessionFile();
+  const { previews, setImage, setFile, setModel } = useInlineFilePreviews();
+  const localKind = localKindFromAbsPath(path, 'text');
+  const open = () => activateResolvedLocalTarget(
+    { kind: 'resolved-local', href: path, absPath: path, localKind }, ctx, setImage, setFile, setModel,
+  );
+  return <>
+    <ResolvedLocalLink
+      resolvedAbsPath={path}
+      localKind={localKind}
+      href={path}
+      onOpen={open}
+      anchorProps={{}}
+      sessionId={ctx.sessionId}
+      showFileIcon={false}
+    >{path}</ResolvedLocalLink>
+    {previews}
   </>;
 }
 

@@ -1,3 +1,4 @@
+import { localMediaUrlPaths, localMediaUrlRevision } from '../../shared/localMediaUrl';
 import { isOutsideWorkingShare, NETWORK_FILE_KEY_PARAM, NETWORK_PREFIX_RE, windowsNetworkShare } from '../../shared/networkPath';
 import { stripTrailingPathSeparators, stripWindowsDriveUriSlash } from '../../shared/pathText';
 import { isWindowsPathLike } from '../../shared/workingDir';
@@ -470,34 +471,28 @@ export function toFileUrl(absPath: string): string {
   return slashes.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
 }
 
-export function toLocalFileUrl(absPath: string, revision?: string): string {
-  const key = windowsNetworkShare(absPath) !== null && onWindows() ? window.electronAPI.networkFileKey : undefined;
-  const target = key ? absPath.replace(/\\/g, '/') : absPath;
-  const url = `xdt-file://local/?path=${encodeURIComponent(target)}${key ? `&${NETWORK_FILE_KEY_PARAM}=${key}` : ''}`;
+function buildLocalFileUrl(absPath: string, revision?: string, key?: string): string {
+  const url = `xdt-file://local/?path=${encodeURIComponent(absPath)}${key ? `&${NETWORK_FILE_KEY_PARAM}=${key}` : ''}`;
   return revision ? `${url}&v=${encodeURIComponent(revision)}` : url;
 }
 
-function localMediaUrlPath(url: string): string | null {
-  if (!/^xdt-(?:file|image|audio|video):\/\//.test(url)) return null;
-  try {
-    const queryPath = new URL(url).searchParams.get('path');
-    if (queryPath) return queryPath;
-  } catch {
-    return null;
-  }
-  const hostless = /^[a-z-]+:\/\/(\/[^?#]*)/.exec(url);
-  return hostless ? safeDecodeURIComponent(hostless[1]) : null;
+export function toLocalFileUrl(absPath: string, revision?: string): string {
+  const key = windowsNetworkShare(absPath) !== null && onWindows() ? window.electronAPI.networkFileKey : undefined;
+  return buildLocalFileUrl(key ? absPath.replace(/\\/g, '/') : absPath, revision, key);
+}
+
+export function toDisplayedFileUrl(absPath: string, workingDir: string): string {
+  return withWorkingShareKey(buildLocalFileUrl(absPath), workingDir);
 }
 
 export function withWorkingShareKey(url: string, workingDir: string): string {
-  const localPath = localMediaUrlPath(url);
-  return localPath === null || isOutsideWorkingShare(localPath, workingDir) ? url : withOpenedShareKey(url);
+  return localMediaUrlPaths(url).some((path) => isOutsideWorkingShare(path, workingDir)) ? url : withOpenedShareKey(url);
 }
 
 export function withOpenedShareKey(url: string): string {
-  const localPath = localMediaUrlPath(url);
-  if (localPath === null || windowsNetworkShare(localPath) === null) return url;
-  const keyed = toLocalFileUrl(localPath, new URL(url).searchParams.get('v') ?? undefined);
+  const [localPath] = localMediaUrlPaths(url);
+  if (!localPath || windowsNetworkShare(localPath) === null) return url;
+  const keyed = toLocalFileUrl(localPath, localMediaUrlRevision(url));
   return keyed.includes(`&${NETWORK_FILE_KEY_PARAM}=`) ? keyed.replace(/^[^:]+/, url.split(':', 1)[0]) : url;
 }
 
@@ -512,26 +507,19 @@ export function unrequestedSharePath(
     : origin?.kind !== 'ssh' && onWindows();
   if (!windowsOwner) return null;
   const isUrl = /^(?!file:)[a-z][a-z0-9+.-]+:/i.test(src);
-  const localPaths = isUrl ? [localMediaUrlPath(src)] : [resolveLocalPath(src, workingDir), src];
   const trustedDir = origin === null ? '' : workingDir;
-  return localPaths.find((path) => path !== null && isOutsideWorkingShare(path, trustedDir)) ?? null;
+  const isOutside = (path: string) => isOutsideWorkingShare(path, trustedDir);
+  if (isUrl) {
+    const paths = localMediaUrlPaths(src);
+    return paths.some(isOutside) ? paths[0] : null;
+  }
+  return [resolveLocalPath(src, workingDir), src, displayedFilePath(src, workingDir)].find(isOutside) ?? null;
 }
 
 export function normalizeXdtFileUrlForRenderer(url: string): string {
   if (!url.startsWith('xdt-file:///')) return url;
-
-  const queryOrHash = url.search(/[?#]/);
-  const rawPath = url.slice('xdt-file://'.length, queryOrHash >= 0 ? queryOrHash : undefined);
-  let absPath = safeDecodeURIComponent(rawPath);
-  absPath = stripWindowsDriveUriSlash(absPath);
-  if (!(absPath.startsWith('/') || WIN_ABS_RE.test(absPath))) return url;
-
-  let revision: string | undefined;
-  if (queryOrHash >= 0 && url[queryOrHash] === '?') {
-    const match = /(?:^|&)v=([^&#]*)/.exec(url.slice(queryOrHash + 1));
-    if (match) revision = safeDecodeURIComponent(match[1]);
-  }
-  return toLocalFileUrl(absPath, revision);
+  const [absPath] = localMediaUrlPaths(url);
+  return absPath ? buildLocalFileUrl(absPath, localMediaUrlRevision(url)) : url;
 }
 
 export function normalizeResolvedPathSegments(absPath: string): string {
@@ -555,6 +543,11 @@ export function normalizeResolvedPathSegments(absPath: string): string {
   return `${prefix}${stack.join(sep)}`;
 }
 
+function displayedFilePath(src: string, workingDir: string): string {
+  const localPath = src.startsWith('file://') ? resolveLocalPath(src, workingDir) : stripWindowsDriveUriSlash(src);
+  return normalizeResolvedPathSegments(resolveLocalPath(localPath, workingDir));
+}
+
 export function normalizeMarkdownImageSrc(
   src: string | undefined,
   workingDir: string,
@@ -575,11 +568,11 @@ export function normalizeMarkdownImageSrc(
   if (hostlessImage || src.startsWith('xdt-file:///')) {
     if (origin === null) return undefined;
     const normalized = normalizeXdtFileUrlForRenderer(src.replace(/^xdt-image:/, 'xdt-file:'));
-    const localPath = new URL(normalized).searchParams.get('path') ?? '';
+    const localPath = localMediaUrlPaths(normalized)[0] ?? '';
     const onWorkingShare = Boolean(windowsNetworkShare(localPath)) && !isOutsideWorkingShare(localPath, workingDir);
     if (hostlessImage && NETWORK_PREFIX_RE.test(localPath) && !onWorkingShare) return undefined;
     if (origin?.kind === 'ssh' && !isSshRewritableMediaUrl(normalized, origin.workdir)) return undefined;
-    return normalized;
+    return withWorkingShareKey(normalized, workingDir);
   }
   if (
     src.startsWith('data:') ||
@@ -600,10 +593,9 @@ export function normalizeMarkdownImageSrc(
     return withWorkingShareKey(normalized, workingDir);
   }
 
-  const localPath = src.startsWith('file://') ? resolveLocalPath(src, workingDir) : stripWindowsDriveUriSlash(src);
-  const resolvedAbs = normalizeResolvedPathSegments(resolveLocalPath(localPath, workingDir));
-  if (origin?.kind === 'ssh' && !isSshRewritableMediaUrl(toLocalFileUrl(resolvedAbs), origin.workdir)) {
+  const displayedUrl = toDisplayedFileUrl(displayedFilePath(src, workingDir), workingDir);
+  if (origin?.kind === 'ssh' && !isSshRewritableMediaUrl(displayedUrl, origin.workdir)) {
     return undefined;
   }
-  return toLocalFileUrl(resolvedAbs);
+  return displayedUrl;
 }

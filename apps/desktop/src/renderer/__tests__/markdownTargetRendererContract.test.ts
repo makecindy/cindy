@@ -103,7 +103,7 @@ describe('Markdown target rendering contract', () => {
     expect(markdownRenderer).toContain('remarkPreserveRawLocalDestinations');
     expect(markdownRenderer).toContain('normalizeMarkdownImageSrc(');
     const normalizeBlock = localPathResolver.match(
-      /export function normalizeMarkdownImageSrc[\s\S]*?return toLocalFileUrl/,
+      /export function normalizeMarkdownImageSrc[\s\S]*?return displayedUrl/,
     );
     expect(normalizeBlock).not.toBeNull();
     expect(normalizeBlock![0]).toContain("src.startsWith('cindy-remote-media://')");

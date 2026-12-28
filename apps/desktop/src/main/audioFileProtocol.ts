@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { getSensitiveMediaBlocklist, isPathAllowedAgainst } from './filePathPolicy';
 import { createLogger } from './logger';
 import { isUnkeyedNetworkFile } from './networkFileKey';
+import { localMediaUrlPaths } from '../shared/localMediaUrl';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 const log = createLogger('audioFileProtocol');
@@ -52,8 +53,8 @@ export function registerAudioFileProtocolHandler(): void {
       const url = new URL(request.url);
       if (url.host !== 'local') return new Response(null, { status: 403 });
 
-      const decodedPath = url.searchParams.get('path');
-      if (!decodedPath) return new Response(null, { status: 400 });
+      const [decodedPath, conflicting] = localMediaUrlPaths(request.url);
+      if (!decodedPath || conflicting) return new Response(null, { status: 400 });
 
       const isAbsolute =
         decodedPath.startsWith('/') || WIN_ABS_RE.test(decodedPath);

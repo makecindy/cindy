@@ -18,7 +18,7 @@ import {
   isFileUrlHostHref,
   normalizeResolvedPathSegments,
   resolveLocalPath,
-  toLocalFileUrl,
+  toDisplayedFileUrl,
   unrequestedSharePath,
   withWorkingShareKey,
 } from '@/lib/localPathResolver';
@@ -325,16 +325,16 @@ export function resolveImageSrcToUrl(
   if (src.startsWith('file://')) {
     if (remoteOrigin && isFileUrlHostHref(src, baseDir || '/')) return null;
     const absPath = normalizeResolvedPathSegments(resolveLocalPath(src, baseDir || '/'));
-    return applyRemoteOriginToLocalMediaUrl(toLocalFileUrl(absPath), remoteOrigin);
+    return applyRemoteOriginToLocalMediaUrl(toDisplayedFileUrl(absPath, baseDir), remoteOrigin);
   }
   const decoded = safeDecodePath(src);
   if (decoded.startsWith('/') || WIN_ABS_RE.test(decoded)) {
     const absPath = normalizeResolvedPathSegments(decoded);
-    return applyRemoteOriginToLocalMediaUrl(toLocalFileUrl(absPath), remoteOrigin);
+    return applyRemoteOriginToLocalMediaUrl(toDisplayedFileUrl(absPath, baseDir), remoteOrigin);
   }
   if (!baseDir) return null;
   const absPath = normalizeResolvedPathSegments(resolveLocalPath(decoded, baseDir));
-  return applyRemoteOriginToLocalMediaUrl(toLocalFileUrl(absPath), remoteOrigin);
+  return applyRemoteOriginToLocalMediaUrl(toDisplayedFileUrl(absPath, baseDir), remoteOrigin);
 }
 
 export const MD_IMAGE_LIGHTBOX_EVENT = 'xdt-open-md-image-lightbox';
