@@ -23,6 +23,7 @@ import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, store
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
+import { beginAppSessionBoundary } from '../../appSessionState.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
 import { BUILTIN_REFRESHABLE_PROVIDER_IDS } from '../../../shared/providerModelRefresh.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -7770,6 +7771,76 @@ describe('receiving-client remote provider disable', () => {
       expect(deps.setProviderDisabled).toHaveBeenCalledExactlyOnceWith('openai', false);
     } finally {
       availabilityPolicyOverride.fn = null;
+    }
+  });
+  it('rejects bypassed enable and reset writes when an app session boundary is pending', async () => {
+    const harness = new IpcHarness();
+    let releaseCatalog!: () => void;
+    let enteredCatalog!: () => void;
+    const catalogEntered = new Promise<void>((resolve) => {
+      enteredCatalog = resolve;
+    });
+    const catalogGate = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const clearProviderDisableOverrides = vi.fn();
+    const deps = makeDeps({
+      listProviders: vi.fn(async () => {
+        enteredCatalog();
+        await catalogGate;
+        return [catalogView('openai', { codex: ['gpt-5'] })];
+      }),
+      clearProviderDisableOverrides,
+    });
+    registerProviderHandlers(harness, deps);
+    availabilityPolicyEntered.mockClear();
+
+    const endIngressBoundary = beginAppSessionBoundary();
+    try {
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId: 'openai', disabled: false }),
+      ).rejects.toThrow(/PRECONDITION_FAILED/);
+      await expect(
+        harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'reset', providerId: 'openai' }),
+      ).rejects.toThrow(/PRECONDITION_FAILED/);
+      expect(availabilityPolicyEntered).not.toHaveBeenCalled();
+      expect(deps.setProviderDisabled).not.toHaveBeenCalled();
+      expect(clearProviderDisableOverrides).not.toHaveBeenCalled();
+      expect(deps.broadcastChanged).not.toHaveBeenCalled();
+    } finally {
+      endIngressBoundary();
+    }
+
+    const blockingDisable = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider',
+      providerId: 'openai',
+      disabled: true,
+    });
+    await catalogEntered;
+    const queuedEnable = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider',
+      providerId: 'openai',
+      disabled: false,
+    });
+    const queuedReset = harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'reset',
+      providerId: 'openai',
+    });
+
+    const endMidQueueBoundary = beginAppSessionBoundary();
+    try {
+      const settled = Promise.all([
+        expect(blockingDisable).rejects.toThrow(/PRECONDITION_FAILED/),
+        expect(queuedEnable).rejects.toThrow(/PRECONDITION_FAILED/),
+        expect(queuedReset).rejects.toThrow(/PRECONDITION_FAILED/),
+      ]);
+      releaseCatalog();
+      await settled;
+      expect(deps.setProviderDisabled).not.toHaveBeenCalled();
+      expect(clearProviderDisableOverrides).not.toHaveBeenCalled();
+      expect(deps.broadcastChanged).not.toHaveBeenCalled();
+    } finally {
+      endMidQueueBoundary();
     }
   });
   it('rejects unknown remote providers but permits clearing a stale stop while offline', async () => {

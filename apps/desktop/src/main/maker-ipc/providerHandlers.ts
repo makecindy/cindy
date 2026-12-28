@@ -22,6 +22,7 @@ import { isProviderConnectionIcon, isProviderConnectionImage } from '@cindy/mode
 import { readProviderConnectionIcons, readProviderPresentation, setProviderConnectionIcon, setProviderPresentation, retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import type { DeploymentDetectionResult } from '../../shared/providerDetection.js';
 import { pruneProviderGroupBindings } from '../provider-group/bindings.desktop.js';
+import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { writeProviderGroup } from '../provider-group/store.js';
 import { detachRemovedProviders } from '../subscription-accounts/placement.js';
 
@@ -1086,8 +1087,10 @@ export function registerProviderHandlers(
         throwIpcError('INTERNAL', 'failed to persist model disable override');
       }
     };
+    const assertManagementScope = captureProviderManagementScope();
     const ownerAtIngress = captureProviderOwnerSession();
     const assertSameOwner = (): void => {
+      assertManagementScope();
       assertProviderMutationOwner(
         ownerAtIngress,
         'active account changed before persisting model disable override',
