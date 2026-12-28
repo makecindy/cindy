@@ -1,11 +1,11 @@
 import type { publishImage } from '../../../desktop/src/main/cindy-media/publishImage.js';
 import { publishImageWith, type PublishImagePorts } from '../../../desktop/src/main/cindy-media/publishImageCore.js';
+import { isSensitiveFile } from './deviceFileBrowserCore.js';
 
 type PublishImage = typeof publishImage;
 
 export interface HostImageImportPorts extends PublishImagePorts {
   isGuestTurn(sessionId: string): boolean;
-  isSensitivePath(file: string): Promise<boolean>;
   captureWriter(): () => void;
 }
 
@@ -32,7 +32,7 @@ export function createHostImageImport(ports: HostImageImportPorts): PublishImage
     };
     return publishImageWith({
       ...ports,
-      refuseSource: async file => await ports.isSensitivePath(file) ? SENSITIVE_REFUSED : null,
+      refuseSource: async file => await isSensitiveFile(file) ? SENSITIVE_REFUSED : null,
     }, sourcePath, context, {
       isCurrent: () => writable() && deps.isCurrent(),
       authorize: async file => {

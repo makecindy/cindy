@@ -59,8 +59,6 @@ import { callCindyMedia, readMediaInvocationBinding } from '../../../desktop/src
 import { hostEnterpriseMedia } from '../agent/byok-media.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
 import { createHostEnterpriseMediaGate } from '../agent/wave4/hostEnterpriseMediaCore.js';
-import { sensitivePaths } from '../agent/deviceFileBrowserCore.js';
-import { isInsideProfilePath } from '../agent/deviceProfileBoundary.js';
 import { createHostImageImport } from '../agent/mediaImportCore.js';
 import { unsupportedHostMediaNote, unsupportedHostMediaSource } from '../assembly/provider-media.js';
 import { createMediaDownloadContextWith } from '../../../desktop/src/main/cindy-media/mediaDownloadApprovalCore.js';
@@ -328,7 +326,6 @@ export function createHostPluginGateway(options: GatewayOptions) {
       captureMediaRefCompensationScope: hostMediaJournal.captureMediaRefCompensationScope,
       isGuestTurn: isSharedGuestTurnActive,
       captureWriter: () => captureMediaWriter(assertWritable),
-      isSensitivePath: async file => (await sensitivePaths()).some(entry => isInsideProfilePath(entry, file)),
     }),
     ...(runtime.evaluation ? {
       callEvaluate: runtime.evaluation.callEvaluate,

@@ -16,8 +16,8 @@ import { getSessionFsSnapshot } from '../../../desktop/src/main/localDb/sessionF
 import { createReservedMediaResolver, RESERVED_VIDEO_MIME_BY_EXT, reservedVideoHosts } from '../../../desktop/src/main/reservedMediaUrlCore.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { hostBlobStore } from '../media-store.js';
-import { sensitivePaths } from './deviceFileBrowserCore.js';
-import { isInsideProfilePath as inside, isProfileWorkspaceDir, OWN_SHARE, placeInProfile, relativePartsBelowProfile, resolveKnownProfileDirs,
+import { isSensitiveFile } from './deviceFileBrowserCore.js';
+import { isInsideProfilePath as inside, isProfileWorkspaceDir, placeInProfile, relativePartsBelowProfile, resolveKnownProfileDirs,
   storedAncestors } from './deviceProfileBoundary.js';
 
 export const DEVICE_MEDIA_NOTES = {
@@ -124,7 +124,7 @@ async function hiddenFrom(hidden: string[]) {
 }
 
 async function assertLocalMediaPath(file: string, requested: string) {
-  if (OWN_SHARE?.test(file) || (await sensitivePaths()).some(entry => inside(entry, file))) refuse();
+  if (await isSensitiveFile(file)) refuse();
   const [blobs, cache, profiles] = await Promise.all([real(hostBlobStore.getBlobsRoot()), real(images.getCacheRoot()), resolveKnownProfileDirs()]);
   if (below(blobs, file)) {
     const { absPath } = await resolveBlob(`cindy-media://blobs/${path.basename(file)}`);

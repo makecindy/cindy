@@ -11,9 +11,12 @@ import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { configureHostOwner } from './claude-auth.mjs';
-import { isInsideProfilePath } from './deviceProfileBoundary.js';
 import { captureHostMediaWriter } from './media-invocation-runtime.js';
 import { createHostImageImport } from './mediaImportCore.js';
+
+const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-media-import-home-')));
+process.env.HOME = process.env.USERPROFILE = home;
+process.once('exit', () => { fs.rmSync(home, { recursive: true, force: true }); });
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
@@ -21,8 +24,9 @@ async function fixture(t: TestContext) {
   const cleanup = lifoCleanup(t);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-media-import-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const [profile, work, outside, secrets] = ['profile', 'work', 'outside', 'secrets'].map(name => {
-    const dir = path.join(root, name);
+  const ssh = path.join(home, '.ssh'), notes = path.join(home, 'notes');
+  t.after(() => { for (const dir of [ssh, notes]) fs.rmSync(dir, { recursive: true, force: true }); });
+  const [profile, work, outside] = [path.join(root, 'profile'), path.join(root, 'work'), path.join(root, 'outside'), ssh, notes].map(dir => {
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, 'shot.png'), PNG);
     return dir;
@@ -47,9 +51,8 @@ async function fixture(t: TestContext) {
       if (state.held) throw Object.assign(new Error('fixture profile is held'), { code: 'PROFILE_HELD' });
     }),
     isGuestTurn: () => state.guest,
-    isSensitivePath: async file => isInsideProfilePath(secrets, file),
   });
-  const run = (file: string) => publish(file, { sessionId: 'task', workingDir: work }, {
+  const run = (file: string, workingDir = work) => publish(file, { sessionId: 'task', workingDir }, {
     isCurrent: () => state.live,
     authorize: async file => {
       state.asked.push(file);
@@ -57,7 +60,18 @@ async function fixture(t: TestContext) {
     },
   });
   const refs = () => db.prepare('SELECT ref_id FROM media_refs').all().length;
-  return { state, run, refs, inside: 'shot.png', outside: path.join(outside, 'shot.png'), secret: path.join(secrets, 'shot.png'), work };
+  return { state, run, refs, inside: 'shot.png', outside: path.join(outside, 'shot.png'), work, ssh, notes };
+}
+
+async function refusedAsSensitive(f: Awaited<ReturnType<typeof fixture>>, attempts: [file: string, workingDir?: string][]) {
+  const before = f.refs();
+  for (const attempt of attempts) {
+    const refused = await f.run(...attempt);
+    assert.equal(refused.errorCode, 'PERMISSION_DENIED', attempt.join(' in '));
+    assert.match(String(refused.message), /登录或系统资料/);
+  }
+  assert.deepEqual(f.state.asked, []);
+  assert.equal(f.refs(), before);
 }
 
 test('the owner imports from the working directory without a prompt and from elsewhere after approval', async t => {
@@ -114,9 +128,17 @@ test('nothing is imported while the desktop app holds the profile, or when it he
 
 test('sign-in and system locations are refused before anyone is asked', async t => {
   const f = await fixture(t);
-  const refused = await f.run(f.secret);
-  assert.equal(refused.errorCode, 'PERMISSION_DENIED');
-  assert.match(String(refused.message), /登录或系统资料/);
-  assert.deepEqual(f.state.asked, []);
-  assert.equal(f.refs(), 0);
+  fs.symlinkSync(f.ssh, path.join(f.work, 'keys'), 'junction');
+  await refusedAsSensitive(f, [[path.join(f.ssh, 'shot.png')], ['keys/shot.png'], ['shot.png', f.ssh], ['.ssh/shot.png', home]]);
+});
+
+test('a sign-in folder that was moved away behind a link stays closed at its new place', async t => {
+  const f = await fixture(t);
+  const moved = path.join(f.notes, 'moved');
+  assert.equal((await f.run('shot.png', f.notes)).ok, true);
+  fs.renameSync(f.ssh, moved);
+  fs.symlinkSync(moved, f.ssh, 'junction');
+  await refusedAsSensitive(f, [[path.join(moved, 'shot.png')], [path.join(f.ssh, 'shot.png')], ['moved/shot.png', f.notes], ['shot.png', moved]]);
+  assert.equal((await f.run('shot.png', f.notes)).ok, true);
+  assert.equal(f.refs(), 1);
 });
