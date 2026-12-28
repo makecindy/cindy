@@ -292,7 +292,7 @@ const MAIL_FIT_INITIAL_HEIGHT = 160;
 const MAIL_PREVIEW_CSP = "default-src 'none'; script-src 'none'; img-src data: cindy-media:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
 const makeStyles = (c: ThemeColors) => StyleSheet.create({
   validationError: {
-    color: c.statusError,
+    color: c.errorText,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
     marginTop: spacing.xs,
