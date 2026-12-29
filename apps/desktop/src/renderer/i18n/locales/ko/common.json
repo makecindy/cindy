@@ -17592,7 +17592,7 @@
         "remoteOffline": "{{device}}이(가) 오프라인입니다. 온라인 상태에서 다시 시도하세요.",
         "remoteControlOff": "{{device}}에서 원격 제어가 꺼져 있습니다.",
         "remoteMainTaskUnavailable": "대상 동반자의 기본 작업을 사용할 수 없습니다. {{device}}에서 {{target}}을 열고 다시 시도하세요.",
-        "remoteModelUnavailable": "{{device}}에서 사용 가능한 기본 모델을 설정한 뒤 다시 시도하세요.",
+        "remoteModelUnavailable": "‘{{device}}’에서 ‘제공자 → 스마트 라우팅 → 동반자 모델’을 여세요. 사용 가능한 기본 모델을 선택한 뒤 동반자 복사를 다시 시도하세요.",
         "cindyBlocked": "기본 Cindy 정체성은 다른 컴퓨터로 복사할 수 없습니다.",
         "failed": "“{{name}}” 설정을 {{device}}(으)로 복사하지 못했습니다. 다시 시도하세요.",
         "partialRemoteCreate": "「{{device}}」에 「{{createdName}}」을(를) 만들었지만 설정 적용에 실패했습니다. 아래에서 확인한 뒤 업데이트를 다시 시도하세요."

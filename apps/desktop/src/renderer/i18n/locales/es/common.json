@@ -17897,7 +17897,7 @@
         "remoteOffline": "{{device}} está sin conexión. Conéctalo e inténtalo de nuevo.",
         "remoteControlOff": "{{device}} no permite el control remoto.",
         "remoteMainTaskUnavailable": "La tarea principal del amigo de destino no está disponible. Abre {{target}} en {{device}} y vuelve a intentarlo.",
-        "remoteModelUnavailable": "Configura un modelo predeterminado disponible en {{device}} y vuelve a intentarlo.",
+        "remoteModelUnavailable": "En «{{device}}», abre Proveedores → Enrutamiento inteligente → Modelos de los amigos. Elige un modelo predeterminado disponible y vuelve a intentar copiar al amigo.",
         "cindyBlocked": "La identidad predeterminada de Cindy no se puede copiar a otros equipos.",
         "failed": "No se pudo copiar la configuración de «{{name}}» a {{device}}.",
         "partialRemoteCreate": "Se creó «{{createdName}}» en «{{device}}», pero falló la aplicación de su configuración. Confirma abajo para reintentar la actualización."
