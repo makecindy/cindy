@@ -133,6 +133,19 @@ function wakeRevoked(call: Call): boolean {
   return call.pendingWakeAuthorization?.() === false;
 }
 
+function stopRealtime(call: Call): void {
+  call.cancelRealtimeReconnect?.();
+  call.cancelRealtimeReconnect = undefined;
+  call.realtimeReconnecting = false;
+  call.reconnectAudio = undefined;
+  call.realtimeWakePromise = undefined;
+  const { pendingRealtime, realtime } = call;
+  call.pendingRealtime = undefined;
+  call.realtime = undefined;
+  pendingRealtime?.stop();
+  realtime?.stop();
+}
+
 function revokedWakeError() {
   return createIpcError('VOICE_WAKE_REVOKED', 'The wake word trigger is no longer active.');
 }
@@ -756,7 +769,7 @@ export class VoiceConversationService {
         next = this.createRealtimeSession(call, selection, reference, assertCurrent);
         call.pendingRealtime = next;
         await next.start();
-        if (call.pendingRealtime === next) call.pendingRealtime = undefined;
+        if (call.pendingRealtime !== next) return;
         if (call.sleeping || wakeRevoked(call)) {
           next.stop();
           call.realtimeStandby = true;
@@ -793,8 +806,8 @@ export class VoiceConversationService {
         }
         call.dialogue?.requestChatSync?.();
       } catch {
+        if (call.pendingRealtime !== next) return;
         next?.stop();
-        if (call.pendingRealtime === next) call.pendingRealtime = undefined;
         if (call.sleeping || wakeRevoked(call)) {
           call.realtimeStandby = true;
           return;
@@ -824,6 +837,7 @@ export class VoiceConversationService {
           this.deps.log?.warn('realtime standby resume failed, falling back to reconnect', {
             callId: call.id,
           });
+          call.pendingRealtime = undefined;
           await this.reconnectRealtime(call, selection, assertCurrent, {
             reason: 'standby_resume_failed',
             recoverable: true,
@@ -838,6 +852,8 @@ export class VoiceConversationService {
             event: { type: 'error', text: '' },
           });
         }
+      } finally {
+        if (call.pendingRealtime === next) call.pendingRealtime = undefined;
       }
     })().finally(() => {
       if (call.realtimeWakePromise === wake) call.realtimeWakePromise = undefined;
@@ -878,6 +894,7 @@ export class VoiceConversationService {
     });
 
     const canReconnect = (): boolean => {
+      if (!call.realtimeReconnecting) return false;
       const standby = call.sleeping || wakeRevoked(call);
       if (!standby && this.isRealtimeStillOwned(call, selection)) return true;
       call.realtimeReconnecting = false;
@@ -942,7 +959,7 @@ export class VoiceConversationService {
         next = this.createRealtimeSession(call, selection, reference, assertCurrent);
         call.pendingRealtime = next;
         await next.start();
-        if (call.pendingRealtime === next) call.pendingRealtime = undefined;
+        if (call.pendingRealtime !== next) return;
         if (!canReconnect()) {
           next.stop();
           return;
@@ -1046,13 +1063,9 @@ export class VoiceConversationService {
         call.dialogue?.requestChatSync?.();
         return;
       } catch {
+        if (call.pendingRealtime !== next) return;
         next?.stop();
-        if (call.pendingRealtime === next) call.pendingRealtime = undefined;
-        if (call.sleeping || wakeRevoked(call)) {
-          call.realtimeReconnecting = false;
-          call.realtimeStandby = true;
-          return;
-        }
+        if (!canReconnect()) return;
         const failure = next?.getLastDisconnect() ?? null;
         if (failure && !failure.recoverable) {
           call.realtimeReconnecting = false;
@@ -1094,6 +1107,8 @@ export class VoiceConversationService {
             ? { recentServerEvents: failure.recentServerEvents }
             : {}),
         });
+      } finally {
+        if (call.pendingRealtime === next) call.pendingRealtime = undefined;
       }
     }
 
@@ -1712,17 +1727,8 @@ export class VoiceConversationService {
     this.cancelExitJudgment(call);
     call.speechMuted = false;
     call.realtimeMuted = false;
-    call.cancelRealtimeReconnect?.();
-    call.cancelRealtimeReconnect = undefined;
-    call.realtimeReconnecting = false;
-    call.reconnectAudio = undefined;
     if (call.selection.mode === 'realtime') {
-      const session = call.realtime;
-      const pending = call.pendingRealtime;
-      call.realtime = undefined;
-      call.pendingRealtime = undefined;
-      pending?.stop();
-      session?.stop();
+      stopRealtime(call);
       call.realtimeStandby = true;
       await this.stopRealtimeSubtitleSidecar(call);
     } else {
@@ -2044,20 +2050,16 @@ export class VoiceConversationService {
     this.call = null;
     call.inputGeneration += 1;
     call.replyObservation?.release();
-    call.cancelRealtimeReconnect?.();
+    stopRealtime(call);
     this.clearSubtitleRestartTimer(call);
-    call.realtimeReconnecting = false;
     call.realtimeStandby = false;
     call.sleeping = false;
     call.pendingWakeAuthorization = undefined;
     call.suspendedForDictation = false;
     call.pendingRealtimeResults = undefined;
-    call.reconnectAudio = undefined;
     this.deps.log?.info('call ended', { callId: call.id });
     this.deps.emit(call.sender, { callId: call.id, event: { type: 'ended' } });
     call.speech?.cancel();
-    call.pendingRealtime?.stop();
-    call.realtime?.stop();
     const dialogueClosed = call.dialogue?.end();
     try {
       await Promise.allSettled([

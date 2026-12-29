@@ -247,6 +247,58 @@ it.each(['ready', 'failed'])(
   },
 );
 
+it.each(['reconnect', 'standby'] as const)(
+  'retires a pending %s before a new wake even if the old guide finishes late',
+  async (source) => {
+    const { deps, server, selection, emitTaskResult, received } = await fixture('openai-realtime');
+    const guide = Promise.withResolvers<undefined>();
+    const realtimeGuide = vi.fn(async () => undefined);
+    const service = new VoiceConversationService({
+      ...deps,
+      realtimeGuide,
+      realtimeReconnectDelaysMs: [0, 0],
+    });
+    cleanups.unshift(() => service.end(1));
+    const { callId } = selection;
+    await service.start(1, { ...selection, providerId: 'xd', agent: undefined });
+    realtimeGuide.mockReturnValueOnce(guide.promise);
+    if (source === 'standby') await service.setInputMuted(1, callId, true);
+    for (const socket of server.clients) socket.close(1011);
+    if (source === 'standby') {
+      await vi.waitFor(() =>
+        expect(deps.log.info).toHaveBeenCalledWith('realtime muted standby entered', expect.anything()),
+      );
+      emitTaskResult('task', 'standby-result');
+    }
+    await vi.waitFor(() => expect(realtimeGuide).toHaveBeenCalledTimes(2));
+    await service.setCallSleeping(1, callId, true);
+    deps.emit.mockClear();
+    const fresh = Promise.withResolvers<undefined>();
+    if (source === 'standby') realtimeGuide.mockReturnValueOnce(fresh.promise);
+    const waking = service.setCallSleeping(1, callId, false);
+    await vi.waitFor(() => expect(realtimeGuide).toHaveBeenCalledTimes(3));
+    if (source === 'reconnect') {
+      await waking;
+      guide.reject(new Error('obsolete guide'));
+      await new Promise((resolve) => setImmediate(resolve));
+    } else {
+      guide.resolve(undefined);
+      await new Promise((resolve) => setImmediate(resolve));
+      fresh.resolve(undefined);
+      await waking;
+      await vi.waitFor(() =>
+        expect(received.filter((event) => event.item?.content?.[0]?.text?.includes('standby-result')))
+          .toHaveLength(1),
+      );
+    }
+    expect(realtimeGuide).toHaveBeenCalledTimes(3);
+    expect(deps.emit.mock.calls.map(([, update]) => update.event.type)).toEqual(['realtime-model']);
+    expect(server.clients.size).toBe(1);
+    await service.end(1, callId);
+    await vi.waitFor(() => expect(server.clients.size).toBe(0));
+  },
+);
+
 it('forgets the hotword authorization after a successful wake so normal reconnects still work', async () => {
   const f = await fixture('openai-realtime');
   const service = new VoiceConversationService({ ...f.deps, realtimeReconnectDelaysMs: [0] });
