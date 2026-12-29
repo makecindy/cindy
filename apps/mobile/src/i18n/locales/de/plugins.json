@@ -195,6 +195,8 @@
   "mailAttaching": "Anhang wird hinzugefügt…",
   "mailAttachFailed": "Der Anhang konnte nicht hinzugefügt werden. Prüfe deine Verbindung und versuche es erneut.",
   "mailAttachTooLarge": "Jeder E-Mail-Anhang darf höchstens 16 MB groß sein.",
+  "mailBodyTooLong": "Die Nachricht überschreitet das Längenlimit. Kürze sie vor dem Senden.",
+  "mailBodyInvalidCharacter": "Die Nachricht enthält nicht unterstützte Steuerzeichen. Entferne sie vor dem Senden.",
   "mailRemoveAttachment": "{{name}} entfernen",
   "management": {
     "checkResult": "Ergebnis prüfen",

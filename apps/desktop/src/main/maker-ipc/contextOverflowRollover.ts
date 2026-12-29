@@ -1001,6 +1001,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
         sessionId,
         targetContextWindow: await rebuildWindow(sessionId, sessionRow, undefined, live?.getUsageSnapshot?.().contextWindow),
         nextInputChars: oversized ? CODEX_HISTORY_CONTINUE_MESSAGE.length : extractPlainText(sourceText).length,
+        allowLocalWriteReceipts: sessionRow.source === 'desktop' && !sessionRow.agentDeviceId
+          && !plan.skipGenericReplay && !sharedTaskReplayAuthor(plan) && !readMessageSourceDevice(plan.sourceUserAgentMeta),
         reason: oversized ? 'native-session-recovery' : 'context-overflow',
         companion: isBotChatContext(sessionRow),
         ...(await companionRecall(sessionId, isBotChatContext(sessionRow))),

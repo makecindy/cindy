@@ -1,5 +1,6 @@
 import { DeviceLinkError } from '@cindy/device-link';
 import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import type { SharedCommandHandoff } from '../remote-agent/controller/sharedBackgroundHandoff.js';
 import { remoteAgentLinkError, remoteAgentLinkGuidanceCode } from '../remote-agent/controller/runClient.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { readKnownOrcaSessionRole } from './orcaMcpHydrationCache.js';
@@ -137,7 +138,10 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
-import { resolveSharedTaskGuestTurnPermissionPolicy } from '../policy/executionPolicyBridgeCore.js';
+import {
+  resolveExecutionActorFromTurnContext,
+  resolveSharedTaskGuestTurnPermissionPolicy,
+} from '../policy/executionPolicyBridgeCore.js';
 import {
   canAttachSharedGuestMemoryPolicy,
   withBlockedSharedGuestMemory,
@@ -382,6 +386,7 @@ export interface MakerSendTransactionLog {
 }
 
 export interface CapturedSharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   signal: AbortSignal;
   ownerSignal?: AbortSignal;
   isCurrent(): boolean;
@@ -635,6 +640,7 @@ type ResolveSessionResult =
   | { kind: 'failure'; result: DesktopMakerSendResult; missingAcpGeneration?: number };
 
 export interface SharedReconnectRecovery {
+  commands?: SharedCommandHandoff;
   error: unknown;
   clientId: string;
   shareDeviceId: string;
@@ -2059,12 +2065,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
+      const retryHandoffClientId = requestedSendOpts.persistUserMessage?.handoffRetryClientId
+        ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId;
       const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
-        ? (await deps.peekPendingHandoff?.(
-            sessionId,
-            requestedSendOpts.persistUserMessage?.handoffRetryClientId
-              ?? requestedSendOpts.persistUserMessage?.automaticReplaySourceClientId ?? requestedSendOpts.retryUserClientId,
-          )) ?? null
+        ? (await deps.peekPendingHandoff?.(sessionId, retryHandoffClientId)) ?? null
         : null;
       const pendingHandoff = retryHandoff?.full && fullPendingHandoff?.endsWith(retryHandoff.full)
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
@@ -2654,8 +2658,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const vendorInput = rosterNote
           ? prependNoteToWireUserMessage(outgoing as HandoffWireMessage, rosterNote.note)
           : outgoing;
-        const send = () => withInputPolicy(questionOptions => sess.send(vendorInput as never, {
+        const send = () => withInputPolicy(questionOptions => {
+          const resolvedOriginKind = (so.origin ?? so[TELEGRAM_QUESTION_ORIGIN] ?? persistUserMessage?.origin)?.kind;
+          const executionActor = resolveExecutionActorFromTurnContext({
+            sessionId,
+            sharedTaskGuest: Boolean(sharedTaskAuthor),
+            peerInboxGuest: Boolean(so.peerInbox),
+            feishuGuest: Boolean(so.feishuGuestScope),
+            channelGuest: so.channelGuestInput === true,
+            turnPolicyRequesterAuthority: questionOptions?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority,
+            originKind: typeof resolvedOriginKind === 'string' ? resolvedOriginKind : undefined,
+            autoResume: persistUserMessage?.autoResume === true,
+            sourcePlugin: Boolean(persistUserMessage?.sourcePlugin),
+            forwardedRequest: Boolean(persistUserMessage?.[FORWARDED_REQUEST_RECEIPT]),
+            fromMobileClient: so.fromMobileClient === true,
+          });
+          return sess.send(vendorInput as never, {
           ...questionOptions,
+          executionActor,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
           ...(assertAppCurrent || deps.assertQuotaContinuation
@@ -2918,7 +2938,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             providerDispatchRejected = true;
             deps.onProviderDispatchRejected?.(sessionId, message);
           },
-        }));
+        });
+        });
         setSendToSessionLockStage(sessionId, 'send-to-provider');
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence, reconnectInput?.liveQuotaOnly) : send());
@@ -3174,6 +3195,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                       error: err, clientId: persistUserMessage.clientId, shareDeviceId,
                       signal,
                       runtimeContext, offer, assertCurrent,
+                      commands: reconnect.commands,
                       ...(liveQuota ? { liveQuotaNativeId } : {}),
                       ...(reopenOffer ? { reopenQuotaNativeId, assertQuotaReopenOffer: reopenOffer.assertBeforeOpen } : {}),
                       ...(guardReplacement ? { undispatchedClientIds: persistedBatchRows } : {}),

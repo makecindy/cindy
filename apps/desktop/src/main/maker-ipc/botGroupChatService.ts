@@ -96,6 +96,7 @@ export interface BotGroupLaneTerminal {
   outcome: 'done' | 'error';
   resultText: string;
   resultMessageClientId?: string | null;
+  interrupted?: boolean;
   failureCode?: BotGroupRuntimeFailureCode;
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   capabilityNotice?: import('../../shared/botGroupChat.js').BotGroupCapabilityNoticeCode;
@@ -255,6 +256,7 @@ type TurnOutcome =
   | { kind: 'reply'; text: string }
   | { kind: 'silent' }
   | { kind: 'failed'; notice: BotGroupNoticeCode; failureCode?: BotGroupRuntimeFailureCode }
+  | { kind: 'interrupted' }
   | { kind: 'cancelled' };
 
 function unavailableLaneOutcome(errorCode: string, message: string): Extract<TurnOutcome, { kind: 'failed' }> {
@@ -1238,6 +1240,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       } else if (outcome.kind === 'failed') {
         round.dropped.add(botId);
         await postNotice(input.groupId, member, outcome.notice, input.scope, outcome.failureCode);
+      } else if (outcome.kind === 'interrupted') {
+        round.dropped.add(botId);
       }
       emit(input.groupId, 'round', input.scope);
       return spoke;
@@ -1657,6 +1661,7 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         });
         if (!live() || outcome.kind === 'cancelled') return;
         if (outcome.kind === 'failed') return await settle({ kind: 'failed', notice: outcome.notice, failureCode: outcome.failureCode });
+        if (outcome.kind === 'interrupted') return await settle({ kind: 'failed', notice: 'member-failed' });
         text = outcome.kind === 'reply' ? outcome.text : '';
         if (active.notes.length === 0) {
           files = deps.workDir ? await deps.workDir.changedFiles(workDir, before).catch(() => []) : [];
@@ -1860,6 +1865,10 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       if (terminal.undispatched) await deps.abortLane(terminal.sessionId).catch(() => undefined);
       if (terminal.workdirUnavailable) return deliver({ kind: 'failed', notice: 'workdir-unavailable' });
       return deliver({ kind: 'failed', notice: 'member-failed', failureCode: terminal.failureCode ?? 'RUNTIME_ERROR' });
+    }
+    if (terminal.interrupted) {
+      interruptedLanes.add(terminal.sessionId);
+      return deliver({ kind: 'interrupted' });
     }
     let text = terminal.resultText;
     if (!text.trim() && terminal.resultMessageClientId) {

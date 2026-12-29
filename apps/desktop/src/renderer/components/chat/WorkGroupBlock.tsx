@@ -863,6 +863,32 @@ function WorkOverviewLine({ total, onBrush, onOpenFailure }: {
   );
 }
 
+export const WorkFoldImagesMounted = createContext(true);
+
+function WorkFoldImages({ images }: { images: ProcessMediaRef[] }) {
+  const mounted = useContext(WorkFoldImagesMounted);
+  const { sessionId } = useChatSessionFile();
+  const tileHeight = userImageTileHeight(images.length);
+  return (
+    <div className="mt-2 flex min-w-0 flex-col" data-work-fold-images="" style={{ height: tileHeight }}>
+      {mounted && (
+        <UserImageStrip tileHeight={tileHeight} align="start">
+          {images.map((image, index) => (
+            <ChatImageView
+              key={image.url}
+              src={image.url}
+              filename={`image-${index + 1}`}
+              variant="user-attached"
+              tileHeight={tileHeight}
+              sessionId={sessionId}
+            />
+          ))}
+        </UserImageStrip>
+      )}
+    </div>
+  );
+}
+
 function ActivityWorkGroupBlock({
   pluginUi,
   compact = false,
@@ -882,7 +908,6 @@ function ActivityWorkGroupBlock({
   highlightClientId,
 }: WorkGroupBlockProps) {
   const { t } = useTranslation();
-  const { sessionId } = useChatSessionFile();
   const { expanded: rememberedExpanded, setExpanded } = useExpandedBlockMemory(blockId);
   const [phaseReveal, setPhaseReveal] = useState<{ key: string; requestKey: string }>();
   const [appliedReveal, setAppliedReveal] = useState<{ requestKey?: string; phaseKey?: string; collapseKey?: string }>({});
@@ -1181,22 +1206,7 @@ function ActivityWorkGroupBlock({
           </div>
         )}
 
-        {foldImages.length > 0 && (
-          <div className="mt-2 flex min-w-0 flex-col" data-work-fold-images="">
-            <UserImageStrip tileHeight={userImageTileHeight(foldImages.length)} align="start">
-              {foldImages.map((image, index) => (
-                <ChatImageView
-                  key={image.url}
-                  src={image.url}
-                  filename={`image-${index + 1}`}
-                  variant="user-attached"
-                  tileHeight={userImageTileHeight(foldImages.length)}
-                  sessionId={sessionId}
-                />
-              ))}
-            </UserImageStrip>
-          </div>
-        )}
+        {foldImages.length > 0 && <WorkFoldImages images={foldImages} />}
 
         <Collapse key={collapseKey} open={effectiveExpanded}>
           <div

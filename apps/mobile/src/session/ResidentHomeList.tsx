@@ -39,13 +39,14 @@ export function useSlidingSidebarColumn() {
 }
 
 type Frame = { left: number; top: number; width: number; height: number };
-type Entry = { owner: string; frame: Frame; children: ReactNode };
+type Entry = { owner: string; frame: Frame; children: ReactNode; yielding: boolean };
 const Context = createContext<{
   persistent: boolean;
   columnLeft: number;
   mounted: { current: boolean };
   publish(entry: Entry): void;
   unpublish(owner: string): void;
+  endYield(owner: string): void;
   host: React.RefObject<ViewInstance | null>;
 } | null>(null);
 
@@ -214,7 +215,10 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   const unpublish = useCallback((owner: string) => {
     setEntry(current => current?.owner === owner ? null : current);
   }, []);
-  const context = useMemo(() => ({ persistent, columnLeft: collapsedEdge, mounted, publish, unpublish, host }), [persistent, collapsedEdge, publish, unpublish]);
+  const endYield = useCallback((owner: string) => {
+    setEntry(current => current?.owner === owner && current.yielding ? { ...current, yielding: false } : current);
+  }, []);
+  const context = useMemo(() => ({ persistent, columnLeft: collapsedEdge, mounted, publish, unpublish, endYield, host }), [persistent, collapsedEdge, publish, unpublish, endYield]);
   const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: commitSidebarWidth }), [sidebarWidth, commitSidebarWidth]);
   useLayoutEffect(() => {
     mounted.current = !!entry;
@@ -272,7 +276,7 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     dismissed: sidebarShut,
   } : null, [persistent, tracked, expandedLayout.sidebarWidth, settledShut, sidebarShut, columnLive]);
   const homeListHost = entry ? <AnimationVisibilityProvider visible={live}>
-    <RemoteSessionStoreSubscriptionGate enabled={live}>{entry.children}</RemoteSessionStoreSubscriptionGate>
+    <RemoteSessionStoreSubscriptionGate enabled={live && !entry.yielding}>{entry.children}</RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider> : null;
   return <SidebarToggleContext.Provider value={detailRoute && canCollapseSidebar ? sidebarToggle : undefined}>
     <SidebarCollapsedIntentContext.Provider value={sidebarShut}><SidebarColumnContext.Provider value={column}>
@@ -301,15 +305,16 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   </SidebarWidthContext.Provider></SidebarColumnContext.Provider></SidebarCollapsedIntentContext.Provider></SidebarToggleContext.Provider>;
 }
 
-export function ResidentHomeList({ children, focused, top, left, right, column = false }: {
-  children: ReactNode; focused: boolean; top: number; left: number; right: number; column?: boolean;
+export function ResidentHomeList({ children, focused, top, left, right, column = false, yielding = false }: {
+  children: ReactNode; focused: boolean; top: number; left: number; right: number; column?: boolean; yielding?: boolean;
 }) {
   const context = useContext(Context);
   const unpublish = context?.unpublish;
+  const endYield = context?.endYield;
   const owner = useId();
   const anchor = useRef<ViewInstance>(null);
-  const latest = useRef({ children, focused });
-  latest.current = { children, focused };
+  const latest = useRef({ children, focused, yielding });
+  latest.current = { children, focused, yielding };
   const measureRevision = useRef(0);
   const measure = useCallback(() => {
     const revision = ++measureRevision.current;
@@ -317,14 +322,17 @@ export function ResidentHomeList({ children, focused, top, left, right, column =
     anchor.current?.measureInWindow((x, y, width, height) => {
       context.host.current?.measureInWindow((hostX, hostY) => {
         if (revision !== measureRevision.current || !latest.current.focused || width <= 0 || height <= 0) return;
-        context.publish({ owner, frame: { left: column ? context.columnLeft : x - hostX, top: y - hostY, width, height }, children: latest.current.children });
+        context.publish({ owner, frame: { left: column ? context.columnLeft : x - hostX, top: y - hostY, width, height }, children: latest.current.children, yielding: latest.current.yielding });
       });
     });
   }, [context, owner, column]);
   useLayoutEffect(() => {
     measure();
     return () => { ++measureRevision.current; };
-  }, [measure, children, focused, top, left, right]);
+  }, [measure, children, focused, top, left, right, yielding]);
+  useLayoutEffect(() => {
+    if (yielding) return () => { endYield?.(owner); };
+  }, [yielding, endYield, owner]);
   useLayoutEffect(() => {
     if (Platform.OS === 'ios') return () => { unpublish?.(owner); };
   }, [unpublish, owner]);
