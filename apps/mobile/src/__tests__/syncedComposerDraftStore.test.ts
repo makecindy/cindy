@@ -2,8 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
+  clearSyncedComposerDrafts,
   hasSyncedComposerDraft,
+  hasSyncedComposerDraftSync,
   readSyncedComposerDraft,
+  readSyncedComposerDraftSync,
   resetSyncedComposerDraftStoreForTest,
   writeSyncedComposerDraft,
 } from '@/session/syncedComposerDraftStore';
@@ -14,6 +17,10 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     getItem: vi.fn(async (key: string) => disk.get(key) ?? null),
     setItem: vi.fn(async (key: string, value: string) => { disk.set(key, value); }),
     removeItem: vi.fn(async (key: string) => { disk.delete(key); }),
+    getAllKeys: vi.fn(async () => [...disk.keys()]),
+    multiRemove: vi.fn(async (keys: readonly string[]) => {
+      for (const key of keys) disk.delete(key);
+    }),
   },
 }));
 
@@ -32,6 +39,13 @@ describe('synced draft presence after a cold load', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     disk.clear();
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => disk.get(key) ?? null);
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => { disk.set(key, value); });
+    vi.mocked(AsyncStorage.removeItem).mockImplementation(async (key: string) => { disk.delete(key); });
+    vi.mocked(AsyncStorage.getAllKeys).mockImplementation(async () => [...disk.keys()]);
+    vi.mocked(AsyncStorage.multiRemove).mockImplementation(async (keys: readonly string[]) => {
+      for (const key of keys) disk.delete(key);
+    });
     setMobileAuthOwner('first');
   });
 
@@ -143,5 +157,152 @@ describe('synced draft presence after a cold load', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(await pending).toBeUndefined();
     expect(await readSyncedComposerDraft('phone', 'target')).toBeUndefined();
+  });
+
+  it('clears persisted drafts and indexes across accounts without removing unrelated keys', async () => {
+    disk.set('unrelated.preference', 'keep');
+    writeSyncedComposerDraft('desktop-b', 'session-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'session-b',
+      text: 'offline unsent draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    }, { immediate: true });
+    setMobileAuthOwner('second');
+    save('session-other', 'desktop-c');
+    await vi.advanceTimersByTimeAsync(0);
+
+    await clearSyncedComposerDrafts();
+
+    expect([...disk.keys()]).toEqual(['unrelated.preference']);
+    setMobileAuthOwner('first');
+    expect(readSyncedComposerDraftSync('desktop-b', 'session-b')).toBeUndefined();
+    expect(hasSyncedComposerDraftSync('session-b')).toBe(false);
+    expect(await readSyncedComposerDraft('desktop-b', 'session-b')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('session-b')).toBe(false);
+    setMobileAuthOwner('second');
+    expect(await readSyncedComposerDraft('desktop-c', 'session-other')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('session-other')).toBe(false);
+  });
+
+  it('cancels pending debounced writes when clearing drafts', async () => {
+    writeSyncedComposerDraft('desktop-b', 'debounced-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'debounced-b',
+      text: 'pending debounced draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    });
+
+    await clearSyncedComposerDrafts();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect([...disk.keys()]).toEqual([]);
+    expect(await readSyncedComposerDraft('desktop-b', 'debounced-b')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('debounced-b')).toBe(false);
+  });
+
+  it('drains in-flight entry and index writes so they cannot resurrect drafts after clear', async () => {
+    let releaseEntryWrite!: () => void;
+    let releaseIndexWrite!: () => void;
+    const entryGate = new Promise<void>((resolve) => { releaseEntryWrite = resolve; });
+    const indexGate = new Promise<void>((resolve) => { releaseIndexWrite = resolve; });
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key, value) => {
+      if (key.startsWith('@cindy/synced-composer-drafts:v1:')) {
+        await entryGate;
+      } else if (key.startsWith('@cindy/synced-composer-drafts-index:v1:')) {
+        await indexGate;
+      }
+      disk.set(key, value);
+    });
+
+    writeSyncedComposerDraft('desktop-b', 'racing-b', {
+      deviceId: 'desktop-b',
+      sessionKey: 'racing-b',
+      text: 'in-flight draft',
+      attachments: [],
+      revision: 0,
+      updatedAt: 1000,
+      dirtyText: true,
+    }, { immediate: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    let cleared = false;
+    const clearing = clearSyncedComposerDrafts().then(() => { cleared = true; });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cleared).toBe(false);
+
+    releaseEntryWrite();
+    releaseIndexWrite();
+    await clearing;
+
+    expect(cleared).toBe(true);
+    expect([...disk.keys()]).toEqual([]);
+    expect(await readSyncedComposerDraft('desktop-b', 'racing-b')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('racing-b')).toBe(false);
+  });
+
+  it('aborts an in-flight index read before writing after clear', async () => {
+    let releaseIndexRead!: (value: string | null) => void;
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+      () => new Promise<string | null>((resolve) => { releaseIndexRead = resolve; }),
+    );
+
+    save('index-read-race', 'desktop-b');
+    const clearing = clearSyncedComposerDrafts();
+    releaseIndexRead(null);
+    await clearing;
+
+    expect([...disk.keys()]).toEqual([]);
+    expect(await hasSyncedComposerDraft('index-read-race')).toBe(false);
+  });
+
+  it('keeps a new draft written after clear starts while preventing stale reads', async () => {
+    let releaseOldWrite!: () => void;
+    const oldWriteGate = new Promise<void>((resolve) => { releaseOldWrite = resolve; });
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await oldWriteGate;
+      disk.set(key, value);
+    });
+
+    save('stale-session', 'desktop-b');
+    const clearing = clearSyncedComposerDrafts();
+    const staleRead = readSyncedComposerDraft('desktop-b', 'stale-session');
+    writeSyncedComposerDraft('desktop-b', 'fresh-session', {
+      deviceId: 'desktop-b',
+      sessionKey: 'fresh-session',
+      text: 'after re-login',
+      attachments: [],
+      revision: 1,
+      updatedAt: 2000,
+      dirtyText: true,
+    }, { immediate: true });
+
+    releaseOldWrite();
+    await clearing;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(await staleRead).toBeUndefined();
+    resetSyncedComposerDraftStoreForTest();
+    expect(await readSyncedComposerDraft('desktop-b', 'stale-session')).toBeUndefined();
+    expect((await readSyncedComposerDraft('desktop-b', 'fresh-session'))?.text).toBe('after re-login');
+    expect(await hasSyncedComposerDraft('fresh-session')).toBe(true);
+  });
+
+  it('preserves persisted drafts across account switches', async () => {
+    save('account-a-session', 'desktop-a');
+    await vi.advanceTimersByTimeAsync(0);
+
+    setMobileAuthOwner('second');
+    expect(readSyncedComposerDraftSync('desktop-a', 'account-a-session')).toBeUndefined();
+    expect(await hasSyncedComposerDraft('account-a-session')).toBe(false);
+
+    setMobileAuthOwner('first');
+    expect((await readSyncedComposerDraft('desktop-a', 'account-a-session'))?.text).toBe('draft');
+    expect(await hasSyncedComposerDraft('account-a-session')).toBe(true);
   });
 });
