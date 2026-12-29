@@ -500,8 +500,14 @@ describe('native input lifecycle', () => {
       spawn,
     });
     const before = vi.mocked(openWindowsDesktopConnection).mock.calls.length;
+    logWarn.mockClear();
     try {
-      await expect(host.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+      expect(logWarn).toHaveBeenCalledWith('Windows input lock state unavailable', {
+        path: 'service',
+        lockState: 'unavailable',
+        failure: expect.any(Error),
+      });
       expect(vi.mocked(openWindowsDesktopConnection).mock.calls.length - before).toBe(1);
       expect(spawn).not.toHaveBeenCalled();
     } finally {
@@ -561,7 +567,7 @@ describe('native input lifecycle', () => {
       await host.release();
     }
   });
-  it('treats an unreadable lock state as locked when the service input channel fails', async () => {
+  it('keeps DESKTOP_INPUT_UNAVAILABLE when the lock state cannot be read and the service input channel fails', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' });
     vi.mocked(readWindowsDesktopSupport).mockResolvedValueOnce('ready');
     vi.mocked(openWindowsDesktopConnection).mockRejectedValue(
@@ -574,7 +580,7 @@ describe('native input lifecycle', () => {
       spawn,
     });
     try {
-      await expect(host.start('1')).rejects.toThrow('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+      await expect(host.start('1')).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
       expect(spawn).not.toHaveBeenCalled();
     } finally {
       vi.mocked(openWindowsDesktopConnection).mockReset();

@@ -939,7 +939,11 @@ async function submit(options: {
         if (state.status === 'failed') finishWorktree();
       }),
     },
-    saveComposerDraft: vi.fn(),
+    clearNewTaskWorkerTeamDraftMemory: vi.fn(),
+    clearComposerVoiceDictation: vi.fn(),
+    saveComposerDraft: vi.fn((key: string, draft: Parameters<typeof saveDraft>[1], opts?: Parameters<typeof saveDraft>[2]) => {
+      if (options.composerKey && key === options.composerKey) saveDraft(key, draft, opts);
+    }),
     setDraftPermissionMode: vi.fn(),
     setDraftPermissionOverride: vi.fn(),
     rememberRemoteDraftPermission: vi.fn(() => 77),
@@ -5411,6 +5415,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
             forgetRemoteAlternateDraftModel: vi.fn(),
             forgetRemoteDraftDefaults: vi.fn(),
             sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            sanitizeLocalDraftModelGroupSelection: (raw: unknown) => raw,
+            isSharedTaskPeer: () => false,
             window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
             dlRuntimeTouchedRef: { current: false },
             setRemoteDraftPluginEngine: vi.fn(),
@@ -5476,6 +5482,8 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
             forgetRemoteAlternateDraftModel: vi.fn(),
             forgetRemoteDraftDefaults: vi.fn(),
             sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+            sanitizeLocalDraftModelGroupSelection: (raw: unknown) => raw,
+            isSharedTaskPeer: () => false,
             window: { electronAPI: { deviceLink: { invoke: vi.fn(async () => ({})) } } },
             dlRuntimeTouchedRef: { current: false },
             setRemoteDraftPluginEngine: vi.fn(),
@@ -5589,13 +5597,90 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
       expect(result.environment.navigate).not.toHaveBeenCalled();
       if (change === 'edited image') {
         expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.clearNewTaskWorkerTeamDraftMemory).not.toHaveBeenCalled();
         expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
         expect(getComposerDraft(key)).toEqual({ text, attachments: [synced] });
       } else {
-        expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith(key, { reason: 'sent' });
+        expect(result.clearDraft).not.toHaveBeenCalled();
+        expect(result.environment.clearNewTaskWorkerTeamDraftMemory).toHaveBeenCalledExactlyOnceWith(key);
         expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
-        expect(getComposerDraft(key)).toBeUndefined();
+        expect(getComposerDraft(key)).toEqual({
+          text: null,
+          attachments: [synced],
+          quotes: [],
+          browserComments: [],
+        });
       }
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
+  });
+  it('clears only text and preserves attachments and browser comments after starting a new-task goal', async () => {
+    const key = newMakerDraftKeyForDevice(null);
+    const attachment: AttachedFile = {
+      id: 'draft-shot',
+      name: 'design.png',
+      path: 'clipboard://design.png',
+      url: `cindy-media://blobs/${'c'.repeat(64)}.png`,
+      ext: '.png',
+      size: 64,
+      category: 'image',
+      mimeType: 'image/png',
+    };
+    const comment = {
+      id: 'draft-comment-1',
+      markerNumber: 1,
+      pageUrl: 'https://example.com',
+      comment: 'Keep header aligned',
+      target: {
+        kind: 'region' as const,
+        point: { x: 1, y: 1 },
+        viewport: { width: 100, height: 100 },
+        region: null,
+        selectedText: null,
+        immediate: false,
+        targetTag: '',
+        targetLabel: '',
+        targetRole: '',
+        targetSelector: '',
+        targetPath: '',
+        nearbyText: '',
+        themeVariant: 'light' as const,
+        designBaseline: null,
+        markerNumber: 1,
+      },
+      screenshot: {
+        id: 'draft-comment-shot',
+        name: 'comment.png',
+        path: 'clipboard://comment.png',
+        url: `cindy-media://blobs/${'d'.repeat(64)}.png`,
+        ext: '.png',
+        size: 32,
+        category: 'image' as const,
+        mimeType: 'image/png',
+      },
+    };
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, {
+        text: plainTextToTiptapDoc('hello goal'),
+        attachments: [attachment],
+        browserComments: [comment],
+      });
+      const result = await submit({ entry: 'goal', composerKey: key });
+      expect(result.errors).toEqual([]);
+      expect(result.setGoal).toHaveBeenCalledOnce();
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.clearNewTaskWorkerTeamDraftMemory).toHaveBeenCalledExactlyOnceWith(key);
+      expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledOnce();
+      expect(getComposerDraft(key)).toEqual({
+        text: null,
+        attachments: [attachment],
+        quotes: [],
+        browserComments: [comment],
+      });
     } finally {
       vi.stubGlobal('window', {});
       clearDraftAndNotify(key);
@@ -6698,6 +6783,8 @@ describe('controlled-computer plugin engine submission', () => {
         forgetRemoteAlternateDraftModel: vi.fn(),
         forgetRemoteDraftDefaults,
         sanitizeLocalCustomModelGroupSelection: (raw: unknown) => raw,
+        sanitizeLocalDraftModelGroupSelection: (raw: unknown) => raw,
+        isSharedTaskPeer: () => false,
         window: { electronAPI: { deviceLink: { invoke: remoteInvoke } } },
         dlRuntimeTouchedRef,
         setRemoteDraftPluginEngine,

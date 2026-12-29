@@ -359,6 +359,43 @@ describe('git-review pushOps', () => {
     await expect(revParse(remotePath, 'refs/heads/main')).resolves.toBe(localHead);
   });
 
+  it('syncs and pushes while a background process started by the fetch keeps running', async () => {
+    const { repoPath, remotePath } = await initRepoWithUpstream();
+    const clonePath = await cloneRemote(remotePath);
+    await fs.writeFile(path.join(clonePath, 'remote-only.txt'), 'remote\n');
+    await runGit(['add', 'remote-only.txt'], { cwd: clonePath });
+    await runGit(['commit', '-m', 'remote only file'], { cwd: clonePath });
+    await runGit(['push'], { cwd: clonePath });
+    await commitFile(repoPath, 'local\n', 'local change');
+    const before = await status(repoPath);
+    const release = path.join(repoPath, '.git', 'fetch-release');
+    const finished = path.join(repoPath, '.git', 'fetch-finished');
+    await fs.writeFile(path.join(repoPath, '.git', 'hooks', 'reference-transaction'), `#!/bin/sh
+cat >/dev/null
+[ "$1" = committed ] && mkdir .git/fetch-started 2>/dev/null || exit 0
+(i=0; while [ ! -f .git/fetch-release ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+touch .git/fetch-finished) &
+`, { mode: 0o755 });
+
+    const synced = await pushBranch(before.scope, before, undefined, { syncBeforePush: true });
+
+    await expect(fs.access(finished)).rejects.toMatchObject({ code: 'ENOENT' });
+    await fs.writeFile(release, '');
+    await vi.waitFor(() => fs.access(finished), { timeout: 5_000 });
+    expect(synced).toMatchObject({ kind: 'pushed', syncedBeforePush: true });
+    await expect(revParse(remotePath, 'refs/heads/main')).resolves.toBe(await revParse(repoPath, 'HEAD'));
+  });
+
+  it('reports a failed fetch before syncing a push', async () => {
+    const { repoPath, remotePath } = await initRepoWithUpstream();
+    await commitFile(repoPath, 'local\n', 'local change');
+    const before = await status(repoPath);
+    await runGit(['remote', 'set-url', 'origin', path.join(remotePath, 'missing')], { cwd: repoPath });
+
+    await expect(pushBranch(before.scope, before, undefined, { syncBeforePush: true }))
+      .rejects.toThrow('failed to fetch origin/main before push');
+  });
+
   it.each(['merge', 'apply'])('restores the branch after a %s rebase fails to sign a commit', async backend => {
     const { repoPath, remotePath } = await initRepoWithUpstream();
     const clonePath = await cloneRemote(remotePath);
