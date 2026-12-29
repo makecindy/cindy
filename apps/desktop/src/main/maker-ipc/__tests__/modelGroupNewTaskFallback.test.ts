@@ -59,11 +59,14 @@ const gatewaySources: ModelGroupCandidate[] = [
   { agentKind: 'pi', providerId: 'gw-x', model: 'model-c' },
 ];
 
-function offerDepsFor(candidates: ModelGroupCandidate[]) {
+function offerDepsFor(candidates: ModelGroupCandidate[], currentAccountId?: string) {
   return {
     readBinding: () => ({
       selection: { type: 'route' as const, id: 'r1' },
-      pickedKey: modelGroupCandidateKey({ agentKind: 'pi', providerId: 'gw-x', model: 'model-a' }),
+      pickedKey: modelGroupCandidateKey({
+        agentKind: 'pi', providerId: 'gw-x', model: 'model-a',
+        ...(currentAccountId ? { accountId: currentAccountId } : {}),
+      }),
       at: 1,
     }),
     readSession: async () => ({
@@ -122,6 +125,48 @@ describe('model group recovery for a task created on a route', () => {
 
   it('offers the next source when every source sits behind the same gateway', async () => {
     const offer = await computeModelGroupSwitchOffer(offerDepsFor(gatewaySources), 's-new', {
+      current: { agentKind: 'pi', providerId: 'gw-x', model: 'model-a' },
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+    });
+    expect(offer).toMatchObject({ providerId: 'gw-x', model: 'model-b' });
+  });
+
+  it('offers no candidate when the only same-gateway backup belongs to the known same account', async () => {
+    const sameAccountSources: ModelGroupCandidate[] = [
+      { agentKind: 'pi', providerId: 'gw-x', model: 'model-a', accountId: 'acct-x' },
+      { agentKind: 'pi', providerId: 'gw-x', model: 'model-b', accountId: 'acct-x' },
+    ];
+    const offer = await computeModelGroupSwitchOffer(offerDepsFor(sameAccountSources, 'acct-x'), 's-new', {
+      current: { agentKind: 'pi', providerId: 'gw-x', model: 'model-a' },
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+    });
+    expect(offer).toBeNull();
+  });
+
+  it('offers a same-gateway backup from a different known account', async () => {
+    const otherAccountSources: ModelGroupCandidate[] = [
+      { agentKind: 'pi', providerId: 'gw-x', model: 'model-a', accountId: 'acct-x' },
+      { agentKind: 'pi', providerId: 'gw-x', model: 'model-b', accountId: 'acct-y' },
+    ];
+    const offer = await computeModelGroupSwitchOffer(offerDepsFor(otherAccountSources, 'acct-x'), 's-new', {
+      current: { agentKind: 'pi', providerId: 'gw-x', model: 'model-a' },
+      visited: new Set(),
+      accountUnavailable: true,
+      recordUnavailable: vi.fn(),
+    });
+    expect(offer).toMatchObject({ providerId: 'gw-x', model: 'model-b', accountId: 'acct-y' });
+  });
+
+  it('offers a same-gateway backup when the current account is unknown', async () => {
+    const accountKnownBackup: ModelGroupCandidate[] = [
+      { agentKind: 'pi', providerId: 'gw-x', model: 'model-a' },
+      { agentKind: 'pi', providerId: 'gw-x', model: 'model-b', accountId: 'acct-x' },
+    ];
+    const offer = await computeModelGroupSwitchOffer(offerDepsFor(accountKnownBackup), 's-new', {
       current: { agentKind: 'pi', providerId: 'gw-x', model: 'model-a' },
       visited: new Set(),
       accountUnavailable: true,

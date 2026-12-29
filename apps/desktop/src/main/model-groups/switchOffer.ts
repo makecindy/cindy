@@ -312,7 +312,7 @@ export async function computeModelGroupSwitchOffer(
   });
   let evaluated = strict;
   let eligible: ModelGroupRoute = eligibleFrom(strict);
-  if (!eligible.candidates.some((candidate) => !candidate.off)) {
+  if (!currentAccountId && !eligible.candidates.some((candidate) => !candidate.off)) {
     const relaxed = route.candidates.map((candidate) => evaluateCandidate(candidate, true));
     if (relaxed.some((candidate) => !candidate.off)) {
       evaluated = relaxed;
