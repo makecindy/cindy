@@ -234,6 +234,10 @@ export function createInstructionsInjectionTransform(
       emitInjectionError('responses body instructions field is not a string');
       return null;
     }
+    if (body.input !== undefined && !Array.isArray(body.input) && typeof body.input !== 'string') {
+      emitInjectionError('responses body input field is not an array or string');
+      return null;
+    }
 
     if (before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions)) {
       logInjection(buildInjectionLog({
@@ -243,11 +247,17 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    const nextInstructions = before ? `${before}\n\n${productInstructions}` : productInstructions;
+    const inputItems = typeof body.input === 'string'
+      ? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: body.input }] }]
+      : body.input ?? [];
+    const nextInput = [
+      { type: 'message', role: 'developer', content: [{ type: 'input_text', text: productInstructions }] },
+      ...inputItems,
+    ];
     logInjection(buildInjectionLog({
-      selected, registryHit: true, beforeBytes, afterBytes: textBytes(nextInstructions),
+      selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
       inputDeveloperCount, appended: true, alreadyPresent: false,
     }));
-    return { ...body, instructions: nextInstructions };
+    return { ...body, input: nextInput };
   };
 }

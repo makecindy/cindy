@@ -16,6 +16,14 @@ function ctx(headers: Record<string, string>, url = '/v1/responses'): RequestTra
   };
 }
 
+function developerMessage(text: string) {
+  return {
+    type: 'message',
+    role: 'developer',
+    content: [{ type: 'input_text', text }],
+  };
+}
+
 function makeRegistry(entries: Array<[string, string]>): InstructionsRegistry {
   const registry = createInstructionsRegistry();
   for (const [threadId, text] of entries) registry.set(threadId, text);
@@ -41,22 +49,22 @@ function makeLogger(): ProxyLogger & {
 }
 
 describe('instructions injection transform', () => {
-  it('appends registry instructions after existing top-level instructions', () => {
+  it('prepends registry instructions as a developer message while preserving top-level instructions', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const transform = createInstructionsInjectionTransform({ registry });
     const body = {
       model: 'gpt-5.4',
       instructions: 'BASE_PROMPT',
-      input: [],
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
     };
 
     const result = transform(body, ctx({ 'thread-id': 'thread-1' }));
 
-    expect(result).toMatchObject({
-      instructions: 'BASE_PROMPT\n\nPRODUCT_PROMPT',
+    expect(result).toEqual({
+      ...body,
+      instructions: 'BASE_PROMPT',
+      input: [developerMessage('PRODUCT_PROMPT'), ...body.input],
     });
-    expect((result as { instructions: string }).instructions.indexOf('BASE_PROMPT'))
-      .toBeLessThan((result as { instructions: string }).instructions.indexOf('PRODUCT_PROMPT'));
   });
 
   it('uses header priority and supports case-insensitive header lookup', () => {
@@ -74,7 +82,8 @@ describe('instructions injection transform', () => {
       }),
     );
     expect(priorityResult).toMatchObject({
-      instructions: 'BASE\n\nPRIMARY_PROMPT',
+      instructions: 'BASE',
+      input: [developerMessage('PRIMARY_PROMPT')],
     });
 
     const requestIdResult = transform(
@@ -82,7 +91,8 @@ describe('instructions injection transform', () => {
       ctx({ 'X-Client-Request-ID': 'thread-secondary' }),
     );
     expect(requestIdResult).toMatchObject({
-      instructions: 'BASE\n\nSECONDARY_PROMPT',
+      instructions: 'BASE',
+      input: [developerMessage('SECONDARY_PROMPT')],
     });
   });
 
@@ -101,7 +111,7 @@ describe('instructions injection transform', () => {
     const transform = createInstructionsInjectionTransform({ registry });
 
     const first = transform({ instructions: 'BASE', input: [] }, ctx({ 'thread-id': 'thread-1' }));
-    expect(first).toMatchObject({ instructions: 'BASE\n\nPRODUCT_PROMPT' });
+    expect(first).toMatchObject({ instructions: 'BASE', input: [developerMessage('PRODUCT_PROMPT')] });
 
     const second = transform(first, ctx({ 'thread-id': 'thread-1' }));
     expect(second).toBeNull();
@@ -134,13 +144,13 @@ describe('instructions injection transform', () => {
       { instructions: 'BASE', input: [] },
       ctx({ 'thread-id': 'thread-1' }, '/v1/responses?stream=true'),
     );
-    expect(responseResult).toMatchObject({ instructions: 'BASE\n\nPRODUCT_PROMPT' });
+    expect(responseResult).toMatchObject({ instructions: 'BASE', input: [developerMessage('PRODUCT_PROMPT')] });
 
     const trailingSlashResult = transform(
       { instructions: 'BASE', input: [] },
       ctx({ 'thread-id': 'thread-1' }, '/v1/responses/'),
     );
-    expect(trailingSlashResult).toMatchObject({ instructions: 'BASE\n\nPRODUCT_PROMPT' });
+    expect(trailingSlashResult).toMatchObject({ instructions: 'BASE', input: [developerMessage('PRODUCT_PROMPT')] });
 
     const compactResult = transform(
       { instructions: 'BASE', input: [] },
@@ -201,13 +211,48 @@ describe('instructions injection transform', () => {
     });
   });
 
-  it('injects as top-level instructions when the body has no instructions field', () => {
+  it('injects a developer message when the body has no instructions field', () => {
     const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
     const transform = createInstructionsInjectionTransform({ registry });
 
     const result = transform({ input: [] }, ctx({ 'thread-id': 'thread-1' }));
 
-    expect(result).toMatchObject({ instructions: 'PRODUCT_PROMPT' });
+    expect(result).toEqual({ input: [developerMessage('PRODUCT_PROMPT')] });
+  });
+
+  it('preserves string input as a user message after the injected developer message', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+
+    const result = transform(
+      { instructions: 'BASE', input: 'hello' },
+      ctx({ 'thread-id': 'thread-1' }),
+    );
+
+    expect(result).toEqual({
+      instructions: 'BASE',
+      input: [
+        developerMessage('PRODUCT_PROMPT'),
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    });
+  });
+
+  it('logs an injection error for non-array input values without throwing', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+
+    const result = transform(
+      { instructions: 'BASE', input: { value: 'hello' } },
+      ctx({ 'thread-id': 'thread-1' }),
+    );
+
+    expect(result).toBeNull();
+    expect(logger.errorEntries.at(-1)).toMatchObject({
+      event: 'codex_proxy_injection_error',
+      err: 'responses body input field is not an array or string',
+    });
   });
 
   it('skips injection when body.input already contains product instructions in a developer message array', () => {
@@ -295,7 +340,15 @@ describe('instructions injection transform', () => {
       ctx({ 'thread-id': 'thread-1' }),
     );
 
-    expect(result).toMatchObject({ instructions: 'BASE\n\nPRODUCT_PROMPT' });
+    expect(result).toEqual({
+      instructions: 'BASE',
+      input: [
+        developerMessage('PRODUCT_PROMPT'),
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'codex scaffolding' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'PRODUCT_PROMPT' }] },
+      ],
+    });
   });
 
   it('treats empty string registry entries as route-only without mutating instructions or logging errors', () => {
