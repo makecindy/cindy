@@ -17558,7 +17558,8 @@
       "you": "Du",
       "rootNotLoaded": "Die ursprüngliche Nachricht ist nicht im geladenen Verlauf",
       "rootUnavailable": "Die ursprüngliche Nachricht ist nicht mehr in diesem Chat. Daher kann hier kein Thread gestartet werden.",
-      "openFailed": "Der Thread konnte nicht geöffnet werden. Versuch es erneut."
+      "openFailed": "Der Thread konnte nicht geöffnet werden. Versuch es erneut.",
+      "empty": "Noch keine Threads"
     },
     "projects": {
       "title": "Verknüpfte Projekte",
@@ -20799,7 +20800,8 @@
       "usageLimitReachedWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht",
       "usageLimitReachedWithResetWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht. Voraussichtliche Zurücksetzung: {{resetAt}}.",
       "usageLimitReachedNoResetWithProvider": "Dein {{provider}}-Konto hat das Nutzungslimit erreicht. Warte auf die Zurücksetzung oder wechsle das Modell.",
-      "invalidEncryptedContentWithProvider": "{{provider}} kann Teile des verschlüsselten Verlaufs nicht lesen. Wechsle zum ursprünglichen Anbieter zurück oder fahre in einer neuen Aufgabe fort."
+      "invalidEncryptedContentWithProvider": "{{provider}} kann Teile des verschlüsselten Verlaufs nicht lesen. Wechsle zum ursprünglichen Anbieter zurück oder fahre in einer neuen Aufgabe fort.",
+      "acpPolicyRefusal": "Die Engine hat diesen Durchgang gemäß ihrer Zugriffsrichtlinie abgelehnt."
     },
     "backgroundActivity": {
       "status": "Hintergrund-Unteraufgaben laufen, Modellnutzung fällt weiterhin an…",

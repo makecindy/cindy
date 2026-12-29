@@ -25,6 +25,7 @@ interface TopicTitleEntry {
   revision: number;
   readers: number;
   readAgain?: boolean;
+  justRead?: boolean;
   reading?: Promise<void>;
   writing?: Promise<void>;
   listeners: Set<() => void>;
@@ -77,12 +78,16 @@ function applyTitle(entry: TopicTitleEntry, title: string): void {
   notify(entry);
 }
 
+function tellFollowers(sessionId: string, title: string, deviceId?: string): void {
+  for (const follower of followers) follower(sessionId, title, deviceId);
+}
+
 function applyPatched(payload: unknown, deviceId?: string): void {
   const { sessionId, patch } = (payload ?? {}) as { sessionId?: unknown; patch?: Partial<Session> };
   if (typeof sessionId !== 'string' || typeof patch?.title !== 'string') return;
   const entry = entries.get(entryKey(sessionId, deviceId));
   if (entry) applyTitle(entry, patch.title);
-  for (const follower of followers) follower(sessionId, patch.title, deviceId);
+  tellFollowers(sessionId, patch.title, deviceId);
 }
 
 function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
@@ -109,6 +114,7 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
 function recoverRemoteTitles(deviceId?: string): void {
   for (const [key, entry] of entries) {
     if (!entry.deviceId || (deviceId && entry.deviceId !== deviceId)) continue;
+    entry.justRead = false;
     if (entry.reading) entry.readAgain = true;
     else if (entry.readers > 0) void readTitle(entry);
     else if (isIdle(entry)) entries.delete(key);
@@ -221,10 +227,21 @@ function useTitle(
     if (!sessionId || !windowShown) return;
     const entry = entryFor(sessionId, deviceId);
     entry.readers += 1;
-    void readTitle(entry);
+    if (!entry.justRead) void readTitle(entry);
+    entry.justRead = false;
     return () => { entry.readers -= 1; };
   }, [deviceId, owner, sessionId, windowShown]);
   return title;
+}
+
+export function followDmTopicRead(sessionId: string, deviceId: string): (title: string) => void {
+  const entry = entries.get(entryKey(sessionId, deviceId));
+  const revision = entry?.revision;
+  return (title) => {
+    if (!entry || entry.revision !== revision) return;
+    if (entry.title !== title) applyTitle(entry, title);
+    entry.justRead = true;
+  };
 }
 
 export function useDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
@@ -279,8 +296,10 @@ export async function renameDmTopic({ sessionId, deviceId, title }: {
     const revision = entry.revision;
     await patchMeta(sessionId, { title }, deviceId ? { kind: 'device-link', deviceId } : { kind: 'local' });
     if (!isDataOwnerGenerationCurrent(owner) || entry.title === title) return;
-    if (entry.revision === revision) applyTitle(entry, title);
-    else await readTitle(entry, true);
+    if (entry.revision === revision) {
+      applyTitle(entry, title);
+      tellFollowers(sessionId, title, deviceId);
+    } else await readTitle(entry, true);
   };
   const writing = entry.writing ? entry.writing.then(write) : write();
   const settled = writing.catch(() => undefined);

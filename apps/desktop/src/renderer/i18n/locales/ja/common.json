@@ -17450,7 +17450,8 @@
       "you": "あなた",
       "rootNotLoaded": "元のメッセージは読み込み済みの履歴にありません",
       "rootUnavailable": "元のメッセージがこのチャットにないため、スレッドを開始できません",
-      "openFailed": "スレッドを開けませんでした。もう一度お試しください。"
+      "openFailed": "スレッドを開けませんでした。もう一度お試しください。",
+      "empty": "スレッドはまだありません"
     },
     "projects": {
       "title": "関連プロジェクト",
@@ -20695,7 +20696,8 @@
       "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました",
       "usageLimitReachedWithResetWithProvider": "{{provider}} アカウントの利用上限に達しました。{{resetAt}} 頃にリセット予定です。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} アカウントの利用上限に達しました。上限のリセットを待つか、別のモデルに切り替えて再試行してください。",
-      "invalidEncryptedContentWithProvider": "{{provider}} は過去の暗号化履歴の一部を読み取れません。元のプロバイダーに戻すか、新しいタスクで続行してください。"
+      "invalidEncryptedContentWithProvider": "{{provider}} は過去の暗号化履歴の一部を読み取れません。元のプロバイダーに戻すか、新しいタスクで続行してください。",
+      "acpPolicyRefusal": "エンジンのアクセスポリシーにより、このターンは拒否されました。"
     },
     "backgroundActivity": {
       "status": "バックグラウンドのサブタスクが実行中、モデル使用量を消費しています…",
