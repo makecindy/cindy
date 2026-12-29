@@ -53,7 +53,17 @@ function follows(
     (message.createdAt === previous.createdAt && (message.rowid ?? 0) > (previous.rowid ?? 0));
 }
 
-async function isAfterRebuildOfSameRequest({
+function isRecoveryProgress(message: OverflowSourceMessage): boolean {
+  if (message.historyOnly) return false;
+  if (message.role === 'tool_result') return true;
+  return message.role === 'assistant' &&
+    message.agentMeta?.stopReason !== 'error' &&
+    message.agentMeta?.stopReason !== 'aborted' &&
+    message.content != null &&
+    (typeof message.content !== 'string' || message.content.trim().length > 0);
+}
+
+async function isRebuildRejectionWithoutProgress({
   latestError,
   latestRebuildMeta,
   history,
@@ -63,11 +73,12 @@ async function isAfterRebuildOfSameRequest({
     return false;
   }
   const recentRequest = history.findLast(message => message.role === 'user' && !isSyntheticUser(message));
-  if (recentRequest) return recentRequest.clientId === latestRebuildMeta.sourceUserClientId;
-
-  const request = await findLatestUser();
-  if (request?.clientId === latestRebuildMeta.sourceUserClientId) return true;
-  if (!request || !follows(request, latestRebuildMeta) || !follows(latestError, request)) {
+  const request = recentRequest ?? await findLatestUser();
+  if (request?.clientId === latestRebuildMeta.sourceUserClientId) {
+    return !history.some(message =>
+      follows(message, latestRebuildMeta) && follows(latestError, message) && isRecoveryProgress(message));
+  }
+  if (!recentRequest && (!request || !follows(request, latestRebuildMeta) || !follows(latestError, request))) {
     throw createIpcError(
       'PRECONDITION_FAILED',
       `${COMPACT_RECOVERY_FAILED_MARKER} Could not identify the request that exceeded the size limit.`,
@@ -88,7 +99,7 @@ export async function compactOversizedCompanionSession(
 
   if (
     (sawTooLarge || isRecoveredRequestBodyTooLargeErrorMessage(sdkError)) &&
-    await isAfterRebuildOfSameRequest(deps)
+    await isRebuildRejectionWithoutProgress(deps)
   ) {
     deps.log.warn('companion 413 recovery blocked: request text still exceeds limit after rebuild', {
       sessionId: deps.sessionId,

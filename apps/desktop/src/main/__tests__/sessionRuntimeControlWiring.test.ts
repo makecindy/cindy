@@ -2145,7 +2145,9 @@ function recoveryFixture() {
 }
 
 describe('cold companion compaction request ownership', () => {
-  it.each(['same request', 'new request', 'read failed', 'owner changed', 'cleared', 'lookup limit'] as const)(
+  it.each([
+    'same request', 'assistant progress', 'tool progress', 'new request', 'read failed', 'owner changed', 'cleared', 'lookup limit',
+  ] as const)(
     'handles a request outside the handoff window (%s)', async mode => {
       const { bindings, row, setCurrent, coordinator } = recoveryFixture();
       const sessionId = 'cold-companion';
@@ -2158,8 +2160,10 @@ describe('cold companion compaction request ownership', () => {
         INSERT INTO sessions VALUES ('cold-companion', 'bot', 0, 1, 'pi');
       `);
       const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)');
+      const hasProgress = mode === 'assistant progress' || mode === 'tool progress';
       const rejection = JSON.stringify({
-        sdkError: '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large"}}',
+        sdkError: hasProgress ? 'Payload Too Large'
+          : '413 {"error":{"type":"proxy_error","reason":"recovered_body_too_large","message":"request body too large"}}',
       });
       insert.run(sessionId, 'a', 'user', 'Request A', null, 2);
       insert.run(sessionId, 'rebuild-a', 'context_rebuild', '{"sourceUserClientId":"a"}', null,
@@ -2175,6 +2179,9 @@ describe('cold companion compaction request ownership', () => {
           { type: 'text', text: `${UI_ACTION_TRIGGER_PREFIX} continue` },
         ]), null, 406 + i);
       }
+      if (mode === 'assistant progress') insert.run(sessionId, 'progress', 'assistant', 'Continued the task', null, 407);
+      if (mode === 'tool progress') insert.run(sessionId, 'progress', 'tool_result', 'Read another image', null, 407);
+      if (mode === 'same request') insert.run(sessionId, 'model-change', 'assistant', '', null, 407);
       insert.run(sessionId, 'rejection', 'error', rejection, null, 406 + continues);
 
       const dispatchQueued = vi.fn();
@@ -2207,7 +2214,7 @@ describe('cold companion compaction request ownership', () => {
       setCurrentDbClient(client, 'companion-owner');
       try {
         const recovery = compactSessionFromHost(sessionId);
-        if (mode === 'new request') {
+        if (mode === 'new request' || hasProgress) {
           await expect(recovery).resolves.toEqual({ estimatedTokensAfter: 0 });
           expect(rebuild).toHaveBeenCalledOnce();
           expect(persist).toHaveBeenCalledOnce();
