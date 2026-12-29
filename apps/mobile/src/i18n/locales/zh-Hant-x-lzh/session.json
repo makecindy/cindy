@@ -449,6 +449,7 @@
     "localStorageFull": "Cindy 於手機之本機儲存已滿，訊未能存，請稍後再試。",
     "commandWaitsForSession": "差事尚在立，此命令須待差事就緒方可用，請稍後再遣。",
     "locateMessageNotFound": "未得所欲定位之訊。",
+    "locateMessageTimedOut": "暫未尋得，請再試。",
     "shareNoLocalImage": "無法取得本地圖卷",
     "shareFailedTitle": "分享未成",
     "shareImageFailed": "分享之圖未能生成或開啟，請再試。",
@@ -816,6 +817,9 @@
     "unexecutedToolMarkup": "模型以文字述工具之呼叫，未能核其執行結果，此輪未竟。",
     "codexCompactionNotConverging": "Codex 屢壓上下文，所報佔用未顯減，故自止此輪。其因未明。欲續，先察待發之信，唯讀核驗外事之進度。未明勿重提。",
     "codexCompactionNotConvergingModelSwitch": "Codex 屢壓上下文而止此輪。中途曾易模型，可酌情易回原模型。欲續，先察待發之信，唯讀核驗外事之進度。未明勿重提。",
+    "remoteRunWaiting": "運行已斷，方待所在之機復原，而後續前對話。",
+    "remoteRunEnded": "運行已斷。若未自續，可手動續前對話。",
+    "remoteRunManual": "運行已斷，不復自續。請先閱已有之果，再手動續前對話。",
     "codexReconnectStalled": "模型斷連，兩分鐘未復。",
     "reconnectAutoResumeDisabled": "自動續行未啟。",
     "reconnectAutoResumeExhausted": "自動續行已達重試之限。",
@@ -859,7 +863,8 @@
     "providerRateLimited": "供方今限請求之頻。請稍後再試。",
     "providerQuotaExhausted": "模型供方帳中限額或餘資不足，請察供方帳戶",
     "providerQuotaExhaustedWithProvider": "{{provider}} 帳中限額或餘資不足，請察帳戶",
-    "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限"
+    "usageLimitReachedWithProvider": "{{provider}} 帳號已屆用量上限",
+    "acpPolicyRefusal": "引擎依其准入之規，拒此一輪之請。"
   },
   "row": {
     "markRead": "已閱",
