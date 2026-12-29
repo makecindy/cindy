@@ -754,6 +754,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     sessionId: string,
     agentKind: EngineKind | undefined,
     agentDeviceId: string | null | undefined,
+    onReadFailure?: () => void,
   ) {
     if (!schedule.targetSessionId || schedule.model?.trim() || schedule.providerId?.trim()) return null;
     let profile: Awaited<ReturnType<typeof this.deps.readSessionRuntimeProfile>>;
@@ -769,6 +770,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           error: detail,
         });
       }
+      onReadFailure?.();
       return null;
     }
     if (profile?.baselineIncomplete) {
@@ -781,6 +783,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           error: detail,
         });
       }
+      onReadFailure?.();
       return null;
     }
     if (this.runtimeProfileFailures.delete(sessionId)) {
@@ -4676,11 +4679,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
             assertSyncedNewTaskRouteBound();
             if (!routingBaseline.resolvedSelection && !routingBaseline.deferredSelection && !routingBaseline.explicitRoute) {
+              let runtimeRoutingFailed = false;
               const runtimeRouting = await this.runtimeHeartbeatRouting(
                 schedule,
                 sessionId,
                 live.agentKind,
                 live.agentDeviceId ?? null,
+                () => { runtimeRoutingFailed = true; },
               );
               if (runtimeRouting) {
                 routingBaseline = {
@@ -4705,6 +4710,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
                         schedule, sessionId, live, routingBaseline, ctx.signal,
                       );
                 }
+              } else if (runtimeRoutingFailed) {
+                routingBaseline = {
+                  ...routingBaseline,
+                  model: live.model,
+                  agentKind: live.agentKind,
+                  agentDeviceId: live.agentDeviceId ?? null,
+                  providerId: getSessionProvider(sessionId) ?? routingBaseline.providerId,
+                };
               }
             }
             let acceptedProviderId = routingBaseline.resolvedSelection
