@@ -27133,7 +27133,11 @@
         "savedButRefreshFailed": "連携関係は保存されましたが、最新一覧の更新に失敗しました。再読み込みして再試行してください。",
         "confirmImpactChanged": "切断対象の待機中メッセージが変化したため確認を中止しました。再度確認してから保存してください。",
         "confirmLinksChanged": "確認中にチームの連携関係が更新されました。最新状態を確認してから再度保存してください。",
-        "invalidDraftHint": "{{count}} 件の未保存変更にアーカイブ済みまたは接続不可のメンバーが含まれています。無効項目を除外して残りを保存できます。"
+        "invalidDraftHint": "{{count}} 件の未保存変更にアーカイブ済みまたは接続不可のメンバーが含まれています。無効項目を除外して残りを保存できます。",
+        "preconditionConflictImpact": "保存完了前に送信待ちメッセージが変化しました。下書きは保持され書き込みは行われていません。最新の影響を確認してから再度保存してください。",
+        "preconditionConflictLink": "保存完了前にチームの通信リンクが変更されました。下書きは保持され書き込みは行われていません。最新状態を確認してから再度保存してください。",
+        "preconditionUnsupported": "現在のサーバーは保存前の安全検証に対応していません。下書きは保持され書き込みは行われていません。サーバーを更新または再接続して再読み込みしてください。",
+        "queueEvidenceUnavailable": "配信キューの状態を安全に確認できませんでした。下書きは保持され書き込みは行われていません。再読み込みしてやり直してください。"
       },
       "pruneInvalidDraft": "無効な変更を除外",
       "reloadConfirmTitle": "未保存の変更を破棄して再読み込みしますか？",
@@ -27143,7 +27147,12 @@
       "disconnectImpactIncomplete": "未復元のキューまたは過去の履歴をすべて確認できなかったため、保存後に古い待機中メッセージが無効になる可能性があります。",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}：待機中メッセージ {{count}} 件を検出しました。未確認の履歴や未復元キューにより他にも無効になる可能性があります。",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}：未確認の履歴または未復元キューがあるため、待機中メッセージが無効になる可能性を否定できません。",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：処理中 {{count}} 件（実行中のターンには影響しません）。"
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：処理中 {{count}} 件（実行中のターンには影響しません）。",
+      "ambiguousWireHint": "複数の線が重なっています。離れた線分または下のメンバータグをクリックして切断してください。",
+      "remoteLeadEntryBadge": "Lead のパソコンで管理",
+      "remoteLeadEntryHint": "通信リンクの編集は {{device}}（Lead のパソコン）でのみ利用できます。このパソコンでの通常のチーム管理はそのまま使えます。",
+      "disconnectUncertainInfo": "引き継ぎ状態が未確定のメッセージが {{count}} 件あります。保存時は破棄されず隔離状態のまま維持されます。",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：引き継ぎ未確定のメッセージ {{count}} 件（破棄されず隔離維持）。"
     }
   },
   "splitGroup": {

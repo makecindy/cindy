@@ -27659,7 +27659,11 @@
         "savedButRefreshFailed": "Os vínculos foram salvos, mas falhou a atualização da lista. Recarregue para tentar novamente.",
         "confirmImpactChanged": "As mensagens pendentes de um vínculo a desconectar mudaram. Revise novamente antes de salvar.",
         "confirmLinksChanged": "Os vínculos da equipe mudaram durante a confirmação. Revise as atualizações antes de salvar.",
-        "invalidDraftHint": "{{count}} alterações pendentes referenciam membros arquivados ou indisponíveis. Remova-as para salvar o restante."
+        "invalidDraftHint": "{{count}} alterações pendentes referenciam membros arquivados ou indisponíveis. Remova-as para salvar o restante.",
+        "preconditionConflictImpact": "As mensagens pendentes mudaram antes da conclusão do salvamento. Seu rascunho foi mantido e nada foi gravado. Revise o impacto atualizado e salve novamente.",
+        "preconditionConflictLink": "Os links de comunicação da equipe mudaram antes da conclusão do salvamento. Seu rascunho foi mantido e nada foi gravado. Revise o estado mais recente e salve novamente.",
+        "preconditionUnsupported": "O servidor atual não oferece suporte à verificação segura antes de salvar. Seu rascunho foi mantido e nada foi gravado. Atualize ou reconecte o servidor e recarregue.",
+        "queueEvidenceUnavailable": "Não foi possível verificar com segurança as filas ativas de entrega. Seu rascunho foi mantido e nada foi gravado. Recarregue e tente novamente."
       },
       "pruneInvalidDraft": "Remover alterações inválidas",
       "reloadConfirmTitle": "Descartar alterações não salvas e recarregar?",
@@ -27669,7 +27673,12 @@
       "disconnectImpactIncomplete": "Não foi possível verificar totalmente o histórico anterior ou filas não restauradas; mensagens pendentes mais antigas também podem ser anuladas ao salvar.",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensagens pendentes encontradas, além de histórico ou filas não restauradas que podem anular mais mensagens.",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: histórico anterior ou filas não restauradas não puderam ser totalmente verificados; mensagens pendentes ainda podem ser anuladas.",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} em processamento (turnos ativos não são afetados)."
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} em processamento (turnos ativos não são afetados).",
+      "ambiguousWireHint": "Várias conexões se sobrepõem aqui. Clique em um segmento separado ou em uma etiqueta de membro abaixo para desconectar.",
+      "remoteLeadEntryBadge": "Gerenciar no computador do Lead",
+      "remoteLeadEntryHint": "A orquestração de links está disponível apenas em {{device}} (computador do Lead). O gerenciamento normal da equipe aqui continua funcionando.",
+      "disconnectUncertainInfo": "{{count}} mensagens estão com entrega não confirmada e permanecerão isoladas em vez de serem invalidadas ao salvar.",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensagens com entrega não confirmada (mantidas isoladas, não invalidadas)."
     }
   },
   "splitGroup": {

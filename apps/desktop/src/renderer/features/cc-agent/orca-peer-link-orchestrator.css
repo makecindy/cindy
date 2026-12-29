@@ -166,8 +166,16 @@
   cursor: pointer;
 }
 
+.peer-link-shell[data-wiring='true'] .peer-link-wire-path {
+  opacity: 0.35;
+}
+
 .peer-link-shell[data-wiring='true'] .peer-link-wire-hit {
   pointer-events: none;
+}
+
+.peer-link-wires[data-ambiguous-hover='true'] .peer-link-wire-hit {
+  cursor: help;
 }
 
 .peer-link-shell[data-wiring='true'],

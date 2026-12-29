@@ -27659,7 +27659,11 @@
         "savedButRefreshFailed": "Los enlaces se guardaron, pero falló la actualización de la lista. Recarga para reintentar.",
         "confirmImpactChanged": "Cambiaron los mensajes pendientes de un enlace por desconectar. Revisa de nuevo antes de guardar.",
         "confirmLinksChanged": "Los enlaces del equipo cambiaron durante la confirmación. Revisa las actualizaciones antes de guardar.",
-        "invalidDraftHint": "{{count}} cambios pendientes hacen referencia a miembros archivados o no disponibles. Quítalos para guardar el resto."
+        "invalidDraftHint": "{{count}} cambios pendientes hacen referencia a miembros archivados o no disponibles. Quítalos para guardar el resto.",
+        "preconditionConflictImpact": "Los mensajes pendientes cambiaron antes de completar el guardado. Se conservó tu borrador y no se escribió nada. Revisa el impacto actualizado y vuelve a guardar.",
+        "preconditionConflictLink": "Los enlaces de comunicación del equipo cambiaron antes de completar el guardado. Se conservó tu borrador y no se escribió nada. Revisa el estado más reciente y vuelve a guardar.",
+        "preconditionUnsupported": "El servidor actual no admite la verificación segura previa al guardado. Se conservó tu borrador y no se escribió nada. Actualiza o reconecta el servidor y recarga.",
+        "queueEvidenceUnavailable": "No se pudieron verificar de forma segura las colas activas de entrega. Se conservó tu borrador y no se escribió nada. Recarga e inténtalo de nuevo."
       },
       "pruneInvalidDraft": "Quitar cambios no válidos",
       "reloadConfirmTitle": "¿Descartar cambios sin guardar y recargar?",
@@ -27669,7 +27673,12 @@
       "disconnectImpactIncomplete": "No se pudo verificar todo el historial anterior ni las colas sin restaurar; otros mensajes pendientes podrían quedar anulados al guardar.",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensajes pendientes detectados, además de historial o colas sin restaurar que podrían anular más mensajes.",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: no se pudo verificar todo el historial anterior ni las colas sin restaurar; aún podrían anularse mensajes pendientes.",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} en proceso (los turnos activos no se ven afectados)."
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} en proceso (los turnos activos no se ven afectados).",
+      "ambiguousWireHint": "Varias líneas se superponen aquí. Haz clic en un segmento separado o en una etiqueta de miembro abajo para desconectar.",
+      "remoteLeadEntryBadge": "Gestionar en el equipo del Lead",
+      "remoteLeadEntryHint": "La orquestación de enlaces solo está disponible en {{device}} (equipo del Lead). La gestión habitual del equipo aquí sigue funcionando.",
+      "disconnectUncertainInfo": "{{count}} mensajes tienen entrega sin confirmar y permanecerán aislados en lugar de anularse al guardar.",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} mensajes con entrega sin confirmar (se mantienen aislados, no anulados)."
     }
   },
   "splitGroup": {

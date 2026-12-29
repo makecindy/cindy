@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  pickClosestWireAtScreenPoint,
   polylineIntersectsRectInterior,
   routePreviewPeerWire,
   routeStaticPeerWires,
@@ -116,6 +117,91 @@ describe('orcaPeerLinkWireRouting', () => {
           expect(polylineIntersectsRectInterior(wire.points, other, 1)).toBe(false);
         }
       }
+    }
+  });
+
+  it('picks the exact nearest parallel wire independent of all 24 draw-order permutations, zoom levels, and scroll offsets, and reports ambiguous on overlapping trunks', () => {
+    const { cards, boardBounds } = buildGridFixture(14, 3, 1);
+    const originId = 's-0';
+    const targetPeers = ['s-2', 's-5', 's-8', 's-6'];
+    const routed = routeStaticPeerWires({
+      originId,
+      peerIds: targetPeers,
+      cards,
+      boardBounds,
+    });
+
+    const perms = <T,>(arr: readonly T[]): T[][] => (
+      arr.length <= 1
+        ? [[...arr]]
+        : arr.flatMap((item, idx) => perms([...arr.slice(0, idx), ...arr.slice(idx + 1)]).map((rest) => [item, ...rest]))
+    );
+
+    const allOrders = perms(targetPeers);
+    expect(allOrders).toHaveLength(24);
+
+    for (const zoom of [0.7, 0.8, 1, 1.3]) {
+      const svgRect = { left: 120 - 45 * zoom, top: 80 - 30 * zoom, width: boardBounds.w * zoom, height: boardBounds.h * zoom };
+      for (const targetId of ['s-2', 's-5', 's-8']) {
+        const wire = routed.get(targetId)!;
+        const horizontalSeg = wire.points.findIndex((pt, idx) => {
+          const next = wire.points[idx + 1];
+          return Boolean(next && Math.abs(pt.y - next.y) < 0.5 && Math.abs(next.x - pt.x) > 150);
+        });
+        expect(horizontalSeg).toBeGreaterThanOrEqual(0);
+        const a = wire.points[horizontalSeg]!;
+        const b = wire.points[horizontalSeg + 1]!;
+        const midX = (a.x + b.x) / 2;
+        const midY = a.y;
+        const clientX = svgRect.left + midX * zoom;
+        const clientY = svgRect.top + midY * zoom;
+
+        for (const order of allOrders) {
+          const orderedWires = order.map((peerId) => ({
+            peerId,
+            hitPoints: routed.get(peerId)!.hitPoints,
+          }));
+          const picked = pickClosestWireAtScreenPoint({
+            wires: orderedWires,
+            clientX,
+            clientY,
+            svgRect,
+            scaleX: zoom,
+            scaleY: zoom,
+          });
+          expect(picked.kind, `zoom=${zoom} target=${targetId} order=${order.join(',')}`).toBe('hit');
+          if (picked.kind === 'hit') {
+            expect(picked.wire.peerId).toBe(targetId);
+          }
+        }
+      }
+
+      const sharedStart = routed.get('s-2')!.points[0]!;
+      const sharedClientX = svgRect.left + (sharedStart.x + 10) * zoom;
+      const sharedClientY = svgRect.top + sharedStart.y * zoom;
+      const orderedWires = targetPeers.map((peerId) => ({
+        peerId,
+        hitPoints: routed.get(peerId)!.hitPoints,
+      }));
+      const ambiguousPick = pickClosestWireAtScreenPoint({
+        wires: orderedWires,
+        clientX: sharedClientX,
+        clientY: sharedClientY,
+        svgRect,
+        scaleX: zoom,
+        scaleY: zoom,
+      });
+      expect(ambiguousPick.kind).toBe('ambiguous');
+
+      const farPick = pickClosestWireAtScreenPoint({
+        wires: orderedWires,
+        clientX: svgRect.left + 5,
+        clientY: svgRect.top + 5,
+        svgRect,
+        scaleX: zoom,
+        scaleY: zoom,
+      });
+      expect(farPick.kind).toBe('none');
     }
   });
 });

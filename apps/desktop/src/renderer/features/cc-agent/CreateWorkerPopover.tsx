@@ -2663,7 +2663,7 @@ function CreateWorkerPopoverForm({
       name: teamLeadName || leadComputerLabel,
       nameIsFallback: !teamLeadName,
       platform: teamLeadComputer?.platform ?? (!leadDeviceId ? window.electronAPI?.platform ?? null : null),
-      isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId,
+      isCurrent: !leadDeviceId || leadDeviceId === controllerDeviceId || leadComputer?.isSelf === true,
     },
   };
   const teamEditorContext: TeamEditorContext | null = showTeam ? {

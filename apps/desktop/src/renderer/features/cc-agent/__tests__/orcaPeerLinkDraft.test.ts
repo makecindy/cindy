@@ -8,7 +8,10 @@ import type {
 import {
   adoptServerLinksKeepingDraftEdits,
   applyPeerLinkChangeToDraft,
+  buildDisconnectImpactSignature,
+  buildDisconnectImpactsFromPreview,
   buildPeerLinkMembers,
+  buildPreconditionedLinkChanges,
   canonicalPeerPair,
   collectDisconnectImpactsWithBoundedPaging,
   computeDisconnectImpact,
@@ -20,6 +23,8 @@ import {
   detectPeerLinkConflicts,
   formatMemberWithDisambiguator,
   groupPeerLinkMembersByDevice,
+  hasSnapshotDisconnectPreviewCapability,
+  indexLinksByPair,
   isPairActiveInDraft,
   listConnectedPeers,
   mergeSavedServerLinks,
@@ -27,6 +32,8 @@ import {
   peerPairKey,
   pruneInvalidDraftChanges,
   pruneLocalStateAfterSave,
+  resolvePeerOrchestrationEntryEligibility,
+  sameSnapshotScopeIdentity,
   shouldAcceptLiveQueueOverlay,
   undoPeerLinkDraft,
 } from '../orcaPeerLinkDraft';
@@ -607,5 +614,210 @@ describe('orcaPeerLinkDraft', () => {
       'session-w1::session-w2:connect',
       'session-w1::session-gone:disconnect',
     ]);
+  });
+
+  it('prunes stale undo entries for same-pair net-zero rebase and conflict-override adopt while preserving other pairs (M2)', () => {
+    let netZero = createPeerLinkDraft([]);
+    netZero = applyPeerLinkChangeToDraft(netZero, 's-a', 's-b', 'connect').draft;
+    netZero = applyPeerLinkChangeToDraft(netZero, 's-c', 's-d', 'connect').draft;
+    netZero = applyPeerLinkChangeToDraft(netZero, 's-a', 's-b', 'disconnect').draft;
+    const rebased = detectPeerLinkConflicts({
+      draft: netZero,
+      latestServerLinks: [makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', decisionSource: 'lead', linkEpoch: 2 })],
+    });
+    expect(rebased.conflicts).toEqual([]);
+    const afterUndoCD = undoPeerLinkDraft(rebased.nonConflictingRebasedDraft);
+    expect(computePeerLinkDeltaChanges(afterUndoCD)).toEqual([]);
+    expect(isPairActiveInDraft(afterUndoCD, 's-a', 's-b')).toBe(true);
+    const afterExtraUndo = undoPeerLinkDraft(afterUndoCD);
+    expect(computePeerLinkDeltaChanges(afterExtraUndo)).toEqual([]);
+    expect(isPairActiveInDraft(afterExtraUndo, 's-a', 's-b')).toBe(true);
+
+    let overrideSynced = createPeerLinkDraft([]);
+    overrideSynced = applyPeerLinkChangeToDraft(overrideSynced, 's-a', 's-b', 'connect').draft;
+    overrideSynced = applyPeerLinkChangeToDraft(overrideSynced, 's-b', 's-c', 'connect').draft;
+    const adoptedSynced = adoptServerLinksKeepingDraftEdits(overrideSynced, [
+      makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', decisionSource: 'lead', linkEpoch: 2 }),
+    ]);
+    const syncedUndo1 = undoPeerLinkDraft(adoptedSynced);
+    expect(computePeerLinkDeltaChanges(syncedUndo1)).toEqual([]);
+    const syncedUndo2 = undoPeerLinkDraft(syncedUndo1);
+    expect(computePeerLinkDeltaChanges(syncedUndo2)).toEqual([]);
+    expect(isPairActiveInDraft(syncedUndo2, 's-a', 's-b')).toBe(true);
+
+    let overridePending = createPeerLinkDraft([makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', linkEpoch: 1 })]);
+    overridePending = applyPeerLinkChangeToDraft(overridePending, 's-a', 's-b', 'disconnect').draft;
+    overridePending = applyPeerLinkChangeToDraft(overridePending, 's-b', 's-c', 'connect').draft;
+    const adoptedPending = adoptServerLinksKeepingDraftEdits(overridePending, [
+      makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', decisionSource: 'lead', linkEpoch: 3 }),
+    ]);
+    const pendingUndo1 = undoPeerLinkDraft(adoptedPending);
+    expect(computePeerLinkDeltaChanges(pendingUndo1).map((c) => `${c.pairKey}:${c.action}`)).toEqual(['s-a::s-b:disconnect']);
+    const pendingUndo2 = undoPeerLinkDraft(pendingUndo1);
+    expect(computePeerLinkDeltaChanges(pendingUndo2)).toEqual([]);
+    expect(isPairActiveInDraft(pendingUndo2, 's-a', 's-b')).toBe(true);
+  });
+
+  it('builds exact impacts from server disconnectPreviewByPair, preconditions, and scope/capability checks', () => {
+    const abLink = makeLink({ memberASessionId: 's-a', memberBSessionId: 's-b', status: 'active', linkEpoch: 3, decisionSource: 'lead' });
+    const previewByPair = {
+      's-a::s-b': {
+        pairKey: 's-a::s-b',
+        memberASessionId: 's-a',
+        memberBSessionId: 's-b',
+        voidableMessageIds: ['m-2', 'm-1'],
+        uncertainMessageIds: ['m-unc'],
+        inFlightMessageIds: ['m-fly'],
+      },
+      's-c::s-d': {
+        pairKey: 's-c::s-d',
+        memberASessionId: 's-c',
+        memberBSessionId: 's-d',
+        voidableMessageIds: [],
+        uncertainMessageIds: [],
+        inFlightMessageIds: [],
+      },
+    };
+    const impacts = buildDisconnectImpactsFromPreview({
+      changes: [
+        { pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' },
+        { pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' },
+        { pairKey: 's-a::s-c', memberASessionId: 's-a', memberBSessionId: 's-c', action: 'connect' },
+      ],
+      disconnectPreviewByPair: previewByPair,
+      latestLinksByPair: indexLinksByPair([abLink]),
+    });
+    expect(impacts).toEqual([
+      {
+        pairKey: 's-a::s-b',
+        memberASessionId: 's-a',
+        memberBSessionId: 's-b',
+        pendingCount: 2,
+        consumingCount: 1,
+        uncertainCount: 1,
+        messageIds: ['m-1', 'm-2'],
+        consumingMessageIds: ['m-fly'],
+        uncertainMessageIds: ['m-unc'],
+        incomplete: false,
+      },
+    ]);
+    expect(buildDisconnectImpactSignature(impacts)).toContain('m-unc');
+
+    const missingPreviewImpacts = buildDisconnectImpactsFromPreview({
+      changes: [{ pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' }],
+      disconnectPreviewByPair: null,
+    });
+    expect(missingPreviewImpacts[0]).toMatchObject({
+      incomplete: true,
+      incompleteReason: 'preview_unavailable',
+    });
+
+    const preconditioned = buildPreconditionedLinkChanges({
+      changes: [
+        { pairKey: 's-a::s-b', memberASessionId: 's-a', memberBSessionId: 's-b', action: 'disconnect' },
+        { pairKey: 's-c::s-d', memberASessionId: 's-c', memberBSessionId: 's-d', action: 'disconnect' },
+        { pairKey: 's-a::s-c', memberASessionId: 's-a', memberBSessionId: 's-c', action: 'connect' },
+      ],
+      baselineByPair: indexLinksByPair([abLink, makeLink({ memberASessionId: 's-c', memberBSessionId: 's-d', linkEpoch: 1 })]),
+      disconnectPreviewByPair: previewByPair,
+    });
+    expect(preconditioned).toEqual([
+      {
+        memberASessionId: 's-a',
+        memberBSessionId: 's-b',
+        action: 'disconnect',
+        expectedLink: { status: 'active', linkEpoch: 3, decisionSource: 'lead' },
+        expectedVoidableMessageIds: ['m-1', 'm-2'],
+        expectedUncertainMessageIds: ['m-unc'],
+      },
+      {
+        memberASessionId: 's-c',
+        memberBSessionId: 's-d',
+        action: 'disconnect',
+        expectedLink: { status: 'active', linkEpoch: 1, decisionSource: 'user' },
+        expectedVoidableMessageIds: [],
+        expectedUncertainMessageIds: [],
+      },
+      {
+        memberASessionId: 's-a',
+        memberBSessionId: 's-c',
+        action: 'connect',
+        expectedLink: { status: 'none', linkEpoch: 0, decisionSource: null },
+      },
+    ]);
+
+    const cursor = {
+      accountScopeId: 'acct-1',
+      hostInstanceId: 'host-1',
+      dbInstanceId: 'db-1',
+      syncEpoch: 1,
+      teamId: 'team-1',
+      teamCreatedAt: 1000,
+      callerSessionId: 'lead-1',
+      callerRole: 'lead' as const,
+      channelKind: 'peer' as const,
+      boardEpoch: 1,
+      afterSeq: 1,
+    };
+    expect(hasSnapshotDisconnectPreviewCapability({
+      response: { cursor, disconnectPreviewByPair: previewByPair },
+      expectedTeamId: 'team-1',
+      expectedLeadSessionId: 'lead-1',
+    })).toBe(true);
+    expect(hasSnapshotDisconnectPreviewCapability({
+      response: { cursor },
+      expectedTeamId: 'team-1',
+      expectedLeadSessionId: 'lead-1',
+    })).toBe(false);
+    expect(sameSnapshotScopeIdentity(
+      { accountScopeId: 'acct-1', hostInstanceId: 'host-1', dbInstanceId: 'db-1', teamId: 'team-1', teamCreatedAt: 1000 },
+      { accountScopeId: 'acct-1', hostInstanceId: 'host-2', dbInstanceId: 'db-1', teamId: 'team-1', teamCreatedAt: 1000 },
+    )).toBe(false);
+  });
+
+  it('resolves peer orchestration entry eligibility accurately across local, explicit self ID, remote, loading, and feature-off states', () => {
+    const base = {
+      peerCollabEffectiveEnabled: true,
+      existingTeamId: 'team-1',
+      existingLeadSessionId: 'lead-1',
+      showingProgress: false,
+      existingMemberCount: 2,
+      leadComputerName: 'Office Mac',
+    };
+    expect(resolvePeerOrchestrationEntryEligibility({ ...base, peerCollabEffectiveEnabled: false })).toEqual({ status: 'hidden' });
+    expect(resolvePeerOrchestrationEntryEligibility({ ...base, existingMemberHostId: undefined, leadComputerIsCurrent: true })).toEqual({ status: 'allowed' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: 'dev-self',
+      authDeviceId: 'dev-self',
+      leadComputerIsCurrent: false,
+    })).toEqual({ status: 'allowed' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: 'dev-self',
+      authDeviceId: null,
+      deviceDirectory: [{ deviceId: 'dev-self', isSelf: true }],
+      leadComputerIsCurrent: false,
+    })).toEqual({ status: 'allowed' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: 'dev-office',
+      authDeviceId: 'dev-self',
+      leadComputerIsCurrent: false,
+    })).toEqual({ status: 'remote_lead', leadComputerName: 'Office Mac' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: 'dev-self',
+      authDeviceId: null,
+      deviceDirectory: null,
+      devicesReady: false,
+      leadComputerIsCurrent: false,
+    })).toEqual({ status: 'hidden' });
+    expect(resolvePeerOrchestrationEntryEligibility({
+      ...base,
+      existingMemberHostId: undefined,
+      leadComputerIsCurrent: true,
+      sshRemote: true,
+    })).toEqual({ status: 'remote_lead', leadComputerName: 'Office Mac' });
   });
 });

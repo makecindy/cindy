@@ -21,9 +21,18 @@ export interface WirePoint {
 export interface RoutedWirePath {
   readonly path: string;
   readonly points: readonly WirePoint[];
+  readonly hitPoints: readonly WirePoint[];
   readonly endX: number;
   readonly endY: number;
 }
+
+export const WIRE_PICK_RADIUS_PX = 8;
+export const WIRE_AMBIGUOUS_PX = 2;
+
+export type WirePickResult<T> =
+  | { readonly kind: 'hit'; readonly wire: T; readonly distance: number }
+  | { readonly kind: 'ambiguous'; readonly candidates: readonly T[]; readonly distance: number }
+  | { readonly kind: 'none' };
 
 interface BandSpan {
   min: number;
@@ -107,6 +116,118 @@ export function buildRoundedOrthogonalSvgPath(
   const last = points[points.length - 1]!;
   segments.push(`L ${last.x} ${last.y}`);
   return segments.join(' ');
+}
+
+export function sampleRoundedOrthogonalPoints(
+  rawPoints: readonly WirePoint[],
+  cornerRadius = DEFAULT_CORNER_RADIUS,
+): WirePoint[] {
+  const points = simplifyPolyline(rawPoints);
+  if (points.length <= 2) return points;
+  const sampled: WirePoint[] = [points[0]!];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const prev = points[i - 1]!;
+    const curr = points[i]!;
+    const next = points[i + 1]!;
+    const v1x = prev.x - curr.x;
+    const v1y = prev.y - curr.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 <= EPS || len2 <= EPS) continue;
+    const r = Math.min(cornerRadius, len1 / 2, len2 / 2);
+    const p1x = curr.x + (v1x / len1) * r;
+    const p1y = curr.y + (v1y / len1) * r;
+    const p2x = curr.x + (v2x / len2) * r;
+    const p2y = curr.y + (v2y / len2) * r;
+    for (let step = 0; step <= 4; step += 1) {
+      const t = step / 4;
+      const mt = 1 - t;
+      sampled.push({
+        x: roundCoord(mt * mt * p1x + 2 * mt * t * curr.x + t * t * p2x),
+        y: roundCoord(mt * mt * p1y + 2 * mt * t * curr.y + t * t * p2y),
+      });
+    }
+  }
+  sampled.push(points[points.length - 1]!);
+  return sampled;
+}
+
+export function distanceToScreenPolyline(
+  clientX: number,
+  clientY: number,
+  points: readonly WirePoint[],
+  originLeft: number,
+  originTop: number,
+  scaleX: number,
+  scaleY: number,
+): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const a = points[i]!;
+    const b = points[i + 1]!;
+    const ax = originLeft + a.x * scaleX;
+    const ay = originTop + a.y * scaleY;
+    const bx = originLeft + b.x * scaleX;
+    const by = originTop + b.y * scaleY;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const k = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((clientX - ax) * dx + (clientY - ay) * dy) / len2));
+    best = Math.min(best, Math.hypot(clientX - ax - k * dx, clientY - ay - k * dy));
+  }
+  return best;
+}
+
+export function pickClosestWireAtScreenPoint<T extends { readonly hitPoints: readonly WirePoint[] }>(params: {
+  wires: readonly T[];
+  clientX: number;
+  clientY: number;
+  svgRect: { readonly left: number; readonly top: number; readonly width: number; readonly height: number };
+  scaleX: number;
+  scaleY: number;
+  pickRadiusPx?: number;
+  ambiguousDeltaPx?: number;
+}): WirePickResult<T> {
+  if (params.wires.length === 0 || params.scaleX <= 0 || params.scaleY <= 0) {
+    return { kind: 'none' };
+  }
+  const pickRadius = params.pickRadiusPx ?? WIRE_PICK_RADIUS_PX;
+  const ambiguousDelta = params.ambiguousDeltaPx ?? WIRE_AMBIGUOUS_PX;
+  const ranked = params.wires
+    .map((wire) => ({
+      wire,
+      distance: distanceToScreenPolyline(
+        params.clientX,
+        params.clientY,
+        wire.hitPoints,
+        params.svgRect.left,
+        params.svgRect.top,
+        params.scaleX,
+        params.scaleY,
+      ),
+    }))
+    .sort((a, b) => a.distance - b.distance);
+  const first = ranked[0];
+  if (!first || first.distance > pickRadius) {
+    return { kind: 'none' };
+  }
+  const closeCandidates = ranked.filter(
+    (entry) => entry.distance <= pickRadius && entry.distance - first.distance < ambiguousDelta,
+  );
+  if (closeCandidates.length > 1) {
+    return {
+      kind: 'ambiguous',
+      candidates: closeCandidates.map((entry) => entry.wire),
+      distance: first.distance,
+    };
+  }
+  return {
+    kind: 'hit',
+    wire: first.wire,
+    distance: first.distance,
+  };
 }
 
 function clusterAxisBands(
@@ -339,6 +460,7 @@ export function routeStaticPeerWires(params: {
     result.set(to.id, {
       path: buildRoundedOrthogonalSvgPath(points),
       points,
+      hitPoints: sampleRoundedOrthogonalPoints(points),
       endX: last.x,
       endY: last.y,
     });
@@ -363,6 +485,7 @@ export function routePreviewPeerWire(params: {
     return {
       path: buildRoundedOrthogonalSvgPath(fallbackPoints),
       points: fallbackPoints,
+      hitPoints: sampleRoundedOrthogonalPoints(fallbackPoints),
       endX: last.x,
       endY: last.y,
     };
@@ -420,6 +543,7 @@ export function routePreviewPeerWire(params: {
       return {
         path: buildRoundedOrthogonalSvgPath(points),
         points,
+        hitPoints: sampleRoundedOrthogonalPoints(points),
         endX: last.x,
         endY: last.y,
       };
@@ -434,6 +558,7 @@ export function routePreviewPeerWire(params: {
     return {
       path: buildRoundedOrthogonalSvgPath(pts, 6),
       points: pts,
+      hitPoints: sampleRoundedOrthogonalPoints(pts, 6),
       endX: last.x,
       endY: last.y,
     };
@@ -485,6 +610,7 @@ export function routePreviewPeerWire(params: {
   return {
     path: buildRoundedOrthogonalSvgPath(points),
     points,
+    hitPoints: sampleRoundedOrthogonalPoints(points),
     endX: last.x,
     endY: last.y,
   };

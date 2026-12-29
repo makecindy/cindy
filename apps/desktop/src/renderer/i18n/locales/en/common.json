@@ -27318,7 +27318,11 @@
         "savedButRefreshFailed": "Link changes were saved, but refreshing the latest list failed. Reload to retry.",
         "confirmImpactChanged": "Pending messages for a disconnecting link changed. Review again before saving.",
         "confirmLinksChanged": "Team links changed while confirming. Review the updates before saving.",
-        "invalidDraftHint": "{{count}} pending link edits reference archived or unavailable members. Remove them to save remaining changes."
+        "invalidDraftHint": "{{count}} pending link edits reference archived or unavailable members. Remove them to save remaining changes.",
+        "preconditionConflictImpact": "Pending peer messages changed before save completed. Your draft was kept and nothing was written. Review the updated impact and save again.",
+        "preconditionConflictLink": "Team communication links changed before save completed. Your draft was kept and nothing was written. Review the latest state and save again.",
+        "preconditionUnsupported": "The current server does not support safe pre-save verification. Your draft was kept and nothing was written. Update or reconnect the server and reload.",
+        "queueEvidenceUnavailable": "Could not verify live delivery queues safely. Your draft was kept and nothing was written. Reload and try again."
       },
       "pruneInvalidDraft": "Remove invalid edits",
       "reloadConfirmTitle": "Discard unsaved changes and reload?",
@@ -27328,7 +27332,12 @@
       "disconnectImpactIncomplete": "Earlier history or unrestored queues could not be fully verified; earlier pending messages may also be voided after saving.",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} pending messages found, plus unverified earlier history or unrestored queues that may void additional messages.",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: earlier history or unrestored queues could not be fully verified; pending messages may still be voided after saving.",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} currently being processed (active turns are unaffected)."
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} currently being processed (active turns are unaffected).",
+      "ambiguousWireHint": "Multiple links overlap here. Click a separated segment or a member tag below to disconnect.",
+      "remoteLeadEntryBadge": "Manage links on Lead’s computer",
+      "remoteLeadEntryHint": "Communication link orchestration is only available on {{device}} (Lead’s computer). Team management here continues as usual.",
+      "disconnectUncertainInfo": "{{count}} messages have unconfirmed handoff status and will stay isolated rather than being voided on save.",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} messages have unconfirmed handoff status (kept isolated, not voided)."
     }
   },
   "splitGroup": {

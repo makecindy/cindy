@@ -27133,7 +27133,11 @@
         "savedButRefreshFailed": "通联已存，然重录新表未果，可再点重载。",
         "confirmImpactChanged": "待断之列消息有变，已止此确，请复核再存。",
         "confirmLinksChanged": "群内通联甫变，已止此确，请复核再存。",
-        "invalidDraftHint": "有 {{count}} 项拟改涉已归档或难通者，可先去失效项再存余改。"
+        "invalidDraftHint": "有 {{count}} 项拟改涉已归档或难通者，可先去失效项再存余改。",
+        "preconditionConflictImpact": "存前待投同伴之讯已变，草稿仍留而未写入，请核新况再存。",
+        "preconditionConflictLink": "存前团队通联已变，草稿仍留而未写入，请核新态再存。",
+        "preconditionUnsupported": "今服务端未备存前安验之能，草稿仍留而未写入，请更连服务端后重载。",
+        "queueEvidenceUnavailable": "实时投递之列暂难安验，草稿仍留而未写入，请重载复试。"
       },
       "pruneInvalidDraft": "去其失效之拟改",
       "reloadConfirmTitle": "弃未存之改而重载乎？",
@@ -27143,7 +27147,12 @@
       "disconnectImpactIncomplete": "有未复之列或昔录未尽核，恐尚有待投之息存后失效，难保无碍。",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}：已察 {{count}} 待投之息，且昔录或队列未尽核，恐更有失效者。",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}：昔录或队列未尽核，难保无碍，恐犹有待投之息失效。",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：{{count}} 息方处（行中之回无碍）。"
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：{{count}} 息方处（行中之回无碍）。",
+      "ambiguousWireHint": "多线相叠于此，请择分径或下端成员之签而断之",
+      "remoteLeadEntryBadge": "请往 Lead 所在机编排",
+      "remoteLeadEntryHint": "通联编排唯行于 {{device}}（Lead 所在机），本机团队之理仍旧如常。",
+      "disconnectUncertainInfo": "今有 {{count}} 札交接未明，存断之时仍存隔离，不作待投径废。",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 札交接未明（仍存隔离，不作待投径废）。"
     }
   },
   "splitGroup": {

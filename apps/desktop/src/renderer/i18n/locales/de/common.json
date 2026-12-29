@@ -27320,7 +27320,11 @@
         "savedButRefreshFailed": "Verbindungen wurden gespeichert, aber das Aktualisieren der Liste ist fehlgeschlagen. Zum Wiederholen neu laden.",
         "confirmImpactChanged": "Die ausstehenden Nachrichten einer zu trennenden Verbindung haben sich geändert. Bitte erneut prüfen und speichern.",
         "confirmLinksChanged": "Die Teamverbindungen wurden während der Bestätigung geändert. Bitte erneut prüfen und speichern.",
-        "invalidDraftHint": "{{count}} ausstehende Änderungen betreffen archivierte oder nicht verfügbare Mitglieder. Entfernen Sie sie, um die übrigen Änderungen zu speichern."
+        "invalidDraftHint": "{{count}} ausstehende Änderungen betreffen archivierte oder nicht verfügbare Mitglieder. Entfernen Sie sie, um die übrigen Änderungen zu speichern.",
+        "preconditionConflictImpact": "Ausstehende Peer-Nachrichten haben sich vor dem Speichern geändert. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Prüfen Sie die neuen Auswirkungen und speichern Sie erneut.",
+        "preconditionConflictLink": "Team-Kommunikationsverbindungen haben sich vor dem Speichern geändert. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Prüfen Sie den neuesten Stand und speichern Sie erneut.",
+        "preconditionUnsupported": "Der aktuelle Server unterstützt keine sichere Vorabprüfung beim Speichern. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Aktualisieren oder verbinden Sie den Server neu und laden Sie neu.",
+        "queueEvidenceUnavailable": "Die Live-Zustellwarteschlangen konnten nicht sicher geprüft werden. Ihr Entwurf blieb erhalten und es wurde nichts geschrieben. Laden Sie neu und versuchen Sie es erneut."
       },
       "pruneInvalidDraft": "Ungültige Änderungen entfernen",
       "reloadConfirmTitle": "Ungespeicherte Änderungen verwerfen und neu laden?",
@@ -27330,7 +27334,12 @@
       "disconnectImpactIncomplete": "Ältere Verläufe oder nicht wiederhergestellte Warteschlangen konnten nicht vollständig geprüft werden; frühere ausstehende Nachrichten können nach dem Speichern verfallen.",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}: {{count}} ausstehende Nachrichten gefunden; ungeprüfte ältere Verläufe oder nicht wiederhergestellte Warteschlangen können weitere Nachrichten ungültig machen.",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}: Ältere Verläufe oder nicht wiederhergestellte Warteschlangen konnten nicht vollständig geprüft werden; ausstehende Nachrichten können dennoch verfallen.",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} in Bearbeitung (laufende Durchläufe bleiben unberührt)."
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}: {{count}} in Bearbeitung (laufende Durchläufe bleiben unberührt).",
+      "ambiguousWireHint": "Mehrere Verbindungen überlagern sich hier. Klicken Sie auf ein getrenntes Segment oder unten auf ein Mitglieds-Tag.",
+      "remoteLeadEntryBadge": "Auf dem Lead-Computer verwalten",
+      "remoteLeadEntryHint": "Die Kommunikationsverbindungen können nur auf {{device}} (Computer des Lead) bearbeitet werden. Die reguläre Teamverwaltung bleibt hier verfügbar.",
+      "disconnectUncertainInfo": "{{count}} Nachrichten haben einen unbestätigten Übergabestatus und bleiben isoliert, statt beim Speichern verworfen zu werden.",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}: {{count}} Nachrichten mit unbestätigter Übergabe (bleiben isoliert, nicht verworfen)."
     }
   },
   "splitGroup": {

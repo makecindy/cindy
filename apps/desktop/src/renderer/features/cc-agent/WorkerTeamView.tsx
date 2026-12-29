@@ -22,7 +22,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from './useExistingWorkerRuntime';
 import { useOrcaPeerCollabSettings } from './useOrcaPeerCollabSettings';
-import { buildPeerLinkMembers } from './orcaPeerLinkDraft';
+import { buildPeerLinkMembers, resolvePeerOrchestrationEntryEligibility } from './orcaPeerLinkDraft';
 import { OrcaPeerLinkOrchestrator } from './OrcaPeerLinkOrchestrator';
 import { useWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
 import { ExistingWorkerEditor } from './ExistingWorkerEditor';
@@ -263,16 +263,29 @@ export function WorkerTeamView({
   const openerRef = useRef<HTMLElement | null>(null);
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
+  const deviceDirectory = useDeviceLinkDeviceList();
+  const authDeviceId = useCurrentAuthDeviceId();
+  const localLabel = t('orca.createWorker.thisComputer');
+  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : localLabel;
   const peerCollab = useOrcaPeerCollabSettings(
     Boolean(open && existingTeamId && existingLeadSessionId && !showingProgress),
   );
-  const canOpenPeerOrchestration = Boolean(
-    peerCollab.settings?.effectiveEnabled
-    && existingTeamId
-    && existingLeadSessionId
-    && !showingProgress
-    && (existingMembers?.length ?? 0) > 0,
-  );
+  const peerOrchestrationEntry = resolvePeerOrchestrationEntryEligibility({
+    peerCollabEffectiveEnabled: Boolean(peerCollab.settings?.effectiveEnabled),
+    existingTeamId,
+    existingLeadSessionId,
+    showingProgress,
+    existingMemberCount: existingMembers?.length ?? 0,
+    existingMemberHostId,
+    leadComputerIsCurrent: lead.computer?.isCurrent,
+    leadComputerName: lead.computer?.name || leadLocation,
+    authDeviceId,
+    deviceDirectory,
+    devicesReady,
+    sshRemote: favoritesContext?.sshRemote === true,
+  });
+  const canOpenPeerOrchestration = peerOrchestrationEntry.status === 'allowed';
+  const showPeerOrchestrationHeaderSlot = peerOrchestrationEntry.status !== 'hidden';
   const loadingDevices = !devicesReady && !showingProgress;
   const deviceScope = JSON.stringify([
     draftMemoryScope?.key ?? [getDataOwnerGeneration(), lead.name],
@@ -732,21 +745,17 @@ export function WorkerTeamView({
       && (companion.key === currentKey || !selectedCompanionKeys.has(companion.key)));
   };
 
-  const deviceDirectory = useDeviceLinkDeviceList();
-  const authDeviceId = useCurrentAuthDeviceId();
   const currentComputer = lead.computer?.isCurrent === true
     ? deviceDirectory?.find(device => device.isSelf)
       ?? deviceDirectory?.find(device => device.deviceId === authDeviceId)
     : undefined;
   const currentComputerName = currentComputer && (currentComputer.name.trim() || currentComputer.selfName?.trim())
     ? selfDeviceName(currentComputer) : undefined;
-  const localLabel = t('orca.createWorker.thisComputer');
   const localName = currentComputerName || lead.computer?.name || localLabel;
   const localPlatform = currentComputer?.platform ?? lead.computer?.platform ?? null;
   const localDescription = lead.computer?.isCurrent === false
     ? t('orca.createWorker.leadComputer')
     : t('orca.teamView.localComputerDescription');
-  const leadLocation = lead.computer?.isCurrent === false ? lead.computer.name : localLabel;
   const leadSubtitle = [lead.modelLabel, leadLocation].filter(Boolean).join(' · ');
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const existingDeviceIds = existingMembers?.map(({ executionDeviceId }) => executionDeviceId) ?? [];
@@ -1351,7 +1360,7 @@ export function WorkerTeamView({
             onPointerDownOutside={(event) => event.preventDefault()}
             style={WINDOW_NO_DRAG_STYLE}
           >
-            {peerOrchestrationOpen && existingTeamId && existingLeadSessionId ? (
+            {peerOrchestrationOpen && canOpenPeerOrchestration && existingTeamId && existingLeadSessionId ? (
               <>
                 <Dialog.Title className="sr-only">{t('orca.peerLink.title')}</Dialog.Title>
                 <OrcaPeerLinkOrchestrator
@@ -1406,7 +1415,7 @@ export function WorkerTeamView({
                   </p>
                 )}
               </div>
-              {canOpenPeerOrchestration && (
+              {peerOrchestrationEntry.status === 'allowed' && (
                 <Button
                   type="button"
                   size="sm"
@@ -1423,8 +1432,23 @@ export function WorkerTeamView({
                   {t('orca.peerLink.entryButton')}
                 </Button>
               )}
+              {peerOrchestrationEntry.status === 'remote_lead' && (
+                <Tip
+                  text={t('orca.peerLink.remoteLeadEntryHint', { device: peerOrchestrationEntry.leadComputerName })}
+                  side="bottom"
+                >
+                  <span
+                    tabIndex={0}
+                    data-testid="worker-team-peer-orchestration-remote-hint"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 py-1 text-12 text-[var(--text-secondary)]"
+                  >
+                    <Waypoints size={13} aria-hidden />
+                    {t('orca.peerLink.remoteLeadEntryBadge')}
+                  </span>
+                </Tip>
+              )}
               {headerControls && (
-                <div className={cn('flex shrink-0 items-center', !canOpenPeerOrchestration && 'ml-auto')}>
+                <div className={cn('flex shrink-0 items-center', !showPeerOrchestrationHeaderSlot && 'ml-auto')}>
                   {headerControls(action => void afterVoiceSettles(() => action()))}
                 </div>
               )}

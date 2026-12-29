@@ -27659,7 +27659,11 @@
         "savedButRefreshFailed": "Les liens ont été enregistrés, mais l’actualisation de la liste a échoué. Rechargez pour réessayer.",
         "confirmImpactChanged": "Les messages en attente d’un lien à déconnecter ont changé. Vérifiez à nouveau avant d’enregistrer.",
         "confirmLinksChanged": "Les liens de l’équipe ont changé pendant la confirmation. Vérifiez les mises à jour avant d’enregistrer.",
-        "invalidDraftHint": "{{count}} modifications en attente concernent des membres archivés ou indisponibles. Retirez-les pour enregistrer le reste."
+        "invalidDraftHint": "{{count}} modifications en attente concernent des membres archivés ou indisponibles. Retirez-les pour enregistrer le reste.",
+        "preconditionConflictImpact": "Les messages en attente ont changé avant la fin de l’enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Vérifiez l’impact mis à jour puis réessayez.",
+        "preconditionConflictLink": "Les liens de communication de l’équipe ont changé avant la fin de l’enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Vérifiez l’état récent puis réessayez.",
+        "preconditionUnsupported": "Le serveur actuel ne prend pas en charge la vérification sécurisée avant enregistrement. Votre brouillon a été conservé et rien n’a été écrit. Mettez à jour ou reconnectez le serveur puis rechargez.",
+        "queueEvidenceUnavailable": "Impossible de vérifier de manière fiable les files de livraison en cours. Votre brouillon a été conservé et rien n’a été écrit. Rechargez et réessayez."
       },
       "pruneInvalidDraft": "Retirer les modifications invalides",
       "reloadConfirmTitle": "Ignorer les modifications non enregistrées et recharger ?",
@@ -27669,7 +27673,12 @@
       "disconnectImpactIncomplete": "L’historique antérieur ou des files non restaurées n’ont pas pu être entièrement vérifiés ; des messages en attente plus anciens peuvent aussi être annulés après l’enregistrement.",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}} : {{count}} messages en attente détectés, plus un historique ou des files non restaurées pouvant en annuler davantage.",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}} : l’historique antérieur ou des files non restaurées n’ont pas pu être entièrement vérifiés ; des messages en attente peuvent tout de même être annulés.",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}} : {{count}} en cours de traitement (tours actifs non affectés)."
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}} : {{count}} en cours de traitement (tours actifs non affectés).",
+      "ambiguousWireHint": "Plusieurs liens se chevauchent ici. Cliquez sur un segment séparé ou sur un badge de membre ci-dessous pour déconnecter.",
+      "remoteLeadEntryBadge": "Gérer sur l’ordinateur du Lead",
+      "remoteLeadEntryHint": "L’orchestration des liens est uniquement disponible sur {{device}} (ordinateur du Lead). La gestion habituelle de l’équipe reste disponible ici.",
+      "disconnectUncertainInfo": "{{count}} messages ont un statut de remise non confirmé et resteront isolés au lieu d’être annulés lors de l’enregistrement.",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}} : {{count}} messages au statut de remise non confirmé (conservés isolés, non annulés)."
     }
   },
   "splitGroup": {

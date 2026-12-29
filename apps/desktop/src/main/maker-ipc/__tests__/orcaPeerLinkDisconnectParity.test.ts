@@ -28,8 +28,11 @@ import { createOrcaInterAgentDispatcher } from '../orcaInterAgentDispatcher.js';
 import { createDbOrcaTeamResolvers, createOrcaPeerCollabHub } from '../orcaPeerCollabHub.js';
 import { createOrcaPeerCollabIpcCore } from '../orcaPeerCollabIpcCore.js';
 import {
+  buildDisconnectImpactsFromPreview,
+  buildPreconditionedLinkChanges,
   collectDisconnectImpactsWithBoundedPaging,
   computeDisconnectImpact,
+  indexLinksByPair,
 } from '../../../renderer/features/cc-agent/orcaPeerLinkDraft.js';
 
 let templateDir: string | null = null;
@@ -741,6 +744,183 @@ describe('PR6 B4 disconnect preview parity with real AgentInputCoordinator + SQL
       expect(disconnectRes.ok).toBe(true);
       if (!disconnectRes.ok) return;
       expect(disconnectRes.voidedMessageIds).toEqual([oldId]);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('PR6 v3 server disconnectPreviewByPair covers >650-history unrestored queue, separates held-paused vs held-uncertain, and enforces atomic preconditions end-to-end', async () => {
+    const env = await createRealParityEnv();
+    try {
+      const oldVoidableId = 'm-deep-voidable';
+      const oldUncertainId = 'm-deep-uncertain';
+      await env.store.reservePeerMessage({
+        id: oldVoidableId,
+        teamId: env.teamId,
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: 'req-deep-voidable',
+        messageKind: 'request',
+        expectsReply: true,
+        body: 'Deep paused held item beyond 650 history rows',
+        deliveryMode: 'queue',
+        now: env.nextNow(),
+      });
+      await env.store.finalizeDelivery({ id: oldVoidableId, nextStatus: 'queued', now: env.nextNow() });
+
+      await env.store.reservePeerMessage({
+        id: oldUncertainId,
+        teamId: env.teamId,
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: 'req-deep-uncertain',
+        messageKind: 'request',
+        expectsReply: true,
+        body: 'Deep unconfirmed held item',
+        deliveryMode: 'queue',
+        now: env.nextNow(),
+      });
+      await env.store.finalizeDelivery({ id: oldUncertainId, nextStatus: 'queued', now: env.nextNow() });
+
+      await saveAgentInputQueueSnapshot(
+        'sess-b',
+        [
+          env.makePeerItem(oldVoidableId, 'sess-a', { held: true }),
+          env.makePeerItem(oldUncertainId, 'sess-a', { held: true, uncertain: true }),
+        ],
+        false,
+        true,
+      );
+
+      const insertStmt = env.rawDb.prepare(
+        `INSERT INTO orca_team_messages (
+          id, team_id, sender_session_id, recipient_session_id, request_id,
+          channel_kind, link_epoch, message_kind, expects_reply, body,
+          delivery_mode, delivery_status, revision, change_seq, created_at, updated_at
+        ) VALUES (?, ?, 'sess-c', 'sess-d', ?, 'peer', 1, 'notice', 0, 'fill', 'queue', 'accepted', 1, ?, ?, ?)`,
+      );
+      const bulkInsert = env.rawDb.transaction(() => {
+        for (let i = 1; i <= 650; i += 1) {
+          const ts = env.nextNow();
+          insertStmt.run(`m-hist-${i}`, env.teamId, `req-hist-${i}`, 100 + i, ts, ts);
+        }
+      });
+      bulkInsert();
+
+      const snap = await env.ipc.getBoardSnapshot({
+        teamId: env.teamId,
+        callerSessionId: env.leadId,
+        callerRole: 'lead',
+        channelKind: 'peer',
+        limit: 100,
+        includeLinks: true,
+        includeLiveQueue: true,
+        includeDisconnectPreview: true,
+      });
+      expect(snap.ok).toBe(true);
+      if (!snap.ok) return;
+      expect(snap.hasMore).toBe(true);
+      expect(snap.disconnectPreviewByPair).toBeDefined();
+
+      const change = {
+        pairKey: 'sess-a::sess-b',
+        memberASessionId: 'sess-a',
+        memberBSessionId: 'sess-b',
+        action: 'disconnect' as const,
+      };
+      const impacts = buildDisconnectImpactsFromPreview({
+        changes: [change],
+        disconnectPreviewByPair: snap.disconnectPreviewByPair,
+        latestLinksByPair: indexLinksByPair(snap.links),
+      });
+      expect(impacts).toEqual([
+        {
+          pairKey: 'sess-a::sess-b',
+          memberASessionId: 'sess-a',
+          memberBSessionId: 'sess-b',
+          pendingCount: 1,
+          consumingCount: 0,
+          uncertainCount: 1,
+          messageIds: [oldVoidableId],
+          consumingMessageIds: [],
+          uncertainMessageIds: [oldUncertainId],
+          incomplete: false,
+        },
+      ]);
+
+      const lateMsgId = 'm-late-before-write';
+      await env.store.reservePeerMessage({
+        id: lateMsgId,
+        teamId: env.teamId,
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: 'req-late-before-write',
+        messageKind: 'request',
+        expectsReply: true,
+        body: 'Arrived between confirm and write',
+        deliveryMode: 'queue',
+        now: env.nextNow(),
+      });
+      await env.store.finalizeDelivery({ id: lateMsgId, nextStatus: 'queued', now: env.nextNow() });
+      await saveAgentInputQueueSnapshot(
+        'sess-b',
+        [
+          env.makePeerItem(oldVoidableId, 'sess-a', { held: true }),
+          env.makePeerItem(oldUncertainId, 'sess-a', { held: true, uncertain: true }),
+          env.makePeerItem(lateMsgId, 'sess-a', { held: true }),
+        ],
+        false,
+        true,
+      );
+
+      const staleChanges = buildPreconditionedLinkChanges({
+        changes: [change],
+        baselineByPair: indexLinksByPair(snap.links),
+        disconnectPreviewByPair: snap.disconnectPreviewByPair!,
+      });
+      const rejected = await env.ipc.setTeamLinks({
+        teamId: env.teamId,
+        actor: 'user',
+        changes: staleChanges,
+      });
+      expect(rejected.ok).toBe(false);
+      if (rejected.ok) return;
+      expect(rejected.errorCode).toBe('PRECONDITION_CONFLICT');
+
+      const refreshedSnap = await env.ipc.getBoardSnapshot({
+        teamId: env.teamId,
+        callerSessionId: env.leadId,
+        callerRole: 'lead',
+        channelKind: 'peer',
+        limit: 100,
+        includeLinks: true,
+        includeLiveQueue: true,
+        includeDisconnectPreview: true,
+      });
+      expect(refreshedSnap.ok).toBe(true);
+      if (!refreshedSnap.ok) return;
+      expect(refreshedSnap.disconnectPreviewByPair?.['sess-a::sess-b']?.voidableMessageIds).toEqual(
+        [oldVoidableId, lateMsgId].sort(),
+      );
+
+      const freshChanges = buildPreconditionedLinkChanges({
+        changes: [change],
+        baselineByPair: indexLinksByPair(refreshedSnap.links),
+        disconnectPreviewByPair: refreshedSnap.disconnectPreviewByPair!,
+      });
+      const committed = await env.ipc.setTeamLinks({
+        teamId: env.teamId,
+        actor: 'user',
+        changes: freshChanges,
+      });
+      expect(committed.ok).toBe(true);
+      if (!committed.ok) return;
+      expect(committed.preconditionsEnforced).toBe(true);
+      expect([...committed.voidedMessageIds].sort()).toEqual([oldVoidableId, lateMsgId].sort());
+      const uncRow = env.rawDb
+        .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+        .get(oldUncertainId) as { delivery_status: string };
+      expect(uncRow.delivery_status).toBe('uncertain');
     } finally {
       await env.close();
     }

@@ -27133,7 +27133,11 @@
         "savedButRefreshFailed": "通訊關係已儲存，但重新整理最新清單失敗，可點擊重新載入重試。",
         "confirmImpactChanged": "待中斷關係的待投訊息已變化，已中止本次確認，請重新核對後再儲存。",
         "confirmLinksChanged": "團隊通訊關係剛發生變化，已中止本次確認，請重新核對後再儲存。",
-        "invalidDraftHint": "有 {{count}} 項待改關係涉及已歸檔或不可連通成員，可先移除失效項再儲存其餘更改。"
+        "invalidDraftHint": "有 {{count}} 項待改關係涉及已歸檔或不可連通成員，可先移除失效項再儲存其餘更改。",
+        "preconditionConflictImpact": "儲存前待投同伴訊息已發生變化，已保留草稿且未寫入任何變更，請核對最新影響後再儲存。",
+        "preconditionConflictLink": "儲存前團隊通訊關係已發生變化，已保留草稿且未寫入任何變更，請核對最新狀態後再儲存。",
+        "preconditionUnsupported": "目前服務端暫不支援儲存前安全校驗，已保留草稿且未寫入任何變更，請更新或重連服務端後重新載入。",
+        "queueEvidenceUnavailable": "暫時無法安全核驗即時投遞佇列，已保留草稿且未寫入任何變更，請重新載入後再試。"
       },
       "pruneInvalidDraft": "移除失效待改項",
       "reloadConfirmTitle": "放棄未儲存更改並重新載入？",
@@ -27143,7 +27147,12 @@
       "disconnectImpactIncomplete": "存在未還原佇列或更早歷史未完全核驗，可能仍有更早待投訊息在儲存後失效，無法保證零影響。",
       "saveImpactIncompleteItem": "{{memberA}} ↔ {{memberB}}：已發現 {{count}} 則待投訊息，且存在未核驗的更早歷史或未還原佇列，可能還有更多待投訊息失效。",
       "saveImpactIncompleteZeroItem": "{{memberA}} ↔ {{memberB}}：存在未核驗的更早歷史或未還原佇列，無法保證零影響，可能仍有待投訊息失效。",
-      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：{{count}} 則正在處理中（執行中回合不受影響）。"
+      "saveImpactConsumingItem": "{{memberA}} ↔ {{memberB}}：{{count}} 則正在處理中（執行中回合不受影響）。",
+      "ambiguousWireHint": "多條連線在此重疊，請點擊分開的線段或下方成員標籤再斷開",
+      "remoteLeadEntryBadge": "請在 Lead 所在電腦編排",
+      "remoteLeadEntryHint": "通訊編排僅支援在 {{device}}（Lead 所在電腦）上操作，本機團隊管理不受影響。",
+      "disconnectUncertainInfo": "目前有 {{count}} 則訊息交接狀態待確認，儲存斷開時將保持隔離、不會按待投直接作廢。",
+      "saveImpactUncertainItem": "{{memberA}} ↔ {{memberB}}：{{count}} 則交接狀態待確認（保持隔離，不會按待投作廢）。"
     }
   },
   "splitGroup": {

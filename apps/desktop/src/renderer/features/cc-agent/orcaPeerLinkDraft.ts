@@ -1,8 +1,11 @@
 import type {
+  OrcaBoardLinkChangeInput,
+  OrcaBoardLinkExpectedState,
   OrcaBoardLinkView,
   OrcaBoardLiveQueueOverlay,
   OrcaBoardMessageSummary,
   OrcaBoardPageCursor,
+  OrcaBoardPairDisconnectPreview,
   OrcaBoardSnapshotResponse,
 } from '@cindy/maker-shared/orca-peer-board-sync';
 import type { BotAvatarProps } from '@/features/bots/BotAvatar';
@@ -68,7 +71,8 @@ export interface PeerLinkConflict {
 export type PeerDisconnectImpactIncompleteReason =
   | 'unrestored_window_truncated'
   | 'live_queue_unavailable'
-  | 'unverified_pending';
+  | 'unverified_pending'
+  | 'preview_unavailable';
 
 export interface PeerDisconnectImpact {
   pairKey: string;
@@ -76,11 +80,26 @@ export interface PeerDisconnectImpact {
   memberBSessionId: string;
   pendingCount: number;
   consumingCount: number;
+  uncertainCount?: number;
   messageIds: readonly string[];
   consumingMessageIds: readonly string[];
+  uncertainMessageIds?: readonly string[];
   incomplete: boolean;
   incompleteReason?: PeerDisconnectImpactIncompleteReason;
 }
+
+export interface OrcaBoardScopeIdentity {
+  readonly accountScopeId: string;
+  readonly hostInstanceId: string;
+  readonly dbInstanceId: string;
+  readonly teamId: string;
+  readonly teamCreatedAt: number;
+}
+
+export type PeerOrchestrationEntryState =
+  | { readonly status: 'allowed' }
+  | { readonly status: 'remote_lead'; readonly leadComputerName: string }
+  | { readonly status: 'hidden' };
 
 export interface LiveQueueVersionToken {
   readonly hostInstanceId: string;
@@ -414,6 +433,19 @@ export function computePeerLinkDeltaChanges(draft: PeerLinkDraftState): PeerLink
   return changes;
 }
 
+function sameServerLinkState(
+  a: OrcaBoardLinkView | undefined,
+  b: OrcaBoardLinkView | undefined,
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.status === b.status
+    && a.linkEpoch === b.linkEpoch
+    && a.decisionSource === b.decisionSource
+  );
+}
+
 export function detectPeerLinkConflicts(params: {
   draft: PeerLinkDraftState;
   latestServerLinks: readonly OrcaBoardLinkView[];
@@ -456,13 +488,18 @@ export function detectPeerLinkConflicts(params: {
 
   const nextBaseline: Record<string, OrcaBoardLinkView> = { ...params.draft.baselineByPair };
   const nextActive = new Set(params.draft.activePairs);
+  const rebasedExternalKeys = new Set<string>();
   const allServerKeys = new Set([
     ...Object.keys(params.draft.baselineByPair),
     ...Object.keys(latestByPair),
   ]);
   for (const key of allServerKeys) {
     if (editedKeys.has(key)) continue;
+    const previousBaseline = params.draft.baselineByPair[key];
     const latest = latestByPair[key];
+    if (!sameServerLinkState(previousBaseline, latest)) {
+      rebasedExternalKeys.add(key);
+    }
     if (latest) {
       nextBaseline[key] = latest;
       if (latest.status === 'active') nextActive.add(key);
@@ -473,12 +510,16 @@ export function detectPeerLinkConflicts(params: {
     }
   }
 
+  const nextUndoStack = rebasedExternalKeys.size > 0
+    ? params.draft.undoStack.filter((entry) => !rebasedExternalKeys.has(entry.pairKey))
+    : params.draft.undoStack;
+
   return {
     conflicts,
     nonConflictingRebasedDraft: {
       baselineByPair: nextBaseline,
       activePairs: nextActive,
-      undoStack: params.draft.undoStack,
+      undoStack: nextUndoStack,
     },
   };
 }
@@ -497,10 +538,49 @@ export function adoptServerLinksKeepingDraftEdits(
     if (change.action === 'connect') nextActive.add(change.pairKey);
     else nextActive.delete(change.pairKey);
   }
+
+  const baselineChangedKeys = new Set<string>();
+  const allKeys = new Set<string>([
+    ...Object.keys(draft.baselineByPair),
+    ...Object.keys(latestByPair),
+    ...draft.undoStack.map((entry) => entry.pairKey),
+  ]);
+  for (const key of allKeys) {
+    if (!sameServerLinkState(draft.baselineByPair[key], latestByPair[key])) {
+      baselineChangedKeys.add(key);
+    }
+  }
+
+  const lastIndexByChangedKey = new Map<string, number>();
+  draft.undoStack.forEach((entry, index) => {
+    if (baselineChangedKeys.has(entry.pairKey)) {
+      lastIndexByChangedKey.set(entry.pairKey, index);
+    }
+  });
+
+  const nextUndoStack: PeerLinkUndoEntry[] = [];
+  draft.undoStack.forEach((entry, index) => {
+    if (!baselineChangedKeys.has(entry.pairKey)) {
+      nextUndoStack.push(entry);
+      return;
+    }
+    if (lastIndexByChangedKey.get(entry.pairKey) !== index) {
+      return;
+    }
+    const latestActive = latestByPair[entry.pairKey]?.status === 'active';
+    const desiredActive = nextActive.has(entry.pairKey);
+    if (desiredActive !== latestActive) {
+      nextUndoStack.push({
+        pairKey: entry.pairKey,
+        previousActive: latestActive,
+      });
+    }
+  });
+
   return {
     baselineByPair: latestByPair,
     activePairs: nextActive,
-    undoStack: draft.undoStack,
+    undoStack: nextUndoStack,
   };
 }
 
@@ -514,8 +594,253 @@ export function buildPeerLinkConflictSignature(conflicts: readonly PeerLinkConfl
 export function buildDisconnectImpactSignature(impacts: readonly PeerDisconnectImpact[]): string {
   return [...impacts]
     .sort((a, b) => a.pairKey.localeCompare(b.pairKey))
-    .map((i) => `${i.pairKey}:${i.pendingCount}:${i.consumingCount}:${i.incomplete ? 1 : 0}:${i.incompleteReason ?? ''}:${i.messageIds.join(',')}:${i.consumingMessageIds.join(',')}`)
+    .map((i) => {
+      const uncertainIds = i.uncertainMessageIds ?? [];
+      const uncertainCount = i.uncertainCount ?? uncertainIds.length;
+      return `${i.pairKey}:${i.pendingCount}:${i.consumingCount}:${uncertainCount}:${i.incomplete ? 1 : 0}:${i.incompleteReason ?? ''}:${i.messageIds.join(',')}:${i.consumingMessageIds.join(',')}:${uncertainIds.join(',')}`;
+    })
     .join('|');
+}
+
+export function extractSnapshotScopeIdentity(
+  response: Pick<OrcaBoardSnapshotResponse, 'cursor'>,
+): OrcaBoardScopeIdentity {
+  return {
+    accountScopeId: response.cursor.accountScopeId,
+    hostInstanceId: response.cursor.hostInstanceId,
+    dbInstanceId: response.cursor.dbInstanceId,
+    teamId: response.cursor.teamId,
+    teamCreatedAt: response.cursor.teamCreatedAt,
+  };
+}
+
+export function sameSnapshotScopeIdentity(
+  a: OrcaBoardScopeIdentity | null,
+  b: OrcaBoardScopeIdentity | null,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.accountScopeId === b.accountScopeId
+    && a.hostInstanceId === b.hostInstanceId
+    && a.dbInstanceId === b.dbInstanceId
+    && a.teamId === b.teamId
+    && a.teamCreatedAt === b.teamCreatedAt
+  );
+}
+
+export function hasSnapshotDisconnectPreviewCapability(params: {
+  response: Pick<OrcaBoardSnapshotResponse, 'cursor' | 'disconnectPreviewByPair'>;
+  expectedTeamId: string;
+  expectedLeadSessionId: string;
+}): boolean {
+  const { cursor, disconnectPreviewByPair } = params.response;
+  if (!disconnectPreviewByPair || typeof disconnectPreviewByPair !== 'object') {
+    return false;
+  }
+  if (
+    cursor.teamId !== params.expectedTeamId
+    || cursor.callerSessionId !== params.expectedLeadSessionId
+    || cursor.callerRole !== 'lead'
+    || cursor.accountScopeId.trim().length === 0
+    || cursor.hostInstanceId.trim().length === 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function buildDisconnectImpactsFromPreview(params: {
+  changes: readonly PeerLinkChange[];
+  disconnectPreviewByPair: Readonly<Record<string, OrcaBoardPairDisconnectPreview>> | null | undefined;
+  latestLinksByPair?: Readonly<Record<string, OrcaBoardLinkView>>;
+}): PeerDisconnectImpact[] {
+  const disconnectChanges = params.changes.filter((change) => change.action === 'disconnect');
+  if (disconnectChanges.length === 0) return [];
+
+  const results: PeerDisconnectImpact[] = [];
+  for (const change of disconnectChanges) {
+    if (!params.disconnectPreviewByPair) {
+      results.push({
+        pairKey: change.pairKey,
+        memberASessionId: change.memberASessionId,
+        memberBSessionId: change.memberBSessionId,
+        pendingCount: 0,
+        consumingCount: 0,
+        uncertainCount: 0,
+        messageIds: [],
+        consumingMessageIds: [],
+        uncertainMessageIds: [],
+        incomplete: true,
+        incompleteReason: 'preview_unavailable',
+      });
+      continue;
+    }
+
+    const preview = params.disconnectPreviewByPair[change.pairKey];
+    if (!preview) {
+      const serverLink = params.latestLinksByPair?.[change.pairKey];
+      if (!serverLink || serverLink.status === 'active') {
+        results.push({
+          pairKey: change.pairKey,
+          memberASessionId: change.memberASessionId,
+          memberBSessionId: change.memberBSessionId,
+          pendingCount: 0,
+          consumingCount: 0,
+          uncertainCount: 0,
+          messageIds: [],
+          consumingMessageIds: [],
+          uncertainMessageIds: [],
+          incomplete: true,
+          incompleteReason: 'preview_unavailable',
+        });
+      }
+      continue;
+    }
+
+    const voidable = [...preview.voidableMessageIds].sort();
+    const uncertain = [...preview.uncertainMessageIds].sort();
+    const inFlight = [...preview.inFlightMessageIds].sort();
+    if (voidable.length > 0 || uncertain.length > 0 || inFlight.length > 0) {
+      results.push({
+        pairKey: change.pairKey,
+        memberASessionId: change.memberASessionId,
+        memberBSessionId: change.memberBSessionId,
+        pendingCount: voidable.length,
+        consumingCount: inFlight.length,
+        uncertainCount: uncertain.length,
+        messageIds: voidable,
+        consumingMessageIds: inFlight,
+        uncertainMessageIds: uncertain,
+        incomplete: false,
+      });
+    }
+  }
+  return results;
+}
+
+export function buildPairDisconnectImpactFromPreview(params: {
+  memberASessionId: string;
+  memberBSessionId: string;
+  disconnectPreviewByPair: Readonly<Record<string, OrcaBoardPairDisconnectPreview>> | null | undefined;
+  latestLinksByPair?: Readonly<Record<string, OrcaBoardLinkView>>;
+}): PeerDisconnectImpact | null {
+  const key = peerPairKey(params.memberASessionId, params.memberBSessionId);
+  if (!key) return null;
+  const impacts = buildDisconnectImpactsFromPreview({
+    changes: [{
+      pairKey: key,
+      memberASessionId: params.memberASessionId,
+      memberBSessionId: params.memberBSessionId,
+      action: 'disconnect',
+    }],
+    disconnectPreviewByPair: params.disconnectPreviewByPair,
+    latestLinksByPair: params.latestLinksByPair,
+  });
+  return impacts[0] ?? null;
+}
+
+export function buildPreconditionedLinkChanges(params: {
+  changes: readonly PeerLinkChange[];
+  baselineByPair: Readonly<Record<string, OrcaBoardLinkView>>;
+  disconnectPreviewByPair: Readonly<Record<string, OrcaBoardPairDisconnectPreview>>;
+}): OrcaBoardLinkChangeInput[] {
+  return params.changes.map((change) => {
+    const baseline = params.baselineByPair[change.pairKey];
+    const expectedLink: OrcaBoardLinkExpectedState = baseline
+      ? {
+          status: baseline.status,
+          linkEpoch: baseline.linkEpoch,
+          decisionSource: baseline.decisionSource,
+        }
+      : {
+          status: 'none',
+          linkEpoch: 0,
+          decisionSource: null,
+        };
+    if (change.action === 'disconnect') {
+      const preview = params.disconnectPreviewByPair[change.pairKey];
+      return {
+        memberASessionId: change.memberASessionId,
+        memberBSessionId: change.memberBSessionId,
+        action: 'disconnect',
+        expectedLink,
+        expectedVoidableMessageIds: preview ? [...preview.voidableMessageIds].sort() : [],
+        expectedUncertainMessageIds: preview ? [...preview.uncertainMessageIds].sort() : [],
+      };
+    }
+    return {
+      memberASessionId: change.memberASessionId,
+      memberBSessionId: change.memberBSessionId,
+      action: 'connect',
+      expectedLink,
+    };
+  });
+}
+
+export function resolvePeerOrchestrationEntryEligibility(params: {
+  peerCollabEffectiveEnabled: boolean;
+  existingTeamId?: string;
+  existingLeadSessionId?: string;
+  showingProgress: boolean;
+  existingMemberCount: number;
+  existingMemberHostId?: string | null;
+  leadComputerIsCurrent?: boolean;
+  leadComputerName: string;
+  authDeviceId?: string | null;
+  deviceDirectory?: readonly { readonly deviceId: string; readonly isSelf?: boolean }[] | null;
+  devicesReady?: boolean;
+  sshRemote?: boolean;
+}): PeerOrchestrationEntryState {
+  if (
+    !params.peerCollabEffectiveEnabled
+    || !params.existingTeamId
+    || !params.existingLeadSessionId
+    || params.showingProgress
+    || params.existingMemberCount <= 0
+  ) {
+    return { status: 'hidden' };
+  }
+
+  if (params.sshRemote === true) {
+    return { status: 'remote_lead', leadComputerName: params.leadComputerName };
+  }
+
+  const hostId = params.existingMemberHostId?.trim() || null;
+  if (hostId === null) {
+    if (params.leadComputerIsCurrent === false) {
+      return { status: 'remote_lead', leadComputerName: params.leadComputerName };
+    }
+    return { status: 'allowed' };
+  }
+
+  const selfDeviceId =
+    params.authDeviceId?.trim()
+    || params.deviceDirectory?.find((device) => device.isSelf)?.deviceId.trim()
+    || null;
+  if (selfDeviceId !== null) {
+    if (hostId === selfDeviceId) {
+      return { status: 'allowed' };
+    }
+    return { status: 'remote_lead', leadComputerName: params.leadComputerName };
+  }
+
+  const matchedDevice = params.deviceDirectory?.find((device) => device.deviceId === hostId);
+  if (matchedDevice !== undefined) {
+    if (matchedDevice.isSelf === true) {
+      return { status: 'allowed' };
+    }
+    return { status: 'remote_lead', leadComputerName: params.leadComputerName };
+  }
+
+  if (params.leadComputerIsCurrent === true) {
+    return { status: 'allowed' };
+  }
+
+  if (params.devicesReady === false || params.deviceDirectory === null) {
+    return { status: 'hidden' };
+  }
+
+  return { status: 'remote_lead', leadComputerName: params.leadComputerName };
 }
 
 export function buildDeltaChangeSignature(changes: readonly PeerLinkChange[]): string {
