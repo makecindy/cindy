@@ -10,7 +10,10 @@ import {
   sanitizeLogicalBrowserTab,
   type RsbBrowserLogicalTab,
 } from '../../../shared/rsbBrowserBridge.js';
-import type { TabRegistry } from '../../rsb-browser-bridge/registry.js';
+import type {
+  AutomationControlLease,
+  TabRegistry,
+} from '../../rsb-browser-bridge/registry.js';
 import { dispatchTabOp } from '../../rsb-browser-bridge/renderer-bridge.js';
 import type { RendererBridgeOptions } from '../../rsb-browser-bridge/renderer-bridge.js';
 import { runWebContentsOpWithGuard } from '../../rsb-browser-bridge/webContentsGuard.js';
@@ -21,7 +24,9 @@ import type {
 } from './types.js';
 import {
   assertNonZeroGuestViewport,
+  resolveCursorCoordinateScale,
   RsbWebviewAutomation,
+  type RsbAutomationCursorSignal,
 } from './rsb-webview-automation.js';
 import { artifactSessionRoot, RsbWebviewArtifacts, type BrowserArtifact } from './rsb-webview-artifacts.js';
 import { RsbWebviewDialogs } from './rsb-webview-dialogs.js';
@@ -52,6 +57,8 @@ export interface RsbWebviewBackendOptions {
   reattachWait?: { totalMs: number; pollMs: number };
   captureTimeoutMs?: number;
   pdfTimeoutMs?: number;
+  controlIdleMs?: number;
+  getNativePopupOwnerWebContents?: (webContentsId: number) => WebContents | null;
   platform?: NodeJS.Platform;
   readClipboardText?: () => string;
 }
@@ -62,6 +69,7 @@ const DEFAULT_NAVIGATION_TIMEOUT_MS = 60_000;
 const DEFAULT_CAPTURE_PAGE_TIMEOUT_MS = 15_000;
 const DEFAULT_PRINT_TO_PDF_TIMEOUT_MS = 30_000;
 const DEFAULT_DISPOSE_GRACE_MS = 1_500;
+const DEFAULT_CONTROL_IDLE_MS = 10_000;
 const RESTARTING_MESSAGE =
   'embedded browser control is restarting; retry shortly. If this persists, open Settings > Automation and choose one-click recovery';
 
@@ -160,6 +168,22 @@ export class RsbWebviewBackend implements BrowserBackend {
   private readonly activeCalls = new Set<Promise<BackendResult>>();
   private readonly backgroundCalls = new Set<Promise<unknown>>();
   private readonly pinLeases = new Set<() => void>();
+  private readonly controlledTabBySession = new Map<string, string>();
+  private readonly inFlightControlByTab = new Map<
+    string,
+    Set<{ readonly tabId: string; readonly sessionId: string | null; active: boolean }>
+  >();
+  private readonly idleClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly tabControlLeases = new Map<string, AutomationControlLease>();
+  private readonly activeCallsBySession = new Map<string, number>();
+  private readonly sessionClearGeneration = new Map<string, number>();
+  private pendingRecipeControlActive: (() => boolean) | null = null;
+  private readonly requestSessionStamp = new WeakMap<
+    BackendRequest,
+    { sessionId: string; generation: number }
+  >();
+  private controlGeneration = 0;
+  private cursorSeq = 0;
   private readonly lifecycleAbort = new AbortController();
   private disposing = false;
   private disposePromise: Promise<void> | null = null;
@@ -171,6 +195,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         opts.artifactRoot,
         opts.logger,
         opts.artifactDownloadGraceMs,
+        (wc) => opts.registry.findByWebContentsId(wc.id) !== null,
       )
       : undefined;
     this.dialogs = new RsbWebviewDialogs(opts.logger);
@@ -190,6 +215,17 @@ export class RsbWebviewBackend implements BrowserBackend {
         RESTARTING_MESSAGE,
         'BROWSER_RUNTIME_UNAVAILABLE',
       );
+    }
+    const requestSessionId = this.resolveSessionId(request);
+    if (requestSessionId) {
+      this.activeCallsBySession.set(
+        requestSessionId,
+        (this.activeCallsBySession.get(requestSessionId) ?? 0) + 1,
+      );
+      this.requestSessionStamp.set(request, {
+        sessionId: requestSessionId,
+        generation: this.sessionClearGeneration.get(requestSessionId) ?? 0,
+      });
     }
     const operation = (async (): Promise<BackendResult> => {
       try {
@@ -222,6 +258,15 @@ export class RsbWebviewBackend implements BrowserBackend {
       return await operation;
     } finally {
       this.activeCalls.delete(operation);
+      if (requestSessionId) {
+        const remaining = (this.activeCallsBySession.get(requestSessionId) ?? 1) - 1;
+        if (remaining > 0) {
+          this.activeCallsBySession.set(requestSessionId, remaining);
+        } else {
+          this.activeCallsBySession.delete(requestSessionId);
+          this.sessionClearGeneration.delete(requestSessionId);
+        }
+      }
     }
   }
 
@@ -244,6 +289,7 @@ export class RsbWebviewBackend implements BrowserBackend {
         Promise.resolve().then(() => this.artifacts?.dispose()),
         Promise.resolve().then(() => this.dialogs.dispose()),
         Promise.resolve().then(() => { this.recipeSessions.dispose(); this.network.dispose(); }),
+        Promise.resolve().then(() => this.clearAllControlStates()),
         Promise.resolve().then(() => this.releasePinLeases()),
       ]);
       for (const result of cleanup) {
@@ -299,28 +345,102 @@ export class RsbWebviewBackend implements BrowserBackend {
       case 'recipeCommand': {
         const command = request.recipeCommand;
         if (!command || !request.targetId) return actionFailed(request.action, 'recipeCommand requires an explicit targetId and command');
-        const resolved = await this.resolveTabForDirectAction(request, request.targetId);
+        const targetId = request.targetId;
+        const resolved = await this.resolveTabForDirectAction(request, targetId);
         if (!resolved.ok) return resolved.result;
-        const scope = JSON.stringify([this.resolveSessionId(request) ?? '', request.profile ?? '', request.targetId]);
-        return this.withTabPin(request.targetId, async () => {
-          if (command.method !== 'Cindy.begin') return actionOk(request.action,
-            await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params));
+        const scope = JSON.stringify([this.resolveSessionId(request) ?? '', request.profile ?? '', targetId]);
+        return this.withControlledTabPin(request, targetId, async (_retainTabPin, isControlActive) => {
+          if (command.method !== 'Cindy.begin') {
+            this.pendingRecipeControlActive = isControlActive;
+            let callPromise: Promise<unknown>;
+            try {
+              callPromise = this.recipeSessions.call(
+                scope,
+                command.sessionId ?? '',
+                command.method,
+                command.params,
+              );
+            } finally {
+              this.pendingRecipeControlActive = null;
+            }
+            return actionOk(request.action, await callPromise);
+          }
           await this.network.observe(resolved.wc);
           const debuggerTransport = resolved.wc.debugger;
+          let recipeMousePressedAction: 'click' | 'drag' | null = null;
+          const clearRecipePressedCursor = (isActiveCheck: () => boolean): void => {
+            if (recipeMousePressedAction === null) return;
+            recipeMousePressedAction = null;
+            if (!isActiveCheck()) return;
+            this.opts.registry.clearAutomationCursor?.(targetId);
+          };
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
+              const isCallControlActive = this.pendingRecipeControlActive ?? (() => false);
               this.assertActive();
-              if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
-                await assertNonZeroGuestViewport((commandMethod, commandParams) =>
-                  commandParams === undefined
-                    ? debuggerTransport.sendCommand(commandMethod)
-                    : debuggerTransport.sendCommand(commandMethod, commandParams),
-                );
+              let emittedPressed = false;
+              try {
+                if (method === 'Input.dispatchMouseEvent' || method === 'Input.dispatchTouchEvent') {
+                  await assertNonZeroGuestViewport((commandMethod, commandParams) =>
+                    commandParams === undefined
+                      ? debuggerTransport.sendCommand(commandMethod)
+                      : debuggerTransport.sendCommand(commandMethod, commandParams),
+                  );
+                  this.assertActive();
+                  if (method === 'Input.dispatchMouseEvent' && params && typeof params === 'object') {
+                    const mouseX = (params as { x?: unknown }).x;
+                    const mouseY = (params as { y?: unknown }).y;
+                    const mouseType = (params as { type?: unknown }).type;
+                    const mouseButtons = (params as { buttons?: unknown }).buttons;
+                    if (
+                      typeof mouseX === 'number'
+                      && typeof mouseY === 'number'
+                      && isCallControlActive()
+                    ) {
+                      const isPressedMove =
+                        mouseType === 'mouseMoved'
+                        && typeof mouseButtons === 'number'
+                        && mouseButtons > 0;
+                      const isPressed = mouseType === 'mousePressed' || isPressedMove;
+                      const cursorAction: RsbAutomationCursorSignal['action'] =
+                        mouseType === 'mouseWheel'
+                          ? 'scroll'
+                          : isPressedMove
+                            ? 'drag'
+                            : mouseType === 'mouseMoved'
+                              ? 'hover'
+                              : mouseType === 'mouseReleased' && recipeMousePressedAction === 'drag'
+                                ? 'drag'
+                                : 'click';
+                      this.emitTabCursorForWebContents(
+                        targetId,
+                        resolved.wc,
+                        mouseX,
+                        mouseY,
+                        cursorAction,
+                        isPressed,
+                      );
+                      if (isPressed) {
+                        emittedPressed = true;
+                        recipeMousePressedAction = isPressedMove ? 'drag' : 'click';
+                      } else if (mouseType === 'mouseReleased' || mouseType === 'mouseMoved') {
+                        recipeMousePressedAction = null;
+                      }
+                    }
+                  }
+                }
+                const result = await debuggerTransport.sendCommand(method, params);
                 this.assertActive();
+                return result;
+              } catch (err) {
+                if (
+                  emittedPressed
+                  || (method === 'Input.dispatchMouseEvent' && recipeMousePressedAction !== null)
+                ) {
+                  clearRecipePressedCursor(isCallControlActive);
+                }
+                throw err;
               }
-              const result = await debuggerTransport.sendCommand(method, params);
-              this.assertActive();
-              return result;
             },
             subscribe: (listener) => {
               const handler = (_event: unknown, method: string, params: Record<string, unknown>) => listener(method, params);
@@ -332,7 +452,12 @@ export class RsbWebviewBackend implements BrowserBackend {
               debuggerTransport.on('detach', listener);
               return () => { resolved.wc.removeListener('destroyed', listener); debuggerTransport.removeListener('detach', listener); };
             },
-            dispose: () => {},
+            dispose: () => {
+              const activeCheck =
+                this.pendingRecipeControlActive
+                ?? (() => this.tabControlLeases.has(targetId));
+              clearRecipePressedCursor(activeCheck);
+            },
           });
           return actionOk(request.action, { sessionId });
         });
@@ -659,7 +784,10 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!result.ok) {
       return actionFailed(req.action, result.error);
     }
-    if (result.tabId) this.trackBackground(this.observeOpenedTab(result.tabId));
+    if (result.tabId) {
+      this.claimTabControl(sessionId, result.tabId, false, req);
+      this.trackBackground(this.observeOpenedTab(result.tabId));
+    }
     return actionOk(req.action, {
       targetId: result.tabId,
       tabId: result.tabId,
@@ -679,6 +807,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       () => this.assertActive(),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
+    this.claimTabControl(sessionId, tabId, false, req);
     return actionOk(req.action, { tabId });
   }
 
@@ -689,12 +818,21 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const tabId = this.extractTargetId(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
+    const ownedBySession =
+      this.opts.registry.listBySession(sessionId).some((r) => r.tabId === tabId)
+      || (
+        !this.opts.registry.getWebContentsByTabId(tabId)
+        && !this.isTabOwnedByOtherSession(tabId, sessionId)
+      );
     const result = await dispatchTabOp(
       { op: 'close', sessionId, tabId },
       this.opts.bridge,
       () => this.assertActive(),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
+    if (ownedBySession) {
+      this.releaseControlForTab(tabId);
+    }
     this.automation.forgetTab(tabId);
     this.recipeSessions.endMatching((scope) => {
       try {
@@ -716,8 +854,9 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withControlledTabPin(req, tabId, async () => {
       this.automation.forgetTab(tabId);
+      this.opts.registry.clearAutomationCursor?.(tabId);
       await this.tryObservePageSignals(resolved.wc, tabId);
       this.assertActive();
       await loadUrlWithTimeout(
@@ -735,7 +874,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withControlledTabPin(req, tabId, async () => {
       await this.tryObservePageSignals(resolved.wc, tabId);
       const dialog = this.dialogs.pending(resolved.wc);
       if (dialog) {
@@ -767,7 +906,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0
         ? req.timeoutMs
         : (this.opts.captureTimeoutMs ?? DEFAULT_CAPTURE_PAGE_TIMEOUT_MS);
-    return this.withTabPin(tabId, async () => {
+    return this.withControlledTabPin(req, tabId, async () => {
       const image = await runWebContentsOpWithGuard(
         resolved.wc,
         () => resolved.wc.capturePage(),
@@ -798,7 +937,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       typeof req.timeoutMs === 'number' && Number.isFinite(req.timeoutMs) && req.timeoutMs > 0
         ? req.timeoutMs
         : (this.opts.pdfTimeoutMs ?? DEFAULT_PRINT_TO_PDF_TIMEOUT_MS);
-    return this.withTabPin(tabId, async () => {
+    return this.withControlledTabPin(req, tabId, async () => {
       const pdf = await runWebContentsOpWithGuard(
         resolved.wc,
         () => resolved.wc.printToPDF({}),
@@ -872,7 +1011,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       this.automation.assertResource(tabId, inner.url);
       const sessionId = this.resolveSessionId(requestWithInnerTarget);
       if (!sessionId) return actionFailed(req.action, 'no active RSB session');
-      return this.withTabPin(tabId, async () => {
+      return this.withControlledTabPin(req, tabId, async () => {
         await this.tryObservePageSignals(wc, tabId);
         const captured = await this.artifacts!.capture(
           wc,
@@ -898,7 +1037,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       if (typeof inner.fn !== 'string' || inner.fn === '') {
         return actionFailed(req.action, 'evaluate.fn (JS expression source) required');
       }
-      return this.withTabPin(tabId, async () => {
+      return this.withControlledTabPin(req, tabId, async () => {
         await this.tryObservePageSignals(wc, tabId);
         let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
@@ -928,7 +1067,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       });
     }
 
-    return this.withTabPin(tabId, async (retainTabPin) => {
+    return this.withControlledTabPin(req, tabId, async (retainTabPin, isControlActive, retainControl) => {
       await this.tryObserveNetwork(wc, tabId);
       const opening = await this.tryWatchPageDialog(wc, tabId);
       const pendingDialog = opening ? this.dialogs.pending(wc) : undefined;
@@ -969,6 +1108,11 @@ export class RsbWebviewBackend implements BrowserBackend {
           platform: this.opts.platform,
           readClipboardText: this.opts.readClipboardText,
           waitForNetworkIdle: (timeoutMs) => this.network.waitForIdle(wc, { timeoutMs }),
+          onCursor: (signal) => {
+            if (!isControlActive()) return;
+            this.emitTabCursor(tabId, signal);
+          },
+          ownerWebContents: this.resolveOwnerWebContents(wc),
         });
         if (!opening) return actionPromise;
         const outcome = await Promise.race([
@@ -1016,9 +1160,14 @@ export class RsbWebviewBackend implements BrowserBackend {
           });
         });
         const releaseRetainedPin = retainTabPin();
+        const releaseRetainedControl = retainControl();
+        const releaseDeferred = () => {
+          releaseRetainedControl();
+          releaseRetainedPin();
+        };
         void actionPromise.then(
-          releaseRetainedPin,
-          releaseRetainedPin,
+          releaseDeferred,
+          releaseDeferred,
         );
         return {
           tabId,
@@ -1064,7 +1213,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withControlledTabPin(req, tabId, async () => {
       const roots = [
         ...(this.opts.artifactRoot
           ? [artifactSessionRoot(this.opts.artifactRoot(), sessionId)]
@@ -1088,7 +1237,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     if (!tabId) return actionFailed(req.action, 'targetId required');
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
-    return this.withTabPin(tabId, async () => {
+    return this.withControlledTabPin(req, tabId, async () => {
       let dialog;
       try {
         dialog = await this.dialogs.respond(resolved.wc, {
@@ -1275,6 +1424,306 @@ export class RsbWebviewBackend implements BrowserBackend {
       () => this.backgroundCalls.delete(operation),
       () => this.backgroundCalls.delete(operation),
     );
+  }
+
+  private resolveOwnerWebContents(wc: WebContents): WebContents | null {
+    const webviewHost = (
+      wc as unknown as {
+        hostWebContents?: WebContents & { isDestroyed?: () => boolean };
+      }
+    ).hostWebContents;
+    if (
+      webviewHost
+      && (typeof webviewHost.isDestroyed !== 'function' || !webviewHost.isDestroyed())
+    ) {
+      return webviewHost;
+    }
+    return this.opts.getNativePopupOwnerWebContents?.(wc.id) ?? null;
+  }
+
+  private ensureTabRegistryControl(tabId: string): void {
+    if (this.disposing) return;
+    const existing = this.tabControlLeases.get(tabId);
+    if (existing) {
+      const stillValid =
+        typeof existing.isActive === 'function'
+          ? existing.isActive()
+          : (this.opts.registry.isAutomationControlled?.(tabId) ?? true);
+      if (stillValid) return;
+      this.tabControlLeases.delete(tabId);
+    }
+    if (typeof this.opts.registry.acquireAutomationControlLease === 'function') {
+      this.tabControlLeases.set(tabId, this.opts.registry.acquireAutomationControlLease(tabId));
+      return;
+    }
+    this.opts.registry.setAutomationControl?.(tabId, true);
+    let active = true;
+    const release: AutomationControlLease = () => {
+      if (!active) return;
+      active = false;
+      this.opts.registry.setAutomationControl?.(tabId, false);
+    };
+    this.tabControlLeases.set(tabId, release);
+  }
+
+  private releaseTabRegistryControl(tabId: string): void {
+    const release = this.tabControlLeases.get(tabId);
+    if (!release) return;
+    this.tabControlLeases.delete(tabId);
+    release();
+  }
+
+  clearSessionMarks(sessionId: string): void {
+    if (this.disposing) return;
+    if ((this.activeCallsBySession.get(sessionId) ?? 0) > 0) {
+      this.sessionClearGeneration.set(
+        sessionId,
+        (this.sessionClearGeneration.get(sessionId) ?? 0) + 1,
+      );
+    }
+    const affectedTabs = new Set<string>();
+    const claimedTabId = this.controlledTabBySession.get(sessionId);
+    if (claimedTabId) {
+      this.controlledTabBySession.delete(sessionId);
+      affectedTabs.add(claimedTabId);
+    }
+    for (const [tabId, claims] of [...this.inFlightControlByTab.entries()]) {
+      let removed = false;
+      for (const claim of [...claims]) {
+        if (claim.sessionId !== sessionId) continue;
+        claim.active = false;
+        claims.delete(claim);
+        removed = true;
+      }
+      if (removed) {
+        if (claims.size === 0) this.inFlightControlByTab.delete(tabId);
+        affectedTabs.add(tabId);
+      }
+    }
+    for (const tabId of affectedTabs) {
+      if (!this.isTabClaimedByAnySession(tabId) && !this.hasInFlightControl(tabId)) {
+        this.clearIdleTimer(tabId);
+        this.releaseTabRegistryControl(tabId);
+      }
+    }
+  }
+
+  private hasInFlightControl(tabId: string): boolean {
+    return (this.inFlightControlByTab.get(tabId)?.size ?? 0) > 0;
+  }
+
+  private isSessionClaimInvalidated(
+    req: BackendRequest | undefined,
+    sessionId: string | null,
+  ): boolean {
+    if (!req) return false;
+    const stamp = this.requestSessionStamp.get(req);
+    if (!stamp) return false;
+    const targetSessionId = sessionId ?? stamp.sessionId;
+    if (targetSessionId !== stamp.sessionId) return false;
+    return (this.sessionClearGeneration.get(stamp.sessionId) ?? 0) !== stamp.generation;
+  }
+
+  private async withControlledTabPin<T>(
+    req: BackendRequest,
+    tabId: string,
+    body: (
+      retainTabPin: () => (() => void),
+      isControlActive: () => boolean,
+      retainControl: () => (() => void),
+    ) => Promise<T>,
+  ): Promise<T> {
+    const control = this.claimTabControl(this.resolveSessionId(req), tabId, true, req);
+    let controlRetained = false;
+    try {
+      return await this.withTabPin(tabId, (retainTabPin) =>
+        body(
+          retainTabPin,
+          control.isActive,
+          () => {
+            controlRetained = true;
+            return control.release;
+          },
+        ),
+      );
+    } finally {
+      if (!controlRetained) control.release();
+    }
+  }
+
+  private isTabOwnedByOtherSession(tabId: string, sessionId: string): boolean {
+    for (const [ownerSessionId, claimedTabId] of this.controlledTabBySession.entries()) {
+      if (claimedTabId === tabId && ownerSessionId !== sessionId) return true;
+    }
+    const claims = this.inFlightControlByTab.get(tabId);
+    if (claims) {
+      for (const claim of claims) {
+        if (claim.sessionId && claim.sessionId !== sessionId) return true;
+      }
+    }
+    return false;
+  }
+
+  private isTabClaimedByAnySession(tabId: string): boolean {
+    for (const claimedTabId of this.controlledTabBySession.values()) {
+      if (claimedTabId === tabId) return true;
+    }
+    return false;
+  }
+
+  private clearIdleTimer(tabId: string): void {
+    const existing = this.idleClearTimers.get(tabId);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+      this.idleClearTimers.delete(tabId);
+    }
+  }
+
+  private scheduleIdleClear(tabId: string): void {
+    if (this.disposing) return;
+    this.clearIdleTimer(tabId);
+    const generation = this.controlGeneration;
+    const idleMs = Math.max(0, this.opts.controlIdleMs ?? DEFAULT_CONTROL_IDLE_MS);
+    if (idleMs === 0) {
+      if (!this.hasInFlightControl(tabId)) {
+        this.releaseControlForTab(tabId);
+      }
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.idleClearTimers.delete(tabId);
+      if (this.disposing || generation !== this.controlGeneration) return;
+      if (!this.hasInFlightControl(tabId)) {
+        this.releaseControlForTab(tabId);
+      }
+    }, idleMs);
+    (timer as { unref?: () => void }).unref?.();
+    this.idleClearTimers.set(tabId, timer);
+  }
+
+  private releaseControlForTab(tabId: string): void {
+    this.clearIdleTimer(tabId);
+    for (const [sessionId, claimedTabId] of [...this.controlledTabBySession.entries()]) {
+      if (claimedTabId === tabId) this.controlledTabBySession.delete(sessionId);
+    }
+    const claims = this.inFlightControlByTab.get(tabId);
+    if (claims) {
+      for (const claim of claims) claim.active = false;
+      this.inFlightControlByTab.delete(tabId);
+    }
+    this.releaseTabRegistryControl(tabId);
+  }
+
+  private claimTabControl(
+    sessionId: string | null,
+    tabId: string,
+    holdInFlight: boolean,
+    req?: BackendRequest,
+  ): { release: () => void; isActive: () => boolean } {
+    if (this.disposing || this.isSessionClaimInvalidated(req, sessionId)) {
+      return { release: () => undefined, isActive: () => false };
+    }
+    const generation = this.controlGeneration;
+    this.clearIdleTimer(tabId);
+    if (sessionId) {
+      const previousTabId = this.controlledTabBySession.get(sessionId);
+      this.controlledTabBySession.set(sessionId, tabId);
+      if (
+        previousTabId
+        && previousTabId !== tabId
+        && !this.isTabClaimedByAnySession(previousTabId)
+        && !this.hasInFlightControl(previousTabId)
+      ) {
+        this.clearIdleTimer(previousTabId);
+        this.releaseTabRegistryControl(previousTabId);
+      }
+    }
+    let claim: { readonly tabId: string; readonly sessionId: string | null; active: boolean } | null = null;
+    if (holdInFlight) {
+      claim = { tabId, sessionId, active: true };
+      let claims = this.inFlightControlByTab.get(tabId);
+      if (!claims) {
+        claims = new Set();
+        this.inFlightControlByTab.set(tabId, claims);
+      }
+      claims.add(claim);
+    }
+    this.ensureTabRegistryControl(tabId);
+    if (!claim) {
+      if (!this.hasInFlightControl(tabId)) {
+        this.scheduleIdleClear(tabId);
+      }
+      return {
+        release: () => undefined,
+        isActive: () => !this.disposing && generation === this.controlGeneration,
+      };
+    }
+    const activeClaim = claim;
+    return {
+      isActive: () =>
+        activeClaim.active && !this.disposing && generation === this.controlGeneration,
+      release: () => {
+        if (!activeClaim.active) return;
+        activeClaim.active = false;
+        if (this.disposing || generation !== this.controlGeneration) return;
+        const claims = this.inFlightControlByTab.get(tabId);
+        claims?.delete(activeClaim);
+        if (claims && claims.size > 0) return;
+        this.inFlightControlByTab.delete(tabId);
+        if (!this.isTabClaimedByAnySession(tabId)) {
+          this.clearIdleTimer(tabId);
+          this.releaseTabRegistryControl(tabId);
+        } else {
+          this.scheduleIdleClear(tabId);
+        }
+      },
+    };
+  }
+
+  private clearAllControlStates(): void {
+    this.controlGeneration += 1;
+    for (const timer of this.idleClearTimers.values()) clearTimeout(timer);
+    this.idleClearTimers.clear();
+    this.controlledTabBySession.clear();
+    for (const claims of this.inFlightControlByTab.values()) {
+      for (const claim of claims) claim.active = false;
+    }
+    this.inFlightControlByTab.clear();
+    this.sessionClearGeneration.clear();
+    this.pendingRecipeControlActive = null;
+    const leases = [...this.tabControlLeases.values()];
+    this.tabControlLeases.clear();
+    for (const release of leases) {
+      release();
+    }
+  }
+
+  private emitTabCursor(tabId: string, signal: RsbAutomationCursorSignal): void {
+    if (this.disposing) return;
+    const lease = this.tabControlLeases.get(tabId);
+    if (!lease || lease.isActive?.() === false) return;
+    this.opts.registry.emitAutomationCursor?.(tabId, {
+      ...signal,
+      seq: (this.cursorSeq += 1),
+    });
+  }
+
+  private emitTabCursorForWebContents(
+    tabId: string,
+    wc: WebContents,
+    x: number,
+    y: number,
+    action: RsbAutomationCursorSignal['action'],
+    pressed: boolean,
+  ): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const scale = resolveCursorCoordinateScale(wc, this.resolveOwnerWebContents(wc));
+    this.emitTabCursor(tabId, {
+      x: Math.max(0, x * scale),
+      y: Math.max(0, y * scale),
+      action,
+      pressed,
+    });
   }
 
   private async withTabPin<T>(

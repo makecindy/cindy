@@ -63,7 +63,10 @@ vi.mock('node:fs', async original => {
     ...fs,
     default: {
       ...fs,
-      mkdirSync: vi.fn(),
+      mkdirSync: vi.fn((dir: Parameters<typeof fs.mkdirSync>[0], options?: Parameters<typeof fs.mkdirSync>[1]) => {
+        if (String(dir) === 'unused-memory-receipts') return;
+        fs.mkdirSync(dir, options);
+      }),
     },
     promises: {
       ...fs.promises,
@@ -126,7 +129,7 @@ vi.mock('../scan.js', () => ({
   scanImportSources: async () => ({
     candidates: [
       { key: 'claude:c1', source: 'claude', id: 'c1', title: 'Legacy Claude', cwd: null, groupKey: 'dialogue', groupName: '', groupPath: null, dialogue: true, updatedAt: 200, archived: false, sizeBytes: 10, missingDir: false, hidden: null, unsupportedVersion: null },
-      { key: 'antigravity:a1', source: 'antigravity', id: 'a1', title: 'New Antigravity', cwd: null, groupKey: 'dialogue', groupName: '', groupPath: null, dialogue: true, updatedAt: 300, archived: false, sizeBytes: 10, missingDir: false, hidden: null, unsupportedVersion: null },
+      { key: 'antigravity:a1', source: 'antigravity', id: 'a1', title: 'New Antigravity', cwd: '/mnt/repo', groupKey: '/mnt/repo', groupName: 'repo', groupPath: '/mnt/repo', dialogue: false, updatedAt: 300, archived: false, sizeBytes: 10, missingDir: null, hidden: null, unsupportedVersion: null },
     ],
     hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 },
     sources: [],
@@ -562,6 +565,16 @@ describe('import completion notifications without an import page', () => {
       effort: 'high',
     });
     expect(pickPluginEngineRoute(undefined, { providerId: 'plugin-engine:antigravity', modelId: 'gemini-3-pro', deviceId: 'remote-mac' }, [agyView])).toBeNull();
+  });
+
+  it.each(['scan', 'scan:force'])('preserves unconfirmed folders in mobile %s without changing missingDir', async (id) => {
+    const result = await createSessionImportRemoteProvider().get!({} as never, {
+      ref: { collectionId: SESSION_IMPORT_COLLECTION, kind: 'import', id },
+      client: { protocolVersion: 1, primitives: [SESSION_IMPORT_PRIMITIVE, SESSION_IMPORT_EXTENDED_SOURCES_PRIMITIVE], locale: 'en' },
+    });
+    const { candidates } = result.blocks![0]!.data as { candidates: unknown[] };
+    expect(candidates[0]).toMatchObject({ key: 'antigravity:a1', missingDir: false, directoryUnconfirmed: true });
+    expect(candidates[1]).not.toHaveProperty('directoryUnconfirmed');
   });
 
   it('gates extended session-import sources behind session-import-sources-v2 for legacy mobile compatibility', async () => {
