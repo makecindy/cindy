@@ -65,6 +65,24 @@ describe('upstreamRequestModel', () => {
     })))).toBeUndefined();
     expect(upstreamRequestModel(Buffer.from(`{"tools":[{"schema":{"model":"PRIVATE-TOOL-EXAMPLE"}}],"input":"${huge}"}`))).toBeUndefined();
   });
+
+  it('omits the model for non-JSON bodies such as multipart forms with JSON-looking prompt text', () => {
+    const boundary = '----cindy-boundary';
+    const form = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="model"',
+      '',
+      'gpt-image-2',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="prompt"',
+      '',
+      'draw {"model":"PRIVATE-CUSTOMER-PROMPT"}',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    expect(upstreamRequestModel(Buffer.from(form))).toBeUndefined();
+    expect(upstreamRequestModel(Buffer.from(form.replace('draw ', `${'x'.repeat(300 * 1024)} {"model":"PRIVATE-CUSTOMER-PROMPT"} `)))).toBeUndefined();
+  });
 });
 
 describe('buildCodexUpstreamIdentityDiagnostic', () => {

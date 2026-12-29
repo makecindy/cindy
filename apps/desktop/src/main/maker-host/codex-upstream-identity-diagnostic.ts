@@ -100,6 +100,7 @@ export function upstreamRequestModel(body: Buffer): string | undefined {
     }
   }
   const head = body.subarray(0, MODEL_HEAD_BYTES).toString('utf8');
+  if (!/^\s*\{/.test(head)) return undefined;
   return topLevelModelInHead(head);
 }
 
