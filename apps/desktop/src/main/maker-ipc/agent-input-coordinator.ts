@@ -55,7 +55,8 @@ import {
 } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import { readPeerSource } from '@cindy/maker-shared/message-source';
-import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isRemoteLocationUnavailableError, isStartupTakeoverReason } from './botCandidateRecovery.js';
+import { isUndeliveredSend } from '../remote-agent/undeliveredSend.js';
 import { deriveSafetyRefusalRetryIds } from '../model-groups/switchApplyCore.js';
 import {
   attachStartupRecoveryRemainingMs,
@@ -592,6 +593,7 @@ export interface AgentInputCoordinatorDeps {
     sleepHeld?: boolean,
   ) => void;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
+  isSmartRoutedTurn?: (sessionId: string, item: AgentInputQueuedMessage) => boolean;
   providerGroupSwitchCandidate?: (
     sessionId: string,
     signals: InterruptedTurnErrorSignals,
@@ -1574,6 +1576,7 @@ export class AgentInputCoordinator {
   private readonly inFlightPeerSteerClientIds = new Map<string, Map<string, number>>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
   private readonly deliveryUncertainRecoveries = new WeakSet<object>();
+  private readonly undeliveredActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
 
@@ -3892,6 +3895,15 @@ export class AgentInputCoordinator {
         clientId: item.clientId,
       };
     }
+    if (!fromQueue && this.isPendingSessionInputExpired(item)) {
+      return {
+        detail: { kind: 'fallback', reason: 'STEER_NOT_INSERTED' },
+        observedCalled: false,
+        fromQueue,
+        isPeer,
+        clientId: item.clientId,
+      };
+    }
     const generation = state.generation;
     if (!this.deps.isTurnRunning(sessionId)) {
       return {
@@ -4626,6 +4638,20 @@ export class AgentInputCoordinator {
           this.emit(sessionId);
         }
         this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
+        return finishSteerRequest(false);
+      }
+      if (this.isPendingSessionInputExpired(item)) {
+        this.clearSteeringMarker(current, item.clientId, {
+          generation: steerGeneration,
+          token: steerRequestToken,
+        });
+        this.clearSteerAbortController(sessionId, item.clientId, steerAbort);
+        if (steersStoredQueueItem) {
+          this.removeQueuedInput(sessionId, item.clientId, false, true);
+        } else {
+          this.clearDirectSteeringItem(current, item.clientId);
+          this.emit(sessionId);
+        }
         return finishSteerRequest(false);
       }
       item.persistedContent = attachSessionReferenceMetadata(
@@ -10134,6 +10160,7 @@ export class AgentInputCoordinator {
           }
           latest.activeTurn = null;
           const message = errorMessage(err);
+          if (deliveryUncertain || isTurnDispatchUnconfirmedError(err)) this.forgetUndeliveredRecovery(head);
           this.failAutoResumeBeforeDispatch(sessionId, head, { message, code: parseAgentErrorCode(message)?.code });
           this.emit(sessionId);
           this.deps.onQueueEmptied?.(sessionId);
@@ -10347,20 +10374,29 @@ export class AgentInputCoordinator {
           stopRequested || deliveryUncertain,
         )
       );
+      const undelivered = !rewound && !stopRequested && !deliveryUncertain && items.length === 1
+        && latest.recovery?.kind === 'active-turn' && isUndeliveredSend(err);
+      if (undelivered && latest.recovery) this.undeliveredActiveTurnRecoveries.add(latest.recovery);
+      const switchingProvider = undelivered && !recovering
+        && this.holdUndeliveredForProviderGroup(sessionId, latest, head, errorMessage(err));
       for (const item of items) {
         this.notifyRejectedUserTurn(sessionId, item);
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', errorMessage(err));
       }
       if (!rewound) {
         this.persistTerminalSendError(sessionId, errorMessage(err), recovering ? latest.autoResumeAttemptToken ?? undefined : undefined);
-        this.notifyPersistedSendRejected(sessionId, errorMessage(err), head, recovering);
+        this.notifyPersistedSendRejected(sessionId, errorMessage(err), head, recovering || switchingProvider);
       }
       this.emit(sessionId);
       const uncertainPeerTurn = deliveryUncertain && items.some((member) => isOrcaPeerDeliveryItem(member));
+      if (switchingProvider) {
+        this.notifyUsageLimitedTurnError(sessionId, head, errorMessage(err), { waitForSharedProvider: true });
+      }
       if (
         !uncertainPeerTurn &&
         !rewound &&
         !recovering &&
+        !switchingProvider &&
         !stopRequested &&
         !latest.autoResumePending &&
         !isUsageLimitCandidateCurrent(latest) &&
@@ -10376,7 +10412,7 @@ export class AgentInputCoordinator {
           false,
         );
       }
-      if (!rewound && !recovering && !stopRequested) {
+      if (!rewound && !recovering && !switchingProvider && !stopRequested) {
         this.notifyUndispatchedInputFailure(sessionId, head, latest, 'active-turn');
       }
       if (uncertainPeerTurn) {
@@ -11964,6 +12000,7 @@ export class AgentInputCoordinator {
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
+    if (!isUndeliveredSend(outcome)) this.forgetUndeliveredRecovery(item);
     const parsedCode = parseAgentErrorCode(message)?.code;
     this.failAutoResumeBeforeDispatch(sessionId, item, { message, code: parsedCode, reason: parsedCode });
     this.emit(sessionId);
@@ -12776,6 +12813,47 @@ export class AgentInputCoordinator {
     return true;
   }
 
+  private holdUndeliveredForProviderGroup(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+    message: string,
+  ): boolean {
+    if (item.orcaReportDelivery || item.sourcePlugin || item.botTaskCoordination
+      || isBotGroupClientId(item.clientId) || isOrcaPeerDeliveryItem(item)
+      || !isRemoteLocationUnavailableError({ message })
+      || !this.isSmartRoutedTurn(sessionId, item)) return false;
+    this.holdForProviderGroupSwitch(sessionId, state, item, message);
+    return state.providerGroupSwitchHold !== null;
+  }
+
+  private forgetUndeliveredRecovery(item: AgentInputQueuedMessage): void {
+    const recovery = this.pendingAutoResumeRecoveries.get(item.clientId)?.recovery;
+    if (!recovery) return;
+    this.undeliveredActiveTurnRecoveries.delete(recovery);
+    this.undispatchedQueueHeadRecoveries.delete(recovery);
+  }
+
+  private isSmartRoutedTurn(sessionId: string, item: AgentInputQueuedMessage): boolean {
+    try {
+      return this.deps.isSmartRoutedTurn?.(sessionId, item) === true;
+    } catch (err) {
+      log.warn('isSmartRoutedTurn failed', { sessionId, error: errorMessage(err) });
+      return false;
+    }
+  }
+
+  private mayWaitForSharedProvider(
+    sessionId: string,
+    state: SessionInputState,
+    item: AgentInputQueuedMessage,
+  ): boolean {
+    const recovery = state.recovery;
+    return recovery !== null
+      && (this.undispatchedQueueHeadRecoveries.has(recovery) || this.undeliveredActiveTurnRecoveries.has(recovery))
+      && this.isSmartRoutedTurn(sessionId, item);
+  }
+
   private setActiveTurnRecovery(
     state: SessionInputState,
     item: AgentInputQueuedMessage | null | undefined,
@@ -13301,7 +13379,12 @@ export class AgentInputCoordinator {
   ): void {
     const state = this.states.get(sessionId);
     if (!state || !this.willNotifyNetworkRecoverableError(state, item, beforeDispatch)) return;
-    if (!sleepHeld && classifyNetworkRecoveryReason({ ...(signals ?? {}), message, isOffline: true }) === null) return;
+    const recoverySignals: NetworkRecoveryErrorSignals = {
+      ...(signals ?? {}),
+      message,
+      ...(this.mayWaitForSharedProvider(sessionId, state, item) ? { waitForSharedProvider: true } : {}),
+    };
+    if (!sleepHeld && classifyNetworkRecoveryReason({ ...recoverySignals, isOffline: true }) === null) return;
     const token = ++this.networkRecoveryWaitSeq;
     state.networkRecoveryWait = {
       expiresAt: null,
@@ -13311,7 +13394,7 @@ export class AgentInputCoordinator {
       ...(sleepHeld ? { sleepHeld: true } : {}),
     };
     try {
-      this.deps.onNetworkRecoverableError!(sessionId, { ...(signals ?? {}), message }, item, token, ...(sleepHeld ? [true] as const : []));
+      this.deps.onNetworkRecoverableError!(sessionId, recoverySignals, item, token, ...(sleepHeld ? [true] as const : []));
     } catch (err) {
       log.warn('onNetworkRecoverableError failed', { sessionId, error: errorMessage(err) });
       if (state.networkRecoveryWait?.token === token) state.networkRecoveryWait = null;
@@ -13762,6 +13845,7 @@ export class AgentInputCoordinator {
           }),
           error,
           ...(this.undispatchedQueueHeadRecoveries.has(recovery) ? { undispatchedQueueHead: true as const } : {}),
+          ...(this.undeliveredActiveTurnRecoveries.has(recovery) ? { undeliveredActiveTurn: true as const } : {}),
           ...(childTaskFailureKind !== undefined ? { childTaskFailureKind } : {}),
           ...(state.networkRecoveryWait?.sleepHeld ? { sleepHeld: true } : {}),
           ...(errorReason ? { errorReason } : {}),
@@ -13813,6 +13897,7 @@ export class AgentInputCoordinator {
       if (snapshot.undispatchedQueueHead === true) this.undispatchedQueueHeadRecoveries.add(state.recovery);
     } else {
       state.recovery = { kind: 'active-turn', item };
+      if (snapshot.undeliveredActiveTurn === true) this.undeliveredActiveTurnRecoveries.add(state.recovery);
       if (snapshot.batch?.followers.length) {
         this.persistedBatchFollowers.set(item, {
           source: snapshot.batch.source,
