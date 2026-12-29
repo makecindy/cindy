@@ -49,6 +49,64 @@ describe('useCompanionCloudScrollback', () => {
     vi.restoreAllMocks();
   });
 
+  it.each(['search', 'time', 'local page'] as const)('discards a queued %s lookup when leaving a paused companion', async mode => {
+    let resolvePage!: (page: { messages: [] }) => void;
+    if (mode !== 'local page') {
+      mocks.getCompanionTranscript.mockReturnValueOnce(new Promise(resolve => { resolvePage = resolve; }));
+    }
+    mocks.getCompanionTranscript.mockResolvedValueOnce({
+      messages: [{ id: 'old', seq: '1', role: 'user', text: 'previous chat', createdAt: 1000 }],
+    });
+    const { result, rerender } = renderHook((sessionId: string) => {
+      const botId = resolveCompanionCloudScrollbackBotId({
+        botChatIdentity: null, companionStatus: 'paused', remoteDeviceId: null, readOnly: false, sideChatCreatedAt: null,
+        session: { status: 'active', companion: sessionId === 'first' ? { role: 'canonical', id: 'bot-mia' } : null },
+      });
+      return useCompanionCloudScrollback({
+        enabled: !!botId, botId, sessionId, localHasMore: false, clearedAtMs: null,
+      });
+    }, { initialProps: 'first' });
+
+    const previous = result.current;
+    let lookup!: Promise<boolean>;
+    act(() => {
+      if (mode === 'local page') return;
+      void result.current.loadMore();
+      lookup = mode === 'search'
+        ? result.current.loadUntilMessage('cloud-history:old')
+        : result.current.loadUpToTime(1000);
+    });
+    rerender('second');
+    await act(async () => {
+      if (mode === 'local page') lookup = previous.loadUpToTime(1000);
+      resolvePage?.({ messages: [] });
+      await lookup;
+    });
+    expect(result.current.messages).toEqual([]);
+    expect(await lookup).toBe(false);
+    expect(mocks.getCompanionTranscript).toHaveBeenCalledTimes(mode === 'local page' ? 0 : 1);
+  });
+
+  it('continues a queued search from the next page in the same session', async () => {
+    mocks.getCompanionTranscript
+      .mockResolvedValueOnce({
+        messages: [{ id: 'recent', seq: '2', role: 'user', text: 'recent', createdAt: 2000 }],
+        nextBefore: '2',
+      })
+      .mockResolvedValueOnce({
+        messages: [{ id: 'old', seq: '1', role: 'user', text: 'older', createdAt: 1000 }],
+      });
+    const { result } = renderHook(() => useCompanionCloudScrollback({
+      enabled: true, botId: 'bot-mia', sessionId: 'first', localHasMore: false, clearedAtMs: null,
+    }));
+    await act(async () => {
+      void result.current.loadMore();
+      expect(await result.current.loadUntilMessage('cloud-history:old')).toBe(true);
+    });
+    expect(result.current.messages.map(row => row.id)).toEqual(['cloud:old', 'cloud:recent']);
+    expect(mocks.getCompanionTranscript).toHaveBeenLastCalledWith('bot-mia', '2');
+  });
+
   it('activates only for active local-home cloud companions with localPrunedBefore', () => {
     expect(isCompanionCloudScrollbackEligible(mocks.cloud, 'bot-mia')).toBe(true);
     expect(isCompanionCloudScrollbackEligible({

@@ -3200,12 +3200,14 @@ export async function readSubscriptionSessionAccount(
 }
 
 export async function canSwitchHostedSubscriptionAccount(
-  providerId: string, sessionId: string, model: string, reservePercent?: number,
+  providerId: string, sessionId: string, model: string, reservePercent?: number, nativeSessionId?: string,
 ): Promise<boolean> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return false;
   const view = await readSubscriptionSessionAccount(ref.kind, {
     sessionId, model, routeProviderId: providerId,
+    ...(ref.kind === 'anthropic' && nativeSessionId && readAccountBinding(`native:${nativeSessionId}`, ref.kind)
+      ? { nativeSessionId } : {}),
   }, { remote: true, ...(reservePercent ? { reservePercent } : {}) });
   return hasSamePoolReplacement(view, providerId);
 }
@@ -3347,7 +3349,7 @@ export async function readSubscriptionPoolUsage(
 export async function readSubscriptionPoolResetAt(
   provider: SubscriptionProvider,
   keys: { providerId?: string | null; agentKind: string; modelId?: string | null },
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; onAvailable?: () => void } = {},
 ): Promise<number | null> {
   const routeId = keys.providerId || provider;
   const found = poolFor(routeId);
@@ -3382,7 +3384,10 @@ export async function readSubscriptionPoolResetAt(
   for (const entry of active) {
     const usage = providerGroupMemberUsageState(entry.info.usage ?? {}, normalizedModel, now, agent);
     const cooling = accountCooling(state, provider, entry.id, keys.modelId ?? undefined);
-    if (!usage.limited && !cooling) return null;
+    if (!usage.limited && !cooling) {
+      options.onAvailable?.();
+      return null;
+    }
     const resetAt = usage.limited
       ? (usage.resetAtMs !== null ? Math.max(usage.resetAtMs, cooling?.until ?? 0) : null)
       : cooling!.until;

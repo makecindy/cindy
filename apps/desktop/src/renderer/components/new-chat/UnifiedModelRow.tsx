@@ -84,6 +84,7 @@ export function UnifiedModelRow({
   onPaymentRequired,
   sourceLabel,
   sourceNotice,
+  modelNotice,
   measurementOnly = false,
   narrow = false,
   tabIndex = 0,
@@ -95,6 +96,7 @@ export function UnifiedModelRow({
   position?: { index: number; total: number } | undefined;
   sourceLabel?: string;
   sourceNotice?: string | undefined;
+  modelNotice?: ReactNode;
   entry: UnifiedModelEntry | BoundPluginDisplayEntry;
   anchor: UnifiedAnchor;
   config: UnifiedRowConfig | null;
@@ -505,9 +507,9 @@ export function UnifiedModelRow({
           {hasPrice && <span className="flex shrink-0 items-center">{price}</span>}
         </div>
       ) : sourceDetails}
-      {sourceNotice && !measurementOnly && (
+      {(sourceNotice || modelNotice) && !measurementOnly && (
         <div className="w-0 min-w-full text-balance break-words pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
-          {sourceNotice}
+          {sourceNotice}{sourceNotice && modelNotice && ' · '}{modelNotice}
         </div>
       )}
     </div>
