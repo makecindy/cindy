@@ -123,6 +123,10 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { beginDmThreadOpen, supersedeDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
+import { getTabKind } from '@/features/right-sidebar/registry';
+import '@/features/right-sidebar/plugins/dm-thread';
+import { toast } from '@/lib/toast';
+import type { Session } from '@/lib/ccAgent.types';
 import '../BotDmThreadViews';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
 import { RemoteBotSessionView } from '../RemoteBotSessionView';
@@ -512,9 +516,10 @@ describe('remote companion topic list', () => {
   };
   const reads = () => [invokeCalls('local-db:bots:get').length, invokeCalls('local-db:sessions:get-many').length];
   const topicTitles = () => [...document.querySelectorAll('[data-topic-session] > span:first-child > span:first-child')].map(node => node.textContent);
-  const push = (channel: string, payload: unknown, deviceId = 'home') => act(async () => {
+  const notice = (channel: string, payload: unknown, deviceId = 'home') => {
     for (const listener of [...h.pushListeners]) listener({ deviceId, channel, payload });
-  });
+  };
+  const push = (channel: string, payload: unknown, deviceId = 'home') => act(async () => notice(channel, payload, deviceId));
   const findEntry = async () => {
     const entry = await screen.findByRole('button', { name: 'topic-list' });
     await waitFor(() => expect(invokeCalls('local-db:bots:dm-thread:list', h.deviceId).length).toBeGreaterThan(0));
@@ -716,7 +721,7 @@ describe('remote companion topic list', () => {
     expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
   });
 
-  it('reads the details of a long list in batches', async () => {
+  it('reads the details of a long list in batches and opens its first topic under the name it just read', async () => {
     const ids = Array.from({ length: 70 }, (_, index) => `topic-${index}`);
     setTopics(...ids.map(id => projection(id)));
     sessions = Object.fromEntries(ids.map(id => [id, topicRow(id, { title: id })]));
@@ -725,6 +730,18 @@ describe('remote companion topic list', () => {
     await screen.findByText('topic-69');
     expect(topicTitles()).toHaveLength(70);
     expect(invokeCalls('local-db:sessions:get-many', 'home').map(call => (call[2][0] as string[]).length)).toEqual([32, 32, 6]);
+    const invoke = h.invoke.getMockImplementation()!;
+    const topicReads = () => invokeCalls('local-db:sessions:get', 'home').filter(call => call[2][0] === 'topic-0');
+    h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel !== 'local-db:sessions:get' || args[0] !== 'topic-0') return invoke(device, channel, args);
+      if (topicReads().length > 1) throw new Error('[DEVICE_LINK_TIMEOUT] slow');
+      return sessions['topic-0'];
+    });
+    fireEvent.click(screen.getByText('topic-0'));
+    await waitFor(() => expect(document.querySelector('[data-thread-session="topic-0"]')).not.toBeNull(), { timeout: 5000 });
+    await act(async () => {});
+    expect(document.querySelector('aside h2')?.textContent).toBe('topic-0');
+    expect(topicReads()).toHaveLength(1);
   });
 
   it.each(['profile', 'details'])('shows loading, then a retry when the %s cannot be read, then the topics', async (failing) => {
@@ -778,7 +795,7 @@ describe('remote companion topic list', () => {
       readSessions = () => { throw new Error('[DEVICE_LINK_TIMEOUT] slow'); };
       await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } });
       await settle();
-      expect(topicTitles()).toEqual(['Newer topic', 'Renamed topic']);
+      expect(topicTitles()).toEqual(['Newer topic', 'x']);
       readSessions = details;
       sessions.newer = topicRow('newer', { status: 'archived' });
       await push('local-db:sessions:patched', { sessionId: 'newer', patch: { status: 'archived' } });
@@ -855,11 +872,15 @@ describe('remote companion topic list', () => {
       const before = reads();
       await showWindow('hidden');
       sessions.older = topicRow('older', { title: 'Changed while hidden' });
-      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Changed while hidden' } });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { status: 'active' } });
       await push('local-db:sessions:created', { sessionId: 'another' });
       await settle();
       expect(reads()).toEqual(before);
       expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } });
+      await settle();
+      expect(reads()).toEqual(before);
+      expect(topicTitles()).toEqual(['Newer topic', 'x']);
       await showWindow('visible');
       act(() => { window.dispatchEvent(new Event('focus')); });
       await settle();
@@ -1172,6 +1193,204 @@ describe('remote companion topic list', () => {
     expect(invokeCalls('local-db:sessions:get-many')).toHaveLength(0);
     await openList();
     expect(await screen.findByText(emptyText)).toBeTruthy();
+  });
+
+  describe('renaming a listed topic', () => {
+    let save: (id: string, title: string) => Promise<unknown>;
+    const writes = () => invokeCalls('local-db:sessions:patch-meta').map(([device, , args]) => [device, ...args as unknown[]]);
+    const nameOnOwner = async (id: string, title: string) => {
+      sessions[id] = { ...sessions[id] as object, title };
+      notice('local-db:sessions:patched', { sessionId: id, patch: { title } });
+      return sessions[id];
+    };
+    const openEditor = (title: string) => openEditorFor(screen.getByText(title));
+    const openEditorFor = async (target: Element) => {
+      fireEvent.contextMenu(target, { clientX: 20, clientY: 20 });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' }));
+      await screen.findByRole('textbox');
+    };
+    const submit = (title: string) => act(async () => {
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: title } });
+      fireEvent.click(screen.getByRole('button', { name: 'bots.save' }));
+    });
+    function OpenTab() {
+      const Title = getTabKind('dm-thread')!.TabPillTitle;
+      return <span data-testid="tab"><Title sessionId="canonical" active={false} t={h.t as never} state={{
+        botId: 'writer', rootSessionId: 'canonical', rootClientId: 'user-root', threadSessionId: 'older', title: 'Plan the launch', deviceId: 'home',
+      }} /></span>;
+    }
+    const tabTitle = () => screen.getByTestId('tab').textContent;
+    const openWithTab = async () => {
+      render(<><OpenTab />{nativeHost(<RemoteBotSessionView />)}</>);
+      await openList();
+      await screen.findAllByText('Older topic');
+      await waitFor(() => expect(tabTitle()).toBe('Older topic'));
+    };
+    const row = () => document.querySelector('[data-topic-session="older"] > span:first-child > span:first-child')!;
+
+    beforeEach(() => {
+      vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+      save = nameOnOwner;
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+        if (channel === 'local-db:sessions:patch-meta') return save(args[0] as string, (args[1] as { title: string }).title);
+        if (channel === 'local-db:sessions:get' && sessions[args[0] as string]) return sessions[args[0] as string];
+        return invoke(device, channel, args);
+      });
+    });
+
+    it('writes once on the owning computer, reads the list once more and never shows the old name again', async () => {
+      await openWithTab();
+      fireEvent.contextMenu(row(), { clientX: 20, clientY: 20 });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' }));
+      await screen.findByRole('textbox');
+      const release = Promise.withResolvers<void>();
+      save = async (id, title) => { await release.promise; return nameOnOwner(id, title); };
+      await withClock(async (settle) => {
+        const before = reads();
+        const topicReads = invokeCalls('local-db:sessions:get').length;
+        await submit('  Launch plan ');
+        const shown = new Set<string | null>();
+        const observer = new MutationObserver(() => shown.add(row().textContent));
+        observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+        expect([topicTitles(), tabTitle()]).toEqual([['Newer topic', 'Launch plan'], 'Launch plan']);
+        await act(async () => release.resolve());
+        await settle();
+        await settle();
+        observer.disconnect();
+        expect([topicTitles(), tabTitle()]).toEqual([['Newer topic', 'Launch plan'], 'Launch plan']);
+        expect([...shown].filter(title => title !== 'Launch plan')).toEqual([]);
+        expect(writes()).toEqual([['home', 'older', { title: 'Launch plan' }, { titleRepeatsInput: false }]]);
+        expect(reads()).toEqual([before[0]! + 1, before[1]! + 1]);
+        expect(invokeCalls('local-db:sessions:get')).toHaveLength(topicReads);
+      });
+      fireEvent.click(row());
+      await waitFor(() => expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadSessionId: 'older', title: 'Launch plan', deviceId: 'home' })));
+    });
+
+    it('goes back to the previous name and says so when the owning computer refuses', async () => {
+      const failed = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      await openEditor('Older topic');
+      const before = reads();
+      const answer = Promise.withResolvers<unknown>();
+      save = () => answer.promise;
+      await submit('Refused');
+      expect(topicTitles()).toEqual(['Newer topic', 'Refused']);
+      await act(async () => answer.reject(new Error('[DEVICE_OFFLINE] gone')));
+      expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      expect(failed).toHaveBeenCalledExactlyOnceWith('ccAgent.sidebar.renameFailed');
+      expect(reads()).toEqual(before);
+    });
+
+    it('cannot be started while the owning computer is disconnected', async () => {
+      remoteProjectsStore.addSessionDetail('home', topicRow('older') as unknown as Session);
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      act(() => remoteProjectsStore.markDeviceDisconnected('home'));
+      fireEvent.contextMenu(screen.getByText('Older topic'), { clientX: 20, clientY: 20 });
+      const item = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' });
+      expect(item.getAttribute('aria-disabled')).toBe('true');
+      fireEvent.click(item);
+      expect(screen.queryByRole('textbox')).toBeNull();
+      expect(writes()).toEqual([]);
+    });
+
+    it.each(['the notice', 'only the answer'])('keeps the new name when an earlier list arrives after %s', async (confirmation) => {
+      render(<RemoteBotSessionView />);
+      await openList();
+      await screen.findByText('Older topic');
+      await openEditor('Older topic');
+      if (confirmation === 'only the answer') save = async (id, title) => { sessions[id] = topicRow(id, { title }); return sessions[id]; };
+      await withClock(async (settle) => {
+        const earlier = Promise.withResolvers<unknown[]>();
+        const details = readSessions;
+        readSessions = () => earlier.promise;
+        await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Named on the owner' } });
+        await settle();
+        readSessions = details;
+        await submit('Launch plan');
+        await act(async () => earlier.resolve([topicRow('older', { title: 'Named on the owner' }), sessions.newer]));
+        expect(topicTitles()).toContain('Launch plan');
+        await settle();
+        expect(topicTitles()).toContain('Launch plan');
+      });
+    });
+
+    it('keeps a new name that had to be read back when an earlier list arrives afterwards', async () => {
+      await openWithTab();
+      await openEditorFor(row());
+      const listed = Promise.withResolvers<unknown[]>();
+      const opened = Promise.withResolvers<unknown>();
+      const saved = Promise.withResolvers<void>();
+      const invoke = h.invoke.getMockImplementation()!;
+      const topicReads = () => invokeCalls('local-db:sessions:get').filter(call => call[2][0] === 'older').length;
+      const [listReads, titleReads] = [reads(), topicReads()];
+      const names = () => [topicTitles(), tabTitle()];
+      h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' && topicReads() === titleReads + 1 ? opened.promise : invoke(device, channel, args));
+      readSessions = () => listed.promise;
+      save = async (id, title) => { await saved.promise; sessions[id] = topicRow(id, { title }); return sessions[id]; };
+      const earlier = [sessions.older, sessions.newer];
+      await withClock(async (settle) => {
+        await push('local-db:messages:created', { sessionId: 'older' });
+        await settle();
+        act(() => h.relayStatus?.({ status: 'online' }));
+        expect([reads(), topicReads()]).toEqual([[listReads[0]! + 1, listReads[1]! + 1], titleReads + 1]);
+        await submit('Launch plan');
+        await act(async () => opened.resolve(earlier[0]));
+        await act(async () => saved.resolve());
+        expect(topicReads()).toBe(titleReads + 2);
+        expect(names()).toEqual([['Newer topic', 'Launch plan'], 'Launch plan']);
+        await act(async () => listed.resolve(earlier));
+        await settle();
+        expect(names()).toEqual([['Newer topic', 'Launch plan'], 'Launch plan']);
+        expect(reads()).toEqual([listReads[0]! + 1, listReads[1]! + 1]);
+      });
+    });
+
+    it.each(['the list', 'a message'])('takes the name read when a topic is opened from %s, even when no notice of the rename arrived', async (from) => {
+      const topicReads = () => invokeCalls('local-db:sessions:get').filter(call => call[2][0] === 'older').length;
+      if (from === 'the list') await openWithTab();
+      else {
+        h.threadsByDevice.home = [{ rootClientId: 'user-root', rootSessionId: 'canonical', sessionId: 'older', replyCount: 1, lastReplyAt: 10, lastAssistantAt: 10, createdAt: 1 }];
+        render(<><OpenTab /><RemoteBotSessionView /></>);
+        await waitFor(() => expect(tabTitle()).toBe('Older topic'));
+      }
+      const before = topicReads();
+      sessions.older = topicRow('older', { title: 'Renamed meanwhile' });
+      fireEvent.click(from === 'the list' ? row() : await screen.findByRole('button', { name: 'user-open-topic:1' }));
+      if (from === 'the list') {
+        await waitFor(() => expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadSessionId: 'older', deviceId: 'home' })));
+      } else {
+        await waitFor(() => expect(document.querySelector('[data-thread-session="older"]')).not.toBeNull(), { timeout: 5000 });
+        expect(document.querySelector('aside h2')?.textContent).toBe('Renamed meanwhile');
+      }
+      expect(tabTitle()).toBe('Renamed meanwhile');
+      expect(topicReads()).toBe(before + 1);
+      await showWindow('hidden');
+      await showWindow('visible');
+      expect(topicReads()).toBe(before + 2);
+    });
+
+    it('opens a topic pressed while its new name is still being saved under that name', async () => {
+      await openWithTab();
+      const release = Promise.withResolvers<void>();
+      save = async (id, title) => { await release.promise; return nameOnOwner(id, title); };
+      fireEvent.contextMenu(row(), { clientX: 20, clientY: 20 });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.rename' }));
+      await screen.findByRole('textbox');
+      await submit('Launch plan');
+      fireEvent.click(row());
+      await waitFor(() => expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadSessionId: 'older', deviceId: 'home' })));
+      expect(tabTitle()).toBe('Launch plan');
+      await act(async () => release.resolve());
+      expect(tabTitle()).toBe('Launch plan');
+      expect(writes()).toHaveLength(1);
+    });
   });
 
   describe('losing and regaining the connection', () => {

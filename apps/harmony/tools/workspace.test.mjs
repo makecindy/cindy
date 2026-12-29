@@ -4895,6 +4895,59 @@ test('replace an annotated image in a full draft and retain its original across 
   await assert.rejects(ws.addPicture(prepared,'missing'));
 });
 
+async function queueMoveWorkspace(t,ids,move) {
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-move');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
+  ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,agent:'codex'});
+  const projection=()=>({pendingQueue:ids.map(clientId=>({clientId,text:clientId}))});
+  ws.push('maker:input:projection',projection());
+  ws.client={invoke:async (_host,{channel,args})=>{
+    if (channel==='maker:input:move') return move(args);
+    assert.equal(channel,'maker:input:get-projection');
+    return {ok:true,result:projection()};
+  }};
+  return ws;
+}
+
+test('queue move down uses the insertion slot after the neighbour even on index-only hosts',async t=>{
+  const ids=['a','b','c'];
+  const ws=await queueMoveWorkspace(t,ids,([,id,index,anchor])=>{
+    const from=ids.indexOf(id);
+    ids.splice(from,1);
+    ids.splice(index>from?index-1:index,0,id);
+    assert.deepEqual(ids,['b','a','c']);
+    assert.deepEqual(anchor,{afterClientId:'b'});
+    return {ok:true};
+  });
+  await ws.taskActions().moveQueue('a','down');
+  assert.deepEqual(ws.state.queue.map(r=>r.id),['b','a','c']);
+});
+
+test('queue move up names the neighbour even when an earlier message leaves',async t=>{
+  const ids=['a','b','c'];
+  const ws=await queueMoveWorkspace(t,ids,args=>{
+    assert.deepEqual(args,['t','c',1,{beforeClientId:'b'}]);
+    ids.splice(ids.indexOf(args[1]),1);
+    ids.splice(ids.indexOf(args[3].beforeClientId),0,args[1]);
+    return {ok:true};
+  });
+  ids.shift();
+  await ws.taskActions().moveQueue('c','up');
+  assert.deepEqual(ws.state.queue.map(r=>r.id),['c','b']);
+});
+
+test('queue move refreshes a stale neighbour and still surfaces unrelated preconditions',async t=>{
+  const ids=['a','b','c'];
+  let reason='QUEUE_MOVE_ANCHOR_STALE';
+  const ws=await queueMoveWorkspace(t,ids,()=>({ok:false,error:{code:'IPC_ERROR',message:'[PRECONDITION_FAILED] '+reason}}));
+  ids.splice(1,1);
+  await ws.taskActions().moveQueue('a','down');
+  assert.deepEqual(ws.state.queue.map(r=>r.id),['a','c']);
+  reason='REMOTE_OPTIMISTIC_INPUT_CLEARED';
+  await assert.rejects(ws.taskActions().moveQueue('a','down'),{code:'PRECONDITION_FAILED'});
+});
+
 test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
