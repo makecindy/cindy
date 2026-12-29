@@ -415,6 +415,42 @@ describe('renderer input queue facade', () => {
     }
   });
 
+  it.each(['queue', 'steer'] as const)('preserves offline backoff when a prepended %s fails to persist', async (mode) => {
+    const sid = `outbox-prepend-offline-${mode}`;
+    setDataOwnerGeneration(sid);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.pinSessionOrigin('mac-mini', sid);
+    const bridge = (globalThis as unknown as { window: { electronAPI: { remoteOutbox: { upsert: unknown } } } }).window.electronAPI;
+    bridge.remoteOutbox.upsert = vi.fn(async (record: { queued?: { content?: string } }) => {
+      if (record.queued?.content === 'prepended') throw new Error('ENOSPC');
+    });
+    const dispatched: string[] = [];
+    remoteInvoke.mockImplementation(async (_, channel, args) => {
+      if (channel === 'maker:input:steer' || channel === 'maker:input:enqueue') {
+        dispatched.push(args[1].text);
+        throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
+      }
+    });
+    vi.useFakeTimers();
+    try {
+      expect(await makerChatStore.steerMessage(sid, 'existing', MODEL, EFFORT, PERM, WD)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatched).toEqual(['existing']);
+      const send = mode === 'steer' ? makerChatStore.steerMessage : makerChatStore.sendMessage;
+      const opts: Parameters<typeof makerChatStore.sendMessage>[8] = {
+        firstMessageIdentity: { clientId: 'prepended', createdAt: new Date().toISOString() },
+      };
+      expect(await send(sid, 'prepended', MODEL, EFFORT, PERM, WD, undefined, undefined, opts)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_499);
+      expect(dispatched).toEqual(['existing']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(dispatched).toEqual(['existing', 'existing']);
+    } finally {
+      vi.useRealTimers();
+      resetDesktopRemoteOutboxForTest();
+    }
+  });
+
   it.each(['queue', 'steer'] as const)('preserves successor backoff when a %s write fails during acceptance', async (mode) => {
     const sid = `outbox-accept-offline-${mode}`;
     setDataOwnerGeneration(sid);

@@ -12740,6 +12740,12 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
   }));
 }
 
+function pumpAfterRemoteOutboxHeadRemoval(sessionId: string): void {
+  // A prepended first message can temporarily hide a send that's already backing off.
+  if (remoteOptimisticRetryTimers.has(sessionId) || !remoteOptimisticSendRecords(sessionId)?.size) return;
+  void pumpRemoteOptimisticSends(sessionId);
+}
+
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   if (isRemoteCreationBlockingSend(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
@@ -12792,9 +12798,11 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   })().finally(() => {
     if (remoteOptimisticPumps.get(sessionId) !== run) return;
     remoteOptimisticPumps.delete(sessionId);
-    if (waitingForWrite && (!isRemoteOptimisticSendRegistered(sessionId, waitingForWrite) ||
-        (!waitingForWrite.outboxPersistence &&
-          firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite))) {
+    if (!waitingForWrite) return;
+    if (!isRemoteOptimisticSendRegistered(sessionId, waitingForWrite)) {
+      pumpAfterRemoteOutboxHeadRemoval(sessionId);
+    } else if (!waitingForWrite.outboxPersistence &&
+        firstUnacceptedRemoteOptimisticSend(sessionId) === waitingForWrite) {
       void pumpRemoteOptimisticSends(sessionId);
     }
   });
@@ -16306,9 +16314,7 @@ async function sendMessageCore(
         const wasHead = firstUnacceptedRemoteOptimisticSend(sessionId) === remoteRecord;
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
-        if (wasHead && remoteOptimisticSendRecords(sessionId)?.size) {
-          void pumpRemoteOptimisticSends(sessionId);
-        }
+        if (wasHead) pumpAfterRemoteOutboxHeadRemoval(sessionId);
       }
       return false;
     }
@@ -16743,9 +16749,7 @@ async function steerMessageCore(
         const wasHead = firstUnacceptedRemoteOptimisticSend(sessionId) === remoteRecord;
         clearRemoteOptimisticSend(sessionId, queued.clientId);
         toast.error(i18n.t('richAnswer.sendFailed'));
-        if (wasHead && remoteOptimisticSendRecords(sessionId)?.size) {
-          void pumpRemoteOptimisticSends(sessionId);
-        }
+        if (wasHead) pumpAfterRemoteOutboxHeadRemoval(sessionId);
       }
       return false;
     }
