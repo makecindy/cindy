@@ -1,0 +1,252 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  classifyShellCommand,
+  commandExecutableNames,
+  findCatastrophicDeleteTarget,
+  isReadOnlyShellInspectionCommand,
+  shellCommandReadsCredentials,
+} from './auto-review.js';
+
+const roots = ['/work/project'];
+const homeDir = '/home/tester';
+
+describe('shell heredoc command splitting', () => {
+  it('checks commands following a heredoc whose body contains an unmatched apostrophe', () => {
+    const deleteAfterApostrophe = [
+      'cat <<EOF > a.md',
+      "it's",
+      'EOF',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(deleteAfterApostrophe, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(classifyShellCommand(deleteAfterApostrophe, roots)).toBe('prompt-each-time');
+
+    const dotenvAfterApostrophe = [
+      'cat <<EOF > a.md',
+      "it's",
+      'EOF',
+      "cat .env # '",
+    ].join('\n');
+    expect(shellCommandReadsCredentials(dotenvAfterApostrophe, roots)).toBe(true);
+    expect(classifyShellCommand(dotenvAfterApostrophe, roots)).toBe('prompt-each-time');
+
+    const dotenvWithoutTrailingQuote = [
+      'cat <<EOF > a.md',
+      "it's",
+      'EOF',
+      'cat .env',
+    ].join('\n');
+    expect(shellCommandReadsCredentials(dotenvWithoutTrailingQuote, roots)).toBe(true);
+  });
+
+  it('still blocks commands following an ordinary heredoc body', () => {
+    const command = [
+      'cat <<EOF > a.md',
+      'hi',
+      'EOF',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(classifyShellCommand(command, roots)).toBe('prompt-each-time');
+  });
+
+  it('does not treat literal commands written inside a heredoc body as executable commands', () => {
+    for (const command of [
+      "cat <<EOF > a.md\nrm -rf ~\nEOF",
+      "cat <<'EOF' > a.md\nrm -rf ~\nEOF",
+      "cat <<'EOF' > a.md\n{ rm -rf ~; }\nEOF",
+      "cat <<'EOF' > a.md\n$(rm -rf ~)\nEOF",
+      "cat <<'EOF' > a.md\n`rm -rf ~`\nEOF",
+      'cat <<"EOF" > a.md\n$(rm -rf ~)\nEOF',
+      'cat <<\\EOF > a.md\n$(rm -rf ~)\nEOF',
+      "cat <<E'O'F > a.md\n$(rm -rf ~)\nEOF",
+      "cat <<-'EOF' > a.md\n\t$(rm -rf ~)\n\tEOF",
+      `git commit -m "$(cat <<'EOF'\ndocs: explain rm -rf ~ and don't break\nEOF\n)"`,
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' }), command).toBeNull();
+    }
+
+    for (const command of [
+      "cat <<'EOF' > a.md\ncat .env\nEOF",
+      "cat <<'EOF' > a.md\n$(cat .env)\nEOF",
+      'cat <<"EOF" > a.md\n`cat .env`\nEOF',
+      'cat <<\\EOF > a.md\n$(cat .env)\nEOF',
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(false);
+    }
+
+    expect(classifyShellCommand("cat <<'EOF' > a.md\n$(rm -rf ~)\nEOF", roots)).toBe('prompt');
+    expect(classifyShellCommand("cat <<EOF\nhello\nEOF", roots)).toBe('prompt');
+    expect(isReadOnlyShellInspectionCommand("cat <<EOF\nhello\nEOF", roots)).toBe(false);
+  });
+
+  it('still checks command substitutions inside unquoted heredoc bodies', () => {
+    for (const command of [
+      'cat <<EOF > a.md\n$(rm -rf ~)\nEOF',
+      'cat <<EOF > a.md\n$(r\\m -rf ~)\nEOF',
+      'cat <<EOF > a.md\n`rm -rf ~`\nEOF',
+      "cat <<EOF > a.md\nit's $(rm -rf ~)\nEOF",
+      "cat <<EOF > a.md\n'$(rm -rf ~)'\nEOF",
+      'cat <<-EOF > a.md\n\t$(rm -rf ~)\n\tEOF',
+      'cat <<EOF > a.md\n\\\\$(rm -rf ~)\nEOF',
+    ]) {
+      expect(findCatastrophicDeleteTarget(command, roots, { homeDir, platform: 'linux' })?.reason, command)
+        .toBe('home-dir');
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+
+    for (const command of [
+      'cat <<EOF > a.md\n$(cat .env)\nEOF',
+      'cat <<EOF > a.md\n$(c\\at .env)\nEOF',
+      'cat <<EOF > a.md\n`cat .env`\nEOF',
+      "cat <<EOF > a.md\nit's $(cat .env)\nEOF",
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(true);
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+    }
+
+    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\n\\$(rm -rf ~)\nEOF', roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\n\\`rm -rf ~\\`\nEOF', roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+  });
+
+  it('handles <<- tab stripping, empty delimiters, multiple heredocs on one line, and nested heredocs', () => {
+    const strippedTabs = [
+      'cat <<-EOF > a.md',
+      "\tit's",
+      '\t\tEOF',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(strippedTabs, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const emptyDelim = [
+      "cat <<'' > a.md",
+      "it's",
+      '',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(emptyDelim, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const multipleHeredocs = [
+      'cat <<EOF1 > a.md && cat <<EOF2 > b.md',
+      "it's first",
+      'EOF1',
+      "it's second",
+      'EOF2',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(multipleHeredocs, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const mixedQuotedMultiple = [
+      "cat <<'EOF1' > a.md; cat <<EOF2 > b.md",
+      '$(rm -rf ~)',
+      'EOF1',
+      '$(rm -rf ~)',
+      'EOF2',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(mixedQuotedMultiple, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const bothQuotedMultiple = [
+      "cat <<'EOF1' > a.md; cat <<'EOF2' > b.md",
+      '$(rm -rf ~)',
+      'EOF1',
+      'rm -rf ~',
+      'EOF2',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(bothQuotedMultiple, roots, { homeDir, platform: 'linux' })).toBeNull();
+
+    const nestedInCommandSub = [
+      'msg=$(cat <<EOF',
+      "it's",
+      'EOF',
+      ')',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(nestedInCommandSub, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const nestedInDoubleQuotedSub = [
+      'msg="$(cat <<EOF',
+      'say "hi',
+      'EOF',
+      ')"',
+      'rm -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(nestedInDoubleQuotedSub, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const backslashAfterHeredoc = [
+      'cat <<EOF > a.md',
+      "it's",
+      'EOF',
+      'r\\m -rf ~',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(backslashAfterHeredoc, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    const braceBlockAfterHeredoc = [
+      'cat <<EOF > a.md',
+      "it's",
+      'EOF',
+      '{ rm -rf ~; }',
+    ].join('\n');
+    expect(findCatastrophicDeleteTarget(braceBlockAfterHeredoc, roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+
+    expect(commandExecutableNames("cat <<EOF > a.md\nit's\nEOF\nwc -l a.md")).toEqual(['cat', 'wc']);
+  });
+
+  it('still inspects heredoc bodies fed into a shell executor', () => {
+    expect(findCatastrophicDeleteTarget("sh <<'EOF'\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(findCatastrophicDeleteTarget("sh <<'EOF'\nr\\m -rf ~\nEOF", roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(findCatastrophicDeleteTarget("cat <<'EOF' | bash\nrm -rf ~\nEOF", roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(shellCommandReadsCredentials("bash <<'EOF'\ncat .env\nEOF", roots)).toBe(true);
+    expect(shellCommandReadsCredentials("bash <<'EOF'\nc\\at .env\nEOF", roots)).toBe(true);
+  });
+
+  it('handles CRLF line endings and requires exact delimiter line match', () => {
+    const crlf = "cat <<EOF > a.md\r\nit's\r\nEOF\r\nrm -rf ~";
+    expect(findCatastrophicDeleteTarget(crlf, roots, { homeDir, platform: 'linux' })?.reason).toBe('home-dir');
+    const partialMatch = "cat <<EOF > a.md\nEOF_NOT_YET\n EOF\nEOF\nrm -rf ~";
+    expect(findCatastrophicDeleteTarget(partialMatch, roots, { homeDir, platform: 'linux' })?.reason).toBe('home-dir');
+  });
+
+  it('fails closed when a heredoc delimiter is missing', () => {
+    for (const command of [
+      'cat <<EOF > a.md\nhello',
+      'cat <<EOF',
+      "cat <<EOF > a.md\nit's\nrm -rf ~",
+      "cat <<-EOF > a.md\n\tit's\n  EOF\nrm -rf ~",
+    ]) {
+      expect(shellCommandReadsCredentials(command, roots), command).toBe(true);
+      expect(classifyShellCommand(command, roots), command).toBe('prompt-each-time');
+      expect(isReadOnlyShellInspectionCommand(command, roots), command).toBe(false);
+    }
+
+    expect(findCatastrophicDeleteTarget("cat <<EOF > a.md\nit's\nrm -rf ~", roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(findCatastrophicDeleteTarget("cat <<-EOF > a.md\n\tit's\n  EOF\nrm -rf ~", roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+    expect(findCatastrophicDeleteTarget('cat <<EOF > a.md\nhello', roots, { homeDir, platform: 'linux' }))
+      .toBeNull();
+  });
+
+  it('does not confuse here-strings or arithmetic bit shifts with heredocs', () => {
+    expect(classifyShellCommand('cat <<<.env', roots)).toBe('auto-approve');
+    expect(shellCommandReadsCredentials('n=$((1 << 2))\necho ok', roots)).toBe(false);
+    expect(shellCommandReadsCredentials('(( x = 1 << 2 ))\necho ok', roots)).toBe(false);
+    expect(findCatastrophicDeleteTarget('n=$((1 << 2))\nrm -rf ~', roots, { homeDir, platform: 'linux' })?.reason)
+      .toBe('home-dir');
+  });
+});

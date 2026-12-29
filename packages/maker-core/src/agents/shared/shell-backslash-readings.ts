@@ -1,3 +1,12 @@
+import {
+  consumeHeredocLines,
+  findMatchingCommandSubClose,
+  parseHeredocOperator,
+  pipelineInvokesShellExecutor,
+  rewriteUnquotedHeredocSubstitutions,
+  type HeredocSpec,
+} from './shell-heredoc.js';
+
 const KEEPS_ESCAPE = /[\s'"`$\\;|&<>(){}[\]*?~#!^]/;
 const WORD_BOUNDARY = /[\s;|&<>()]/;
 const DRIVE_PATH = /(?<![A-Za-z0-9_])[A-Za-z]:(?=[\\/])/y;
@@ -16,6 +25,9 @@ function posixReading(command: string, drivePaths: boolean): string {
   let index = 0;
   let wordStart = true;
   let inDrivePath = false;
+  let arithmeticDepth = 0;
+  let lineStartInOut = 0;
+  const pendingHeredocs: Array<HeredocSpec & { lineOffset: number }> = [];
   while (index < command.length) {
     const char = command[index]!;
     const next = command[index + 1];
@@ -44,9 +56,62 @@ function posixReading(command: string, drivePaths: boolean): string {
       end = index + 2;
     } else if (char === '$' && next === "'") {
       end = quotedSpanEnd(command, index + 1, true);
+    } else if (char === '$' && next === '(' && command[index + 2] === '(') {
+      const close = findMatchingCommandSubClose(command, index + 1);
+      end = close > index + 1 ? close + 1 : index + 3;
+    } else if (wordStart && char === '(' && next === '(') {
+      arithmeticDepth += 1;
+      end = index + 2;
+    } else if (arithmeticDepth > 0 && char === ')' && next === ')') {
+      arithmeticDepth -= 1;
+      out += '))';
+      index += 2;
+      wordStart = true;
+      inDrivePath = false;
+      continue;
     } else if (char === '#' && wordStart) {
       const newline = command.indexOf('\n', index);
       end = newline < 0 ? command.length : newline;
+    } else if (char === '<' && next === '<' && command[index + 2] === '<') {
+      let runEnd = index + 3;
+      while (command[runEnd] === '<') runEnd += 1;
+      end = runEnd;
+    } else if (arithmeticDepth === 0 && char === '<' && next === '<' && command[index + 2] !== '<') {
+      const spec = parseHeredocOperator(command, index);
+      if (spec) {
+        pendingHeredocs.push({ ...spec, lineOffset: out.length - lineStartInOut });
+        end = spec.endIndex + 1;
+      }
+    } else if (char === '\n' && pendingHeredocs.length > 0) {
+      const headerLine = out.slice(lineStartInOut);
+      out += '\n';
+      let bodyCursor = index + 1;
+      for (const hd of pendingHeredocs) {
+        const consumed = consumeHeredocLines(command, bodyCursor, hd.delimiter, hd.stripTabs);
+        if (consumed.terminated && pipelineInvokesShellExecutor(headerLine, hd.lineOffset)) {
+          out += posixReading(consumed.body, drivePaths);
+          out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
+        } else if (consumed.terminated && !hd.quoted) {
+          out += rewriteUnquotedHeredocSubstitutions(consumed.body, (sub) => posixReading(sub, drivePaths));
+          out += command.slice(bodyCursor + consumed.body.length, consumed.nextIndex + 1);
+        } else {
+          out += command.slice(bodyCursor, consumed.nextIndex + 1);
+        }
+        bodyCursor = consumed.nextIndex + 1;
+      }
+      pendingHeredocs.length = 0;
+      index = bodyCursor;
+      lineStartInOut = out.length;
+      wordStart = true;
+      inDrivePath = false;
+      continue;
+    } else if (char === '\n') {
+      out += '\n';
+      index = end;
+      lineStartInOut = out.length;
+      wordStart = true;
+      inDrivePath = false;
+      continue;
     } else if (WORD_BOUNDARY.test(char)) {
       out += char;
       index = end;

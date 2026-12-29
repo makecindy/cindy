@@ -314,4 +314,12 @@ describe('long development commands', () => {
     expect(isShareCredentialCommand(script + '\ncat ~/.ssh/id_rsa', roots)).toBe(true);
     expect(isShareCredentialCommand(script + '\ncat .env', roots)).toBe(true);
   });
+
+  it('checks credential reads after heredocs with apostrophes and inside unquoted heredoc substitutions', () => {
+    const roots = ['/repo'];
+    expect(isShareCredentialCommand("cat <<EOF > a.md\nit's\nEOF\ncat .env # '", roots)).toBe(true);
+    expect(isShareCredentialCommand("cat <<EOF > a.md\n$(cat .env)\nEOF", roots)).toBe(true);
+    expect(isShareCredentialCommand("cat <<'EOF' > a.md\n$(cat .env)\nEOF", roots)).toBe(false);
+    expect(isShareCredentialCommand("cat <<EOF > a.md\nunterminated", roots)).toBe(true);
+  });
 });

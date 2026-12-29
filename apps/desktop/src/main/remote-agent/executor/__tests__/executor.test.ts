@@ -431,6 +431,34 @@ describe('permission ceiling', () => {
     }
   });
 
+  it('blocks catastrophic deletes and credential reads after heredocs without flagging literal heredoc text', () => {
+    const fakeHome = process.platform === 'win32' ? 'C:\\Users\\heredoc-home' : '/home/heredoc-tester';
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, executorGateModeFor('bypassPermissions'), Date.now, {
+      confirmCredentials: true,
+      homeDir: fakeHome,
+      shell: 'posix',
+    });
+
+    const deleteAfterApostrophe = { kind: 'exec' as const, command: "cat <<EOF > a.md\nit's\nEOF\nrm -rf ~", cwd: project };
+    expect(gate.catastrophicDeleteTarget(deleteAfterApostrophe)?.reason).toBe('home-dir');
+    expect(gate.authorize(deleteAfterApostrophe).ok).toBe(false);
+
+    const dotenvAfterApostrophe = { kind: 'exec' as const, command: "cat <<EOF > a.md\nit's\nEOF\ncat .env # '", cwd: project };
+    expect(gate.needsCredentialConsent(dotenvAfterApostrophe)).toBe(true);
+    expect(gate.authorize(dotenvAfterApostrophe).ok).toBe(false);
+
+    const unquotedSubDelete = { kind: 'exec' as const, command: 'cat <<EOF > a.md\n$(rm -rf ~)\nEOF', cwd: project };
+    expect(gate.catastrophicDeleteTarget(unquotedSubDelete)?.reason).toBe('home-dir');
+    expect(gate.authorize(unquotedSubDelete).ok).toBe(false);
+
+    const literalDeleteBody = { kind: 'exec' as const, command: 'cat <<EOF > a.md\nrm -rf ~\nEOF', cwd: project };
+    expect(gate.catastrophicDeleteTarget(literalDeleteBody)).toBeNull();
+
+    const quotedSubBody = { kind: 'exec' as const, command: "cat <<'EOF' > a.md\n$(rm -rf ~)\nEOF", cwd: project };
+    expect(gate.catastrophicDeleteTarget(quotedSubBody)).toBeNull();
+  });
+
   it('uses resolved cmd fallback dialect and execServer argv shell wrappers for catastrophic delete checks', async () => {
     const fakeHome = process.platform === 'win32' ? 'C:\\Users\\yaobo' : '/Users/yaobo';
     const fsRoot = path.parse(project).root;
