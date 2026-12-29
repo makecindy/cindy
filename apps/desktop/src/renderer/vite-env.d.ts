@@ -623,6 +623,7 @@ interface WechatChannelSettingsState {
   workingDirAvailable: boolean;
   companionBotId?: string;
   syncDesktopReplies?: boolean;
+  longTaskProcessingNotice?: boolean;
 }
 
 /** 服务器频道白名单：默认不开放；个人 bot 只认绑定用户，伙伴连接可显式允许成员。 */
@@ -3081,6 +3082,7 @@ interface ElectronAPI {
     getChannelSettings: () => Promise<WechatChannelSettingsState>;
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<WechatChannelSettingsState>;
     setSyncDesktopReplies?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
+    setLongTaskProcessingNotice?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
     onChannelSettingsChange: (callback: (state: WechatChannelSettingsState) => void) => () => void;
     chooseWorkingDirectory: () => Promise<
       | {
@@ -5426,6 +5428,8 @@ interface ElectronAPI {
   worktreeStorageOverview?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV2?: (refreshSizes: boolean, cacheOnly?: boolean) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
   worktreeStorageOverviewV3?: (refreshSizes: boolean, cacheOnly?: boolean, viewId?: string, baseRepo?: string, page?: import('../shared/worktreeWorkspaceClutter').WorktreeStoragePageRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeStorageOverviewResponse>;
+  worktreeDependencyStatus: (sessionId: string) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
+  worktreeDependencyControl: (req: import('../shared/worktreeDependencies').WorktreeDependencyControl) => Promise<import('../shared/worktreeDependencies').WorktreeDependencyStatus>;
   worktreeListBranches: (req: {
     baseRepo: string;
   }) => Promise<import('@/lib/worktree.types').ListBranchesResp>;

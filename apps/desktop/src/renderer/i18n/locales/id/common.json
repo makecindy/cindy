@@ -989,13 +989,15 @@
       "visibilityTitle": "Informasi yang dibagikan",
       "visibilityNote": "Berlaku untuk semua orang yang diundang di penyedia ini. Mematikan izin lihat tidak memengaruhi pemakaian model.",
       "allowQuota": "Izinkan melihat sisa kuota",
+      "allowQuotaDescription": "Penerima undangan bisa melihat sisa kuota setiap akun anonim. Jika mereka membagikan penyedia ini dalam grup, orang lain juga bisa melihat kuota tersebut.",
       "allowUsage": "Izinkan melihat detail penggunaan",
       "saveFailed": "Gagal menyimpan izin melihat untuk berbagi",
       "quotaTitle": "Sisa kuota",
       "quotaNote": "Kuota ini dipakai bersama oleh akun, bukan kuota khusus untukmu.",
-      "groupNote": "Akun ditampilkan terpisah; persentase tidak dijumlahkan. Sebagian akun mungkin tidak ditampilkan. Akun yang dipinjam dari hasil berbagi orang lain tidak termasuk, dan akun yang sama di beberapa komputer bisa muncul lebih dari sekali.",
+      "groupNote": "Akun ditampilkan secara anonim dan persentasenya tidak dijumlahkan. Akun yang digunakan di beberapa komputer bisa muncul lebih dari sekali.",
       "account": "Akun {{number}}",
-      "noOwnAccounts": "Grup ini tidak punya akun milik sendiri yang kuotanya bisa dibagikan",
+      "partialQuota": "Sebagian kuota belum dibagikan atau untuk sementara tidak bisa diakses.",
+      "noQuota": "Saat ini tidak ada kuota akun yang bisa dilihat.",
       "usageNote": "Riwayat penggunaan mencakup pemilik dan pengguna saat ini. Nominalnya perkiraan.",
       "relayNote": "Penggunaan yang diteruskan dikelompokkan terpisah karena pengguna akhirnya tidak diketahui. Tidak dihitung sebagai penggunaan pemilik.",
       "relay": "Penggunaan yang diteruskan",
@@ -1086,6 +1088,12 @@
           "computer": "Komputer di grup",
           "parties": "Pengguna"
         }
+      },
+      "search": {
+        "party": "Cari orang",
+        "computer": "Cari komputer",
+        "model": "Cari model",
+        "empty": "Tidak ada hasil"
       },
       "stack": {
         "aria": "Warnai batang berdasarkan",
@@ -6129,6 +6137,10 @@
         "title": "Sinkronkan balasan desktop ke WeChat",
         "hint": "Saat aktif, balasan akhir dari giliran yang dimulai di desktop dalam percakapan WeChat pribadi yang tertaut juga dikirim ke kontak WeChat-nya. Kemajuan, pemanggilan alat, dan kesalahan tidak disinkronkan."
       },
+      "longTaskProcessingNotice": {
+        "title": "Pengingat tugas panjang sedang berjalan",
+        "hint": "Saat aktif, WeChat pribadi secara berkala mengirim pemberitahuan bahwa tugas yang lama masih dikerjakan. Saat nonaktif, status mengetik, balasan normal, pertanyaan dan permintaan persetujuan, serta pemberitahuan selesai atau gagal tetap berjalan."
+      },
       "unbind": {
         "title": "Lepas ikatan WeChat Pribadi?",
         "description": "Melepas ikatan akan menghentikan kirim-terima, menghapus kredensial WeChat di komputer ini, dan membersihkan eksekusi yang belum selesai. Tugas Cindy yang sudah dibuat, riwayat pesan, dan lampiran tersimpan tetap ada.",
@@ -6143,7 +6155,8 @@
         "workingDirSaved": "Direktori kerja obrolan baru WeChat diperbarui",
         "workingDirReset": "Obrolan baru WeChat kembali memakai direktori bawaan",
         "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang.",
-        "syncDesktopRepliesFailed": "Gagal memperbarui sinkronisasi balasan desktop. Coba lagi."
+        "syncDesktopRepliesFailed": "Gagal memperbarui sinkronisasi balasan desktop. Coba lagi.",
+        "longTaskProcessingNoticeFailed": "Gagal memperbarui pengingat tugas panjang. Coba lagi."
       },
       "companion": {
         "assigned": "Dibalas oleh Rekan yang tertaut",
@@ -10842,7 +10855,7 @@
       "uninstall": "Copot",
       "uninstallConfirm": {
         "title": "Copot pemasangan “{{name}}”?",
-        "description": "Panel dan kemampuannya ikut dihapus; posisi tata letaknya disimpan dan akan kembali di tempat semula bila dipasang ulang.",
+        "description": "Panel dan kemampuannya akan dihapus, dan pengaturan, info masuk, serta file tersimpan milik Plugin ini akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan. Pustaka dan posisi tata letaknya tetap disimpan; jika dipasang ulang, Anda perlu mengatur dan masuk lagi.",
         "cancel": "Batal"
       },
       "setupGate": {
@@ -12075,6 +12088,7 @@
           "RELEASE_NOTES_REQUIRED": "Belum dikirim untuk ditinjau: tulis catatan rilis dalam satu bahasa di ghost.json.releaseNotes pada sumber Plugin, pasang pembaruannya, lalu kirim lagi untuk ditinjau. Masukkan terjemahan secara terpisah di platform marketplace.",
           "VERSION_ALREADY_SUBMITTED": "Versi ini sudah dikirim untuk ditinjau. Ubah nomor versi, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
+          "PLUGIN_PENDING_DELIST_EXISTS": "Permintaan penghapusan dari pasar sedang ditinjau untuk plugin ini. Tunggu hingga selesai sebelum mengajukan versi baru.",
           "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",
           "PLUGIN_DISABLED_BY_ADMIN": "Dihapus dari daftar oleh admin. Hanya admin yang dapat menampilkannya kembali di daftar.",
           "PLUGIN_REVIEW_REQUIRED": "Belum ada versi yang disetujui, jadi Plugin ini tidak dapat ditampilkan di daftar.",
@@ -12125,6 +12139,23 @@
         "refreshSummary": "Periksa lagi",
         "versionConsumedHint": "Setelah pengajuan diterima untuk ditinjau, nomor versi ini tidak bisa dipakai lagi; setelah dibatalkan atau dikembalikan pun nomor versinya harus diganti.",
         "cancelReview": "Batalkan tinjauan ini",
+        "delist": {
+          "more": "Tindakan lain",
+          "action": "Ajukan penarikan",
+          "confirm": "Kirim permohonan",
+          "impact": "Setelah disetujui, pemasangan dan pembaruan dari pasar akan berhenti. Salinan terpasang dan data tetap tersimpan.",
+          "reason": "Alasan penarikan",
+          "selectReason": "Pilih alasan",
+          "maintenance": "Pemeliharaan berakhir",
+          "replacement": "Ada pengganti",
+          "mistake": "Salah terbit",
+          "security": "Keamanan atau privasi",
+          "other": "Lainnya",
+          "placeholder": "Jelaskan alasannya tanpa kunci rahasia atau data pribadi.",
+          "reviewing": "Penarikan sedang ditinjau",
+          "submitted": "Permohonan penarikan dikirim",
+          "rejected": "Permohonan penarikan ditolak"
+        },
         "cancelReviewTitle": "Batalkan tinjauan {{name}} {{version}}?",
         "cancelReviewDescription": "Pembatalan tidak memengaruhi versi yang sedang tayang. {{version}} sudah dikirim untuk ditinjau, jadi setelah ini harus memakai nomor versi baru.",
         "keepReview": "Pertahankan tinjauan",
@@ -15209,7 +15240,6 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
-      "silentTasks": "Tugas senyap",
       "channelSessions": "Tugas pesan",
       "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
@@ -20934,6 +20964,37 @@
       "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya"
     },
     "worktreeCheckoutPending": "Ruang kerja {{workspace}} menunggu checkout. Cabang {{branch}} baru dibuat saat checkout. Snapshot hanya baca membatasi panggilan plugin dan akses eksternal serta memblokir tindakan desktop. Minta Cindy melakukan checkout dan melanjutkan di sini. Tidak munculnya alat saja tidak menunjukkan status pemasangan atau izin plugin maupun kondisi gateway.",
+    "worktreeCheckoutRecovery": "Untuk kueri eksternal melalui SSH atau alat lain, minta salinan terisolasi dalam tugas ini dan konfirmasi checkout. Izin tugas tetap berlaku.",
+    "worktreeCheckoutInsert": "Sisipkan permintaan checkout",
+    "worktreeCheckoutRequest": "Ajukan permintaan salinan terisolasi dan lanjutkan kueri eksternal saya dengan alat yang saya tentukan.",
+    "worktreeCheckoutInsertFailed": "Permintaan tidak dapat disisipkan. Coba lagi saat kolom input tersedia.",
+    "worktreeDependencies": {
+      "label": "Penyiapan dependensi",
+      "approvalTitle": "Siapkan dependensi untuk worktree ini?",
+      "changedTitle": "Dependensi atau skrip instalasi berubah. Siapkan lagi?",
+      "approvalDescription": "Berdasarkan {{lockfile}}, perintah ini akan berjalan di latar belakang. Skrip instalasi dari proyek dan paketnya mungkin ikut berjalan. Tugas tidak menunggu sampai selesai.",
+      "checkLimit": "Jika diizinkan, komputer ini mengingat pilihan Anda untuk proyek ini. Anda akan ditanya lagi saat perintah, lockfile, konfigurasi, skrip instalasi, atau file yang dipanggil langsung oleh skrip itu berubah. File lain yang dimuat oleh file tersebut tidak diperiksa.",
+      "approve": "Izinkan dan siapkan",
+      "skip": "Tidak kali ini",
+      "showScripts": "Lihat skrip instalasi proyek ({{count}})",
+      "hideScripts": "Sembunyikan skrip instalasi",
+      "moreScripts": "{{count}} lainnya tidak ditampilkan",
+      "queued": "Menunggu untuk menyiapkan dependensi…",
+      "running": "Menyiapkan dependensi…",
+      "cancel": "Batal",
+      "done": "Dependensi siap",
+      "cancelled": "Penyiapan dependensi dibatalkan",
+      "canContinue": "Tugas dapat berlanjut seperti biasa.",
+      "retry": "Coba lagi",
+      "dismiss": "Tutup",
+      "actionFailed": "Tidak berhasil. Coba lagi.",
+      "failures": {
+        "missingManager": "{{manager}} tidak ditemukan, jadi dependensi tidak dapat disiapkan. Instal terlebih dahulu, lalu coba lagi.",
+        "timeout": "Penyiapan dependensi melebihi 30 menit dan dihentikan.",
+        "exit": "Dependensi belum siap: perintah instalasi gagal.",
+        "start": "Dependensi belum siap: perintah instalasi tidak dapat dimulai."
+      }
+    },
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",
       "textAutoRestoreFailed": "Worktree “{{name}}” tidak bisa dipulihkan otomatis saat pesan dikirim: {{message}}.",
