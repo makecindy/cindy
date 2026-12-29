@@ -4,6 +4,7 @@ import {
   getMobileAuthOwner,
   setMobileAuthOwner,
 } from '@/auth/authOwnerGeneration';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import {
   buildQueuedTextMessage,
@@ -87,6 +88,7 @@ function fixture(options: {
 
 afterEach(() => {
   authOwnerTesting.reset();
+  revokedDevicesStore.clearAll();
   remoteSessionStore.clear();
 });
 
@@ -319,5 +321,174 @@ describe('queue edit drafts across task screens', () => {
     } finally {
       resolveSpy.mockRestore();
     }
+  });
+
+  it('releases an in-flight local lock when another client updates the row before queueEditLocks includes it', async () => {
+    setMobileAuthOwner('user-inflight');
+    const owner = getMobileAuthOwner();
+    const scope = createQueueEditDraftScope(owner, 'device-inflight', 'task-inflight');
+    const session = { id: 'task-inflight', model: 'claude-sonnet', workingDir: '/repo' } as RemoteSession;
+    const item = buildQueuedTextMessage(session, 'original', new Date('2026-12-29T00:00:00Z'), 'q-inflight');
+    const lockCalls: Array<[string, boolean]> = [];
+    let resolveAcquire: (() => void) | undefined;
+    const lockOwner = acquireQueueEditLock(null, item.clientId, async (clientId, locked) => {
+      lockCalls.push([clientId, locked]);
+      if (locked) {
+        await new Promise<void>((resolve) => { resolveAcquire = resolve; });
+      }
+    });
+    const projection: InputProjection = {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: 'task-inflight',
+      pendingQueue: [item],
+      queueEditLocks: [],
+    };
+    remoteSessionStore.setInputProjection('task-inflight', projection);
+    expect(scope.begin(item).suspend({
+      document: textComposerDocument('local edit'),
+      attachments: [],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(item),
+      lockOwner,
+      projection,
+    })).toBe(true);
+
+    remoteSessionStore.setInputProjection('task-inflight', {
+      ...projection,
+      pendingQueue: [{ ...item, text: 'updated by desktop' }],
+      queueEditLocks: [],
+    });
+
+    await vi.waitFor(() => {
+      expect(resolveAcquire).toBeDefined();
+    });
+    resolveAcquire!();
+
+    await vi.waitFor(() => {
+      expect(lockCalls).toEqual([['q-inflight', true], ['q-inflight', false]]);
+    });
+  });
+
+  it('rejects suspension when the device is revoked or projection is empty after device removal', () => {
+    setMobileAuthOwner('user-revoked');
+    const owner = getMobileAuthOwner();
+    const scope = createQueueEditDraftScope(owner, 'shared-peer', 'task-shared');
+    const session = { id: 'task-shared', model: 'claude-sonnet', workingDir: '/repo' } as RemoteSession;
+    const item = buildQueuedTextMessage(session, 'original', new Date('2026-12-29T00:00:00Z'), 'q-shared');
+    const target = scope.begin(item);
+
+    expect(target.suspend({
+      document: textComposerDocument('draft'),
+      attachments: [],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(item),
+      lockOwner: null,
+      projection: EMPTY_INPUT_PROJECTION,
+    })).toBe(false);
+
+    revokedDevicesStore.markRevoked('shared-peer');
+    expect(target.suspend({
+      document: textComposerDocument('draft'),
+      attachments: [],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(item),
+      lockOwner: null,
+      projection: {
+        ...EMPTY_INPUT_PROJECTION,
+        sessionId: 'task-shared',
+        pendingQueue: [item],
+      },
+    })).toBe(false);
+  });
+
+  it('invalidates suspended edits on authoritative setDeviceSessions archive/drop while preserving paginated active tasks', async () => {
+    setMobileAuthOwner('user-cat');
+    const owner = getMobileAuthOwner();
+    const makeRow = (id: string, status: RemoteSession['status'] = 'active') => ({
+      id,
+      title: id,
+      status,
+      model: 'claude-sonnet',
+      workingDir: '/repo',
+    } as RemoteSession);
+
+    const sessionArchived = makeRow('task-cat-archived');
+    const itemArchived = buildQueuedTextMessage(sessionArchived, 'original', new Date('2026-12-29T00:00:00Z'), 'q-cat-1');
+    const lockCalls1: Array<[string, boolean]> = [];
+    const discarded1: string[][] = [];
+    const lock1 = acquireQueueEditLock(null, itemArchived.clientId, (id, locked) => { lockCalls1.push([id, locked]); });
+    await lock1.ready;
+    remoteSessionStore.setDeviceSessions('device-cat-1', 'Mac', [sessionArchived]);
+    const scope1 = createQueueEditDraftScope(owner, 'device-cat-1', sessionArchived.id);
+    expect(scope1.begin(itemArchived).suspend({
+      document: textComposerDocument('unsaved'),
+      attachments: [image('temp-1')],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(itemArchived),
+      lockOwner: lock1,
+      discardTransientAttachments: (_editing, files) => { discarded1.push(files.map((file) => file.id)); },
+    })).toBe(true);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-1',
+      'Mac',
+      [makeRow('task-cat-archived', 'archived')],
+      { status: 'all', subscription: 1 },
+    );
+    await vi.waitFor(() => {
+      expect(lockCalls1).toEqual([['q-cat-1', true], ['q-cat-1', false]]);
+    });
+    expect(discarded1).toEqual([['temp-1']]);
+
+    const sessionDropped = makeRow('task-cat-dropped');
+    const itemDropped = buildQueuedTextMessage(sessionDropped, 'original', new Date('2026-12-29T00:00:00Z'), 'q-cat-2');
+    const lockCalls2: Array<[string, boolean]> = [];
+    const lock2 = acquireQueueEditLock(null, itemDropped.clientId, (id, locked) => { lockCalls2.push([id, locked]); });
+    await lock2.ready;
+    remoteSessionStore.setDeviceSessions('device-cat-2', 'Mac', [sessionDropped]);
+    const scope2 = createQueueEditDraftScope(owner, 'device-cat-2', sessionDropped.id);
+    expect(scope2.begin(itemDropped).suspend({
+      document: textComposerDocument('unsaved'),
+      attachments: [],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(itemDropped),
+      lockOwner: lock2,
+    })).toBe(true);
+
+    remoteSessionStore.setDeviceSessions('device-cat-2', 'Mac', [], { status: 'active', subscription: 2 });
+    await vi.waitFor(() => {
+      expect(lockCalls2).toEqual([['q-cat-2', true], ['q-cat-2', false]]);
+    });
+
+    const sessionPaged = makeRow('task-cat-paged');
+    const itemPaged = buildQueuedTextMessage(sessionPaged, 'original', new Date('2026-12-29T00:00:00Z'), 'q-cat-3');
+    const lockCalls3: Array<[string, boolean]> = [];
+    const lock3 = acquireQueueEditLock(null, itemPaged.clientId, (id, locked) => { lockCalls3.push([id, locked]); });
+    await lock3.ready;
+    remoteSessionStore.setDeviceSessions('device-cat-3', 'Mac', [sessionPaged]);
+    const scope3 = createQueueEditDraftScope(owner, 'device-cat-3', sessionPaged.id);
+    expect(scope3.begin(itemPaged).suspend({
+      document: textComposerDocument('still active on page 2'),
+      attachments: [],
+      messageFileIds: new Set(),
+      removedMessageFiles: [],
+      textState: createQueueEditTextState(itemPaged),
+      lockOwner: lock3,
+    })).toBe(true);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-cat-3',
+      'Mac',
+      [],
+      { status: 'active', subscription: 3 },
+      { filter: 'active', cursors: [{ status: 'active', before: { id: 'newer', updatedAt: 100 } }], legacy: false },
+    );
+    await Promise.resolve();
+    expect(lockCalls3).toEqual([['q-cat-3', true]]);
   });
 });

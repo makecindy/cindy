@@ -9,6 +9,7 @@ import {
   isMobileAuthOwnerCurrent,
   setMobileAuthOwner,
 } from '@/auth/authOwnerGeneration';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { createComposerDraftSource } from '@/session/composerDraftSource';
 import {
   composerDocumentHasContent,
@@ -421,6 +422,7 @@ afterEach(() => {
   mockPlatform.OS = 'ios';
   invalidateMobileAuthOwnerForSwitch();
   authOwnerTesting.reset();
+  revokedDevicesStore.clearAll();
   remoteSessionStore.clear();
 });
 
@@ -876,5 +878,100 @@ describe('mobile queued message edit preservation across navigation', () => {
 
     second.cancel();
     expect(forgetOnCancel).toHaveBeenCalledWith('annot-1');
+  });
+
+  it('finalizes instead of suspending when leaving a shared task removes the device before navigation', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const sharedPeer = 'shared-host-1';
+    const session = makeSession('task-shared-leave', sharedPeer);
+    const queued = makeQueued(session, 'q-shared-leave', 'original', [image('orig-1')]);
+    remoteSessionStore.setDeviceSessions(sharedPeer, 'Shared Task', [session]);
+    remoteSessionStore.setInputProjection(session.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: session.id,
+      pendingQueue: [queued],
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session, deviceId: sharedPeer, lockCalls, deletedUploads });
+    const forgetAttachment = vi.fn();
+    const detachAttachments = vi.fn();
+    (screen.bindings.composerAnnotationsRef as { current: unknown }).current = {
+      detachAttachments,
+      forgetAllAttachments: vi.fn(),
+      forgetAttachment,
+      restoreAttachments: vi.fn(),
+    };
+
+    screen.begin(queued);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('unsaved shared edit'));
+    screen.addImage('temp-shared-upload', 'file:///cache/annotation-burned/shared.jpg');
+
+    revokedDevicesStore.markRevoked(sharedPeer);
+    remoteSessionStore.removeDevice(sharedPeer);
+    screen.leave('back');
+
+    await vi.waitFor(() => {
+      expect(lockCalls).toEqual([['q-shared-leave', true], ['q-shared-leave', false]]);
+    });
+    expect(deletedUploads).toEqual(['temp-shared-upload']);
+    expect(forgetAttachment).toHaveBeenCalledWith('temp-shared-upload');
+    expect(detachAttachments).not.toHaveBeenCalled();
+
+    revokedDevicesStore.clearAll();
+    remoteSessionStore.setDeviceSessions(sharedPeer, 'Shared Task', [session]);
+    remoteSessionStore.setInputProjection(session.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: session.id,
+      pendingQueue: [queued],
+    });
+    const rejoined = mountScreen({ session, deviceId: sharedPeer, lockCalls, deletedUploads });
+    rejoined.resume();
+    expect(rejoined.draftRef.current).toBe('ordinary draft');
+  });
+
+  it('invalidates a suspended edit when reconnect refreshes archived status through setDeviceSessions', async () => {
+    mockPlatform.OS = 'ios';
+    setMobileAuthOwner('user-1');
+    const session = makeSession('task-reconnect-archived');
+    const queued = makeQueued(session, 'q-reconnect-archived', 'original', [image('orig-1')]);
+    remoteSessionStore.setDeviceSessions('device-1', 'Mac', [session]);
+    remoteSessionStore.setInputProjection(session.id, {
+      ...EMPTY_INPUT_PROJECTION,
+      sessionId: session.id,
+      pendingQueue: [queued],
+    });
+
+    const lockCalls: Array<[string, boolean]> = [];
+    const deletedUploads: string[] = [];
+    const screen = mountScreen({ session, lockCalls, deletedUploads });
+    screen.begin(queued);
+    await (screen.bindings.queueEditLockOwnerRef as { current: { ready: Promise<void> } }).current.ready;
+    screen.editDocument(textComposerDocument('unsaved before disconnect'));
+    screen.addImage('temp-reconnect-upload');
+    screen.leave('back');
+
+    expect(lockCalls).toEqual([['q-reconnect-archived', true]]);
+    expect(deletedUploads).toEqual([]);
+
+    remoteSessionStore.setDeviceSessions(
+      'device-1',
+      'Mac',
+      [{ ...session, status: 'archived' }],
+      { status: 'all', subscription: 1 },
+    );
+
+    await vi.waitFor(() => {
+      expect(lockCalls).toEqual([['q-reconnect-archived', true], ['q-reconnect-archived', false]]);
+    });
+    expect(deletedUploads).toEqual(['temp-reconnect-upload']);
+
+    remoteSessionStore.setDeviceSessions('device-1', 'Mac', [session], { status: 'all', subscription: 2 });
+    const reopened = mountScreen({ session, lockCalls, deletedUploads });
+    reopened.resume();
+    expect(reopened.draftRef.current).toBe('ordinary draft');
   });
 });

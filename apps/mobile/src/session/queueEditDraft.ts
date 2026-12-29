@@ -3,6 +3,7 @@ import {
   subscribeMobileAuthOwner,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
+import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import type { ComposerDocument } from './composerDocument';
 import { queueEditMessageFileIds, type QueueEditTextState } from './inputProjection';
 import type { MobilePendingSendItem } from './pendingSendItems';
@@ -196,6 +197,28 @@ function discardMatching(
   }
 }
 
+function sessionInvalidatedByCatalog(
+  entry: Pick<SuspendedQueueEditEntry, 'deviceId' | 'sessionId'>,
+): boolean {
+  const sessions = remoteSessionStore.getSessions?.();
+  if (!sessions) return false;
+  const match = sessions.find((row) => (
+    row.id === entry.sessionId
+    && sameDevice(entry.deviceId, row.canonicalDeviceId ?? row.deviceLinkDeviceId ?? '', true)
+  ));
+  if (match) {
+    if (match.cacheSeeded === true) return false;
+    return match.status === 'archived' || match.status === 'deleted';
+  }
+  const canonicalDeviceId = remoteSessionStore.resolveCanonicalDeviceId?.(entry.deviceId) ?? entry.deviceId;
+  if (!remoteSessionStore.hasLoadedDeviceSessions?.(canonicalDeviceId)) return false;
+  const pages = remoteSessionStore.getDeviceTaskPages?.(canonicalDeviceId)
+    ?? remoteSessionStore.getDeviceTaskPages?.(entry.deviceId);
+  if (pages?.filter === 'archived') return false;
+  if (pages?.cursors.some((cursor) => cursor.status !== 'archived')) return false;
+  return true;
+}
+
 function ensureStoreListeners(): void {
   if (listenersBound) return;
   listenersBound = true;
@@ -220,6 +243,12 @@ function ensureStoreListeners(): void {
       { releaseLock: true, discardAttachments: true },
     );
   });
+  remoteSessionStore.subscribeSessionCatalog?.(() => {
+    discardMatching(
+      (entry) => sessionInvalidatedByCatalog(entry),
+      { releaseLock: true, discardAttachments: true },
+    );
+  });
 }
 
 export function createQueueEditDraftScope(
@@ -240,15 +269,15 @@ export function createQueueEditDraftScope(
       return {
         matches: (current: QueuedRemoteMessage | undefined) => matchesBase(base, current),
         suspend(input: QueueEditSuspendInput): boolean {
-          if (
-            input.projection
-            && (input.projection.sessionId === undefined || input.projection.sessionId === sessionId)
-          ) {
+          const activeDeviceId = input.deviceId || deviceId;
+          if (activeDeviceId && revokedDevicesStore.has(activeDeviceId)) return false;
+          if (sessionInvalidatedByCatalog({ deviceId: activeDeviceId, sessionId })) return false;
+          if (input.projection) {
+            if (input.projection.sessionId !== undefined && input.projection.sessionId !== sessionId) return false;
             const current = input.projection.pendingQueue.find((row) => row.clientId === base.clientId);
             if (!matchesBase(base, current)) return false;
           }
           ensureStoreListeners();
-          const activeDeviceId = input.deviceId || deviceId;
           const key = JSON.stringify([activeDeviceId, sessionId]);
           const displaced = removeScopeEntry(owner, activeDeviceId, sessionId);
           if (displaced) discardEntry(displaced, { releaseLock: true, discardAttachments: true });
@@ -298,7 +327,7 @@ export function createQueueEditDraftScope(
               if (!matchesBase(entry, current)) {
                 if (removeEntry(owner, key, entry)) {
                   discardEntry(entry, {
-                    releaseLock: nextProjection.queueEditLocks.includes(entry.clientId),
+                    releaseLock: true,
                     discardAttachments: true,
                   });
                 }
@@ -329,11 +358,17 @@ export function createQueueEditDraftScope(
       const found = findEntryRecord(owner, deviceId, sessionId);
       if (!found || projection.sessionId !== sessionId) return undefined;
       const { key, entry: saved } = found;
+      if (sessionInvalidatedByCatalog(saved)) {
+        if (removeEntry(owner, key, saved)) {
+          discardEntry(saved, { releaseLock: true, discardAttachments: true });
+        }
+        return undefined;
+      }
       const item = projection.pendingQueue.find((entry) => entry.clientId === saved.clientId);
       if (!item || !matchesBase(saved, item)) {
         if (removeEntry(owner, key, saved)) {
           discardEntry(saved, {
-            releaseLock: projection.queueEditLocks.includes(saved.clientId),
+            releaseLock: true,
             discardAttachments: true,
           });
         }
@@ -352,7 +387,7 @@ export function createQueueEditDraftScope(
         || editDisabledForOtherReason
       ) {
         if (removeEntry(owner, key, saved)) {
-          discardEntry(saved, { releaseLock: lockedOnHost, discardAttachments: true });
+          discardEntry(saved, { releaseLock: true, discardAttachments: true });
         }
         return undefined;
       }

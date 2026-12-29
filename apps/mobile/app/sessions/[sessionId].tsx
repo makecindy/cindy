@@ -10372,17 +10372,37 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const cancelQueueEdit = useCallback(() => exitQueueEdit(false), [exitQueueEdit]);
   const finishQueueEditSave = useCallback(() => exitQueueEdit(true), [exitQueueEdit]);
 
-  useEffect(() => remoteSessionStore.onSessionRemoved?.((removedDeviceId, removedSessionId) => {
-    if (removedSessionId !== sessionId) return;
-    if (removedDeviceId && deviceId && removedDeviceId !== deviceId) {
+  useEffect(() => {
+    const markRemoved = () => {
+      sessionRemovedKeyRef.current = sessionId;
+      if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
+        exitQueueEdit(false, { restoreStash: false });
+      }
+    };
+    const matchesActiveDevice = (removedDeviceId: string, allowEmpty: boolean) => {
+      const activeDeviceId = deviceIdRef.current || deviceId;
+      if (!removedDeviceId) return allowEmpty;
+      if (!activeDeviceId || removedDeviceId === activeDeviceId) return true;
       const resolve = remoteSessionStore.resolveCanonicalDeviceId;
-      if (!resolve || resolve(removedDeviceId) !== resolve(deviceId)) return;
-    }
-    sessionRemovedKeyRef.current = sessionId;
-    if (queueEditingRef.current && !queueEditSaveInFlightRef.current) {
-      exitQueueEdit(false, { restoreStash: false });
-    }
-  }), [deviceId, exitQueueEdit, sessionId]);
+      if (!resolve) return false;
+      const resolvedRemoved = resolve(removedDeviceId);
+      const resolvedActive = resolve(activeDeviceId);
+      return Boolean(resolvedRemoved && resolvedActive && resolvedRemoved === resolvedActive);
+    };
+    const stopSessionRemoved = remoteSessionStore.onSessionRemoved?.((removedDeviceId, removedSessionId) => {
+      if (removedSessionId !== sessionId) return;
+      if (!matchesActiveDevice(removedDeviceId, true)) return;
+      markRemoved();
+    });
+    const stopDeviceRemoved = remoteSessionStore.onDeviceRemoved?.((removedDeviceId) => {
+      if (!matchesActiveDevice(removedDeviceId, false)) return;
+      markRemoved();
+    });
+    return () => {
+      stopSessionRemoved?.();
+      stopDeviceRemoved?.();
+    };
+  }, [deviceId, exitQueueEdit, sessionId]);
 
   useEffect(() => {
     if (currentSession?.status !== 'archived' && currentSession?.status !== 'deleted') return;
