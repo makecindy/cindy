@@ -295,6 +295,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
   const unbind = bindImRuntimePorts({
     companionRoutes: feishuRoutes?.personal,
     maker: () => maker,
+    isExecutionPaused: id => input.isExecutionPaused(id),
     async createSession(options) {
       assertCurrent();
       const id = options.id;

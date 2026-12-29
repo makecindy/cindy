@@ -29,6 +29,7 @@ vi.mock('../../../maker-host/createDesktopProviderService.js', () => ({
 vi.mock('../../../maker-ipc/register.js', () => ({
   broadcastSessionCreated: vi.fn(),
   bootstrapImSession: mocks.bootstrapImSession,
+  isSessionExecutionPaused: (id: string) => id === 'paused-group',
 }));
 vi.mock('../../../messagePersistBroadcaster.desktop.js', () => ({
   enqueueDurableWrite: vi.fn(),
@@ -378,6 +379,13 @@ describe('bindDesktopImRuntime', () => {
       return { ok: true as const };
     }), 'teammate');
     expect(result).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+  });
+
+  it('reads the coordinator pause state for the requested session', () => {
+    bindDesktopImRuntime();
+    const runtime = readImRuntimePorts();
+    expect(runtime.isExecutionPaused('paused-group')).toBe(true);
+    expect(runtime.isExecutionPaused('other-group')).toBe(false);
   });
 
   it('routes IM createSession through sessionControl.bootstrapImSession instead of raw Maker.createSession', async () => {

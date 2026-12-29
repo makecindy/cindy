@@ -329,6 +329,7 @@ test('an input written while the task is paused keeps the user pause', async t =
   coordinator.setExecutionPaused(id, true);
   const session = h.maker.getSession(id);
   await h.queue.enqueue(id, { clientId: 'queued', text: 'stays queued' });
+  assert.equal(h.queue.isExecutionPaused(id), true);
   assert.equal(coordinator.isExecutionPaused(id), true, 'the write guard must not lift the user pause');
   assert.ok(h.queue.projection(id).queueInteractionLocks.includes('execution-pause'),
     JSON.stringify(h.queue.projection(id)));
@@ -354,6 +355,7 @@ test('an input written while the task is paused keeps the user pause', async t =
   delivered.catch(() => {});
   await h.queue.resume(id);
   await delivered;
+  assert.equal(h.queue.isExecutionPaused(id), false);
   assert.deepEqual(session.sent, ['long job', 'stays queued']);
 });
 

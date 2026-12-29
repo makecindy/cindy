@@ -670,7 +670,7 @@ export function createTurnRunner(
   deps: ImTurnRunnerDeps = {},
 ): ImTurnRunner {
   const { im, output, ui, channel } = adapter;
-  const runtime: ImRuntimePorts & { isExecutionPaused?(sessionId: string): boolean } = readImRuntimePorts();
+  const runtime = readImRuntimePorts();
   const { persistUserMessage, enqueueDurableWrite, redactToolInputForUntrustedBoundary, resolveImageUrl, translate: t } = runtime;
   const { pendingHandoff: agentHandoffPending, readGatewayKey: readXdGatewayApiKey } = runtime;
   const {
@@ -3279,7 +3279,7 @@ export function createTurnRunner(
 
   function advanceMemberAnswers(state: SessionState): void {
     if (!state.memberAnswers) return;
-    const waiting = runtime.isExecutionPaused?.(state.makerSession.id)
+    const waiting = runtime.isExecutionPaused(state.makerSession.id)
       ? state.memberAnswers.has() : state.memberAnswers.advance(state.memberDispatch?.rowId);
     if (waiting) armDispatchRetry(state, state.userId);
   }
@@ -3321,7 +3321,7 @@ export function createTurnRunner(
     const scope = next?.channelToolScope;
     if (!next?.independentMember || scope?.channel !== 'feishu' || (!active && !next.memberContinuation)) return;
     const parent = state.makerSession;
-    const paused = () => runtime.isExecutionPaused?.(parent.id);
+    const paused = () => runtime.isExecutionPaused(parent.id);
     if (paused() || state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
     const origin = active?.overloadRetryItem?.channelToolScope;
     if (active && !sameGroupRoute(origin, scope)) return;
@@ -3429,7 +3429,7 @@ export function createTurnRunner(
       return;
     }
     const next = state.sendQueue[0];
-    if (next.groupParent && runtime.isExecutionPaused?.(next.groupParent.makerSession.id)) return armDispatchRetry(state, userId);
+    if (next.groupParent && runtime.isExecutionPaused(next.groupParent.makerSession.id)) return armDispatchRetry(state, userId);
     if (next.memberContinuation) {
       if (state.memberDispatch) return;
       if (state.memberAnswers?.has()) return armDispatchRetry(state, userId);
@@ -3607,9 +3607,12 @@ export function createTurnRunner(
           if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
         }
       }
+      if (turn.overloadRetryItem?.groupParent && handle.finalizeDelivered) {
+        return await handle.finalizeDelivered(finalView, options);
+      }
       if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
-      return true;
+      return false;
     } catch (err) {
       if (output.kind === 'chunked-text') {
         turn.terminalKind = 'error';

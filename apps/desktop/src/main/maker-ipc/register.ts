@@ -7154,6 +7154,10 @@ export function isSessionInTurn(sessionId: string): boolean {
   return sessionTurnActivityTracker.isSessionInTurn(sessionId);
 }
 
+export function isSessionExecutionPaused(sessionId: string): boolean {
+  return agentInputCoordinatorHolder?.isExecutionPaused(sessionId) === true;
+}
+
 export function onSessionDispatchIdle(observer: (sessionId: string) => void): () => void {
   return sessionTurnActivityTracker.addDispatchBoundaryIdleObserver(observer);
 }

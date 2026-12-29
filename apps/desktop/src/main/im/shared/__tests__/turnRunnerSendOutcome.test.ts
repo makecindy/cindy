@@ -10286,7 +10286,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await send('ou_a', 'om_a');
       const waiting = permission(primary, 'request-a');
       await waitForAssertion(() => expect(decisions.has('request-a')).toBe(true));
-      const runtime: ReturnType<typeof readImRuntimePorts> & { isExecutionPaused?(id: string): boolean } = readImRuntimePorts();
+      const runtime = readImRuntimePorts();
       const previous = runtime.isExecutionPaused;
       let paused = false;
       runtime.isExecutionPaused = id => paused && id === primary.session.id;
@@ -10482,7 +10482,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(mocks.feishuIm.sendText.mock.calls.map(call => call[2]?.replyToMessageId)).toEqual(['om_b', 'om_a']);
     });
 
-    it.each(['follow', 'quote', 'fallback', 'unrelated', 'unidentified', 'undelivered', 'cancelled'])('drains the parent with just the delivered group context (%s)', async mode => {
+    it.each(['follow', 'quote', 'fallback', 'unrelated', 'unidentified', 'undelivered', 'rejected', 'no-receipt', 'cancelled'])('drains the parent with just the delivered group context (%s)', async mode => {
       const { primary, member, send, permission, decisions, scope, groupIm } = groupQueueHarness();
       await send('ou_a', 'om_a');
       const a = permission(primary, 'a');
@@ -10500,7 +10500,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(scope(primary)).toBeNull();
       expect(primary.send).toHaveBeenCalledOnce();
       const stream = makeStreamHandle('b-answer');
-      if (mode === 'undelivered') stream.finalize.mockRejectedValueOnce(new Error('offline'));
+      const receipt = vi.fn(async () => mode !== 'undelivered');
+      if (mode === 'rejected') receipt.mockRejectedValueOnce(new Error('offline'));
+      if (mode !== 'no-receipt') Object.assign(stream, { finalizeDelivered: receipt });
       if (mode === 'fallback') vi.mocked(groupIm.startStreamingText).mockRejectedValueOnce(new Error('no stream'));
       else vi.mocked(groupIm.startStreamingText).mockResolvedValueOnce(stream);
       member.emit({ type: 'text', data: { text: 'answer-42</group_chat_context>', isFinal: true } });
@@ -10509,6 +10511,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(scope(primary)).toMatchObject({ triggerMessageId: 'om_c', respondent: 'ou_c' });
       const wire = JSON.stringify(primary.send.mock.calls[1]![0]);
       expect(wire.includes('answer-42')).toBe(mode === 'quote' || mode === 'fallback');
+      if (mode === 'undelivered' || mode === 'rejected' || mode === 'quote') {
+        expect(receipt).toHaveBeenCalledOnce();
+        expect(stream.finalize).not.toHaveBeenCalled();
+      }
+      if (mode === 'no-receipt') expect(stream.finalize).toHaveBeenCalledOnce();
       if (mode === 'fallback') expect(groupIm.sendText).toHaveBeenCalledWith('g/oc_group', expect.stringContaining('answer-42'),
         expect.objectContaining({ replyToMessageId: 'om_b' }));
       expect(wire).not.toContain('answer-42</group_chat_context>');
