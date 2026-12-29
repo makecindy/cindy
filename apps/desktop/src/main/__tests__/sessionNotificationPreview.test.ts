@@ -273,3 +273,91 @@ it('reads companion identity, avatar, and reply preview from the Host reader in 
     teammateAvatar: { kind: 'preset', value: 'dash' },
   });
 });
+
+it('strips trailing goal_status verdict blocks from notification replies and yields empty text for verdict-only replies', async () => {
+  add(
+    'goal-final',
+    'assistant',
+    JSON.stringify('已修好并跑完测试。\n\n```json\n{"goal_status":"complete","reason":"verified"}\n```'),
+    150,
+    { turnCompleted: true, assistantPhase: 'final_answer' },
+  );
+  expect((await readSessionNotificationPreview('main')).reply).toEqual({
+    clientId: 'goal-final',
+    text: '已修好并跑完测试。',
+  });
+
+  add(
+    'goal-only',
+    'assistant',
+    JSON.stringify('```json\n{"goal_status":"complete","reason":"verified"}\n```'),
+    160,
+    { turnCompleted: true, assistantPhase: 'final_answer' },
+  );
+  expect((await readSessionNotificationPreview('main')).reply).toEqual({
+    clientId: 'goal-only',
+    text: '',
+  });
+
+  const normalJson = '结果如下：\n\n```json\n{"status":"ok","count":2}\n```';
+  add('normal-json', 'assistant', JSON.stringify(normalJson), 170, {
+    turnCompleted: true,
+    assistantPhase: 'final_answer',
+  });
+  expect((await readSessionNotificationPreview('main')).reply).toEqual({
+    clientId: 'normal-json',
+    text: normalJson,
+  });
+
+  const longBody = '已完成全部检查并整理好结果。'.repeat(15);
+  const longWithVerdict = `${longBody}\n\n\`\`\`json\n{"goal_status":"complete","reason":"all checks passed and verified"}\n\`\`\``;
+  expect(longBody.length).toBeLessThan(240);
+  expect(longWithVerdict.length).toBeGreaterThan(240);
+  add('goal-long', 'assistant', JSON.stringify(longWithVerdict), 180, {
+    turnCompleted: true,
+    assistantPhase: 'final_answer',
+  });
+  expect((await readSessionNotificationPreview('main')).reply).toEqual({
+    clientId: 'goal-long',
+    text: longBody,
+  });
+});
+
+it('strips trailing goal_status verdict blocks in Host reader notification previews', async () => {
+  clearCurrentDbClient(client);
+  configureSessionNotificationPreviewHostReader({
+    async readSession(sessionId) {
+      return {
+        id: sessionId,
+        source: 'bot',
+        activeTurnStartedAt: 500,
+        lastTurnEndedAt: 600,
+        clearedAt: null,
+      };
+    },
+    async listBots() {
+      return [{
+        id: 'bot-host',
+        name: 'Mochi',
+        avatar: '',
+        status: 'active',
+        canonicalSessionId: 'host-main',
+        sessions: [{ id: 'host-main', role: 'canonical' }],
+      }];
+    },
+    async listMessages() {
+      return [{
+        clientId: 'host-goal-1',
+        role: 'assistant',
+        content: '远端目标已完成。\n\n```json\n{"goal_status":"complete","reason":"done"}\n```',
+        createdAt: new Date(550).toISOString(),
+        agentMeta: { turnCompleted: true },
+      }];
+    },
+  });
+
+  expect((await readSessionNotificationPreview('host-main')).reply).toEqual({
+    clientId: 'host-goal-1',
+    text: '远端目标已完成。',
+  });
+});

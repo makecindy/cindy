@@ -1,3 +1,5 @@
+import Database from 'better-sqlite3';
+import { LIST_PREVIEW_EXTRACT_SQL } from '../sessionListProjection.sql';
 import { describe, expect, it, vi } from 'vitest';
 import { markdownPreviewText } from '../../../shared/markdownPreviewText';
 
@@ -146,4 +148,61 @@ it('extracts a 140-character preview from an oversized single-paragraph log with
   const expected = `${line}_0 ${line}_1`.slice(0, 140);
   expect(finalizePlainPreview(oversized, 'user')).toBe(expected);
   expect(extractMessagePreview(JSON.stringify({ text: oversized }), 'user')).toBe(expected);
+});
+
+describe('goal verdict stripping in task list previews', () => {
+  it('strips trailing goal_status blocks before truncating assistant previews', () => {
+    const body = '已完成全部改动并验证通过。'.repeat(9);
+    const verdict = '\n\n```json\n{"goal_status":"complete","reason":"all unit tests green and verified"}\n```';
+    const raw = `${body}${verdict}`;
+
+    const db = new Database(':memory:');
+    try {
+      const extract = db.prepare(`SELECT ${LIST_PREVIEW_EXTRACT_SQL} FROM (SELECT ? AS content, ? AS role) m`).pluck();
+      const long = 'Done.\n' + JSON.stringify({ goal_status: 'complete', reason: 'x'.repeat(520) });
+      for (const stored of [long, JSON.stringify(long)]) {
+        expect(finalizePlainPreview(extract.get(stored, 'assistant') as string, 'assistant')).toBe('Done.');
+        expect(extract.get(stored, 'user')).toBe(long.slice(0, 512));
+      }
+      expect(extract.get('x'.repeat(600), 'assistant')).toBe('x'.repeat(512));
+    } finally {
+      db.close();
+    }
+    expect(body.length).toBeLessThan(140);
+    expect(raw.length).toBeGreaterThan(140);
+    expect(finalizePlainPreview(raw, 'assistant')).toBe(body);
+    expect(extractMessagePreview(JSON.stringify(raw), 'assistant')).toBe(body);
+    expect(
+      sessionToCamel({
+        createdAt: 1,
+        updatedAt: 1,
+        totalCostUsd: 0,
+        listPreview: raw,
+        listPreviewRole: 'assistant',
+      } as SessionRowWithCount).preview,
+    ).toBe(body);
+  });
+
+  it('returns null when an assistant message only contains a goal_status verdict block', () => {
+    const onlyFenced = '```json\n{"goal_status":"complete","reason":"done"}\n```';
+    const onlyBare = '{"goal_status":"complete","reason":"done"}';
+    expect(finalizePlainPreview(onlyFenced, 'assistant')).toBeNull();
+    expect(extractMessagePreview(JSON.stringify(onlyFenced), 'assistant')).toBeNull();
+    expect(finalizePlainPreview(onlyBare, 'assistant')).toBeNull();
+    expect(extractMessagePreview(JSON.stringify(onlyBare), 'assistant')).toBeNull();
+    expect(extractMessagePreview(onlyBare, 'assistant')).toBeNull();
+  });
+
+  it('preserves user messages and normal JSON in assistant replies', () => {
+    const userMsg = '排查日志\n```json\n{"goal_status":"complete","reason":"user example"}\n```';
+    const normalJson = '配置示例\n```json\n{"port":3000,"debug":true}\n```';
+
+    for (const example of ['Example: {"field":"goal_status"}', 'Example: {"goal_status":"sample"}']) {
+      expect(finalizePlainPreview(example, 'assistant')).toBe(example);
+    }
+    expect(finalizePlainPreview(userMsg, 'user')).toContain('"goal_status":"complete"');
+    expect(extractMessagePreview(JSON.stringify({ text: userMsg }), 'user')).toContain('"goal_status":"complete"');
+    expect(finalizePlainPreview(normalJson, 'assistant')).toContain('"port":3000');
+    expect(extractMessagePreview(JSON.stringify(normalJson), 'assistant')).toContain('"port":3000');
+  });
 });

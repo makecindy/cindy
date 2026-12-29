@@ -1,8 +1,22 @@
-const FENCE_OPEN_SUFFIX = /```(?:json|jsonc)?$/i;
+export function isGoalVerdictStatus(value: unknown): value is 'complete' | 'continue' | 'blocked' | 'waiting' {
+  return value === 'complete' || value === 'continue' || value === 'blocked' || value === 'waiting';
+}
 
-function hasGoalVerdictKey(inner: string): boolean {
-  const lower = inner.toLowerCase();
-  return lower.includes('"goal_status"') || lower.includes('"goal_setup"');
+function isGoalBlock(candidate: string): boolean {
+  try {
+    const block = JSON.parse(candidate);
+    return block?.goal_setup === true || isGoalVerdictStatus(block?.goal_status);
+  } catch {
+    return false;
+  }
+}
+
+export function stripStoredGoalVerdict(preview: string, source?: string | null): string {
+  if (source && source.length > preview.length && source.startsWith(preview)) {
+    const body = stripGoalVerdictBlock(source);
+    return body.length < preview.length ? body : preview;
+  }
+  return stripGoalVerdictBlock(preview);
 }
 
 export function stripGoalVerdictBlock(content: string): string {
@@ -14,22 +28,15 @@ export function stripGoalVerdictBlock(content: string): string {
     return content;
   }
   const trimmed = content.trimEnd();
+  if (trimmed.endsWith('```')) {
+    const fence = trimmed.lastIndexOf('```', trimmed.length - 6);
+    if (fence < 0) return content;
+    const candidate = trimmed.slice(fence + 3, -3).replace(/^jsonc?/i, '').trim();
+    return isGoalBlock(candidate) ? trimmed.slice(0, fence).trimEnd() : content;
+  }
+  if (!trimmed.endsWith('}')) return content;
   const openBrace = trimmed.lastIndexOf('{');
-  if (openBrace < 0) return content;
-  const closeBrace = trimmed.indexOf('}', openBrace + 1);
-  if (closeBrace < 0) return content;
-  const inner = trimmed.slice(openBrace + 1, closeBrace);
-  if (!hasGoalVerdictKey(inner)) return content;
-  const afterClose = trimmed.slice(closeBrace + 1);
-  if (afterClose.endsWith('```') && afterClose.slice(0, -3).trim() === '') {
-    const beforeBrace = trimmed.slice(0, openBrace).trimEnd();
-    const fenceOpen = FENCE_OPEN_SUFFIX.exec(beforeBrace);
-    if (fenceOpen) {
-      return beforeBrace.slice(0, fenceOpen.index).trimEnd();
-    }
-  }
-  if (afterClose === '') {
-    return trimmed.slice(0, openBrace).trimEnd();
-  }
-  return content;
+  return openBrace >= 0 && isGoalBlock(trimmed.slice(openBrace))
+    ? trimmed.slice(0, openBrace).trimEnd()
+    : content;
 }

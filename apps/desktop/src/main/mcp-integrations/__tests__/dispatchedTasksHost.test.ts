@@ -27,6 +27,7 @@ function seed() {
     active_turn_started_at INTEGER, last_turn_ended_at INTEGER, cleared_at INTEGER,
     last_activity_at INTEGER, user_send_at INTEGER, updated_at INTEGER NOT NULL,
     created_by_session TEXT, list_preview TEXT, list_preview_role TEXT)`);
+  raw.exec(`CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT)`);
   const insert = raw.prepare(`INSERT INTO sessions (id, title, status, source, hidden_at, orca_role, last_activity_at, updated_at, created_by_session, list_preview, list_preview_role)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const by = (sessionId: string) => JSON.stringify({ kind: 'session', sessionId });
@@ -87,6 +88,49 @@ it('reports running when a new turn is active despite a stale error phase', asyn
   });
   const result = await activeReader({ callerSessionId: 'lead', includeArchived: false, activeWithinMinutes: null });
   expect(result.rows.find((row) => row.session_id === 'ci')?.phase).toBe('running');
+});
+
+it('strips trailing goal_status verdict blocks from assistant last_line while keeping user text intact', async () => {
+  seed();
+  raw!.prepare('UPDATE sessions SET list_preview = ?, list_preview_role = ? WHERE id = ?').run(
+    '样式已修复并推送\n\n```json\n{"goal_status":"complete","reason":"done"}\n```',
+    'assistant',
+    'fix-style',
+  );
+  raw!.prepare('UPDATE sessions SET list_preview = ?, list_preview_role = ? WHERE id = ?').run(
+    '请看 {"goal_status":"complete"}',
+    'user',
+    'ci',
+  );
+  const result = await reader()({ callerSessionId: 'lead', includeArchived: false, activeWithinMinutes: null });
+  expect(result.rows.find((row) => row.session_id === 'fix-style')?.last_line).toEqual({
+    role: 'assistant',
+    text: '样式已修复并推送',
+  });
+  expect(result.rows.find((row) => row.session_id === 'ci')?.last_line).toEqual({
+    role: 'user',
+    text: '请看 {"goal_status":"complete"}',
+  });
+
+  raw!.prepare('UPDATE sessions SET list_preview = ?, list_preview_role = ? WHERE id = ?').run(
+    '```json\n{"goal_status":"complete","reason":"done"}\n```',
+    'assistant',
+    'fix-style',
+  );
+  const onlyVerdict = await reader()({ callerSessionId: 'lead', includeArchived: false, activeWithinMinutes: null });
+  expect(onlyVerdict.rows.find((row) => row.session_id === 'fix-style')?.last_line).toBeNull();
+
+  const long = 'Done.\n' + JSON.stringify({ goal_status: 'complete', reason: 'x'.repeat(520) });
+  const stored = raw!.prepare("UPDATE sessions SET list_preview = ? WHERE id = 'fix-style'");
+  const lastLine = async () => (await reader()({ callerSessionId: 'lead', includeArchived: false, activeWithinMinutes: null }))
+    .rows.find(row => row.session_id === 'fix-style')?.last_line?.text;
+  const example = 'Example: {"field":"goal_status"}';
+  stored.run(example);
+  expect(await lastLine()).toBe(example);
+  stored.run(long.slice(0, 512));
+  expect(await lastLine()).toBe(long.slice(0, 512));
+  raw!.prepare("INSERT INTO messages (session_id, role, content, created_at) VALUES ('fix-style', 'assistant', ?, ?)").run(JSON.stringify(long), NOW);
+  expect(await lastLine()).toBe('Done.');
 });
 
 it('pushes restricted sessionIds scope into SQL before LIMIT and count', async () => {

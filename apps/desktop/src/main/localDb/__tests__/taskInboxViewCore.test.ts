@@ -617,3 +617,23 @@ it('holds an unread result in Working until its next automatic run and releases 
   expect(await sections(delivered)).toEqual({ soon: 'working', tomorrow: 'inbox', failed: 'inbox' });
   expect(await sections(delivered + 360_000)).toEqual({ soon: 'inbox', tomorrow: 'inbox', failed: 'inbox' });
 });
+
+it('strips trailing goal_status verdict blocks from assistant task inbox previews before truncating', async () => {
+  const body = '已完成全部改动并验证通过。'.repeat(8);
+  const verdict = '\n\n```json\n{"goal_status":"complete","reason":"verified"}\n```';
+  const rows = [
+    makeRow('goal-done', { listPreview: `${body}${verdict}`, listPreviewRole: 'assistant' }),
+    makeRow('sample-json', { listPreview: 'Example: {"goal_status":"sample"}', listPreviewRole: 'assistant' }),
+    makeRow('goal-only', { listPreview: verdict.trim(), listPreviewRole: 'assistant' }),
+    makeRow('user-json', { listPreview: `说明${verdict}`, listPreviewRole: 'user' }),
+  ];
+  const page = await projectTaskInboxView(rows, { view: 'all' }, {
+    now: () => NOW,
+    readActivity: async (id) => idleActivity(id),
+  });
+  const byId = new Map(page.tasks.map((task) => [task.id, task.preview]));
+  expect(byId.get('sample-json')).toBe('Example: {"goal_status":"sample"}');
+  expect(byId.get('goal-done')).toBe(body);
+  expect(byId.get('goal-only')).toBeUndefined();
+  expect(byId.get('user-json')).toContain('"goal_status":"complete"');
+});

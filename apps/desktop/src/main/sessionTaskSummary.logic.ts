@@ -1,3 +1,4 @@
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { isSyntheticTriggerText } from '../shared/interruptedTurn.js';
 import { isStructuredUserContentObject } from '../shared/messageContentShape.js';
@@ -52,7 +53,10 @@ ${TIER_DIRECTIVE[tier]}
 
 export function extractText(raw: string | null | undefined, role: string): string {
   if (!raw) return '';
-  const guard = (text: string): string => (isSyntheticTriggerText(text) ? '' : text);
+  const guard = (text: string): string => {
+    if (isSyntheticTriggerText(text)) return '';
+    return role === 'assistant' ? stripGoalVerdictBlock(text) : text;
+  };
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed === 'string') return guard(raw === raw.trim() ? parsed : raw);

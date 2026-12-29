@@ -1,3 +1,5 @@
+import { isGoalVerdictStatus } from '@cindy/maker-shared/goal-verdict';
+
 export type GoalVerdictStatus = 'complete' | 'continue' | 'blocked' | 'waiting';
 
 export interface GoalVerdict {
@@ -5,8 +7,6 @@ export interface GoalVerdict {
   reason: string;
   refinedObjective?: string;
 }
-
-const VALID_STATUS = new Set<GoalVerdictStatus>(['complete', 'continue', 'blocked', 'waiting']);
 
 function extractFencedBlocks(text: string): string[] {
   const blocks: string[] = [];
@@ -28,13 +28,13 @@ function tryParseVerdict(candidate: string): GoalVerdict | null {
   if (typeof parsed !== 'object' || parsed === null) return null;
   const obj = parsed as Record<string, unknown>;
   const status = obj.goal_status;
-  if (typeof status !== 'string' || !VALID_STATUS.has(status as GoalVerdictStatus)) {
+  if (!isGoalVerdictStatus(status)) {
     return null;
   }
   const reason = typeof obj.reason === 'string' ? obj.reason.trim() : '';
   const refinedRaw = typeof obj.refined_objective === 'string' ? obj.refined_objective.trim() : '';
   const refinedObjective = refinedRaw !== '' ? refinedRaw : undefined;
-  return { status: status as GoalVerdictStatus, reason, ...(refinedObjective ? { refinedObjective } : {}) };
+  return { status, reason, ...(refinedObjective ? { refinedObjective } : {}) };
 }
 
 export function parseVerdict(finalText: string | null | undefined): GoalVerdict | null {

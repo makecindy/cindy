@@ -2,6 +2,8 @@ import { createSilentGroupRunLookup, scheduledPreviewRun } from './scheduledGrou
 import { imRouteColumns, isBoundInboxSession } from '../hook-control/inboxBinding.js';
 import path from 'node:path';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
+import { stripStoredGoalVerdict } from '@cindy/maker-shared/goal-verdict';
+import { GOAL_PREVIEW_SOURCE_SQL } from './sessionListProjection.sql.js';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
 import {
   isTeammateOwnInboxTask,
@@ -79,6 +81,8 @@ export interface TaskInboxRow {
   summary: string | null;
   scheduledPreviewRun?: string | null;
   listPreview: string | null;
+  listPreviewRole?: string | null;
+  goalPreviewSource?: string | null;
   pinnedAt: number | null;
   snoozedUntil: number | null;
   snoozedAt: number | null;
@@ -504,6 +508,8 @@ export async function queryVisibleTaskInboxRows(
       summary: includeContent ? sessions.summary : sql<null>`NULL`,
       scheduledPreviewRun: includeContent ? scheduledPreviewRun(false) : sql<null>`NULL`,
       listPreview: includeContent ? sessions.listPreview : sql<null>`NULL`,
+      goalPreviewSource: includeContent ? sql<string | null>`${sql.raw(GOAL_PREVIEW_SOURCE_SQL)}` : sql<null>`NULL`,
+      listPreviewRole: includeContent ? sessions.listPreviewRole : sql<null>`NULL`,
       pinnedAt: sessions.pinnedAt,
       snoozedUntil: sessions.snoozedUntil,
       snoozedAt: sessions.snoozedAt,
@@ -737,9 +743,11 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
       const action = isShared || isArchived
         ? undefined
         : (activity?.currentActionSummary ?? '').trim().slice(0, 100) || undefined;
+      const listPreview = row.listPreviewRole === 'assistant' && row.listPreview
+        ? stripStoredGoalVerdict(row.listPreview, row.goalPreviewSource) : row.listPreview;
       const preview = isShared
         ? undefined
-        : (row.summary || (isSilentGroupRun(row.scheduledPreviewRun) ? '' : row.listPreview) || '').trim().slice(0, 120) || undefined;
+        : (row.summary || (isSilentGroupRun(row.scheduledPreviewRun) ? '' : listPreview) || '').trim().slice(0, 120) || undefined;
       const inProcessedSection = section === 'archived';
       const sortAt = inProcessedSection
         ? isArchived

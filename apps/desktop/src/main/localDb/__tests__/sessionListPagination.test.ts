@@ -30,6 +30,11 @@ it.each([
     const [row] = await selectSessionListRows(db, eq(sessions.status, 'active'), 1);
     expect(row.latestMessageRole).toBe(role);
     expect(projectSessionReadResult(flattenSessionReadRow(row)).preview).toBe(preview);
+    const long = 'Done.\n' + JSON.stringify({ goal_status: 'complete', reason: 'x'.repeat(520) });
+    sqlite.prepare("UPDATE messages SET content = ? WHERE id = 'real'").run(JSON.stringify(long));
+    sqlite.prepare("UPDATE sessions SET list_preview = ?, list_preview_role = 'assistant'").run(long.slice(0, 512));
+    const [cached] = await selectSessionListRows(db, eq(sessions.status, 'active'), 1);
+    expect(projectSessionReadResult(flattenSessionReadRow(cached)).preview).toBe(role === 'assistant' ? 'Done.' : long.slice(0, 140).replace('\n', ' '));
   } finally { sqlite.close(); }
 });
 

@@ -4,11 +4,16 @@ export { SESSION_LIST_MESSAGE_COUNT_CAP };
 
 export const LIST_PREVIEW_EXTRACT_CHARS = 512;
 
+function previewTextSql(text: string) {
+  return `CASE WHEN m.role = 'assistant' AND instr(substr(${text}, 1, ${LIST_PREVIEW_EXTRACT_CHARS}), 'goal_') > 0
+    THEN ${text} ELSE substr(${text}, 1, ${LIST_PREVIEW_EXTRACT_CHARS}) END`;
+}
+
 export const LIST_PREVIEW_EXTRACT_SQL = `CASE
-  WHEN json_valid(m.content) = 0 THEN substr(m.content, 1, ${LIST_PREVIEW_EXTRACT_CHARS})
+  WHEN json_valid(m.content) = 0 THEN ${previewTextSql('m.content')}
   WHEN json_type(m.content) = 'text' THEN CASE
-    WHEN trim(m.content) = m.content THEN substr(json_extract(m.content, '$'), 1, ${LIST_PREVIEW_EXTRACT_CHARS})
-    ELSE substr(m.content, 1, ${LIST_PREVIEW_EXTRACT_CHARS})
+    WHEN trim(m.content) = m.content THEN ${previewTextSql("json_extract(m.content, '$')")}
+    ELSE ${previewTextSql('m.content')}
   END
   WHEN m.role = 'user' AND json_type(m.content) = 'object' AND json_type(m.content, '$.text') = 'text'
     AND NOT EXISTS (
@@ -34,7 +39,7 @@ export const LIST_PREVIEW_EXTRACT_SQL = `CASE
     AND json_type(m.content, '$.__cindyMakeCard') IS NULL
     AND json_type(m.content, '$.mcpApp') IS NULL
     AND json_type(m.content, '$.mcpAppHistory') IS NULL
-    THEN substr(m.content, 1, ${LIST_PREVIEW_EXTRACT_CHARS})
+    THEN ${previewTextSql('m.content')}
   WHEN m.role = 'user' AND json_type(m.content) = 'object'
     THEN substr(m.content, 1, ${LIST_PREVIEW_EXTRACT_CHARS})
   ELSE NULL
@@ -57,11 +62,19 @@ export const LATEST_VISIBLE_PREVIEW_FROM_SQL = `FROM messages m
         AND (sessions.cleared_at IS NULL OR m.created_at > sessions.cleared_at)
       ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`;
 
+export const TRUNCATED_GOAL_PREVIEW_SQL = `sessions.list_preview_role = 'assistant'
+    AND length(sessions.list_preview) IN (140, ${LIST_PREVIEW_EXTRACT_CHARS})
+    AND instr(sessions.list_preview, 'goal_') > 0`;
+
+export const GOAL_PREVIEW_SOURCE_SQL = `CASE WHEN ${TRUNCATED_GOAL_PREVIEW_SQL} THEN (
+  SELECT CASE WHEN m.role = 'assistant' THEN ${LIST_PREVIEW_EXTRACT_SQL} END ${LATEST_VISIBLE_PREVIEW_FROM_SQL}
+) END`;
+
 export const SESSION_LIST_PROJECTION_BACKFILL_SQL = `UPDATE sessions
 SET
   list_preview = CASE
     WHEN NULLIF(sessions.list_preview, '') IS NULL THEN NULLIF((
-      SELECT ${LIST_PREVIEW_EXTRACT_SQL} ${LATEST_VISIBLE_PREVIEW_FROM_SQL}
+      SELECT substr(${LIST_PREVIEW_EXTRACT_SQL}, 1, ${LIST_PREVIEW_EXTRACT_CHARS}) ${LATEST_VISIBLE_PREVIEW_FROM_SQL}
     ), '')
     ELSE sessions.list_preview
   END,

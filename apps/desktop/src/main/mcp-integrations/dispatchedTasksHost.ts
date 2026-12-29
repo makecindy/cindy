@@ -1,3 +1,5 @@
+import { stripStoredGoalVerdict } from '@cindy/maker-shared/goal-verdict';
+import { GOAL_PREVIEW_SOURCE_SQL } from '../localDb/sessionListProjection.sql.js';
 import type { DispatchedTaskHostRow, HistoryCursor } from '@cindy/mcps';
 import { and, desc, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 
@@ -93,6 +95,7 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
         clearedAt: sessions.clearedAt,
         activityAt: activity,
         listPreview: sessions.listPreview,
+        goalPreviewSource: sql<string | null>`${sql.raw(GOAL_PREVIEW_SOURCE_SQL)}`,
         listPreviewRole: sessions.listPreviewRole,
       })
       .from(sessions)
@@ -112,6 +115,8 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
         deps.readCachedPrs(row.id).catch((): CachedPr => []),
       ]);
       const lastAt = snapshot?.lastActivityAtMs ?? row.activityAt ?? null;
+      const lastLine = row.listPreviewRole === 'assistant' && row.listPreview
+        ? stripStoredGoalVerdict(row.listPreview, row.goalPreviewSource).trim() : row.listPreview;
       const role = row.listPreviewRole === 'assistant' ? 'assistant' : row.listPreviewRole === 'user' ? 'user' : null;
       return {
         session_id: row.id,
@@ -128,7 +133,7 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
           ? Math.max(0, Math.floor((now - lastAt) / 60_000))
           : null,
         pr: prLine(prs),
-        last_line: role && row.listPreview ? { role, text: row.listPreview } : null,
+        last_line: role && lastLine ? { role, text: lastLine } : null,
         ...(row.source === 'shared' ? { shared: true } : {}),
         activity_at_ms: Number(row.activityAt),
       };

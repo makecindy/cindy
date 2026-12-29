@@ -7,6 +7,7 @@ import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
 import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { readTaskMoveStateSafely } from '../task-migration/moveFence';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
@@ -171,7 +172,7 @@ export function finalizePlainPreview(
 function computePlainPreview(text: string, role: string | null | undefined): string | null {
   let next = text;
   if (isSyntheticTriggerText(next)) return null;
-  if (role === 'assistant') next = stripInternalWebCitations(next);
+  if (role === 'assistant') next = stripInternalWebCitations(stripGoalVerdictBlock(next));
   const collapsed = markdownPreviewText(next, { maxChars: PREVIEW_MAX_CHARS });
   if (!collapsed) return null;
   return collapsed.length > PREVIEW_MAX_CHARS ? collapsed.slice(0, PREVIEW_MAX_CHARS) : collapsed;

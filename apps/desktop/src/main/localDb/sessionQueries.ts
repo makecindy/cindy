@@ -9,8 +9,9 @@ import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
 import { DrizzleScheduleStorage } from '../scheduler-host/storage';
 import { imBindings, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
-import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
+import { SESSION_LIST_IM_CHANNEL_SQL, TRUNCATED_GOAL_PREVIEW_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
+import { stripStoredGoalVerdict } from '@cindy/maker-shared/goal-verdict';
 import { finalizePlainPreview, sessionToCamel, type SessionRowWithCount } from './mapper';
 import { sessionListRevision } from './ipc/sessionListSingleFlight.js';
 import { withSyncReadBatch } from '../readBatchScope.js';
@@ -45,9 +46,10 @@ const SESSION_MESSAGE_COUNT_SQL = sql<number>`(
 const LATEST_MSG_EXTRACT_SQL = sql<string | null>`(
   CASE
     WHEN sessions.source = 'plugin-page' THEN NULL
-    WHEN NULLIF(${sessions.listPreview}, '') IS NOT NULL THEN NULL
+    WHEN NULLIF(${sessions.listPreview}, '') IS NOT NULL AND NOT COALESCE(${sql.raw(TRUNCATED_GOAL_PREVIEW_SQL)}, 0) THEN NULL
     ELSE (
-      SELECT ${sql.raw(LIST_PREVIEW_EXTRACT_SQL)} FROM messages m
+      SELECT CASE WHEN m.role = 'assistant' OR NULLIF(sessions.list_preview, '') IS NULL
+        THEN ${sql.raw(LIST_PREVIEW_EXTRACT_SQL)} END FROM messages m
       WHERE m.session_id = ${OUTER_SESSION_ID_SQL}
         AND ${sql.raw(LATEST_VISIBLE_PREVIEW_FILTER_SQL)}
         AND (${OUTER_SESSION_CLEARED_AT_SQL} IS NULL OR m.created_at > ${OUTER_SESSION_CLEARED_AT_SQL})
@@ -111,7 +113,11 @@ function sessionReadSelection(includePluginSession: boolean) {
 }
 
 function hideSilentGroupPreview(row: SessionListRow, isSilent: ReturnType<typeof createSilentGroupRunLookup>): SessionListRow {
-  if (!isSilent(row.scheduledPreviewRun)) return row;
+  if (!isSilent(row.scheduledPreviewRun)) {
+    const { listPreview, listPreviewRole } = row.session;
+    if (!listPreview || listPreviewRole !== 'assistant' || !row.latestMessageExtract) return row;
+    return { ...row, session: { ...row.session, listPreview: stripStoredGoalVerdict(listPreview, row.latestMessageExtract) } };
+  }
   return {
     ...row,
     session: { ...row.session, listPreview: null, listPreviewRole: null },

@@ -327,4 +327,30 @@ describe('extractText — messages.content JSON → 纯文本', () => {
     expect(projected).toContain('Target message body');
     expect(JSON.parse(raw)).toMatchObject({ text, quotesEncoded: true });
   });
+
+  it('strips trailing goal_status verdict blocks from assistant messages without altering normal JSON or user text', () => {
+    const fenced = '任务已完成。\n\n```json\n{"goal_status":"complete","reason":"all checks passed"}\n```';
+    const bare = '任务已完成。\n{"goal_status":"complete","reason":"ok"}';
+    const onlyFenced = '```json\n{"goal_status":"complete","reason":"done"}\n```';
+    const onlyBare = '{"goal_status":"complete","reason":"done"}';
+    const normalJson = '配置如下：\n\n```json\n{"host":"localhost","port":3000}\n```';
+    const midText = '字段 {"goal_status":"continue"} 之后还有正文。';
+
+    for (const status of ['complete', 'blocked', 'continue', 'waiting']) {
+      const block = JSON.stringify({ goal_status: status, reason: 'checked {}' });
+      expect(extractText('Done.\n```json\n' + block + '\n```', 'assistant')).toBe('Done.');
+    }
+    expect(extractText(JSON.stringify(fenced), 'assistant')).toBe('任务已完成。');
+    expect(extractText(fenced, 'assistant')).toBe('任务已完成。');
+    expect(extractText(JSON.stringify(bare), 'assistant')).toBe('任务已完成。');
+    expect(extractText(JSON.stringify(onlyFenced), 'assistant')).toBe('');
+    expect(extractText(JSON.stringify(onlyBare), 'assistant')).toBe('');
+    expect(extractText(JSON.stringify(normalJson), 'assistant')).toBe(normalJson);
+    for (const example of ['Example: {"field":"goal_status"}', 'Example: {"goal_status":"sample"}']) {
+      expect(extractText(example, 'assistant')).toBe(example);
+      expect(extractText(JSON.stringify(example), 'assistant')).toBe(example);
+    }
+    expect(extractText(JSON.stringify(midText), 'assistant')).toBe(midText);
+    expect(extractText(JSON.stringify({ text: fenced }), 'user')).toBe(fenced);
+  });
 });
