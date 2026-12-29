@@ -23,6 +23,7 @@ type DialSocket = Partial<Pick<AgentNetWorkerSocket, 'relayConnected' | 'relayRo
 type EvidenceStage = 'report' | 'relay-state' | 'relay-route' | 'peer-routes';
 
 export class AgentNetDialFailures {
+  get size(): number { return this.failures.size; }
   private readonly failures = new Map<string, DialFailure>();
   private readonly warnedStages = new Set<EvidenceStage>();
 
@@ -36,7 +37,9 @@ export class AgentNetDialFailures {
       relay: report.relayConnected ? this.relayVia(socket) : 'down' as const,
       at: performance.now(),
     });
-    if (failure) this.failures.set(deviceId, failure);
+    if (!failure) return;
+    for (const [id, { at }] of this.failures) if (failure.at - at > DIAL_FAILURE_FRESH_MS) this.failures.delete(id);
+    this.failures.set(deviceId, failure);
   }
 
   forget(deviceId: string): void {

@@ -45,6 +45,18 @@ describe('AgentNetDialFailures', () => {
     expect(failures.read('peer', socket)).toEqual({ reason: null, attempt: null, relay: 'down', otherPeerLinked: false });
   });
 
+  it('drops expired failures of other peers when a new one is recorded', () => {
+    const failures = new AgentNetDialFailures(vi.fn());
+    for (let index = 0; index < 50; index++) failures.note(`old-${index}`, FAILED, {});
+    vi.advanceTimersByTime(60_000);
+    failures.note('recent', FAILED, {});
+    expect(failures.size).toBe(51);
+    vi.advanceTimersByTime(60_001);
+    failures.note('peer', FAILED, {});
+    expect(failures.size).toBe(2);
+    expect(failures.read('recent', {}).reason).toBe('NATIVE_CONNECT_TIMEOUT');
+  });
+
   it('does not turn a relay that dropped after the report into a relay that was down during the dial', () => {
     const failures = new AgentNetDialFailures(vi.fn());
     const socket = { relayConnected: () => false, relayRoute: () => null, peerRoutes: () => [] };

@@ -225,6 +225,26 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(reporter.peekQueue())).not.toContain('PRIVATE_ALICE');
   });
 
+  it.each([
+    'CONNECTION_LIMIT', 'PEER_NOT_ADMITTED', 'CONNECT_FAILED', 'STREAM_LIMIT', 'WRITE_TOO_LARGE', 'INVALID_ADDRESS',
+    'INVALID_BYTES', 'INVALID_PUBLIC_KEY', 'INVALID_PEER_LIST', 'INVALID_RELAY_ID', 'DUPLICATE_PEER',
+    'NATIVE_ENGINE_FAILURE', 'INVALID_NATIVE_COMMAND', 'AGENT_NET_NATIVE_COMMAND_FAILED', 'AGENT_NET_ENGINE_CLOSED',
+  ])('keeps the native engine dial code %s apart from OTHER after sanitizing', async (reason) => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'MAPPED_NOT_CONNECTED',
+      rawError: `[DEVICE_LINK_NOT_CONNECTED] ${UNREACHABLE}`, dial: { reason, attempt: 1, relay: 'udp', otherPeerLinked: null } });
+    const event = reporter.peekQueue()[0]?.event;
+    expect(event).toMatchObject({ code: 'SYNC_NOT_CONNECTED', meta: { code: 'PEER_UNREACHABLE', phase: reason } });
+    expect(event?.meta).not.toHaveProperty('reason');
+  });
+
   it('does not merge back-to-back failures whose dial reason or relay route differs', async () => {
     const reporter = new StructuredDiagnosticsReporter({
       storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
