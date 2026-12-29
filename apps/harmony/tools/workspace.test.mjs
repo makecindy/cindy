@@ -4895,6 +4895,31 @@ test('replace an annotated image in a full draft and retain its original across 
   await assert.rejects(ws.addPicture(prepared,'missing'));
 });
 
+test('quota wait keeps host resume time, only cancels on request and cannot overwrite a later error',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#quota-wait');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.ready=true;
+  ws.show({account:'account',device:'desk',task:'t',linked:true});
+  const resumeAt=Date.now()+300000;
+  const wait=()=>ws.push('maker:input:projection',{error:'limit',usageLimitWait:{resumeAt}});
+  wait();
+  assert.equal(ws.state.taskError.resumeAt,resumeAt);
+  ws.invoke=async(ch,args)=>{assert.equal(ch,'maker:input:cancel-usage-limit-wait');assert.deepEqual(args,['t']);return {error:'limit'};};
+  await ws.cancelUsageLimitWait();
+  assert.equal(ws.state.taskError.resumeAt,undefined);
+  assert.equal(ws.state.taskError.rawError,'limit');
+  await assert.rejects(ws.cancelUsageLimitWait());
+  wait();
+  let reply;
+  ws.invoke=()=>new Promise(resolve=>{reply=resolve;});
+  const pending=ws.cancelUsageLimitWait();
+  ws.push('maker:input:projection',{error:'new error',usageLimitWait:{resumeAt:Infinity}});
+  reply({error:'old error'});
+  await pending;
+  assert.equal(ws.state.taskError.rawError,'new error');
+  assert.equal(ws.state.taskError.resumeAt,undefined);
+});
+
 test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
   globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
@@ -4918,6 +4943,43 @@ test('preserve queued attachments and the composer draft while respecting host l
   await actions.saveQueue('q','after');
   assert.equal(ws.state.queue[0].title,'after');assert.equal(ws.state.draft,'keep');
   assert.deepEqual(update.files,[file]);assert.deepEqual(JSON.parse(update.persistedContent).images,[file]);assert.deepEqual(locked,[]);
+  const added={id:'uploaded',category:'file',name:'report.pdf',path:'sample.pdf',size:42};
+  ws.native={pickFile:async()=>['file'],uploadFile:async()=>added};
+  await actions.editQueue('q');
+  assert.equal(actions.queueFiles()[0].title,'x.png');
+  actions.changeQueueFile(0);
+  await assert.rejects(actions.saveQueue('q',''));
+  await actions.addQueueFiles('file');
+  await actions.endQueueEdit();
+  assert.deepEqual(queue[0].files,[file]);
+  assert.deepEqual(locked,[]);
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
+  await actions.addQueueFiles('file');
+  await actions.saveQueue('q','');
+  assert.deepEqual(update.files,[added]);
+  assert.deepEqual(update.chatMessage.images,[]);
+  assert.equal(JSON.parse(update.persistedContent).files[0].path,'sample.pdf');
+  assert.equal(update.chatMessage.files[0].name,'report.pdf');
+  assert.equal(ws.state.draft,'keep');
+  await actions.editQueue('q');
+  actions.changeQueueFile(0);
+  const invoke=ws.invoke;
+  ws.invoke=async (channel,args)=>{
+    if (channel==='maker:input:update-content') throw Object.assign(new Error('unsupported'),{code:'CHANNEL_NOT_ALLOWED'});
+    return invoke(channel,args);
+  };
+  await assert.rejects(actions.saveQueue('q','text only'), /unsupported/);
+  assert.deepEqual(queue[0].files,[added]);
+  await actions.endQueueEdit();
+  await actions.editQueue('q');
+  let finish;
+  ws.native.pickFile=()=>new Promise(resolve=>{finish=resolve;});
+  const picking=actions.addQueueFiles('file');
+  await actions.endQueueEdit();
+  finish(['file']);
+  await assert.rejects(picking);
+  assert.deepEqual(locked,[]);
   ws.invoke=()=>new Promise(resolve=>{resolveRead=resolve;});
   const refreshing=actions.refreshQueue();
   ws.push('maker:input:projection',{pendingQueue:[{...item,text:'[UI_ACTION_TRIGGER] hidden'}]});

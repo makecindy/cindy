@@ -1385,6 +1385,8 @@ struct Index {
             rawError: this.view.taskError.rawError,
             reason: this.view.taskError.reason || '',
             waitingForComputer: this.view.taskError.waitingForComputer === true,
+            resumeAt: this.view.taskError.resumeAt || 0,
+            cancelWait: () => this.run(() => this.workspace.cancelUsageLimitWait()),
             retryable: this.view.taskError.retryable,
             dismissable: true,
             busy: this.busy,

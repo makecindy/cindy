@@ -3215,6 +3215,13 @@ export class Workspace {
     if (result && typeof result === 'object') queueProjection(this, result);
     else await this.reconcile(version);
   }
+  async cancelUsageLimitWait() {
+    if (!this.ready || !this.state.task || !this.state.linked || !this.state.taskError?.resumeAt) throw feedbackError('action_unavailable');
+    const version = this.version, error = this.state.taskError;
+    const projection = await this.invoke('maker:input:cancel-usage-limit-wait', [this.state.task], version);
+    this.guard(version);
+    if (this.state.taskError === error) queueProjection(this, projection);
+  }
   async clearTaskError() {
     if (!this.ready || !this.state.task || !this.state.linked) throw feedbackError('action_unavailable');
     const version = this.version;

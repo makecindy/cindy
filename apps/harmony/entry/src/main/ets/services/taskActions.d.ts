@@ -40,6 +40,9 @@ export class TaskActions {
   palette(text:string):Promise<TaskOption[]>;
   desktopCommand(text:string):Promise<string>;
   refreshQueue():Promise<void>;
+  queueFiles():TaskOption[];
+  changeQueueFile(index:number):TaskOption[];
+  addQueueFiles(kind:string):Promise<TaskOption[]>;
   editQueue(id:string):Promise<string>;
   endQueueEdit():Promise<void>;
   saveQueue(id:string,text:string):Promise<void>;
