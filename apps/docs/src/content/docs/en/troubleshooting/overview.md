@@ -15,6 +15,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/host/groupRelayLimits.ts"
+  - "apps/desktop/src/shared/remoteAgentLimits.ts"
+  - "apps/mobile/src/session/agentErrorI18n.ts"
   - "apps/desktop/src/main/remote-agent/host/runHost.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
   - "apps/desktop/src/main/remote-agent/controller/startRemote.ts"
@@ -33,7 +35,7 @@ sources:
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
 verified: 2026-12-29
-verifiedRevision: cdc74b12bb7d0c11c9c901e7bee7b8c5029c5d9a
+verifiedRevision: 02b3a2549530582f4da611e1c3deebbef7179afc
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
@@ -41,7 +43,7 @@ Copy the code from the message and search this site, or open the [error code ref
 - **Local data unavailable.** If a startup warning says another copy of Cindy may have stopped responding, quit that copy first, then dismiss the warning to continue. If you’re already on the sign-in recovery screen, select **Retry** after the other copy quits to restore your saved sign-in. If the message doesn’t mention another copy, wait a moment and try again. You can also select **Use another account**.
 - **A custom MCP server fails to connect when a task starts.** Open **External tools** in desktop settings. For HTTP 401, check the configured credentials. If the connection can use OAuth and the server requests Bearer authorization, check the OAuth token or sign in again. For HTTP 5xx, try again later. For a connection failure, check the network and server URL. The hint clears after successful initialization.
 - **Remote or shared models are missing on desktop.** Open the model picker next to the message box and select the original source. Cindy retries failed reads when the connection returns. A previous model name may still appear while Cindy checks access. Select **Reload models** to try again. If the other computer is busy, you can still send a new task: Cindy keeps the message and sends it once the models load. It waits up to 2 minutes, and you can cancel. If the other computer is offline, wait for it to reconnect. If the share was removed, choose another source or ask for a new invitation.
-- **Too many relayed tasks on a shared model.** Your devices share one relay allowance for each invitation. Close unused tasks or wait before trying again. Update Cindy so new tasks can connect directly to the computer running them.
+- **Too many relayed sessions on a shared model.** Your devices share one relay allowance for each invitation. If too many sessions are running, close any you no longer need. If you started too many sessions in a short time, try again later. You can keep using existing sessions. Update Cindy so new sessions can connect directly to the computer running them.
 - **A task stops because shared model access changed.** Check any files, commits, or messages the task already produced to avoid repeating completed actions. Wait for access to return or switch to an available model in the same task, then select **Retry** in the error banner.
 - **Pi or a plugin engine reports that the selected model is unavailable at startup.** If **Choose another model** appears on desktop, select an available model for this task, then click **Retry** to send the original queued message. Opening the picker leaves the message in the queue.
 - If Codex shows “This request exceeds the available budget.”, try again after the budget is adjusted or resets, or manually select a model connection with available budget.
