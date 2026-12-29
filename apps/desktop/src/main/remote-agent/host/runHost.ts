@@ -5711,6 +5711,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       case 'caps': {
         const guest = trustOf(controller) === 'guest';
+        const poolGuest = isAgentNetPoolGuest(controller);
         const managedSkillDigests = await ownManagedSkillDigests(guest);
         const limits = deps.readLimits?.() ?? DEFAULT_REMOTE_AGENT_LIMITS;
         const caps: RemoteAgentCaps = {
@@ -5730,12 +5731,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!guest && deps.providerAccess && deps.bindOwnerProviderRoute && deps.runtimeSelectionDeviceId?.()
             ? { runtimeSelectionReceipt: true as const } : {}),
           localApplication: true,
-          ...(deps.forkHosted && !isAgentNetPoolGuest(controller) ? { nativeFork: true } : {}),
+          ...(deps.forkHosted && !poolGuest ? { nativeFork: true } : {}),
           ...(!guest && deps.nativeHistory ? { nativeHistoryTransfer: true, nativeHistoryBackup: true, nativeHistoryClaudeAccountCheck: true as const } : {}),
           ...(deps.imageArtifacts ? { imageRecovery: true, imageRecoveryRelay: true } : {}),
           ...(deps.generateSharedImage ? { sharedImageGeneration: true, sharedBuiltinOpenAiImage: true as const } : {}),
-          ...(deps.decisions ? { decisions: true } : {}),
-          ...(deps.utilityText ? { utilityText: true as const } : {}),
+          ...(deps.decisions && !poolGuest ? { decisions: true } : {}),
+          ...(deps.utilityText && !poolGuest ? { utilityText: true as const } : {}),
           ...(deps.pluginEngines && (!guest || deps.pluginEngines.canUse?.(controller) === true)
             ? { pluginEngines: true as const, pluginEngineHostedSkills: true as const, pluginEngineSkillPolicy: true as const } : {}),
           ...(!guest && deps.pluginEngines?.supportsHostToolsOnly ? { pluginEngineLocalApplication: true as const } : {}),

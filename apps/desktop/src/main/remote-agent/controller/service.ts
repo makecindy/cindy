@@ -909,14 +909,14 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (shared) {
             const sameOwner = activeOwnerScopeKey() === ownerScope && !isAppSessionBoundaryPending();
             const currentShare = shareId && sameOwner ? findReceivedShare(shareId, { retainUnavailable: true }) : null;
-            const currentPoolTarget = poolTarget ? poolTargetByResourceId(poolTarget.resourceId) : undefined;
+            const currentPoolTarget = poolIdentity ? poolTargetByResourceId(poolIdentity.resourceId) : undefined;
             const poolIdentityCurrent = !!currentPoolTarget && !!currentShare && !!initialOwner
-              && currentPoolTarget.hostDeviceId === poolTarget!.hostDeviceId && currentPoolTarget.memberId === poolTarget!.memberId
+              && currentPoolTarget.hostDeviceId === poolIdentity!.hostDeviceId && currentPoolTarget.memberId === poolIdentity!.memberId
               && currentShare.status === 'active' && currentShare.memberId === initialOwner.memberId
               && (poolTargetFor(currentShare)?.shareHostDeviceId ?? currentShare.hostDeviceId) === currentPoolTarget.shareHostDeviceId
               && (poolTargetFor(currentShare)?.shareProviderId ?? currentShare.providerId) === currentPoolTarget.shareProviderId;
-            const currentIdentity = currentShare ? remoteReadShareIdentity(poolTarget && poolIdentityCurrent
-              ? { ...currentShare, hostDeviceId: poolTarget.hostDeviceId, providerId: poolTarget.providerId, status: 'active' }
+            const currentIdentity = currentShare ? remoteReadShareIdentity(poolIdentity && poolIdentityCurrent
+              ? { ...currentShare, hostDeviceId: poolIdentity.hostDeviceId, providerId: poolIdentity.providerId, status: 'active' }
               : currentShare) : undefined;
             const currentAccessEpoch = shareId && sameOwner ? providerShareAccessEpoch(shareId) : undefined;
             const executor = parseProviderSharePeer(runTarget);
