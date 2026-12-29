@@ -326,6 +326,14 @@ describe('provider share invoke', () => {
     expect(__testing.remoteInvokeResultOutboxSize()).toBe(0);
   });
 
+  it.each([
+    ['maker:remote-resources:get', { ref: { collectionId: 'plugins', kind: 'plugin', id: 'jira' } }],
+    ['maker:remote-resources:invoke', { collectionId: 'plugins', actionId: 'management:snapshot' }],
+  ])('refuses plugin details to a share guest: %s', async (channel, request) => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel, args: [request] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
   it('allows only the remote agent and the filtered provider list', async () => {
     state.access = ACCESS;
     await expect(runInvoke(GUEST, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }))
@@ -643,7 +651,7 @@ describe('provider share invoke', () => {
         remoteUse: { supported: true, shareSupported: true, enabled: true },
         models: [
           { id: 'deepseek-v4', displayName: 'DeepSeek V4' },
-          { id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite' },
+          { id: 'deepseek-v4-lite', displayName: 'DeepSeek V4 Lite', speeds: ['standard', 'fast'] },
         ],
         permissionModes: [{ id: 'default', displayName: 'Default' }],
         defaultPermissionMode: 'default',
@@ -695,6 +703,7 @@ describe('provider share invoke', () => {
         }],
       });
       expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('reportsUsage');
+      expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('models.0.speeds');
 
       allowedModel = null;
       const emptyRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });

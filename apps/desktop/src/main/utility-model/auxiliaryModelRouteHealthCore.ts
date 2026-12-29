@@ -1,7 +1,7 @@
 import { isUnsentConnection, trustedHttpError } from './auxiliaryUpstreamError.js';
 import type { EffectiveAuxiliaryModelChain } from './resolveAuxiliaryModelChainCore.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
-import type { UtilityTextAttempt, UtilityTextResult } from '../../shared/utilityTextResult.js';
+import type { UtilityTextAttempt, UtilityTextFailure, UtilityTextResult } from '../../shared/utilityTextResult.js';
 import {
   auxiliaryFailureReason,
   type AuxiliaryNoticeOperation,
@@ -178,7 +178,7 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
     }
   }
 
-  function updateConversation(sessionId: string | undefined, result: UtilityTextResult, operation?: AuxiliaryNoticeOperation) {
+  function updateConversation(sessionId: string | undefined, result: UtilityTextFailure | { ok: true; auxiliaryRef?: string }, operation?: AuxiliaryNoticeOperation) {
     const chain = ports.getEffectiveChain();
     if (chain.source !== 'custom' || !chain.refs.length) return;
     if (result.ok && result.auxiliaryRef && chain.refs.includes(result.auxiliaryRef)) {
@@ -262,8 +262,9 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   function recordRouteResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions, sequence?: number): void {
     for (const attempt of result.attempts ?? []) {
       const switched = result.ok && key(attempt.providerId, attempt.model, attempt.auxiliaryRef) !== key(result.providerId, result.model, result.auxiliaryRef);
-      if ((attempt.status === 'failed' && !attempt.outputRejected) || preflightFailure(attempt)) {
-        observe(attempt.providerId, attempt.model, attempt, switched, options?.sessionId, attempt.auxiliaryRef, options?.routeGuards?.get(attempt.auxiliaryRef ?? ''), sequence);
+      if (attempt.outputRejected && options?.operation !== 'prompt-prediction') continue;
+      if (attempt.status === 'failed' || preflightFailure(attempt)) {
+        observe(attempt.providerId, attempt.model, attempt.outputRejected ? undefined : attempt, switched, options?.sessionId, attempt.auxiliaryRef, options?.routeGuards?.get(attempt.auxiliaryRef ?? ''), sequence);
       }
     }
     if (result.ok) observe(result.providerId, result.model, undefined, false, options?.sessionId, result.auxiliaryRef, options?.routeGuards?.get(result.auxiliaryRef ?? ''), sequence);
@@ -272,8 +273,10 @@ export function createAuxiliaryModelRouteHealth(ports: AuxiliaryModelRouteHealth
   function recordAuxiliaryModelResult(result: UtilityTextResult, options?: AuxiliaryModelHealthOptions, sequence?: number): void {
     if (ports.isSessionBoundaryPending() || options?.bypassHealth) return;
     recordRouteResult(result, options, sequence);
-    if ((options?.sessionId || result.ok && result.auxiliaryRef) && ![...(options?.routeGuards?.values() ?? [])].some(guard => !guard())) {
-      updateConversation(options?.sessionId, result, options?.operation);
+    const answered = options?.operation === 'prompt-prediction' && result.attempts?.find(attempt => attempt.outputRejected);
+    const health = answered ? { ok: true as const, auxiliaryRef: answered.auxiliaryRef } : result;
+    if ((options?.sessionId || health.ok && health.auxiliaryRef) && ![...(options?.routeGuards?.values() ?? [])].some(guard => !guard())) {
+      updateConversation(options?.sessionId, health, options?.operation);
     }
   }
 

@@ -38,8 +38,16 @@ export function parseGhostMcpApps(raw: unknown, tools: readonly { name: string }
   if (!object(raw)) return null;
   const ui = raw.ui === undefined ? undefined : parseGhostUi(raw.ui, tools, hosts, safePath);
   if (raw.ui !== undefined && !ui) return null;
-  if (raw.host !== undefined && !parseGhostHostUi(raw.host,
-    new Set(ui?.resources.map(resource => resource.uri) ?? []), new Set(tools.map(tool => tool.name)))) return null;
+  if (raw.host !== undefined) {
+    const host = parseGhostHostUi(raw.host,
+      new Set(ui?.resources.map(resource => resource.uri) ?? []), new Set(tools.map(tool => tool.name)));
+    if (!host) return null;
+    for (const action of host.contributions ?? []) {
+      if (!action.messageAccess) continue;
+      const link = action.tool && ui?.tools[action.tool];
+      if (!link || link.visibility && !link.visibility.includes('app')) return null;
+    }
+  }
   return raw as GhostMcpApps;
 }
 export function parseGhostUi(

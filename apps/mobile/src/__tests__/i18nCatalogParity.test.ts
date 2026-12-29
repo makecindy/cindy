@@ -163,6 +163,16 @@ describe("mobile i18n catalog parity", () => {
     },
   );
 
+  it.each([
+    ["zh-CN", "若电脑已锁屏", "锁屏控制", /当前已锁屏|未开启|需重新授权/],
+    ["en", "If the computer is locked", "Lock screen control", /computer is locked and|not enabled|needs to be re-authorized/i],
+  ] as const)("%s gives conditional advice when Windows lock state is unknown", (locale, condition, setting, diagnosis) => {
+    const message = flat.get(locale)!.get("remoteDesktop.lockScreenServiceRequired")!;
+    expect(message).toContain(condition);
+    expect(message).toContain(setting);
+    expect(message).not.toMatch(diagnosis);
+  });
+
   it("keeps static broadcast mention label tables in sync with every locale catalog", () => {
     const allLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_LABELS);
     const allBotsLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_BOTS_LABELS);

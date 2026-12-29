@@ -73,8 +73,30 @@ describe('bash concurrency hooks', () => {
     expect(gate.acquire).toHaveBeenCalledWith({
       toolUseId: 'tool-1',
       sessionId: 'session-1',
+      heavy: true,
       signal: hookOptions.signal,
     });
+  });
+
+  it.each([
+    ['cd apps/desktop && CI=1 pnpm --filter desktop exec vitest run', true],
+    ['env DEBUG=1 /usr/bin/make -j4', true],
+    ['npm run build:mobile', true],
+    ['npx playwright test', true],
+    ['dotnet build', true],
+    ['git log --grep="pnpm test"', false],
+    ['printf "make -j4"', false],
+    ['pnpm --filter desktop list', false],
+    ['playwright --help', false],
+    ['test -f output', false],
+  ] as const)('classifies %s without forwarding command text', async (command, heavy) => {
+    const gate = makeGate();
+    const hooks = createBashConcurrencyHooks(gate, fakeLogger);
+    const input = { ...baseInput, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } };
+    await hooks.PreToolUse![0].hooks[0](input as never, 'id', hookOptions);
+    const [args] = gate.acquire.mock.calls[0]!;
+    expect(!!args.heavy).toBe(heavy);
+    expect(args).not.toHaveProperty('command');
   });
 
   it('ignores non-Bash tools that the regex matcher can still hit (BashOutput)', async () => {

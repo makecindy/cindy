@@ -130,7 +130,7 @@ function harness(options: HarnessOptions = {}) {
   };
 }
 
-test('providerShareWatchCore and provider-share-watch stay dormant with zero production importers and zero timers', () => {
+test('providerShareWatchCore and provider-share-watch are used only by the dormant session hooks and hold zero timers', () => {
   const hostSrc = path.join(import.meta.dirname, '..', '..');
   const own = new Set([
     path.join('agent', 'wave4', 'providerShareWatchCore.ts'),
@@ -143,7 +143,7 @@ test('providerShareWatchCore and provider-share-watch stay dormant with zero pro
     .filter(file => /providerShareWatchCore|provider-share-watch|createProviderShareWatch|createHostProviderShareWatch/.test(
       fs.readFileSync(path.join(hostSrc, file), 'utf8'),
     ));
-  assert.deepEqual(externalImporters, []);
+  assert.deepEqual(externalImporters, [path.join('assembly', 'provider-share-session-hooks.ts')]);
   for (const file of own) {
     const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
     assert.doesNotMatch(source, /set(?:Interval|Timeout)\(|hostIpcEntries|ipcMain|from 'electron'/, file);

@@ -6,7 +6,11 @@ import {
   type IpcMainEvent,
   type WebContents,
 } from 'electron';
-import type { LocalAgentConfirmation } from '../../shared/localAgent.js';
+import {
+  isLocalAgentConfirmationApproved,
+  type LocalAgentConfirmation,
+  type LocalAgentConfirmationAnswer,
+} from '../../shared/localAgent.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import {
   assertTrustedAppRendererEvent,
@@ -34,7 +38,10 @@ const defaultFocusWindow = (win: BrowserWindow): boolean => {
   return !win.isDestroyed();
 };
 
-const decisions = createLocalAgentDecisions<WebContents, Copy>();
+const decisions = createLocalAgentDecisions<WebContents, Copy, LocalAgentConfirmationAnswer>(
+  false,
+  isLocalAgentConfirmationApproved,
+);
 let getWindow: () => BrowserWindow | null = () => null;
 let focusWindow: (win: BrowserWindow) => boolean = defaultFocusWindow;
 let ensureWindow: (() => BrowserWindow | null) | undefined;
@@ -158,10 +165,10 @@ export function registerLocalAgentConfirmationIpc(
   if (typeof ipcMain.removeHandler === 'function') {
     ipcMain.removeHandler('local-agent:confirmation:answer');
   }
-  ipcMain.handle('local-agent:confirmation:answer', (event, requestId: unknown, confirmed: unknown) => {
+  ipcMain.handle('local-agent:confirmation:answer', (event, requestId: unknown, answer: unknown) => {
     assertTrustedAppRendererEvent(event);
-    return answerLocalAgentConfirmation(requestId, confirmed, isAppSessionBoundaryPending,
-      (id, answer) => decisions.answer(event.sender, event.senderFrame, id, answer));
+    return answerLocalAgentConfirmation(requestId, answer, isAppSessionBoundaryPending,
+      (id, decision) => decisions.answer(event.sender, event.senderFrame, id, decision));
   });
 }
 
@@ -175,7 +182,7 @@ export async function confirmLocalAgent(
   signal?: AbortSignal,
   register?: (current: () => boolean) => void,
   options?: LocalAgentConfirmationOptions,
-): Promise<boolean> {
+): Promise<LocalAgentConfirmationAnswer> {
   if (signal?.aborted || isAppSessionBoundaryPending()) return false;
   const boundary = new AbortController();
   const unsubscribe = onAppSessionInvalidated(() => boundary.abort());

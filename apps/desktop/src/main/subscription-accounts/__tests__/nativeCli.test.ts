@@ -1,11 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { parse } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   binary: '/fixture/codex' as string | null,
   spawn: vi.fn(),
+  execFile: vi.fn(),
   catalog: vi.fn<() => Promise<string[]>>(),
   error: false,
   errorMessage: 'fixture-secret-must-not-leak',
@@ -15,9 +18,15 @@ const h = vi.hoisted(() => ({
   oldReason: 'oauth_expired',
   oldLogin: vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; reason?: string }>>(async () => ({ ok: true })),
   oldCancel: vi.fn(),
+  unreadable: '',
 }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => h.unreadable && String(args[0]).endsWith(h.unreadable)
+    ? Promise.reject(Object.assign(new Error('fixture-secret-must-not-leak'), { code: 'EACCES' })) : actual.readFile(...args) };
+});
 vi.mock('../../maker-host/codex-custom-context-catalog.js', () => ({ prepareCodexAccountReadCatalog: h.catalog }));
-vi.mock('node:child_process', () => ({ spawn: h.spawn }));
+vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('@cindy/maker-core', () => ({
   cleanProcessEnv: () => ({
     PATH: '/fixture/bin',
@@ -78,13 +87,16 @@ it.each([
   await expect(readNativeAccountUsage('anthropic', '/fixture/enterprise')).resolves.toEqual({ claudeUsage: null });
 });
 
-function createChild() {
+let nextChildPid = 1000;
+
+function createChild(pid: number | undefined = ++nextChildPid) {
   return Object.assign(new EventEmitter(), {
+    pid: pid as number | undefined,
     stdin: Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn(), destroy: vi.fn() }),
     stdout: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
     stderr: Object.assign(new EventEmitter(), { destroy: vi.fn() }),
     exitCode: null as number | null,
-    signalCode: null,
+    signalCode: null as NodeJS.Signals | null,
     kill: vi.fn(),
     unref: vi.fn(),
   });
@@ -95,6 +107,29 @@ const children: ReturnType<typeof createChild>[] = [];
 function expectSuccessfulProbeCleanup(child: ReturnType<typeof createChild>) {
   expect(child.stdin.end).toHaveBeenCalledTimes(process.platform === 'win32' ? 1 : 0);
   expect(child.kill).toHaveBeenCalledTimes(process.platform === 'win32' ? 0 : 1);
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    expect(
+      h.execFile.mock.calls.filter(([file, args]) => file === 'taskkill' && Array.isArray(args) && args[1] === String(child.pid)),
+    ).toHaveLength(0);
+  }
+}
+
+function expectImmediateCleanup(child: ReturnType<typeof createChild>) {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    const calls = h.execFile.mock.calls.filter(
+      ([file, args]) => file === 'taskkill' && Array.isArray(args) && args[1] === String(child.pid),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual([
+      'taskkill',
+      ['/PID', String(child.pid), '/T', '/F'],
+      expect.objectContaining({ windowsHide: true }),
+      expect.any(Function),
+    ]);
+    expect(child.kill).not.toHaveBeenCalled();
+  } else {
+    expect(child.kill).toHaveBeenCalledTimes(1);
+  }
 }
 
 it('does not dispatch a reset after its credential guard expires during startup', async () => {
@@ -175,14 +210,29 @@ beforeEach(() => {
   h.oldLogin.mockReset().mockResolvedValue({ ok: true });
   h.oldCancel.mockReset();
   children.length = 0;
+  nextChildPid = 1000;
+  h.execFile.mockReset().mockImplementation((file: string, args: string[], _options: unknown, cb?: (error: Error | null, stdout: string, stderr: string) => void) => {
+    if (file !== 'taskkill') throw new Error(`unexpected execFile in test: ${file}`);
+    const targetPid = Number(args[1]);
+    const target = children.find(child => child.pid === targetPid);
+    if (target && target.exitCode === null && target.signalCode === null) {
+      target.exitCode = 1;
+      target.emit('exit', 1, null);
+      target.emit('close', 1, null);
+    }
+    cb?.(null, '', '');
+    return { unref: vi.fn() };
+  });
   h.spawn.mockReset().mockImplementation((_binary, args, options) => {
     const child = createChild();
     child.stdin.end.mockImplementation(() => {
+      child.exitCode = 0;
       child.emit('exit', 0, null);
       child.emit('close', 0, null);
     });
     child.kill.mockImplementation(() => {
-      child.emit('close', null);
+      child.signalCode = 'SIGTERM';
+      child.emit('close', null, 'SIGTERM');
     });
     child.stdin.write.mockImplementation((line: string) => {
       const request = JSON.parse(line);
@@ -263,11 +313,24 @@ describe('Windows Codex account probe cleanup', () => {
     await vi.advanceTimersByTimeAsync(1_499);
     expectSuccessfulProbeCleanup(child);
     await vi.advanceTimersByTimeAsync(1);
-    expect(child.kill).toHaveBeenCalledOnce();
+    expectImmediateCleanup(child);
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(child.kill).toHaveBeenCalledOnce();
+    expect(h.execFile).toHaveBeenCalledOnce();
     expect(h.spawn).toHaveBeenCalledOnce();
     expect(child.unref).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses graceful EOF exit for successful model/list probes on Windows', async () => {
+    h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
+    configureProbe(child => child.stdin.end.mockReset());
+    await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
+    const child = children[0];
+    expectSuccessfulProbeCleanup(child);
+    child.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.execFile).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -275,13 +338,18 @@ describe('Windows Codex account probe cleanup', () => {
     configureProbe(child => { child.exitCode = 0; });
     await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({ authenticated: true });
     expect(children[0].stdin.end).not.toHaveBeenCalled();
+    expect(h.execFile).not.toHaveBeenCalled();
     expect(children[0].kill).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('releases the handles if termination cannot be confirmed and never signals twice', async () => {
+  it('falls back to direct kill when Windows taskkill fails and never signals after release', async () => {
     const warn = vi.spyOn(desktopMakerLogger, 'warn').mockImplementation(() => {});
     try {
+      h.execFile.mockImplementationOnce((_file: string, _args: string[], _options: unknown, cb?: (error: Error | null) => void) => {
+        cb?.(new Error('taskkill unavailable'));
+        return { unref: vi.fn() };
+      });
       configureProbe(child => {
         child.stdin.end.mockReset();
         child.kill.mockImplementation(() => { throw new Error('fixture-private'); });
@@ -289,6 +357,7 @@ describe('Windows Codex account probe cleanup', () => {
       await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({ authenticated: true });
       const child = children[0];
       await vi.advanceTimersByTimeAsync(1_999);
+      expect(h.execFile).toHaveBeenCalledOnce();
       expect(child.kill).toHaveBeenCalledOnce();
       expect(child.unref).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
@@ -303,18 +372,58 @@ describe('Windows Codex account probe cleanup', () => {
     }
   });
 
-  it('keeps immediate cleanup for failed probes, refresh, reset and model RPCs', async () => {
+  it('ignores late taskkill errors once an unconfirmed probe has been released', async () => {
+    const warn = vi.spyOn(desktopMakerLogger, 'warn').mockImplementation(() => {});
+    let finishTaskkill!: (error: Error | null) => void;
+    try {
+      h.execFile.mockImplementationOnce((_file: string, _args: string[], _options: unknown, cb?: (error: Error | null) => void) => {
+        finishTaskkill = cb!;
+        return { unref: vi.fn() };
+      });
+      configureProbe(child => child.stdin.end.mockReset());
+      await expect(readNativeAccount('openai', '/fixture/second')).resolves.toMatchObject({ authenticated: true });
+      const child = children[0];
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(child.unref).toHaveBeenCalledOnce();
+      finishTaskkill(new Error('taskkill timed out'));
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps immediate tree cleanup for failed probes, refresh, and reset RPCs on Windows', async () => {
     h.error = true;
     await expect(readNativeAccountUsage('openai', '/fixture/second')).rejects.toThrow('codex_rpc_error');
     h.error = false;
     await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
     await codexAccountRpc('/fixture/second', 'account/rateLimitResetCredit/consume', {});
-    await codexAccountRpc('/fixture/second', 'model/list', {});
-    expect(children).toHaveLength(4);
+    expect(children).toHaveLength(3);
     for (const child of children) {
       expect(child.stdin.end).not.toHaveBeenCalled();
-      expect(child.kill).toHaveBeenCalledOnce();
+      expectImmediateCleanup(child);
     }
+  });
+
+  it('falls back to child.kill on Windows when pid is unavailable and skips already-exited children', async () => {
+    configureProbe(child => { child.pid = undefined; });
+    await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
+    expect(h.execFile).not.toHaveBeenCalled();
+    expect(children[0].kill).toHaveBeenCalledOnce();
+
+    configureProbe(child => { child.exitCode = 1; });
+    await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
+    expect(h.execFile).not.toHaveBeenCalled();
+    expect(children[1].kill).not.toHaveBeenCalled();
+  });
+
+  it('uses child.kill without spawning taskkill on non-Windows platforms', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    await codexAccountRpc('/fixture/second', 'model/list', {});
+    expect(h.execFile).not.toHaveBeenCalled();
+    expect(children[0].stdin.end).not.toHaveBeenCalled();
+    expect(children[0].kill).toHaveBeenCalledOnce();
   });
 });
 describe('Claude profile renewal', () => {
@@ -363,7 +472,7 @@ describe('official Codex profiles', () => {
       expect(requests).toEqual(replace
         ? ['initialize', 'initialized', 'account/read']
         : ['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
-      if (replace) expect(children[0].kill).toHaveBeenCalledOnce();
+      if (replace) expectImmediateCleanup(children[0]);
       else expectSuccessfulProbeCleanup(children[0]);
     } finally {
       await rm(profile, { recursive: true, force: true });
@@ -407,22 +516,45 @@ describe('official Codex profiles', () => {
     }
   });
 
-  it('does not pin a catalog while refreshing credentials', async () => {
+  it('disables plugins without pinning a catalog while refreshing credentials', async () => {
     await codexAccountRpc('/fixture/second', 'account/read', { refreshToken: true });
     expect(h.catalog).not.toHaveBeenCalled();
-    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+    expect(h.spawn.mock.calls[0][1]).toEqual(accountArgs);
   });
 
-  it('keeps ordinary startup when account/read omits the refresh policy', async () => {
+  it('disables plugins without pinning a catalog when account/read omits the refresh policy', async () => {
     await codexAccountRpc('/fixture/second', 'account/read', {});
-    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+    expect(h.catalog).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0][1]).toEqual(accountArgs);
   });
 
-  it('returns the model list with the ordinary app-server startup', async () => {
+  it('disables plugins without pinning a catalog for model/list and retries with plugins disabled', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    let spawns = 0;
     h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
-    await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      if (++spawns === 1) {
+        child.stdin.write.mockImplementationOnce(() => {
+          queueMicrotask(() => child.emit('close', 1, null));
+        });
+      }
+      return child;
+    });
+    const pending = codexAccountRpc('/fixture/second', 'model/list', {});
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toEqual(h.accountResult);
     expect(h.catalog).not.toHaveBeenCalled();
-    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+    expect(h.spawn.mock.calls.map(([, args]) => args)).toEqual([accountArgs, accountArgs]);
+    expectImmediateCleanup(children[0]);
+    expectSuccessfulProbeCleanup(children[1]);
+  });
+
+  it('disables plugins without pinning a catalog for rate-limit reset credit consume RPCs', async () => {
+    await codexAccountRpc('/fixture/second', 'account/rateLimitResetCredit/consume', { idempotencyKey: 'key' });
+    expect(h.catalog).not.toHaveBeenCalled();
+    expect(h.spawn.mock.calls[0][1]).toEqual(accountArgs);
   });
 
   it('preserves the selected profile plan alongside its sanitized Codex quota', async () => {
@@ -521,7 +653,7 @@ describe('official Codex profiles', () => {
         readNativeCodexTokens(dir, true),
       ]);
       expect(h.spawn).toHaveBeenCalledTimes(1);
-      expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+      expect(h.spawn.mock.calls[0][1]).toEqual(accountArgs);
       expect(concurrent.accessToken).toBe(first.accessToken);
       expect(first.chatgptAccountId).toBe('fixture-account-a');
       expect(first.canDispatch()).toBe(true);
@@ -608,7 +740,7 @@ describe('official Codex profiles', () => {
     await expect(codexAccountRpc('/fixture/second', 'account/read', {})).rejects.toThrow(
       'codex_rpc_error',
     );
-    expect(children[0].kill).toHaveBeenCalledTimes(1);
+    expectImmediateCleanup(children[0]);
   });
   it.each([
     { message: 'workspace routing discovery timed out', unreachable: true },
@@ -645,8 +777,9 @@ describe('official Codex profiles', () => {
     ).rejects.toThrow('login_cancelled');
     abort.abort();
     await login;
-    expect(h.spawn.mock.calls.map((c) => c[1])).toEqual([['app-server'], ['login']]);
-    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+    expect(h.spawn.mock.calls.map((c) => c[1])).toEqual([accountArgs, ['login']]);
+    expectImmediateCleanup(children[0]);
+    expect(children[1].kill).toHaveBeenCalledTimes(1);
   });
 
   it.each(['close', 'stdin error'])('retries a read-only quota RPC once on unexpected %s and succeeds on attempt 2', async event => {
@@ -673,7 +806,7 @@ describe('official Codex profiles', () => {
     expect(h.catalog).toHaveBeenCalledTimes(1);
     expect(h.spawn.mock.calls.map(([, args]) => args)).toEqual([[...accountArgs, ...localCatalogArgs], accountArgs]);
     expect(h.spawn).toHaveBeenCalledTimes(2);
-    expect(children[0].kill).toHaveBeenCalledOnce();
+    expectImmediateCleanup(children[0]);
     expectSuccessfulProbeCleanup(children[1]);
   });
 
@@ -719,7 +852,7 @@ describe('official Codex profiles', () => {
     const pending = readNativeAccount('openai', '/fixture/second').catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(150);
     expect(h.spawn).toHaveBeenCalledTimes(2);
-    expect(children.every((child) => child.kill.mock.calls.length === 1)).toBe(true);
+    children.forEach(expectImmediateCleanup);
     const error = await pending;
     expect(error).toBeInstanceOf(CodexAccountReadClosedError);
     expect(error).toMatchObject({ message: reason });
@@ -741,7 +874,7 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(150);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(2);
-    expect(children.every((c) => c.kill.mock.calls.length === 1)).toBe(true);
+    children.forEach(expectImmediateCleanup);
   });
 
   it.each([
@@ -762,5 +895,145 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(500);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('renewing a ChatGPT login that is already saved', () => {
+  const login = (token: string) => JSON.stringify({ tokens: { access_token: token, account_id: 'fixture-account' } });
+  const settings = 'cli_auth_credentials_store = "file"\nmodel = "fixture-model"\n';
+  const proxy = 'HTTPS_PROXY=http://proxy.example.test:8080\nSSL_CERT_FILE=/fixture/ca.pem\n';
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let directory: string;
+  let homes: string[];
+  let finishLogin: (child: ReturnType<typeof createChild>, authPath: string) => void;
+
+  beforeEach(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'cindy-codex-renewal-'));
+    await writeFile(path.join(directory, 'auth.json'), login('fixture-token-old'));
+    await writeFile(path.join(directory, 'config.toml'), settings);
+    await writeFile(path.join(directory, '.env'), proxy, { mode: 0o644 });
+    homes = [];
+    const answer = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary, args, options) => {
+      if (args[0] !== 'login') return answer(binary, args, options);
+      const child = createChild();
+      child.kill.mockImplementation(() => { child.emit('close', null, 'SIGTERM'); });
+      const authPath = path.join(options.env.CODEX_HOME, 'auth.json');
+      homes.push(options.env.CODEX_HOME);
+      rmSync(authPath, { force: true });
+      queueMicrotask(() => finishLogin(child, authPath));
+      return child;
+    });
+  });
+  afterEach(async () => {
+    h.unreadable = '';
+    Object.defineProperty(process, 'platform', platform);
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  const renew = (signal = new AbortController().signal) => loginNativeAccount('openai', directory, signal, { renew: true });
+  const saved = async () => ({
+    files: (await readdir(directory)).sort(),
+    auth: await readFile(path.join(directory, 'auth.json'), 'utf8').catch(() => 'signed out'),
+    settings: await readFile(path.join(directory, 'config.toml'), 'utf8'),
+    proxy: await readFile(path.join(directory, '.env'), 'utf8').catch(() => 'none'),
+  });
+  const kept = { files: ['.env', 'auth.json', 'config.toml'], auth: login('fixture-token-old'), settings, proxy };
+  const signsIn = () => {
+    const seen: { settings: unknown; proxy?: string; modes: string[] } = { settings: null, modes: [] };
+    finishLogin = (child, authPath) => {
+      const file = (name: string) => path.join(path.dirname(authPath), name);
+      seen.settings = parse(readFileSync(file('config.toml'), 'utf8'));
+      if (existsSync(file('.env'))) seen.proxy = readFileSync(file('.env'), 'utf8');
+      seen.modes = ['config.toml', '.env'].filter(name => existsSync(file(name))).map(name => (statSync(file(name)).mode & 0o777).toString(8));
+      writeFileSync(authPath, login('fixture-token-new'));
+      child.emit('close', 0);
+    };
+    return seen;
+  };
+
+  it.each([
+    { ending: 'is cancelled', reason: 'login_cancelled' },
+    { ending: 'fails', reason: 'login_failed' },
+    { ending: 'is never finished', reason: 'login_failed' },
+    { ending: 'finishes without a ChatGPT login', reason: 'not_a_subscription' },
+    { ending: 'is cancelled just as it finishes', reason: 'login_cancelled' },
+  ])('keeps the saved login when the new one $ending', async ({ ending, reason }) => {
+    const abort = new AbortController();
+    if (ending === 'is never finished') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    finishLogin = (child, authPath) => {
+      if (ending === 'is cancelled') abort.abort();
+      else if (ending === 'fails') child.emit('close', 1);
+      else if (ending === 'is never finished') vi.advanceTimersByTime(5 * 60_000);
+      else {
+        writeFileSync(authPath, ending === 'finishes without a ChatGPT login' ? '{"OPENAI_API_KEY":"fixture-key"}' : login('fixture-token-new'));
+        child.emit('close', 0);
+        if (ending === 'is cancelled just as it finishes') abort.abort();
+      }
+    };
+    await expect(renew(abort.signal)).rejects.toThrow(reason);
+    expect(homes).toHaveLength(1);
+    expect(await saved()).toEqual(kept);
+  });
+
+  it('replaces the saved login once the new one is confirmed', async () => {
+    const seen = signsIn();
+    await expect(renew()).resolves.toBeUndefined();
+    expect(homes[0]).not.toBe(directory);
+    expect(seen).toMatchObject({ settings: { cli_auth_credentials_store: 'file' }, proxy });
+    if (process.platform !== 'win32') expect(seen.modes).toEqual(['600', '600']);
+    expect(await saved()).toEqual({ ...kept, auth: login('fixture-token-new') });
+  });
+
+  it('signs in with only the settings that decide who may sign in and how the network is reached', async () => {
+    await writeFile(path.join(directory, 'config.toml'), [
+      'model = "fixture-model"', 'model_instructions_file = "missing.md"', 'forced_login_method = "chatgpt"',
+      'forced_chatgpt_workspace_id = ["fixture-workspace"]', '[features]', 'respect_system_proxy = true',
+      'system_proxy_fallback = false', 'plugins = true', '',
+    ].join('\n'));
+    const seen = signsIn();
+    await expect(renew()).resolves.toBeUndefined();
+    expect(seen.settings).toEqual({ cli_auth_credentials_store: 'file', forced_login_method: 'chatgpt',
+      forced_chatgpt_workspace_id: ['fixture-workspace'], features: { respect_system_proxy: true, system_proxy_fallback: false } });
+  });
+
+  it.each([
+    { system: 'win32', features: { respect_system_proxy: true, system_proxy_fallback: false } },
+    { system: 'darwin', features: { system_proxy_fallback: false } },
+  ])('follows managed settings in the account folder on $system the way Codex does', async ({ system, features }) => {
+    await writeFile(path.join(directory, 'config.toml'), '[features]\nsystem_proxy_fallback = false\n');
+    await writeFile(path.join(directory, 'managed_config.toml'), '[features]\nrespect_system_proxy = true\n');
+    const seen = signsIn();
+    Object.defineProperty(process, 'platform', { ...platform, value: system });
+    await expect(renew()).resolves.toBeUndefined();
+    expect(seen.settings).toEqual({ cli_auth_credentials_store: 'file', features });
+  });
+
+  it('signs in without an environment file when the account folder has none', async () => {
+    await rm(path.join(directory, '.env'));
+    const seen = signsIn();
+    await expect(renew()).resolves.toBeUndefined();
+    expect(seen.proxy).toBeUndefined();
+    expect((await saved()).auth).toBe(login('fixture-token-new'));
+  });
+
+  it.each(['.env', 'config.toml'])('reports an unreadable %s before signing in and keeps the saved login', async name => {
+    signsIn();
+    h.unreadable = name;
+    await expect(renew()).rejects.toThrow('codex_config_invalid');
+    h.unreadable = '';
+    expect(homes).toEqual([]);
+    expect(await saved()).toEqual(kept);
+  });
+
+  it('still signs a new account in inside its own folder', async () => {
+    await rm(path.join(directory, 'auth.json'));
+    finishLogin = (child, authPath) => {
+      writeFileSync(authPath, login('fixture-token-first'));
+      child.emit('close', 0);
+    };
+    await expect(loginNativeAccount('openai', directory, new AbortController().signal)).resolves.toBeUndefined();
+    expect(homes).toEqual([directory]);
+    expect((await saved()).auth).toBe(login('fixture-token-first'));
   });
 });

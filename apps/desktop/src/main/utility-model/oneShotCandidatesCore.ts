@@ -34,6 +34,7 @@ import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js'
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { parseAuxiliaryModelRef, type ParsedAuxiliaryModelRef } from '../../shared/auxiliaryModelChain.js';
 import { requestUtilityTextWithinTimeout } from './utilityTextTimeout.js';
+import type { UtilityTransportTrace } from './utilityTransportTrace.js';
 import {
   MAX_REASONING_REQUESTS,
   buildUtilityRequestPlan,
@@ -107,6 +108,7 @@ export type UtilityTextRequestOptions = {
   model?: string;
   pinnedProfileId?: string;
   bypassAuxiliaryModelHealth?: boolean;
+  reservePercent?: number;
 };
 
 export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
@@ -149,12 +151,22 @@ export type DedicatedAutoReviewCandidate = (typeof DEDICATED_AUTO_REVIEW_CANDIDA
 
 export type AutoReviewAuxiliaryFallback = (
   prompt: string,
-  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; validateResponse: (text: string) => boolean },
+  opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    sessionId?: string;
+    validateResponse: (text: string) => boolean;
+    retry?: {
+      shouldRetry: (result: Extract<UtilityTextResult, { ok: false }>, attempt: number) => boolean;
+      beforeRetry: () => Promise<boolean>;
+    };
+  },
 ) => Promise<UtilityTextResult>;
 
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
+  readLegacySubscriptionBelowReserve: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
   readClaudeApiKey: typeof import('../maker-host/auth-adapters.js').readClaudeApiKey;
@@ -184,7 +196,30 @@ const { readClaudeApiKey, getChatgptBridgeAuth, getChatgptBridgeAuthForDispatch,
 
 
 const log = createLogger('utility-model:one-shot');
-const auxiliaryRequestContext = new AsyncLocalStorage<{ collect: boolean; connectRetry: boolean }>();
+const auxiliaryRequestContext = new AsyncLocalStorage<{
+  collect: boolean;
+  connectRetry: boolean;
+  callerSignal?: AbortSignal;
+  dispatchCancelled?: boolean;
+}>();
+
+function chainStopReason(context = auxiliaryRequestContext.getStore()) {
+  if (context?.callerSignal?.aborted) return 'caller_signal';
+  if (context?.dispatchCancelled) return 'before_dispatch';
+  return undefined;
+}
+
+function isCallerInterruption(error: unknown, failure: UtilityTextExecutionFailure): boolean {
+  const context = auxiliaryRequestContext.getStore();
+  if (context?.dispatchCancelled && failure.reason === 'request_failed') return true;
+  if (!context?.callerSignal?.aborted) return false;
+  if (error instanceof UtilityTextExecutionError) return error.abortedByCaller;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'AbortError') return true;
+  return error.name === 'OneShotError' && 'reason' in error && error.reason === 'network'
+    && error.cause instanceof DOMException && error.cause.name === 'AbortError';
+}
+
 const usageContext = new AsyncLocalStorage<{
   record?: AuxiliaryUsageRecorder;
   onUsage?: UtilityTextUsageObserver;
@@ -236,7 +271,7 @@ async function observedStream(response: Parameters<typeof readUtilityTextStream>
 }
 async function observeRejectedResponse(
   response: Parameters<typeof readUtilityTextStream>[0] & { status: number; headers?: { get(key: string): string | null } },
-  wire: string, model: string, secrets: string[], requestText: (string | undefined)[],
+  wire: string, model: string, secrets: string[], requestText: (string | undefined)[], onBodyRead?: () => void,
 ): Promise<Extract<UtilityTextExecutionFailure, { reason: 'http_error' }>> {
   const metadata: Extract<UtilityTextExecutionFailure, { reason: 'http_error' }> = { reason: 'http_error', httpStatus: response.status };
   if (response.status === 402) metadata.quotaExhausted = true;
@@ -270,6 +305,7 @@ async function observeRejectedResponse(
     if (auxiliaryRequestContext.getStore()?.collect) {
       attachUpstreamMessage(metadata, extractUpstreamMessage(raw, complete, response.headers?.get?.('content-type') ?? '', secrets, requestText));
     }
+    if (complete) onBodyRead?.();
     const observed = parseAuxiliaryResponse(raw, wire);
     await recordUsage(observed.tokens, wire, model, observed.model, true);
   } catch {
@@ -331,10 +367,38 @@ type UtilityTextExecutionFailure =
 class UtilityTextExecutionError extends Error {
   wire?: string;
 
-  constructor(readonly failure: UtilityTextExecutionFailure) {
+  constructor(readonly failure: UtilityTextExecutionFailure, readonly abortedByCaller = false) {
     super(failure.reason);
     this.name = 'UtilityTextExecutionError';
   }
+}
+
+function utilityRequestDeadline(parent: AbortSignal | undefined, timeoutMs: number) {
+  const controller = new AbortController();
+  const caller = auxiliaryRequestContext.getStore()?.callerSignal;
+  let abortedByCaller = false;
+  const abortFromParent = () => {
+    if (controller.signal.aborted) return;
+    abortedByCaller = caller?.aborted === true;
+    controller.abort();
+  };
+  if (parent?.aborted) abortFromParent();
+  else parent?.addEventListener('abort', abortFromParent, { once: true });
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  return {
+    signal: controller.signal,
+    failure(error: unknown) {
+      if (error instanceof UtilityTextExecutionError) return error;
+      if (error instanceof Error && error.name === 'AbortError') {
+        return new UtilityTextExecutionError({ reason: 'timeout' }, abortedByCaller);
+      }
+      return new UtilityTextExecutionError({ reason: 'request_failed' });
+    },
+    dispose() {
+      clearTimeout(timeout);
+      parent?.removeEventListener('abort', abortFromParent);
+    },
+  };
 }
 
 async function getUtilityTextCandidates(
@@ -479,12 +543,14 @@ async function requestUtilityText(
   const routeGuards = chain ? new Map(chain.refs.map(ref => [ref, captureAuxiliaryRoutes([ref])])) : undefined;
   const claims: (() => void)[] = [];
   try {
-    let cancelled = false;
     const connectRetry = !!observe && !opts?.pinnedProfileId && opts?.source !== 'auxiliary-model-connection-test';
     const inherited = auxiliaryRequestContext.getStore();
-    const result = await auxiliaryRequestContext.run({ collect: inherited?.collect ?? false, connectRetry },
-      () => requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { cancelled = true; }));
-    if (!cancelled && (chainBefore === null || chainBefore === stableSnapshot(getEffectiveAuxiliaryModelChain()))) {
+    const context = { collect: inherited?.collect ?? false, connectRetry, callerSignal: opts?.signal, dispatchCancelled: false };
+    const result = await auxiliaryRequestContext.run(context,
+      () => requestDefaultUtilityText(maker, prompt, opts, release => claims.push(release), () => { context.dispatchCancelled = true; }));
+    const stopped = chainStopReason(context);
+    if (stopped && !result.ok) log.debug('utility text chain stopped', { stopped, attempts: result.attempts.length });
+    if (!context.dispatchCancelled && (chainBefore === null || chainBefore === stableSnapshot(getEffectiveAuxiliaryModelChain()))) {
       if (observe && !opts?.bypassAuxiliaryModelHealth && !opts?.signal?.aborted && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner) {
         try {
           observe(result, {
@@ -575,7 +641,9 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
   return (prompt, opts) => auxiliaryRequestContext.run({ collect: false, connectRetry: true }, async () => {
     const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
     const attempts: UtilityTextAttempt[] = [];
-    for (const ref of chain.refs) {
+    const queue = chain.refs.map(ref => ({ ref, attempt: 1 }));
+    for (const { ref, attempt } of queue) {
+      if (attempt > 1 && !await opts.retry?.beforeRetry()) break;
       if (opts.signal?.aborted || !stillCurrent()) break;
       const parsed = parseAuxiliaryModelRef(ref);
       if (!parsed || (parsed.kind === 'catalog' && parsed.route.agentDeviceId)) continue;
@@ -619,6 +687,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
       if (opts.signal?.aborted || !stillCurrent()) break;
       if (result.ok) return result;
       attempts.push(...result.attempts);
+      if (opts.retry?.shouldRetry(result, attempt)) queue.push({ ref, attempt: attempt + 1 });
     }
     return failedChainResult(attempts);
   });
@@ -627,7 +696,7 @@ function createCustomAutoReviewFallback(): AutoReviewAuxiliaryFallback | undefin
 async function requestDedicatedAutoReviewCandidateText(
   prompt: string,
   candidate: DedicatedAutoReviewCandidate,
-  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string },
+  opts: { timeoutMs: number; signal?: AbortSignal; sessionId?: string; transportTrace?: UtilityTransportTrace },
 ): Promise<UtilityTextResult> {
   const { systemPrompt, evidence } = splitAutoReviewPrompt(prompt);
   const profile: UtilityModelProfile = {
@@ -675,6 +744,7 @@ async function requestDedicatedAutoReviewCandidateText(
         maxTokens: DEDICATED_AUTO_REVIEW_MAX_TOKENS,
         timeoutMs: requestOpts?.timeoutMs ?? opts.timeoutMs,
         signal: requestOpts?.signal ?? opts.signal,
+        transportTrace: opts.transportTrace,
         onUnauthorized: () => reportCindyGatewayKeyRejected(apiKey),
       }),
     }], evidence, [], {
@@ -771,6 +841,7 @@ async function runDefaultProfileCandidates(
         model: candidate.model,
       }))
     ) {
+      if (chainStopReason()) return null;
       log.warn('utility text profile candidate aborted before dispatch', {
         providerId: candidate.providerId,
         model: candidate.model,
@@ -799,6 +870,7 @@ async function runDefaultProfileCandidates(
     } catch (error) {
       const failure = classifyExecutionFailure(error);
       attempts.push(failedAttempt(candidate, failure));
+      if (isCallerInterruption(error, failure)) continue;
       log.warn('utility text candidate failed, trying next', {
         providerId: candidate.providerId,
         model: candidate.model,
@@ -818,7 +890,7 @@ function failedChainResult(attempts: UtilityTextAttempt[]): UtilityTextResult {
     : attempts.length > 0
       ? 'no_candidate'
       : 'all_candidates_failed';
-  log.warn('all utility text candidates failed', { reason, attempts: attempts.length });
+  if (!chainStopReason()) log.warn('all utility text candidates failed', { reason, attempts: attempts.length });
   return { ok: false, reason, attempts };
 }
 
@@ -843,6 +915,11 @@ async function requestDefaultUtilityText(
   const chainSnapshot = initialChain ? stableSnapshot(initialChain) : null;
   const callerBeforeDispatch = opts?.beforeDispatch;
   let callerCancelled = false;
+  const cancelDispatch = () => {
+    callerCancelled = true;
+    onCancelled?.();
+    return false;
+  };
   const requestSnapshotStillCurrent = (): boolean => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return false;
     return chainSnapshot === null
@@ -851,12 +928,10 @@ async function requestDefaultUtilityText(
   const requestOpts: UtilityTextRequestOptions & { capability?: UtilityTextCapability } = {
     ...opts,
     beforeDispatch: async (route) => {
-      if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return false;
-      if (callerBeforeDispatch && !(await callerBeforeDispatch(route))) {
-        callerCancelled = true;
-        onCancelled?.();
-        return false;
-      }
+      if (callerCancelled) return false;
+      if (opts?.signal?.aborted) return cancelDispatch();
+      if (!requestSnapshotStillCurrent()) return false;
+      if (callerBeforeDispatch && !(await callerBeforeDispatch(route))) return cancelDispatch();
       return requestSnapshotStillCurrent();
     },
     disableReasoning: opts?.disableReasoning ?? true,
@@ -884,8 +959,9 @@ async function requestDefaultUtilityText(
     if (callerCancelled || opts?.signal?.aborted || !requestSnapshotStillCurrent()) return result;
     if (!result.ok && result.reason === 'no_candidate' && result.attempts.length > 0 &&
       result.attempts.every(attempt => attempt.incompatibleInput)) return result;
+    const predictionAnswered = opts?.source === 'prompt-prediction' && attempts.some(attempt => attempt.outputRejected);
     reportAuxiliaryChainOutcome?.(
-      result.ok
+      result.ok || predictionAnswered
         ? 'success'
         : result.attempts.some((attempt) => attempt.status === 'failed') ? 'failed' : 'no_candidate',
     );
@@ -898,7 +974,7 @@ async function requestDefaultUtilityText(
       requestOpts.beforeDispatch
       && !(await requestOpts.beforeDispatch(auxiliaryRefDispatchRoute(parsed)))
     ) {
-      log.warn('utility text chain aborted before dispatch', { ref, source: chain.source });
+      if (!chainStopReason()) log.warn('utility text chain aborted before dispatch', { ref, source: chain.source });
       return failedChainResult(attempts);
     }
     const providerId = parsed.kind === 'profile' ? parsed.id : parsed.route.providerId;
@@ -1078,6 +1154,7 @@ async function requestExplicitProviderText(
       validateResponse: opts.validateResponse,
       beforeDispatch: opts.beforeDispatch,
       routeStillCurrent,
+      reservePercent: opts.reservePercent,
     });
   }
 
@@ -1274,6 +1351,7 @@ async function requestBuiltinProviderText(
     validateResponse?: (text: string) => boolean;
     beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
     routeStillCurrent?: () => boolean;
+    reservePercent?: number;
   },
 ): Promise<UtilityTextResult> {
   const profile: UtilityModelProfile = {
@@ -1382,11 +1460,19 @@ async function requestBuiltinProviderText(
         let creds: Awaited<ReturnType<typeof getChatgptBridgeAuth>>;
         let credentialStillCurrent: (() => boolean) | undefined;
         try {
+          const normalizedModel = catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined;
           lease = await ports.acquireSubscriptionAccount?.(
-            input.provider.id, catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined,
-            [], false, { resuming: false },
+            input.provider.id, normalizedModel,
+            [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
+          if (!lease && input.reservePercent) {
+            const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+            if (signal.aborted) return cancelledUtilityTextResult(profile);
+            if (belowReserve === true) {
+              return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+            }
+          }
           if (lease) {
             lease.assertDispatchable();
             lease.running(true);
@@ -1577,6 +1663,7 @@ async function executeCandidates(
     } catch (error) {
       const failure = classifyExecutionFailure(error);
       attempts.push(failedAttempt(candidate, failure));
+      if (isCallerInterruption(error, failure)) continue;
       log.warn('explicit utility text provider failed', {
         providerId: candidate.providerId,
         model: candidate.model,
@@ -1721,12 +1808,7 @@ async function requestLiteLlmText(input: {
   beforeDispatch?: () => Promise<boolean>;
   routeStillAllowed?: () => boolean;
 }): Promise<string> {
-  const controller = new AbortController();
-  const timeoutMs = input.timeoutMs ?? 20_000;
-  const abortFromParent = () => controller.abort();
-  if (input.signal?.aborted) abortFromParent();
-  else input.signal?.addEventListener('abort', abortFromParent, { once: true });
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const controller = utilityRequestDeadline(input.signal, input.timeoutMs ?? 20_000);
   try {
     const instructions = [input.systemPrompt, input.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -1811,14 +1893,9 @@ async function requestLiteLlmText(input: {
     }
     return text;
   } catch (error) {
-    if (error instanceof UtilityTextExecutionError) throw error;
-    if (error instanceof Error && error.name === 'AbortError') {
-      throw new UtilityTextExecutionError({ reason: 'timeout' });
-    }
-    throw new UtilityTextExecutionError({ reason: 'request_failed' });
+    throw controller.failure(error);
   } finally {
-    clearTimeout(timeout);
-    input.signal?.removeEventListener('abort', abortFromParent);
+    controller.dispose();
   }
 }
 
@@ -1954,13 +2031,10 @@ async function requestProviderHttpText(input: {
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
   onUnauthorized?: () => void;
+  transportTrace?: UtilityTransportTrace;
 }): Promise<string> {
-  const controller = new AbortController();
-  const timeoutMs = input.timeoutMs ?? 90_000;
-  const abortFromParent = () => controller.abort();
-  if (input.signal?.aborted) abortFromParent();
-  else input.signal?.addEventListener('abort', abortFromParent, { once: true });
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const controller = utilityRequestDeadline(input.signal, input.timeoutMs ?? 90_000);
+  const trace = input.transportTrace;
   let currentWire: ProviderWire | undefined;
   let dispatches = 0;
   let started = false;
@@ -1982,10 +2056,16 @@ async function requestProviderHttpText(input: {
         })
         .flatMap(([, value]) => [value, value.replace(/^[A-Za-z][A-Za-z0-9._-]*\s+/, '')]);
     };
+    const bodyRead = () => {
+      if (!controller.signal.aborted) trace?.observe('complete');
+    };
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
+      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions], bodyRead);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
+      observedStream(response, step.wire, targetFor(step).model, raw => {
+        bodyRead();
+        return checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]);
+      }, input.onText);
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -2056,18 +2136,21 @@ async function requestProviderHttpText(input: {
       return !input.routeStillCurrent || input.routeStillCurrent();
     };
     const context = auxiliaryRequestContext.getStore();
-    const observe: Parameters<typeof undiciFetch>[2] = context ? event => {
+    const observe: Parameters<typeof undiciFetch>[2] = context || trace ? event => {
+      trace?.observe(event);
+      if (!context) return;
       if (event === 'dispatch') dispatches += 1;
       else started = true;
     } : undefined;
     const send = async (step: UtilityRequestStep, body: Record<string, unknown>) => {
       controller.signal.throwIfAborted();
+      trace?.observe('prepare');
       if (!(await canDispatch())) {
         throw new UtilityTextExecutionError({ reason: 'request_failed' });
       }
       controller.signal.throwIfAborted();
       const target = targetFor(step);
-      return undiciFetch(target.endpoint, {
+      const received = await undiciFetch(target.endpoint, {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -2076,6 +2159,8 @@ async function requestProviderHttpText(input: {
         },
         body: JSON.stringify(body),
       }, observe);
+      trace?.observe('response');
+      return received;
     };
 
     const memoryKey = input.memoryKey
@@ -2181,6 +2266,7 @@ async function requestProviderHttpText(input: {
       wire: step.wire,
       step: utilityRequestStepKey(step),
       requests,
+      ...(text && !controller.signal.aborted ? trace?.fields() : {}),
     });
     if (!text) {
       if (step.wire === 'chat-completions') {
@@ -2194,17 +2280,12 @@ async function requestProviderHttpText(input: {
     ) throw new UtilityTextExecutionError({ reason: 'request_failed' });
     return text;
   } catch (error) {
-    const failure = error instanceof UtilityTextExecutionError
-      ? error
-      : new UtilityTextExecutionError({
-        reason: error instanceof Error && error.name === 'AbortError' ? 'timeout' : 'request_failed',
-      });
+    const failure = controller.failure(error);
     if (dispatches > 0 && !started && transientConnectionFailure(error)) markUnsentConnection(failure.failure);
     failure.wire ??= currentWire;
     throw failure;
   } finally {
-    clearTimeout(timeout);
-    input.signal?.removeEventListener('abort', abortFromParent);
+    controller.dispose();
   }
 }
 

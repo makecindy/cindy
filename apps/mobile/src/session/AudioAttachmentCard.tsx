@@ -43,7 +43,11 @@ export function AudioAttachmentCard({ title, needsFetch, availableWidth, align =
     mobileDebugLog('debug', 'files', 'audio attachment card fetch start', { retry: failed });
     try {
       const source = await prepare(request.signal, failed);
-      if (!request.signal.aborted) onOpen(setPhase, source);
+      if (request.signal.aborted) {
+        source.closeUnusedStream?.();
+        return;
+      }
+      onOpen(setPhase, source);
     } catch {
       if (!request.signal.aborted) {
         setPhase('error');

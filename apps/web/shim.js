@@ -555,6 +555,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'deviceLink.mirrorCache.getSessionList': () => STATIC.emptyList,
     'deviceLink.mirrorCache.putSessionList': () => undefined,
     'localDb.sessions.setPinnedCardSummaries': () => undefined,
+    'localDb.sessions.recap': () => ({ recap: null }),
     'localDb.bots.workbench.followScopes': () => STATIC.emptyList,
     'sharedTask.account': () => STATIC.emptyList,
     'sharedTask.host': () => null,
@@ -569,6 +570,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'localDb.sessionImport.status': () => null,
     'localDb.sessionImport.cancel': () => null,
     'localDb.sessionImport.relocate': () => null,
+    'localDb.sessionImport.listOriginal': () => ({
+      listable: false, canContinue: false, sessions: STATIC.emptyList, truncated: false, issue: 'engine-unavailable',
+    }),
+    'localDb.sessionImport.openOriginal': () => unsupported('localDb.sessionImport.openOriginal'),
     'maker.gitSafetyGet': () => STATIC.gitSafetyOff,
     'maker.gitSafetySet': () => unsupported('maker.gitSafetySet'),
     'localDb.ensureReady': () => ({ ready: true }),
@@ -1064,6 +1069,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             sessionId: parsed.sessionId,
             requestId: parsed.requestId,
             reason: parsed.reason,
+            ...(typeof parsed.withdrawalReason === 'string' ? { withdrawalReason: parsed.withdrawalReason } : {}),
           });
         } else if (parsed.type === 'plugin_push') {
           const subscriber = {
@@ -1073,6 +1079,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             'ghosts:notify': 'ghosts.onNotify',
             'ghosts:user-message-blocked': 'ghosts.onUserMessageBlocked',
             'ghosts:user-message-rewritten': 'ghosts.onUserMessageRewritten',
+            'ghosts:assistant-message-rewritten': 'ghosts.onAssistantMessageRewritten',
+            'ghosts:assistant-message-pending': 'ghosts.onAssistantMessagePending',
             'ghosts:hook-fused': 'ghosts.onHookFused',
             'ghosts:confirm-request': 'ghosts.onConfirmRequest',
             'ghosts:confirm-dismissed': 'ghosts.onConfirmDismissed',
@@ -1081,6 +1089,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
             'maker:auth:state-changed': 'maker.auth.onStateChanged',
             'maker:auth:login-progress': 'maker.auth.onLoginProgress',
             'model-access:status-change': 'modelAccess.onStatusChange',
+            'maker:provider:changed': 'maker.onProvidersChanged',
+            'maker:bot-profile:changed': 'maker.onBotProfileChanged',
             'maker:codex-runtime-route-changed': 'maker.onCodexRuntimeRouteChanged',
             'maker:session-credential-switch-applied': 'maker.onSessionCredentialSwitchApplied',
             'maker:session-credential-switch-failed': 'maker.onSessionCredentialSwitchFailed',
@@ -1135,6 +1145,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
           return;
         } else if (parsed.type === 'project_aliases_changed') {
           emit('localDb.projectAliases.onChanged');
+          if (parsed.catalogChanged === true) emit('localDb.recentWorkdirs.onChanged', {});
         } else {
           const event = parsed.event ?? {
             type: parsed.type,

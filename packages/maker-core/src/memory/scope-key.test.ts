@@ -4,6 +4,7 @@ import {
   buildBotMemoryScopeKey,
   buildMemoryScopeKey,
   memoryScopeDirName,
+  memoryScopeDirNames,
   sanitizeWorkdir,
 } from './storage.js';
 
@@ -53,9 +54,13 @@ describe('buildBotMemoryScopeKey', () => {
 });
 
 describe('memoryScopeDirName', () => {
-  it('本地键沿用 sanitizeWorkdir — 既有目录不迁移', () => {
-    for (const dir of ['/Users/sam/proj', 'E:\\AIWork\\xdt-maker']) {
-      expect(memoryScopeDirName(buildMemoryScopeKey(dir))).toBe(sanitizeWorkdir(dir));
+  it('isolates local paths with the same legacy name and keeps the legacy lookup candidate', () => {
+    const paths = ['/repo/ink-blue', '/repo/ink/blue'];
+    expect(new Set(paths.map(sanitizeWorkdir)).size).toBe(1);
+    expect(new Set(paths.map(memoryScopeDirName)).size).toBe(2);
+    for (const dir of paths) {
+      expect(memoryScopeDirNames(dir)).toEqual([memoryScopeDirName(dir), sanitizeWorkdir(dir)]);
+      expect(memoryScopeDirName(dir)).toMatch(/^-local-[a-f0-9]{64}$/);
     }
   });
 

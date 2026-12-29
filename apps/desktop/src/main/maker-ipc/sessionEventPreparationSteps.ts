@@ -27,7 +27,7 @@ export function defaultDecisionForPending(
 }
 
 export function localizeRuntimeRecoveryEvent(event: AgentEvent, t: (key: string) => string): AgentEvent {
-  if (event.source === 'codex' && (event.type === 'error' || event.type === 'text' && event.standaloneText)) {
+  if ((event.source === 'codex' || event.source === 'claude-code') && (event.type === 'error' || event.type === 'text' && event.standaloneText)) {
     const data = event.data as Record<string, unknown> | null;
     const text = data?.code === 'CINDY_EXPECTED_HELPER_UNAVAILABLE'
       ? t('chat.errorBanner.codexHelperUnavailable')
