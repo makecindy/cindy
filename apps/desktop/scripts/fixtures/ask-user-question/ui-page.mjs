@@ -73,6 +73,16 @@ export default {
       if (ui.case === 'copy-multi') {
         const checkbox = page.getByRole('checkbox', { name: /发送/ });
         assert.equal(await checkbox.isChecked(), false);
+        const box = await checkbox.boundingBox();
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 1, y);
+        await page.mouse.up();
+        assert.equal(await checkbox.isChecked(), true);
+        await checkbox.click();
+        assert.equal(await checkbox.isChecked(), false);
         await description.click();
         assert.equal(await checkbox.isChecked(), true);
         await checkbox.press('Space');

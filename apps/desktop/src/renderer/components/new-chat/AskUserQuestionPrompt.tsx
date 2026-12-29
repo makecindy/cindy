@@ -335,7 +335,9 @@ function AskUserQuestionForm({
   const optionPress = useRef<{ x: number; y: number } | null>(null);
   const optionSelectionHandlers = {
     onMouseDown(event: React.MouseEvent<HTMLElement>) {
-      optionPress.current = { x: event.clientX, y: event.clientY };
+      optionPress.current = event.target instanceof HTMLInputElement
+        ? null
+        : { x: event.clientX, y: event.clientY };
     },
     onClickCapture(event: React.MouseEvent<HTMLElement>) {
       const start = optionPress.current;

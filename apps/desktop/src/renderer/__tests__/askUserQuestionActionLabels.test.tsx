@@ -81,8 +81,12 @@ describe('AskUserQuestionPrompt action labels', () => {
     if (multiSelect) {
       const checkbox = view.getByRole('checkbox', { name: /Blue/ }) as HTMLInputElement;
       expect(checkbox.checked).toBe(false);
-      fireEvent.click(checkbox, { detail: 0 });
+      fireEvent.mouseDown(checkbox, { clientX: 10 });
+      fireEvent.mouseUp(checkbox, { clientX: 11 });
+      fireEvent.click(checkbox, { detail: 1, clientX: 11 });
       expect(checkbox.checked).toBe(true);
+      fireEvent.click(checkbox, { detail: 0 });
+      expect(checkbox.checked).toBe(false);
     } else {
       fireEvent.click(view.getByRole('button', { name: /Blue/ }), { detail: 0 });
       expect(onAnswer).toHaveBeenCalledWith('copy', { 'Which?': 'Blue' });
