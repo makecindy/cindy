@@ -4510,7 +4510,41 @@
       "timeRange7d": "Últimos 7 dias",
       "timeRange30d": "Últimos 30 dias",
       "quickSelect7d": "Selecionar últimos 7 dias ({{count}})",
-      "quickSelectExistingDir": "Apenas pastas existentes"
+      "quickSelectExistingDir": "Apenas pastas existentes",
+      "original": {
+        "title": "Abrir conversas originais",
+        "description": "Conversas que seus mecanismos de plugin guardam por conta própria. Elas só são lidas quando você expande um mecanismo. Diferente da importação, continuar no Cindy grava na conversa original.",
+        "refresh": "Atualizar lista",
+        "loading": "Lendo conversas…",
+        "empty": "Nenhuma conversa para mostrar",
+        "notListable": "Este mecanismo não oferece uma lista de conversas.",
+        "cannotContinue": "Este mecanismo apenas lista as conversas e não permite continuá-las, por isso elas não podem ser abertas no Cindy.",
+        "truncated": "A lista está incompleta. Só aparecem as conversas lidas até agora.",
+        "copied": "Cópia já importada",
+        "open": "Abrir original",
+        "openTask": "Abrir tarefa",
+        "more": "Mostrar mais",
+        "confirm": {
+          "title": "Abrir a conversa original?",
+          "body": "Continuar no Cindy grava na conversa original em {{engine}}. Se ela estiver em execução em outro lugar, espere terminar."
+        },
+        "issue": {
+          "engine-unavailable": "Este mecanismo não está disponível agora. Verifique em Configurações → Provedores e tente novamente.",
+          "signed-out": "Este mecanismo precisa que você entre novamente. Entre e tente de novo.",
+          "timeout": "O mecanismo não respondeu a tempo. Tente novamente.",
+          "not-listed": "Esta conversa não está mais na lista. Atualize a lista.",
+          "missing-dir": "A pasta original não existe mais, por isso esta conversa não pode ser aberta.",
+          "directory-unconfirmed": "Não foi possível confirmar se a pasta original existe. Tente novamente.",
+          "cannot-continue": "Este mecanismo não permite continuar suas conversas.",
+          "other-account": "Ela já pertence a outra conta deste mecanismo e não pode ser aberta com a conta padrão.",
+          "failed": "Não foi possível conectar à conversa original. Ela não foi alterada. Tente novamente."
+        },
+        "marker": {
+          "from": "Conversa original em {{source}} · {{date}}",
+          "shown": "Tudo acima vem da conversa original. As novas mensagens são gravadas nela.",
+          "unavailable": "Conectado à conversa original, mas {{source}} não forneceu o histórico, por isso as mensagens anteriores não aparecem aqui. As novas mensagens são gravadas nela."
+        }
+      }
     },
     "connections": {
       "codex": {
@@ -25309,6 +25343,7 @@
       "multiPrompt_one": "Investigue esta automação bloqueada, descubra a causa raiz e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automação, uso de assinatura, provedores e logs para verificar o estado atual e alternativas saudáveis. Apresente um diagnóstico claro e opções curtas para eu confirmar em uma etapa antes de alterar configurações, trocar o modelo ou executar novamente.",
       "multiPrompt_other": "Investigue estas {{count}} automações bloqueadas, resuma as causas comuns e individuais e identifique soluções disponíveis:\n\n{{details}}\n\nUse primeiro as ferramentas de automação, uso de assinatura, provedores e logs para verificar o estado atual e alternativas saudáveis. Apresente um diagnóstico claro e opções curtas para eu confirmar em uma etapa antes de alterar configurações, trocar o modelo ou executá-las novamente."
     },
+    "permissionAutoPaused": "A tarefa foi pausada automaticamente após {{runs}} execuções seguidas sem aprovação da ferramenta{{tools}}. Ative “Revisão automática” ou autorize a ferramenta e retome a tarefa.",
     "groupRunPending": "Execução concluída. O envio ao grupo aguarda confirmação. Abra a automação no computador que a executou.",
     "groupRunHistory": "Um resultado ficou no histórico aguardando a confirmação de envio ao grupo. A confirmação vale para as próximas execuções.",
     "groupConfirmOnDevice": "Abra esta automação em {{device}} para conferir o grupo e o remetente.",
@@ -30202,6 +30237,7 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar. Um encerramento forçado ou uma queda de energia também pode ser a causa.",
+    "windowsHangHint": "Se o Visualizador de Eventos do Windows mostrar um evento AppHang do Cindy no horário do encerramento, o aplicativo havia parado de responder.",
     "windowProcessKilled": {
       "title": "O processo de janela do Cindy foi encerrado externamente",
       "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."

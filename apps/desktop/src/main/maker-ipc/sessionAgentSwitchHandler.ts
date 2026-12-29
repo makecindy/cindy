@@ -16,7 +16,7 @@ import {
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
 import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
-import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { modelGroupCandidateAccountId, modelGroupCandidateKey } from '../../shared/modelGroups.js';
 import { ORIGINAL_SUBSCRIPTION_REQUIRED_MESSAGE, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
@@ -41,7 +41,7 @@ import {
   type HandoffSourceMessage,
 } from './agentHandoff.js';
 import {
-  cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
+  bindModelGroupSession, cancelPendingModelGroupAlignment, linkModelGroupManualChoice, matchingModelGroupBinding, readModelGroupSessionBinding,
   targetMatchesPickedKey, unbindModelGroupSession, type PendingModelGroupTarget,
 } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -2172,11 +2172,24 @@ export async function performSessionAgentSwitch(
         });
       }
     }
+    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     if (!params.configStaged && !params.providerGroupRelocation && !params.scheduledModelSwitch && !params.preserveModelGroupBinding) {
       unbindModelGroupSession(sessionId);
+    } else if (params.providerGroupRelocation && committedProviderId) {
+      const existingBinding = readModelGroupSessionBinding(sessionId, { repair: false });
+      if (existingBinding) {
+        bindModelGroupSession(
+          sessionId,
+          existingBinding.selection,
+          modelGroupCandidateKey({
+            agentKind: toDbKind,
+            model,
+            providerId: committedProviderId,
+            agentDeviceId: targetAgentDeviceId ?? undefined,
+          }),
+        );
+      }
     }
-
-    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     recordSessionRuntimeRouteChange(
       sessionId,
       {

@@ -2243,6 +2243,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'local-db:session-import:scan': return raw => sessions().scan(req, z.object({ force: z.boolean().optional() }).nullish().parse(raw)?.force);
         case 'local-db:session-import:cancel': return raw => sessions().cancel(req, z.object({ requestId: z.string() }).parse(raw).requestId);
         case 'local-db:session-import:start': return raw => sessions().start(req, z.object({ keys: z.array(z.string()) }).parse(raw).keys);
+        case 'local-db:session-import:list-original': return raw =>
+          sessions().listOriginal(req, z.object({ providerId: z.string(), cwd: z.string().optional() }).parse(raw));
+        case 'local-db:session-import:open-original': return raw =>
+          sessions().openOriginal(req, z.object({ providerId: z.string(), id: z.string() }).parse(raw));
         case 'local-db:session-import:relocate': return raw => {
           const { sessionId, workingDir } = z.object({ sessionId: z.string(), workingDir: z.string() }).parse(raw);
           return sessions().relocate(req, sessionId, workingDir);

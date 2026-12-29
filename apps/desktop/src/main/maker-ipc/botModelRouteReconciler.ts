@@ -21,6 +21,7 @@ interface RuntimeRoute {
 interface BotModelGroupPick {
   route: RuntimeRoute;
   commit(): void;
+  bind?(sessionId: string): void;
   reportSwitch?(sessionId: string, from: RuntimeRoute): Promise<void>;
 }
 
@@ -368,6 +369,7 @@ export function createBotModelRouteReconciler(deps: {
         }
         if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
         if ((revisions.get(sessionId) ?? 0) !== revision) continue;
+        modelGroupPick?.bind?.(sessionId);
         modelGroupPick?.commit();
         configured.set(sessionId, { key: persistKey });
         await saveAppliedRoute(sessionId, persistKey);
@@ -422,6 +424,7 @@ export function createBotModelRouteReconciler(deps: {
           }
           const updated = await clearOverride();
           assertCurrent();
+          modelGroupPick?.bind?.(sessionId);
           modelGroupPick?.commit();
           const key = configuredKey(state);
           configured.set(sessionId, { key });
@@ -503,6 +506,7 @@ export function createBotModelRouteReconciler(deps: {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before recovery cleanup');
       }
       assertCurrent();
+      modelGroupPick?.bind?.(sessionId);
       modelGroupPick?.commit();
       configured.set(sessionId, { key });
       return true;

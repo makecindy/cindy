@@ -474,6 +474,35 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
     expect(buildPermissionAllowAlwaysDecision(request)).toEqual({ kind: 'permission', behavior: 'allow' });
   });
 
+  it('forwards opaque acpSessionApproval suggestion in IM and Hook when ACP declares session scope', () => {
+    const request: PermissionRequest = {
+      ...PERMISSION_RICH,
+      requestId: 'acp-permission-session',
+      suggestions: [{ type: 'acpSessionApproval', destination: SESSION_PERMISSION_DESTINATION }],
+      metadata: {
+        permissionScope: 'session',
+        acpToolKind: 'execute',
+        acpOptions: [
+          { name: 'Allow once', kind: 'allow_once' },
+          { name: 'Always allow in session', kind: 'allow_always', scope: 'session' },
+          { name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    };
+    expect(cards.buildPermissionCard(request).buttons.map((button) => button.id))
+      .toEqual(['permission:allow:once', 'permission:allow:always', 'permission:deny']);
+    const decision = buildPermissionAllowAlwaysDecision(request);
+    expect(decision).toEqual({
+      kind: 'permission',
+      behavior: 'allow',
+      permissionUpdates: [{ type: 'acpSessionApproval', destination: SESSION_PERMISSION_DESTINATION }],
+    });
+    expect(isAlwaysAllowPermissionDecision(decision)).toBe(true);
+    const hook = composeInteractionCard(request);
+    expect(hook?.card.buttons.map((button) => button.id)).toEqual(['perm:allow', 'perm:always', 'perm:deny']);
+    expect(hook?.decisions.get('perm:always')).toEqual(decision);
+  });
+
   it('offers always-allow only for Forge plugin install requests carrying the Forge suggestion', () => {
     const forgeRequest: PermissionRequest = {
       kind: 'permission',
