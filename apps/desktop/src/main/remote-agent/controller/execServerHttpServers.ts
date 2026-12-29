@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
@@ -15,6 +15,7 @@ type HttpServersTask = Pick<StartSessionOptions,
 interface HttpServersInput {
   codexPath: string;
   cwd: string;
+  onLocalProcess?(child: ChildProcess): void;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
@@ -48,6 +49,7 @@ function startExecServer({ codexPath, cwd }: HttpServersInput) {
 
 async function readHttpServers(input: HttpServersInput): Promise<ConfiguredHttpServer[]> {
   const child = startExecServer(input);
+  input.onLocalProcess?.(child);
   return new Promise((resolve, reject) => {
     let stage: ReadStage = 'initialize';
     const send = (message: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(message)}\n`);

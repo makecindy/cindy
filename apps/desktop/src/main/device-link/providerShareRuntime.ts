@@ -90,7 +90,9 @@ import {
 } from './providerShareOwnerWriteCore.js';
 import { executeProviderShareFastPolicyCommand, parseProviderShareFastPolicyCommand, type ProviderShareFastPolicyPorts } from './providerShareFastPolicyCore.js';
 import { createProviderShareInsightsReader } from './providerShareInsights.js';
-import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
+import { createDesktopShareQuotaReader, readProviderShareQuotaAccounts, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
+import { providerGroupReshare } from '../provider-group/reshareRuntime.js';
+import { reshareKeyFor } from '../remote-agent/host/groupRelay.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
@@ -126,6 +128,7 @@ import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, prov
 import { configureProviderShareApprovalWindows } from './providerShareApprovalWindows.js';
 import {
   findReceivedShare,
+  parseProviderShareAgentDeviceId,
   providerShareAccessEpoch,
   providerShareReceivedChangeSequence,
   getReceivedShares,
@@ -178,6 +181,7 @@ import {
 } from './providerShareHost.js';
 import {
   decideProviderShareReshare,
+  providerShareReshareAllows,
   listProviderShareReshares,
   pruneProviderShareReshares,
   setProviderShareReshareEvents,
@@ -1213,7 +1217,26 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean; le
     shares: getProviderShareHostSnapshot,
     owner: () => ({ displayName: getAuthState().user?.name ?? '', avatarUrl: getAuthState().user?.avatar ?? null }),
     history: usageHistory,
-    quota: readProviderShareQuota,
+    quota: createDesktopShareQuotaReader((agentDeviceId, viewer) => {
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (!shareId) throwIpcError('INVALID_PARAMS', 'Invalid shared provider');
+      const key = reshareKeyFor(viewer.shareId, viewer.memberId);
+      const assertOwner = captureProviderManagementScope();
+      const check = () => {
+        assertOwner();
+        requireRunning();
+        if (!providerGroupReshare.allows(agentDeviceId, key)) {
+          throwIpcError('PERMISSION_DENIED', 'Reshare is not approved');
+        }
+      };
+      check();
+      return guestReads.reshareQuota(shareId, key, check);
+    }),
+    reshareAllows: providerShareReshareAllows,
+    reshareQuota: async providerId => {
+      const accounts = await readProviderShareQuotaAccounts(providerId);
+      return { group: accounts.length > 1, partial: false, accounts };
+    },
     budget: async (providerId, memberId) => {
       return readMemberBudgetStatus(providerId, memberId);
     },
