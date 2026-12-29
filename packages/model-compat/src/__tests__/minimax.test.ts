@@ -1,5 +1,31 @@
 import { expect, it } from 'vitest';
+import { deduplicateResponsesToolDeclarations } from '../cindy/replayed-tool-declarations';
 import { normalizeMiniMaxResponsesRequest } from '../providers/minimax';
+
+it('only removes replay declarations shadowed by the current Responses catalog', () => {
+  const current = { type: 'custom', name: 'exec', description: 'current' };
+  const stale = { ...current, description: 'stale' };
+  const otherType = { type: 'function', name: 'exec' };
+  const otherNamespace = { type: 'namespace', name: 'sandbox', tools: [stale] };
+  const historyOnly = { type: 'function', name: 'prior' };
+  const tools = [current];
+  const inline = { type: 'additional_tools', role: 'developer', tools: [
+    stale, otherType, otherNamespace, { type: 'namespace', name: 'functions', tools: [stale, historyOnly] },
+  ] };
+  const later = { type: 'additional_tools', tools: [historyOnly] };
+  const call = { type: 'custom_tool_call', name: 'exec', call_id: 'one', input: 'old' };
+  const output = { type: 'custom_tool_call_output', call_id: 'one', output: 'result' };
+  const input = [inline, call, output, later];
+  const result = deduplicateResponsesToolDeclarations({ tools, input }, 'request');
+  expect(result).toEqual({ tools, input: [
+    { ...inline, tools: [otherType, otherNamespace, { type: 'namespace', name: 'functions', tools: [historyOnly] }] },
+    call, output, later,
+  ] });
+  expect(result?.tools).toBe(tools);
+  expect(inline.tools[0]).toBe(stale);
+  expect(deduplicateResponsesToolDeclarations(result!, 'request')).toBeNull();
+  expect(deduplicateResponsesToolDeclarations({ input }, 'request')).toBeNull();
+});
 
 it('keeps current MiniMax tool schemas when replaying a Codex incremental catalog', () => {
   const followup = { type: 'function', name: 'followup_task' };
