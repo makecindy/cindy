@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readHostDeviceName } from './platform/machine-status.ts';
+import { hostRuntimeLayout } from './runtime-layout.mjs';
 
 const TEST_TIMEOUT_MS = 120_000;
 
@@ -62,4 +63,12 @@ test('the boot step removes the same keys as Desktop and keeps the import source
   assert.deepEqual(JSON.parse(out), {
     key: null, baseUrl: null, configDir: null, importDir: '/fixture/claude-home', unrelated: 'kept',
   });
+});
+
+test('hostRuntimeLayout caches the source desktop version across repeated calls', t => {
+  const first = hostRuntimeLayout();
+  const readFile = t.mock.method(fs, 'readFileSync');
+  const second = hostRuntimeLayout();
+  assert.equal(second.version, first.version);
+  assert.equal(readFile.mock.callCount(), 0);
 });

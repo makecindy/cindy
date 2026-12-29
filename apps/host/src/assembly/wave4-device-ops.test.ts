@@ -73,7 +73,7 @@ import { snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fi
 import { createSetupTransferSource, requestSetupTransfer } from '../../../desktop/src/main/setup-migration/transfer.js';
 import { pack as packSkillZip } from '../../../desktop/src/main/skillhub/zipPacker.js';
 import {
-  createOverrideSettingsFile, portableOverrideSettings, setPreserveUnreadableSettingsFilesByDefault, type PortableOverrideSettings,
+  createOverrideSettingsFile, isPreservingUnreadableSettingsFilesByDefault, portableOverrideSettings, type PortableOverrideSettings,
 } from '../../../desktop/src/main/maker-host/override-settings-file.js';
 import { providerOrderPortableSettings } from '../../../desktop/src/main/maker-host/provider-order-store.js';
 import { goalPortableSettings } from '../../../desktop/src/main/maker-host/goal-settings-store.js';
@@ -873,6 +873,16 @@ test('setup guide compare and swap preserves a dismissal made in another documen
   assert.equal((await f.a.invoke(guide) as { show: boolean }).show, false);
   assert.equal((await read(f.migration)).suggestionDismissed, true);
   assert.equal((await f.a.invoke(guide, { recheck: true }) as { show: boolean }).show, true);
+});
+
+test('setup pending probe respects dismissal in another window during discovery', async t => {
+  const f = await setupWindows(t);
+  await fs.writeFile(f.migration, JSON.stringify({ lastRun: null, suggestionDismissed: true, pendingMigrationOffer: true }));
+  f.session.onRead = async () => { await ok(f.b.api.invoke(dismiss, { kind: 'pending-offer' })); };
+  const answer = await f.a.invoke(guide, { pendingOnly: true });
+  assert.deepEqual(f.session.actions, ['caps', 'snapshot']);
+  assert.ok(!(await read(f.migration)).pendingMigrationOffer);
+  assert.deepEqual(answer, { show: false, migration: false, legacyMigrated: false });
 });
 
 test('setup negotiated native proxy returns the original plan without exposing the snapshot or transport ticket', async t => {
@@ -2785,8 +2795,7 @@ test('setup apply reports a lone handed setting whose Host group is missing as s
 });
 
 test('setup preview keeps a memory settings file that became unreadable after a valid read', async t => {
-  setPreserveUnreadableSettingsFilesByDefault(true);
-  t.after(() => setPreserveUnreadableSettingsFilesByDefault(false));
+  assert.equal(isPreservingUnreadableSettingsFilesByDefault(), false);
   const f = await hostExecution(t);
   const file = path.join(f.account, 'memory-settings.json');
   await fs.writeFile(file, JSON.stringify({ claudeCode: false }));
@@ -2795,6 +2804,17 @@ test('setup preview keeps a memory settings file that became unreadable after a 
   await fs.writeFile(file, '{"maker": fal');
   const again = await f.a.plan();
   assert.deepEqual(again.settings.map(item => item.key), ['settings:memory']);
+  assert.equal(await fs.readFile(file, 'utf8'), '{"maker": fal');
+});
+
+test('setup preview keeps an initially unreadable memory settings file under the Desktop default', async t => {
+  assert.equal(isPreservingUnreadableSettingsFilesByDefault(), false);
+  const f = await hostExecution(t);
+  const file = path.join(f.account, 'memory-settings.json');
+  await fs.writeFile(file, '{"maker": fal');
+  f.session.value = snapshot({ settings: [{ id: 'memory', values: { maker: false } }], transfer: 2 });
+  const plan = await f.a.plan();
+  assert.deepEqual(plan.settings.map(item => item.key), ['settings:memory']);
   assert.equal(await fs.readFile(file, 'utf8'), '{"maker": fal');
 });
 

@@ -4,7 +4,7 @@ import { createDingTalkTurnPermissionPolicy } from '../permissionPolicy';
 
 describe('dingtalk turn permission policy', () => {
   it('forces confirmation for destructive and opaque writes', () => {
-    const policy = createDingTalkTurnPermissionPolicy('message-1');
+    const policy = createDingTalkTurnPermissionPolicy('message-1')!;
     expect(policy.origin).toEqual({
       kind: 'im',
       channel: 'dingtalk',
@@ -31,8 +31,8 @@ describe('dingtalk turn permission policy', () => {
 });
 
 
-it('keeps trusted requester authority separate from message text', () => {
-  expect(createDingTalkTurnPermissionPolicy('message', true).autoReviewContext).toEqual({ requesterAuthority: 'owner', source: 'group' });
-  expect(createDingTalkTurnPermissionPolicy('message', false).autoReviewContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
-  expect(createDingTalkTurnPermissionPolicy('message').autoReviewContext?.requesterAuthority).toBe('unknown');
+it('returns no turn policy for owner self-zone turns and keeps guest/unknown authority', () => {
+  expect(createDingTalkTurnPermissionPolicy('message', true)).toBeUndefined();
+  expect(createDingTalkTurnPermissionPolicy('message', false)?.autoReviewContext).toEqual({ requesterAuthority: 'guest', source: 'group' });
+  expect(createDingTalkTurnPermissionPolicy('message')?.autoReviewContext?.requesterAuthority).toBe('unknown');
 });

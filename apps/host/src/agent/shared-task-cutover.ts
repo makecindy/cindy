@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { parseAgentNetSharingInvitation } from '@cindy/agent-net';
-import { parseSharedTaskInvitation, SHARED_TASK_CAPABILITY } from '@cindy/device-link';
+import { parseSharedTaskInvitation, parseSharedTaskSnapshot, SHARED_TASK_CAPABILITY, type SharedTaskSnapshot } from '@cindy/device-link';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { SharedTaskClientHandoff } from '../../../desktop/src/main/device-link/sharedTaskClientHandoff.js';
 import { createSharedTaskJournal } from '../../../desktop/src/main/localDb/sharedTasks.js';
@@ -107,11 +107,24 @@ export async function cutoverSharedTasks(input: SharingTransfer) {
     checkStructure();
     const rows = await createSharedTaskJournal(db).latest();
     retained();
+    const closures = await db.query<{ task: string; session: string; snapshot: string | null }>(`
+      SELECT p.shared_task_id AS task, p.session_id AS session, (SELECT a.snapshot FROM shared_task_events a WHERE a.shared_task_id=p.shared_task_id
+        AND a.session_id=p.session_id AND a.snapshot IS NOT NULL ORDER BY a.id DESC LIMIT 1) AS snapshot
+      FROM shared_task_events p WHERE p.kind='local-close' AND p.revision=0 AND p.terminal=0`);
+    retained();
+    const prior = new Map<string, SharedTaskSnapshot>();
+    for (const closure of closures) {
+      const snapshot = closure.snapshot && parseSharedTaskSnapshot(JSON.parse(closure.snapshot));
+      if (!snapshot || snapshot.ownerAccountId !== owner || snapshot.hostDeviceId !== deviceId)
+        throw new Error('SharedTask journal cannot be transferred');
+      prior.set(closure.task + '\0' + closure.session, snapshot);
+    }
     const { routeFor } = createHostSharedTaskApi(profile, owner, deviceId, r.credentials, network, retained);
     for (const row of rows) {
       if (row.terminal) continue;
+      const snapshot = row.snapshot ?? prior.get(row.sharedTaskId + '\0' + row.sessionId);
       const route = routeFor(row.sharedTaskId);
-      if (!row.snapshot || row.snapshot.ownerAccountId !== owner || row.snapshot.hostDeviceId !== deviceId ||
+      if (!snapshot || snapshot.ownerAccountId !== owner || snapshot.hostDeviceId !== deviceId ||
           (route ? route.retired || route.guest || route.hostDeviceId !== deviceId : !network.allowLegacy()))
         throw new Error('SharedTask journal cannot be transferred');
     }

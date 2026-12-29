@@ -2112,6 +2112,124 @@ describe("WecomIM routing and ownership", () => {
     await im.dispose();
   });
 
+  it.each([
+    { name: "one message", full: "echo **a** " + "x".repeat(1000), kinds: ["markdown", "template_card"] },
+    { name: "a file", full: "```\n" + "**a**\n".repeat(200) + "```", kinds: ["markdown", "file", "template_card"] },
+  ])("企业微信授权卡片原样显示命令: sends the complete command as $name before the card", async ({ full, kinds }) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const sent: string[] = [];
+    client.sendMessage.mockImplementation(async (...args: unknown[]) => {
+      sent.push((args[1] as { msgtype: string }).msgtype);
+      return {};
+    });
+    client.sendMediaMessage.mockImplementation(async (...args: unknown[]) => {
+      expect(args[0]).toBe("owner-1");
+      sent.push(args[1] as string);
+      return {};
+    });
+    const text = full.slice(0, 800) + "…";
+    const body = "Params\n```\n" + text + "\n```";
+    const spec = {
+      title: "Approve", body, buttons: [{ id: "allow", label: "Allow" }], verbatim: { text, full },
+    };
+    const { messageId } = await im.sendInteractiveCard(encodeWecomGroupLane("group-1"), spec, { deliverToOwnerDm: true });
+    expect(sent).toEqual(kinds);
+    if (kinds.includes("file")) {
+      expect(client.uploadMedia.mock.calls[0]?.[0].toString("utf8")).toBe(full);
+    } else {
+      expect(client.sendMessage).toHaveBeenNthCalledWith(1, "owner-1", {
+        msgtype: "markdown", markdown: { content: `[${messageId.slice(-4).toUpperCase()}]\nParams\n\`\`\`\n${full}\n\`\`\`` },
+      });
+    }
+    expect(messageId).toBeTruthy();
+    await im.dispose();
+  });
+
+  it.each([
+    { name: "messages", head: "x".repeat(1000) },
+    { name: "files", head: "```" + "x".repeat(1000) },
+  ])("企业微信授权卡片原样显示命令: gives interleaved $name and their cards the same reference", async ({ head }) => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const markdowns: string[] = [];
+    const titles: string[] = [];
+    client.sendMessage.mockImplementation(async (...args: unknown[]) => {
+      const message = args[1] as { markdown?: { content: string }; template_card?: { main_title: { title: string } } };
+      if (message.template_card) titles.push(message.template_card.main_title.title);
+      if (message.markdown && markdowns.push(message.markdown.content) === 1) await held;
+      return {};
+    });
+    const send = (name: string) => im.sendInteractiveCard(encodeWecomGroupLane("group-1"), {
+      title: name, body: "Params\n```\n" + head.slice(0, 800) + "…\n```",
+      buttons: [{ id: "allow", label: "Allow" }], verbatim: { text: head.slice(0, 800) + "…", full: head + name },
+    }, { deliverToOwnerDm: true });
+    const first = send("A");
+    await send("B");
+    release();
+    await first;
+    expect(titles.map((title) => title.slice(-1))).toEqual(["B", "A"]);
+    for (const title of titles) {
+      const reference = /^\[([0-9A-F]{4})\] /.exec(title)![1];
+      const file = client.uploadMedia.mock.calls.find(([, options]) => options.filename === `cindy-approval-${reference}.txt`);
+      const markdown = markdowns.find((text) => text.startsWith(`[${reference}]\n`));
+      expect(file?.[0].toString("utf8") ?? markdown).toContain(`x${title.slice(-1)}`);
+    }
+    await im.dispose();
+  });
+
+  it("企业微信授权卡片原样显示命令: withholds the card when the complete command cannot be sent", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    client.uploadMedia.mockRejectedValueOnce(new Error("upload failed"));
+    const full = "```" + "x".repeat(1000);
+    const spec = {
+      title: "Approve", body: "```\n" + full + "\n```", buttons: [{ id: "allow", label: "Allow" }],
+      verbatim: { text: full, full },
+    };
+    await expect(im.sendInteractiveCard("owner-1", spec)).rejects.toThrow("upload failed");
+    expect(client.sendMessage).not.toHaveBeenCalled();
+    await im.dispose();
+  });
+
+  it("企业微信授权卡片原样显示命令: keeps the command unchanged after the decision", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const handled = new Promise<void>((resolve) => { im.onCardAction(() => resolve()); });
+    const text = "cat <<E\n```\n**a**\nE";
+    const body = "Params\n```\n" + text + "\n```";
+    const { messageId } = await im.sendInteractiveCard("owner-1", {
+      title: "Approve", body, buttons: [{ id: "allow", label: "Allow" }], verbatim: { text, full: text },
+    });
+    client.emit("event.template_card_event", {
+      headers: { req_id: "allow" },
+      body: {
+        msgid: "allow", from: { userid: "owner-1" }, chattype: "single",
+        event: { task_id: messageId, event_key: "btn:0" },
+      },
+    });
+    await handled;
+    await im.updateInteractiveCard(messageId, { title: "Approve", body: body + "\n\n**Allowed**", buttons: [] });
+    expect(client.updateTemplateCard).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      sub_title_text: "Params\n" + text + "\n\nAllowed",
+    }));
+    await im.dispose();
+  });
+
   it("handles interactive template cards, pagination, actor authorization, and in-place updates", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner-1");

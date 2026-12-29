@@ -206,10 +206,12 @@ function FileOutputRow({
   );
 }
 
-function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
+function BotGlanceScopedSettings({ bot, online, page, channelTasks, onSelectTask, onOpenSettings }: {
   bot: BotChatIdentity & { deviceId: string };
   online: boolean;
   page: 'channels' | 'memory';
+  channelTasks?: readonly BotWorkspaceTaskItem[];
+  onSelectTask?: (taskId: string, deviceId: string | null) => void;
   onOpenSettings: () => void;
 }) {
   const { t } = useTranslation();
@@ -249,8 +251,19 @@ function BotGlanceScopedSettings({ bot, online, page, onOpenSettings }: {
     </p>;
   }
   if (!result) return <Spinner size={18} aria-label={t('ccAgent.common.loading')} />;
-  const Settings = page === 'memory' ? BotPanelMemoryTab : BotPanelChannelsTab;
-  return <Settings target={result} botId={botId} botName={bot.name} onOpenSettings={onOpenSettings} />;
+  if (page === 'memory') {
+    return <BotPanelMemoryTab target={result} botId={botId} botName={bot.name} onOpenSettings={onOpenSettings} />;
+  }
+  return (
+    <BotPanelChannelsTab
+      target={result}
+      botId={botId}
+      botName={bot.name}
+      channelTasks={channelTasks}
+      onSelectTask={onSelectTask}
+      onOpenSettings={onOpenSettings}
+    />
+  );
 }
 
 function BotGlanceTabBodyInner({
@@ -546,6 +559,8 @@ function BotGlanceTabBodyInner({
             bot={{ ...liveBot, deviceId: liveBot.deviceId }}
             online={remoteBots.some((bot) => bot.deviceId === liveBot.deviceId && bot.id === liveBot.id && bot.online)}
             page="channels"
+            channelTasks={data.channelTasks}
+            onSelectTask={selectTask}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : (
@@ -554,6 +569,8 @@ function BotGlanceTabBodyInner({
             botId={liveBot.id}
             botName={liveBot.name}
             canonicalSessionId={matchedLocalProfile?.canonicalSessionId ?? null}
+            channelTasks={data.channelTasks}
+            onSelectTask={selectTask}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : null}
@@ -614,6 +631,8 @@ function BotGlanceTabBodyInner({
           ? t('bots.glance.doneCount', { count: data.archivedCount })
           : t('bots.workspace.summaryIdle');
 
+  const idleChannelTasks = data.channelTasks.filter((item) => item.bucket === null);
+
   const glanceTaskSections: Array<{
     id: string;
     label: string;
@@ -623,8 +642,8 @@ function BotGlanceTabBodyInner({
     ...(activeTasks.length > 0
       ? [{ id: 'active', label: t('bots.glance.recentTasks'), hint: t('bots.glance.activeTasksHint'), items: activeTasks }]
       : []),
-    ...(data.silentTasks.length > 0
-      ? [{ id: 'silent', label: t('bots.glance.silentTasks'), items: data.silentTasks }]
+    ...(idleChannelTasks.length > 0
+      ? [{ id: 'channels', label: t('bots.glance.channelSessions'), items: idleChannelTasks }]
       : []),
     ...(data.snoozed.length > 0
       ? [{ id: 'snoozed', label: t('ccAgent.sidebar.inbox.snoozed'), items: data.snoozed }]

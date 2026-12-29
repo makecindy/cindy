@@ -8,7 +8,8 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 
 import { gitExec } from './gitExec';
-import { boundedNetworkGitOpts, NET_TOTAL_BUDGET_MS } from './freshBase';
+import { fetchRemoteBranchDetailed, NET_TOTAL_BUDGET_MS } from './freshBase';
+import type { WorktreeBaseStaleInfo } from '../../shared/worktreeBaseRefresh.js';
 import { isWorktreeDirty } from './dirty';
 import { copyClaudeSiviDirs } from './WorktreeManager';
 import * as WorktreeManager from './WorktreeManager';
@@ -74,7 +75,7 @@ export async function acquireWorktree(
         return await withWorktreeResourceLock(entry.meta.path, () => withLegacyWorktreeRuntimeGuard(async (legacyGuardHeld) => {
           const refs = await loadLiveSessionPathKeys({ contextPath: entry.meta.path });
           if (hasKeepSentinel(entry.meta.path) || hasLiveSessionReference(entry.meta, refs)) throw new Error('pooled worktree is in use');
-          await resetWorktree(
+          const poolFetchStale = await resetWorktree(
             entry.meta.path,
             entry.meta.baseRepo,
             req.sourceBranch,
@@ -89,14 +90,30 @@ export async function acquireWorktree(
             () => { checkedOutNewBranch = true; },
           );
 
+          const rawBaseStale = req.baseStale ?? poolFetchStale ?? undefined;
+          let resolvedBaseStale = rawBaseStale;
+          if (rawBaseStale && !rawBaseStale.baseCommit) {
+            let headCommit: string | undefined;
+            try {
+              const out = await gitExec(['rev-parse', '--verify', 'HEAD^{commit}'], entry.meta.path);
+              headCommit = out?.stdout?.trim() || undefined;
+            } catch {
+              headCommit = undefined;
+            }
+            if (headCommit) {
+              resolvedBaseStale = { ...rawBaseStale, baseCommit: headCommit };
+            }
+          }
+          const { baseStale: _prevBaseStale, ...baseEntry } = entry.meta;
           const meta: WorktreeMeta = {
-            ...entry.meta,
+            ...baseEntry,
             sessionId: req.sessionId,
             name: resolvedName,
             branch: branchName,
             sourceBranch: req.sourceBranch,
             createdAt: new Date().toISOString(),
             generation: randomUUID(),
+            ...(resolvedBaseStale ? { baseStale: resolvedBaseStale } : {}),
           };
           await store.replace(entry.meta.sessionId, req.sessionId, meta, entry.meta);
 
@@ -167,24 +184,23 @@ async function resetWorktree(
   opts?: { sourceFetchAlreadyAttempted?: boolean },
   beforeReset?: () => Promise<void>,
   onBranchCreated?: () => void,
-): Promise<void> {
+): Promise<WorktreeBaseStaleInfo | null> {
   if (await isWorktreeDirty(worktreePath)) {
     throw new Error(`[WorktreePool] BUG: attempted to reset dirty worktree at ${worktreePath}`);
   }
 
+  let fetchStale: WorktreeBaseStaleInfo | null = null;
   const remoteBranch = /^(?:refs\/remotes\/)?origin\/(.+)$/.exec(sourceBranch)?.[1];
   if (!opts?.sourceFetchAlreadyAttempted && remoteBranch !== undefined) {
-    try {
-      await gitExec(
-        ['fetch', 'origin', remoteBranch],
-        baseRepo,
-        boundedNetworkGitOpts(NET_TOTAL_BUDGET_MS),
-      );
-    } catch (err) {
-      log.warn(
-        `[WorktreePool] git fetch failed (non-fatal, using stale ref):`,
-        err instanceof Error ? err.message : String(err),
-      );
+    const fetchResult = await fetchRemoteBranchDetailed(
+      baseRepo,
+      'origin',
+      remoteBranch,
+      NET_TOTAL_BUDGET_MS,
+      `refs/remotes/origin/${remoteBranch}`,
+    );
+    if (fetchResult.outcome !== 'fetched') {
+      fetchStale = fetchResult.staleBase;
     }
   }
 
@@ -207,6 +223,7 @@ async function resetWorktree(
       err instanceof Error ? err.message : String(err),
     );
   }
+  return fetchStale;
 }
 
 export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'preserved' | false> {

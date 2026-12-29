@@ -560,6 +560,16 @@ describe('readTaskInboxViewFromDb teammate ownership and archived view', () => {
     expect(byId.has('remote-worker-active')).toBe(false);
     expect(globalAll.counts.archived).toBe(1);
 
+    insertSession.run('older', 'Renamed', 'archived', 'desktop', 'project', '/repo/app', '/repo/app', H1, H2, H2, H2, NOW, null);
+    const archivedView = (filters: { activeWithinMinutes?: number; idleAtLeastMinutes?: number } = {}) =>
+      readTaskInboxViewFromDb(db, { view: 'archived', ...filters }, {
+        now: () => NOW,
+        createActivityReader: () => async id => idleActivity(id),
+      });
+    expect.soft((await archivedView()).tasks.map(task => task.id)).toEqual(['archived-1', 'older']);
+    expect.soft((await archivedView({ activeWithinMinutes: 5 })).tasks.map(task => task.id)).toEqual(['archived-1']);
+    expect.soft((await archivedView({ idleAtLeastMinutes: 60 })).tasks.map(task => task.id)).toEqual(['older']);
+
     const remoteView = (filters: { teammateId?: string; originSessionId?: string } = {}) =>
       readTaskInboxViewFromDb(db, { view: 'all', remoteVisibleOnly: true, ...filters }, {
         now: () => NOW,

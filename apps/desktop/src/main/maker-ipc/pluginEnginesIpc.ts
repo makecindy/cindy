@@ -3,6 +3,8 @@ import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ACP_PERMISSION_MODES, supportsAcpAutoReview } from '@cindy/maker-core';
+import { convergeFastMode, normalizeModelSpeeds, type FastMode } from '@cindy/maker-shared/agent-capabilities';
+import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
 import {
   isAntigravityEngine,
   pluginEngineDefaultProviderName,
@@ -35,6 +37,7 @@ import {
   type PluginEnginePrefsInput,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -61,13 +64,37 @@ function engineModels(
   allowStaleModels = false,
 ): PluginEngineView['models'] {
   if (harness.models?.length) {
-    return publishedModelsWithDiscoveredEfforts(harness, key, harness.models, allowStaleModels).map((model) => ({
+    const accounts = Boolean(harness.accounts?.methods.length && accountProvidersAccess);
+    const incomplete = harness.models.some((model) => !model.efforts?.length || !model.speeds?.length);
+    const discovered = accounts || incomplete
+      ? discoveredModelsFor(harness, key, allowStaleModels)
+      : [];
+    const published = publishedModelsWithDiscoveredOptions(harness.models, discovered);
+    const ids = new Set(published.map((model) => model.id));
+    const extra = accounts
+      ? discovered.flatMap((model) => {
+        if (ids.has(model.id)) return [];
+        ids.add(model.id);
+        const defaultEffort = validDefaultEffort(model.efforts, model.defaultEffort);
+        return [{
+          id: model.id,
+          name: model.displayName,
+          ...(model.description ? { description: model.description } : {}),
+          ...(model.group ? { group: model.group } : {}),
+          ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+          ...(defaultEffort ? { defaultEffort } : {}),
+          ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
+        }];
+      })
+      : [];
+    return [...published, ...extra].map((model) => ({
       id: model.id,
       displayName: model.name,
       ...(model.description ? { description: model.description } : {}),
       ...(model.group ? { group: model.group } : {}),
       ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+      ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
     }));
   }
   const cached = discoveredModelsFor(harness, key, allowStaleModels);
@@ -78,7 +105,16 @@ function engineModels(
     ...(model.group ? { group: model.group } : {}),
     ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
     ...(validDefaultEffort(model.efforts, model.defaultEffort) ? { defaultEffort: model.defaultEffort } : {}),
+    ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
   }));
+}
+
+export function pluginEngineStartFastMode(providerId: string, modelId: string | undefined, fastMode: FastMode): FastMode {
+  if (pluginEngineHostProviderIdFromProviderId(providerId)) return false;
+  const key = pluginEngineKeyFromProviderId(providerId);
+  const harness = key ? getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, '')) : undefined;
+  const model = harness && engineModels(harness, key!, true).find((item) => item.id === modelId);
+  return model ? convergeFastMode(model.speeds, fastMode) : fastMode;
 }
 
 export function pluginEngineModelsOf(harness: PluginHarness, key = harness.key): PluginEngineView['models'] {
@@ -105,23 +141,22 @@ function validDefaultEffort(
     : undefined;
 }
 
-function publishedModelsWithDiscoveredEfforts(
-  harness: PluginHarness,
-  key: string,
+function publishedModelsWithDiscoveredOptions(
   published: NonNullable<PluginHarness['models']>,
-  allowStaleModels = false,
+  discovered: readonly PluginEngineView['models'][number][],
 ): NonNullable<PluginHarness['models']> {
-  const discovered = published.some((model) => !model.efforts?.length)
-    ? new Map(discoveredModelsFor(harness, key, allowStaleModels).map((model) => [model.id, model]))
-    : null;
+  const discoveredById = new Map(discovered.map((model) => [model.id, model]));
   return published.map((model) => {
-    const source = model.efforts?.length ? model : discovered?.get(model.id);
-    const { efforts: _efforts, defaultEffort: _defaultEffort, ...base } = model;
+    const seen = discoveredById.get(model.id);
+    const source = model.efforts?.length ? model : seen;
+    const speeds = model.speeds?.length ? model.speeds : seen?.speeds;
+    const { efforts: _efforts, defaultEffort: _defaultEffort, speeds: _speeds, ...base } = model;
     const defaultEffort = validDefaultEffort(source?.efforts, source?.defaultEffort);
     return {
       ...base,
       ...(source?.efforts?.length ? { efforts: [...source.efforts] } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
+      ...(normalizeModelSpeeds(speeds) ? { speeds: normalizeModelSpeeds(speeds) } : {}),
     };
   });
 }
@@ -310,7 +345,22 @@ export function listPluginEngineViews(options?: { allowStaleModels?: boolean }):
   ]);
 }
 
-export function refreshPluginEngineModelsForAdmission(providerId: string | null | undefined): Promise<void> | undefined {
+export async function readPluginEngineModelCatalog(providerId: string): Promise<PluginEngineView | undefined> {
+  const views = await listPluginEngineViewsForAdmission({ selection: 'all', providerId });
+  return views.find(view => view.providerId === providerId);
+}
+
+export function refreshPluginEngineModelsForAdmission(
+  providerId: string | null | undefined,
+  model?: string | null,
+): Promise<void> | undefined {
+  return refreshAccountModels(providerId, { model });
+}
+
+function refreshAccountModels(
+  providerId: string | null | undefined,
+  selection: { model?: string | null; requireEfforts?: boolean } | 'full',
+): Promise<void> | undefined {
   const key = pluginEngineKeyFromProviderId(providerId);
   const accounts = accountProvidersAccess;
   if (!key || !accounts || pluginEngineHostProviderIdFromProviderId(providerId)) return;
@@ -318,9 +368,21 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   const harness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
   if (
     !harness?.accounts?.methods.length
-    || (harness.models?.length && harness.models.every(model => model.efforts?.length))
     || harness.availability.state === 'unavailable'
   ) return;
+  if (selection !== 'full' && harness.models?.length) {
+    const id = selection.model?.trim();
+    const requireEfforts = selection.requireEfforts !== false;
+    const declared = id && id !== PLUGIN_ENGINE_DEFAULT_MODEL
+      ? (() => {
+        const model = harness.models.find(item => item.id === id);
+        return Boolean(model && (!requireEfforts || model.efforts?.length));
+      })()
+      : (!requireEfforts || harness.models.every(model => model.efforts?.length));
+    if (declared) return;
+  } else if (selection !== 'full' && selection.requireEfforts === false && selection.model?.trim() === PLUGIN_ENGINE_DEFAULT_MODEL) {
+    return;
+  }
   const owner = getDataOwnerLifetime();
   const pending: Promise<unknown>[] = [];
   accounts.models(pluginEngineProviderId(key), pending);
@@ -332,19 +394,45 @@ export function refreshPluginEngineModelsForAdmission(providerId: string | null 
   });
 }
 
-function refreshListedPluginEngines(engines: readonly PluginEngineView[]): Promise<PluginEngineView[]> | undefined {
+function refreshListedPluginEngines(engines: readonly PluginEngineView[], fullCatalog = false): Promise<PluginEngineView[]> | undefined {
   const pending = engines.filter(engine => engine.accounts && !engine.boundByokModels)
-    .map(engine => refreshPluginEngineModelsForAdmission(engine.providerId))
+    .map(engine => refreshAccountModels(engine.providerId, fullCatalog ? 'full' : {}))
     .filter(Boolean);
   return pending.length ? Promise.all(pending).then(() => listPluginEngineViews()) : undefined;
 }
 
-export async function listPluginEngineViewsForAdmission(providerId?: string | null): Promise<PluginEngineView[]> {
-  if (providerId === undefined) {
+export type PluginModelTarget = { providerId: string | null; model: string; requireEfforts?: boolean };
+
+export async function listPluginEngineViewsForAdmission(
+  target?: string | null | { selection: 'all'; providerId?: string }
+    | { selection: readonly PluginModelTarget[]; includeCatalog?: (view: PluginEngineView) => boolean },
+  model?: string | null,
+): Promise<PluginEngineView[]> {
+  if (target === undefined) {
     const engines = listPluginEngineViews();
     return refreshListedPluginEngines(engines) ?? engines;
   }
-  const refresh = refreshPluginEngineModelsForAdmission(providerId);
+  if (target && typeof target === 'object') {
+    if (target.selection === 'all') {
+      if (target.providerId) {
+        await refreshAccountModels(target.providerId, 'full');
+        return listPluginEngineViews();
+      }
+      const engines = listPluginEngineViews();
+      return refreshListedPluginEngines(engines, true) ?? engines;
+    }
+    const engines = target.includeCatalog ? listPluginEngineViews() : undefined;
+    const catalogs = engines && target.includeCatalog ? engines.filter(target.includeCatalog) : [];
+    const pending = [
+      ...catalogs.map(view => refreshAccountModels(view.providerId, 'full')),
+      ...target.selection.filter(route => !catalogs.some(view => view.providerId === route.providerId))
+        .map(route => refreshAccountModels(route.providerId, route)),
+    ].filter(Boolean);
+    if (!pending.length && engines) return engines;
+    if (pending.length) await Promise.all(pending);
+    return listPluginEngineViews();
+  }
+  const refresh = refreshPluginEngineModelsForAdmission(target, model);
   if (refresh) await refresh;
   return listPluginEngineViews();
 }
@@ -429,7 +517,7 @@ export function pluginEngineDescriptors(
   name: string;
   available: boolean;
   message?: string;
-  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string }>;
+  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string; speeds?: string[] }>;
 }> {
   const standalone = views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
@@ -445,12 +533,31 @@ export function pluginEngineDescriptors(
         id: model.id,
         label: model.displayName,
         ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
+        ...(model.speeds?.length ? { speeds: [...model.speeds] } : {}),
       })),
     ],
   }));
   return hostCatalog
     ? [...standalone, ...hostRoutedEngineDescriptors(views.filter(isPureHostRoutedPluginEngine), hostCatalog)]
     : standalone;
+}
+
+function boundByokRemoteSnapshot(views: readonly PluginEngineView[]): string {
+  return JSON.stringify(views.filter(view => view.boundByokModels !== undefined).map(view => ({
+    key: view.key,
+    name: view.name,
+    availability: view.availability.state,
+    suspended: view.suspended === true,
+    hidden: view.hidden === true,
+    accountProviderOf: view.accountProviderOf ?? null,
+    boundByokModels: view.boundByokModels,
+    byokModelRelay: view.byokModelRelay === true,
+    hostModelRouting: view.hostModelRouting ?? null,
+    disabledModels: view.disabledModels?.map(model => model.id) ?? [],
+    permissionModes: view.permissionModes.map(({ id, displayName }) => ({ id, displayName })),
+    defaultPermissionMode: view.defaultPermissionMode,
+    pluginOwnLogin: !view.accounts?.methods.length,
+  })));
 }
 
 export interface RegisterPluginEnginesIpcOpts {
@@ -467,6 +574,7 @@ export interface RegisterPluginEnginesIpcOpts {
     options: { fallbackToOriginal: boolean; forceRefresh?: boolean },
   ): Promise<unknown>;
   notifyRemoteChanged?(): void;
+  notifyRemoteBoundByokChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
 
@@ -490,9 +598,11 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
   accountProvidersAccess = opts.accountProviders ?? null;
+  const initialViews = listPluginEngineViews();
   let lastWindowPayload = '';
   let lastPayload = '';
-  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
+  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(initialViews, true));
+  let lastBoundByokRemotePayload = boundByokRemoteSnapshot(initialViews);
   opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
@@ -504,7 +614,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       const fresh = forceRefresh || !staleWhileRevalidate;
       const engines = listPluginEngineViews(omitIcons && !fresh ? { allowStaleModels: true } : undefined);
       if (omitIcons && fresh) {
-        const pending = refreshListedPluginEngines(engines);
+        const pending = refreshListedPluginEngines(engines, true);
         if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
       }
       const views = remotePluginEngineViews(engines, true);
@@ -533,7 +643,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     }
     requestPluginHarnessRefresh(Date.now(), targetGhostId);
   });
-  opts.handle(PLUGIN_ENGINES_INVOKE.USAGE, (event, key, task) => {
+  opts.handle(PLUGIN_ENGINES_INVOKE.USAGE, async (event, key, task) => {
     const isRemote = remote();
     if (!isRemote) opts.assertTrusted(event);
     if (typeof key !== 'string') return null;
@@ -565,11 +675,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         });
       }
     }
-    return readPluginHarnessUsage(key, undefined, {
+    let workerFailed = false;
+    const usage = await readPluginHarnessUsage(key, undefined, {
       reportWorkerFailure: isRemote,
       ...(isRemote && !forceRefresh ? { staleWhileRevalidate: true } : {}),
       ...(forceRefresh ? { force: true } : {}),
+      ...(!isRemote ? { onWorkerFailure: () => { workerFailed = true; } } : {}),
     });
+    return !isRemote && workerFailed && usage ? { ...usage, readFailed: true as const } : usage;
   });
   opts.handle(PLUGIN_ENGINES_INVOKE.SET_REMOTE_USE, async (event, input) => {
     if (remote()) throw new Error('Remote use of a plugin engine can only be changed on the computer that has the plugin');
@@ -597,8 +710,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
     }
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
-    if (patch.models?.disabled || patch.modelEffort?.effort) {
-      const refresh = refreshPluginEngineModelsForAdmission(pluginEngineProviderId(key));
+    const currentHarness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
+    const publishedIds = new Set(currentHarness?.models?.map((model) => model.id) ?? []);
+    const needsModelsForDisable = Boolean(patch.models?.disabled)
+      && patch.models!.ids.some((id) => !publishedIds.has(id));
+    const needsModelsForEffort = Boolean(patch.modelEffort?.effort)
+      && !currentHarness?.models?.find((model) => model.id === patch.modelEffort!.id)?.efforts?.length;
+    if (needsModelsForDisable || needsModelsForEffort) {
+      const refresh = refreshAccountModels(pluginEngineProviderId(key), 'full');
       if (refresh) await refresh;
       if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {
         throwIpcError('PERMISSION_DENIED', 'The account changed while editing the plugin engine');
@@ -609,12 +728,19 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       || patch.models?.disabled === true || Boolean(patch.modelEffort?.effort);
     if (sets && !harness) throwIpcError('NOT_FOUND', 'The plugin that provides this engine is disabled or removed');
     if (harness && patch.models?.disabled) {
-      const listed = new Set(engineModels(harness, key).map((model) => model.id));
+      const published = new Set(harness.models?.map((model) => model.id) ?? []);
+      const listed = patch.models.ids.every((id) => published.has(id))
+        ? published
+        : new Set(engineModels(harness, key).map((model) => model.id));
       if (patch.models.ids.some((id) => !listed.has(id))) throwIpcError('INVALID_PARAMS', 'Unknown plugin engine model');
     }
     if (harness && patch.modelEffort?.effort) {
       const { id, effort } = patch.modelEffort;
-      if (!engineModels(harness, key).find(model => model.id === id)?.efforts?.includes(effort)) {
+      const declaration = harness.models?.find((model) => model.id === id);
+      const efforts = declaration?.efforts?.length
+        ? declaration.efforts
+        : engineModels(harness, key).find(model => model.id === id)?.efforts;
+      if (!efforts?.includes(effort)) {
         throwIpcError('INVALID_PARAMS', 'The plugin does not offer this level for the model');
       }
     }
@@ -647,6 +773,18 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       try {
         opts.notifyRemoteChanged?.();
       } catch {
+      }
+    }
+    const boundByokRemotePayload = boundByokRemoteSnapshot(engines);
+    if (boundByokRemotePayload !== lastBoundByokRemotePayload) {
+      lastBoundByokRemotePayload = boundByokRemotePayload;
+      try {
+        opts.notifyRemoteBoundByokChanged?.();
+      } catch (error) {
+        console.warn(
+          '[plugin-engines] failed to notify remote bound BYOK change',
+          redactDiagnosticText(describeErrorChain(error), 1024),
+        );
       }
     }
     for (const listener of [...viewListeners]) {

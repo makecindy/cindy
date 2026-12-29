@@ -9,7 +9,7 @@ import { callbacksFromSessionModule } from '../features/cc-agent/__tests__/loadS
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
-import { resolveVerifiedContextWindow } from '../../shared/sessionContextWindow';
+import { resolveRemoteContextWindow } from '../../shared/sessionContextWindow';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
 const source = ts.createSourceFile('ChatInput.tsx', readFileSync(resolve(__dirname,
@@ -71,7 +71,7 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
     isSessionScopeCurrent: (a: string, b: string) => a === b,
     effectiveSourceIdForModel: (_providers: unknown, id: string) => id,
     resolveProviderModelContextWindow: vi.fn(() => options.target ?? 200000),
-    resolveVerifiedContextWindow,
+    resolveRemoteContextWindow,
     remoteInvocationModels,
     readProviderShareGroupSize,
     normalizeContextWindowBudget,
