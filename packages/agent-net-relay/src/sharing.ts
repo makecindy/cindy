@@ -1,3 +1,4 @@
+import { attachPoolRoutes, poolNetworks, authorizedPoolGrant, isPoolResource, poolTransport, poolRequest } from './providerPool.js';
 import type { IncomingMessage } from 'node:http';
 import { AppError, invalidParams, notFound, permissionDenied } from '@cindy/device-link-sharing/errors';
 import { createSharingRepositories, type LinkedProviderShare, type SharingStorage } from '@cindy/device-link-sharing/repositories';
@@ -87,11 +88,12 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         } }) };
   };
   function linkedShare(state: ReturnType<SharingStorage['read']>, kind: string, id: string, networkId: string) {
-    if (!options.linkedProviderShares || kind !== 'provider-share') return undefined;
+    if (isPoolResource(id) || !options.linkedProviderShares || kind !== 'provider-share') return undefined;
     const row = state.linkedShares?.find(l => l.shareId === id && l.networkId === networkId && l.removedAt === undefined);
     return row && !state.shares.some(s => s.shareId === id) && !state.bindings.some(b => b.kind === 'provider-share' && b.resourceId === id) ? row : undefined;
   }
   async function linkShare(actor: SharingActor, shareId: string): Promise<{ shareId: string; linked: true }> {
+    if (isPoolResource(shareId)) throw permissionDenied();
     const expectedRoot = host.rootPublicKey(actor.networkId);
     await host.storage.transaction(async s => {
       if (host.rootPublicKey(actor.networkId) !== expectedRoot) throw permissionDenied('Network identity changed');
@@ -142,6 +144,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     return privateResources.has(kind + '/' + id);
   }
   function authorized(d: Delegation): boolean {
+    if (isPoolResource(d.resourceId) && (!d.scope || d.executors?.length)) return false;
     if (!d.scope) return true;
     const revision = host.storage.revision?.();
     if (!authority || !host.storage.revision || cachedRevision !== revision) {
@@ -159,6 +162,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     admissions.set(d.signature, allowed); return allowed;
   }
   function check(d: Pick<Delegation, 'kind' | 'resourceId' | 'networkId' | 'hostDeviceId' | 'guestDeviceId' | 'scope'>, state: ReturnType<SharingStorage['read']>): boolean {
+    if (d.kind === 'provider-share' && isPoolResource(d.resourceId)) return authorizedPoolGrant(state, d);
     const linked = linkedShare(state, d.kind, d.resourceId, d.networkId);
     if (linked) return linked.hostDeviceId === d.hostDeviceId && d.scope?.memberVersion === linked.generation;
     const binding = state.bindings.find(b => b.kind === d.kind && b.resourceId === d.resourceId && b.networkId === d.networkId);
@@ -226,6 +230,12 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     };
     const ordinary = services(actor.networkId);
     let result: unknown;
+    if (path.startsWith('/provider-shares/pool/') && method === 'POST') {
+      const action = path.slice('/provider-shares/pool/'.length);
+      if (action !== 'received') await certified();
+      return poolRequest(host, actor, action, body(action === 'received' ? ['shareId', 'memberId']
+        : [action === 'publish' ? 'shareId' : 'sourceShareId', 'entries']));
+    }
     if ((path === '/provider-shares/delegations/prepare' || path === '/provider-shares/delegations/check') && method === 'POST') {
       body(['shareId', 'memberId', 'guestDeviceId', 'executorDeviceId']);
       const shareId = text(input.shareId), memberId = text(input.memberId), guestDeviceId = text(input.guestDeviceId), executorDeviceId = text(input.executorDeviceId);
@@ -309,17 +319,19 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
             rootPublicKey: grant.rootPublicKey, certificate: grant.certificate, ...(grant.delegation ? { delegation: grant.delegation } : {}) };
           return result;
         }
-        scoped(kind, resourceId);
+        const pool = kind === 'provider-share' && isPoolResource(resourceId)
+          ? await poolTransport(host, actor, resourceId, memberId) : undefined;
+        if (!pool) scoped(kind, resourceId);
         const repo = createSharingRepositories(host.storage);
-        const row = kind === 'shared-task' ? await repo.tasks.find(resourceId) : await repo.providers.findShare(resourceId);
+        const row = pool ?? (kind === 'shared-task' ? await repo.tasks.find(resourceId) : await repo.providers.findShare(resourceId));
         if (!row) throw notFound();
-        const attached = kind === 'shared-task' ? await ordinary.tasks.connectDevice(actor, resourceId, memberId, row.hostDeviceId)
-          : await ordinary.providers.connectDevice(actor, resourceId, memberId, row.hostDeviceId);
+        const attached = pool ?? (kind === 'shared-task' ? await ordinary.tasks.connectDevice(actor, resourceId, memberId, row.hostDeviceId)
+          : await ordinary.providers.connectDevice(actor, resourceId, memberId, row.hostDeviceId));
         if (!attached) throw notFound();
         const state = host.storage.read();
-        const binding = state.bindings.find(b => b.kind === kind && b.resourceId === resourceId);
-        const member = kind === 'shared-task' ? state.tasks.find(t => t.sharedTaskId === resourceId)?.guests.find(g => g.memberId === memberId)
-          : state.shares.find(s => s.shareId === resourceId)?.members.find(m => m.memberId === memberId);
+        const binding = pool ?? state.bindings.find(b => b.kind === kind && b.resourceId === resourceId);
+        const member = pool ?? (kind === 'shared-task' ? state.tasks.find(t => t.sharedTaskId === resourceId)?.guests.find(g => g.memberId === memberId)
+          : state.shares.find(s => s.shareId === resourceId)?.members.find(m => m.memberId === memberId));
         if (!binding || !member) throw notFound();
         const scope = { memberId, guestSubject: actor.accountId, memberVersion: member.version };
         const existing = host.requests().find(r => r.networkId === actor.networkId && r.kind === kind && r.resourceId === resourceId && r.guestDeviceId === actor.deviceId
@@ -369,7 +381,7 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     } else if (path === '/provider-shares/requests' && method === 'POST') {
       body(['invitation', 'identityCard']); scoped('provider-share', (await repositories.providers.findLink(digest(input.invitation)))?.shareId);
       result = await ordinary.providers.createRequest(actor, input.invitation, input.identityCard);
-    } else if (path === '/provider-shares/received' && method === 'GET') result = { shares: await ordinary.providers.listReceived(actor) };
+    } else if (path === '/provider-shares/received' && method === 'GET') result = { shares: await attachPoolRoutes(host, actor, await ordinary.providers.listReceived(actor)) };
     else if (options.linkedProviderShares && path === '/provider-shares/linked' && method === 'POST') {
       body(['shareId']); const shareId = text(input.shareId);
       if (!ID_PATTERN.test(shareId)) throw invalidParams('Invalid share');
@@ -401,7 +413,9 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
         }
       } else throw notFound();
     }
-    if (method !== 'GET' && !path.startsWith('/transport') && path !== '/provider-shares/preview') host.changed([actor.networkId]);
+    if (method !== 'GET' && !path.startsWith('/transport') && path !== '/provider-shares/preview') {
+      host.changed(path.startsWith('/provider-shares/') ? [...poolNetworks(host.storage.read(), actor)] : [actor.networkId]);
+    }
     return result;
   }
   function requestsFor(networkId: string, deviceId: string): DelegationRequest[] {

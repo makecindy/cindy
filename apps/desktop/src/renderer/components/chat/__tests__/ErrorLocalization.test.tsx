@@ -40,6 +40,7 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({ useCodexRuntimeRoute: () => ({ 
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({ isCodexSessionExpiredError: () => false, useCodexSessionExpiredPrompt: () => vi.fn() }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: [], refetch: vi.fn() }) }));
 vi.mock('@/hooks/useCodexAuth', () => ({ useCodexAuth: () => ({ state: { kind: 'disconnected' } }), isChatGptConnectionConnected: () => false }));
+import * as directory from '@/features/device-link/useDeviceLinkDeviceList';
 import { ErrorBanner } from '../ErrorBanner';
 import { ErrorMessageCard } from '../ErrorMessageCard';
 import { UserMessage } from '../UserMessage';
@@ -749,6 +750,40 @@ describe('remote model window refusals', () => {
     expect(container.textContent).not.toContain(target);
     fireEvent.click(screen.getByRole('button', { name: zhCN.chat.forkRecovery.selectModel }));
     expect(choose).toHaveBeenCalledTimes(3);
+  });
+
+  it('identifies the task host and model supplier in live and tail errors using the current directory', async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+    const devices = [
+      { deviceId: 'self', isSelf: true, online: true, appVersion: '0.1.190' },
+      { deviceId: 'linux', online: true, appVersion: '0.1.198' },
+      { deviceId: 'windows', online: true, appVersion: '0.1.192' },
+    ] as DeviceLinkDeviceView[];
+    const read = vi.spyOn(directory, 'readDeviceLinkDeviceList').mockReturnValue(devices);
+    try {
+      const error = prefix + cases[0][0];
+      const props = { agentDeviceId: 'linux', modelId: current, pendingModelId: target };
+      const banner = (deviceLinkDeviceId?: string) => <I18nextProvider i18n={i18n}>
+        <ErrorBanner {...props} deviceLinkDeviceId={deviceLinkDeviceId} error={error} onRetry={vi.fn()} />
+      </I18nextProvider>;
+      const { container, rerender } = render(banner('windows'));
+      expect(container.textContent).toContain('任务电脑 0.1.192，模型供应电脑 0.1.198');
+      expect(container.textContent).not.toContain('0.1.190');
+      rerender(<I18nextProvider i18n={i18n}>
+        <ErrorTailErrorBanner {...props} errorText={error} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      </I18nextProvider>);
+      expect(container.textContent).toContain('任务电脑 0.1.190，模型供应电脑 0.1.198');
+      devices[1]!.online = false;
+      rerender(banner('windows'));
+      expect(container.textContent).not.toContain('0.1.198');
+      expect(container.textContent).toContain(cases[0][1]);
+      devices[1]!.online = true;
+      rerender(banner('missing'));
+      expect(container.textContent).not.toContain('0.1.198');
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('keeps old and redacted refusals actionable without treating unrelated errors as window failures', async () => {
