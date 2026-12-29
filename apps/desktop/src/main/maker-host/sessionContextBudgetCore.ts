@@ -49,10 +49,23 @@ export function resolveProviderShareClientBudget(input: {
 export interface SessionContextBudgetPorts {
   resolveContextProviderId: ModelContextProviderResolver;
   readSessionContextWindowBudget(sessionId: string): number | null;
+  isSubscriptionAccountPoolProvider?: (providerId: string) => boolean;
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
 }
 
 export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
+  function allowsCustomModelLimitForProvider(providerId: string | null | undefined): boolean {
+    if (!providerId || !ports.isSubscriptionAccountPoolProvider) return true;
+    try {
+      return !ports.isSubscriptionAccountPoolProvider(providerId);
+    } catch (error) {
+      ports.logger.warn('subscription account pool provider check failed', {
+        providerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
   async function readStoredSessionContextWindowBudget(sessionId: string): Promise<number | null> {
     try {
       return ports.readSessionContextWindowBudget(sessionId);
@@ -126,6 +139,7 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     const modelLimit = options?.ignoreHostModelLimit === true
       ? null
       : (source ? readModelContextLimit(agent, source, modelId) : null);
+    const allowCustomModelLimitOverride = allowsCustomModelLimitForProvider(source);
     return resolveConfiguredContextWindowValue({
       catalog,
       agent,
@@ -134,6 +148,7 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
       sessionBudget,
       modelLimit,
       verification,
+      allowCustomModelLimitOverride,
     });
   }
 
@@ -166,7 +181,15 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
     const source = ports.resolveContextProviderId(
       input.catalog, input.agent, input.providerId, input.modelId,
     );
-    const bounds = resolveRouteContextWindowBounds(input.catalog, input.agent, source, input.modelId);
+    const allowCustomModelLimitOverride = allowsCustomModelLimitForProvider(source);
+    const bounds = resolveRouteContextWindowBounds(
+      input.catalog,
+      input.agent,
+      source,
+      input.modelId,
+      'catalog',
+      { allowCustomModelLimitOverride },
+    );
     const rawModelLimit = source ? readModelContextLimit(input.agent, source, input.modelId) : null;
     const modelLimit = typeof rawModelLimit === 'number' && Number.isFinite(rawModelLimit) && rawModelLimit > 0
       ? Math.round(rawModelLimit) : null;
@@ -185,6 +208,7 @@ export function createSessionContextBudget(ports: SessionContextBudgetPorts) {
         sourceProviderId: source,
         modelId: input.modelId,
         modelLimit,
+        allowCustomModelLimitOverride,
       }),
       effectiveWindowsReported: true,
       modelLimit,

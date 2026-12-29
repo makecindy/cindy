@@ -73,8 +73,18 @@ export function resolveConfiguredContextWindowValue(input: {
   sessionBudget?: number | null;
   modelLimit?: number | null;
   verification?: 'required';
+  allowCustomModelLimitOverride?: boolean;
 }): number | null {
-  const { catalog, agent, sourceProviderId, modelId, sessionBudget, modelLimit, verification } = input;
+  const {
+    catalog,
+    agent,
+    sourceProviderId,
+    modelId,
+    sessionBudget,
+    modelLimit,
+    verification,
+    allowCustomModelLimitOverride,
+  } = input;
   const matches = catalog.providers
     .filter(provider => provider.id === sourceProviderId && provider.routing?.[agent]?.disabled !== true)
     .flatMap(provider => findContextWindowModels(provider, agent, modelId).map(model => ({ provider, model })));
@@ -84,6 +94,7 @@ export function resolveConfiguredContextWindowValue(input: {
   const explicitModelLimit = typeof modelLimit === 'number' && Number.isFinite(modelLimit) && modelLimit > 0
     ? Math.round(modelLimit) : null;
   if (
+    allowCustomModelLimitOverride !== false &&
     matches.length === 1 &&
     explicitModelLimit !== null &&
     allowsCustomModelContextLimitOverride(matches[0]!.provider)
@@ -116,14 +127,16 @@ export function resolveConfiguredMaxEffectiveWindow(input: {
   sourceProviderId: string | null | undefined;
   modelId: string;
   modelLimit?: number | null;
+  allowCustomModelLimitOverride?: boolean;
 }): number | null {
-  const { catalog, agent, sourceProviderId, modelId, modelLimit } = input;
+  const { catalog, agent, sourceProviderId, modelId, modelLimit, allowCustomModelLimitOverride } = input;
   const matches = catalog.providers
     .filter(provider => provider.id === sourceProviderId && provider.routing?.[agent]?.disabled !== true)
     .flatMap(provider => findContextWindowModels(provider, agent, modelId).map(model => ({ provider, model })));
   const explicitModelLimit = typeof modelLimit === 'number' && Number.isFinite(modelLimit) && modelLimit > 0
     ? Math.round(modelLimit) : null;
   if (
+    allowCustomModelLimitOverride !== false &&
     matches.length === 1 &&
     explicitModelLimit !== null &&
     allowsCustomModelContextLimitOverride(matches[0]!.provider)
@@ -182,6 +195,7 @@ export function resolveRouteContextWindowBounds(
   providerId: string | null | undefined,
   modelId: string,
   source: 'catalog' | 'remote' | 'share' = 'catalog',
+  options?: { allowCustomModelLimitOverride?: boolean },
 ): { providerId: string; defaultWindow: number; maxWindow: number | null } | null {
   const candidates: { provider: Provider; providerId: string; model: CatalogModel }[] = [];
   for (const provider of catalog.providers) {
@@ -205,7 +219,9 @@ export function resolveRouteContextWindowBounds(
   const validOverride = typeof override === 'number' && Number.isFinite(override) && override > 0
     ? Math.round(override)
     : null;
-  const customOverride = validOverride !== null && allowsCustomModelContextLimitOverride(provider);
+  const customOverride = options?.allowCustomModelLimitOverride !== false
+    && validOverride !== null
+    && allowsCustomModelContextLimitOverride(provider);
   if (validOverride !== null && (source === 'remote' || source === 'share')) {
     const effective = source === 'remote' && customOverride
       ? validOverride
