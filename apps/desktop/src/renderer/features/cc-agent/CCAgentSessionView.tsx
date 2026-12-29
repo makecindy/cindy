@@ -297,6 +297,7 @@ import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { SessionRecapCard } from '@/components/chat/SessionRecapCard';
 import { WorktreeBaseStaleBanner } from '@/components/chat/WorktreeBaseStaleBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
+import { WorktreeDependenciesBanner } from '@/components/chat/WorktreeDependenciesBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -7472,6 +7473,7 @@ function CCAgentSessionContent({
     activeErrorClientId: bannerErrorClientId,
     retryErrorClientId,
     onRetryError: handleDismissedErrorRetry,
+    onViewBalance: canAccessBilling ? handleViewBalance : undefined,
     onReselectFailedModel: !isStreaming && !agentStatus.isRunning ? reselectFailedModel : undefined,
     showSavedPiInterruptedReplies,
     activeVoiceCallId,
@@ -7914,6 +7916,10 @@ function CCAgentSessionContent({
                 busy={isStreaming || agentStatus.isRunning}
                 style={{ width: inputWidth }}
               />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeDependenciesBanner sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
@@ -8922,7 +8928,9 @@ export function RunningStatusBar({
           ? t('chat.backgroundActivity.bashWorkStatus', { count: backgroundBashWorkCount })
           : t('chat.backgroundActivity.bashServiceStatus', { count: backgroundBashOnlyCount })
         : backgroundPluginEngine
-          ? t('chat.backgroundActivity.pluginEngineStatus')
+          ? agentKind === 'acp' && resolveRunningIndicatorPhase({ status }) === 'background'
+            ? localizeAgentStatus(status, t)
+            : t('chat.backgroundActivity.pluginEngineStatus')
           : t('chat.backgroundActivity.status')
       : localizeAgentStatus(status, t));
   const backgroundServiceOnly =

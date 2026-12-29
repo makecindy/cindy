@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { mountPage } from '../../ui-page/harness';
+import { AssistantMessage } from '../../../src/renderer/components/chat/AssistantMessage';
 import { RichAnswer } from '../../../src/renderer/components/chat/RichAnswer';
 import { SessionQuickSendProvider } from '../../../src/renderer/components/chat/SessionQuickSendContext';
 
@@ -99,6 +101,7 @@ const previewOptions = [
 
 function Example({ scenario }: { scenario: string }) {
   const readOnly = scenario.endsWith('readonly');
+  const listLength = scenario === 'oversized-answer' ? 10_001 : scenario === 'at-list-limit' ? 10_000 : 0;
   const maxWidth = scenario.startsWith('side-by-side-options') ? 760 : /^(long|weighted)-options/.test(scenario) ? 720 : 560;
   const [messages, setMessages] = useState<string[]>([]);
   async function send(text: string) {
@@ -108,9 +111,18 @@ function Example({ scenario }: { scenario: string }) {
   }
   return <main style={{ padding: 16, maxWidth, margin: '0 auto' }}>
     <SessionQuickSendProvider value={readOnly ? null : { send }}>
-      <RichAnswer source={answerSource(scenario)} complete stateKey={scenario} renderMarkdown={text => <p>{text}</p>} />
+      {listLength ? (
+        <div className="h-[70vh] overflow-y-auto">
+          <AssistantMessage pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} workingDir="" content={[
+            Array.from({ length: listLength }, (_, i) => `- 检查项 ${i + 1}`).join('\n'),
+            '~~~cindy-ui',
+            JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'next', kind: 'button', props: { label: '查看汇总', send: '请汇总检查结果。' } }),
+            '~~~',
+          ].join('\n')} />
+        </div>
+      ) : <RichAnswer source={answerSource(scenario)} complete stateKey={scenario} renderMarkdown={text => <p>{text}</p>} />}
     </SessionQuickSendProvider>
     <div data-testid="sent-messages">{messages.map((text, i) => <p key={i}>{text}</p>)}</div>
   </main>;
 }
-mountPage({ render: ctx => <Example scenario={ctx.case} /> });
+mountPage({ route: '/cc-agent/fixture', render: ctx => <Example scenario={ctx.case} /> });
