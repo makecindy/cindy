@@ -507,9 +507,9 @@ it('opens the original SQL file on demand and keeps the preview and reveal actio
   openFileActions();
   expect(screen.getByText(i18n.t('chat.lightbox.openInExplorer'))).toBeTruthy();
   expect(openPath).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText(i18n.t('chat.media.openWithApp')));
+  await act(async () => { fireEvent.click(screen.getByText(i18n.t('chat.media.openWithApp'))); });
   expect(openPath).toHaveBeenCalledExactlyOnceWith('/alias/query 1.sql', 'preview-original');
-  await vi.waitFor(() => expect(error).toHaveBeenCalledWith(i18n.t('chat.textLightbox.openSystemFailed')));
+  expect(error).toHaveBeenCalledExactlyOnceWith(i18n.t('chat.textLightbox.openSystemFailed'));
   expect(screen.getByText('SELECT 1')).toBeTruthy();
 });
 

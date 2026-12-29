@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
+import { createLogger } from './logger.js';
 import { stripWinNamespace } from './filePathPolicy.js';
 
 import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
@@ -119,6 +120,20 @@ async function resolveLocalOriginalFile(
   }
 }
 
+const openPathLog = createLogger('shell:open-path');
+type NativeOpenFailure = 'NATIVE_OPEN_ERROR' | 'NATIVE_OPEN_EXCEPTION';
+const lastNativeOpenWarning = new Map<NativeOpenFailure, number>();
+
+function nativeOpenFailure(code: NativeOpenFailure): OpenPathResult {
+  const now = Date.now();
+  const last = lastNativeOpenWarning.get(code);
+  if (last === undefined || now - last >= 60_000) {
+    lastNativeOpenWarning.set(code, now);
+    openPathLog.warn('preview-original native open failed', { code });
+  }
+  return { success: false };
+}
+
 export async function openCodeOriginal(
   input: string,
   deps: {
@@ -136,8 +151,13 @@ export async function openCodeOriginal(
   if (!original || !canOpenCodeOriginal(original.realPath)
     || (process.platform !== 'win32' && ((original.mode ?? 0) & 0o111) !== 0)
     || !deps.requestIsCurrent()) return { success: false };
-  const error = await deps.openPath(original.realPath);
-  return { success: !error };
+  let error: string;
+  try {
+    error = await deps.openPath(original.realPath);
+  } catch {
+    return nativeOpenFailure('NATIVE_OPEN_EXCEPTION');
+  }
+  return error ? nativeOpenFailure('NATIVE_OPEN_ERROR') : { success: true };
 }
 
 export async function resolveLocalOriginalForPluginOpen(

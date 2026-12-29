@@ -3,6 +3,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../logger.js', () => ({ createLogger: () => ({ warn }) }));
+
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/cindy-shell-open-test' },
 }));
@@ -20,6 +23,7 @@ const {
 it('opens only an allowed non-executable local code original in the current session', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
   try {
+    warn.mockClear();
     const file = path.join(dir, 'query 1.SQL');
     const cache = path.join(dir, 'cache');
     await fs.writeFile(file, 'SELECT 1');
@@ -28,8 +32,7 @@ it('opens only an allowed non-executable local code original in the current sess
     const target = await fs.realpath(file);
     expect(await openCodeOriginal(file, deps)).toEqual({ success: true });
     expect(openPath).toHaveBeenCalledExactlyOnceWith(target);
-    openPath.mockResolvedValueOnce('No association');
-    expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    expect(warn).not.toHaveBeenCalled();
     openPath.mockClear();
     await fs.mkdir(cache);
     const copy = path.join(cache, 'copy.sql');
@@ -50,7 +53,39 @@ it('opens only an allowed non-executable local code original in the current sess
       expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
     }
     expect(openPath).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
   } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('reports native preview failures once per code without logging or returning private details', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-preview-'));
+  try {
+    warn.mockClear();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const file = path.join(dir, 'private.sql');
+    await fs.writeFile(file, '');
+    const openPath = vi.fn<() => Promise<string>>()
+      .mockResolvedValueOnce(`No association for ${file}`)
+      .mockResolvedValueOnce(`No association for ${file}`)
+      .mockRejectedValueOnce(new Error(`Failed to open ${file}`))
+      .mockImplementationOnce(() => { throw new Error(file); })
+      .mockResolvedValueOnce('No association');
+    const deps = { managedCopyRoots: [], isPathAllowed: () => true, requestIsCurrent: () => true, openPath };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    }
+    expect(openPath).toHaveBeenCalledTimes(4);
+    expect(warn.mock.calls).toEqual([
+      ['preview-original native open failed', { code: 'NATIVE_OPEN_ERROR' }],
+      ['preview-original native open failed', { code: 'NATIVE_OPEN_EXCEPTION' }],
+    ]);
+    vi.advanceTimersByTime(60_000);
+    expect(await openCodeOriginal(file, deps)).toEqual({ success: false });
+    expect(warn).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
