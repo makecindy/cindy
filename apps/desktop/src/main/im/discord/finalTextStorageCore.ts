@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { DiscordFinalTextStorage } from '@cindy/im';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile';
@@ -26,6 +27,11 @@ export function createDiscordFinalTextStorage(ports: DiscordFinalTextStoragePort
     credentialStamp,
     read: () => { assertCurrent(); return readAtomicFileSync(file); },
     write: contents => { assertCurrent(); atomicWriteFileSync(file, contents); },
+    preserveCorrupt: () => {
+      assertCurrent();
+      const digest = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+      fs.copyFileSync(file, `${file}.corrupt-${digest}`);
+    },
     authorizationStamp: lane => `${credentialStamp()}:${ports.authorizationStamp(lane)}`,
   };
 }

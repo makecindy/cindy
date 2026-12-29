@@ -177,7 +177,9 @@ describe('Discord completed-input delivery identity', () => {
       secrets.set(key, value); credentialRevision++; return true;
     };
     let contents: string | null = null;
-    const storage: DiscordFinalTextStorage = { key: 'owner-test', read: () => contents, write: value => { contents = value; }, assertCurrent() {}, credentialStamp: () => `credentials-${credentialRevision}`, authorizationStamp: () => `credentials-${credentialRevision}:${grant}` };
+    let readError: Error | null = null;
+    const preserved: string[] = [];
+    const storage: DiscordFinalTextStorage = { key: 'owner-test', read: () => { if (readError) throw readError; return contents; }, write: value => { contents = value; }, preserveCorrupt: () => { preserved.push(contents!); }, assertCurrent() {}, credentialStamp: () => `credentials-${credentialRevision}`, authorizationStamp: () => `credentials-${credentialRevision}:${grant}` };
     const post = vi.fn<(route: string, options: unknown) => Promise<{ id: string }>>(async () => ({ id: '90' }));
     const channel = { id: '30', type: 11, guildId: '10', parentId: '20', parent: { id: '20', guildId: '10', type: 0 }, isTextBased: () => true, messages: {}, permissionsFor: () => ({ has: () => true }) };
     const sdk = { user: { id: '2' }, channels: { fetch: async () => channel }, rest: { post } };
@@ -190,7 +192,7 @@ describe('Discord completed-input delivery identity', () => {
       }, destroy: async () => {} } as unknown as DiscordGateway;
     } });
     const trigger = (mention = true, id = '8', attachments: unknown[] = []) => events.onGuildMessage({ id, guildId: '10', channelId: '30', channel, author: { id: '1', username: 'Owner' }, content: '<@2> question', mentions: { has: () => mention }, attachments } as never);
-    return { create, trigger, post, secrets, fail: (value: typeof failure) => { failure = value; }, revoke: () => { grant = 'grant-2'; }, offline: () => events.onStatus({ kind: 'connecting' }), get json() { return contents ? JSON.parse(contents) : null; } };
+    return { create, trigger, post, secrets, preserved, failRead: (error: Error | null) => { readError = error; }, get contents() { return contents; }, set contents(value: string | null) { contents = value; }, fail: (value: typeof failure) => { failure = value; }, revoke: () => { grant = 'grant-2'; }, offline: () => events.onStatus({ kind: 'connecting' }), get json() { return contents ? JSON.parse(contents) : null; } };
   }
   it.each(['token-save', 'owner-save', 'login'] as const)('preserves pending and in-flight finals after failed %s', async failure => {
     const h = terminalHarness(); const im = h.create(); await im.init();
@@ -218,6 +220,36 @@ describe('Discord completed-input delivery identity', () => {
       h.post.mockImplementationOnce(async () => { expect(h.json.entries[0].segments[0].state).toBe('sending'); return { id: '90' }; });
       expect((await im.commitFinalText('30|8', 'g/10/20/30', 'answer')).state).toBe('delivered');
       h.trigger(); for (let i = 0; i < 8; i++) await Promise.resolve(); expect(inbound).toHaveBeenCalledTimes(1); expect(h.post).toHaveBeenCalledTimes(1);
+    } finally { await im.dispose(); }
+  });
+  it('accepts and answers new messages after ledger corruption, including after restart', async () => {
+    const h = terminalHarness(); const im = h.create(); const inbound = vi.fn(); im.onMessage(inbound); await im.init();
+    try {
+      h.contents = '{broken';
+      h.trigger(); await vi.waitFor(() => expect(inbound).toHaveBeenCalledTimes(1));
+      expect(h.preserved).toEqual(['{broken']);
+      expect((await im.commitFinalText('30|8', 'g/10/20/30', 'answer')).state).toBe('delivered');
+    } finally { await im.dispose(); }
+    const restarted = h.create(); const next = vi.fn<(event: IMMessageEvent) => void>(); restarted.onMessage(next);
+    try {
+      await restarted.init(); h.trigger(); h.trigger(true, '9');
+      await vi.waitFor(() => expect(next).toHaveBeenCalled());
+      expect(next.mock.calls.map(([event]) => event.messageId)).toEqual(['30|9']);
+      expect((await restarted.commitFinalText('30|9', 'g/10/20/30', 'next answer')).state).toBe('delivered');
+      expect(h.preserved).toEqual(['{broken']);
+    } finally { await restarted.dispose(); }
+  });
+  it('holds inbound messages while the ledger is unreadable and resumes without replacing it', async () => {
+    const h = terminalHarness(); const original = '{"version":1,"entries":[]}'; h.contents = original;
+    const im = h.create(); const inbound = vi.fn<(event: IMMessageEvent) => void>(); im.onMessage(inbound); await im.init();
+    try {
+      h.failRead(Object.assign(new Error('permission denied'), { code: 'EACCES' }));
+      h.trigger();
+      expect(h.contents).toBe(original);
+      expect(h.preserved).toEqual([]);
+      h.failRead(null); h.trigger(true, '9');
+      await vi.waitFor(() => expect(inbound).toHaveBeenCalled());
+      expect(inbound.mock.calls.map(([event]) => event.messageId)).toEqual(['30|9']);
     } finally { await im.dispose(); }
   });
   it('delivers the body when the first chunk of a Discord reply is blank', async () => {
