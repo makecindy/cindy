@@ -296,7 +296,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           && BigInt(existing.read_seq) >= BigInt(readSeq)) {
           return;
         }
-        const hadEntry = existing !== undefined;
         const validNotificationScope = row?.notificationScope === 'all'
           || row?.notificationScope === 'mentions'
           || row?.notificationScope === null;
@@ -321,9 +320,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           }
           return false;
         });
-        updatedMain = result === true && !threadRootId;
-        if (options?.emitOnlyIfChanged && result !== true) return;
-        if ((result === false || (result === true && !hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
+        const advanced = result === 'advanced' || result === 'inserted';
+        updatedMain = advanced && !threadRootId;
+        if (options?.emitOnlyIfChanged && !advanced) return;
+        if ((result === false || (result === 'inserted' && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
       } else {
         active.value.invalidate(id, true);
       }

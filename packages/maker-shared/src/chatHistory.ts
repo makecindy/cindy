@@ -42,6 +42,7 @@ export interface ChatHistoryChange {
 }
 export interface ChatHistoryBatch { cursor: string; changes: ChatHistoryChange[]; hasMore?: boolean }
 type Api = <T>(route: string) => Promise<T>;
+type ReadAdvanceResult = 'advanced' | 'inserted' | 'unchanged' | false;
 const isCursor = (value: unknown): value is string => typeof value === 'string' && /^\d+$/.test(value);
 
 const MAIN_PAGE_VERSION = 1;
@@ -555,9 +556,9 @@ export function createChatHistory(input: {
     }
     return undefined;
   }
-  function readState(room: string, value: unknown, sequenceOnly?: boolean): Promise<boolean>;
-  function readState(room: string, value: unknown, sequenceOnly: boolean, advanceOnly: boolean): Promise<boolean | 'unchanged'>;
-  function readState(room: string, value: unknown, sequenceOnly = false, advanceOnly = false): Promise<boolean | 'unchanged'> {
+  function readState(room: string, value: unknown, sequenceOnly?: boolean, advanceOnly?: false): Promise<boolean>;
+  function readState(room: string, value: unknown, sequenceOnly: boolean, advanceOnly: true): Promise<ReadAdvanceResult>;
+  function readState(room: string, value: unknown, sequenceOnly = false, advanceOnly = false): Promise<true | ReadAdvanceResult> {
     return serial(room, async () => {
       const values = Array.isArray(value) ? value : [value];
       if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
@@ -571,6 +572,7 @@ export function createChatHistory(input: {
       if (!state?.snapshot.reads) return false;
       if (advanceOnly && !states.has(room)) states.set(room, state);
       let changed = false;
+      let inserted = false;
       for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
         const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';
         const previous: ChatHistoryRead | undefined = state.snapshot.reads.find(item => item.thread_key === key);
@@ -582,10 +584,13 @@ export function createChatHistory(input: {
         if (previous && (Object.keys(next) as Array<keyof ChatHistoryRead>).every(field => previous[field] === next[field])
           && Object.keys(previous).length === Object.keys(next).length) continue;
         changed = true;
+        if (!previous) inserted = true;
         state.snapshot.reads = previous ? state.snapshot.reads.map(item => item.thread_key === key ? next : item) : [...state.snapshot.reads, next];
       }
       if (changed) await save(room, state);
-      return advanceOnly && !changed ? 'unchanged' : true;
+      if (!advanceOnly) return true;
+      if (!changed) return 'unchanged';
+      return inserted ? 'inserted' : 'advanced';
     });
   }
   return {

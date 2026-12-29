@@ -82,6 +82,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     gate: undefined as undefined | { acceptsRoute(route: string): boolean; arrived(): void; release: Promise<void> },
     readers: false, othersRead: undefined as undefined | Array<{ thread_key: string; read_seq: string }>,
     noMainRead: false, failMe: false, failSnapshot: false,
+    mainNotificationScope: undefined as 'all' | 'mentions' | null | undefined,
     threadIndex: false, threadReads: [] as Array<{ thread_key: string; read_seq: string; following?: boolean }>,
     failPage: undefined as undefined | ((route: string) => boolean),
     chatMode: undefined as 'standard' | 'topic' | undefined, topicLock: false,
@@ -113,7 +114,10 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
       if (state.failSnapshot) throw Object.assign(new Error('SERVER_ERROR'), { status: 500 });
       const window = [...state.messages].sort((left, right) => Number(left.seq) - Number(right.seq)).slice(-100).reverse();
       return { room: roomJson(), members: members(), messages: window, cursor: String(state.cursor),
-        reads: state.noMainRead ? [...state.threadReads] : [{ thread_key: 'main', read_seq: state.readSeq, following: true, muted: false }, ...state.threadReads],
+        reads: state.noMainRead ? [...state.threadReads] : [
+          { thread_key: 'main', read_seq: state.readSeq, following: true, muted: false, notification_scope: state.mainNotificationScope },
+          ...state.threadReads,
+        ],
         ...(state.othersRead ? { othersRead: state.othersRead } : {}) };
     }
     const single = /^\/conversations\/([^/?]+)\/messages\/([^/?]+)$/.exec(route);
@@ -1517,8 +1521,9 @@ test('marking a group read with empty reads advances cacheOnly reopen before ref
   assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
 });
 
-test('marking a group read after a completed hold cycle still notifies changed listeners', async t => {
+test('marking a group read after a hold restores preferences and refreshes without another snapshot', async t => {
   const r = await rig(t);
+  r.cloud.state.mainNotificationScope = 'mentions';
   r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
     ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
     : row);
@@ -1535,17 +1540,24 @@ test('marking a group read after a completed hold cycle still notifies changed l
   assert.equal(r.cloud.state.readSeq, '120');
   assert.equal(r.changed.length, changedBefore + 1);
   assert.equal(r.changed.at(-1), r.cloud.room);
+  assert.deepEqual(JSON.parse(r.db.rows()[0]!.state).snapshot.reads[0], {
+    thread_key: 'main', read_seq: '120', following: true, muted: false, notification_scope: 'mentions',
+  });
 
   const cachedAfterRead = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
   assert.equal(cachedAfterRead.readSequence, '120');
   assert.equal(cachedAfterRead.serverUnread?.count, 0);
+  const snapshots = r.cloud.snapshots();
+  r.cloud.state.failSnapshot = true;
   const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
   assert.equal(refreshed.readSequence, '120');
   assert.equal(refreshed.serverUnread?.count, 0);
+  assert.equal(r.cloud.snapshots(), snapshots);
   const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
   assert.equal(reopenedCached.readSequence, '120');
   assert.equal(reopenedCached.serverUnread?.count, 0);
 
+  r.cloud.state.failSnapshot = false;
   const readsBeforeRepeat = r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length;
   const changedBeforeRepeat = r.changed.length;
   const repeated = await reportRead(latest);
