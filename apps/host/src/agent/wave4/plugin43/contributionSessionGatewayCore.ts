@@ -42,6 +42,7 @@ export function createContributionSessionGatewayPorts(
         myPluginDetail: async (pluginId, cursor) => current().detail(reader, pluginId, cursor),
         myPluginSubmission: async (pluginId, submissionId) => current().submission(reader, pluginId, submissionId),
         myPluginReviewTarget: async (pluginId, releaseId) => current().reviewTarget(reader, pluginId, releaseId),
+        delistPlugin: async input => current().delist(session, input),
         cancelPluginReview: async (pluginId, release, confirmed) => current().cancelReview(session, pluginId, release, confirmed),
       };
     },

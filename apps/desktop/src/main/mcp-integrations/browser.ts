@@ -151,7 +151,9 @@ const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowse
 const { loadUserBrowserRecipes, userRecipesDir, writeUserRecipe } = ports.recipes;
 const managedLaunch = ports.managedLaunch ?? {};
 const managedPort = managedLaunch.cdpPort ?? MANAGED_CDP_PORT;
-const createRsbBackend = () => ports.createEmbeddedBackend(id => resolveSessionUploadRoots(id));
+let currentRsbBackend: BrowserBackend | null = null;
+const createRsbBackend = () =>
+  (currentRsbBackend = ports.createEmbeddedBackend(id => resolveSessionUploadRoots(id)));
 
 
 const logger = createLogger('mcp/cindy_browser');
@@ -374,8 +376,18 @@ function setUserBrowserPageControlProvider(
 
 let currentUserBrowserBackend: UserBrowserBackend | null = null;
 function clearUserBrowserMarksForSession(sessionId: string): void {
-  if (backendController.kind !== 'user-browser') return;
-  void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
+  if (backendController.kind === 'user-browser') {
+    void currentUserBrowserBackend?.clearSessionMarks(sessionId).catch(() => undefined);
+    return;
+  }
+  if (backendController.kind === 'rsb-webview') {
+    void Promise.resolve(currentRsbBackend?.clearSessionMarks?.(sessionId)).catch(() => undefined);
+  }
+}
+
+function clearEmbeddedBrowserMarksForSession(sessionId: string): void {
+  if (backendController.kind !== 'rsb-webview') return;
+  void Promise.resolve(currentRsbBackend?.clearSessionMarks?.(sessionId)).catch(() => undefined);
 }
 
 function createUserBrowserBackend(): UserBrowserBackend {
@@ -626,5 +638,5 @@ function disposeBrowserRuntime(): Promise<void> {
   externalChromeBackend.beginQuiescence();
   return backendController.dispose().finally(() => externalBackend.dispose());
 }
-return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, getManagedBrowserIdentity, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
+return { setBrowserSessionUploadRootResolver, setUserBrowserPageControlProvider, clearUserBrowserMarksForSession, clearEmbeddedBrowserMarksForSession, setActiveBrowserBackendKind, setBrowserUseRealProfile, getBrowserMcpDeps, getBrowserAvailability, getActiveBrowserBackendKind, getManagedBrowserIdentity, recoverActiveBrowserBackend, getBrowserBackendHealth, createBrowserSettingsHandlers, openBrowserForLogin, disposeBrowserRuntime, commitHostBrowserBackendKind };
 }

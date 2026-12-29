@@ -985,13 +985,15 @@
       "visibilityTitle": "分享可见内容",
       "visibilityNote": "对当前供应商的所有受邀者生效。关闭查看权限不影响模型使用。",
       "allowQuota": "允许查看剩余额度",
+      "allowQuotaDescription": "开启后，受邀者可以查看各账号的剩余额度，账号信息会隐藏。如果受邀者把供应商加入组后再分享，其他使用者也可能看到这些额度。",
       "allowUsage": "允许查看用量明细",
       "saveFailed": "未能保存分享查看权限",
       "quotaTitle": "剩余额度",
       "quotaNote": "这是账号共用额度，不是分配给你的专属额度。",
-      "groupNote": "按账号分别显示，不合计百分比。可能只显示部分账号，不包含从他人分享借来的账号；同一账号在多台电脑登录时也可能分列。",
+      "groupNote": "按账号匿名显示额度，百分比不相加。同一账号在多台电脑登录时可能分列。",
       "account": "账号 {{number}}",
-      "noOwnAccounts": "此组没有可公开额度的自有账号",
+      "partialQuota": "部分账号的额度未开放或暂时无法读取。",
+      "noQuota": "目前没有可查看的账号额度。",
       "usageNote": "可查看分享者与当前使用者的历史用量，金额为估算值。",
       "relayNote": "转来的用量无法识别最终使用者，单独汇总，不计入分享者本人。",
       "relay": "转来的用量",
@@ -1081,6 +1083,12 @@
           "computer": "组内电脑",
           "parties": "使用方"
         }
+      },
+      "search": {
+        "party": "搜索成员",
+        "computer": "搜索电脑",
+        "model": "搜索模型",
+        "empty": "没有匹配的结果"
       },
       "stack": {
         "aria": "柱子按什么分色",
@@ -3450,6 +3458,22 @@
       "harnessUpdateAvailable": "有更新",
       "harnessCheck": "检查更新",
       "harnessCheckedAt": "上次检查：{{time}}",
+      "harnessUninstallButton": "卸载 {{name}}",
+      "harnessCleanupResidualButton": "清理残留文件",
+      "harnessUninstallTitle": "卸载 {{name}}",
+      "harnessUninstallDescription": "将删除 Cindy 在本机托管的 {{name}} CLI 文件，停止正在使用 {{name}} 的本机任务，并关闭自动后台下载。以后随时可以在这里重新安装。",
+      "harnessUninstallConfirm": "确认卸载",
+      "harnessUninstalling": "卸载中…",
+      "harnessUninstalledToast": "已卸载 {{name}} 并关闭自动下载",
+      "harnessUninstallPartialToast": "已关闭 {{name}} 自动下载，但部分文件仍被占用，重启 Cindy 后可再次卸载清理。",
+      "harnessUninstallFailed": "卸载 {{name}} 失败，请稍后重试。",
+      "harnessUninstalledFootnote": "已从本机卸载，不会自动预下载或更新。",
+      "harnessEnvDisabledFootnote": "已通过环境变量禁用，不会自动下载。",
+      "harnessInstallButton": "安装 {{name}}",
+      "harnessInstalling": "安装中…",
+      "harnessInstalledToast": "已安装 {{name}}",
+      "harnessInstallFailed": "安装 {{name}} 失败，请检查网络后重试。",
+      "harnessUninstalledError": "已从本机卸载。如需使用，请在「设置 → 关于」重新安装。",
       "logsDirLabel": "日志目录",
       "openLogsDir": "打开",
       "openLogsDirTooltip": "在系统文件管理器中打开日志目录",
@@ -3565,7 +3589,8 @@
       "version": {
         "loading": "检测中…",
         "notReady": "尚未就绪",
-        "unknown": "未知"
+        "unknown": "未知",
+        "uninstalled": "已卸载"
       },
       "storage": {
         "dialogueDirectoryTitle": "对话工作区",
@@ -12011,6 +12036,7 @@
           "RELEASE_NOTES_REQUIRED": "尚未提审：请在插件源码的 ghost.json.releaseNotes 中填写一份单语言更新说明，安装更新后重新提交审核。译文在市场平台按语言单独录入。",
           "VERSION_ALREADY_SUBMITTED": "该版本已经提审，请更改版本号并安装更新后重新提交审核。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "此插件已有版本正在审核，请先查看或取消该次提审。",
+          "PLUGIN_PENDING_DELIST_EXISTS": "此插件有正在处理中的下架申请，请等待处理完成后再提审。",
           "CONTRIBUTION_PACKAGE_CHANGED": "本地插件在摘要显示后发生变化，请刷新摘要后重新核对。",
           "PLUGIN_DISABLED_BY_ADMIN": "管理员已下架，需由管理员重新上架",
           "PLUGIN_REVIEW_REQUIRED": "还没有审核通过的版本，暂时不能上架。",
@@ -12061,6 +12087,23 @@
         "refreshSummary": "重新检查",
         "versionConsumedHint": "提审成功受理后，此版本号不能再次使用；取消或退回后也需要更改版本号。",
         "cancelReview": "取消本次提审",
+        "delist": {
+          "more": "更多操作",
+          "action": "申请下架",
+          "confirm": "提交申请",
+          "impact": "审核通过后，用户将无法从市场安装或更新插件。已安装的插件和数据会保留。",
+          "reason": "下架原因",
+          "selectReason": "选择下架原因",
+          "maintenance": "停止维护",
+          "replacement": "已有替代",
+          "mistake": "误发布",
+          "security": "安全或隐私问题",
+          "other": "其他",
+          "placeholder": "请说明下架原因，勿填写密钥或个人信息",
+          "reviewing": "下架审核中",
+          "submitted": "已提交下架申请",
+          "rejected": "下架申请未通过"
+        },
         "cancelReviewTitle": "取消 {{name}} {{version}} 的提审？",
         "cancelReviewDescription": "取消不影响当前上架版本。{{version}} 已经提审，之后必须使用新版本号再提交。",
         "keepReview": "保留提审",
@@ -14231,6 +14274,7 @@
     "browser": {
       "newTab": "新标签",
       "audible": "正在播放音频",
+      "agentControlling": "Agent 正在操控此标签页",
       "urlPlaceholder": "输入网址或搜索关键词",
       "goBack": "后退",
       "goForward": "前进",
@@ -15138,7 +15182,6 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
-      "silentTasks": "静默任务",
       "channelSessions": "消息平台任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
@@ -15393,6 +15436,7 @@
       "actionFailed": "操作未完成，请稍后重试。",
       "deleteFailed": "删除没有完成。",
       "localCopyDeleted": "仅删除了这台电脑上的伙伴副本。",
+      "importedAutomationsNotRestored": "原程序中的以下自动化任务未恢复：{{names}}。",
       "restart": "重启伙伴",
       "restartDescription": "停止当前运行并重新准备，保留对话记录、记忆和文件。",
       "restarting": "正在重启…",
@@ -17592,7 +17636,7 @@
         "remoteOffline": "「{{device}}」已离线，请上线后重试。",
         "remoteControlOff": "「{{device}}」未开放远程控制。",
         "remoteMainTaskUnavailable": "目标伙伴的主任务暂不可用。请在「{{device}}」上打开「{{target}}」后重试。",
-        "remoteModelUnavailable": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+        "remoteModelUnavailable": "请在「{{device}}」打开「模型供应商 → 智能路由 → 伙伴的模型」，选择一个可用的默认模型，再重试复制。",
         "cindyBlocked": "不能跨设备复制默认 Cindy 身份。",
         "failed": "未能将「{{name}}」的配置复制到「{{device}}」，请重试。",
         "partialRemoteCreate": "已在「{{device}}」创建「{{createdName}}」，但写入配置失败。确认下方选项后可继续更新该伙伴。"
@@ -20829,6 +20873,10 @@
       "dismissTitle": "关闭历史失败提示"
     },
     "worktreeCheckoutPending": "工作区 {{workspace}} 待检出。检出时才会创建分支 {{branch}}。只读快照限制插件调用和外部访问，暂不支持桌面操作。可在本任务中请 Cindy 检出后继续。仅凭工具缺失无法判断插件是否已安装、已授权或网关是否正常。",
+    "worktreeCheckoutRecovery": "如需用 SSH 等工具查询外部信息，请在本任务中申请创建隔离副本并确认检出。工具和联网仍受任务权限限制。",
+    "worktreeCheckoutInsert": "填入检出请求",
+    "worktreeCheckoutRequest": "请申请创建隔离副本，用我指定的工具继续查询外部信息。",
+    "worktreeCheckoutInsertFailed": "未能填入请求，请在输入框可用后重试。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
@@ -27711,7 +27759,7 @@
     },
     "requirements": {
       "platform": "支持 Windows x64、macOS x64/arm64、Linux x64/arm64，在对应系统上构建。",
-      "git": "需要可运行的 Git 2.x 或更新版本，不需要 GitHub 账号。",
+      "git": "需要可运行的 Git 2.36 或更新版本，版本过低时请先升级 Git；不需要 GitHub 账号。",
       "gitLfs": "需要 Git LFS，用于获取源码中的大文件。",
       "node": "需要 Node.js ≥ 22.12。",
       "pnpm": "需要 pnpm ≥ 10.7 且 < 11；推荐 10.33.2。检查时禁止自动下载。",
@@ -29804,7 +29852,7 @@
     "title": "智能路由",
     "description": "把模型供应商里已有的几个来源合成一个可选项。选模型时在「智能路由」里选它，由 Cindy 决定这次用哪个来源。",
     "routes": "路由",
-    "routesDescription": "把几个来源合成一个选项。智能模型把几个指定的模型放在一起，由路由挑一个用；智能供应商把同一家的几个账号、几台电脑合成一个，模型照常自己选，由路由决定用哪个。同一家的会自动合好。",
+    "routesDescription": "智能模型从你指定的模型里挑一个。智能供应商自动合并同一家的账号和电脑，你选模型，路由选来源。要按时段换模型，先建两个智能模型路由，再在常用路由的「例外」里选「某个时段」。",
     "sourceCount_other": "{{count}} 个来源",
     "strategy": {
       "expiring": {
