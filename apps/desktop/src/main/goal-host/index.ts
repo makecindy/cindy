@@ -8,7 +8,14 @@ import { isOpenCodeGoProvider, opencodeGoUsageEndpoint } from '../../shared/open
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { readOpenCodeGoAccountUsage } from '../maker-host/provider-account-usage.js';
 import { readZhipuLimitAfterError } from '../usage/zhipuCodingPlanLimit.js';
-import { providerRoutingForModel } from '../maker-host/provider-route.js';
+import { readClaudeApiKey } from '../maker-host/auth-adapters.js';
+import { anthropicCatalogModelIds, isAnthropicWireModel } from '../maker-host/claude-gateway-config.js';
+import { readClaudeSessionRoute } from '../maker-host/claude-session-route-registry.js';
+import {
+  inferProviderIdForModel,
+  providerRoutingForModel,
+  resolveImplicitLocalBridgeRouteResolution,
+} from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
@@ -58,6 +65,44 @@ let _controllerReady = createMakerStartupGate();
 onCodexAutoResetRestored(async providerId => {
   await _controller?.resumeRestoredQuota(id => hasRestoredCodexQuota(id, providerId));
 });
+
+const IMPLICIT_CLAUDE_BRIDGE_WIRES = new Set([
+  'anthropic-messages',
+  'openai-chat',
+  'openai-responses',
+  'google-generative-ai',
+]);
+
+async function resolveImplicitClaudeGoalBillingRoute(
+  sessionId: string,
+  modelId: string | null,
+): Promise<'gateway' | 'subscription' | null> {
+  const catalog = getActiveCatalog();
+  if (modelId && !isAnthropicWireModel(modelId, anthropicCatalogModelIds(catalog))) {
+    const resolution = await resolveImplicitLocalBridgeRouteResolution(modelId, 'claude-code').catch(() => null);
+    if (!resolution || resolution.kind === 'ambiguous') return null;
+    if (resolution.kind === 'route') {
+      const bridgeWire = resolution.route.routing.wireProtocol ?? 'anthropic-messages';
+      if (resolution.route.providerId !== 'xd' && IMPLICIT_CLAUDE_BRIDGE_WIRES.has(bridgeWire)) {
+        return null;
+      }
+    }
+    const inferredProviderId = inferProviderIdForModel(modelId, 'claude-code');
+    const inferredProvider = inferredProviderId
+      ? catalog.providers.find(p => p.id === inferredProviderId)
+      : null;
+    if (
+      inferredProvider &&
+      inferredProvider.id !== 'xd' &&
+      inferredProvider.routing['claude-code']?.authStrategy === 'provider-oauth-header'
+    ) {
+      return null;
+    }
+  }
+  return readClaudeApiKey() != null && readClaudeSessionRoute(sessionId) !== 'subscription'
+    ? 'gateway'
+    : 'subscription';
+}
 
 let _teardownGeneration = 0;
 
@@ -137,7 +182,12 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
         const exhausted = result.snapshot.windows.filter(w => w.limited);
         return accountUsageLimitFromExhaustedResets(exhausted.map(w => w.resetsAt), Date.now());
       }
-      const family = subscriptionFamilyOf(agentKind, providerId);
+      const explicitFamily = subscriptionFamilyOf(agentKind, providerId);
+      const implicitClaudeRoute =
+        agentKind === 'claude-code' && !providerId
+          ? await resolveImplicitClaudeGoalBillingRoute(sessionId, modelId)
+          : null;
+      const family = explicitFamily ?? (implicitClaudeRoute === 'subscription' ? 'claude' : null);
       if (family === 'codex' && turnError === undefined) return null;
       const otherMachineAccount = sessionUsesOtherMachineAccount(row);
       const codexLimit = Boolean(row && providerId && agentKind === 'codex'
@@ -163,10 +213,14 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
           );
           if (pooled !== undefined) return pooled;
         }
-        return readAccountUsageLimit(agentKind, providerId, modelId);
+        return readAccountUsageLimit(
+          agentKind,
+          family === 'claude' && !providerId ? 'anthropic' : providerId,
+          modelId,
+        );
       })().catch(() => null);
       if (subscription !== undefined) return subscription;
-      if (agentKind === 'claude-code') {
+      if (agentKind === 'claude-code' && (providerId === 'xd' || implicitClaudeRoute === 'gateway')) {
         const snap = readClaudeAccountUsageSnapshot();
         if (!snap) return null;
         const parsed = snap.budgetResetAt ? Date.parse(snap.budgetResetAt) : Number.NaN;

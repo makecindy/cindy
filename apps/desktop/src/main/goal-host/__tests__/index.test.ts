@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, Maker } from '@cindy/maker-core';
-import { buildUserProvider } from '@cindy/model-providers';
+import { buildRegistry, buildUserProvider } from '@cindy/model-providers';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
 import type { readOpenCodeGoAccountUsage, readZhipuCodingPlanAccountUsage } from '../../maker-host/provider-account-usage';
 import type { CodexAccountUsagePayload } from '../../usageBroadcaster';
 import type { GoalState, SessionLike } from '../types';
 import { getActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog';
+import {
+  recordClaudeSessionRoute,
+  resetClaudeSessionRouteRegistryForTest,
+} from '../../maker-host/claude-session-route-registry';
+import {
+  resolveImplicitLocalBridgeRouteResolution,
+  setCustomProviderKeyReader,
+  setProviderViewsReader,
+} from '../../maker-host/provider-route';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator';
 import { MAKER_INVOKE } from '../../maker-ipc/channels';
 import { registerGoalHandlers } from '../../maker-ipc/goal';
@@ -13,8 +22,11 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../maker-ipc
 
 const host = vi.hoisted(() => ({
   goals: new Map<string, GoalState>(),
-  row: { providerId: 'openai', model: 'gpt-6-astra', agentDeviceId: null as string | null, remoteHostId: null as string | null },
+  row: { providerId: 'openai' as string | null, model: 'gpt-6-astra', agentDeviceId: null as string | null, remoteHostId: null as string | null },
   codex: vi.fn<() => Promise<CodexAccountUsagePayload | null>>(),
+  claudeSub: vi.fn<() => Promise<{ fiveHour: { utilization: number; resetsAt: number } } | null>>(),
+  claudeAccount: vi.fn<() => { spend: number; maxBudget: number; budgetResetAt: string | null } | null>(),
+  claudeApiKey: vi.fn<() => string | null>(),
   go: vi.fn<typeof readOpenCodeGoAccountUsage>(),
   glm: vi.fn<typeof readZhipuCodingPlanAccountUsage>(),
   goalHandlers: new Map<string, (event: unknown, input: unknown) => Promise<unknown>>(),
@@ -26,6 +38,9 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: (event: unknown, input: unknown) => Promise<unknown>) => {
     host.goalHandlers.set(channel, handler);
   } },
+}));
+vi.mock('../../appCapabilities.js', () => ({
+  getAppCapabilities: () => ({ canUseCindyGateway: true }),
 }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'test-owner',
@@ -64,14 +79,17 @@ vi.mock('../../maker-host/goal-settings-store.js', () => ({
 }));
 vi.mock('../../usageBroadcaster.js', () => ({
   readCodexAccountUsageSnapshot: host.codex,
-  readClaudeSubscriptionUsageSnapshot: async () => ({ fiveHour: { utilization: 100, resetsAt: RESET / 1000 } }),
+  readClaudeSubscriptionUsageSnapshot: host.claudeSub,
   readXaiSubscriptionUsageSnapshot: async () => null,
 }));
 vi.mock('../../usage/subscriptionAccountUsage.js', () => ({ readSubscriptionAccountUsage: async () => null }));
+vi.mock('../../maker-host/auth-adapters.js', () => ({
+  readClaudeApiKey: host.claudeApiKey,
+}));
 vi.mock('../../maker-host/provider-account-usage.js', () => ({
   readOpenCodeGoAccountUsage: host.go, readZhipuCodingPlanAccountUsage: host.glm,
 }));
-vi.mock('../../usage/claudeAccountUsage.js', () => ({ readClaudeAccountUsageSnapshot: () => null }));
+vi.mock('../../usage/claudeAccountUsage.js', () => ({ readClaudeAccountUsageSnapshot: host.claudeAccount }));
 vi.mock('../../maker-ipc/usage.js', () => ({ onCodexAutoResetRestored: () => () => {} }));
 vi.mock('../sessionRestore.js', () => ({
   restoreSessionForGoal: async (id: string, deps: { maker: Maker }) => deps.maker.getSession(id),
@@ -159,6 +177,10 @@ beforeEach(() => {
   const openai = getActiveCatalog().providers.find(p => p.id === 'openai')!;
   setCustomProviders([{ ...openai, id: 'work-account', auth: { ...openai.auth, native: 'codex' } }]);
   host.codex.mockReset();
+  host.claudeSub.mockReset().mockResolvedValue({ fiveHour: { utilization: 100, resetsAt: RESET / 1000 } });
+  host.claudeAccount.mockReset().mockReturnValue(null);
+  host.claudeApiKey.mockReset().mockReturnValue(null);
+  resetClaudeSessionRouteRegistryForTest();
   host.glm.mockReset();
   const snapshot = {
     primary: { usedPercent: 100, resetsAt: RESET / 1000 },
@@ -298,6 +320,7 @@ describe('Goal continuation after ordinary input', () => {
 
 afterEach(async () => {
   await resetGoalController();
+  resetClaudeSessionRouteRegistryForTest();
   setCustomProviders([]);
   vi.useRealTimers();
 });
@@ -599,5 +622,160 @@ describe('Goal startup readiness', () => {
     expect(vi.getTimerCount()).toBe(0);
     const { controller } = await start();
     expect(await waitForGoalController()).toBe(controller);
+  });
+});
+
+describe('Claude Code Goal xd gateway quota routing', () => {
+  const xdResetAt = NOW + 3_600_000;
+  const xdResetIso = new Date(xdResetAt).toISOString();
+  const thirdPartyProvider = buildUserProvider({
+    id: 'custom-deepseek',
+    name: 'DeepSeek API',
+    auth: { method: 'apiKey' },
+    runtimes: {
+      'claude-code': {
+        baseUrl: 'https://api.deepseek.invalid/anthropic',
+        wireProtocol: 'anthropic-messages',
+        models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+      },
+    },
+  });
+
+  beforeEach(() => {
+    setCustomProviders([thirdPartyProvider]);
+    host.claudeAccount.mockReturnValue({ spend: 100, maxBudget: 100, budgetResetAt: xdResetIso });
+    host.claudeSub.mockResolvedValue({ fiveHour: { utilization: 10, resetsAt: RESET / 1000 } });
+  });
+
+  it('pauses on exhausted xd quota when Claude Code routes explicitly via xd or implicitly via gateway key', async () => {
+    host.row.providerId = 'xd';
+    host.row.model = 'claude-sonnet-4-5';
+    const explicit = await start('claude-code');
+    explicit.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await explicit.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: xdResetAt });
+    expect(explicit.send).toHaveBeenCalledTimes(1);
+
+    await resetGoalController();
+    host.goals.clear();
+    host.row.providerId = null;
+    host.claudeApiKey.mockReturnValue('sk-xd-gateway');
+    const implicit = await start('claude-code');
+    implicit.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await implicit.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: xdResetAt });
+    expect(implicit.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not block third-party API-key providers or local Claude OAuth subscriptions on exhausted xd quota', async () => {
+    host.claudeAccount.mockReturnValue({ spend: 100, maxBudget: 100, budgetResetAt: null });
+    host.row.providerId = thirdPartyProvider.id;
+    host.row.model = 'deepseek-chat';
+    recordClaudeSessionRoute('s1', 'gateway');
+    const custom = await start('claude-code');
+    custom.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await custom.controller.getStatus('s1')).toMatchObject({ status: 'active', turnsUsed: 1, usageResetAt: null });
+    expect(custom.send).toHaveBeenCalledTimes(2);
+
+    await resetGoalController();
+    host.goals.clear();
+    resetClaudeSessionRouteRegistryForTest();
+    host.row.providerId = null;
+    host.row.model = 'claude-sonnet-4-5';
+    host.claudeApiKey.mockReturnValue(null);
+    const localOAuth = await start('claude-code');
+    localOAuth.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await localOAuth.controller.getStatus('s1')).toMatchObject({ status: 'active', turnsUsed: 1, usageResetAt: null });
+    expect(localOAuth.send).toHaveBeenCalledTimes(2);
+
+    await resetGoalController();
+    host.goals.clear();
+    host.row.providerId = null;
+    host.claudeApiKey.mockReturnValue('sk-xd-gateway');
+    recordClaudeSessionRoute('s1', 'subscription');
+    const observedSub = await start('claude-code');
+    observedSub.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await observedSub.controller.getStatus('s1')).toMatchObject({ status: 'active', turnsUsed: 1, usageResetAt: null });
+    expect(observedSub.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('still enforces exhausted local Claude subscription quota for implicit OAuth sessions', async () => {
+    host.row.providerId = null;
+    host.row.model = 'claude-sonnet-4-5';
+    host.claudeApiKey.mockReturnValue(null);
+    host.claudeSub.mockResolvedValue({ fiveHour: { utilization: 100, resetsAt: RESET / 1000 } });
+    const h = await start('claude-code');
+    h.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: RESET });
+    expect(h.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-evaluates current route when switching provider or account mid-goal without sticking to stale route cache', async () => {
+    host.row.providerId = 'xd';
+    host.row.model = 'claude-sonnet-4-5';
+    recordClaudeSessionRoute('s1', 'gateway');
+    const h = await start('claude-code');
+
+    host.row.providerId = thirdPartyProvider.id;
+    host.row.model = 'deepseek-chat';
+    h.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'active', turnsUsed: 1, usageResetAt: null });
+    expect(h.send).toHaveBeenCalledTimes(2);
+
+    host.row.providerId = 'xd';
+    host.row.model = 'claude-sonnet-4-5';
+    h.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', turnsUsed: 2, usageResetAt: xdResetAt });
+    expect(h.send).toHaveBeenCalledTimes(2);
+
+    await resetGoalController();
+    host.goals.clear();
+    host.row.providerId = null;
+    host.claudeApiKey.mockReturnValue('sk-xd-gateway');
+    recordClaudeSessionRoute('s1', 'gateway');
+    const switchedAccount = await start('claude-code');
+    host.claudeApiKey.mockReturnValue(null);
+    switchedAccount.finish();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await switchedAccount.controller.getStatus('s1')).toMatchObject({ status: 'active', turnsUsed: 1, usageResetAt: null });
+    expect(switchedAccount.send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { label: 'without xd key while local Claude subscription is exhausted', hasXdKey: false },
+    { label: 'with xd key while xd budget is exhausted', hasXdKey: true },
+  ])('does not gate an empty-providerId session implicitly bridged to a third-party provider ($label)', async ({ hasXdKey }) => {
+    setCustomProviderKeyReader((id) => (id === thirdPartyProvider.id ? 'sk-third-party-fixture' : null));
+    setProviderViewsReader(async () => buildRegistry(getActiveCatalog(), { [thirdPartyProvider.id]: true }));
+    try {
+      host.row.providerId = null;
+      host.row.model = 'deepseek-chat';
+      host.claudeApiKey.mockReturnValue(hasXdKey ? 'sk-xd-gateway' : null);
+      host.claudeSub.mockResolvedValue({ fiveHour: { utilization: 100, resetsAt: RESET / 1000 } });
+      if (!hasXdKey) host.claudeAccount.mockReturnValue(null);
+
+      const resolved = await resolveImplicitLocalBridgeRouteResolution(host.row.model, 'claude-code');
+      expect(resolved).toMatchObject({
+        kind: 'route',
+        route: { providerId: thirdPartyProvider.id, apiKey: 'sk-third-party-fixture' },
+      });
+
+      const h = await start('claude-code');
+      h.finish();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'active', turnsUsed: 1, usageResetAt: null });
+      expect(h.send).toHaveBeenCalledTimes(2);
+      expect(host.claudeSub).not.toHaveBeenCalled();
+      expect(host.claudeAccount).not.toHaveBeenCalled();
+    } finally {
+      setProviderViewsReader(async () => []);
+      setCustomProviderKeyReader(() => null);
+    }
   });
 });
