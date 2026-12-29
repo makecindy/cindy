@@ -86,6 +86,7 @@ interface TextLightboxProps {
   filePath: string;
   fileName?: string;
   initialLine?: number;
+  initialFragment?: string;
   triggerRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   changedBadge?: ReactNode;
@@ -137,6 +138,7 @@ export function TextLightbox(props: TextLightboxProps) {
     !disabled &&
     !collection &&
     !hasInitialLineTarget(props.initialLine) &&
+    !props.initialFragment &&
     getMediaPreviewOpenPreference() === 'sidebar';
   const isMermaid = isMermaidDocumentPath(props.filePath);
   const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
@@ -171,6 +173,7 @@ export function TextLightbox(props: TextLightboxProps) {
         items={items}
         source={props.filePath}
         initialLine={props.initialLine}
+        initial={props.initialFragment ? <TextDocumentLightbox {...props} /> : undefined}
         triggerRef={props.triggerRef}
         onClose={props.onClose}
       />
@@ -189,7 +192,7 @@ export function TextLightbox(props: TextLightboxProps) {
   );
 }
 
-function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
+function TextDocumentLightbox({ filePath, fileName, initialLine, initialFragment, triggerRef, onClose, changedBadge, refreshToken = 0, onRefreshed, forceModal }: TextLightboxProps) {
   const { t } = useTranslation();
   const restorePreviewFocus = usePreviewFocusReturn();
   const collection = useContext(ActivePreviewCollection);
@@ -227,7 +230,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
-  const initialLineScrollKeyRef = useRef<string | null>(null);
+  const initialScrollKeyRef = useRef<string | null>(null);
 
   const displayName = useMemo(() => fileName ?? basename(filePath), [fileName, filePath]);
   const renderable = useMemo(() => detectRenderable(filePath), [filePath]);
@@ -311,6 +314,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       !disabled &&
       !collection &&
       targetLine === null &&
+      !initialFragment &&
       getMediaPreviewOpenPreference() === 'sidebar' &&
       deferredSidebarTarget !== null,
     open: (isCurrent) => openResolvedFileInSidebar(deferredSidebarTarget!, isCurrent),
@@ -335,8 +339,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [onClose, triggerRef]);
 
   useEffect(() => {
-    initialLineScrollKeyRef.current = null;
-  }, [filePath, initialLine]);
+    initialScrollKeyRef.current = null;
+  }, [filePath, initialLine, initialFragment]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -514,18 +518,18 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
 
   useEffect(() => {
-    if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
+    if (loadState.phase !== 'ready' || showingCsvTable || (targetLine === null && !initialFragment)) return;
 
-    const line = targetLine;
-    const scrollKey = `${filePath}:${line}:${renderable.kind}`;
-    if (initialLineScrollKeyRef.current === scrollKey) return;
+    const scrollKey = JSON.stringify([filePath, targetLine, initialFragment, renderable.kind]);
+    if (initialScrollKeyRef.current === scrollKey) return;
 
     if (renderable.kind !== 'markdown') {
+      if (targetLine === null) return;
       const raf = requestAnimationFrame(() => {
         const editor = editorRef.current;
         if (!editor) return;
-        editor.scrollToLine(line);
-        initialLineScrollKeyRef.current = scrollKey;
+        editor.scrollToLine(targetLine);
+        initialScrollKeyRef.current = scrollKey;
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -534,20 +538,26 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       const scroller = bodyScrollRef.current;
       if (!scroller) return;
 
-      const entries = Array.from(
-        scroller.querySelectorAll<HTMLElement>('[data-source-line]'),
-      ).map((el) => ({ el, line: Number(el.getAttribute('data-source-line')) }));
-      const target = pickSourceLineAnchor(entries, line)?.el;
+      let target: Element | undefined;
+      const line = targetLine;
+      if (line === null) {
+        target = Array.from(scroller.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'))
+          .find((heading) => heading.id === initialFragment);
+      } else {
+        const entries = Array.from(scroller.querySelectorAll('[data-source-line]'),
+          (el) => ({ el, line: Number(el.getAttribute('data-source-line')) }));
+        target = pickSourceLineAnchor(entries, line)?.el;
+      }
       if (target) {
         const targetRect = target.getBoundingClientRect();
         const scrollerRect = scroller.getBoundingClientRect();
         scroller.scrollTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
-        initialLineScrollKeyRef.current = scrollKey;
       }
+      if (target || initialFragment) initialScrollKeyRef.current = scrollKey;
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine]);
+  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine, initialFragment]);
 
   async function copyPath() {
     try {
