@@ -22,6 +22,7 @@ import { createSessionRuntimeCleanup } from '../../../desktop/src/main/maker-ipc
 import { prepareDispatcherReply } from '../../../desktop/src/main/maker-ipc/archivedDispatcherRestoreCore.ts';
 import { projectSessionQueueForInspection } from '../../../desktop/src/main/maker-ipc/sessionQueueInspection.ts';
 import { tagLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { IDLE_ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL } from '../../../desktop/src/main/task-management/eligibility.ts';
 import {
   getPersistedInputClientIds,
   loadAgentInputQueueSnapshotState,
@@ -629,6 +630,43 @@ test('control 3: archived dispatcher restores and receives child task result (#2
   assert.equal(childReply.ok, true);
   await waitFor(() => f.toolProbeCalls.some(c => c.sessionId === 'dispatcher-parent'));
   assert.deepEqual((await f.readUserMessages('dispatcher-parent')).map(u => u.clientId), ['q-child-receipt']);
+});
+
+test('existing Host tasks use successful silent handoffs as idle archive activity', { timeout: 20_000 }, async t => {
+  const f = await createIsolatedHostFixture(t, { autoFinishTurn: false });
+  const senderId = 'silent-handoff-sender';
+  const cutoff = Date.now() - 1000;
+  await f.seedCodexTask(senderId);
+  for (const outcome of ['failed', 'completed']) {
+    const id = `silent-handoff-${outcome}`;
+    await f.seedCodexTask(id);
+    await f.database.exec('UPDATE sessions SET last_activity_at = 100 WHERE id = ?', [id]);
+    const guard = tagLocalTaskActionDeliveryGuard(
+      Object.assign(async () => {}, { onSettled: async () => {} }),
+      { senderSessionId: senderId, senderClearedAt: null, senderClearBoundaryMs: null },
+    );
+    const sent = await f.handoff.send({
+      targetSessionId: id, clientId: `${id}-input`, message: 'Check the project status', delivery: 'queue', silent: true,
+      origin: { kind: 'session', senderSessionId: senderId, displayText: 'Check the project status' },
+      taskActionDeliveryGuard: guard,
+    });
+    assert.equal(sent.ok, true);
+    await waitFor(() => f.toolProbeCalls.some(call => call.sessionId === id));
+    const session = f.maker.getSession(id);
+    session.emit({ type: 'done', source: 'codex', data: { raw: { status: outcome } },
+      sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+    await waitFor(() => !f.queue.isTurnRunning(id));
+    const row = await f.database.queryOne(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+    const eligible = await f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, cutoff, Date.now()]);
+    assert.equal((await f.database.queryOne('SELECT last_activity_at FROM sessions WHERE id = ?', [id])).last_activity_at, 100);
+    if (outcome === 'completed') {
+      assert.ok(row.lastActivityAt > cutoff);
+      assert.equal(eligible, undefined);
+    } else {
+      assert.equal(row.lastActivityAt, 100);
+      assert.deepEqual(eligible, { id });
+    }
+  }
 });
 
 test('control 4: archive_sessions rejects an actively running turn with PRECONDITION_FAILED', { timeout: 20_000 }, async t => {
