@@ -802,6 +802,7 @@ export interface AgentIslandSidebarVisibilityFallbackRules {
   hideAutomations: boolean;
   hideIm?: boolean;
   hideTaskCreated: boolean;
+  hideGroupChat?: boolean;
   hideTeammates: boolean;
 }
 
@@ -851,6 +852,7 @@ export function parseAgentIslandSidebarVisibility(
     typeof rules.hideAutomations !== 'boolean'
     || (rules.hideIm !== undefined && typeof rules.hideIm !== 'boolean')
     || typeof rules.hideTaskCreated !== 'boolean'
+    || (rules.hideGroupChat !== undefined && typeof rules.hideGroupChat !== 'boolean')
     || typeof rules.hideTeammates !== 'boolean'
   ) {
     return null;
@@ -863,6 +865,7 @@ export function parseAgentIslandSidebarVisibility(
       hideAutomations: rules.hideAutomations,
       hideIm: rules.hideIm === true,
       hideTaskCreated: rules.hideTaskCreated,
+      hideGroupChat: rules.hideGroupChat === true,
       hideTeammates: rules.hideTeammates,
     },
   };

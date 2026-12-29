@@ -4507,8 +4507,8 @@
         },
         "marker": {
           "from": "Original conversation in {{source}} · {{date}}",
-          "shown": "Everything above is from the original conversation. New messages are written back to it.",
-          "unavailable": "Connected to the original conversation, but {{source}} didn’t provide its history, so earlier messages aren’t visible here. New messages are written back to it."
+          "shown": "Everything above is from the original conversation. New messages are saved there only while this task is linked to that conversation.",
+          "unavailable": "When opened, {{source}} didn’t provide the original conversation’s history. New messages are saved there only while this task is linked to that conversation."
         }
       }
     },
@@ -6771,6 +6771,7 @@
       "autoReviewBillingHint": "Cindy's app Auto-review tries its built-in review models before auxiliary models: the paid Cindy AI review model first, then available built-in OpenAI subscription review models. Changing only the auxiliary model therefore does not stop reviews from using your Cindy AI balance. A custom auxiliary chain is tried only after those built-in candidates are unavailable. An engine's own native review is separate from this app Auto-review.",
       "autoReviewDisableCindyHint": "To use no Cindy AI at all, disable the Cindy AI provider in Model providers and, under Custom, choose models from other providers. Disabling a provider is global: that provider's models are unavailable everywhere, not only for review or auxiliary features, and the Automatic recommendations will not be available. Even then, available OpenAI subscription review models are still tried before your custom fallback.",
       "compatibilityHint": "Only compatible text models are listed. Image-only sources and unsupported protocols, including native Google, are omitted. For Gemini text, add the Google Gemini API connection with OpenAI Chat.",
+      "remoteModelsHint": "You can also pick models shared with you and models on your other computers. Auxiliary requests are sent to the computer that provides the model, which must be online and running a Cindy version that supports this. Auto-review and voice refinement don't use these models.",
       "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
       "chooseAgent": "Choose an Agent",
@@ -19426,6 +19427,7 @@
         "effortEndSmart": "Smarter",
         "railSameEngine": "{{agent}} only",
         "crossEngineWarning": "The next message switches engines and carries over the conversation. Earlier parts may be condensed.",
+        "windowUnverified": "Context window unverified",
         "favoritesSyncFailed": "Favorites could not sync. Reopen the picker to retry; the remote computer may need an update.",
         "favoritesSyncFailedUnreachable": "Favorites are not synced yet: that computer is unreachable. Reopen the picker after the connection returns.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -20812,6 +20814,7 @@
       "acpSpeedUnavailable": "The plugin engine can’t run this model at the selected speed. Choose another speed and try again.",
       "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
       "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
+      "remoteModelVersions": "The session host runs Cindy {{host}} and the computer providing the model runs Cindy {{supplier}}.",
       "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
       "piModelUnavailable": "The selected model isn’t in Pi’s model catalog right now. Choose another model and try again.",
       "modelToolsUnsupported": "This model can’t call tools. Switch to a model that supports tool calls and try again.",
@@ -21654,6 +21657,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Context reorganized, continuing",
+        "labelNewSession": "Context reorganized, continuing in a new engine session",
         "labelTimeout": "Last turn didn't respond; context reorganized to continue",
         "labelStrip": "Historical images reorganized",
         "toggleHint": "View handoff context",
@@ -22819,6 +22823,7 @@
         "automations": "Automation sessions",
         "taskCreated": "Sessions from other sessions",
         "teammates": "Buddy sessions",
+        "groupChat": "Group chat sessions",
         "im": "IM sessions",
         "emptyProjects": "Empty projects"
       },

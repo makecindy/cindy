@@ -1753,6 +1753,7 @@ import {
   NetworkRecoveryAutoResume,
   classifyNetworkRecoveryReason,
   isHardOfflineFailure,
+  isSharedProviderUnavailableMessage,
   resolveQuitSnapshotBudget,
   type NetworkRecoveryErrorSignals,
 } from './networkRecoveryAutoResume.js';
@@ -3994,6 +3995,12 @@ async function settleInterruptedRemoteSchedule(record: SavedNetworkRecoveryWait,
   await getScheduleStorageIfInitialized()?.settleInterruptedRemoteRun(origin.runId, record.sessionId, Date.now(), error);
 }
 
+function isUnavailableShareWait(record: SavedNetworkRecoveryWait): boolean {
+  return record.reason === 'remote-device' && !record.remoteRead && !record.endedRemoteRun
+    && (record.undispatchedQueueHead === true || record.undeliveredActiveTurn === true)
+    && isSharedProviderUnavailableMessage(record.error);
+}
+
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   observeSleepDecision: (decision, fields) => { holdSleepDecision(decision, fields); },
   sleepGate: DESKTOP_SLEEP_WORK_GATE,
@@ -4030,14 +4037,19 @@ const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
   probeConnectivity: probeHostOutboundConnectivity,
   isRemoteDeviceReachable: isDeviceLinkPeerOnline,
   remoteDeviceProbe: {
+    isRequired: (sessionId, token) => {
+      const saved = savedNetworkRecoveryWaits.get(sessionId);
+      return saved?.token === token && isUnavailableShareWait(saved.record);
+    },
     authorizationEpoch: (sessionId, token, peer) => {
       const saved = savedNetworkRecoveryWaits.get(sessionId);
       if (saved?.token !== token) return null;
       const { record } = saved;
       const read = record.remoteRead ?? record.endedRemoteRun;
       if (!read) {
-        if (record.kind !== 'queue-head' || record.reason !== 'remote-device' ||
-          record.undispatchedQueueHead !== true || record.startupInterruptedAt !== undefined ||
+        if (record.reason !== 'remote-device' ||
+          !(record.kind === 'queue-head' ? record.undispatchedQueueHead : record.undeliveredActiveTurn) ||
+          record.startupInterruptedAt !== undefined ||
           record.errorReason === REMOTE_RUN_ENDED_REASON) return null;
         const shareId = parseProviderShareAgentDeviceId(record.agentDeviceId);
         const target = parseProviderSharePeer(peer);
@@ -25507,6 +25519,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
+  const isSmartRoutedTurn = (sessionId: string, item: AgentInputQueuedMessage): boolean =>
+    modelGroupInputs.has(item.createOpts) || readProviderGroupBinding(sessionId) !== null;
   const scheduledQuotaInputs = new WeakSet<object>();
   async function tagDirectSessionModelGroupInput(sessionId: string, createOpts: object): Promise<void> {
     try {
@@ -26823,6 +26837,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     onScheduledStartupRejected: (id, item, message) => schedulerQueueBridgeHolder?.rejectStartup(id, item, message),
     scheduledModelFallbackAllowed: (sessionId, item) => schedulerQueueBridgeHolder?.modelFallbackAllowed(sessionId, item) === true,
     isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts),
+    isSmartRoutedTurn,
     providerGroupSwitchCandidate: (sessionId, signals, item) =>
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)
         ? providerGroupSwitchCause(signals, 'run')
@@ -27365,6 +27380,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         autoResumeBookkeeping.stashSuppressedError(sessionId, { message }, attemptToken);
         return;
       }
+      const holdId = inputCoordinator.getProviderGroupSwitchHoldId(sessionId);
+      if (holdId !== null && providerGroupHeldErrors.stash(sessionId, holdId, { message })) return;
       return onTurnErrorEvent(
         sessionId,
         {

@@ -4507,8 +4507,8 @@
         },
         "marker": {
           "from": "Originalunterhaltung in {{source}} · {{date}}",
-          "shown": "Alles darüber stammt aus der Originalunterhaltung. Neue Nachrichten werden dorthin zurückgeschrieben.",
-          "unavailable": "Mit der Originalunterhaltung verbunden, aber {{source}} hat keinen Verlauf bereitgestellt. Frühere Nachrichten sind hier nicht sichtbar. Neue Nachrichten werden dorthin zurückgeschrieben."
+          "shown": "Alles darüber stammt aus der Originalunterhaltung. Neue Nachrichten werden dort nur gespeichert, solange diese Aufgabe damit verknüpft ist.",
+          "unavailable": "Beim Öffnen hat {{source}} den Verlauf der Originalunterhaltung nicht bereitgestellt. Neue Nachrichten werden dort nur gespeichert, solange diese Aufgabe damit verknüpft ist."
         }
       }
     },
@@ -6772,6 +6772,7 @@
       "autoReviewBillingHint": "Die automatische Überprüfung der App verwendet ihre integrierten Überprüfungsmodelle vor den Hilfsmodellen: zuerst das kostenpflichtige Cindy-AI-Überprüfungsmodell, dann verfügbare integrierte OpenAI-Abo-Überprüfungsmodelle. Ein Wechsel nur des Hilfsmodells verhindert daher nicht, dass Überprüfungen dein Cindy-AI-Guthaben verwenden. Eine benutzerdefinierte Hilfskette wird erst versucht, nachdem diese integrierten Kandidaten nicht verfügbar sind. Die native Überprüfung einer Engine ist von dieser automatischen Überprüfung der App getrennt.",
       "autoReviewDisableCindyHint": "Wenn du Cindy AI überhaupt nicht verwenden möchtest, deaktiviere den Cindy-AI-Anbieter unter Anbieter und wähle unter Benutzerdefiniert Modelle anderer Anbieter. Das Deaktivieren eines Anbieters wirkt global: Die Modelle dieses Anbieters sind überall nicht verfügbar, nicht nur für Überprüfung oder Hilfsfunktionen, und die automatischen Empfehlungen sind dann nicht verfügbar. Auch dann werden verfügbare OpenAI-Abo-Überprüfungsmodelle weiterhin vor deinem benutzerdefinierten Fallback versucht.",
       "compatibilityHint": "Hier erscheinen nur kompatible Textmodelle. Reine Bildquellen und nicht unterstützte Protokolle, darunter natives Google, fehlen. Für Gemini-Text füge eine Google Gemini API-Verbindung mit OpenAI Chat hinzu.",
+      "remoteModelsHint": "Du kannst auch Modelle wählen, die mit dir geteilt wurden oder auf deinen anderen Computern verfügbar sind. Inhalte der Hilfsaufgaben werden an den Computer gesendet, der das Modell bereitstellt. Er muss online sein und eine Cindy-Version verwenden, die dies unterstützt. Die automatische Überprüfung und die Sprachoptimierung nutzen diese Modelle nicht.",
       "claudeSubscriptionHint": "Claude-Abos funktionieren mit der integrierten Claude-Code-Engine. Wähle hier einen kompatiblen Anbieter mit eingerichtetem API-Schlüssel, um ein Claude-Modell zu verwenden. Die API-Nutzung wird getrennt vom Abo abgerechnet.",
       "signInHint": "Melde dich bei Cindy an, um die automatischen Empfehlungen zu nutzen. Wenn du nicht angemeldet bist, wähle unter „Benutzerdefiniert“ ein konfiguriertes Modell eines anderen Anbieters aus.",
       "chooseAgent": "Agent auswählen",
@@ -19428,6 +19429,7 @@
         "effortEndSmart": "Intelligenter",
         "railSameEngine": "Nur {{agent}}",
         "crossEngineWarning": "Mit der nächsten Nachricht wechselt die Engine und übernimmt den Gesprächsverlauf. Ältere Teile können gekürzt werden.",
+        "windowUnverified": "Kontextfenster unbestätigt",
         "favoritesSyncFailed": "Favoriten konnten nicht synchronisiert werden. Öffne die Auswahl erneut, um es noch einmal zu versuchen; der entfernte Computer benötigt möglicherweise ein Update.",
         "favoritesSyncFailedUnreachable": "Favoriten sind noch nicht synchronisiert: Der Computer ist nicht erreichbar. Öffne die Auswahl erneut, sobald die Verbindung wiederhergestellt ist.",
         "railRemoteProviderGroup": "{{provider}} · {{device}} · {{group}}",
@@ -20777,6 +20779,7 @@
       "acpSpeedUnavailable": "Die Plugin-Engine kann dieses Modell nicht mit der gewählten Geschwindigkeit ausführen. Wähle eine andere Geschwindigkeit und versuche es erneut.",
       "targetModelWindowUnverified": "Das Kontextfenster des Zielmodells konnte nicht bestätigt werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "remoteModelCatalogStale": "Der entfernte Modellkatalog ist veraltet. Wähle das bisherige Modell oder warte, bis der Katalog aktualisiert wurde. Versuche dann erneut zu senden.",
+      "remoteModelVersions": "Auf dem Aufgabenrechner läuft Cindy {{host}}, auf dem Rechner, der das Modell bereitstellt, Cindy {{supplier}}.",
       "remoteModelCatalogUnchecked": "Der entfernte Modellkatalog konnte nicht geprüft werden. Wähle das bisherige Modell oder eines mit bestätigtem Kontextfenster und versuche erneut zu senden.",
       "piModelUnavailable": "Das ausgewählte Modell ist derzeit nicht im Pi-Modellkatalog enthalten. Wähle ein anderes Modell und versuche es erneut.",
       "modelToolsUnsupported": "Dieses Modell unterstützt keine Tool-Aufrufe. Wechsle zu einem Modell, das Tool-Aufrufe unterstützt, und versuche es erneut.",
@@ -21619,6 +21622,7 @@
       },
       "contextRebuild": {
         "labelOverflow": "Kontext neu organisiert, wird fortgesetzt",
+        "labelNewSession": "Kontext neu geordnet, weiter in einer neuen Sitzung der Engine",
         "labelTimeout": "Letzte Runde ohne Antwort; Kontext zum Fortsetzen neu organisiert",
         "labelStrip": "Bisherige Bilder neu organisiert",
         "toggleHint": "Übergabekontext anzeigen",
@@ -22821,6 +22825,7 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
+        "groupChat": "Aufgaben aus Gruppenchats",
         "im": "IM-Aufgaben",
         "emptyProjects": "Leere Projekte"
       },
