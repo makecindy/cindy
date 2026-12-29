@@ -374,7 +374,12 @@ import {
 } from './updateRelaunchSafety';
 import {
   cleanupObsoleteVersions as cleanupObsoleteAgentBinaryVersions,
+  installManagedCli,
+  isManagedCliDisabled,
+  isManagedCliEnvDisabled,
   prepare as binaryPrepare,
+  setManagedCliDisabled,
+  uninstallManagedCli,
 } from './agent-binaries';
 import { fetchManifest, getCachedManifest } from './manifestService.js';
 import { RendererBootGuard } from './renderer-boot-guard';
@@ -1122,6 +1127,8 @@ import {
   finalizeCodexAfterAuthModeChange,
   readCodexRuntimeRoute,
   broadcastClaudeAuthStateChanged,
+  broadcastCodexAuthStateChanged,
+  stopLocalManagedCliRuntime,
   refreshSelectableModelsAndBroadcast,
   broadcastXaiAuthStateChanged,
   refreshProviderAccessAfterAuthChange,
@@ -1436,10 +1443,11 @@ import {
 } from './maker-ipc/usage.js';
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
-import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
+import { clearBinaryVersionCache, registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
+import { isManagedCliKind } from './agent-binaries/disabledEnginesCore.js';
 import { createInitialEngineChoiceRunner } from './agent-binaries/initialEngineChoiceCore.js';
 import {
   openInitialEngineRootDialog,
@@ -1447,7 +1455,11 @@ import {
   showInitialEngineChoiceWarning,
 } from './agent-binaries/initialEngineChoiceDialog.desktop.js';
 import { localEngine, localEngineErrorCode, windowsSource } from './agent-binaries/windows-local.js';
-import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
+import {
+  abortBinaryBackgroundUpdate,
+  startBinaryBackgroundUpdates,
+  stopBinaryBackgroundUpdates,
+} from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
 import { disposeHtmlPreviews } from './file-browser/html-preview-ipc.js';
@@ -7910,14 +7922,18 @@ const registerIpcHandlers = () => {
     if (!status.loggedIn) resetProviderModelAutoRefreshCooldowns('anthropic');
     syncAnthropicModelsWithClaudeLogin(status);
   }, { includeDisplayNameChanges: false });
-  if (!isNativeProviderAuthRevoked('anthropic')) void readClaudeCliLoginStatus();
+  if (!isNativeProviderAuthRevoked('anthropic') && !isManagedCliDisabled('claude-code')) {
+    void readClaudeCliLoginStatus();
+  }
   startLegacyClaudeConfigMigration();
   app.once('will-quit', () => {
     cancelClaudeCliLogin();
     void closeCliProxyBridge();
   });
   ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_STATUS, async () => {
-    if (isNativeProviderAuthBound('anthropic')) await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
+    if (isNativeProviderAuthBound('anthropic') && !isManagedCliDisabled('claude-code')) {
+      await readClaudeCliLoginStatus({ maxAgeMs: 30_000 });
+    }
     return { authorized: hasClaudeNativeLogin() };
   });
   const nativeOAuth = createNativeOAuthCommands({
@@ -9076,6 +9092,68 @@ const registerIpcHandlers = () => {
         }
       });
     }
+    const managedCliInFlight = new Map<'claude-code' | 'codex', Promise<{
+      disabled: boolean;
+      lockedByEnv: boolean;
+      cleanupIncomplete?: boolean;
+    }>>();
+    ipcMain.handle('engine-root:managed-cli', async (event, kind: unknown, action: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      if (!isManagedCliKind(kind) || (action !== 'get' && action !== 'uninstall' && action !== 'install')) {
+        throwIpcError('INVALID_PARAMS', 'kind and action required');
+      }
+      if (action === 'get') {
+        return {
+          disabled: isManagedCliDisabled(kind),
+          lockedByEnv: isManagedCliEnvDisabled(kind),
+        };
+      }
+      const existing = managedCliInFlight.get(kind);
+      if (existing) {
+        throwIpcError('PRECONDITION_FAILED', 'managed cli operation already in progress');
+      }
+      const task = (async () => {
+        if (action === 'uninstall') {
+          setManagedCliDisabled(kind, true);
+          await abortBinaryBackgroundUpdate(kind);
+          await stopLocalManagedCliRuntime(kind);
+          clearBinaryVersionCache();
+          const result = await uninstallManagedCli(kind);
+          if (result.failedPaths.length > 0) {
+            console.warn('Managed CLI uninstall incomplete', { kind, failedCount: result.failedPaths.length });
+          }
+          await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+          noteModelAccessAgentBinariesReady();
+          return {
+            disabled: true,
+            lockedByEnv: isManagedCliEnvDisabled(kind),
+            cleanupIncomplete: result.failedPaths.length > 0,
+          };
+        }
+        if (isManagedCliEnvDisabled(kind)) {
+          throwIpcError('PRECONDITION_FAILED', 'engine disabled by environment');
+        }
+        const prepared = await installManagedCli(kind, AbortSignal.timeout(180_000));
+        if (!prepared.ready) {
+          console.warn('Managed CLI install failed', { kind, error: prepared.error ?? 'unknown' });
+          throwIpcError('INTERNAL', 'managed cli install failed');
+        }
+        clearBinaryVersionCache();
+        await (kind === 'claude-code' ? broadcastClaudeAuthStateChanged() : broadcastCodexAuthStateChanged());
+        noteModelAccessAgentBinariesReady();
+        return {
+          disabled: false,
+          lockedByEnv: false,
+          cleanupIncomplete: false,
+        };
+      })().finally(() => {
+        if (managedCliInFlight.get(kind) === task) {
+          managedCliInFlight.delete(kind);
+        }
+      });
+      managedCliInFlight.set(kind, task);
+      return task;
+    });
   }
 
   const engineStartup = createDesktopEngineStartup({
@@ -9087,6 +9165,7 @@ const registerIpcHandlers = () => {
     hasCachedManifest: () => getCachedManifest() !== null,
     fetchManifest,
     prepare: binaryPrepare,
+    isEngineDisabled: isManagedCliDisabled,
     cleanupObsoleteVersions: cleanupObsoleteAgentBinaryVersions,
     isClaudeAuthRevoked: () => isNativeProviderAuthRevoked('anthropic'),
     refreshClaudeLoginStatus: readClaudeCliLoginStatus,

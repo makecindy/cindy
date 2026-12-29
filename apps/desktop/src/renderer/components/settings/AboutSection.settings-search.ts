@@ -111,7 +111,7 @@ export const aboutSettings = defineSettings({
     targetId: 'settings-search-settings-about-engineRoot',
     titleKey: 'settings.about.storage.engineRoot',
     descriptionKey: 'settings.about.storage.engineRootHint',
-    aliases: ['引擎目录', '引擎下载目录', '下载目录', 'engine directory', 'engine folder', 'download folder', 'Claude Code', 'Codex'],
+    aliases: ['引擎目录', '引擎下载目录', '下载目录', '卸载', '停止自动下载', 'engine directory', 'engine folder', 'download folder', 'uninstall', 'Claude Code', 'Codex'],
     sectionKey: 'settings.tabs.about',
   },
   debugLogLabel: {

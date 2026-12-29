@@ -3450,6 +3450,21 @@
       "harnessUpdateAvailable": "更新あり",
       "harnessCheck": "更新を確認",
       "harnessCheckedAt": "最終確認：{{time}}",
+      "harnessUninstallButton": "{{name}} をアンインストール",
+      "harnessUninstallTitle": "{{name}} をアンインストール",
+      "harnessUninstallDescription": "Cindy がこのコンピューターで管理している {{name}} CLI ファイルを削除し、{{name}} を使用中のローカルタスクを停止して、自動バックグラウンドダウンロードをオフにします。いつでもここから再インストールできます。",
+      "harnessUninstallConfirm": "アンインストール",
+      "harnessUninstalling": "アンインストール中…",
+      "harnessUninstalledToast": "{{name}} をアンインストールし、自動ダウンロードをオフにしました",
+      "harnessUninstallPartialToast": "{{name}} の自動ダウンロードはオフにしましたが、一部のファイルが使用中です。Cindy を再起動してから再度アンインストールしてください。",
+      "harnessUninstallFailed": "{{name}} をアンインストールできませんでした。後でもう一度お試しください。",
+      "harnessUninstalledFootnote": "このコンピューターからアンインストール済みです。自動ダウンロードはオフです。",
+      "harnessEnvDisabledFootnote": "環境変数で無効化されています。自動ダウンロードはオフです。",
+      "harnessInstallButton": "{{name}} をインストール",
+      "harnessInstalling": "インストール中…",
+      "harnessInstalledToast": "{{name}} をインストールしました",
+      "harnessInstallFailed": "{{name}} をインストールできませんでした。ネットワークを確認して再試行してください。",
+      "harnessUninstalledError": "このコンピューターからアンインストールされています。使用する場合は「設定 → 情報」から再インストールしてください。",
       "logsDirLabel": "ログディレクトリ",
       "openLogsDir": "開く",
       "openLogsDirTooltip": "システムのファイルマネージャーでログディレクトリを開く",
@@ -3565,7 +3580,8 @@
       "version": {
         "loading": "検出中…",
         "notReady": "まだ準備ができていません",
-        "unknown": "不明"
+        "unknown": "不明",
+        "uninstalled": "アンインストール済み"
       },
       "storage": {
         "dialogueDirectoryTitle": "チャットワークスペース",

@@ -1,6 +1,14 @@
-import { localEngine } from './windows-local.js';
+import { localEngine, windowsSource } from './windows-local.js';
 import fs from 'node:fs';
-import { engineRoot, usesCustomEngineRoot } from './managed-root.js';
+import { configuredEngineRoot, engineRoot, usesCustomEngineRoot } from './managed-root.js';
+import {
+  isManagedCliKind,
+  parseEnvDisabledEngines,
+  readDisabledEnginesFile,
+  removeManagedCliFiles,
+  writeDisabledEnginesFile,
+  type ManagedCliKind,
+} from './disabledEnginesCore.js';
 import { createPiKernelManager, type PiKernelManager } from './pi-kernel-manager.js';
 
 import path from 'node:path';
@@ -196,6 +204,10 @@ function customBinaryIdentity(kind: 'claude-code' | 'codex', binary: string): st
 }
 
 function rememberReadyPath(kind: AgentBinaryKind, binary: string, downloaded?: boolean): PrepareResult {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { ready: false, error: 'engine_disabled', downloaded: false };
+  }
   if (kind !== 'pi' && app.isPackaged && usesCustomEngineRoot()) {
     const identity = customBinaryIdentity(kind, binary);
     if (!identity) {
@@ -246,13 +258,84 @@ export async function updateReadyPiBinary(force: boolean): Promise<string> {
   return getPiKernelManager().install({ source: 'upstream', force });
 }
 
+let cachedDisabledEngines: { userDataDir: string; kinds: Set<ManagedCliKind> } | null = null;
+
+function readStoredDisabledEngines(): Set<ManagedCliKind> {
+  const userDataDir = app.getPath('userData');
+  if (cachedDisabledEngines?.userDataDir === userDataDir) {
+    return cachedDisabledEngines.kinds;
+  }
+  const kinds = readDisabledEnginesFile(userDataDir);
+  cachedDisabledEngines = { userDataDir, kinds };
+  return kinds;
+}
+
+export function isManagedCliEnvDisabled(kind: ManagedCliKind): boolean {
+  return parseEnvDisabledEngines(process.env.CINDY_DISABLED_ENGINES).has(kind);
+}
+
+export function isManagedCliDisabled(kind: AgentBinaryKind): boolean {
+  if (!isManagedCliKind(kind)) return false;
+  return isManagedCliEnvDisabled(kind) || readStoredDisabledEngines().has(kind);
+}
+
+export function setManagedCliDisabled(kind: ManagedCliKind, disabled: boolean): void {
+  const userDataDir = app.getPath('userData');
+  const next = new Set(readStoredDisabledEngines());
+  if (disabled) {
+    next.add(kind);
+    lastReadyPath.delete(kind);
+    hotUpdatedKinds.delete(kind);
+  } else {
+    next.delete(kind);
+  }
+  const persisted = writeDisabledEnginesFile(userDataDir, next);
+  cachedDisabledEngines = { userDataDir, kinds: new Set(persisted) };
+}
+
+export async function uninstallManagedCli(
+  kind: ManagedCliKind,
+): Promise<{ removedPaths: string[]; failedPaths: string[] }> {
+  setManagedCliDisabled(kind, true);
+  if (process.platform === 'win32') {
+    await windowsSource(kind, 'reset', true).catch(() => undefined);
+  }
+  const roots = [app.getPath('userData'), configuredEngineRoot()].filter(Boolean);
+  return removeManagedCliFiles({ kind, roots });
+}
+
+export async function installManagedCli(
+  kind: ManagedCliKind,
+  signal?: AbortSignal,
+): Promise<PrepareResult> {
+  if (isManagedCliEnvDisabled(kind)) {
+    return { ready: false, error: 'engine_disabled_by_env', downloaded: false };
+  }
+  const wasDisabled = readStoredDisabledEngines().has(kind);
+  setManagedCliDisabled(kind, false);
+  const result = await prepare(kind, {
+    signal,
+    broadcastProgress: false,
+    broadcastFailure: false,
+  });
+  if (!result.ready && wasDisabled) {
+    setManagedCliDisabled(kind, true);
+  }
+  return result;
+}
+
 export function resolveCodexCatalogBinary() {
+  if (isManagedCliDisabled('codex')) return undefined;
   const local = localEngine('codex');
   if (local !== undefined) return local ?? undefined;
   return getReadyBinaryPath('codex') ?? getCachedBinaryStatus('codex').binaryPath;
 }
 
 export function getReadyBinaryPath(kind: AgentBinaryKind): string | undefined {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return undefined;
+  }
   const local = localEngine(kind);
   if (local !== undefined) return local?.binary;
   const ready = lastReadyPath.get(kind);
@@ -268,6 +351,7 @@ export async function prefetch(
   kind: AgentBinaryKind,
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<boolean> {
+  if (isManagedCliDisabled(kind)) return false;
   if (localEngine(kind) !== undefined) return false;
   if (!app.isPackaged) return false;
   if (kind === 'pi' && getPiKernelManager().hasSelection()) {
@@ -281,6 +365,7 @@ export async function hotUpdate(
   kind: 'claude-code' | 'codex',
   opts: { manifest?: Manifest; signal?: AbortSignal } = {},
 ): Promise<HotUpdateResult> {
+  if (isManagedCliDisabled(kind)) return { ready: false, applied: false, changed: false };
   if (localEngine(kind) !== undefined) return { ready: false, applied: false, changed: false };
   if (!app.isPackaged || !availableEngineRoot(kind)) return { ready: false, applied: false, changed: false };
   const manifest = opts.manifest ?? getCachedManifest();
@@ -412,6 +497,7 @@ export async function cleanupObsoleteVersions(
   kind: 'claude-code' | 'codex',
   activeBinaryPath: string,
 ): Promise<void> {
+  if (isManagedCliDisabled(kind)) return;
   if (localEngine(kind) !== undefined) return;
   if (!app.isPackaged || !activeBinaryPath || hotUpdatedKinds.has(kind)) return;
   const managed = resolveManagedVersionDir(kind, activeBinaryPath);
@@ -449,6 +535,10 @@ function availableEngineRoot(kind: AgentBinaryKind): string | undefined {
 }
 
 export function getCachedBinaryStatus(kind: AgentBinaryKind): CachedBinaryStatus {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { binaryReady: false };
+  }
   const local = localEngine(kind);
   if (local !== undefined) return local ? { binaryReady: true, binaryPath: local.binary } : { binaryReady: false };
   const cfg = CONFIG[kind];
@@ -479,6 +569,10 @@ export async function prepare(
   kind: AgentBinaryKind,
   opts: PrepareOpts = {},
 ): Promise<PrepareResult> {
+  if (isManagedCliDisabled(kind)) {
+    lastReadyPath.delete(kind);
+    return { ready: false, error: 'engine_disabled', downloaded: false };
+  }
   const local = localEngine(kind);
   if (local !== undefined) return local
     ? { ready: true, path: local.binary, downloaded: false }
@@ -823,6 +917,7 @@ export async function peekNeedsDownload(
   kind: AgentBinaryKind,
   opts: Pick<PrepareOpts, 'checkForUpdates'> = {},
 ): Promise<boolean> {
+  if (isManagedCliDisabled(kind)) return false;
   if (localEngine(kind) !== undefined) return false;
   if (!app.isPackaged) return false;
   if (kind !== 'pi' && !availableEngineRoot(kind)) return false;

@@ -3158,6 +3158,37 @@ export async function softCloseCcSessionsForHost(
   }
 }
 
+export async function stopLocalManagedCliRuntime(kind: 'claude-code' | 'codex'): Promise<void> {
+  const maker = _maker;
+  if (maker) {
+    const active = maker
+      .listActiveSessions()
+      .filter((s) => s.agentKind === kind && !s.remoteHostId);
+    for (const session of active) {
+      try {
+        await withRehydrateCloseSuppressed(session.id, async () => {
+          await maker.closeSession(session.id);
+        });
+      } catch (e) {
+        desktopMakerLogger.warn('stopLocalManagedCliRuntime: close session failed', {
+          kind,
+          sessionId: session.id,
+          error: e instanceof Error ? e.message : String(e),
+        });
+      }
+    }
+  }
+  if (kind === 'codex' && _codexAgent) {
+    try {
+      await _codexAgent.disposeLocalHostForCredentialChange();
+    } catch (e) {
+      desktopMakerLogger.warn('stopLocalManagedCliRuntime: dispose codex host failed', {
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+}
+
 export async function shutdownLspServerPool(): Promise<void> {
   await lspPool?.shutdown();
   lspPool = null;

@@ -4959,6 +4959,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   engineRoot: {
     source: (kind: 'claude-code' | 'codex', action: 'get' | 'choose' | 'reset'): Promise<{ path: string; invalid: boolean }> =>
       ipcRenderer.invoke('engine-root:source', kind, action),
+    managedCli: (
+      kind: 'claude-code' | 'codex',
+      action: 'get' | 'uninstall' | 'install',
+    ): Promise<{ disabled: boolean; lockedByEnv: boolean; cleanupIncomplete?: boolean }> =>
+      ipcRenderer.invoke('engine-root:managed-cli', kind, action),
     get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
     choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
     reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
