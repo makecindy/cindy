@@ -63,9 +63,12 @@ vi.mock('@/session/mobileModelPreferences', async () => {
 vi.mock('@/session/providerModelSections', () => ({buildMobileModelSections:(input:any)=>({activeSourceId:test.activeSource?test.activeSource(input):'account'})}));
 vi.mock('@/session/modelPickerRows',()=>({budgetRowDisabled:()=>false,presentPickerPrice:()=>null}));
 vi.mock('@/session/unifiedMobileModels',async importOriginal=>({...await importOriginal<any>(),mobileUnifiedEntries:(providers:any[],agents?:any,overrides?:any)=>test.entriesFor?test.entriesFor(providers,agents,overrides):test.entries}));
-vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) =>
-  key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable`
-    : key === 'models.unified.computerUnresponsive' ? `${options?.device} did not respond` : key})}));
+const translationCalls = vi.hoisted(() => ({ remoteModelVersions: [] as Array<Record<string, unknown>> }));
+vi.mock('react-i18next',()=>({useTranslation:()=>({i18n:{language:'en'},t:(key:string, options?: { provider?: string; device?: string }) => {
+  if (key === 'message.queue.remoteModelVersions') translationCalls.remoteModelVersions.push({ ...options });
+  return key === 'models.unified.remoteCopyUnavailableOn' ? `${options?.provider} on ${options?.device} is unavailable`
+    : key === 'models.unified.computerUnresponsive' ? `${options?.device} did not respond` : key;
+}})}));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:ReturnType<typeof createRoot>;
 beforeEach(async ()=>{
@@ -74,7 +77,7 @@ beforeEach(async ()=>{
   resetRemoteAgentModelMemory();
   resetDraftModelMemory();
   resetSessionModelMemory();
-  test.prefsReady=true;test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
+  test.prefsReady=true;test.favoritesReady=true;test.syncError=null;test.storageError=null;test.quotas={};test.pluginEngineQuotas={};test.now=0;test.entriesFor=null;test.activeSource=null;translationCalls.remoteModelVersions.length=0;test.save.mockReset().mockImplementation(async value => {test.prefs=value;});test.prefs={favorites:[],engines:{}};test.entries=[{
   providerId:'account',modelId:'model',displayName:'Model',candidates:['codex','claude-code'],recommended:'codex',nativeAgent:'codex',
   capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000},
   'claude-code':{wireModelId:'model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:false,contextWindow:200000}},
@@ -960,6 +963,189 @@ async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>
   }
   return {onSelect,onClose,modelMemory};
 }
+async function mountClaudeCatalog({ stale = false, verified = true, merged = false, differentVersion = false, window = 400000 } = {}) {
+  test.entriesFor = (providers, agents) => realEntries(providers, agents, undefined, true);
+  const provider = (model: string) => ({
+    id: 'account', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'apiKey' },
+    connected: true, remoteInvocationEnabled: true, routing: { 'claude-code': {} },
+    models: { 'claude-code': [{ id: model, name: model, contextWindow: window, contextWindowVerified: verified,
+      efforts: ['high'], defaultEffort: 'high' }] },
+  });
+  const deviceId = studioCatalog.deviceId;
+  const catalog = { ...studioCatalog, providers: [provider('claude-opus-5-6')], providerContinuity: { stale, remainingMs: 120000 } };
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: differentVersion ? '0.1.192' : '0.1.198' },
+    { deviceId, online: true, appVersion: '0.1.198' },
+  ];
+  const onSelect = vi.fn(async () => true);
+  const onPickMerged = vi.fn(async () => true);
+  const sources = [{ providerId: 'account' }, { providerId: 'account', agentDeviceId: deviceId }];
+  const parent = { id: 'mixed', name: 'Mixed', sources };
+  await mount(onSelect, {
+    providers: [provider('claude-opus-5-5')], agentKind: 'claude-code', activeModelId: 'claude-opus-5-5', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [catalog], selectedDeviceId: merged ? null : deviceId, hostDeviceId: 'host', getPresenceSnapshots },
+      modelGroups: merged ? { rows: [], onSelect: vi.fn(), onPickMerged, onAttach: vi.fn(), sourceRoutesPayload: {
+        groups: [], sourceRoutes: [parent], expandedRoutes: sources.map((source, i) => ({
+          id: 'route-' + i, name: 'Opus ' + i, parent,
+          candidates: [{ ...source, agentKind: 'cc', model: 'claude-opus-5-' + (5 + i) }],
+        })),
+      } } : undefined,
+    },
+  });
+  return { onSelect, onPickMerged };
+}
+
+it.each([{ stale: true }, { window: 0 }])('warns before selecting a verified remote Claude model with %j', async input => {
+  const { onSelect } = await mountClaudeCatalog(input);
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.entry.capabilities['claude-code'].contextWindowVerified).toBe(true);
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'claude-opus-5-6' }), { deviceId: studioCatalog.deviceId });
+});
+
+it('warns only on the remote candidate of a merged Claude source', async () => {
+  const { onPickMerged } = await mountClaudeCatalog({ merged: true, verified: false });
+  const rows = test.view.groups.flatMap((group: any) => group.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  const row = rows.find((r: any) => r.config.modelId === 'claude-opus-5-6');
+  expect(rows.find((r: any) => r.config.modelId === 'claude-opus-5-5').windowNotice).toBeUndefined();
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  await act(async () => test.view.onSelect(row));
+  expect(onPickMerged).toHaveBeenCalledWith('route-1', expect.objectContaining({ modelId: 'claude-opus-5-6' }));
+});
+
+it('shows the supplier version on a verified Claude favorite in all sources before selection', async () => {
+  test.prefs.favorites = [{ uid: 'remote', providerId: studioSource, modelId: 'claude-opus-5-6', agent: 'claude-code', effort: 'high', fast: false }];
+  const { onSelect } = await mountClaudeCatalog({ differentVersion: true });
+  const row = test.view.groups.find((group: any) => group.key === 'favorites').rows[0];
+  expect(test.view.warningNotice).toBeNull();
+  expect(row.windowNotice).toBe('message.queue.remoteModelVersions');
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.contextSuffix');
+  expect(test.view.options.context).toContain('message.queue.remoteModelVersions');
+  await act(async () => test.view.onBack());
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'claude-opus-5-6' }), { deviceId: studioCatalog.deviceId });
+});
+
+it('shows a version difference when choosing a remote Claude model without disabling selection', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }];
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.192' },
+    { deviceId: studioCatalog.deviceId, online: true, appVersion: '0.1.198' },
+  ];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.config.agent).toBe('claude-code');
+  expect(row.disabled).toBe(false);
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledOnce();
+});
+it('marks a remote Claude model with an unverified context window even when both computers run the same version', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }];
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.198' },
+    { deviceId: studioCatalog.deviceId, online: true, appVersion: '0.1.198' },
+  ];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.config.agent).toBe('claude-code');
+  expect(row.disabled).toBe(false);
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+  expect(test.view.warningNotice).toBeNull();
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledOnce();
+});
+
+it('marks a remote Claude model with an unverified context window when a window override is set', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entries = [{ ...entry, candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false,
+      contextWindow: 400000, contextWindowOverride: 400000 } } }];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog], selectedDeviceId: studioCatalog.deviceId, hostDeviceId: 'host' } },
+  });
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+});
+it('shows the version difference for the remote computer being browsed and hides it on local tabs', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entriesFor = (providers) => providers.map((provider) => ({ ...entry, providerId: provider.id,
+    candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }));
+  const officeCatalog = { ...studioCatalog, deviceId: 'device-office-pc', name: 'Office PC',
+    providers: [{ ...studioCatalog.providers[0], id: 'office-account', name: 'Office Provider',
+      subscriptionAccountKeys: ['office-login'] }] };
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.192' },
+    { deviceId: studioCatalog.deviceId, online: true, appVersion: '0.1.198' },
+    { deviceId: officeCatalog.deviceId, online: true, appVersion: '0.1.190' },
+  ];
+  await mountRemote(studioCatalog.deviceId, onSelect, studioCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [studioCatalog, officeCatalog], selectedDeviceId: studioCatalog.deviceId,
+        hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
+  await act(async () => test.view.onFilter('remote:["device-office-pc","office-account"]'));
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.190' });
+  await act(async () => test.view.onFilter('all'));
+  expect(test.view.warningNotice).toBeNull();
+});
+it('shows the browsed remote version difference when the session runs on the task host', async () => {
+  const onSelect = vi.fn(async () => true);
+  const entry = test.entries[0];
+  test.entriesFor = (providers) => providers.map((provider) => ({ ...entry, providerId: provider.id,
+    candidates: ['claude-code'], recommended: 'claude-code', nativeAgent: 'claude-code',
+    capabilities: { 'claude-code': { ...entry.capabilities['claude-code'], contextWindowVerified: false } } }));
+  const officeCatalog = { ...studioCatalog, deviceId: 'device-office-pc', name: 'Office PC',
+    providers: [{ ...studioCatalog.providers[0], id: 'office-account', name: 'Office Provider',
+      subscriptionAccountKeys: ['office-login'] }] };
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: '0.1.192' },
+    { deviceId: officeCatalog.deviceId, online: true, appVersion: '0.1.190' },
+  ];
+  await mountRemote(null, onSelect, officeCatalog, true, {
+    agentKind: 'claude-code', activeModelId: 'old', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [officeCatalog], selectedDeviceId: null, hostDeviceId: 'host', getPresenceSnapshots } },
+  });
+  expect(test.view.warningNotice).toBeNull();
+  await act(async () => test.view.onFilter('remote:["device-office-pc","office-account"]'));
+  expect(test.view.warningNotice).toBe('message.queue.remoteModelVersions');
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.190' });
+});
+
 it('lists another computer\'s providers after the controlled computer\'s own',async()=>{
   await mountRemote(null);
   expect(test.view.groups.map((g:any)=>g.key)).toEqual(['recommended',remoteId]);
