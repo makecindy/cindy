@@ -294,9 +294,25 @@ test('with every port provided, each local action is answered and every port fol
     },
     guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT },
     reshare: {},
+    custody: {
+      isOrgMember: () => true,
+      authEndpoint: () => PARITY_ENDPOINT,
+      serverApi: (async () => ({})) as never,
+      readiness: {
+        remoteControlEnabled: () => true,
+        remoteInvocationAllowed: () => true,
+        pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined,
+        listProviders: async () => [],
+        deviceId: () => deviceId,
+      },
+      deviceName: () => 'TestHost',
+      resolveConsoleUrl: async () => null,
+      ownedChanged: () => undefined,
+    },
     guestRead: {},
   });
-  assert.deepEqual([...f.command.routes].sort(), ['guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
+  assert.deepEqual([...f.command.routes].sort(), ['custody', 'guest-read', 'guest-request', 'owner-view', 'owner-write', 'policy', 'quota', 'reshare']);
   const ports = PROVIDER_SHARE_COMMAND_ACTIONS.flatMap(action => {
     const port = f.command.local(registration, action);
     assert.equal(port !== undefined, providerShareLocalRoute(action) !== undefined, action);

@@ -4,6 +4,11 @@ import { createHostProviderShareOwnerWriteApi, hostProviderShareOwnerRuntime } f
 import type { HostShareUsageLedger } from './provider-share-usage.js';
 import { assembleShareService, type ShareAssemblyInputs, type ServiceWriter, type AccountGrant, type BoundGuests, type ConnectedGuests } from './provider-share-wiring.js';
 import { captureProviderManagementScope } from '../../../desktop/src/main/provider-group/managementScope.js';
+import {
+  createProviderShareCustodyService,
+  PROVIDER_SHARE_CUSTODY_ERROR_CODES,
+} from '../../../desktop/src/main/device-link/providerShareCustodyCore.js';
+import type { ProviderShareHostReadinessPorts } from '../../../desktop/src/main/device-link/providerShareOwnerWriteCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostShareAccess } from '../agent/wave4/providerShareAccessCore.js';
 import {
@@ -15,6 +20,8 @@ import {
   type ProviderShareAvailabilitySyncSources,
 } from '../agent/wave4/providerShareAvailabilitySyncCore.js';
 import { composeHostShareLocal, pinShareLocal, type ProviderShareLocalPorts } from '../agent/wave4/providerShareCommandRoutesCore.js';
+import { createProviderShareCustodyLocal } from '../agent/wave4/providerShareCustodyLocalCore.js';
+import type { createHostServerApi } from '../server-api.js';
 import { parseProviderSharePeer } from '@cindy/device-link';
 import { providerShareOwnedReadSequence } from '../agent/provider-share-owned.js';
 import { createProviderShareReconnectGate, type ReconnectGateTimers } from '../agent/wave4/providerShareReconnectGateCore.js';
@@ -76,6 +83,17 @@ interface Management {
   }): OwnerLocal;
 }
 
+export interface HostProviderShareCustodyDeps {
+  isOrgMember(): boolean;
+  authEndpoint(): string;
+  serverApi: ReturnType<typeof createHostServerApi>;
+  readiness: Omit<ProviderShareHostReadinessPorts, 'requireRunning'>;
+  deviceName(): string;
+  resolveConsoleUrl(consoleUrlPath: string): Promise<string | null>;
+  ownedChanged(): void;
+  warn?(message: string, detail?: Record<string, unknown>): void;
+}
+
 export interface HostProviderShareCommandDeps {
   lifecycle: Omit<HostShareLifecycleSources, 'startReceived'>;
   authority: AuthorityInputs;
@@ -89,6 +107,7 @@ export interface HostProviderShareCommandDeps {
   guestRequest?: Omit<HostProviderShareGuestLocalDeps,
     'receivedShares' | 'serverApi' | 'endpoint' | 'encryptedSharing' | 'holdGeneration' | 'writable' | 'assertCurrent'>;
   reshare?: Omit<ProviderShareReshareLocalSources, 'assertCurrent'>;
+  custody?: HostProviderShareCustodyDeps;
   quota?: Omit<ProviderShareQuotaAccountLocalSources, 'assertCurrent'>;
   guestRead?: Pick<HostGuestShareReadsDeps, 'invokeShare'>;
   availability?: Omit<ProviderShareAvailabilitySyncSources, 'agentNet' | 'shares'> & {
@@ -147,6 +166,64 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     assertCurrent,
   });
 
+  const custodyDeps = deps.custody;
+  const custodyService = custodyDeps && createProviderShareCustodyService({
+    isOrgMember: custodyDeps.isOrgMember,
+    isBoundaryPending: lists.isBoundaryPending,
+    legacyAllowed: () => {
+      try {
+        if (services?.routes) return services.routes.allowsLegacy();
+        if (deps.agentNet) return deps.agentNet.allowsLegacy();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    scopeKey: () => JSON.stringify([lists.ownerScopeKey(), lists.authRealm(), custodyDeps.authEndpoint(), owned.selfDeviceId() ?? '', owned.profileHoldGeneration()]),
+    readiness: { ...custodyDeps.readiness, requireRunning: assertCurrent },
+    deviceName: custodyDeps.deviceName,
+    fetchCustodyList: () => custodyDeps.serverApi('/api/me/provider-shares/custody', {
+      method: 'GET',
+      baseUrl: custodyDeps.authEndpoint(),
+      beforeDispatch: assertCurrent,
+      timeoutMs: 15_000,
+      cache: 'no-store',
+      logLabel: '/api/me/provider-shares/custody',
+      redactErrorDetails: true,
+      allowedRedactedErrorCodes: [...PROVIDER_SHARE_CUSTODY_ERROR_CODES],
+    }),
+    putCustody: body => custodyDeps.serverApi('/api/me/provider-shares/custody', {
+      method: 'PUT',
+      body,
+      baseUrl: custodyDeps.authEndpoint(),
+      beforeDispatch: assertCurrent,
+      timeoutMs: 15_000,
+      cache: 'no-store',
+      logLabel: '/api/me/provider-shares/custody',
+      redactErrorDetails: true,
+      allowedRedactedErrorCodes: [...PROVIDER_SHARE_CUSTODY_ERROR_CODES],
+    }),
+    putQuota: (custodyId, snapshot) => custodyDeps.serverApi(`/api/me/provider-shares/custody/${encodeURIComponent(custodyId)}/quota`, {
+      method: 'PUT',
+      body: snapshot,
+      baseUrl: custodyDeps.authEndpoint(),
+      beforeDispatch: assertCurrent,
+      timeoutMs: 20_000,
+      cache: 'no-store',
+      logLabel: '/api/me/provider-shares/custody/:custodyId/quota',
+      redactErrorDetails: true,
+      allowedRedactedErrorCodes: [...PROVIDER_SHARE_CUSTODY_ERROR_CODES],
+    }),
+    readLocalQuotaAccounts: (providerId, options) => (
+      deps.quota?.quota?.accounts ? deps.quota.quota.accounts(providerId, options) : Promise.resolve([])
+    ),
+    resolveConsoleUrl: custodyDeps.resolveConsoleUrl,
+    markShareHostActive: () => undefined,
+    refreshShareHost: reason => lifecycle.refresh(reason).catch(() => undefined),
+    ownedChanged: custodyDeps.ownedChanged,
+    ...(custodyDeps.warn ? { logWarn: custodyDeps.warn } : {}),
+  });
+
   const ports: ProviderShareLocalPorts = {
     ...(deps.ownerView ? { 'owner-view': createHostProviderShareOwnerLocal({ ...deps.ownerView, captureOwner, assertCurrent }) } : {}),
     ...(deps.ownerWrite && !services?.management ? {
@@ -159,6 +236,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     ...(deps.policy ? { policy: createHostProviderShareLocalPolicy({ ...deps.policy, captureOwner, assertCurrent }) } : {}),
     ...(guestRequest ? { 'guest-request': guestRequest } : {}),
     ...(deps.reshare && !services?.management ? { reshare: createProviderShareReshareLocal({ ...deps.reshare, assertCurrent }) } : {}),
+    ...(custodyService ? { custody: createProviderShareCustodyLocal({ custody: custodyService, assertCurrent }) } : {}),
     ...(deps.quota ? { quota: createProviderShareQuotaAccountLocal({ ...deps.quota, assertCurrent }) } : {}),
     ...(deps.guestRead ? {
       'guest-read': createHostGuestShareReads({ ...deps.guestRead, receivedShares: access.receivedShares, writable, assertCurrent }),
@@ -346,6 +424,7 @@ export function createHostProviderShareCommand(deps: HostProviderShareCommandDep
     async stop() {
       if (stopped) return;
       stopped = true;
+      custodyService?.stop();
       if (!services) authority.close();
       reconnect.stop();
       sync?.stop();

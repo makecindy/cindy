@@ -142,7 +142,7 @@ export interface ProviderShareGuestLocalSources {
   warn?(message: string, meta: Record<string, unknown>): void;
 }
 
-const NETWORK_ACTIONS = new Set<string>(['preview', 'send-request', 'get-request', 'withdraw', 'leave']);
+const NETWORK_ACTIONS = new Set<string>(['preview', 'send-request', 'get-request', 'withdraw', 'accept-invitation', 'leave']);
 const PREFS_ACTIONS = new Set<string>(['leave', 'set-credential-consent']);
 const READ_ACTIONS = new Set<string>(['preview', 'get-request']);
 
@@ -405,6 +405,7 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
         sendRequest: (invitation, card) => commandOp(client => client.sendRequest(invitation, card)),
         getRequest: requestId => pollRequest(requestId),
         withdraw: requestId => commandOp(client => client.withdraw(requestId)),
+        acceptInvitation: memberId => commandOp(client => client.acceptInvitation(memberId)),
         leave: memberId => commandOp(client => client.leave(memberId)),
       },
       async identityCard(invitation) {

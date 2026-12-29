@@ -21,6 +21,16 @@ import type { ProviderShareQuotaReadOptions } from './providerShareQuotaAccountC
 
 export const PROVIDER_SHARE_CUSTODY_ACTIONS = ['get-custody', 'set-custody'] as const;
 
+export const PROVIDER_SHARE_CUSTODY_ERROR_CODES = [
+  'FEATURE_DISABLED',
+  'CUSTODY_STOPPED',
+  'DESKTOP_DEVICE_REQUIRED',
+  'PRECONDITION_FAILED',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'RATE_LIMITED',
+] as const;
+
 export type ProviderShareCustodyCommand = Extract<
   ProviderShareCommand,
   { action: typeof PROVIDER_SHARE_CUSTODY_ACTIONS[number] }
@@ -915,7 +925,7 @@ export function createProviderShareCustodyService(
 
 export async function executeProviderShareCustodyCommand(
   command: ProviderShareCustodyCommand,
-  service: ProviderShareCustodyService,
+  service: Pick<ProviderShareCustodyService, 'getCustody' | 'setCustody'>,
   assertCurrent: () => void,
 ): Promise<ProviderShareCustodyView> {
   if (command.action === 'get-custody') {

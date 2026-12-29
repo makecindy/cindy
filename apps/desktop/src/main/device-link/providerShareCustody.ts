@@ -17,6 +17,7 @@ import { agentNetAllowsLegacy } from './agentNetRuntime.js';
 import { deviceName } from './deviceName.js';
 import {
   createProviderShareCustodyService,
+  PROVIDER_SHARE_CUSTODY_ERROR_CODES,
   type ProviderShareCustodyService,
 } from './providerShareCustodyCore.js';
 import { markProviderShareHostActive, refreshProviderShareHost } from './providerShareHost.js';
@@ -26,15 +27,7 @@ import { readDeviceLinkSettings } from './settings-store.desktop.js';
 
 const log = createLogger('provider-share:custody');
 
-const ALLOWED_CUSTODY_ERROR_CODES = [
-  'FEATURE_DISABLED',
-  'CUSTODY_STOPPED',
-  'DESKTOP_DEVICE_REQUIRED',
-  'PRECONDITION_FAILED',
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'RATE_LIMITED',
-];
+const ALLOWED_CUSTODY_ERROR_CODES = [...PROVIDER_SHARE_CUSTODY_ERROR_CODES];
 
 function isAuthenticatedOrgMember(): boolean {
   const auth = getAuthState();
