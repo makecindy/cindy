@@ -1135,7 +1135,16 @@ interface RemoteClearFence {
   rollbackSnapshot?: RemoteClearRollbackSnapshot;
 }
 
+interface ExpiredUncertainRemoteClearAck {
+  sessionId: string;
+  deviceId: string;
+  dataOwner: DataOwnerGeneration;
+  clearBoundaryBeforeRequest: number | null | undefined;
+  clearGeneration: number;
+}
+
 const remoteClearFences = new Map<string, RemoteClearFence>();
+const expiredUncertainRemoteClearAcks = new Map<string, ExpiredUncertainRemoteClearAck>();
 const remoteClearRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const REMOTE_CLEAR_RETRY_DELAY_MS = 1_500;
 const REMOTE_CLEAR_RETRY_TIMEOUT_MS = 30_000;
@@ -1163,6 +1172,47 @@ function isRemoteClearFenceCurrent(sessionId: string, fence?: RemoteClearFence):
   );
 }
 
+function isExpiredUncertainRemoteClearAckCurrent(
+  sessionId: string,
+  ack?: ExpiredUncertainRemoteClearAck,
+): boolean {
+  const current = ack ?? expiredUncertainRemoteClearAcks.get(sessionId);
+  return Boolean(
+    current &&
+    expiredUncertainRemoteClearAcks.get(sessionId) === current &&
+    isDataOwnerGenerationCurrent(current.dataOwner) &&
+    getStickySessionDeviceId(sessionId) === current.deviceId &&
+    (rendererClearGenerationBySession.get(sessionId) ?? 0) === current.clearGeneration,
+  );
+}
+
+function hasCurrentExpiredUncertainRemoteClearAck(sessionId: string): boolean {
+  const ack = expiredUncertainRemoteClearAcks.get(sessionId);
+  if (!ack) return false;
+  if (!isExpiredUncertainRemoteClearAckCurrent(sessionId, ack)) {
+    expiredUncertainRemoteClearAcks.delete(sessionId);
+    return false;
+  }
+  return true;
+}
+
+function probeExpiredUncertainRemoteClearAcks(deviceId?: string): void {
+  for (const [sessionId, ack] of [...expiredUncertainRemoteClearAcks]) {
+    if (!isExpiredUncertainRemoteClearAckCurrent(sessionId, ack)) {
+      expiredUncertainRemoteClearAcks.delete(sessionId);
+      continue;
+    }
+    if (deviceId && ack.deviceId !== deviceId) continue;
+    if (
+      isRemoteDeviceMarkedDisconnected(ack.deviceId) ||
+      isRemoteOutboxTransportDown(ack.deviceId)
+    ) {
+      continue;
+    }
+    void requestInputProjection(sessionId, ack.deviceId).catch(() => undefined);
+  }
+}
+
 function isRemoteClearFenceExpired(fence: RemoteClearFence): boolean {
   return Date.now() >= fence.deadlineAt;
 }
@@ -1171,7 +1221,7 @@ function captureRemoteClearRollbackSnapshot(
   state: SessionChatState,
 ): RemoteClearRollbackSnapshot {
   return {
-    messages: state.messages.slice(),
+    messages: state.messages.filter((message) => !message.isPendingPersist),
     taskUpdates: new Map(state.taskUpdates),
     historyWindowIslands: state.historyWindowIslands,
     hasMoreMessages: state.hasMoreMessages,
@@ -1192,6 +1242,31 @@ function abandonExpiredRemoteClearFence(
   if (!isRemoteClearFenceCurrent(sessionId, fence)) return;
   clearRemoteClearRetryTimer(sessionId);
   if (!remoteClearFences.delete(sessionId)) return;
+
+  if (fence.deliveryUncertain) {
+    expiredUncertainRemoteClearAcks.set(sessionId, {
+      sessionId,
+      deviceId: fence.deviceId,
+      dataOwner: fence.dataOwner,
+      clearBoundaryBeforeRequest: fence.clearBoundaryBeforeRequest,
+      clearGeneration: fence.clearGeneration,
+    });
+    remoteInputProjectionProbeStateBySession.delete(sessionId);
+    for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+      if (
+        !record.accepted &&
+        record.deviceId === fence.deviceId &&
+        record.dataOwner === fence.dataOwner &&
+        record.clearGeneration === fence.clearGeneration
+      ) {
+        record.expectedClearBoundaryMs = undefined;
+        record.clearBoundaryProbeCompleted = false;
+        record.forceClearBoundaryProbe = true;
+      }
+    }
+  } else {
+    expiredUncertainRemoteClearAcks.delete(sessionId);
+  }
 
   const clearedAtMs = Date.parse(fence.clearedAt);
   if (rendererClearBoundaryBySession.get(sessionId) === clearedAtMs) {
@@ -1316,6 +1391,7 @@ function armRemoteClearFence(
   const dataOwner = getDataOwnerGeneration();
   const clearGeneration = rendererClearGenerationBySession.get(sessionId) ?? 0;
   clearRemoteClearRetryTimer(sessionId);
+  expiredUncertainRemoteClearAcks.delete(sessionId);
   remoteClearFences.set(sessionId, {
     sessionId,
     deviceId,
@@ -1352,6 +1428,7 @@ function noteRemoteClearDispatchError(
 
 function clearRemoteClearFence(sessionId: string, opts: { pump?: boolean } = {}): void {
   clearRemoteClearRetryTimer(sessionId);
+  expiredUncertainRemoteClearAcks.delete(sessionId);
   if (!remoteClearFences.delete(sessionId)) return;
   if (opts.pump !== false) pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
@@ -2235,6 +2312,7 @@ export function cancelRemoteOptimisticSendsForDataOwnerBoundary(
   for (const sessionId of remoteClearFences.keys()) {
     clearRemoteClearFence(sessionId, { pump: false });
   }
+  expiredUncertainRemoteClearAcks.clear();
 
   const recoveries: Array<{
     clientId: string;
@@ -3533,7 +3611,7 @@ function observedRemoteInputClearBoundary(sessionId: string): RemoteInputClearBo
 function observeRemoteInputClearBoundary(
   sessionId: string,
   rawBoundary: unknown,
-  opts: { acknowledgePendingFence?: boolean } = {},
+  opts: { acknowledgePendingFence?: boolean; authoritativeProjection?: boolean } = {},
 ): RemoteInputClearBoundary {
   const normalized = normalizeAgentInputClearBoundaryMs(rawBoundary);
   const previous = observedRemoteInputClearBoundary(sessionId);
@@ -3550,6 +3628,32 @@ function observeRemoteInputClearBoundary(
       (typeof pendingFence!.clearBoundaryBeforeRequest === 'number' &&
         normalized > pendingFence!.clearBoundaryBeforeRequest)),
   );
+  const expiredAck = expiredUncertainRemoteClearAcks.get(sessionId);
+  const expiredAckIsCurrent = Boolean(
+    expiredAck && isExpiredUncertainRemoteClearAckCurrent(sessionId, expiredAck),
+  );
+  if (expiredAck && !expiredAckIsCurrent) {
+    expiredUncertainRemoteClearAcks.delete(sessionId);
+  }
+  const acknowledgesExpiredUncertainClear = Boolean(
+    !acknowledgesPendingFence &&
+    expiredAckIsCurrent &&
+    typeof normalized === 'number' &&
+    (expiredAck!.clearBoundaryBeforeRequest === undefined ||
+      expiredAck!.clearBoundaryBeforeRequest === null ||
+      (typeof expiredAck!.clearBoundaryBeforeRequest === 'number' &&
+        normalized > expiredAck!.clearBoundaryBeforeRequest)),
+  );
+  const confirmsExpiredUncertainClearNotApplied = Boolean(
+    opts.authoritativeProjection === true &&
+    expiredAckIsCurrent &&
+    !acknowledgesExpiredUncertainClear &&
+    (expiredAck!.clearBoundaryBeforeRequest === undefined ||
+    expiredAck!.clearBoundaryBeforeRequest === null
+      ? normalized === null
+      : normalized === expiredAck!.clearBoundaryBeforeRequest),
+  );
+  const acknowledgesOwnClear = acknowledgesPendingFence || acknowledgesExpiredUncertainClear;
   const advanced = previous !== undefined && typeof normalized === 'number' &&
     (previous === null || normalized > previous);
   if (previous === undefined || advanced) {
@@ -3560,7 +3664,7 @@ function observeRemoteInputClearBoundary(
     });
   }
   if (previous === undefined) {
-    if (typeof normalized === 'number' && !acknowledgesPendingFence && !pendingFenceIsCurrent) {
+    if (typeof normalized === 'number' && !acknowledgesOwnClear && !pendingFenceIsCurrent) {
       cancelRemoteOptimisticSendsForRemoteClear(sessionId, normalized, {
         historicalHydration: true,
       });
@@ -3576,9 +3680,37 @@ function observeRemoteInputClearBoundary(
 
   if (acknowledgesPendingFence) {
     clearRemoteClearFence(sessionId, { pump: false });
+  } else if (acknowledgesExpiredUncertainClear) {
+    expiredUncertainRemoteClearAcks.delete(sessionId);
+    if (typeof normalized === 'number') {
+      for (const record of remoteOptimisticSendRecords(sessionId)?.values() ?? []) {
+        if (
+          !record.accepted &&
+          record.deviceId === expiredAck!.deviceId &&
+          record.dataOwner === expiredAck!.dataOwner &&
+          record.clearGeneration === expiredAck!.clearGeneration
+        ) {
+          record.expectedClearBoundaryMs = normalized;
+          record.clearBoundaryProbeCompleted = true;
+          record.forceClearBoundaryProbe = false;
+        }
+      }
+      if (sessions.has(sessionId)) {
+        setState(sessionId, (s) => {
+          const filtered = s.messages.filter((message) => {
+            if (message.isPendingPersist) return true;
+            const createdAtMs = Date.parse(message.createdAt ?? '');
+            return !Number.isFinite(createdAtMs) || createdAtMs > normalized;
+          });
+          return filtered.length === s.messages.length ? s : { ...s, messages: filtered };
+        });
+      }
+    }
+  } else if (confirmsExpiredUncertainClearNotApplied) {
+    expiredUncertainRemoteClearAcks.delete(sessionId);
   }
 
-  if (advanced && typeof normalized === 'number' && !acknowledgesPendingFence) {
+  if (advanced && typeof normalized === 'number' && !acknowledgesOwnClear) {
     remoteInputProjectionProbeStateBySession.delete(sessionId);
     remoteInputProjectionRequests.delete(sessionId);
     bumpRendererClearGeneration(sessionId);
@@ -5574,7 +5706,9 @@ function applyInputProjection(
     }
   }
   if (Object.prototype.hasOwnProperty.call(projection, 'clearBoundaryMs')) {
-    observeRemoteInputClearBoundary(projection.sessionId, projection.clearBoundaryMs);
+    observeRemoteInputClearBoundary(projection.sessionId, projection.clearBoundaryMs, {
+      authoritativeProjection: true,
+    });
   }
   if (opts.supersedeQueries !== false) {
     supersedeInputProjectionRequests(projection.sessionId);
@@ -10718,6 +10852,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         void retryRemoteClearFence(sessionId);
         if (!remoteOptimisticRetryTimers.has(sessionId)) void pumpRemoteOptimisticSends(sessionId);
       }
+      probeExpiredUncertainRemoteClearAcks();
     });
     ipcUnsubscribers.push(typeof unsub === 'function' ? unsub : () => {});
   }
@@ -10760,6 +10895,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         void retryRemoteClearFence(sessionId);
         pumpRemoteOptimisticSendsAfterCurrent(sessionId);
       }
+      probeExpiredUncertainRemoteClearAcks();
     },
     'device-link-status-changed-for-outbox',
   );
@@ -10796,6 +10932,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       for (const [sessionId, fence] of remoteClearFences) {
         if (fence.deviceId === presence.deviceId) void retryRemoteClearFence(sessionId);
       }
+      probeExpiredUncertainRemoteClearAcks(presence.deviceId);
     },
     'device-link-presence-changed-for-outbox',
   );
@@ -11139,6 +11276,7 @@ function __teardownGlobalListeners(): void {
   for (const sessionId of remoteClearFences.keys()) {
     clearRemoteClearFence(sessionId, { pump: false });
   }
+  expiredUncertainRemoteClearAcks.clear();
   remoteOptimisticMaterializationRecoveries.clear();
   syncRemoteOptimisticAttachmentUrls();
   remoteOptimisticPumps.clear();
@@ -12569,7 +12707,12 @@ async function prepareRemoteOptimisticSend(
     record.preflightCompleted = true;
   }
 
-  const forceProbe = record.forceClearBoundaryProbe;
+  const hasExpiredUncertainClearAck = hasCurrentExpiredUncertainRemoteClearAck(sessionId);
+  if (hasExpiredUncertainClearAck) {
+    record.expectedClearBoundaryMs = undefined;
+    record.clearBoundaryProbeCompleted = false;
+  }
+  const forceProbe = record.forceClearBoundaryProbe || hasExpiredUncertainClearAck;
   if (
     !forceProbe &&
     record.expectedClearBoundaryMs === undefined &&

@@ -76,6 +76,7 @@ let sequence = 0;
 let remoteMessages: Message[] = [];
 let remoteQueue: AgentInputQueuedMessage[] = [];
 let clearSessionCalls: Array<{ at: number; clearedAt?: string }> = [];
+let enqueueCalls: Array<{ text: string; expectedClearBoundaryMs: number | null | undefined }> = [];
 let hangNextClearAndApply = false;
 let pendingHungClear: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
 let failNextClearWithGenericError = false;
@@ -174,7 +175,20 @@ async function invoke(target: string, channel: string, args: unknown[]) {
   }
   if (channel === 'maker:input:enqueue') {
     if (!online) throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] offline');
-    remoteQueue.push(args[1] as AgentInputQueuedMessage);
+    const queued = args[1] as AgentInputQueuedMessage;
+    const opts = (args[2] ?? {}) as { expectedClearBoundaryMs?: number | null };
+    enqueueCalls.push({
+      text: queued.text,
+      expectedClearBoundaryMs: opts.expectedClearBoundaryMs,
+    });
+    if (
+      opts.expectedClearBoundaryMs !== undefined &&
+      clearBoundaryMs !== null &&
+      (opts.expectedClearBoundaryMs === null || opts.expectedClearBoundaryMs < clearBoundaryMs)
+    ) {
+      throw new Error('[REMOTE_OPTIMISTIC_INPUT_CLEARED] clear boundary mismatch');
+    }
+    remoteQueue.push(queued);
     return buildProjection();
   }
   if (channel === 'maker:close-session') {
@@ -217,12 +231,12 @@ function setOnline(nextOnline: boolean) {
   }
 }
 
-async function seedRemoteSession() {
+async function seedRemoteSession(withQueue = true) {
   remoteMessages = [
     makeMessage('m-1', 'user', 'initial question', -20_000),
     makeMessage('m-2', 'assistant', 'initial answer', -10_000),
   ];
-  remoteQueue = [makeQueuedMessage('q-1', 'existing queued item', -5_000)];
+  remoteQueue = withQueue ? [makeQueuedMessage('q-1', 'existing queued item', -5_000)] : [];
   remoteProjectsStore.setDeviceSessions(DEVICE_ID, 'Study PC', [
     { id: sessionId, clearedAt: null } as Session,
   ]);
@@ -232,7 +246,7 @@ async function seedRemoteSession() {
   await vi.advanceTimersByTimeAsync(100);
   const state = makerChatStore.getSnapshot(sessionId);
   expect(state.messages.map((m) => m.clientId)).toEqual(['m-1', 'm-2']);
-  expect(state.pendingQueue.map((item) => item.clientId)).toEqual(['q-1']);
+  expect(state.pendingQueue.map((item) => item.clientId)).toEqual(withQueue ? ['q-1'] : []);
 }
 
 describe('remote /clear retry timeout', () => {
@@ -248,6 +262,7 @@ describe('remote /clear retry timeout', () => {
     remoteMessages = [];
     remoteQueue = [];
     clearSessionCalls = [];
+    enqueueCalls = [];
     hangNextClearAndApply = false;
     pendingHungClear = undefined;
     failNextClearWithGenericError = false;
@@ -481,5 +496,118 @@ describe('remote /clear retry timeout', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(clearSessionCalls).toHaveLength(1);
     expect(clearBoundaryMs).toBeNull();
+  });
+
+  it('preserves acknowledgment metadata when an uncertain clear expires so its eventual boundary does not cancel post-clear follow-ups', async () => {
+    hangNextClearAndApply = true;
+    const clearPromise = makerChatStore.clearSession(sessionId);
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(600);
+    await clearPromise;
+
+    expect(clearSessionCalls).toHaveLength(1);
+    expect(clearBoundaryMs).not.toBeNull();
+    const appliedBoundary = clearBoundaryMs!;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const onRestore = vi.fn();
+    await makerChatStore.sendMessage(
+      sessionId,
+      'post-clear follow-up',
+      'claude-sonnet-4-6',
+      'medium',
+      'default',
+      '/tmp/project',
+      undefined,
+      undefined,
+      { onRemoteOptimisticFailure: onRestore },
+    );
+
+    await vi.advanceTimersByTimeAsync(26_000);
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(clearSessionCalls).toHaveLength(1);
+    expect(onRestore).not.toHaveBeenCalled();
+    expect(remoteQueue.map((item) => item.text)).toEqual(['post-clear follow-up']);
+    expect(enqueueCalls).toEqual([
+      { text: 'post-clear follow-up', expectedClearBoundaryMs: appliedBoundary },
+    ]);
+    expect(makerChatStore.getSnapshot(sessionId).messages.map((m) => m.clientId)).not.toContain('m-1');
+    expect(makerChatStore.getSnapshot(sessionId).messages.map((m) => m.clientId)).not.toContain('m-2');
+  });
+
+  it('clears retained uncertain-clear acknowledgment metadata once host confirms non-application so a later external clear still cancels stale sends', async () => {
+    failNextClearWithGenericError = true;
+    await makerChatStore.clearSession(sessionId);
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(clearBoundaryMs).toBeNull();
+
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(50);
+    const onRestore = vi.fn();
+    await makerChatStore.sendMessage(
+      sessionId,
+      'before external clear',
+      'claude-sonnet-4-6',
+      'medium',
+      'default',
+      '/tmp/project',
+      undefined,
+      undefined,
+      { onRemoteOptimisticFailure: onRestore },
+    );
+
+    clearBoundaryMs = Date.now() + 1_000;
+    remoteQueue = [];
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+
+    expect(onRestore).toHaveBeenCalledTimes(1);
+    expect(remoteQueue).toEqual([]);
+  });
+
+  it('does not restore pre-clear unconfirmed optimistic message echoes whose send records were cleared', async () => {
+    leaveView?.();
+    leaveView = undefined;
+    makerChatStore.purgeSession(sessionId);
+    sessionId = `remote-clear-timeout-${++serial}`;
+    await seedRemoteSession(false);
+
+    setOnline(false);
+    await vi.advanceTimersByTimeAsync(50);
+
+    await makerChatStore.sendMessage(
+      sessionId,
+      'unsent before clear',
+      'claude-sonnet-4-6',
+      'medium',
+      'default',
+      '/tmp/project',
+    );
+    expect(
+      makerChatStore.getSnapshot(sessionId).messages.some(
+        (m) => m.content === 'unsent before clear' && m.isPendingPersist === true,
+      ),
+    ).toBe(true);
+
+    await makerChatStore.clearSession(sessionId);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    const restored = makerChatStore.getSnapshot(sessionId);
+    expect(restored.messages.map((m) => m.clientId)).toEqual(['m-1', 'm-2']);
+    expect(restored.messages.some((m) => m.isPendingPersist === true)).toBe(false);
+    expect(restored.messages.some((m) => m.content === 'unsent before clear')).toBe(false);
+
+    setOnline(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(enqueueCalls).toEqual([]);
   });
 });
