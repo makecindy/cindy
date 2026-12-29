@@ -186,6 +186,38 @@ export class GhostFsWatchRingBuffer {
   }
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+export function validateUserDirRelPath(p: unknown): string | null {
+  if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
+  if (p.length > GHOST_FS_PATH_MAX_CHARS) return `path 超长(上限 ${GHOST_FS_PATH_MAX_CHARS} 字符)`;
+  if (p.includes('\\')) return 'path 不允许包含反斜杠';
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) return 'path 必须是相对路径,不能是绝对路径';
+  if (hasControlChar(p)) return 'path 不允许包含控制字符';
+  const segments = p.split('/');
+  if (segments.length > FS_PATH_MAX_SEGMENTS) {
+    return `path 层级过深(上限 ${FS_PATH_MAX_SEGMENTS} 段)`;
+  }
+  for (const seg of segments) {
+    if (seg.length === 0) return 'path 不能包含空段或尾随斜杠';
+    if (seg === '.' || seg === '..') return 'path 不允许包含 "." 或 ".."';
+    if (seg.startsWith('.')) return 'path 不允许访问以 "." 开头的隐藏路径';
+    if (WINDOWS_RESERVED_BASENAME_RE.test(seg)) {
+      return `path 含 Windows 保留设备名段:${seg}`;
+    }
+    if (seg.endsWith('.') || seg.endsWith(' ')) {
+      return `path 段不允许以点或空格结尾:${seg}`;
+    }
+  }
+  return null;
+}
+
 export function validateFsRelPath(p: unknown): string | null {
   if (typeof p !== 'string' || p.length === 0) return 'path 必填(相对路径,如 "reports/result.json")';
   if (p.length > GHOST_FS_PATH_MAX_CHARS) return `path 超长(上限 ${GHOST_FS_PATH_MAX_CHARS} 字符)`;
@@ -484,7 +516,7 @@ export class GhostFsSlot {
     }
     const rel = req.path === undefined && (op === 'list' || op === 'watch') ? '' : req.path;
     if (rel !== '') {
-      const reason = validateFsRelPath(rel);
+      const reason = validateUserDirRelPath(rel);
       if (reason) return fail(reason);
     } else if (op !== 'list' && op !== 'watch') return fail('path 必须是非空相对路径');
     const relPath = rel as string;
@@ -535,7 +567,7 @@ export class GhostFsSlot {
           if (closed) return;
           if (!entry.current()) { entry.close(); return; }
           const relative = relPath ? `${relPath}/${event.path}` : event.path;
-          if (validateFsRelPath(relative)) return;
+          if (validateUserDirRelPath(relative)) return;
           entry.events.push({ ...event, path: relative, sequence: ++entry.sequence });
         }, () => { entry.resetRequired = true; });
         if (closed || !entry.current()) {
@@ -552,7 +584,7 @@ export class GhostFsSlot {
     if (op === 'list') {
       const entries = await listDir(root, relPath, null, { maxEntries: GHOST_FS_LIST_MAX_ENTRIES });
       if (!current()) return fail('调用已结束');
-      return { ok: true, op: 'list', entries: entries.filter(entry => !validateFsRelPath(entry.relPath)).map(entry => ({
+      return { ok: true, op: 'list', entries: entries.filter(entry => !validateUserDirRelPath(entry.relPath)).map(entry => ({
         path: entry.relPath, bytes: entry.size, mtime: Math.round(entry.mtimeMs), type: entry.type,
       })) };
     }
@@ -806,7 +838,7 @@ export class GhostFsSlot {
       }
     }
 
-    const reason = validateFsRelPath(req.path);
+    const reason = validateUserDirRelPath(req.path);
     if (reason) return fail(reason);
     const relPath = req.path as string;
     if (workdirSource === 'script' && scriptWritePath !== null && relPath !== scriptWritePath) {
