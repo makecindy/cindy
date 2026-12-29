@@ -78,6 +78,7 @@ export struct LinkInvitation {
           if(this.result.inviter && this.result.phase!=='joined') { this.paragraph(this.copy('invitedBy')) }
           if (this.result.phase==='waiting') {
             this.paragraph(this.copy('pendingHint'))
+            PillAction({label:this.copy('withdrawRequest'),onTap:()=>this.run('withdraw')}).id('join-group-withdraw')
           } else if(['join','joined','request'].includes(this.result.phase)) {
             if(this.result.phase==='request') {
               this.paragraph(this.copy('approvalRequiredHint'))

@@ -157,7 +157,7 @@ async function nativeInputs(name) {
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid', shareBaseUrl='https://share.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };
   const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
     bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
@@ -235,6 +235,11 @@ test('register, rotate and unbind one device and import only granted share URIs'
     ws.settings.relays.route = undefined;
     launch({ uri: 'cindycn://relay/join?test' }, ability);
     assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
+    for (const uri of ['https://share.test.invalid/gift?face=month#C23456789ABCDEFG','https://share.test.invalid/g/example',
+      'https://share.test.invalid/chat-invite/'+'t'.repeat(32),'https://test.invalid/provider-share/join#'+'x'.repeat(43)]) {
+      launch({uri},ability);
+      assert.deepEqual(events.pop(),{incomingLink:uri});
+    }
     for (const host of ['gift','public-group','chat-invite','provider-share']) {
       const uri='cindycn://'+host+'/example';
       launch({uri},ability);
@@ -381,6 +386,14 @@ test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whit
   );
   assert.ok(browsable);
   assert.ok(browsable.uris.every(uri => uri.scheme === 'cindycn'));
+  const web = entry.skills.find(skill => skill.actions?.includes('ohos.want.action.viewData') &&
+    skill.entities?.includes('entity.system.browsable') && skill.uris?.some(uri => uri.scheme === 'https'));
+  assert.deepEqual(web?.uris,[
+    {scheme:'https',host:'share.cindy.com.cn',path:'gift'},
+    {scheme:'https',host:'share.cindy.com.cn',pathStartWith:'g/'},
+    {scheme:'https',host:'share.cindy.com.cn',pathStartWith:'chat-invite/'},
+    {scheme:'https',host:'device-link.cindy.com.cn',path:'provider-share/join'}
+  ]);
 
   const fileOpen = entry.skills.find(skill =>
     skill.actions?.includes('ohos.want.action.viewData') && !skill.entities?.includes('entity.system.browsable'),

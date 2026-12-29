@@ -11506,7 +11506,12 @@ test('settings task detail mute updates home and rejects saving after leaving th
   assert.equal(writes.length, 1);
 });
 test('incoming links isolate the confirmation, group membership and selected receiving computer', async t => {
-  globalThis.harmonyPorts={};
+  globalThis.harmonyPorts={request:async(url,body,auth,method)=>{
+    assert.equal(url,'https://share.cindy.com.cn/api/chat-invites/'+'s'.repeat(32)+'/token');
+    assert.equal(auth,undefined);
+    assert.equal(method,'POST');
+    return {token:'A'.repeat(43)};
+  }};
   t.after(()=>{delete globalThis.harmonyPorts;});
   const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#incoming-links');
   const app=new Workspace(()=>{}), calls=[];
@@ -11517,6 +11522,14 @@ test('incoming links isolate the confirmation, group membership and selected rec
   assert.equal(JSON.stringify(app.state).includes(links.gift),false);
   links.clear();
   assert.throws(()=>links.receive('cindycn://chat-invite/bad'));
+  assert.throws(()=>links.receive('https://share.cindy.com.cn.invalid/gift#C23456789ABCDEFG'));
+  assert.throws(()=>links.receive('https://share.cindy.com.cn/g/example?extra=1'));
+  links.receive('https://share.cindy.com.cn/gift?face=month#C23456789ABCDEFG');
+  assert.equal(links.gift,'C23456789ABCDEFG');
+  links.clear();
+  links.receive('https://device-link.cindy.com.cn/provider-share/join#'+token+'?app=cindycn');
+  assert.equal(links.kind,'provider');
+  links.clear();
   assert.throws(()=>links.receive('cindy://gift/C23456789ABCDEFG'));
   links.receive('cindycn://chat-invite/'+token);
   assert.throws(()=>links.receive('cindycn://public-group/another'));
@@ -11533,8 +11546,27 @@ test('incoming links isolate the confirmation, group membership and selected rec
   assert.equal(calls[1][0],'/invite-links/request');
   assert.equal(calls[1][1].note,'Hello');
   await assert.rejects(links.run('confirm'));
+  assert.equal((await links.run('withdraw')).phase,'request');
+  assert.equal(calls[2][0],'/conversations/'+groupId+'/join-requests/mine');
+  assert.ok(calls[2][1].operationId && calls[2][1].operationId!==calls[1][1].operationId);
+  await assert.rejects(links.run('withdraw'));
   links.clear();
-  links.receive('cindycn://public-group/example');
+  links.receive('https://share.cindy.com.cn/chat-invite/'+'s'.repeat(32));
+  let pending=true;
+  app.companions.api=async(path,body,method)=>{
+    if(method==='DELETE') {
+      assert.equal(path,'/conversations/'+groupId+'/join-requests/mine');
+      pending=false;
+      return {};
+    }
+    assert.deepEqual(body,{token});
+    return {groupId,name:'Test',requiresApproval:true,joined:false,pendingRequest:pending};
+  };
+  assert.equal((await links.run('start')).phase,'waiting');
+  assert.equal((await links.run('withdraw')).phase,'request');
+  assert.equal(pending,false);
+  links.clear();
+  links.receive('https://share.cindy.com.cn/g/example');
   app.companions.api=async(path,body)=>{
     assert.deepEqual(body,{address:'example'});
     assert.equal(path,'/public-addresses/preview');

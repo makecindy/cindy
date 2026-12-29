@@ -139,8 +139,8 @@ const bundle = await build({
       export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
       export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
       export { sharedTaskHostPeer } from './packages/device-link/src/sharedTaskPeer.ts';
-      export { parseChatInvitationToken, parseGroupPublicAddress } from './packages/device-link/src/chatInvitation.ts';
-      export { buildProviderShareLink, parseProviderShareInvitationIntent, PROVIDER_SHARE_LINK_TTL_MS } from './packages/device-link/src/providerShareInvitation.ts';
+      export { parseChatInvitationToken, parseChatInvitationShareId, parseGroupPublicAddress } from './packages/device-link/src/chatInvitation.ts';
+      export { buildProviderShareLink, parseProviderShareLink, parseProviderShareInvitationIntent, PROVIDER_SHARE_LINK_TTL_MS } from './packages/device-link/src/providerShareInvitation.ts';
       export { parseAgentNetSharingInvitation, buildAgentNetSharingInvitation } from './packages/agent-net/src/sharingInvitation.ts';
       export { parseSharedTaskInvitationIntent, parseSharedTaskInvitation, sharedTaskInvitationServer, sharedTaskAccountName, buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
       export { readOrcaCollabPolicy } from './packages/maker-shared/src/orcaTeam.ts';

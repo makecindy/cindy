@@ -1,11 +1,34 @@
 import util from '@ohos.util';
-import { parseChatInvitationToken, parseGroupPublicAddress, parseAgentNetSharingInvitation, buildAgentNetSharingInvitation,
+import { request } from './platform';
+import { shareBaseUrl, deviceLinkApiBaseUrl, parseChatInvitationShareId, parseProviderShareLink, parseChatInvitationToken, parseGroupPublicAddress, parseAgentNetSharingInvitation, buildAgentNetSharingInvitation,
   parseProviderShareInvitationIntent, buildProviderShareLink, PROVIDER_SHARE_LINK_TTL_MS, giftCardCodeFromInput } from './protocol.generated';
 import { chatId } from './groupChats';
 import { feedbackError } from './interfaceFeedback';
 
 function parseLink(uri) {
-  if (typeof uri !== 'string' || uri.length > 8192 || !uri.startsWith('cindycn://')) return;
+  if (typeof uri !== 'string' || uri.length > 8192 || /[\s\\]/.test(uri)) return;
+  if (uri.startsWith(shareBaseUrl+'/')) {
+    const path=uri.slice(shareBaseUrl.length);
+    if (/^\/gift(?:\?face=[a-zA-Z0-9_-]+)?#[a-zA-Z0-9-]+$/.test(path)) {
+      const code=giftCardCodeFromInput(uri);
+      if (code) return {kind:'gift',code};
+    }
+    if (/^\/chat-invite\/[A-Za-z0-9_-]{32}$/.test(path)) {
+      const shareId=parseChatInvitationShareId(uri);
+      if (shareId) return {kind:'group',shareId};
+    }
+    if (/^\/g\/[a-z0-9-]+$/.test(path)) {
+      const address=parseGroupPublicAddress(uri);
+      if (address) return {kind:'group',address};
+    }
+    return;
+  }
+  if (uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#')) {
+    const target=parseProviderShareLink(uri);
+    if (target) return {kind:'provider',link:buildProviderShareLink(target.invitation,target.server,'cindycn')};
+    return;
+  }
+  if (!uri.startsWith('cindycn://')) return;
   if (/^cindycn:\/\/gift\/(?:[a-zA-Z0-9-]+|#[a-zA-Z0-9-]+)$/.test(uri)) {
     const code = giftCardCodeFromInput(uri);
     if (code) return { kind:'gift', code };
@@ -22,7 +45,6 @@ function parseLink(uri) {
   if (link) return { kind:'provider', link };
 }
 
-// Only the display revision goes through the observable state or account cache.
 export class IncomingLinks {
   constructor(app) { this.app = app; }
   receive(uri) {
@@ -52,6 +74,12 @@ export class IncomingLinks {
   }
   async group(item,action,note,current,guard) {
     const app=this.app, roster=app.companions;
+    if (action==='start' && item.shareId) {
+      const resolved=await request(shareBaseUrl+'/api/chat-invites/'+item.shareId+'/token',undefined,undefined,'POST');
+      guard();
+      if (typeof resolved?.token!=='string' || !/^[A-Za-z0-9_-]{43}$/.test(resolved.token)) return {phase:'invalid'};
+      item.token=resolved.token;
+    }
     const path=item.address ? '/public-addresses/' : '/invite-links/';
     const body=item.address ? { address:item.address } : { token:item.token };
     if (action === 'start') {
@@ -65,6 +93,16 @@ export class IncomingLinks {
         name:data.name, inviter:data.inviterName || '' };
     }
     const data=item.preview;
+    if (action==='withdraw' && data && !data.joined && (data.pendingRequest || item.submitted)) {
+      item.withdrawId ??= util.generateRandomUUID(true);
+      await roster.api('/conversations/'+data.groupId+'/join-requests/mine',{operationId:item.withdrawId},'DELETE');
+      guard();
+      item.preview=undefined;
+      item.submitted=false;
+      item.operationId=undefined;
+      item.withdrawId=undefined;
+      return this.group(item,'start','',current,guard);
+    }
     if (action !== 'confirm' || !data || data.pendingRequest || item.submitted) throw feedbackError('action_unavailable');
     if (!data.joined) {
       if (data.expiresAt && Date.parse(data.expiresAt)<=Date.now()) return {phase:'invalid'};
