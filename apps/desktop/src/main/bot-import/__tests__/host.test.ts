@@ -702,10 +702,19 @@ fs.writeFileSync(file, JSON.stringify(data));
   } else {
     await fs.writeFile(cliPath, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
   }
-  const cleanEnv: NodeJS.ProcessEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'),
-  );
-  const sourceDeps = (deps: Parameters<typeof actualSources.discoverImportSources>[0]) => ({ ...deps, env: { ...cleanEnv, PATH: '' } });
+  const runtimeEnvKeys = new Set(['COMSPEC', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'PATHEXT', 'TMP', 'TEMP', 'TMPDIR']);
+  const fixtureEnv: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => runtimeEnvKeys.has(key.toUpperCase())),
+    ),
+    PATH: '',
+    HOME: h.root,
+    HERMES_HOME: hermesRoot,
+    OPENCLAW_STATE_DIR: path.join(h.root, '.openclaw'),
+    OPENCLAW_CONFIG_PATH: path.join(h.root, '.openclaw', 'openclaw.json'),
+    OPENCLAW_WORKSPACE_DIR: path.join(h.root, '.openclaw', 'workspace'),
+  };
+  const sourceDeps = (deps: Parameters<typeof actualSources.discoverImportSources>[0]) => ({ ...deps, env: fixtureEnv });
   vi.mocked(discoverImportSources).mockImplementation((deps, reader) => actualSources.discoverImportSources(sourceDeps(deps), reader));
   vi.mocked(createImportSourceReader).mockImplementation(deps => actualSources.createImportSourceReader(sourceDeps(deps)));
   vi.mocked(inspectImportSource).mockImplementation((source, deps) => actualSources.inspectImportSource(source, sourceDeps(deps)));
