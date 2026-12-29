@@ -22,7 +22,7 @@ function remember<T>(table: Map<string, T>, key: string, value: T): void {
 export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<string, ActiveRun>,
   warn: (message: string, meta: Record<string, unknown>) => void) {
   const health = new Map<string, { until: number; failedMember?: string }>();
-  const fallbackUntil = new Map<string, number>();
+  const fallbacks = new Map<string, { until: number }>();
   const pending = new Map<string, number>();
   const openings = new Map<string, number[]>();
   let lastWarning = -Infinity;
@@ -34,7 +34,7 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
     const at = now();
     const route = JSON.stringify([scope, peer.shareId, request.agentKind, request.model]);
     const leaseMs = result && result !== 'fallback' ? Math.min(result.leaseDurationMs ?? MAX_LEASE_MS, MAX_LEASE_MS) : 0;
-    remember(fallbackUntil, JSON.stringify([route, controller, request.sessionId]), at + Math.max(leaseMs, FALLBACK_MS));
+    remember(fallbacks, JSON.stringify([route, controller, request.sessionId]), { until: at + Math.max(leaseMs, FALLBACK_MS) });
     if (result === 'fallback') return;
     if (result) {
       remember(health, route, { until: at + Math.min(leaseMs, DIRECT_HEALTH_MS) });
@@ -53,10 +53,9 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
     const route = JSON.stringify([scope, peer.shareId, kind, model]);
     const task = JSON.stringify([route, controller, sessionId]);
     const at = now();
-    if (mode === 'new' && (fallbackUntil.get(task) ?? 0) > at) {
-      return { commit: () => { if (initialRelay) fallbackUntil.delete(task); return undefined; } };
-    }
-    const limitNewOpen = mode === 'new' && (health.get(route)?.until ?? 0) > at;
+    const grant = fallbacks.get(task);
+    const fallback = mode === 'new' && grant !== undefined && grant.until > at;
+    const limitNewOpen = mode === 'new' && !fallback && (health.get(route)?.until ?? 0) > at;
     const member = JSON.stringify([scope, peer.shareId, peer.memberId]);
     const recentAt = (time: number) => (openings.get(member) ?? []).filter(start => start > time - GROUP_RELAY_WINDOW_MS);
     let reserved = false;
@@ -92,13 +91,15 @@ export function createGroupRelayLimits(now: () => number, runs: ReadonlyMap<stri
     }
     function commit(): RelayMeter {
       release();
-      let recorded = false;
+      let usedRelay = false;
       const meter: RelayMeter = {
         member, active: false,
         select(active) {
           meter.active = active;
-          if (!limitNewOpen || !active || recorded) return;
-          recorded = true;
+          if (!active || usedRelay) return;
+          usedRelay = true;
+          if (fallback && fallbacks.get(task) === grant) fallbacks.delete(task);
+          if (!limitNewOpen) return;
           const time = now();
           remember(openings, member, [...recentAt(time), time].slice(-GROUP_RELAY_MEMBER_OPENS));
         },

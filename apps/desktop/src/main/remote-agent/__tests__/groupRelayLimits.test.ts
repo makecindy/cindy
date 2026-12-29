@@ -41,33 +41,35 @@ describe('provider group relay sliding window', () => {
   });
 
   it('keeps a cached direct task eligible for fallback after another member refreshes health', () => {
-    const { limits, advance } = fixture();
+    const { limits, advance, open } = fixture();
     limits.allocated('account', peer('cached'), request, { leaseDurationMs: 30 * 60_000 });
     advance(24 * 60_000);
     limits.allocated('account', providerShareGuestPeer('share-a', 'member-b', 'other'), request, {});
-    const open = () => limits.reserve('account', peer('cached'), 'direct', 'codex', 'model', true)?.commit();
-    expect(open()).toBeUndefined();
-    expect(open()).toBeDefined();
+    for (let i = 0; i < 12; i++) open('device-' + i);
+    const fallback = () => limits.reserve('account', peer('cached'), 'direct', 'codex', 'model', true);
+    fallback()!.release();
+    expect(fallback()!.commit().active).toBe(true);
+    expect(fallback).toThrow('[MEMBER_RELAY_RATE]');
     limits.allocated('account', peer('cached'), request, 'fallback');
-    expect(open()).toBeUndefined();
-    expect(open()).toBeDefined();
+    expect(fallback()!.commit().active).toBe(true);
+    expect(fallback).toThrow('[MEMBER_RELAY_RATE]');
   });
 
   it('holds an admission through async work and counts only the current executor without charging retries', () => {
     const { runs, success, limits, open } = fixture();
     success();
     const reserve = (id: string, relay: boolean) => limits.reserve('account', peer(id), 'task', 'codex', 'model', relay);
-    const switched = reserve('local', false)!.commit()!;
+    const switched = reserve('local', false)!.commit();
     runs.set('local', { relayMeter: switched, closing: false });
     const pending = ['a', 'b', 'c', 'd'].map(id => reserve(id, true)!);
     expect(() => open('busy')).toThrow('[MEMBER_RELAY_LIMIT]');
-    pending[0].release?.();
-    pending[0].release?.();
+    pending[0].release();
+    pending[0].release();
     switched.select(true);
     expect(() => open('busy')).toThrow('[MEMBER_RELAY_LIMIT]');
     switched.select(false);
     expect(open('free')).toBeDefined();
-    for (const item of pending) item.release?.();
+    for (const item of pending) item.release();
     for (let i = 0; i < 12; i++) {
       switched.select(false);
       switched.select(true);
@@ -80,13 +82,34 @@ describe('provider group relay sliding window', () => {
     const { runs, success, limits, open } = fixture();
     success();
     for (const id of ['a', 'b', 'c']) runs.set(id, { relayMeter: open(id), closing: false });
-    const handoff = limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', false, 'continuation')!.commit()!;
+    const handoff = limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', false, 'continuation')!.commit();
     runs.set('handoff', { relayMeter: handoff, closing: false });
     handoff.select(true);
     expect(() => open('busy')).toThrow('[MEMBER_RELAY_LIMIT]');
     handoff.select(false);
     expect(open('free')).toBeDefined();
-    expect(limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', true)?.commit()).toBeUndefined();
+    handoff.select(true);
+    const fallback = () => limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', true)?.commit();
+    expect(fallback()?.active).toBe(true);
+    expect(fallback).toThrow('[MEMBER_RELAY_LIMIT]');
+  });
+
+  it('consumes a fallback on first relay selection without deleting a newer allocation', () => {
+    const { limits, runs, success, open } = fixture();
+    success();
+    for (const id of ['a', 'b', 'c']) runs.set(id, { relayMeter: open(id), closing: false });
+    const fallback = (relay: boolean) => limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', relay)!.commit();
+    const local = fallback(false);
+    runs.set('local', { relayMeter: local, closing: false });
+    expect(local.active).toBe(false);
+    local.select(true);
+    expect(() => fallback(true)).toThrow('[MEMBER_RELAY_LIMIT]');
+    success();
+    const switched = fallback(false);
+    success();
+    switched.select(true);
+    expect(fallback(true).active).toBe(true);
+    expect(() => fallback(true)).toThrow('[MEMBER_RELAY_LIMIT]');
   });
 
   it('does not turn a pinned renewal into an exemption for a new relay open', () => {
@@ -103,7 +126,7 @@ describe('provider group relay sliding window', () => {
     for (const id of ['a', 'b', 'c']) runs.set(id, { relayMeter: open(id), closing: false });
     const pending = limits.reserve('account', peer('local'), 'task', 'codex', 'model', false, mode);
     success();
-    const relayMeter = pending!.commit()!;
+    const relayMeter = pending!.commit();
     runs.set('local', { relayMeter, closing: false });
     expect(relayMeter.active).toBe(false);
     relayMeter.select(true);
@@ -117,7 +140,7 @@ describe('provider group relay sliding window', () => {
     const { success, limits, advance, open } = fixture();
     success();
     const fallback = () => limits.reserve('account', peer('direct'), 'direct', 'codex', 'model', true)?.commit();
-    expect(fallback()).toBeUndefined();
+    expect(fallback()?.active).toBe(true);
     expect(fallback()).toBeDefined();
     for (let i = 0; i < 11; i++) open('device-' + i);
     expect(() => open('limited')).toThrow('[MEMBER_RELAY_RATE]');

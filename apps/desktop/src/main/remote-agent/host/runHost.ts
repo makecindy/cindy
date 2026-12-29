@@ -6159,7 +6159,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           reserved?.release();
           throw error;
         } finally {
-          reservation?.release?.();
+          reservation?.release();
         }
         const pending = reportingHandshakes.get(key(controller, request.runId));
         const reporting = pending && now() < pending.expires && deps.isOwnerCurrent(pending.owner) ? pending.authorization : undefined;

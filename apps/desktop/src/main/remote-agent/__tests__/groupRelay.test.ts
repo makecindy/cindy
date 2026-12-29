@@ -2577,6 +2577,27 @@ describe('provider group guest relay admission', () => {
     } finally { await dispose(); }
   });
 
+  it('counts live direct fallbacks against fresh relays without blocking or charging a matching fallback', async () => {
+    const { env, open, dispose } = group();
+    try {
+      const fallback = async (device: string) => {
+        await env.owner.handle(peer(device), { ...allocation, sessionId: device });
+        return open(device);
+      };
+      const active = await Promise.all(['a', 'b', 'c', 'd'].map(fallback));
+      await expect(open('rotated')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      const extra = await fallback('extra');
+      await extra.client.close('close', 'navigation');
+      await expect(open('extra')).rejects.toThrow('[MEMBER_RELAY_LIMIT]');
+      await active[0].client.close('close', 'navigation');
+      for (let i = 0; i < 12; i++) {
+        const next = await open('fresh-' + i);
+        await next.client.close('close', 'navigation');
+      }
+      await expect(open('limited')).rejects.toThrow('[MEMBER_RELAY_RATE]');
+    } finally { await dispose(); }
+  });
+
   it('keeps a resumed relay in member concurrency without counting another new open', async () => {
     const { env, open, dispose } = group();
     try {
