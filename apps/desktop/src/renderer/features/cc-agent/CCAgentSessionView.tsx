@@ -362,6 +362,7 @@ import { refreshCompanionCloud } from '@/features/bots/companionCloudStore';
 import { useLiveErrorSourceProvider } from '@/hooks/useLiveErrorSourceProvider';
 import { resolveFastSupported } from '@/lib/providerModels';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
+import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import {
   createSessionScopedRequestGuard,
   type SessionScopedRequestGuard,
@@ -735,7 +736,7 @@ interface CCAgentSessionViewProps {
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number, recheckContent?: () => void) => void;
   draftKeyProp?: string;
   awaitingSessionCreation?: boolean;
   creationFailed?: boolean;
@@ -3588,10 +3589,12 @@ function CCAgentSessionContent({
     connectionNotice: showRemoteConnectionNotice,
     hasTaskHeader: ownsRoute && !!session && !botChatIdentity,
   });
-  const contentOutdated = !!remoteDeviceId && remoteSync.contentState === 'syncing';
+  const { contentState, contentConnection, recheckContent } = remoteSync;
   const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number) => {
-    onBotReadThrough?.(at, contentOutdated ? finishedAt : savedAt, finishedAt);
-  }, [contentOutdated, onBotReadThrough]);
+    const outdated = !!remoteDeviceId
+      && (contentState === 'syncing' || contentConnection !== getRemoteResourcePeerEpoch(remoteDeviceId));
+    onBotReadThrough?.(at, outdated ? finishedAt : savedAt, finishedAt, outdated && savedAt > finishedAt ? recheckContent : undefined);
+  }, [contentConnection, contentState, onBotReadThrough, recheckContent, remoteDeviceId]);
   useEffect(() => {
     if (!sessionId || !remoteDeviceId || !historyLoaded || !viewVisible) return undefined;
     setRemoteReceiptDisplayReady(sessionId, true);

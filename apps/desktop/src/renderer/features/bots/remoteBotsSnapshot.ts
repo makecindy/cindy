@@ -1,6 +1,6 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
+import { getRemoteResourcePeerEpoch, subscribeRemoteResourcePeerEvents } from '@/features/device-link/remoteResourceCollectionCooldown';
 import type { RemoteBot } from './remoteBotRoster';
 
 const EMPTY: readonly RemoteBot[] = [];
@@ -60,4 +60,12 @@ export function supportsTopicReads(deviceId: string, botId: string): boolean {
 export function useRemoteTopicReadsSupported(deviceId: string | null | undefined, botId: string): boolean {
   const read = () => !!deviceId && supportsTopicReads(deviceId, botId);
   return useSyncExternalStore(subscribeRemoteBotsSnapshot, read, read);
+}
+
+export function useRemotePeerConnection(deviceId: string | null | undefined): number {
+  const subscribe = useCallback((changed: () => void) => deviceId
+    ? subscribeRemoteResourcePeerEvents(window.electronAPI.deviceLink, { onStatus: changed, onPeerReopen: changed })
+    : () => {}, [deviceId]);
+  const read = () => deviceId ? getRemoteResourcePeerEpoch(deviceId) : 0;
+  return useSyncExternalStore(subscribe, read, read);
 }

@@ -839,12 +839,14 @@ describe('a companion topic of another computer that loses the connection', () =
   });
   const question = row('ask', 'user', 'Question', 1);
   const reply = (content: string, turnCompleted?: boolean) => row('reply', 'assistant', content, 2, turnCompleted);
-  const listeners = new Set<(state: { status: string }) => void>();
+  const listeners = new Set<(state: { status: string; dataPathChangedDeviceId?: string }) => void>();
+  const reopened = new Set<(peer: { deviceId: string }) => void>();
   let messages: Array<ReturnType<typeof row>>;
   let unread: number;
   let linked: boolean;
   let holdHistory: Promise<void> | null;
   let holdRoster: Promise<void> | null;
+  let historyFails: boolean;
   let readFails: boolean;
   let invoke: Mock<(device: string, channel: string, ...rest: unknown[]) => Promise<unknown>>;
   const reports = () => invoke.mock.calls.filter(([, channel]) => channel === REMOTE_RESOURCE_INVOKE_CHANNEL)
@@ -857,10 +859,10 @@ describe('a companion topic of another computer that loses the connection', () =
     await settle();
   };
   function Roster() { useRemoteBotSync(); return null; }
-  const screenWith = (open: boolean) => (
+  const screenWith = (open: boolean, roster = true) => (
     <ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
       <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter>
-        <Roster />
+        {roster ? <Roster /> : null}
         {open ? <BotDmThreadPanel bot={{ id: 'writer', name: 'Writer', deviceId: 'new-home' }} deviceId="new-home"
           rootSessionId="migrated-canonical" rootClientId="root" state={{ kind: 'ready', sessionId: topicId }}
           mentions={[]} onRetry={() => {}} onClose={() => {}} /> : null}
@@ -878,11 +880,13 @@ describe('a companion topic of another computer that loses the connection', () =
   beforeEach(async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     listeners.clear();
+    reopened.clear();
     messages = [question];
     unread = 1;
     linked = true;
     holdHistory = null;
     holdRoster = null;
+    historyFails = false;
     readFails = false;
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const topic = { ...session('Topic'), id: topicId };
@@ -905,7 +909,9 @@ describe('a companion topic of another computer that loses the connection', () =
         return { effects: [], lastReadAt: input.at };
       }
       if (channel === 'local-db:messages:list') {
+        const topicRead = (rest[0] as unknown[])[0] === topicId;
         await holdHistory;
+        if (historyFails && topicRead) throw new Error('timeout');
         return (rest[0] as unknown[])[0] === topicId ? messages : [];
       }
       return base(device, channel);
@@ -915,7 +921,10 @@ describe('a companion topic of another computer that loses the connection', () =
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      onAccessRevoked: () => () => {}, onOwnershipChanged: () => () => {}, onPeerLinkReopened: () => () => {},
+      onAccessRevoked: () => () => {}, onOwnershipChanged: () => () => {}, onPeerLinkReopened: (listener: (peer: { deviceId: string }) => void) => {
+        reopened.add(listener);
+        return () => reopened.delete(listener);
+      },
     });
     remoteProjectsStore.setDeviceSessions('new-home', 'New home', [topic]);
     await i18n.changeLanguage('en');
@@ -923,6 +932,7 @@ describe('a companion topic of another computer that loses the connection', () =
   afterEach(() => {
     cleanup();
     makerChatStore.purgeSession(topicId);
+    window.history.replaceState(null, '', '/');
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -997,5 +1007,174 @@ describe('a companion topic of another computer that loses the connection', () =
     await link(false);
     await link(true);
     expect(reports()).toEqual(expected);
+  });
+
+  const lines = ['reopened', 'moved from direct to relay'] as const;
+  const switchLine = async (how: typeof lines[number]) => {
+    act(() => {
+      if (how === 'reopened') for (const notify of [...reopened]) notify({ deviceId: 'new-home' });
+      else for (const notify of [...listeners]) notify({ status: 'online', dataPathChangedDeviceId: 'new-home' });
+    });
+    await settle();
+    await settle();
+  };
+  const contentReads = () => invoke.mock.calls.filter(([, channel, args]) =>
+    channel === 'local-db:messages:list' && (args as unknown[])[0] === topicId).length;
+  const hold = () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    return { held, release: async () => { await act(async () => release()); await settle(); } };
+  };
+  const openHalfReply = async (content = 'Half of') => {
+    messages = [question, reply(content, false)];
+    readFails = true;
+    const topic = await openTopic(content);
+    await link(true);
+    await settle();
+    readFails = false;
+    return { ...topic, sent: reports().length };
+  };
+  const whole = () => { messages = [question, reply('Half of the whole reply', false)]; };
+
+  describe.each(lines)('whose line %s without going offline', (how) => {
+    it.each(['roster', 'content'])('reports an unfinished reply only after its ending is on screen when the %s comes back first', async (first) => {
+      const { sent } = await openHalfReply();
+      whole();
+      const late = hold();
+      if (first === 'roster') holdHistory = late.held;
+      else holdRoster = late.held;
+      await switchLine(how);
+      expect(reports()).toHaveLength(sent);
+      expect(!!screen.queryByText('Half of the whole reply')).toBe(first === 'content');
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      await settle();
+      expect(reports()).toHaveLength(sent + 1);
+      expect(unread).toBe(0);
+    });
+
+    it('keeps the ending unread when the topic is left during the check', async () => {
+      const { sent, leave } = await openHalfReply();
+      whole();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      await leave();
+      await late.release();
+      await settle();
+      expect(reports()).toHaveLength(sent);
+      expect(unread).toBe(1);
+    });
+
+    it('waits for the window to come back when it lost focus during the check', async () => {
+      const { sent } = await openHalfReply();
+      whole();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      lookAway();
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      expect(reports()).toHaveLength(sent);
+      await lookBack();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    });
+
+    it('drops the check when the line changes again before it ends', async () => {
+      const { sent } = await openHalfReply();
+      const early = hold();
+      holdHistory = early.held;
+      await switchLine(how);
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      await early.release();
+      await settle();
+      expect(reports()).toHaveLength(sent);
+      whole();
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+    });
+
+    it('keeps the reply unread while the check fails and reports it once a retry succeeds', async () => {
+      const { sent } = await openHalfReply();
+      historyFails = true;
+      await switchLine(how);
+      expect(reports()).toHaveLength(sent);
+      expect(unread).toBe(1);
+      historyFails = false;
+      whole();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      await screen.findByText('Half of the whole reply');
+      expect(reports()).toHaveLength(sent + 1);
+    });
+
+    it('still clears a normally stopped reply, reading it once and without a syncing notice', async () => {
+      const { sent } = await openHalfReply('Stopped here');
+      const reads = contentReads();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      await settle();
+      await settle();
+      expect(contentReads()).toBe(reads + 1);
+      expect(screen.queryByText(i18n.t('ccAgent.remoteSession.syncing'))).toBeNull();
+      await late.release();
+      await waitFor(() => expect(reports()).toHaveLength(sent + 1));
+      await settle();
+      expect(contentReads()).toBe(reads + 1);
+      expect(unread).toBe(0);
+    });
+
+    it('does not read an unfinished reply again once the other computer has nothing left to clear', async () => {
+      messages = [question, reply('Stopped here', false)];
+      await openTopic('Stopped here');
+      await link(true);
+      expect(unread).toBe(0);
+      await switchLine(how);
+      expect(unreadHere()).toBe(0);
+      const reads = contentReads();
+      await switchLine(how);
+      expect(contentReads()).toBe(reads);
+      expect(reports()).toEqual([seen]);
+    });
+
+    it('reports a finished reply without reading it again', async () => {
+      messages = [question, reply('Answer', true)];
+      readFails = true;
+      await openTopic('Answer');
+      await link(true);
+      await settle();
+      readFails = false;
+      const reads = contentReads();
+      await switchLine(how);
+      await waitFor(() => expect(unread).toBe(0));
+      expect(contentReads()).toBe(reads);
+    });
+
+    it('checks an unfinished reply in a popped-out window before passing the read on', async () => {
+      window.history.replaceState(null, '', '?sidebarWindow=1');
+      const setItem = vi.spyOn(Storage.prototype, 'setItem');
+      const passed = () => setItem.mock.calls.filter(([key]) => key === 'cindy.remoteTopicRead.v1').map(([, value]) => JSON.parse(value).at);
+      messages = [question, reply('Half of', false)];
+      render(screenWith(true, false));
+      await screen.findByText('Half of');
+      await settle();
+      await link(true);
+      await settle();
+      const before = passed().length;
+      expect(passed().at(-1)).toBe(seen.at);
+      whole();
+      const late = hold();
+      holdHistory = late.held;
+      await switchLine(how);
+      expect(passed()).toHaveLength(before);
+      await late.release();
+      await screen.findByText('Half of the whole reply');
+      await waitFor(() => expect(passed().length).toBeGreaterThan(before));
+      expect(reports()).toEqual([]);
+    });
   });
 });
