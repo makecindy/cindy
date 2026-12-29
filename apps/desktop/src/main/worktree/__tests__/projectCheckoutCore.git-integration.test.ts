@@ -1152,6 +1152,8 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
   registerWorktreeIpc(ipc as unknown as Electron.IpcMain);
   const handler = ipc.handle.mock.calls.find(([channel]) => channel === 'worktree:current-size:v1')?.[1];
   if (!handler) throw new Error('Missing Desktop worktree:current-size:v1 handler');
+  const currentSize = ipc.handle.mock.calls.find(([channel]) => channel === 'worktree:current-size:v2')?.[1];
+  if (!currentSize) throw new Error('Missing Desktop worktree:current-size:v2 handler');
 
   try {
     await withOwnedWorkerReceiver(async (_receiver, db) => {
@@ -1164,6 +1166,17 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
         .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
       const borrowed = await measure(borrower, 'borrowed');
       expect(borrowed?.bytes).toBeGreaterThan(0);
+      expect(borrowed).not.toHaveProperty('approximate');
+      await expect(currentSize(event, { sessionId: borrower, viewId: 'v2-borrowed' }))
+        .resolves.toEqual({ ...borrowed, approximate: false });
+      const estimates = await import('../idleWorktreeCleanup');
+      const partial = { bytes: 42, measuredAt: 123, approximate: true };
+      const estimate = vi.spyOn(estimates, 'estimateYieldingDiskBytes').mockResolvedValueOnce(partial);
+      try {
+        await expect(currentSize(event, { sessionId: id, viewId: 'partial' })).resolves.toEqual(partial);
+      } finally {
+        estimate.mockRestore();
+      }
       expect(await measure(id, 'registered')).toEqual(borrowed);
       const projectDir = path.join(repo, 'apps', 'first');
       await fs.mkdir(projectDir, { recursive: true });

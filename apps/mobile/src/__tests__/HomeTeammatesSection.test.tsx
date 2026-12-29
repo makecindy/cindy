@@ -29,10 +29,22 @@ vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   Alert: { alert: (...args: unknown[]) => h.alert(...args) },
-  View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID,
-    'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,
+  View: ({ children, testID, style }: any) => {
+    const flat = Object.assign({}, ...[style].flat(Infinity));
+    return el('div', {
+      'data-testid': testID,
+      'data-fill': flat.backgroundColor,
+      'data-border': flat.borderColor,
+      'data-border-width': flat.borderWidth,
+      'data-inset': flat.inset,
+    }, children);
+  },
+  ScrollView: ({ children, testID, onLayout, onContentSizeChange }: any) => el('div', {
+    'data-testid': testID,
+    ref: (element: HTMLDivElement | null) => {
+      if (element) Object.assign(element, { onLayout, onContentSizeChange });
+    },
   }, children),
-  ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   Pressable: ({ children, testID, disabled, onPress, onLongPress, accessibilityLabel, style }: any) => {
     if (testID?.startsWith('home.teammatesStrip.bot.')) h.stripRenders.push(testID);
     if (testID === 'home.teammatesHeader') h.sectionRenders.push(testID);
@@ -304,7 +316,8 @@ it('exposes one create action on the header and keeps it out of section options'
   expect(byId('home.teammatesOptions.createBot.host')).toBeNull();
 });
 
-it('omits gray dots on collapsed group avatars, aggregates ordinary unread in the header pill, and shows only blue dots for @me', async () => {
+it('shows minimal-ink numeric badges on collapsed group avatars with 99+ cap, muted dots, and header aggregate in header-only mode', async () => {
+  h.mode = 'light';
   h.collapsed = true; h.showAvatars = true;
   const group: any = { ...item, key: 'host:group', notificationMode: 'all', chatUnread: { count: 3, mentioned: false, threadCount: 1, threadMentioned: false },
     item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group' }, display: { title: 'Team' } } };
@@ -316,36 +329,89 @@ it('omits gray dots on collapsed group avatars, aggregates ordinary unread in th
   const onChangeViewMode = vi.fn();
   await render(0, { onChangeViewMode });
   const cell = () => byId('home.teammatesStrip.group.host.group');
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  expect(byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  const ordinaryBadge = cell()?.querySelector('[data-testid="teammate.unreadCount"]');
+  expect(ordinaryBadge?.textContent).toBe('1');
+  expect(ordinaryBadge?.firstElementChild?.getAttribute('data-inset')).toBe('0.75');
+  expect(ordinaryBadge?.firstElementChild?.nextElementSibling?.getAttribute('data-border-width')).toBe('1.5');
+  expect(ordinaryBadge?.querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(palettes.light.botAvatarUnreadPillFallback);
+  expect(ordinaryBadge?.querySelector('[data-border]')?.getAttribute('data-border')).toBe(palettes.light.surface);
+  expect(byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.mutedUnread"]')).toBeNull();
+  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.unreadCount"]')).toBeNull();
+  expect(byId('home.teammatesStrip.group.host.group-none')?.querySelector('[data-testid="teammate.status.mutedUnread"]')).toBeNull();
   expect(byId('home.teammatesAttention')).toBeNull();
-  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('1');
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
 
   h.unread = true;
   await render(0, { onChangeViewMode });
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
-  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('3');
+  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')?.textContent).toBe('3');
+  const mutedDot = byId('home.teammatesStrip.group.host.group-mentions')?.querySelector('[data-testid="teammate.status.mutedUnread"]');
+  expect(mutedDot).not.toBeNull();
+  expect(mutedDot?.querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(palettes.light.botAvatarUnreadPillFallback);
+  expect(mutedDot?.querySelector('[data-border]')?.getAttribute('data-border')).toBe(palettes.light.surface);
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
+
+  group.chatUnread = { count: 120, mentioned: false, threadCount: 0, threadMentioned: false };
+  await render(0, { onChangeViewMode });
+  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')?.textContent).toBe('99+');
 
   group.chatUnread = { count: 0, mentioned: false, threadCount: 0, threadMentioned: false };
   await render(0, { onChangeViewMode });
-  expect(cell()?.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  expect(cell()?.querySelector('[data-testid="teammate.unreadCount"]')).toBeNull();
   expect(byId('home.teammatesHeaderUnread')).toBeNull();
 
   group.chatUnread = { count: 2, mentioned: true, threadCount: 0, threadMentioned: false };
   await render(0, { onChangeViewMode });
-  const blueDot = cell()?.querySelector('[data-testid="teammate.status.unread"]');
-  expect(blueDot).not.toBeNull();
-  expect(blueDot?.firstElementChild?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
+  const mentionBadge = cell()?.querySelector('[data-testid="teammate.unreadCount.mentioned"]');
+  expect(mentionBadge?.textContent).toBe('2');
+  expect(mentionBadge?.querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
   expect(byId('home.teammatesHeaderUnread')).toBeNull();
   expect(byId('home.teammatesAttention')?.getAttribute('data-fill')).toBe(palettes.light.botUnread);
 
   group.chatUnread = { count: 2, mentioned: false, threadCount: 0, threadMentioned: false };
-  await render(0, { viewMode: 'icons', onChangeViewMode });
+  h.showAvatars = false;
+  await render(0, { viewMode: 'list', onChangeViewMode });
   expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('2');
   await act(async () => byId('home.teammatesHeaderUnread')!.click());
-  expect(onChangeViewMode).toHaveBeenCalledWith('list');
   expect(h.setTeammatesCollapsed).toHaveBeenCalledWith(false);
+});
+
+it('opens all rows from an overflowing strip and clears the summary once the offscreen group is read', async () => {
+  h.collapsed = true;
+  roster.items = Array.from({ length: 8 }, (_, index) => ({
+    ...item, key: `host:bot${index}`,
+    item: { ...item.item, ref: { ...item.item.ref, id: `bot${index}` }, display: { title: `Bot ${index}`, timestamp: 100 } },
+  }));
+  const group = {
+    ...item, key: 'host:last',
+    chatUnread: { count: 3, mentioned: false, threadCount: 3, threadMentioned: false },
+    item: { ...item.item, ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'last' }, display: { title: 'Last', timestamp: 1 } },
+  };
+  groups.items = [group];
+  await render(0);
+  const measure = async (width: number) => {
+    const strip = byId('home.teammatesStrip') as HTMLElement & {
+      onLayout(event: { nativeEvent: { layout: { width: number } } }): void;
+      onContentSizeChange(width: number, height: number): void;
+    };
+    await act(async () => {
+      strip.onLayout({ nativeEvent: { layout: { width } } });
+      strip.onContentSizeChange(528, 72);
+    });
+  };
+  await measure(375);
+  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('3');
+  await measure(600);
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
+  await measure(375);
+  await act(async () => byId('home.teammatesHeaderUnread')!.click());
+  expect(byId('entry.group.last')).not.toBeNull();
+  await act(async () => byId('home.teammatesHeader')!.click());
+  await measure(375);
+  expect(byId('home.teammatesHeaderUnread')?.textContent).toBe('3');
+  group.chatUnread = { ...group.chatUnread, count: 0, threadCount: 0 };
+  await render(1);
+  expect(byId('home.teammatesHeaderUnread')).toBeNull();
+  expect(byId('home.teammatesStrip.group.host.last')?.querySelector('[data-testid="teammate.unreadCount"]')).toBeNull();
 });
 
 it.each(['cloud', 'group', 'created-group'] as const)('defers the %s route until the drawer closes', async kind => {
@@ -474,6 +540,21 @@ it('lights the tapped companion or group at once, opens it once, and ignores lon
   await act(async () => { team().click(); team().click(); });
   expect([lit(bot()), lit(team())]).toEqual([false, true]);
   expect(h.push).toHaveBeenCalledExactlyOnceWith('/group-chat');
+});
+
+it('keeps a name restored after a failed rename when the tapped topic opens on the next frame', async () => {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run));
+  const stored = new Map<string, { id: string; title?: string }>();
+  h.upsert.mockImplementation((_device: string, _name: string, session: { id: string }) => { stored.set(session.id, session); });
+  await render(0);
+  await act(async () => byId('topic.bot')!.click());
+  expect(h.push).not.toHaveBeenCalled();
+  stored.set('topic', { ...stored.get('topic')!, title: 'Original name' });
+  await act(async () => { for (const run of frames) run(0); });
+  expect(h.push).toHaveBeenCalledOnce();
+  expect(stored.get('topic')!.title).toBe('Original name');
+  h.upsert.mockReset();
 });
 
 it('lights a tapped topic at once and opens it once, only when the home page can leave', async () => {
@@ -696,7 +777,9 @@ it.each(['light', 'dark'] as const)('keeps group activity and task waits quiet w
   await renderGroup({ awaitingCount: 1 });
   const cell = byId('home.teammatesStrip.group.host.group');
   expect(cell?.querySelector('[data-testid="teammate.status.awaiting"]')).toBeNull();
-  expect(cell?.querySelector('[data-testid="teammate.status.unread"]')?.firstElementChild?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
+  const mentionBadge = cell?.querySelector('[data-testid="teammate.unreadCount.mentioned"]');
+  expect(mentionBadge?.textContent).toBe('1');
+  expect(mentionBadge?.querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
 });
 
 it('shows neutral unread count pill instead of gray dot on show-all row when extra groups have ordinary unread', async () => {
@@ -1129,9 +1212,9 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
     ));
     expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('data-fill')).toBe(expectedActive);
     const groupCell = () => byId('home.teammatesStrip.group.host.group')!;
-    const groupDot = () => groupCell().querySelector('[data-testid="teammate.status.unread"]')!;
+    const groupBadge = () => groupCell().querySelector('[data-testid="teammate.unreadCount.mentioned"]')!;
     expect(groupCell().getAttribute('data-fill')).toBe(expectedInactive);
-    expect(groupDot().getAttribute('data-fill')).toBe(palettes[mode].surface);
+    expect(groupBadge().querySelector('[data-border]')?.getAttribute('data-border')).toBe(palettes[mode].surface);
 
     await act(async () => root.render(
       el(selection.Provider, { value: h.selected },
@@ -1148,8 +1231,8 @@ it.each(['light', 'dark'] as const)('highlights only the active companion or gro
     expect(byId('home.teammatesStrip.bot.host.bot')!.getAttribute('data-fill')).toBe(expectedInactive);
     expect(groupCell().getAttribute('data-fill')).toBe(expectedActive);
     expect(groupCell().getAttribute('aria-label')).toContain('groupChat.thread.mentioned');
-    expect(groupDot().getAttribute('data-fill')).toBe(expectedActive);
-    expect(groupDot().firstElementChild?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
+    expect(groupBadge().querySelector('[data-border]')?.getAttribute('data-border')).toBe(expectedActive);
+    expect(groupBadge().querySelector('[data-fill]')?.getAttribute('data-fill')).toBe(palettes[mode].botUnread);
   }
 });
 
@@ -1383,6 +1466,60 @@ it('attempts failed fallback pin cleanup only once per owner and scopes in-fligh
     resolveOwnerB?.({ effects: [], pinned: true, pinnedAt: 2_000 });
     await Promise.resolve();
   });
+});
+
+const topicRow = (id: string, topicUnreadCount?: number) => ({ ...item, key: `host:${id}`, item: { ...item.item,
+  ref: { ...item.item.ref, id }, display: { title: id, ...(topicUnreadCount === undefined ? {} : { unreadCount: 0, topicUnreadCount }) } } });
+const renderTopicRows = (items: any[], overrides = {}) => render(0, { viewMode: 'list', context: { navigation: null, route: null,
+  shared: { roster: { ...roster, items }, groups } } as any, ...overrides });
+const shownRows = () => [...node.querySelectorAll('[data-testid^="entry.bot."]')].map(row => row.getAttribute('data-testid')!.slice('entry.bot.'.length));
+
+it('brings a teammate with an unread topic out of the folded rows and folds it back once read', async () => {
+  const items = (count: number) => [topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), topicRow('four', 0), topicRow('five', count)];
+  await renderTopicRows(items(2));
+  expect(shownRows()).toEqual(['one', 'two', 'three', 'five']);
+  expect(byId('home.teammatesMoreAttention')).toBeNull();
+  await act(async () => byId('home.teammatesShowAll')!.click());
+  expect(shownRows()).toEqual(['one', 'two', 'three', 'four', 'five']);
+  await act(async () => byId('home.teammatesShowAll')!.click());
+  await renderTopicRows(items(0));
+  expect(shownRows()).toEqual(['one', 'two', 'three']);
+});
+
+it('drops the fold when every remaining teammate has an unread topic and stays folded for an older computer', async () => {
+  await renderTopicRows([topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), topicRow('four', 1)]);
+  expect(shownRows()).toEqual(['one', 'two', 'three', 'four']);
+  expect(byId('home.teammatesShowAll')).toBeNull();
+  await renderTopicRows([topicRow('one'), topicRow('two'), topicRow('three'), topicRow('four')]);
+  expect(shownRows()).toEqual(['one', 'two', 'three']);
+  expect(byId('home.teammatesShowAll')).not.toBeNull();
+});
+
+it('lights the folded header and the avatar for a teammate whose only unread is in a topic', async () => {
+  h.collapsed = true;
+  await renderTopicRows([topicRow('one', 0)]);
+  expect(byId('home.teammatesAttention')).toBeNull();
+  expect(node.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+  await renderTopicRows([topicRow('one', 1)]);
+  expect(byId('home.teammatesAttention')).not.toBeNull();
+  expect(byId('home.teammatesStrip.bot.host.one')!.querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
+});
+
+it.each([
+  { name: 'only its main chat is unread', unread: true, display: { lastReadAt: 100, unreadCount: 1, topicUnreadCount: 0 }, lit: true },
+  { name: 'the latest reply was already read here', display: { lastReadAt: 100, unreadCount: 1, topicUnreadCount: 0 }, lit: false },
+  { name: 'the computer has read what this phone still calls new', unread: true, display: { lastReadAt: 100, unreadCount: 0, topicUnreadCount: 0 }, lit: false },
+])('uses the row’s count for the header, show-all and avatar dots when $name', async ({ unread, display, lit }: { unread?: boolean; display: object; lit: boolean }) => {
+  const last = { ...item, key: 'host:last', item: { ...item.item, ref: { ...item.item.ref, id: 'last' }, display: { title: 'last', ...display } } };
+  if (unread) h.unreadIds.add('last');
+  try {
+    await renderTopicRows([topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), last]);
+    expect(byId('home.teammatesMoreAttention') !== null).toBe(lit);
+    h.collapsed = true;
+    await renderTopicRows([topicRow('one', 0), topicRow('two', 0), topicRow('three', 0), last]);
+    expect(byId('home.teammatesAttention') !== null).toBe(lit);
+    expect(byId('home.teammatesStrip.bot.host.last')!.querySelector('[data-testid="teammate.status.unread"]') !== null).toBe(lit);
+  } finally { h.unreadIds.clear(); }
 });
 
 it('renders a single pin divider between pinned and unpinned avatars in the strip and removes it when uniform or unpinned', async () => {

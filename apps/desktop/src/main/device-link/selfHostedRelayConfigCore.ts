@@ -39,6 +39,7 @@ export interface RelayDeployment {
   relayVersion: string;
   deployedAt: string;
   complete: boolean;
+  updateIncomplete?: boolean;
 }
 
 export interface RelayConfig {
@@ -134,6 +135,7 @@ function parseDeployment(raw: unknown): RelayDeployment | null {
     relayVersion: d.relayVersion,
     deployedAt: d.deployedAt,
     complete: d.complete === true,
+    ...(d.complete === true && d.updateIncomplete === true ? { updateIncomplete: true } : {}),
   };
 }
 

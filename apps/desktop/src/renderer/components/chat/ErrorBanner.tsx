@@ -1,6 +1,7 @@
 import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { omittedImageName } from '@/lib/omittedImageName';
-import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { remoteRunInterruptionKey } from '@cindy/maker-shared/synthetic-trigger';
+import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
 import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
@@ -328,8 +329,9 @@ export function ErrorBanner({
     agentKind === 'codex' &&
     !isRemoteCompactEncryptedContentError(error, errorReason) &&
     !isAnyRemoteSession &&
-    !silentEncryptedRetryEnabled &&
+    !agentDeviceId &&
     isInvalidEncryptedContentError(error);
+  const hideRetryForEncryptedRecovery = showInvalidEncryptedContentRecovery && !silentEncryptedRetryEnabled && Boolean(onForkStripEncrypted);
   const showHistoryRecovery = Boolean(onForkStripEncrypted) && !isSharedTaskPeer(deviceLinkDeviceId) && canOfferCodexHistoryRecovery({
     message: error, agentKind, remoteHostId, agentDeviceId, running: isRecoverable,
   });
@@ -564,7 +566,7 @@ export function ErrorBanner({
     isClaudeGatewayOpusPlanMismatch ||
     isGatewayProxyTokenInvalid ||
     isCodexThreadStale ||
-    showInvalidEncryptedContentRecovery ||
+    hideRetryForEncryptedRecovery ||
     isOversizedHistoryError ||
     isCompanionRequestTooLarge ||
     (isCodexRemoteAuthMissing && !syncedSinceError) ||
@@ -697,6 +699,7 @@ export function ErrorBanner({
     providerId: quotaSourceProviderId,
     providers: errorProviders,
   });
+  const remoteRunKey = remoteRunInterruptionKey(errorReason, error, networkRecoveryWait);
   let displayError: string;
   let showingRetry = false;
   let explain: NoticeExplainContent | undefined;
@@ -753,6 +756,9 @@ export function ErrorBanner({
     hasSpecialGuidance = false;
   } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
+  } else if (remoteRunKey) {
+    displayError = t(`chat.errorBanner.${remoteRunKey}`);
+    hasSpecialGuidance = false;
   } else if (remoteGuidance && !localizedReasonError) {
     displayError = remoteGuidance;
     hasSpecialGuidance = false;
@@ -985,7 +991,7 @@ export function ErrorBanner({
     'REMOTE_AGENT_RESUME_UNAVAILABLE', 'REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY',
     'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED',
   ].includes(remoteErrorCode ?? '');
-  if (sharedRecoveryReason && !keepRemoteGuidance) {
+  if (sharedRecoveryReason && !keepRemoteGuidance && !remoteRunKey) {
     displayError = t(`sharedTaskRecovery.reason.${sharedRecoveryReason}`);
     explain = undefined;
   }
@@ -1129,6 +1135,18 @@ export function ErrorBanner({
     return (
       <ErrorNotice ref={bannerRef} className={cn('mx-auto', className)} style={style}
         tone="neutral" message={t('chat.errorBanner.imageOmitted', { name: omittedName })} onDismiss={onCancel} />
+    );
+  }
+
+  if (errorReason === ACP_POLICY_REFUSAL_REASON) {
+    return (
+      <ErrorNotice
+        ref={bannerRef}
+        className={cn('mx-auto', className)}
+        style={style}
+        message={error.trim() || t('chat.errorBanner.acpPolicyRefusal')}
+        onDismiss={onCancel}
+      />
     );
   }
 
