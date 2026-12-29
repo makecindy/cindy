@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import fsSync, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1009,5 +1009,160 @@ describe('offline workspace relocation', () => {
     } finally {
       configureUserDataDir(previousUserDataDir);
     }
+  });
+
+  it('retains the first-move backup when an open file descriptor appends to it before cleanup', async () => {
+    const requested = await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+    const openFd = process.platform === 'win32'
+      ? null
+      : fsSync.openSync(path.join(source, 'script.js'), 'a');
+    let injected = false;
+    const unsubscribe = subscribeWorkspaceMigrationStartupProgress((progress) => {
+      if (injected || progress?.phase !== 'cleaning' || progress.progress !== 96) return;
+      injected = true;
+      const fd = openFd ?? fsSync.openSync(path.join(requested.backup!, 'script.js'), 'a');
+      try {
+        fsSync.writeSync(fd, '\nlate-fd-append');
+        fsSync.fsyncSync(fd);
+      } finally {
+        if (openFd === null) fsSync.closeSync(fd);
+      }
+    });
+    try {
+      await recoverWorkspaceMovesAtStartup(owner, true);
+      expect(injected).toBe(true);
+      expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+        phase: 'completed',
+        backupRemaining: true,
+        error: 'MOVED_BACKUP_RETAINED_FOR_REVIEW',
+      });
+      expect(await fs.readFile(path.join(requested.backup!, 'script.js'), 'utf8')).toBe(
+        'original-script\nlate-fd-append',
+      );
+      expect(await fs.realpath(source)).toBe(await fs.realpath(target));
+      expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    } finally {
+      unsubscribe();
+      if (openFd !== null) fsSync.closeSync(openFd);
+    }
+  });
+
+  it('refuses to delete the backup when its directory identity is replaced before cleanup or after digest verification', async () => {
+    const first = await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+    const displacedBefore = path.join(temporary, 'displaced-before-cleanup');
+    let replacedBefore = false;
+    const unsubscribeFirst = subscribeWorkspaceMigrationStartupProgress((progress) => {
+      if (replacedBefore || progress?.phase !== 'cleaning' || progress.progress !== 96) return;
+      replacedBefore = true;
+      fsSync.renameSync(first.backup!, displacedBefore);
+      fsSync.mkdirSync(path.join(first.backup!, '.cindy', 'memory'), { recursive: true });
+      fsSync.writeFileSync(path.join(first.backup!, 'script.js'), 'original-script');
+      fsSync.writeFileSync(
+        path.join(first.backup!, '.cindy', 'memory', 'fts.db'),
+        'database-and-wal-sample',
+      );
+    });
+    try {
+      await recoverWorkspaceMovesAtStartup(owner, true);
+    } finally {
+      unsubscribeFirst();
+    }
+    expect(replacedBefore).toBe(true);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'completed',
+      backupRemaining: true,
+      error: 'MOVED_BACKUP_RETAINED_FOR_REVIEW',
+    });
+    expect(await fs.readFile(path.join(first.backup!, 'script.js'), 'utf8')).toBe('original-script');
+    expect(await fs.readFile(path.join(displacedBefore, 'script.js'), 'utf8')).toBe('original-script');
+
+    const botSecond = 'bot-second';
+    const sourceSecond = path.join(owner, 'bots', botSecond, 'workspace');
+    const targetSecond = path.join(temporary, 'data-disk', 'buddy-second');
+    await fs.mkdir(path.join(sourceSecond, '.cindy', 'memory'), { recursive: true });
+    await fs.writeFile(path.join(sourceSecond, 'script.js'), 'second-script');
+    await fs.writeFile(path.join(sourceSecond, '.cindy', 'memory', 'fts.db'), 'second-db');
+    const second = await requestWorkspaceMove(owner, botSecond, targetSecond, current);
+    const journalDir = path.join(owner, 'workspace-migrations');
+    let secondJournalFile = '';
+    let secondReceipt: Record<string, unknown> | null = null;
+    for (const name of (await fs.readdir(journalDir)).filter((value) => value.endsWith('.json'))) {
+      const candidatePath = path.join(journalDir, name);
+      const parsed = JSON.parse(await fs.readFile(candidatePath, 'utf8')) as Record<string, unknown>;
+      if (parsed.botId === botSecond) {
+        secondJournalFile = candidatePath;
+        secondReceipt = parsed;
+        break;
+      }
+    }
+    expect(secondReceipt).not.toBeNull();
+    Object.assign(secondReceipt!, { processToken: 'previous-host-process', pid: 2147483000 });
+    await fs.writeFile(secondJournalFile, JSON.stringify(secondReceipt));
+
+    const displacedAfter = path.join(temporary, 'displaced-after-digest');
+    const realReaddir = fs.readdir.bind(fs);
+    let inCleaning = false;
+    let replacedAfter = false;
+    const unsubscribeSecond = subscribeWorkspaceMigrationStartupProgress((progress) => {
+      if (progress?.phase === 'cleaning' && progress.progress === 96) inCleaning = true;
+    });
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockImplementation((async (
+      dirPath: Parameters<typeof fs.readdir>[0],
+      options?: Parameters<typeof fs.readdir>[1],
+    ) => {
+      const entries = await realReaddir(dirPath, options as never);
+      if (inCleaning && !replacedAfter && path.resolve(String(dirPath)) === path.resolve(second.target!)) {
+        replacedAfter = true;
+        fsSync.renameSync(second.backup!, displacedAfter);
+        fsSync.mkdirSync(second.backup!, { recursive: true });
+        fsSync.writeFileSync(path.join(second.backup!, 'sentinel.txt'), 'keep-replaced');
+      }
+      return entries;
+    }) as typeof fs.readdir);
+    try {
+      await recoverWorkspaceMovesAtStartup(owner, true);
+    } finally {
+      readdirSpy.mockRestore();
+      unsubscribeSecond();
+    }
+    expect(replacedAfter).toBe(true);
+    expect(await workspaceMoveStatus(owner, botSecond)).toMatchObject({
+      phase: 'completed',
+      backupRemaining: true,
+      error: 'MOVED_BACKUP_CLEANUP_INCOMPLETE',
+    });
+    expect(await fs.readFile(path.join(second.backup!, 'sentinel.txt'), 'utf8')).toBe('keep-replaced');
+    expect(await fs.readFile(path.join(displacedAfter, 'script.js'), 'utf8')).toBe('second-script');
+  });
+
+  it('cleans up backups normally across an unmodified first move and subsequent relocation', async () => {
+    const first = await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    const firstStatus = await workspaceMoveStatus(owner, bot);
+    expect(firstStatus).toMatchObject({
+      phase: 'completed',
+      backupRemaining: false,
+    });
+    expect(firstStatus.error).toBeUndefined();
+    await expect(fs.lstat(first.backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.realpath(source)).toBe(await fs.realpath(target));
+
+    const thirdTarget = path.join(temporary, 'data-disk', 'buddy-third');
+    const second = await requestWorkspaceMove(owner, bot, thirdTarget, current);
+    await previousProcess();
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    const secondStatus = await workspaceMoveStatus(owner, bot);
+    expect(secondStatus).toMatchObject({
+      phase: 'completed',
+      backupRemaining: false,
+    });
+    expect(secondStatus.error).toBeUndefined();
+    await expect(fs.lstat(second.backup!)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await fs.realpath(source)).toBe(await fs.realpath(thirdTarget));
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
   });
 });

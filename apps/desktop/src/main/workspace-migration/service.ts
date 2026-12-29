@@ -641,7 +641,6 @@ async function restoreOriginal(ownerRoot: string, receipt: Receipt): Promise<voi
 async function cleanupBackup(
   ownerRoot: string,
   receipt: Receipt,
-  verifiedInCurrentRun = false,
 ): Promise<void> {
   const { source, backup } = locations(ownerRoot, receipt.botId, receipt);
   const oldDirectory = receipt.previousTarget ?? backup;
@@ -660,9 +659,8 @@ async function cleanupBackup(
       );
       const digestsMatch =
         backupMatchesIdentity &&
-        ((!receipt.previousTarget && verifiedInCurrentRun) ||
-          ((await inspectTree(oldDirectory, source)).digest === receipt.digest &&
-            (await inspectTree(receipt.target, source)).digest === receipt.digest));
+        (await inspectTree(oldDirectory, source)).digest === receipt.digest &&
+        (await inspectTree(receipt.target, source)).digest === receipt.digest;
       if (!digestsMatch) {
         receipt.backupRemaining = true;
         receipt.error = 'MOVED_BACKUP_RETAINED_FOR_REVIEW';
@@ -807,7 +805,7 @@ async function execute(
     receipt.backupRemaining = true;
     await persist('completed');
     progressJob?.update({ phase: 'cleaning', progress: 96 });
-    await cleanupBackup(ownerRoot, receipt, true);
+    await cleanupBackup(ownerRoot, receipt);
     progressJob?.update({ phase: 'cleaning', progress: 100 });
   } catch (error) {
     const phase = receipt.phase;
