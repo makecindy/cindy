@@ -128,6 +128,31 @@ describe('findIdleSkills', () => {
     expect(await idleNames(records)).toEqual(['recipe-helper']);
   });
 
+  it('does not flag skills used in Codex and Pi transcript lines containing U+2028/U+2029, CRLF, malformed lines, or long unterminated lines', { timeout: 20_000 }, async () => {
+    const records = await Promise.all(['weekly-report', 'photo-notes', 'recipe-helper'].map((name) => makeRecord(name)));
+    const timestamp = new Date(daysAgo(4)).toISOString();
+    const codex = path.join(root, 'rollout-sep.jsonl');
+    const codexEntry = JSON.stringify({ timestamp, type: 'response_item', payload: {
+      type: 'custom_tool_call', name: 'exec', input: 'cat /home/sample/.codex/skills/weekly-report/SKILL.md # note\u2028end',
+    } });
+    await writeFile(codex, `${codexEntry}\r\n{malformed-json\n`, 'utf-8');
+    addSource(codex, 4);
+
+    await mkdir(piRoot, { recursive: true });
+    const piFile = path.join(piRoot, 'session-sep.jsonl');
+    const piEntry = JSON.stringify({ timestamp, type: 'message', message: {
+      role: 'assistant', content: [{
+        type: 'toolCall', name: 'read',
+        arguments: { path: '/home/sample/.pi/agent/skills/photo-notes/SKILL.md', note: 'p'.repeat(70_000) + '\u2029tail' },
+      }],
+    } });
+    await writeFile(piFile, `{bad\n${piEntry}`, 'utf-8');
+    const touched = new Date(daysAgo(4));
+    await utimes(piFile, touched, touched);
+
+    expect(await idleNames(records)).toEqual(['recipe-helper']);
+  });
+
   it.each([
     ['project Skill', { scope: 'project' }],
     ['built-in Skill', { builtIn: true }],

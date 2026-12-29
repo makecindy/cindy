@@ -647,6 +647,7 @@ export function RemotePluginCatalogSource({
             name: target.manifest.name,
             device: device.name,
           }),
+          description: t('settings.ghosts.uninstallConfirm.description'),
           confirmText: t('settings.ghosts.remote.uninstall'),
           confirmVariant: 'destructive',
         },

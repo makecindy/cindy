@@ -155,7 +155,7 @@ it.each(['s4.search', 'legacy-search'])('hides sorting in search with %s and res
   });
   const { cache, view } = fixture(load, (row, metric) => <article>{row.name} · {metric?.label ?? 'no metric'}</article>);
   const mounted = render(view());
-  await screen.findByText('Tool 0 · 更新时间');
+  await screen.findByText('Tool 0 · 近 7 天热度');
   selectSort('最多下载');
   await screen.findByText('Tool 0 · 下载次数');
   const list = cache.current;
@@ -178,31 +178,31 @@ it.each(['s4.search', 'legacy-search'])('hides sorting in search with %s and res
   expect(screen.getByText('Tool 10 · no metric')).toBeTruthy();
   const reads = load.mock.calls.map(([input]) => input).filter(input => !input.counts);
   expect(reads.map(input => [input.query, input.sort, input.cursor, input.limit]))
-    .toEqual([['', 'default', null, 100], ['', 'downloads', null, 100], ['Tool', undefined, null, 10], ['Tool', undefined, cursor, 10]]);
+    .toEqual([['', 'trending', null, 100], ['', 'downloads', null, 100], ['Tool', undefined, null, 10], ['Tool', undefined, cursor, 10]]);
   for (const request of reads.filter(input => input.query)) expect(request).not.toHaveProperty('sort');
   expect(load.mock.calls.filter(([input]) => input.counts).map(([input]) => [input.scope, input.sort, input.limit]))
     .toEqual([['all', undefined, 1], ['all', undefined, 1]]);
 });
 
-it('keeps hand-picked updated apart from automatic updated through a catalog remount', async () => {
+it('keeps hand-picked trending apart from automatic trending through a catalog remount', async () => {
   const load = vi.fn(async (input: PluginMarketQuery) => ({ ...page(0, 1), ...sortedBy(input),
     items: [{ ...item(0), name: `order ${input.sort}` }] }));
   const { cache, view } = fixture(load);
   const mounted = render(view());
-  await screen.findByText('order default');
+  await screen.findByText('order trending');
   const automatic = cache.current;
   selectSort('最多下载');
   await screen.findByText('order downloads');
-  selectSort('最近更新');
-  await screen.findByText('order updated');
+  selectSort('最近热门');
+  await screen.findByText('order trending');
   const manual = cache.current;
   mounted.unmount();
   render(view());
   expect(cache.current).toBe(manual);
   expect(cache.current).not.toBe(automatic);
-  expect(screen.getByText('order updated')).toBeTruthy();
+  expect(screen.getByText('order trending')).toBeTruthy();
   expect([...cache.current.variants!.keys()].map(key => JSON.parse(key))).toEqual(expect.arrayContaining([
-    [100, 'owner', '', '', 'all', 'auto'], [100, 'owner', '', '', 'all', 'explicit:updated'],
+    [100, 'owner', '', '', 'all', 'auto'], [100, 'owner', '', '', 'all', 'explicit:trending'],
   ]));
 });
 
@@ -211,7 +211,7 @@ it('keeps downloads across browsing sources but resets it on each owner or catal
     items: [{ ...item(0), name: `${input.scope} ${input.query} ${input.sort}` }] }));
   const { cache, view } = fixture(load);
   const mounted = render(view());
-  await screen.findByText('all default');
+  await screen.findByText('all trending');
   selectSort('最多下载');
   await screen.findByText('all downloads');
   mounted.rerender(view('Tool', true, 'official'));
@@ -222,18 +222,18 @@ it('keeps downloads across browsing sources but resets it on each owner or catal
   mounted.rerender(view('', true, 'organization'));
   await screen.findByText('organization downloads');
   mounted.rerender(view('', true, 'organization', 'revision', undefined, undefined, 'next'));
-  await screen.findByText('organization default');
+  await screen.findByText('organization trending');
   selectSort('最多下载');
   await screen.findByText('organization downloads');
   mounted.rerender(view('', true, 'organization', 'revision', undefined, undefined, 'next', load, true, 'en'));
-  await screen.findByText('organization default');
+  await screen.findByText('organization trending');
   expect(cache.current.variants!.size).toBe(1);
   const previous = load.mock.calls.filter(([input]) => !input.counts).length;
   mounted.rerender(view('', true, 'organization', 'revision', undefined, undefined, 'next'));
   await waitFor(() => expect(load.mock.calls.filter(([input]) => !input.counts)).toHaveLength(previous + 1));
-  expect(load.mock.calls.filter(([input]) => !input.counts).at(-1)?.[0]).toMatchObject({ scope: 'organization', sort: 'default' });
+  expect(load.mock.calls.filter(([input]) => !input.counts).at(-1)?.[0]).toMatchObject({ scope: 'organization', sort: 'trending' });
   expect(load.mock.calls.filter(([input]) => !input.counts).slice(0, 5).map(([input]) => [input.scope, input.sort, input.limit]))
-    .toEqual([['all', 'default', 100], ['all', 'downloads', 100], ['public', undefined, 10], ['public', 'downloads', 100], ['organization', 'downloads', 10]]);
+    .toEqual([['all', 'trending', 100], ['all', 'downloads', 100], ['public', undefined, 10], ['public', 'downloads', 100], ['organization', 'downloads', 10]]);
 });
 
 it.each(['updated', undefined] as const)('continues with an older server echo of %s and keeps the first-page request automatic', async echo => {
@@ -247,7 +247,7 @@ it.each(['updated', undefined] as const)('continues with an older server echo of
   await screen.findByText('Tool 10');
   await act(async () => { await cache.current.refresh!({ force: true }); });
   expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
-    .toEqual([['default', null], [echo ?? 'default', '10'], ['default', null], [echo ?? 'default', '10']]);
+    .toEqual([['trending', null], [echo ?? 'trending', '10'], ['trending', null], [echo ?? 'trending', '10']]);
   expect(screen.queryByText('settings.ghosts.market.unavailable')).toBeNull();
 });
 
@@ -285,7 +285,7 @@ it('does not restore a selection from an offline cached echo', async () => {
   expect(screen.queryByRole('combobox', { name: sortLabel })).toBeNull();
   mounted.unmount();
   render(view('', true, 'organization'));
-  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ scope: 'organization', counts: false, sort: 'default' })));
+  await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ scope: 'organization', counts: false, sort: 'trending' })));
 });
 
 it('discards a sorted continuation after clearing search and committing a manual sort', async () => {
@@ -300,7 +300,7 @@ it('discards a sorted continuation after clearing search and committing a manual
   });
   const { cache, view } = fixture(load);
   const mounted = render(view());
-  await screen.findByText('updated browse');
+  await screen.findByText('trending browse');
   mounted.rerender(view('old'));
   await screen.findByText('relevance old');
   await waitFor(() => expect(intersections.size).toBe(1));
@@ -314,7 +314,7 @@ it('discards a sorted continuation after clearing search and committing a manual
   expect(screen.queryByText('Obsolete continuation')).toBeNull();
   expect(cache.current.last).toBe(0);
   expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.query, input.sort, input.cursor]))
-    .toEqual([['', 'default', null], ['old', undefined, null], ['old', undefined, '10'], ['', 'downloads', null]]);
+    .toEqual([['', 'trending', null], ['old', undefined, null], ['old', undefined, '10'], ['', 'downloads', null]]);
 });
 
 it.each([true, false])('restarts a rejected sorted continuation once across a server rollout (new cursor succeeds: %s)', async succeeds => {
@@ -393,10 +393,9 @@ it('rebuilds a sorted revision from its own first page and ignores the previous 
     .toEqual([[undefined, null], [undefined, '10'], [undefined, '20'], [undefined, null], [undefined, 'fresh:10']]);
 });
 
-it.each(['updated', 'relevance'])('retries an unavailable %s revision from the first page and continues twice', async sort => {
+it.each(['trending', 'relevance'])('retries an unavailable %s revision from the first page and continues twice', async sort => {
   const query = sort === 'relevance' ? 'Tool' : '';
   const requestSort = query ? undefined : sort;
-  const firstSort = query ? undefined : 'default';
   let phase: 'initial' | 'unavailable' | 'recovered' = 'initial';
   const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
     if (input.counts) return page(0, 31);
@@ -432,7 +431,7 @@ it.each(['updated', 'relevance'])('retries an unavailable %s revision from the f
   expect(cache.current.hasNext).toBe(false);
   expect(screen.queryByRole('button', { name: 'commonUi.retry' })).toBeNull();
   expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
-    .toEqual([[firstSort, null], [firstSort, null], [requestSort, 'recovered:10'], [requestSort, 'recovered:20'], [requestSort, 'recovered:30']]);
+    .toEqual([[requestSort, null], [requestSort, null], [requestSort, 'recovered:10'], [requestSort, 'recovered:20'], [requestSort, 'recovered:30']]);
 });
 
 it.each(serverSorts)('uses the echoed $key option metric for visible rows', async ({ key, metric }) => {
@@ -450,7 +449,7 @@ it('offers sort only after an echo and starts each sort or search at its first p
   let legacy = true;
   const load = vi.fn(async (input: PluginMarketQuery) => ({
     ...page(0, 1),
-    items: [{ ...item(0), name: input.sort === 'trending' ? 'Most used tool' : 'Default order tool' }],
+    items: [{ ...item(0), name: legacy ? 'Default order tool' : input.sort === 'trending' ? 'Most used tool' : 'Recently updated tool' }],
     ...(legacy || input.counts ? {} : sortedBy(input)),
   }));
   const oldReader = fixture(load);
@@ -464,15 +463,16 @@ it('offers sort only after an echo and starts each sort or search at its first p
   const mounted = render(view());
   const sortTrigger = await screen.findByRole('combobox', { name: sortLabel });
   expect(sourceChoice(/^settings\.ghosts\.page\.filterAll\d*$/).getAttribute('aria-checked')).toBe('true');
-  expect(sortTrigger.textContent).toBe(serverSorts[0].label);
-  expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'default', cursor: null }));
+  expect(sortTrigger.textContent).toBe('最近热门');
+  expect(screen.getByText('Most used tool')).toBeTruthy();
+  expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'trending', cursor: null }));
   fireEvent.keyDown(sortTrigger, { key: 'ArrowDown' });
   expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(serverSorts.map(option => option.label));
-  fireEvent.keyDown(screen.getByRole('option', { name: '最近热门' }), { key: 'Enter' });
-  await screen.findByText('Most used tool');
-  expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'trending', cursor: null }));
+  fireEvent.keyDown(screen.getByRole('option', { name: '最近更新' }), { key: 'Enter' });
+  await screen.findByText('Recently updated tool');
+  expect(load).toHaveBeenCalledWith(expect.objectContaining({ sort: 'updated', cursor: null }));
   await waitFor(() => expect(document.activeElement).toBe(sortTrigger));
-  expect(sortTrigger.textContent).toBe('最近热门');
+  expect(sortTrigger.textContent).toBe('最近更新');
   mounted.rerender(view('Tool'));
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ cursor: null, query: 'Tool', counts: false })));
   expect(load.mock.calls.find(([input]) => input.query === 'Tool' && !input.counts)?.[0]).not.toHaveProperty('sort');
@@ -483,7 +483,7 @@ it('adopts the server fallback and replaces its offered options without rereques
   const removed = { key: 'region_mix_2', label: '<b>地区</b>' };
   const added = { key: 'rank_next', label: '新选项' };
   const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => {
-    const firstOrder = input.sort === 'default' || input.sort === 'updated';
+    const firstOrder = input.sort === 'trending' || input.sort === 'updated';
     const result = page(input.cursor ? 10 : 0, 12);
     return input.counts ? result : {
       ...result,
@@ -513,7 +513,7 @@ it('adopts the server fallback and replaces its offered options without rereques
   act(() => intersections.forEach(callback => callback()));
   await waitFor(() => expect(cache.current.last).toBe(1));
   expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.sort, input.cursor]))
-    .toEqual([['default', null], ['updated', 'old:10'], [removed.key, null], ['downloads', 'new:10']]);
+    .toEqual([['trending', null], ['updated', 'old:10'], [removed.key, null], ['downloads', 'new:10']]);
 });
 
 it('keeps each plugin once when a sorted cursor returns a moved plugin again', async () => {
@@ -532,7 +532,7 @@ it('keeps each plugin once when a sorted cursor returns a moved plugin again', a
   expect(screen.getAllByText('Tool 0')).toHaveLength(1);
   expect(screen.queryByText('Repeated tool')).toBeNull();
   expect(load.mock.calls.filter(([input]) => !input.counts).map(([input]) => [input.cursor, input.sort]))
-    .toEqual([[null, 'default'], [nextCursor, 'updated']]);
+    .toEqual([[null, 'trending'], [nextCursor, 'trending']]);
 });
 
 it('refreshes a moved sorted item using the cursor returned by the refreshed first page', async () => {
@@ -646,9 +646,9 @@ it('refreshes only six nearby pages with a live sort echo', async () => {
   await act(async () => { await cache.current.refresh!({ force: true }); });
   const reads = load.mock.calls.map(([input]) => input).filter(input => !input.counts);
   expect(reads.map(input => input.cursor)).toEqual(['40', '50', '60', '70', '80', '90']);
-  expect(reads.every(input => input.sort === 'updated')).toBe(true);
+  expect(reads.every(input => input.sort === 'trending')).toBe(true);
   expect(cache.current.pages.get(0)).toBe(earlier);
-  expect(cache.current.metadata?.sort).toBe('updated');
+  expect(cache.current.metadata?.sort).toBe('trending');
 });
 
 it('publishes new logical offsets when a refreshed sorted page changes size', async () => {

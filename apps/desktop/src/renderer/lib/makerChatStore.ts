@@ -17479,6 +17479,9 @@ function stopSession(
   if (!sessionId) return;
   _locallyEngagedSessions.add(sessionId);
   const remoteDeviceId = getStickySessionDeviceId(sessionId);
+  const beforeState = sessions.get(sessionId);
+  const beforeAgentStatus = beforeState?.agentStatus;
+  const beforeIsStreaming = beforeState?.isStreaming === true;
   bumpInteractionReconcileEpoch(sessionId);
   supersedeInputProjectionRequests(sessionId, { supersedeOperations: true });
   const operation = beginInputProjectionOperation(sessionId, remoteDeviceId);
@@ -17496,7 +17499,40 @@ function stopSession(
     .then((projection) => {
       applyInputProjectionOperationResponse(sessionId, operation, projection);
     })
-    .catch((err) => log.warn('maker.input.stop failed:', err));
+    .catch((err) => {
+      log.warn('maker.input.stop failed:', err);
+      if (
+        !remoteDeviceId ||
+        !beforeAgentStatus?.isRunning ||
+        !isDataOwnerGenerationCurrent(operation.dataOwner) ||
+        getStickySessionDeviceId(sessionId) !== remoteDeviceId ||
+        (_inputProjectionAuthorityEpoch.get(sessionId) ?? 0) !== operation.epoch
+      ) {
+        return;
+      }
+      const current = sessions.get(sessionId);
+      if (!current?.turnStoppedByUser || current.agentStatus.isRunning) return;
+      setState(sessionId, (s) =>
+        s.agentStatus.isRunning || !s.turnStoppedByUser
+          ? s
+          : {
+              ...s,
+              isStreaming: s.isStreaming || beforeIsStreaming,
+              turnStoppedByUser: false,
+              agentStatus: {
+                ...s.agentStatus,
+                status: beforeAgentStatus.status,
+                isRunning: true,
+                startedAt: beforeAgentStatus.startedAt,
+                lastStartedAt: beforeAgentStatus.lastStartedAt,
+                ...(beforeAgentStatus.manualCompact ? { manualCompact: true } : {}),
+                ...(beforeAgentStatus.sideTaskRunning ? { sideTaskRunning: true } : {}),
+              },
+            },
+      );
+      toast.warning(i18n.t('ccAgent.remoteSession.stopNotDelivered'));
+      void reconcilePendingInteractions(sessionId).catch(() => undefined);
+    });
   flushPendingTextDelta(sessionId);
   setState(sessionId, (s) => {
     const id = s.streamingClientId;
@@ -21044,6 +21080,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         systemCardType: 'context-rebuild' as const,
         systemCardData: {
           reason: typeof c.reason === 'string' ? c.reason : 'context-overflow',
+          ...(isPluginEngineKind(m.agentKind)
+            && (c.reason === 'context-overflow' || c.reason === 'native-session-recovery' || c.reason === 'model-window-switch')
+            ? { continuesInNewSession: true } : {}),
           handoff: typeof c.handoff === 'string' ? c.handoff : '',
           ...(c.handoffCoverage === 'complete' || c.handoffCoverage === 'condensed'
             ? { handoffCoverage: c.handoffCoverage } : {}),

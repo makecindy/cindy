@@ -1,5 +1,6 @@
 import { pluginDetailTools } from './lib/ghostPluginViewModel';
 import { PluginShareButton } from './PluginShareButton';
+import { PluginAskCindy } from './PluginAskCindy';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
@@ -121,7 +122,8 @@ export function MarketPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`market:${detail.pluginId}`} pluginId={!remote && detail.sourceType === 'server' ? detail.pluginId : undefined}
-      marketItem={detail} name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
+      marketItem={detail} name={detail.name} installedVersion={installedVersion}
+      pluginFallback={{ enabled: detail.enabled }} onChanged={onReviewChanged}>
     {({ openReviews, leaveDetail, renderDetails }) => (
     <main
       ref={root}
@@ -187,7 +189,7 @@ export function MarketPluginDetailView({
             </p>
           ) : null}
           enableControl={installedControls?.enable}
-          actions={installAction || installRing || installedControls?.use ? (
+          actions={
               <>
                 {installRing ? (
                   <PluginInstallRing
@@ -215,8 +217,12 @@ export function MarketPluginDetailView({
                   </Button>
                 ) : null}
                 {installedControls?.use}
+                {!remote ? <PluginAskCindy name={detail.name} ghostId={detail.ghostId} permissions={permissions}
+                  installedVersion={installedVersion} listedVersion={detail.version} enabled={detail.enabled}
+                  description={detail.description} whenToUse={detail.whenToUse || manifest?.whenToUse}
+                  intent={installedVersion || detail.installState === 'installed' || detail.installState === 'update-available' ? 'use' : 'discover'} /> : null}
               </>
-          ) : null}
+          }
           notices={<>
           {installedControls?.restartRequired ? (
             <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
