@@ -14,6 +14,7 @@ sources:
   - "apps/desktop/src/renderer/features/bots/BotGroupTimelineItem.tsx"
   - "apps/desktop/src/renderer/features/bots/botGroupOutbox.ts"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/components/chat/BotStartedTasks.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/AddFolderAsProject.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/lib/projectGrouping.ts"
@@ -313,6 +314,8 @@ Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等�
 想换个好认的名字，在话题列表里右键点话题，选择 **重命名**；在手机上长按话题，选择 **重命名话题**。电脑和手机会显示同一个名字，消息和排序不变。
 
 点击正文里的话题回复链接，会打开对应的话题并定位到那条回复。在话题面板里发送消息，可以接着原来的讨论聊。在私聊话题面板里点击另一条私聊或群聊回复链接时，目标回复会在新窗口打开，原来的聊天保持不变。
+
+如果伙伴把工作交给了另一个任务，点击 **交给任务** 后面的任务标题，或展开回信后点击 **打开任务**。任务会在新窗口打开，原来的话题仍留在侧栏。也可以按 Tab 选中标题，再按 Enter 打开。
 
 ## 更换伙伴的主力电脑
 
