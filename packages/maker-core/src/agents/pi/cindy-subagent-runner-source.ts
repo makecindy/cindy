@@ -1140,7 +1140,7 @@ function main() {
       task.status = 'running';
       task.startedAt = Date.now();
       state.state = 'running';
-      flushStatusNow();
+      scheduleStatus();
       let stdoutBuffer = '';
       let stderr = '';
       let settled = false;

@@ -2730,6 +2730,34 @@ describe('Cindy durable PI Subagent runner', () => {
       await waitForClose(fixture.child, fixture.stderr);
     });
 
+    it('does not rewrite status.json for each parallel lane launch', async () => {
+      const fixture = await makeFixture({
+        tasks: 4,
+        concurrency: 4,
+        hang: true,
+        instrumentFs: true,
+        timeoutMs: 30_000,
+      });
+      const running = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'running' && run.tasks.length === 4
+          && run.tasks.every((task) => task.toolUses === 1) ? run : null;
+      }, undefined, 'all parallel tasks to report their first tool use');
+      expect(running.tasks.every((task) => task.status === 'running')).toBe(true);
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      const statusFsyncs = metrics.filter((entry) => entry.op === 'fsync' && entry.target?.includes('status.json.tmp-')).length;
+      const statusRenames = metrics.filter((entry) => entry.op === 'rename' && entry.to?.endsWith('status.json')).length;
+      expect(statusRenames).toBeLessThanOrEqual(2);
+      expect(statusFsyncs).toBe(statusRenames);
+
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'stopped' ? run : null;
+      });
+      await waitForClose(fixture.child, fixture.stderr);
+    });
+
     it.each(['partial', 'zero', 'open'] as const)('keeps complete transcript lines after a transient %s write fault', async (fault) => {
       const fixture = await makeFixture({
         instrumentFs: true,
