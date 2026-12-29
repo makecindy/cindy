@@ -75,3 +75,28 @@ it('keeps a fresh deadline with an inactive composer and a stale foreground inte
   act(() => { vi.advanceTimersByTime(9_000); });
   expect(page.result.current.active).toBe(false);
 });
+
+it.each([0, 10])('reconciles a cached deadline when remounted at %i seconds', interval => {
+  const useCooldown = (intervalSeconds: number) => useBotGroupSlowmodeCooldown({
+    groupId: 'g', scope: 'message', intervalSeconds,
+  });
+  const page = renderHook(useCooldown, { initialProps: 3600 });
+  act(() => recordBotGroupSlowmodeLimit('g', 'message', Date.now() + 3_600_000));
+  page.unmount();
+  act(() => { vi.advanceTimersByTime(4_000); });
+  const restored = renderHook(useCooldown, { initialProps: interval });
+  restored.rerender(10);
+  expect(restored.result.current.remainingSeconds).toBe(interval === 0 ? 0 : 6);
+});
+
+it('keeps the active countdown when another composer remounts with stale zero settings', () => {
+  const useCooldown = (intervalSeconds: number) => useBotGroupSlowmodeCooldown({
+    groupId: 'g', scope: 'message', intervalSeconds,
+  });
+  const page = renderHook(useCooldown, { initialProps: 60 });
+  const other = renderHook(useCooldown, { initialProps: 60 });
+  act(() => recordBotGroupSlowmodeLimit('g', 'message', Date.now() + 9_000));
+  other.unmount();
+  renderHook(useCooldown, { initialProps: 0 });
+  expect(page.result.current.remainingSeconds).toBe(9);
+});

@@ -11,6 +11,9 @@ import {
 } from '../../../shared/botGroupChat';
 
 const buckets = new Map<string, BotGroupSlowmodeBucket>();
+// Tie the previous interval to this exact deadline. A fresh rejection replaces the bucket.
+const detachedIntervals = new WeakMap<BotGroupSlowmodeBucket, number>();
+const enabledComposers = new Map<string, number>();
 const listeners = new Set<() => void>();
 let snapshotVersion = 0;
 
@@ -94,17 +97,36 @@ export function useBotGroupSlowmodeCooldown(input: {
 
   const key = useSyncExternalStore(subscribeDataOwnerGeneration, () => keyOf(input.groupId, input.scope));
   const bucket = buckets.get(key);
-  const previous = useRef({ key, interval });
+  const previous = useRef<{ key: string; interval: number } | null>(null);
   useEffect(() => {
-    const previousInterval = previous.current.key === key ? previous.current.interval : undefined;
-    previous.current = { key, interval };
-    if (previousInterval === undefined || interval >= previousInterval) return;
     const current = buckets.get(key);
-    if (!current) return;
-    const next = reconcileBotGroupSlowmodeInterval(current, interval);
-    if (next === current) return;
-    buckets.set(key, next);
-    notify();
+    const previousInterval = previous.current?.key === key
+      ? previous.current.interval
+      : current && detachedIntervals.get(current);
+    previous.current = { key, interval };
+    if (current) {
+      detachedIntervals.delete(current);
+      if (previousInterval !== undefined && interval < previousInterval) {
+        const next = reconcileBotGroupSlowmodeInterval(current, interval);
+        if (next !== current) {
+          buckets.set(key, next);
+          notify();
+        }
+      }
+    }
+    if (!interval) return;
+    enabledComposers.set(key, (enabledComposers.get(key) ?? 0) + 1);
+    return () => {
+      // Only the last enabled composer can leave a deadline for a future mount.
+      const count = enabledComposers.get(key) ?? 0;
+      if (count > 1) {
+        enabledComposers.set(key, count - 1);
+        return;
+      }
+      enabledComposers.delete(key);
+      const cached = buckets.get(key);
+      if (cached?.serverRetryAt !== undefined) detachedIntervals.set(cached, interval);
+    };
   }, [key, interval]);
 
   const lastSentAt = Math.max(
