@@ -11432,6 +11432,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const effort = selection.effort ?? null;
         const fastMode = selection.modelId === currentSession.model ? currentSession.fastMode ?? false : false;
         const applied = await runControlAction(async () => {
+          // 只观察后续模型写入，旧请求结束时推进的快照不能让新选择失效。
+          const modelWrite = sessionMetaWriteGuard.begin(sessionId, [], ['model']);
           if (currentSession.agentSwitchIntent || currentSession.pluginEngineSwitchIntent) {
             const switchResult = await maker.switchSessionAgent(
               sessionId, 'acp', selection.modelId, selection.providerId, effort ?? '', fastMode,
@@ -11448,7 +11450,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             showTransientNotice(t('models.switchOutcome.previousSettingsRetained'));
             return false;
           }
-          if (typeof setResult?.effectiveEffort === 'string' && !effortFence.staleFields().length) {
+          if (typeof setResult?.effectiveEffort === 'string' && modelWrite.isLatest() && !effortFence.staleFields().length) {
             remoteSessionStore.applySessionPatch(deviceId, sessionId, { effort: setResult.effectiveEffort });
           }
           return true;
