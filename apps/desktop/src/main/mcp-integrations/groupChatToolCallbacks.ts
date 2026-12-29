@@ -5,6 +5,7 @@ import path from 'node:path';
 import { and, eq, gt, isNull, or } from 'drizzle-orm';
 import type { GroupAttachmentSourceInput, GroupChatToolCallbacks, GroupToolOutcome } from '@cindy/mcps';
 import type { MessageSourceGroup } from '@cindy/maker-shared/message-source';
+import { isTaskStorage } from '../device-link/sharedTaskFileReferences.js';
 import { tryGetDbClient } from '../localDb/client/current.js';
 import { botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkers, sessions } from '../localDb/schema.js';
 import { GroupToolDenial } from '../maker-ipc/botGroupToolAuthorizationCore.js';
@@ -42,12 +43,11 @@ async function inspectPrivateAttachment(rawPath: string, sessionId: string, work
     throw new Error('ATTACHMENT_UNAVAILABLE');
   }
   const real = await fs.realpath(rawPath);
-  if ((await fs.lstat(rawPath)).isSymbolicLink() || isNetworkOrDevicePath(real)) throw new Error('UNSAFE_FILE');
+  if ((await fs.lstat(rawPath, { bigint: true })).isSymbolicLink() || isNetworkOrDevicePath(real)) throw new Error('UNSAFE_FILE');
   const root = workingDir && path.isAbsolute(workingDir) && !isNetworkOrDevicePath(workingDir)
     ? await fs.realpath(workingDir).catch(() => null)
     : null;
   if (!root || !real.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
-    const { isTaskStorage } = await import('../device-link/sharedTaskFileReferences.js');
     if (!await isTaskStorage(real, sessionId)) throw new Error('OUTSIDE_WORKSPACE');
   }
   const expected = await fs.stat(real, { bigint: true });
