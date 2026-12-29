@@ -4560,9 +4560,7 @@ function loadActivePersistedErrorRow(sessionId: string, persistId: string, persi
     const mapped = row ? mapServerMessages([row])[0] : undefined;
     setState(sessionId, s => {
       if (s.errorPersistId !== persistId) return s;
-      if (!mapped || mapped.role !== 'error') {
-        return s.liveErrorPersistedRowPending ? { ...s, liveErrorPersistedRowPending: false } : s;
-      }
+      if (!mapped || mapped.role !== 'error') return s;
       return { ...s, liveErrorPersistedRow: mapped, liveErrorPersistedRowPending: false };
     });
   }).catch((err: unknown) => log.warn('read active persisted error row failed:', err)).finally(() => {
