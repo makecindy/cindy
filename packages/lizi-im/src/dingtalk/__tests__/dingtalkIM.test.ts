@@ -2016,6 +2016,349 @@ describe("DingTalkIM rich output", () => {
     }
   });
 
+  it("splits an oversized button-less AI card into card head plus follow-up messages without truncating code, tables, or CJK", async () => {
+    const { host } = ownerHost();
+    const prose = "好的\n".repeat(1_150);
+    const code = Array.from({ length: 80 }, (_, index) => `const v${index} = ${index};`);
+    const rows = Array.from({ length: 80 }, (_, index) => `| row${index} | ${"中".repeat(12)}😀 |`);
+    for (const block of [["```ts", ...code, "```"], ["| name | value |", "| --- | --- |", ...rows]]) {
+      const api = richApi();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+      try {
+        await im.init();
+        const body = `${prose}${block.join("\n")}\n完整结尾`;
+        await im.sendInteractiveCard("owner-1", { body, buttons: [] });
+        const created = api.cards("instances/createAndDeliver");
+        expect(created).toHaveLength(1);
+        const card = paramMap(created[0]).msgContent!;
+        const messages = api.sent().map((sent) => String(sent.msgParam.content ?? sent.msgParam.text));
+        expect(Array.from(card).length).toBeLessThanOrEqual(5_000);
+        expect(card.endsWith("…")).toBe(false);
+        expect(messages.length).toBeGreaterThan(0);
+        const parts = [card, ...messages];
+        for (const part of parts) expect((part.match(/^```/gm) ?? []).length % 2).toBe(0);
+        for (const part of parts) if (/^\| row/m.test(part)) expect(part).toContain("| --- | --- |");
+        const joined = parts.join("\n");
+        expect(joined.match(/^(?:const v|\| row)\d+/gm)).toEqual(
+          block[0] === "```ts" ? code.map((_, index) => `const v${index}`) : rows.map((_, index) => `| row${index}`),
+        );
+        expect(joined.endsWith("完整结尾")).toBe(true);
+      } finally { await im.dispose(); }
+    }
+  });
+
+  it("delivers every character of an oversized CJK and emoji button-less AI card in order without truncation", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const body = `${"好\n".repeat(1_700)}${"😀".repeat(10)}完整结尾`;
+      await im.sendInteractiveCard("owner-1", { body, buttons: [] });
+      const created = api.cards("instances/createAndDeliver");
+      expect(created).toHaveLength(1);
+      const card = paramMap(created[0]).msgContent!;
+      const messages = api.sent().map((sent) => String(sent.msgParam.content ?? sent.msgParam.text));
+      expect(Array.from(card).length).toBeLessThanOrEqual(5_000);
+      expect(card.endsWith("…")).toBe(false);
+      expect(messages.length).toBeGreaterThan(0);
+      expect(withoutBreaks([card, ...messages].join(""))).toBe(withoutBreaks(body));
+    } finally { await im.dispose(); }
+  });
+
+  it("sends only the new tail when a button-less AI card overflows on update and avoids resending on repeated updates", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const head = "开头内容";
+      const { messageId } = await im.sendInteractiveCard("owner-1", { body: head, buttons: [] });
+      const tail1 = `${"好的\n".repeat(1_700)}第一段结尾`;
+      await im.patchMarkdownCard(messageId, `${head}\n${tail1}`);
+      expect(api.cards("instances")).toEqual([]);
+      const afterFirst = api.sent().length;
+      expect(withoutBreaks(api.sent().map((sent) => String(sent.msgParam.content ?? sent.msgParam.text)).join("")))
+        .toBe(withoutBreaks(tail1));
+
+      await im.patchMarkdownCard(messageId, `${head}\n${tail1}`);
+      expect(api.sent()).toHaveLength(afterFirst);
+
+      const tail2 = "第二段补充";
+      await im.patchMarkdownCard(messageId, `${head}\n${tail1}\n${tail2}`);
+      expect(api.sent().slice(afterFirst).map((sent) => String(sent.msgParam.content ?? sent.msgParam.text)).join(""))
+        .toBe(tail2);
+    } finally { await im.dispose(); }
+  });
+
+  it("review: delivers a title change that alone tips an AI card over the limit", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const body = "a".repeat(4990);
+      const { messageId } = await im.sendInteractiveCard("owner-1", { title: "旧", body, buttons: [] });
+      expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+      const title = "更新后的任务已经完成";
+      await im.updateInteractiveCard(messageId, { title, body, buttons: [] });
+      const received = [
+        ...api.cards("instances").map((card) => paramMap(card).msgContent),
+        ...api.sent().map((sent) => sent.msgParam.content ?? sent.msgParam.text),
+      ].join("");
+      expect(received).toContain(title);
+    } finally { await im.dispose(); }
+  });
+
+  it("review: keeps the last delivered body when the first continuation is rejected", async () => {
+    const { host } = ownerHost();
+    let reject = true;
+    const api = richApi({ send: () => reject ? new Response("{}", { status: 400 }) : null });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const body = "a".repeat(4990);
+      const { messageId } = await im.sendInteractiveCard("owner-1", { body, buttons: [] });
+      const extra = "这段文字超出卡片容量，必须另行送达";
+      await expect(im.patchMarkdownCard(messageId, body + extra)).rejects.toThrow();
+      reject = false;
+      const before = api.sent().length;
+      await im.patchMarkdownCard(messageId, body + extra);
+      expect(api.sent().slice(before).map(s => s.msgParam.content ?? s.msgParam.text).join("")).toBe(extra);
+    } finally { await im.dispose(); }
+  });
+
+  it("splits pure fenced code blocks and pure tables over 9000 chars across multiple follow-up chunks without breaking syntax", async () => {
+    const { host } = ownerHost();
+    const codeLines = Array.from({ length: 340 }, (_, index) => `const line${index} = "${"x".repeat(16)}";`);
+    const tableRows = Array.from({ length: 360 }, (_, index) => `| item${index} | ${"中".repeat(10)}${index} |`);
+    const cases = [
+      {
+        kind: "code" as const,
+        body: ["```ts", ...codeLines, "```"].join("\n"),
+        expected: codeLines.map((_, index) => `const line${index}`),
+        pattern: /^const line\d+/gm,
+      },
+      {
+        kind: "table" as const,
+        body: ["| item | value |", "| --- | --- |", ...tableRows].join("\n"),
+        expected: tableRows.map((_, index) => `| item${index}`),
+        pattern: /^\| item\d+/gm,
+      },
+    ];
+    for (const item of cases) {
+      const api = richApi();
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+      try {
+        await im.init();
+        expect(item.body.length).toBeGreaterThan(9_000);
+        await im.sendInteractiveCard("owner-1", { body: item.body, buttons: [] });
+        const created = api.cards("instances/createAndDeliver");
+        expect(created).toHaveLength(1);
+        const card = paramMap(created[0]).msgContent!;
+        const messages = api.sent().map((sent) => String(sent.msgParam.content ?? sent.msgParam.text));
+        expect(Array.from(card).length).toBeLessThanOrEqual(5_000);
+        expect(card.endsWith("…")).toBe(false);
+        expect(messages.length).toBeGreaterThanOrEqual(2);
+        for (const msg of messages) expect(msg.length).toBeLessThanOrEqual(3_500);
+        const parts = [card, ...messages];
+        if (item.kind === "code") {
+          for (const part of parts) {
+            expect(part.startsWith("```ts\n")).toBe(true);
+            expect((part.match(/^```/gm) ?? []).length).toBe(2);
+          }
+        } else {
+          for (const part of parts) {
+            expect(part).toContain("| item | value |");
+            expect(part).toContain("| --- | --- |");
+          }
+        }
+        expect(parts.join("\n").match(item.pattern)).toEqual(item.expected);
+      } finally { await im.dispose(); }
+    }
+  });
+
+  it("resumes sendInteractiveCard retry from the first unsent tail chunk without duplicating card head or prior tail chunks", async () => {
+    const { host } = ownerHost();
+    const lines = Array.from({ length: 260 }, (_, index) => `L${index}:${"文".repeat(36)}`);
+    const body = lines.join("\n");
+    expect(body.length).toBeGreaterThan(9_000);
+
+    for (const failOnSendCall of [1, 2]) {
+      let sendCalls = 0;
+      const delivered: string[] = [];
+      const api = richApi({
+        send: (payload) => {
+          sendCalls += 1;
+          if (sendCalls === failOnSendCall) return new Response("{}", { status: 500 });
+          const parsed = JSON.parse(String(payload.msgParam)) as { content?: string; text?: string };
+          delivered.push(String(parsed.content ?? parsed.text));
+          return null;
+        },
+      });
+      const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+      try {
+        await im.init();
+        await expect(im.sendInteractiveCard("owner-1", { body, buttons: [] })).rejects.toThrow();
+        expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+        const deliveredBeforeRetry = delivered.length;
+        expect(deliveredBeforeRetry).toBe(failOnSendCall - 1);
+
+        const retried = await im.sendInteractiveCard("owner-1", { body, buttons: [] });
+        expect(retried.messageId).toMatch(/^cindy_ai_/);
+        expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+        expect(delivered.length).toBeGreaterThan(deliveredBeforeRetry);
+
+        const card = paramMap(api.cards("instances/createAndDeliver")[0]!).msgContent!;
+        expect([card, ...delivered].join("\n").match(/^L\d+:/gm)).toEqual(
+          lines.map((_, index) => `L${index}:`),
+        );
+      } finally { await im.dispose(); }
+    }
+  });
+
+  it("resumes updateInteractiveCard multi-chunk continuation from the failed chunk without resending delivered chunks", async () => {
+    const { host } = ownerHost();
+    const head = "卡片初始段";
+    const tailLines = Array.from({ length: 180 }, (_, index) => `U${index}:${"字".repeat(34)}`);
+    const full = `${head}\n${tailLines.join("\n")}`;
+    let sendCalls = 0;
+    const delivered: string[] = [];
+    const api = richApi({
+      send: (payload) => {
+        sendCalls += 1;
+        if (sendCalls === 2) return new Response("{}", { status: 500 });
+        const parsed = JSON.parse(String(payload.msgParam)) as { content?: string; text?: string };
+        delivered.push(String(parsed.content ?? parsed.text));
+        return null;
+      },
+    });
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+      const { messageId } = await im.sendInteractiveCard("owner-1", { body: head, buttons: [] });
+      await expect(im.patchMarkdownCard(messageId, full)).rejects.toThrow();
+      expect(delivered).toHaveLength(1);
+
+      await im.patchMarkdownCard(messageId, full);
+      expect(delivered.length).toBeGreaterThanOrEqual(2);
+      expect(delivered.join("\n").match(/^U\d+:/gm)).toEqual(
+        tailLines.map((_, index) => `U${index}:`),
+      );
+
+      const countAfterSuccess = delivered.length;
+      await im.patchMarkdownCard(messageId, full);
+      expect(delivered).toHaveLength(countAfterSuccess);
+    } finally { await im.dispose(); }
+  });
+
+  it("handles shrinking, full rewrite, and title-only updates on both in-card and overflowed button-less cards", async () => {
+    const { host } = ownerHost();
+    const api = richApi();
+    const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: api.fetcher });
+    try {
+      await im.init();
+
+      const { messageId: fittingId } = await im.sendInteractiveCard("owner-1", {
+        title: "旧标题",
+        body: "第一段\n第二段",
+        buttons: [],
+      });
+      await im.updateInteractiveCard(fittingId, { title: "旧标题", body: "第一段", buttons: [] });
+      await im.updateInteractiveCard(fittingId, { title: "", body: "第一段", buttons: [] });
+      await im.updateInteractiveCard(fittingId, { title: "", body: "完全改写后的正文", buttons: [] });
+      expect(api.sent()).toHaveLength(0);
+      const cardUpdates = api.cards("instances").map((card) => paramMap(card).msgContent);
+      expect(cardUpdates[0]).toBe("**旧标题**\n\n第一段");
+      expect(cardUpdates[1]).toBe("第一段");
+      expect(cardUpdates[2]).toBe("完全改写后的正文");
+
+      const longBody = "段".repeat(5_200);
+      const { messageId: overflowId } = await im.sendInteractiveCard("owner-1", {
+        title: "长标题",
+        body: longBody,
+        buttons: [],
+      });
+      const beforeTitleClear = api.sent().length;
+      await im.updateInteractiveCard(overflowId, { title: "", body: longBody, buttons: [] });
+      expect(api.sent()).toHaveLength(beforeTitleClear);
+
+      await im.updateInteractiveCard(overflowId, { title: "", body: "缩短后的摘要", buttons: [] });
+      expect(api.sent().slice(beforeTitleClear).map((s) => String(s.msgParam.content ?? s.msgParam.text)))
+        .toEqual(["缩短后的摘要"]);
+      const afterShrink = api.sent().length;
+      await im.updateInteractiveCard(overflowId, { title: "", body: "缩短后的摘要", buttons: [] });
+      expect(api.sent()).toHaveLength(afterShrink);
+
+      await im.updateInteractiveCard(overflowId, { title: "新标题", body: "完全重写的新内容", buttons: [] });
+      expect(api.sent().slice(afterShrink).map((s) => String(s.msgParam.content ?? s.msgParam.text)))
+        .toEqual(["**新标题**\n\n完全重写的新内容"]);
+    } finally { await im.dispose(); }
+  });
+
+  it("preserves table headers and code fences when an AI card overflows during incremental updates", async () => {
+    const { host } = ownerHost();
+
+    const tableHeadRows = Array.from({ length: 120 }, (_, i) => `| r${i} | ${"甲".repeat(28)} |`);
+    const tableExtraRows = Array.from({ length: 120 }, (_, i) => `| r${120 + i} | ${"乙".repeat(28)} |`);
+    const tableBefore = ["| name | value |", "| --- | --- |", ...tableHeadRows].join("\n");
+    const tableAfter = `${tableBefore}\n${tableExtraRows.join("\n")}`;
+    expect(tableBefore.length).toBeLessThan(5_000);
+    expect(tableAfter.length).toBeGreaterThan(9_000);
+
+    const apiTable = richApi();
+    const imTable = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: apiTable.fetcher });
+    try {
+      await imTable.init();
+      const { messageId } = await imTable.sendInteractiveCard("owner-1", { body: tableBefore, buttons: [] });
+      await imTable.patchMarkdownCard(messageId, tableAfter);
+      const sent = apiTable.sent().map((s) => String(s.msgParam.content ?? s.msgParam.text));
+      expect(sent.length).toBeGreaterThanOrEqual(2);
+      for (const msg of sent) {
+        expect(msg).toContain("| name | value |");
+        expect(msg).toContain("| --- | --- |");
+      }
+      expect(sent.join("\n").match(/^\| r\d+/gm)).toEqual(
+        tableExtraRows.map((_, i) => `| r${120 + i}`),
+      );
+    } finally { await imTable.dispose(); }
+
+    const codeInitial = ["```ts", ...Array.from({ length: 100 }, (_, i) => `const init${i} = "${"a".repeat(24)}";`)].join("\n");
+    const codeMid = Array.from({ length: 40 }, (_, i) => `  const mid${i} = "${"b".repeat(24)}";`).join("\n");
+    const codeEnd = Array.from({ length: 20 }, (_, i) => `  const end${i} = "${"c".repeat(24)}";`).join("\n");
+    const bodyStep2 = `${codeInitial}\n${codeMid}`;
+    const bodyStep3 = `${bodyStep2}\n${codeEnd}\n\`\`\``;
+    expect(codeInitial.length).toBeLessThan(5_000);
+    expect(bodyStep2.length).toBeGreaterThan(5_000);
+
+    const apiCode = richApi();
+    const imCode = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher: apiCode.fetcher });
+    try {
+      await imCode.init();
+      const { messageId } = await imCode.sendInteractiveCard("owner-1", { body: codeInitial, buttons: [] });
+      await imCode.patchMarkdownCard(messageId, bodyStep2);
+      const step2Messages = apiCode.sent().map((s) => String(s.msgParam.content ?? s.msgParam.text));
+      expect(step2Messages.length).toBeGreaterThanOrEqual(1);
+      for (const msg of step2Messages) {
+        expect(msg.startsWith("```ts\n")).toBe(true);
+        expect((msg.match(/^```/gm) ?? []).length).toBe(2);
+      }
+      expect(step2Messages.join("\n")).toContain("  const mid0");
+      expect(step2Messages.join("\n")).not.toContain("const init0");
+
+      const afterStep2 = apiCode.sent().length;
+      await imCode.patchMarkdownCard(messageId, bodyStep3);
+      const step3Messages = apiCode.sent().slice(afterStep2).map((s) => String(s.msgParam.content ?? s.msgParam.text));
+      expect(step3Messages.length).toBeGreaterThanOrEqual(1);
+      for (const msg of step3Messages) {
+        expect(msg.startsWith("```ts\n")).toBe(true);
+        expect((msg.match(/^```/gm) ?? []).length).toBe(2);
+      }
+      expect(step3Messages.join("\n")).toContain("  const end0");
+      expect(step3Messages.join("\n")).not.toContain("const mid0");
+    } finally { await imCode.dispose(); }
+  });
+
   it("falls back to plain final delivery when the streaming card cannot be created", async () => {
     const { host } = ownerHost();
     const api = richApi({ card: () => new Response("{}", { status: 403 }) });

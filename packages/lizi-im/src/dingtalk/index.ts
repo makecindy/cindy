@@ -143,6 +143,17 @@ interface PendingReply<T = unknown> {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface CardSendChunk {
+  markdown: boolean;
+  content: string;
+}
+
+interface PendingCardUpdate {
+  spec: InteractiveCardSpec;
+  chunks: CardSendChunk[];
+  sentAny: boolean;
+}
+
 interface CardRecord {
   mode: "question" | "ai" | "text";
   lane: string;
@@ -156,6 +167,11 @@ interface CardRecord {
   questionRespondentId: string | null;
   spec: InteractiveCardSpec;
   closed: boolean;
+  pendingSend?: {
+    key: string;
+    chunks: CardSendChunk[];
+  };
+  pendingUpdate?: PendingCardUpdate;
 }
 
 interface StreamState {
@@ -486,28 +502,77 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
         this.noteCardFailure(error);
       }
     }
+    const sendKey = visible.buttons.length === 0 && !reference
+      ? `${replyLane}\0${record.target.kind}:${record.target.id}\0${cardMarkdown(visible)}`
+      : null;
+    if (sendKey) {
+      const pending = this.findPendingCardSend(sendKey);
+      if (pending) {
+        await this.sendCardChunks(api, pending.record.target, pending.chunks, assertDelivery);
+        pending.record.pendingSend = undefined;
+        pending.record.spec = visible;
+        return { messageId: pending.messageId };
+      }
+    }
     if (visible.buttons.length === 0 && this.templates.ai && !this.cardsUnavailable) {
-      const outTrackId = newOutTrackId("ai");
-      try {
-        await api.createAndDeliverCard(record.target, {
-          templateId: this.templates.ai,
-          outTrackId,
-          params: aiCardParams(cardContent(cardMarkdown(visible)), "finished"),
-          callback: false,
-        }, assertDelivery);
-        this.rememberCard(outTrackId, { ...record, mode: "ai", questionId: null });
-        return { messageId: outTrackId };
-      } catch (error) {
-        assertDelivery();
-        this.noteCardFailure(error);
+      const markdown = cardMarkdown(visible);
+      const { head, tailChunks } = fitsAiCard(markdown) ? { head: markdown, tailChunks: [] } : splitAiCardMarkdown(markdown);
+      if (head) {
+        const outTrackId = newOutTrackId("ai");
+        let delivered = false;
+        try {
+          await api.createAndDeliverCard(record.target, {
+            templateId: this.templates.ai,
+            outTrackId,
+            params: aiCardParams(cardContent(head), "finished"),
+            callback: false,
+          }, assertDelivery);
+          delivered = true;
+        } catch (error) {
+          assertDelivery();
+          this.noteCardFailure(error);
+        }
+        if (delivered) {
+          const pendingChunks = tailChunks.slice();
+          const saved: CardRecord = {
+            ...record,
+            mode: pendingChunks.length > 0 ? "text" : "ai",
+            questionId: null,
+            ...(pendingChunks.length > 0 && sendKey ? { pendingSend: { key: sendKey, chunks: pendingChunks } } : {}),
+          };
+          this.rememberCard(outTrackId, saved);
+          if (pendingChunks.length > 0) {
+            await this.sendCardChunks(api, record.target, pendingChunks, assertDelivery);
+            saved.pendingSend = undefined;
+            saved.spec = visible;
+          }
+          return { messageId: outTrackId };
+        }
       }
     }
     const messageId = newOutTrackId("t");
-    await this.sendMarkdownTo(api, record.target, visible.buttons.length > 0
-      ? textChoicePrompt(bodySent ? { ...visible, body: "" } : visible)
-      : cardMarkdown(visible), assertDelivery);
+    if (visible.buttons.length === 0) {
+      const pendingChunks = buildCardChunks(cardMarkdown(visible));
+      const saved: CardRecord = {
+        ...record,
+        mode: "text",
+        questionId: null,
+        ...(pendingChunks.length > 0 && sendKey ? { pendingSend: { key: sendKey, chunks: pendingChunks } } : {}),
+      };
+      let remembered = false;
+      await this.sendCardChunks(api, record.target, pendingChunks, assertDelivery, () => {
+        if (!remembered) {
+          remembered = true;
+          this.rememberCard(messageId, saved);
+        }
+      });
+      saved.pendingSend = undefined;
+      if (!remembered) this.rememberCard(messageId, saved);
+      return { messageId };
+    }
+    await this.sendMarkdownTo(api, record.target, textChoicePrompt(bodySent ? { ...visible, body: "" } : visible), assertDelivery);
     this.rememberCard(messageId, { ...record, mode: "text", questionId: null });
-    if (visible.buttons.length > 0) this.textChoices.set(replyLane, messageId);
+    this.textChoices.set(replyLane, messageId);
     return { messageId };
   }
 
@@ -521,15 +586,19 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     if (!record || !api) return;
     const previous = record.spec;
     const visible = withCardContext(spec, record.ownerDmNote, record.commandReference);
-    record.spec = visible;
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId.trim() || null;
     }
     const closing = visible.buttons.length === 0 || opts?.questionClosed === true;
-    if (closing) {
-      record.closed = true;
-      if (this.textChoices.get(record.replyLane) === messageId) this.textChoices.delete(record.replyLane);
-    }
+    const commit = (mode?: CardRecord["mode"]) => {
+      if (mode) record.mode = mode;
+      record.spec = visible;
+      record.pendingUpdate = undefined;
+      if (closing) {
+        record.closed = true;
+        if (this.textChoices.get(record.replyLane) === messageId) this.textChoices.delete(record.replyLane);
+      }
+    };
     if (record.mode === "question") {
       const text = questionCardText(visible);
       const options = cardChoiceOptions(visible);
@@ -537,21 +606,45 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
         await api.updateCard(messageId, closing || !options
           ? questionCardResolved(opts?.questionClosed && visible.buttons.length > 0 ? "expired" : "submitted", text.title, text.desc)
           : questionCardParams({ questionId: record.questionId ?? messageId, title: text.title, desc: text.desc, options }));
+        commit();
         return;
       } catch (error) {
         this.log.warn(`dingtalk question card update failed: ${error instanceof Error ? error.message : String(error)}`);
         if (!closing) record.mode = "text";
       }
-    } else if (record.mode === "ai") {
-      try {
-        await api.updateCard(messageId, aiCardParams(cardContent(cardMarkdown(visible)), "finished"));
-        return;
-      } catch (error) {
-        this.log.warn(`dingtalk card update failed: ${error instanceof Error ? error.message : String(error)}`);
+    } else if (record.mode === "ai" && !record.pendingUpdate?.sentAny) {
+      const markdown = cardMarkdown(visible);
+      if (fitsAiCard(markdown)) {
+        try {
+          await api.updateCard(messageId, aiCardParams(cardContent(markdown), "finished"));
+          commit();
+          return;
+        } catch (error) {
+          this.log.warn(`dingtalk card update failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }
     }
-    const notice = closing ? changedTail(previous, visible) : textChoicePrompt(visible);
-    if (notice && (closing || notice !== textChoicePrompt(previous))) await this.sendMarkdownTo(api, record.target, notice);
+    let pending: PendingCardUpdate | undefined;
+    if (closing && record.pendingUpdate && sameCardSpec(record.pendingUpdate.spec, visible)) {
+      pending = record.pendingUpdate;
+    } else if (closing && record.pendingUpdate && isSpecExtension(record.pendingUpdate.spec, visible)) {
+      const extra = changedTail(record.pendingUpdate.spec, visible);
+      if (extra) record.pendingUpdate.chunks.push(...buildCardChunks(extra));
+      record.pendingUpdate.spec = visible;
+      pending = record.pendingUpdate;
+    } else {
+      const notice = closing ? changedTail(previous, visible) : textChoicePrompt(visible);
+      const chunks = notice && (closing || notice !== textChoicePrompt(previous)) ? buildCardChunks(notice) : [];
+      pending = chunks.length > 0 ? { spec: visible, chunks, sentAny: false } : undefined;
+      record.pendingUpdate = pending;
+    }
+    if (pending && pending.chunks.length > 0) {
+      await this.sendCardChunks(api, record.target, pending.chunks, undefined, () => {
+        pending.sentAny = true;
+        if (record.mode === "ai") record.mode = "text";
+      });
+    }
+    commit(record.mode === "ai" ? "text" : undefined);
     if (!closing && record.mode === "text") this.textChoices.set(record.replyLane, messageId);
   }
 
@@ -842,20 +935,45 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     };
   }
 
+  private findPendingCardSend(
+    key: string,
+  ): { messageId: string; record: CardRecord; chunks: CardSendChunk[] } | null {
+    for (const [messageId, record] of this.cardRecords) {
+      if (record.pendingSend?.key === key) {
+        return { messageId, record, chunks: record.pendingSend.chunks };
+      }
+    }
+    return null;
+  }
+
+  private async sendCardChunks(
+    api: DingTalkApiClient,
+    target: DingTalkOutboundTarget,
+    chunks: CardSendChunk[],
+    assertCurrent?: () => void,
+    onDelivered?: () => void,
+  ): Promise<void> {
+    if (chunks.length === 0) return;
+    const batch = chunks.slice();
+    await sendTextChunks(
+      batch.map((chunk) => chunk.content),
+      async (_content, index) => {
+        const chunk = batch[index]!;
+        if (chunk.markdown) await api.sendMarkdown(target, chunk.content, assertCurrent);
+        else await api.sendText(target, chunk.content, assertCurrent);
+        chunks.shift();
+        onDelivered?.();
+      },
+    );
+  }
+
   private async sendMarkdownTo(
     api: DingTalkApiClient,
     target: DingTalkOutboundTarget,
     markdown: string,
     assertCurrent?: () => void,
   ): Promise<void> {
-    const text = markdown.trim();
-    if (!text) return;
-    const chunks = hasSupportedMarkdown(text) ? chunkMarkdownText(text) : null;
-    if (chunks) {
-      await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk, assertCurrent));
-      return;
-    }
-    await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk, assertCurrent));
+    await this.sendCardChunks(api, target, buildCardChunks(markdown), assertCurrent);
   }
 
   private async sendCompleteCommand(
@@ -1761,10 +1879,169 @@ function fitsAiCard(markdown: string): boolean {
   return Array.from(normalizeCardMarkdown(markdown.trim())).length <= AI_CARD_MAX_CHARS;
 }
 
+const FENCE_LINE_RE = /^(\s*)(`{3,}|~{3,})([\s\S]*)$/;
+const TABLE_SEP_CELL_RE = /^:?-+:?$/;
+
+interface OpenMarkdownContext {
+  fence: { marker: string; opener: string } | null;
+  table: { header: string; separator: string } | null;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  if (!line.includes("|")) return false;
+  const cells = line.trim().split("|");
+  if (cells[0]?.trim() === "") cells.shift();
+  if (cells.length > 0 && cells[cells.length - 1]?.trim() === "") cells.pop();
+  return cells.length > 0 && cells.every((cell) => TABLE_SEP_CELL_RE.test(cell.trim()));
+}
+
+function isFenceClose(line: string, marker: string): boolean {
+  const match = FENCE_LINE_RE.exec(line);
+  if (!match) return false;
+  const trimmed = marker.trimStart();
+  return match[2]![0] === trimmed[0] && match[2]!.length >= trimmed.length && match[3]!.trim() === "";
+}
+
+function scanOpenMarkdownContext(text: string): OpenMarkdownContext {
+  let fence: { marker: string; opener: string } | null = null;
+  let table: { header: string; separator: string } | null = null;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (fence) {
+      if (isFenceClose(line, fence.marker)) fence = null;
+      continue;
+    }
+    const open = FENCE_LINE_RE.exec(line);
+    if (open && !(open[2]![0] === "`" && open[3]!.includes("`"))) {
+      fence = { marker: `${open[1]}${open[2]}`, opener: line };
+      table = null;
+      continue;
+    }
+    if (table) {
+      if (!line.includes("|") || line.trim() === "") table = null;
+      continue;
+    }
+    if (i > 0 && isTableSeparatorLine(line)) {
+      const header = lines[i - 1]!;
+      if (header.includes("|") && header.trim() !== "") {
+        table = { header, separator: line };
+      }
+    }
+  }
+  return { fence, table };
+}
+
+function hasStructuredMarkdownBlock(text: string): boolean {
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    const open = FENCE_LINE_RE.exec(line);
+    if (open && !(open[2]![0] === "`" && open[3]!.includes("`"))) return true;
+    if (i > 0 && isTableSeparatorLine(line)) {
+      const header = lines[i - 1]!;
+      if (header.includes("|") && header.trim() !== "") return true;
+    }
+  }
+  return false;
+}
+
+function toCardChunk(content: string): CardSendChunk {
+  const trimmed = content.trim();
+  return {
+    markdown: hasSupportedMarkdown(trimmed) && !hasUnuploadedImage(trimmed),
+    content: trimmed,
+  };
+}
+
+function buildCardChunks(text: string): CardSendChunk[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (hasSupportedMarkdown(trimmed)) {
+    const chunks = chunkMarkdownText(trimmed);
+    if (chunks) return chunks.map((content) => ({ markdown: true, content }));
+  }
+  if (hasStructuredMarkdownBlock(trimmed)) {
+    const maxChunks = Math.max(2, Math.ceil(trimmed.length / OUTBOUND_CHUNK_SIZE) * 2);
+    const chunks = splitMarkdownForCards(trimmed, (chunk, index) =>
+      index < maxChunks && chunk.length <= OUTBOUND_CHUNK_SIZE);
+    if (chunks.length <= maxChunks && chunks.every((chunk) => chunk.length <= OUTBOUND_CHUNK_SIZE)) {
+      return chunks.map(toCardChunk).filter((chunk) => chunk.content.length > 0);
+    }
+  }
+  return chunkText(trimmed).map((content) => ({ markdown: false, content }));
+}
+
+function splitAiCardMarkdown(markdown: string): { head: string; tailChunks: CardSendChunk[] } {
+  const trimmed = markdown.trim();
+  if (!trimmed) return { head: "", tailChunks: [] };
+  const fitsHead = (chunk: string) => chunk.length <= AI_CARD_SPLIT_CHARS && fitsAiCard(chunk);
+  const maxChunks = Math.max(3, Math.ceil(trimmed.length / OUTBOUND_CHUNK_SIZE) * 2 + 1);
+  const parts = splitMarkdownForCards(trimmed, (chunk, index) =>
+    index === 0 ? fitsHead(chunk) : index < maxChunks && chunk.length <= OUTBOUND_CHUNK_SIZE);
+  const head = parts[0] ?? "";
+  const tailParts = parts.slice(1);
+  if (!head || !fitsHead(head)) {
+    return { head: "", tailChunks: buildCardChunks(trimmed) };
+  }
+  if (parts.length > maxChunks || tailParts.some((part) => part.length > OUTBOUND_CHUNK_SIZE)) {
+    return { head, tailChunks: buildCardChunks(tailParts.join("\n\n")) };
+  }
+  return {
+    head,
+    tailChunks: tailParts.map(toCardChunk).filter((chunk) => chunk.content.length > 0),
+  };
+}
+
+function sameCardSpec(a: InteractiveCardSpec, b: InteractiveCardSpec): boolean {
+  return (a.title?.trim() ?? "") === (b.title?.trim() ?? "") && a.body.trim() === b.body.trim();
+}
+
+function isSpecExtension(base: InteractiveCardSpec, next: InteractiveCardSpec): boolean {
+  const before = base.body.trim();
+  const after = next.body.trim();
+  return Boolean(before) && after.startsWith(before);
+}
+
+function continueMarkdownTail(before: string, rawTail: string): string {
+  const tail = rawTail.trim();
+  if (!tail) return "";
+  const open = scanOpenMarkdownContext(before);
+  if (open.fence) {
+    const fenceTail = rawTail.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+    const lines = fenceTail.split(/\r?\n/);
+    if (isFenceClose(lines[0]!, open.fence.marker)) {
+      return lines.slice(1).join("\n").trim();
+    }
+    const reopened = `${open.fence.opener}\n${fenceTail}`;
+    const trailing = scanOpenMarkdownContext(reopened).fence;
+    return trailing ? `${reopened}\n${trailing.marker}` : reopened;
+  }
+  if (open.table) {
+    if (!/^\r?\n[ \t]*\r?\n/.test(rawTail)) {
+      const startsWithNewline = /^\r?\n/.test(rawTail);
+      const firstLine = tail.split(/\r?\n/, 1)[0] ?? "";
+      if (!startsWithNewline || firstLine.includes("|")) {
+        const body = !startsWithNewline && !tail.startsWith("|") ? `|${tail}` : tail;
+        return `${open.table.header}\n${open.table.separator}\n${body}`;
+      }
+    }
+  }
+  const trailing = scanOpenMarkdownContext(tail).fence;
+  return trailing ? `${tail}\n${trailing.marker}` : tail;
+}
+
 function changedTail(previous: InteractiveCardSpec, next: InteractiveCardSpec): string {
   const before = previous.body.trim();
   const after = next.body.trim();
-  if (before && after.startsWith(before)) return after.slice(before.length).trim();
+  if (before && after.startsWith(before)) {
+    const tail = continueMarkdownTail(before, after.slice(before.length));
+    const nextTitle = next.title?.trim() ?? "";
+    if ((previous.title?.trim() ?? "") !== nextTitle && nextTitle) {
+      return [`**${nextTitle}**`, tail].filter(Boolean).join("\n\n");
+    }
+    return tail;
+  }
   return cardMarkdown(next);
 }
 
