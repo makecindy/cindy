@@ -491,12 +491,12 @@ describe('My Plugins facts', () => {
     expect(within(picker).getByRole('radio', { name: new RegExp(`${prefix}.target.team`) }).getAttribute('aria-checked')).toBe('true');
     expect(within(picker).getByText(`${prefix}.target.publicHint`)).toBeTruthy();
     expect(within(picker).queryByRole('button', { name: 'Local Plugin · 1.2.0 · exact-instance' })).toBeNull();
-    const next = within(picker).getByRole('button', { name: `${prefix}.next` });
-    expect(next).toHaveProperty('disabled', true);
+    const publish = within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' });
+    expect(publish).toHaveProperty('disabled', true);
     fireEvent.click(within(picker).getByRole('button', { name: 'Team Plugin · 0.3.0 · team-instance' }));
     expect(within(picker).getByRole('region', { name: `${prefix}.publishingVersion 0.3.0` }).textContent).toContain('Team Plugin · 0.3.0');
     expect(within(picker).getByText('Routes tickets.')).toBeTruthy();
-    fireEvent.click(next);
+    fireEvent.click(publish);
     await waitFor(() => expect(onStart).toHaveBeenCalledWith('team-instance'));
     expect(api.prepare).not.toHaveBeenCalled();
     expect(api.submit).not.toHaveBeenCalled();
@@ -555,9 +555,9 @@ describe('My Plugins facts', () => {
       expect(crm).toHaveProperty('disabled', true);
       expect(within(crm).getByText(`${prefix}.errors.VERSION_ALREADY_SUBMITTED 0.2.1`)).toBeTruthy();
       fireEvent.click(expense);
-      expect(within(picker).getByRole('button', { name: `${prefix}.next` })).toHaveProperty('disabled', true);
+      expect(within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
       fireEvent.click(weekly);
-      fireEvent.click(within(picker).getByRole('button', { name: `${prefix}.next` }));
+      fireEvent.click(within(picker).getByRole('button', { name: 'settings.ghosts.publish.confirm' }));
       await waitFor(() => expect(onStart).toHaveBeenCalledWith('weekly-instance'));
       expect(listPlugins.mock.calls.length).toBe(reads);
 

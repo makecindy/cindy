@@ -2662,6 +2662,25 @@ describe('browser · batch, cdp and target-tailored rules', () => {
     } finally { await h.cleanup(); }
   });
 
+  it.each(['snapshot', 'act', 'batch'])('bounds the returned AI tree when the backend ignores limit (%s)', async action => {
+    const first = '- button "Next" [ref=e1]';
+    const refs = { e1: { role: 'button', name: 'Next' }, e2: { role: 'button', name: 'Back' } };
+    const h = await scripted(request => request.action === 'snapshot'
+      ? { data: { format: 'ai', snapshot: first + '\n- button "Back" [ref=e2]', refs, stats: { lines: 2 } } }
+      : undefined);
+    try {
+      const request = { kind: 'scroll' };
+      const { body } = await h.invoke({ targetId: 't1', action, ...(action === 'snapshot'
+        ? { limit: 1 }
+        : { afterSnapshot: { limit: 1 }, ...(action === 'batch' ? { steps: [{ action: 'act', request }] } : { request }) }) });
+      const result = action === 'snapshot' ? body : (action === 'batch' ? body.steps[0] : body).afterSnapshot;
+      expect(result.data.snapshot).toBe(first);
+      expect(result.data.refs).toEqual({ e1: refs.e1 });
+      expect(result.data.truncated).toBe(true);
+      expect(result.data.stats).toBeUndefined();
+    } finally { await h.cleanup(); }
+  });
+
   it('accepts snapshot options inside afterSnapshot and forwards them to the post-action snapshot', async () => {
     const h = await scripted(() => undefined);
     try {

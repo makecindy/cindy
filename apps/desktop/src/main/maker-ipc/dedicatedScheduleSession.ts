@@ -23,6 +23,7 @@ import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../shared/sessi
 import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
+import type { ActiveModelGroupBindingReader } from '../model-groups/startBridge.js';
 
 export type DedicatedScheduleSessionSourceRow = typeof sessions.$inferSelect;
 
@@ -43,7 +44,9 @@ export interface DedicatedScheduleSessionPorts {
   discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
-  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'> & {
+    readSourceBinding: ActiveModelGroupBindingReader;
+  };
   broadcastCreated: (sessionId: string) => void;
   createId?: () => string;
 }
@@ -383,12 +386,27 @@ export function createDedicatedScheduleSessionProvisioner(
     let sessionAgentDeviceId: string | undefined = sourceRow.agentDeviceId || undefined;
     let preparedModelGroup: ModelGroupStartPrepared | null = null;
 
-    const requestedGroupId = request.modelGroup?.trim();
+    let requestedGroupId = request.modelGroup?.trim() || undefined;
+    let inheritedBindingEffort: string | undefined;
+    let inheritedTaskEffort = false;
+    if (!requestedGroupId && !request.modelRoute && ports.modelGroupStart) {
+      const parentBinding = await ports.modelGroupStart.readSourceBinding(sourceRow.id, sourceRow).catch(() => null);
+      await checkCurrent();
+      if (parentBinding?.selection.type === 'route' && !parentBinding.selection.deviceId) {
+        requestedGroupId = parentBinding.selection.id;
+        if (parentBinding.taskEffort) {
+          inheritedBindingEffort = parentBinding.taskEffortLevel ?? (sourceRow.effort || undefined);
+          inheritedTaskEffort = inheritedBindingEffort !== undefined;
+        }
+      }
+    }
     if (requestedGroupId && ports.modelGroupStart) {
-      const routeContext = request.modelRoute?.effort || request.modelRoute?.fastMode
+      const resolvedEffort = request.modelRoute?.effort || inheritedBindingEffort;
+      const routeContext = resolvedEffort || request.modelRoute?.fastMode
         ? {
-            ...(request.modelRoute.effort ? { effort: request.modelRoute.effort } : {}),
-            ...(request.modelRoute.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
+            ...(resolvedEffort ? { effort: resolvedEffort } : {}),
+            ...(!request.modelRoute?.effort && inheritedTaskEffort ? { taskEffort: true as const } : {}),
+            ...(request.modelRoute?.fastMode ? { fastMode: request.modelRoute.fastMode } : {}),
           }
         : undefined;
       preparedModelGroup = await ports.modelGroupStart.prepare(requestedGroupId, {

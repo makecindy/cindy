@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
   - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -19,6 +21,8 @@ sources:
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/main/maker-ipc/companionRequestTooLargeRecovery.ts"
+  - "packages/maker-shared/src/contextOverflowError.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -28,8 +32,8 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-26
-verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
+verified: 2026-12-27
+verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
@@ -41,6 +45,7 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 - **Pi 或插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
 - 当 Codex 显示“本次请求超出可用预算。”时，可以等额度调整或重置后再试，也可以手动选择还有可用额度的模型连接。
 - **Codex 提示当前账号无权访问此模型**。请核对任务所选的账号，向供应商确认该账号能否使用这个模型，或切换到有权限的模型后重试。仅凭 HTTP 403 无法判断模型是否下架。
+- **Pi 伙伴读图后提示请求超过本机大小限制。** 在运行伙伴的电脑上打开原对话，点击 **压缩并恢复当前伙伴对话**。Cindy 会压缩上下文，必要时用文字进度重建上下文，保留伙伴身份和待发队列。如果仍提示超限，请精简当前消息或移除大附件后再试。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)
@@ -66,6 +71,12 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 4. 主程序接入后，再从控制端读取该设备的任务，以新一次读取成功确认恢复。设备转离线、横幅消失或重启后状态变化都不足以确认恢复或定位原因。
 
 请 AI 协助时，`list_machines` 可核对设备响应状态。有权限时，`read_host_logs` 可读取本机或同账号在线电脑的脱敏主日志尾部，不含独立待命服务的完整记录。分享前只保留相关时段的错误码和时间，移除账号、凭据、路径和任务内容。
+
+## Windows 提示上次意外退出
+
+打开 Windows 事件查看器，查看「Windows 日志 → 应用程序」。用 Cindy 卡住或消失的时间核对记录。如果同一次退出有 Cindy 的 Application Hang 或 AppHangB1 记录，说明应用当时无响应。单凭上次退出前的最后一次心跳无法确定原因。
+
+在启动提示中点 **诊断问题**，检查草稿中的退出信息和脱敏日志。可以补充卡住的时间和当时的操作，再决定是否发送。
 
 ## 反馈问题
 

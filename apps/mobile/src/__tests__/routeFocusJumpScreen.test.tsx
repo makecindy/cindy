@@ -151,15 +151,25 @@ describe('opening an early-message link right after the app starts', () => {
   });
 
   it('ends with a could-not-locate notice when the page never becomes current and the old lookup gets nowhere', async () => {
-    const w = world(async () => [early, successor]);
-    await show(w, true, 300);
-    await act(async () => { await w.tail.refresh(); });
-    await vi.waitFor(() => {
+    vi.useFakeTimers();
+    try {
+      const w = world(async () => [early, successor]);
+      await show(w, true, 300);
+      await act(async () => { await w.tail.refresh(); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(w.step).toBe('legacy');
+      await act(async () => { await vi.advanceTimersByTimeAsync(299); });
+      expect(w.onLegacyTimeout).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(w.onLegacyTimeout).toHaveBeenCalledOnce();
       expect(w.step).toBe('expired');
-    }, { timeout: 3_000 });
-    expect(w.onFocus).not.toHaveBeenCalled();
-    expect(w.onNotFound).not.toHaveBeenCalled();
+      expect(w.onFocus).not.toHaveBeenCalled();
+      expect(w.onNotFound).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ends with a could-not-locate notice when the computer never answers', async () => {

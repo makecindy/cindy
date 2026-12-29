@@ -177,6 +177,42 @@ describe('createHostPanelSlotClient', () => {
 });
 
 describe('createHostHandoffClient', () => {
+  it('keeps the latest folder available when an earlier refresh arrives late and is revoked', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'host-handoff-client-'));
+    try {
+      const root = path.join(tmp, 'owners', 'owner-a', 'ghost-handoff');
+      const key = '_ns__acme__helper';
+      const dir = path.join(root, key);
+      await fs.mkdir(dir, { recursive: true });
+      const { identity } = handoffDirectory(root, key)!;
+      const openPath = vi.fn(async () => '');
+      const client = createHostHandoffClient({
+        readOwner: () => ownerA,
+        store: () => ({ currentRoot: () => root, hold: () => () => {} }),
+        openPath,
+      });
+      const doc = { id: 'doc-h', signal: new AbortController().signal };
+      const oldSource = `old/${identity}`;
+      const source = `new/${identity}`;
+      const files = [{ ref: 'f1', name: 'a.txt', mimeType: 'text/plain', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 }];
+      let deliver!: () => void;
+      const pending = client.list(doc, [key, true], () => new Promise(resolve => {
+        deliver = () => resolve({ files, source: oldSource });
+      }));
+      await client.list(doc, [key, true], async () => ({ files, source }));
+      const confirm = async () => dir;
+      const fallback = async () => null;
+      await expect(client.folder(doc, [key, source], confirm, fallback)).resolves.toBe(dir);
+      deliver();
+      const stale = await pending as { source: string | null };
+      if (stale.source) await client.list(doc, [key, stale.source], async () => undefined);
+      await expect(client.folder(doc, [key, source, true], confirm, fallback)).resolves.toBe(dir);
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(dir);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('coordinates Host handoff-list receipts with ghosts:handoff-folder and shell openPath', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'host-handoff-client-'));
     try {

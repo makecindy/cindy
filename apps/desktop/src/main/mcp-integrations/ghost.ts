@@ -13,7 +13,8 @@ import type { PluginMarketService } from '../plugin-market/service.js';
 import type { AgentPluginOperation } from '../cindy-brain/agentPluginManagement.js';
 import type { PrepareAgentPluginUninstall } from '../cindy-brain/agentPluginUninstall.js';
 import type { PluginUninstallConfirmation } from '../../shared/pluginManagement.js';
-import type { ContributionReleaseView, MyPluginFilter } from '../../shared/pluginContributions.js';
+import { delistRequest, type DelistRequest } from '../../shared/pluginContributionContract.js';
+import type { ContributionReleaseView, MyPluginFilter, MyPluginDetailView } from '../../shared/pluginContributions.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -235,6 +236,7 @@ export interface ContributionSessionSource {
     myPluginDetail(pluginId: string, cursor?: string): Promise<unknown>;
     myPluginSubmission(pluginId: string, submissionId: string): Promise<unknown>;
     myPluginReviewTarget(pluginId: string, releaseId: string): Promise<{ name: string; release: ContributionReleaseView }>;
+    delistPlugin(input: DelistRequest): Promise<unknown>;
     cancelPluginReview(pluginId: string, release: { releaseId: string; sha256: string; revision: string }, confirmed: ContributionConfirmation): Promise<unknown>;
   };
   mapContributionError(error: unknown): never;
@@ -2344,7 +2346,7 @@ function getCindyGhostsMcpDeps(
     },
     async communityContribution(input) {
       try {
-        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review'].includes(input.action));
+        const authority = await contributionAuthority(['prepare', 'submit', 'cancel', 'cancel-review', 'delist'].includes(input.action));
         const sourced = ports.contributionSource?.open({
           sessionId: authority.context.sessionId!, sessionInstanceId: authority.context.sessionInstanceId!,
           current: authority.current, assert: authority.assert, assertAccepted: authority.assertAccepted,
@@ -2356,6 +2358,29 @@ function getCindyGhostsMcpDeps(
           result = sourced
             ? await sourced.prepareContribution(installedGhostStoragePart(resolved.ghost))
             : await requireService('community').prepareContribution(installedGhostStoragePart(resolved.ghost), 'ai');
+        } else if (input.action === 'delist') {
+          const { action: _action, ...args } = input;
+          const parsed = delistRequest.safeParse({ ...args, idempotencyKey: randomUUID() });
+          if (!parsed.success) throwIpcError('INVALID_PARAMS', 'Invalid delisting request');
+          const request = parsed.data;
+          const detail = await (sourced ?? requireService('community')).myPluginDetail(request.pluginId) as MyPluginDetailView;
+          await authority.assert();
+          if (detail.plugin.pluginId !== request.pluginId || detail.plugin.listingRevision !== request.expectedListingRevision)
+            throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh the marketplace listing');
+          const context = authority.context;
+          if (!hostDeps.requestHostPermission) throwIpcError('PRECONDITION_FAILED', 'Delisting confirmation is unavailable');
+          const prefix = 'settings.ghosts.contribution.delist';
+          const decision = await hostDeps.requestHostPermission(context.sessionId!, context.sessionInstanceId!, {
+            kind: 'permission', requestId: randomUUID(), toolName: 'ghost_delist_plugin',
+            input: { plugin_id: request.pluginId, reason: request.reason },
+            title: t(`${prefix}.action`),
+            description: [detail.plugin.market.name, request.pluginId, detail.plugin.market.version, t(`${prefix}.impact`),
+              request.reason].filter(Boolean).join('\n'),
+            metadata: { hostOwnedConfirmation: 'plugin_contribution' },
+          }, AbortSignal.timeout(HOST_CONFIRM_TIMEOUT_MS));
+          await authority.assert();
+          if (decision?.kind !== 'permission' || decision.behavior !== 'allow') return { ok: false, errorCode: 'MUTATION_CANCELLED' };
+          result = await (sourced ? sourced.delistPlugin(request) : requireService('community').delistPlugin(request, authority.assert));
         } else if (input.action === 'submit' || input.action === 'cancel-review') {
           const cancelTarget = input.action === 'cancel-review' ? await (sourced ?? requireService('community')).myPluginReviewTarget(input.pluginId, input.release.releaseId) : null;
           if (input.action === 'cancel-review' && (!cancelTarget || cancelTarget.release.sha256 !== input.release.sha256 || cancelTarget.release.revision !== input.release.revision)) throwIpcError('CONTRIBUTION_REVISION_STALE', 'Refresh this version before cancelling its review');
@@ -3834,7 +3859,7 @@ function getCindyGhostsMcpDeps(
           ok: true,
           transferId: started.transferId,
           uploadId: started.uploadId,
-          note: '已开始发布并弹出确认屏。用 ghost_forge_publish_status 查询进度;用户取消或确认后才会继续传输。',
+          note: '已开始处理发布请求。默认沿用当前可见范围，首次发布、无法读取范围或要求调整时会显示确认屏。用 ghost_forge_publish_status 查询进度和审核状态。',
         };
       } catch (err) {
         releaseForgePackStaging(ticket.stagingPath);

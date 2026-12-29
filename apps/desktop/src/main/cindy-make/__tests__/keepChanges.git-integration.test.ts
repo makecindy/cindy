@@ -782,3 +782,25 @@ it('checks a change is already there with an older Git that has no merge-tree --
     await h.clean();
   }
 }, 60_000);
+
+it('syncs official updates without --no-update-refs while leaving rebase.updateRefs disabled', async () => {
+  const h = await repos();
+  const git236: MergeGit = (args, cwd, index) =>
+    args.includes('--no-update-refs')
+      ? Promise.reject(Object.assign(new Error('unknown option `no-update-refs`'), { exitCode: 129 }))
+      : h.git(args, cwd, index);
+  try {
+    await h.git(['config', 'rebase.updateRefs', 'true'], h.source);
+    await h.write(h.source, 'personal.txt', ['mine']);
+    const personal = await h.commit(h.source, 'personal change');
+    await h.git(['branch', 'pinned-side', personal], h.source);
+    await h.write(h.official, 'official.txt', ['v2']);
+    const target = await h.commit(h.official, 'official v2');
+
+    const result = await prepareUpstreamMerge(h.userData, update(h, target), git236, async () => {});
+    expect(result.status).toBe('merged');
+    expect((await h.git(['rev-parse', 'refs/heads/pinned-side'], h.source)).trim()).toBe(personal);
+  } finally {
+    await h.clean();
+  }
+}, 60_000);

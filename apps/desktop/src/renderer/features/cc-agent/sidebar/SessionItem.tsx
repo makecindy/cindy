@@ -100,7 +100,7 @@ import {
   useOrcaLeadWorkerAttentionKind,
 } from '../lib/orcaLeadWorkerAttention';
 import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyContext';
-import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
+import { capturePreviewDeletion, remoteProjectsStore, useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
@@ -301,6 +301,7 @@ export interface SessionItemProps {
     sessionId: string,
     action: 'delete' | 'archive' | 'archive-now' | 'complete' | 'unarchive',
     sharedTaskId?: string,
+    session?: Session,
   ) => void;
   onRename: (sessionId: string, newTitle: string) => void;
   onTogglePin: (sessionId: string, currentlyPinned: boolean) => void;
@@ -821,11 +822,12 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const handleDeleteSelect = useStableCallback(() => {
-    if (remoteWritesBlocked) {
+    if (remoteWritesBlocked && capturePreviewDeletion(session)?.kind !== 'discard') {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
-    onAction(session.id, 'delete');
+    if (remoteProjectsStore.getCreationPreview(session.id)) onAction(session.id, 'delete', undefined, session);
+    else onAction(session.id, 'delete');
   });
 
   const handlePinSelect = useStableCallback(() => {
@@ -1378,6 +1380,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             allowSnoozeWhenWriteBlocked={canOfflineInboxQueue && !hideInboxActions}
             allowUnarchiveWhenWriteBlocked={pendingOfflineArchive}
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
+            allowDeleteWhenWriteBlocked={menuPos !== null && capturePreviewDeletion(session)?.kind === 'discard'}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => rowRef.current?.focus()}
             restoreFocusOnEscape
