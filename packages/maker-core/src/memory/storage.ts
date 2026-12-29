@@ -962,7 +962,7 @@ function coreFrontmatterEnd(body: string): number {
 }
 
 function coreCodeSpans(body: string) {
-  const blockStart = /^ {0,3}(?:~{3,}|`{3,}|#{1,6}(?:[ \t]|$)|>|(?:[-*+]|1[.)])[ \t]+)/;
+  const blockStart = /^ {0,3}(?:<!--|~{3,}|`{3,}|#{1,6}(?:[ \t]|$)|>|(?:[-*+]|1[.)])[ \t]+)/;
   const divider = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|=+[ \t]*)$/;
   const nextLine = /\r?\n([^\r\n]*)/g;
   const lastRun = new Map<number, number>();

@@ -81,8 +81,10 @@ describe('project core memory budget', () => {
     ['heading', ['# Memory `', 'text <!--', 'next `']],
     ['thematic break', ['unmatched `', 'text <!--', '---', 'next `']],
     ['list', ['unmatched `', 'text <!--', '- next `']],
+    ['comment block', ['unmatched `', '<!-- internal ` example']],
+    ['indented comment block', ['unmatched ``', '   <!-- internal `` example']],
     ['real comment after code', ['Use `this', 'text <!--', 'literally` <!--']],
-  ] as const)('keeps real comments hidden across a %s', async (_, lines) => {
+  ] as const)('keeps commented paths out of the preview (%s)', async (_, lines) => {
     await writeFile(file, ['# Memory', 'x'.repeat(5000), ...lines, '- hidden.md', '-->', '- travel.md'].join('\n'));
     const index = await readProjectCoreMemoryIndex(directory);
     expect(index).not.toContain('hidden.md');
