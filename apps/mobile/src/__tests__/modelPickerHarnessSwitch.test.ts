@@ -394,6 +394,50 @@ it('requests post-settle reseed when a newer model push is masked during immedia
   }
 });
 
+it('keeps the latest same-ACP effort when an earlier model reply settles after remount', async () => {
+  const deviceId = 'dev-acp-remount';
+  const sessionId = 's-acp-remount';
+  const providerId = 'acp-plugin:test:engine';
+  const first = createDeferred<{ effectiveEffort: string }>();
+  const second = createDeferred<{ effectiveEffort: string }>();
+  const setModel = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const requestPostSettleModelSync = vi.fn();
+  const current = () => remoteSessionStore.getSessions().find(row => row.id === sessionId);
+  function selectOnMount(modelId: string) {
+    const env = {
+      deviceId, sessionId, currentSession: current(), maker: { setModel },
+      sessionMetaWriteGuard, sessionPendingWrites, remoteSessionStore, requestPostSettleModelSync,
+      canUseRemoteSessionControls: true, controlBusy: false, outboxConnectionDispatchBlocked: false,
+      setControlBusy: vi.fn(), setError: vi.fn(), formatRemoteError: String, recoverOptimisticControlPatch,
+      pluginEngineTask: true, currentPluginEngineIsRemote: false, isBoundByokRoute: () => false,
+      isSamePluginEngineChoice, isModelSetSuperseded, noteSafetyRefusalModelSwitched: vi.fn(),
+      safetySwitchInFlightCountRef: { current: 0 }, setSafetySwitchSettledSeq: vi.fn(),
+    };
+    const runControlAction = new Function(...Object.keys(env), runControlActionJs)(...Object.values(env));
+    const select = new Function(...Object.keys(env), 'runControlAction', pluginEngineJs)(...Object.values(env), runControlAction);
+    return select({ providerId, modelId });
+  }
+
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions(deviceId, 'Mac', [
+    makeRemoteSession(sessionId, { agentKind: 'acp', providerId, effort: 'low' }),
+  ]);
+  try {
+    const selectingB = selectOnMount('model-b');
+    const selectingC = selectOnMount('model-c');
+    first.resolve({ effectiveEffort: 'medium' });
+    await selectingB;
+    const afterB = current()?.effort;
+    second.resolve({ effectiveEffort: 'high' });
+    expect(await selectingC).toBe(true);
+    expect(current()).toMatchObject({ model: 'model-c', effort: 'high' });
+    expect(afterB).toBe('low');
+    expect(requestPostSettleModelSync).not.toHaveBeenCalled();
+  } finally {
+    remoteSessionStore.clear();
+  }
+});
+
 it('requests post-settle reseed when a newer model push is masked during immediate plugin-engine switch reconciliation', async () => {
   const deviceId = 'dev-immediate-acp';
   const sessionId = 's-immediate-acp';
