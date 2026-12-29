@@ -214,7 +214,7 @@
   "clipboardUnsupported": "Isi clipboard seperti ini belum didukung. Salin satu gambar, teks, atau tautan. Berkas dan format khusus aplikasi belum bisa ditransfer.",
   "clipboardTransferring": "Memindahkan isi clipboard…",
   "nativeResolution": "Native",
-  "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka System & App Protection Override. Di versi sebelumnya, buka Aksesibilitas.",
+  "credentialAccessibilityRequired": "Di Mac jarak jauh, periksa izin kontrol untuk app di panduan desktop jarak jauh, lalu sambungkan lagi. Di macOS 27.3 atau lebih baru, buka “Pengabaian Perlindungan Sistem & App”. Di versi sebelumnya, buka Aksesibilitas.",
   "credentialUnlockUnavailable": "Mac ini belum bisa dibuka kuncinya dengan aman. Pilih akunmu di layar kunci lalu sambungkan lagi; jika masih gagal, buka kunci secara manual di komputer.",
   "security": "Keamanan",
   "autoUnlock": "Buka kunci komputer otomatis",

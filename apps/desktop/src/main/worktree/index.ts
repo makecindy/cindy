@@ -1,4 +1,5 @@
-import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { legacySessionWorktreeSize, readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { readSessionUnmergedStatus, UNMERGED_REQUEST_BUDGET_MS } from './sessionUnmergedCore.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -48,6 +49,7 @@ import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
+import { isWorktreeUnmergedStatusRequest } from '../../shared/worktreeUnmerged';
 
 const log = createLogger('worktree');
 
@@ -243,7 +245,7 @@ export function registerWorktreeIpc(
     return readCandidateWorktreeSize(storageOwner(event), { viewId, path: directory, refresh: query.refresh === true });
   });
 
-  ipcMain.handle('worktree:current-size:v1', async (event, input: unknown) => {
+  const currentSize = async (event: Electron.IpcMainInvokeEvent, input: unknown) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree size is local only');
     assertTrustedAppRendererEvent(event);
     const query = requireObject(input);
@@ -264,6 +266,23 @@ export function registerWorktreeIpc(
       () => worktreeStore.readWorktreesForRead(getUserDataDir()),
       () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
         && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
+  };
+  ipcMain.handle('worktree:current-size:v1', async (event, input) => legacySessionWorktreeSize(await currentSize(event, input)));
+  ipcMain.handle('worktree:current-size:v2', currentSize);
+
+  ipcMain.handle('worktree:unmerged-status:v1', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree merge status is local only');
+    assertTrustedAppRendererEvent(event);
+    if (!isWorktreeUnmergedStatusRequest(input)) throwIpcError('INVALID_PARAMS', 'Invalid worktree merge status request');
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    return withWorktreeProbeEntry('unmerged-status', () => readSessionUnmergedStatus(
+      owner, input, AbortSignal.timeout(UNMERGED_REQUEST_BUDGET_MS), {
+        readRegistry: () => worktreeStore.readWorktreesForRead(getUserDataDir()),
+        isCurrent: () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
+          && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration,
+      },
+    ));
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {

@@ -1110,6 +1110,42 @@ describe('WechatIM host boundary', () => {
     expect(unavailable).toContain('回复“允许”执行一次');
   });
 
+  it.each(['拒绝', '取消', 'deny', 'no', 'N'])('dismisses the plan instead of revising it when the peer replies %s', (text) => {
+    expect(__testing.parseWechatInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, text)).toEqual({
+      kind: 'plan_review', behavior: 'deny', reason: 'wechat_user_denied', dismissed: true,
+    });
+    expect(__testing.parseWechatInteractionReply({ kind: 'permission', requestId: 'tool', toolName: 'Bash', input: {} }, text)).toEqual({
+      kind: 'permission', behavior: 'deny', reason: 'wechat_user_denied',
+    });
+  });
+
+  it.each(['timeout', 'User denied', '再加一步测试'])('asks again instead of settling the plan when the peer replies %s', (text) => {
+    expect(__testing.parseWechatInteractionReply({ kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, text)).toBeNull();
+  });
+
+  it.each(['timeout', 'send-failed', 'replaced'] as const)('dismisses an unanswered plan after %s', async (arm) => {
+    const im = new WechatIM(deps());
+    const send = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'prompt' });
+    if (arm === 'send-failed') send.mockRejectedValueOnce(new Error('socket hang up'));
+    vi.useFakeTimers();
+    try {
+      const pending = im.handleTextInteraction('peer-1', { kind: 'plan_review', requestId: 'plan', plan: 'Plan' }, { timeoutMs: 1_000 });
+      if (arm === 'timeout') await vi.advanceTimersByTimeAsync(1_000);
+      if (arm === 'replaced') {
+        const next = im.handleTextInteraction('peer-1', { kind: 'permission', requestId: 'tool', toolName: 'Bash', input: {} }, { timeoutMs: 1_000 });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(next).resolves.toEqual({ kind: 'permission', behavior: 'deny', reason: 'wechat_interaction_timeout' });
+      }
+      await expect(pending).resolves.toEqual({
+        kind: 'plan_review',
+        behavior: 'deny',
+        reason: { timeout: 'wechat_interaction_timeout', 'send-failed': 'wechat_interaction_send_failed',
+          replaced: 'replaced_by_new_request' }[arm],
+        dismissed: true,
+      });
+    } finally { vi.useRealTimers(); await im.dispose(); }
+  });
+
   it('cancels only the matching one-shot interaction when its central route closes', async () => {
     const im = new WechatIM(deps());
     vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'interaction-prompt' });

@@ -406,6 +406,7 @@ export function createProviderGroupDirectory(deps: ProviderGroupDirectoryDeps): 
         devices = null;
         for (const member of config.members) deps.invalidateUsage?.({
           agentDeviceId: member.agentDeviceId ?? '', providerIds: [member.providerId],
+          ...(options.liveShares && member.kind === 'share' ? { preservePending: true } : {}),
         });
         for (const member of config.members) if (member.agentDeviceId) catalogs.delete(member.agentDeviceId);
       }

@@ -1418,7 +1418,7 @@
     "screenRecording": "屏幕录制",
     "accessibility": "键鼠操控",
     "screenRecordingHelp": "于「屏幕录制」或「录屏与系统录音」许今所用之 {{app}} 录屏。若 macOS 有请，再启 {{app}}。",
-    "accessibilityHelp": "于「隐私与安全性」选系统所示之应用。若见「System & App Protection Override」，选可控之应用；旧版于「辅助功能」开启。",
+    "accessibilityHelp": "于「隐私与安全性」选系统所示之应用。若见「系统与App保护覆盖」，选可控之应用；旧版于「辅助功能」开启。",
     "permissionChecking": "方察…",
     "permissionGranted": "已授",
     "permissionUnknown": "未明",
@@ -1434,7 +1434,7 @@
     "title": "远程桌面",
     "allow": "许远程桌面",
     "allowHint": "许已登门之同名籍设备，览并操作此机之一切应用程序。须并启上方之设备控制。",
-    "permissionHint": "请于此机之系统设置中许屏幕录制与辅助功能，而后重连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "permissionHint": "请于此机之系统设置中许屏幕录制与辅助功能，而后重连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持此机目前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂不可用，请重连。",
     "standbyHint": "启之，虽退 Cindy，仍可于后台待命。断连仅止此会，关此则罢待命。",
@@ -1664,7 +1664,7 @@
     "credentialSigningRequired": "Mac 上之开发版缺签名设置。请于 Mac 上设签名并重启 Cindy，而后再试。",
     "credentialPasswordRejected": "Mac 登录密码验证未成，请重新输入。",
     "credentialIdentityChanged": "不能确认此机之身分，不向未经验证之设备发送密码。",
-    "credentialAccessibilityRequired": "于受控 Mac 上，验远程桌面指引所示之应用可否控键鼠，再连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "credentialAccessibilityRequired": "于受控 Mac 上，验远程桌面指引所示之应用可否控键鼠，再连。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。",
     "credentialUnlockUnavailable": "今不能安全解锁此 Mac。请于锁定画面选君之账号而后重连；若仍未成，请于机上手动解锁。",
     "disconnecting": "方断…",
     "loadingDisplayModes": "方读分辨率…",
@@ -3995,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自书",
-          "tooltip": "许 Cindy 于所选应用录入语音所得、读光标近文、辨其改动。视 Mac 所示，于「辅助功能」或「System & App Protection Override」授权。"
+          "tooltip": "许 Cindy 于所选应用录入语音所得、读光标近文、辨其改动。视 Mac 所示，于「辅助功能」或「系统与App保护覆盖」授权。"
         }
       },
       "interactionSound": {
@@ -7390,7 +7390,7 @@
         "permissionIntro": {
           "title": "启代操此机",
           "description": "{{appName}} 将于此机安装或启动 Cua Driver，用以读屏幕并行点击、输入等操作。请仅于君亲自发起代操此机之差事时启用。",
-          "macosDescription": "{{appName}} 将于此机安装或启动 Cua Driver，用以读屏幕并行点击、输入等操作。请仅于君亲自发起代操此机之差事时启用。为 CuaDriver 开录屏。若见「System & App Protection Override」，选其可控之应用；macOS 旧版于「辅助功能」开启。",
+          "macosDescription": "{{appName}} 将于此机安装或启动 Cua Driver，用以读屏幕并行点击、输入等操作。请仅于君亲自发起代操此机之差事时启用。为 CuaDriver 开录屏。若见「系统与App保护覆盖」，选其可控之应用；macOS 旧版于「辅助功能」开启。",
           "confirm": "续",
           "cancel": "容后"
         },
@@ -7411,7 +7411,7 @@
         },
         "permissions": {
           "title": "系统权柄",
-          "macosHint": "为 CuaDriver 开录屏。若见「System & App Protection Override」，选其可控之应用；旧版于「辅助功能」开启。",
+          "macosHint": "为 CuaDriver 开录屏。若见「系统与App保护覆盖」，选其可控之应用；旧版于「辅助功能」开启。",
           "accessibilityLabel": "键鼠操控",
           "screenRecordingLabel": "屏幕录制",
           "grant": "往授",
@@ -7801,7 +7801,8 @@
           "failed": {
             "deploy": "部署未竟",
             "upgrade": "升级未竟",
-            "uninstall": "移除未竟"
+            "uninstall": "移除未竟",
+            "update": "更新未竟"
           },
           "elapsed": "历时 {{time}}",
           "logs": "部署之志",
@@ -7827,7 +7828,9 @@
             "verify": "自此机察能否连上",
             "finish": "毕",
             "remove": "停服务并删其卷"
-          }
+          },
+          "updateIncompleteHint": "前番更新未竟，服务器中转配置或已更动，宜再试更新。",
+          "retryUpdate": "再试更新"
         },
         "server": {
           "inUse": "方用",
@@ -15709,6 +15712,16 @@
         "addTopicTitle": "增题名",
         "removeTopicTitle": "去题名",
         "topicPostManagersOnly": "唯群长与管事可启新题，可入既有之题与议。",
+        "sendPlugin": "发送法器",
+        "searchPlugins": "搜公开法器",
+        "noPlugins": "未得相符法器",
+        "morePlugins": "更多法器",
+        "publicPlugins": "公开法器",
+        "organizationPlugins": "企业法器",
+        "searchOrganizationPlugins": "搜企业法器",
+        "organizationPluginDenied": "企业法器，无权阅之",
+        "pluginDetails": "阅详情",
+        "removePlugin": "移除法器",
         "newTopic": "新启一题",
         "closeNewTopic": "敛此撰框",
         "slowmodeActive": "缓发：每 {{duration}} 发一言",
@@ -17437,7 +17450,8 @@
       "you": "君",
       "rootNotLoaded": "原讯不在已载之录中",
       "rootUnavailable": "原讯已不在私聊中，不能开话题",
-      "openFailed": "话题未开，请再试"
+      "openFailed": "话题未开，请再试",
+      "empty": "尚无话题"
     },
     "projects": {
       "title": "关联之案",
@@ -20129,7 +20143,7 @@
       "unavailable": "此应用不能自动输入。君可录其文，再手自输入。",
       "unconfirmed": "未能确知是否已自动输入。君可录其文，再手自输入。",
       "permission": "须开辅助功能权柄，方能将声文自动输入此应用。授权后可再试。",
-      "appNotAllowed": "{{app}} 未获准控制此应用，未能自动输入。可于「System & App Protection Override」为 {{app}} 添此应用，或复制文字后手动粘贴。",
+      "appNotAllowed": "{{app}} 未获准控制此应用，未能自动输入。可于「系统与App保护覆盖」为 {{app}} 添此应用，或复制文字后手动粘贴。",
       "failed": "未能自动输入。君可录其文，再手自输入。",
       "copiedToClipboard": "请按 Ctrl+V 粘贴于当前应用。",
       "clipboardUnconfirmed": "未能确知系统剪贴板是否已新。请点复制钮手自录而贴之。"
@@ -20300,7 +20314,21 @@
       "jumpToSourceContext": "寻原处",
       "followedUpBelow": "下方已补答",
       "followUpSending": "方遣补答…",
-      "addFollowUp": "续补"
+      "addFollowUp": "续补",
+      "restoredTitle": "重启前之问 · {{count}}",
+      "restoredAskedAt": "问于 {{time}}",
+      "restoredStale": "此问已处置或已失效",
+      "restoredVerifyFailed": "暂未核得，请再试",
+      "restoredDismiss": "勿复提醒",
+      "restoredDismissHint": "不致书于任务，卡仍存于言录",
+      "restoredFollowUpDisclaimer": "重启前之问，既呈则由任务自断其可否。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "前一",
+      "restoredNext": "后一",
+      "restoredExpand": "展重启前之问",
+      "restoredCollapse": "收重启前之问",
+      "restoredLoadFailed": "此问暂不可读",
+      "restoredRetry": "再试"
     },
     "planReviewBubble": {
       "title": "审方略",
@@ -20540,6 +20568,9 @@
       "networkRecoveryAutoContinue": "待网络复通后自续",
       "networkRecoveryRemoteDeviceAutoContinue": "待设备重连后自续",
       "networkRecoveryAutoContinueTitle": "网络复通之时，若君尚未处置，此差事将自续",
+      "remoteRunWaiting": "运行已断，方待所在之机复原，而后续前对话。",
+      "remoteRunEnded": "运行已断。若未自续，可手动续前对话。",
+      "remoteRunManual": "运行已断，不复自续。请先阅已有之果，再手动续前对话。",
       "usageLimitReached": "模型名籍，耗用已达上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已达上限，预计于 {{resetAt}} 恢复。",
       "usageLimitReachedNoReset": "模型名籍，耗用已达上限。请俟上限重置，或易他模型，再试。",
@@ -20656,7 +20687,8 @@
       "usageLimitReachedWithProvider": "{{provider}} 账号已届用量上限",
       "usageLimitReachedWithResetWithProvider": "{{provider}} 账号已届用量上限，计于 {{resetAt}} 复。",
       "usageLimitReachedNoResetWithProvider": "{{provider}} 账号已届用量上限。请俟限复，或更他型再试。",
-      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。"
+      "invalidEncryptedContentWithProvider": "{{provider}} 未能读部分密志。可归原供方，或另起新事以续。",
+      "acpPolicyRefusal": "引擎依其准入之规，拒此一轮之请。"
     },
     "backgroundActivity": {
       "status": "后台子差事方行，模型耗用未止…",
@@ -21790,6 +21822,8 @@
       "mailRemoveAttachment": "除 {{name}}",
       "mailUpdated": "草稿已更（唯读）",
       "mailLegacy": "旧稿（唯读）",
+      "mailBodyTooLong": "正文逾限，请删减后再遣。",
+      "mailBodyInvalidCharacter": "正文含不支持之控制字符，请移除后再遣。",
       "taskAutoArchived": "「{{title}}」已封存",
       "taskAutoArchivedUndo": "撤",
       "taskAutoArchivePending": "离此差事后自封存",
@@ -22526,6 +22560,11 @@
       "taskInfoTip": {
         "tokens": "累计 Token",
         "cost": "累计费用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有改而未提交",
+        "unmerged": "已提交，未合入目标主分支"
       },
       "dateGroup": {
         "today": "今日",
@@ -23421,6 +23460,7 @@
         "menuSave": "存之",
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已为外部所改，自动保存已暂停。确认后可亲手存之以覆盖。",
+        "externalChangeManualBlocked": "卷已为外部所改。再存将覆外部之改，或重开此卷以载新文。",
         "accessAcl": "无法保留原档案的存取权限。请复制草稿，检查档案权限和 ACL 工具后重试。",
         "targetChanged": "档案指向已变更，目前的草稿仍保留在编辑器中。请先复制草稿，再重新开启档案",
         "notUtf8": "档案并非 UTF-8 编码，保存将损坏原文，故未写入。请只复制新增之文，再用支持原编码的编辑器修改",
@@ -25169,7 +25209,7 @@
       "expired": "候时过久，代书已终。"
     },
     "failure": {
-      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标窗口已阖。",
       "unreadable": "此界面不可读。可于主机之机上径自完成，而后交还 Agent。",
       "action_failed": "方才之操作未生效，请察界面后再试。",
@@ -26735,7 +26775,8 @@
       "starting": "方立…",
       "cancel": "罢",
       "failed": "立新目标未成",
-      "busy": "已有一事方立，请稍候再试"
+      "busy": "已有一事方立，请稍候再试",
+      "attachmentsNotIncluded": "输入框中所附文件、图像与网页批注不随目标而去，立成后仍留于框中。"
     },
     "usageLimitedUntil": "{{time}} 复",
     "capacityRetryAt": "{{time}} 再试",
@@ -30314,11 +30355,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "在「System & App Protection Override」里找到 {{app}}，点右侧 ⓘ。找不到时可点「＋」，按路径添加。",
+    "pane": "系统与App保护覆盖",
+    "selectApp": "在「系统与App保护覆盖」里找到 {{app}}，点右侧 ⓘ。找不到时可点「＋」，按路径添加。",
     "review": "$t(macControlPermission.selectApp)\n系统若提供「选择 App」，可限定控制范围。整机控制允许访问所有应用和数据。如果同意，请逐项阅读并点「OK」确认，再点窗口底部的允许按钮。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
-    "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「覆盖系统保护」；已在列表中的，在 ⓘ 里打开「控制整台Mac和所有App」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
+    "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「系统与App保护覆盖」里点 {{app}} 右侧的 ⓘ，打开「控制整台Mac和所有App」。"
   },
   "shortcuts": {
     "palette": {
