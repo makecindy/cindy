@@ -329,7 +329,12 @@ describe('saveAs', () => {
     const copyTo = vi.fn(async () => {});
     const close = vi.fn(async () => {});
     const matchingDeps = makeDeps({
-      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      statSource: vi.fn(async (p) => {
+        if (p === file) return { dev: 7n, ino: 42n, isFile: () => true };
+        const err = new Error('missing') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      }),
       openSource: vi.fn(async () => ({
         readStat: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
         copyTo,
@@ -370,6 +375,26 @@ describe('saveAs', () => {
     await expect(
       createLightboxMediaHandlers(eloopDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
     ).rejects.toThrow(/\[PERMISSION_DENIED\]/);
+  });
+
+  it('treats saving over the same file as a no-op without truncating or copying', async () => {
+    const file = path.resolve('/downloads/report.html');
+    const copyTo = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const sameInodeDeps = makeDeps({
+      showSaveDialog: vi.fn(async () => ({ canceled: false, filePath: file })),
+      statSource: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+      openSource: vi.fn(async () => ({
+        readStat: vi.fn(async () => ({ dev: 7n, ino: 42n, isFile: () => true })),
+        copyTo,
+        close,
+      })),
+    });
+    await expect(
+      createLightboxMediaHandlers(sameInodeDeps).saveAs({ url: localFileUrl(file), exactPath: true }),
+    ).resolves.toEqual({ canceled: false, savedPath: file });
+    expect(copyTo).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('disables percent-decoding fallback when exactPath is set', async () => {

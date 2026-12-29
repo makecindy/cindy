@@ -457,7 +457,22 @@ export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMe
             if (!isSameLocalSource(validatedLocalStat, openedStat)) {
               throwIpcError('PERMISSION_DENIED', '不允许访问该路径');
             }
-            await openedSource.copyTo(filePath);
+            let sameAsSource = false;
+            if (deps.statSource) {
+              const targetStat = await deps.statSource(filePath).catch(() => null);
+              if (targetStat && isSameLocalSource(openedStat, targetStat)) {
+                sameAsSource = true;
+              }
+            }
+            if (!sameAsSource) {
+              const resolvedTarget = await deps.realpath(filePath).catch(() => null);
+              if (resolvedTarget && resolvedTarget === localAbsPath) {
+                sameAsSource = true;
+              }
+            }
+            if (!sameAsSource) {
+              await openedSource.copyTo(filePath);
+            }
           } else {
             await deps.copyFile(localAbsPath, filePath);
           }
