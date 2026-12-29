@@ -10244,10 +10244,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(primary.send).toHaveBeenCalledOnce();
     });
 
-    it.each(['stop', 'dispose', 'continue'])('owns a transferred turn through startup refresh (%s)', async action => {
+    it.each(['stop', 'dispose', 'continue', 'rebuild-failed'])('owns a transferred turn through startup refresh (%s)', async action => {
       const refresh = deferred<void>();
       const reading = vi.fn(async () => {
         await refresh.promise;
+        if (action === 'rebuild-failed') throw new Error('member rebuild failed');
         return [{ id: 'member-session', status: 'active', agentKind: 'claude-code' }];
       });
       const { primary, member, local, send, permission, decisions, scope } = groupQueueHarness({
@@ -10268,15 +10269,21 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
         primary.emit({ type: 'done', data: {} });
       }
+      if (action === 'rebuild-failed') await send('ou_c', 'om_c');
       refresh.resolve();
-      if (action === 'continue') {
+      if (action === 'rebuild-failed') {
+        await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_c', triggerMessageId: 'om_c' }));
+        expect(primary.send).toHaveBeenCalledOnce();
+        member.emit({ type: 'done', data: {} });
+        decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      } else if (action === 'continue') {
         await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
         member.emit({ type: 'done', data: {} });
         decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
       }
       await waiting;
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(member.send).toHaveBeenCalledTimes(action === 'continue' ? 2 : 1);
+      expect(member.send).toHaveBeenCalledTimes(action === 'continue' || action === 'rebuild-failed' ? 2 : 1);
       expect(member.session.close).toHaveBeenCalledTimes(action === 'dispose' ? 1 : 0);
       await waitForAssertion(() => expect(scope(member)).toBeNull());
     });

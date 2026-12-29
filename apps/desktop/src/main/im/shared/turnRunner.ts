@@ -2158,6 +2158,31 @@ export function createTurnRunner(
   ): Promise<
     { kind: 'accepted'; acceptedAt: number } | { kind: 'busy' | 'rejected'; reason: string }
   > {
+    const { turn, groupParent } = item;
+    if (groupParent && (groupParent.memberDispatch !== item || groupParent.disposalIntent
+      || turn.stopRequested || !turn.resolveTerminal)) {
+      if (turn.resolveTerminal) {
+        turn.terminalKind = 'aborted';
+        await completeTurnCallbackAfterAck(turn);
+      }
+      return { kind: 'rejected', reason: 'aborted' };
+    }
+    const attempt = dispatchQueuedAttempt(state, userId, item, onEnqueued);
+    if (!groupParent) return attempt;
+    try {
+      return await attempt;
+    } catch (err) {
+      if (!state.queue.includes(turn)) settleTurnTerminal(turn);
+      throw err;
+    }
+  }
+
+  async function dispatchQueuedAttempt(
+    state: SessionState,
+    userId: string,
+    item: QueuedSend,
+    onEnqueued?: () => void,
+  ): ReturnType<typeof dispatchQueuedSend> {
     userId = item.turn.userId;
     const rowId = item.rowId;
     item.turn.presenter.activity.startedAt = Date.now();
@@ -2176,34 +2201,6 @@ export function createTurnRunner(
     let failureSource = 'session.prepare';
 
     let releaseAgentSwitchLock = (): void => {};
-    const retryAfterSwitch = async () => {
-      const { turn, groupParent } = item;
-      turn.overloadRetryCount += 1;
-      turn.sameSourceOverloadRetryCount = 0;
-      releaseTurnInteractionRoute(turn, 'overload_retry');
-      turn.releaseHeadlessSetupTurn?.();
-      turn.releaseHeadlessSetupTurn = null;
-      const dequeue = () => {
-        const index = state.queue.indexOf(turn);
-        if (index >= 0) state.queue.splice(index, 1);
-      };
-      const cancelled = () => groupParent && (groupParent.memberDispatch !== item || groupParent.disposalIntent
-        || turn.stopRequested || !turn.resolveTerminal);
-      if (!groupParent) dequeue();
-      try {
-        if (!cancelled()) await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
-      } finally {
-        if (groupParent) dequeue();
-      }
-      if (cancelled()) {
-        if (turn.resolveTerminal) {
-          turn.terminalKind = 'aborted';
-          await completeTurnCallbackAfterAck(turn);
-        }
-        return { kind: 'rejected' as const, reason: 'aborted' };
-      }
-      return dispatchQueuedSend(state, userId, item);
-    };
     const switchBeforeDispatch = async (decision: {
       cause: ModelGroupSwitchCause;
       accountUnavailable: boolean;
@@ -2254,9 +2251,17 @@ export function createTurnRunner(
       ) {
         return false;
       }
+      item.turn.overloadRetryCount += 1;
+      item.turn.sameSourceOverloadRetryCount = 0;
+      releaseTurnInteractionRoute(item.turn, 'overload_retry');
+      item.turn.releaseHeadlessSetupTurn?.();
+      item.turn.releaseHeadlessSetupTurn = null;
       updateStartupSourceSwitchNotice(item.turn, formatChannelSourceSwitchNotice(
         decision.turnPolicyUnsupported ? undefined : fallbackResult.sourceSwitch, decision.cause,
       ));
+      const idx = state.queue.indexOf(item.turn);
+      if (idx >= 0) state.queue.splice(idx, 1);
+      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
       return true;
     };
     const permissionWait = new AbortController();
@@ -2753,7 +2758,7 @@ export function createTurnRunner(
           ...(rejected?.upstreamStatus !== undefined ? { errorStatus: rejected.upstreamStatus } : {}),
         };
         if (await tryStartupFallback(startupErrorData, outcome.reason)) {
-          return await retryAfterSwitch();
+          return await dispatchQueuedSend(state, userId, item);
         }
         if (item.claim && !acceptedAt) item.checkNew?.();
         item.queuedFor = undefined;
@@ -2821,7 +2826,7 @@ export function createTurnRunner(
           && await switchBeforeDispatch({
             cause: 'unavailable', accountUnavailable: false, allowBotFallback: false, turnPolicyUnsupported: true,
           })) {
-          return await retryAfterSwitch();
+          return await dispatchQueuedSend(state, userId, item);
         }
         await handleSendPreDispatchFailure(state, userId, {
           turn: item.turn,
@@ -2925,7 +2930,15 @@ export function createTurnRunner(
             !item.turn.stopRequested &&
             !state.disposalIntent
           ) {
-            return await retryAfterSwitch();
+            item.turn.overloadRetryCount += 1;
+            item.turn.sameSourceOverloadRetryCount = 0;
+            releaseTurnInteractionRoute(item.turn, 'overload_retry');
+            item.turn.releaseHeadlessSetupTurn?.();
+            item.turn.releaseHeadlessSetupTurn = null;
+            const idx = state.queue.indexOf(item.turn);
+            if (idx >= 0) state.queue.splice(idx, 1);
+            await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+            return await dispatchQueuedSend(state, userId, item);
           }
         }
         const decision = deps.tryModelGroupOverloadFallback
@@ -2946,7 +2959,7 @@ export function createTurnRunner(
             showRecoveryNotice(item.turn, formatChannelRecoveryNotice(decision, err));
           }
           if (await switchBeforeDispatch(decision)) {
-            return await retryAfterSwitch();
+            return await dispatchQueuedSend(state, userId, item);
           }
         }
       }
@@ -3470,7 +3483,6 @@ export function createTurnRunner(
       const msg = err instanceof Error ? err.message : String(err);
       if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
-      if (next.groupParent && !state.queue.includes(next.turn)) settleTurnTerminal(next.turn);
     });
   }
 
@@ -3594,25 +3606,24 @@ export function createTurnRunner(
     }
   }
 
+  function attachTurnMedia(turn: TurnState, handle: StreamingTextHandle): void {
+    if (output.kind !== 'rich-card') return;
+    for (const absPath of turn.mediaAbsPaths) {
+      if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
+    }
+  }
+
   async function finalizeTurnStream(
     turn: TurnState,
     finalView: string,
     options?: StreamingFinalizeOptions,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const handle = turn.streamingHandle;
-    if (!handle) return false;
+    if (!handle) return;
     try {
-      if (output.kind === 'rich-card') {
-        for (const absPath of turn.mediaAbsPaths) {
-          if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
-        }
-      }
-      if (turn.overloadRetryItem?.groupParent && handle.finalizeDelivered) {
-        return await handle.finalizeDelivered(finalView, options);
-      }
+      attachTurnMedia(turn, handle);
       if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
-      return false;
     } catch (err) {
       if (output.kind === 'chunked-text') {
         turn.terminalKind = 'error';
@@ -3621,7 +3632,6 @@ export function createTurnRunner(
       log.warn(
         `streamingHandle.finalize failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
       );
-      return false;
     }
   }
 
@@ -5122,7 +5132,9 @@ export function createTurnRunner(
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
-          if (
+          if (failure.turn.groupTrigger && !failure.turn.streamingHandle) {
+            await sendTextClaimingOpener(userId, message, failure.turn);
+          } else if (
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
@@ -5134,7 +5146,7 @@ export function createTurnRunner(
               errorCode: failure.reason,
             });
           } else {
-            await sendTextClaimingOpener(userId, message, failure.turn);
+            await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
         const fixAgentKind = state.makerSession.agentKind;
@@ -6222,11 +6234,19 @@ export function createTurnRunner(
           !aborted && output.kind === 'rich-card' && (finalView.trim() || turn.presenter.activity.plan.length > 0)
             ? buildActivityRecord(turn.presenter.activity, Date.now())
             : null;
-        delivered = await finalizeTurnStream(
-          turn,
-          finalView.trim() ? finalView : '',
-          process ? { process } : undefined,
-        );
+        const text = finalView.trim() ? finalView : '';
+        const options = process ? { process } : undefined;
+        const handle = turn.streamingHandle;
+        if (turn.overloadRetryItem?.groupParent && handle.finalizeDelivered) {
+          try {
+            attachTurnMedia(turn, handle);
+            delivered = await handle.finalizeDelivered(text, options);
+          } catch (err) {
+            log.warn('Feishu member reply delivery failed', normalizeSendError(err).error);
+          }
+        } else {
+          await finalizeTurnStream(turn, text, options);
+        }
       }
     } else if (!finalView.trim() && turn.mediaAbsPaths.length === 0 && !abortedPlan) {
       try {
@@ -7043,7 +7063,14 @@ export function createTurnRunner(
       return { pending, droppedQueued: 0 };
     }
     const index = member.sendQueue.indexOf(dispatch);
-    if (index < 0) return;
+    if (index < 0) {
+      if (turn.done || !turn.resolveTerminal || turn.overloadRetryItem !== dispatch) return;
+      turn.stopRequested = true;
+      turn.terminalKind = 'aborted';
+      turn.permissionWait?.abort();
+      const pending = action === 'dispose' ? disposeOneSession(rowId, member.makerSession) : undefined;
+      return { pending, droppedQueued: 0 };
+    }
     dropPendingSends(member.sendQueue.splice(index, 1));
     return { droppedQueued: 1 };
   }
