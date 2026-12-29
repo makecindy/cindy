@@ -9,6 +9,32 @@ import {
 } from './lightboxMediaActions';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
 
+const WINDOWS_ZONE_IDENTIFIER_SUFFIX = ':Zone.Identifier';
+const MAX_ZONE_IDENTIFIER_BYTES = 64 * 1024;
+
+async function readWindowsZoneIdentifier(
+  absPath: string,
+  expectedStat: { dev: bigint; ino: bigint },
+): Promise<Buffer | null> {
+  if (process.platform !== 'win32') return null;
+  const currentStat = await fs.promises.stat(absPath, { bigint: true }).catch(() => null);
+  if (
+    !currentStat ||
+    expectedStat.ino === 0n ||
+    currentStat.dev !== expectedStat.dev ||
+    currentStat.ino !== expectedStat.ino
+  ) {
+    return null;
+  }
+  const zoneBytes = await fs.promises
+    .readFile(`${absPath}${WINDOWS_ZONE_IDENTIFIER_SUFFIX}`)
+    .catch(() => null);
+  if (!zoneBytes || zoneBytes.byteLength === 0 || zoneBytes.byteLength > MAX_ZONE_IDENTIFIER_BYTES) {
+    return null;
+  }
+  return zoneBytes;
+}
+
 export async function openNoFollowLocalSaveSource(absPath: string): Promise<LightboxOpenedLocalSource> {
   const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
   const handle = await fs.promises.open(absPath, fs.constants.O_RDONLY | noFollow);
@@ -16,6 +42,7 @@ export async function openNoFollowLocalSaveSource(absPath: string): Promise<Ligh
     readStat: () => handle.stat({ bigint: true }),
     copyTo: async (targetPath) => {
       const sourceStat = await handle.stat({ bigint: true });
+      const zoneBytes = await readWindowsZoneIdentifier(absPath, sourceStat);
       const createMode = Number(sourceStat.mode & 0o666n) | 0o600;
       const targetHandle = await fs.promises.open(
         targetPath,
@@ -42,6 +69,11 @@ export async function openNoFollowLocalSaveSource(absPath: string): Promise<Ligh
         if (!streamOwnsTarget) {
           await targetHandle.close().catch(() => undefined);
         }
+      }
+      if (zoneBytes) {
+        await fs.promises
+          .writeFile(`${targetPath}${WINDOWS_ZONE_IDENTIFIER_SUFFIX}`, zoneBytes)
+          .catch(() => undefined);
       }
     },
     close: () => handle.close(),

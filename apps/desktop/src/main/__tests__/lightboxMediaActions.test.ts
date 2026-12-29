@@ -423,6 +423,8 @@ describe('saveAs', () => {
       if (process.platform !== 'win32') {
         await fs.chmod(src, 0o600);
         await fs.chmod(existingDst, 0o644);
+      } else {
+        await fs.writeFile(`${src}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n');
       }
 
       const opened = await openNoFollowLocalSaveSource(src);
@@ -440,6 +442,9 @@ describe('saveAs', () => {
         const existingStat = await fs.stat(existingDst, { bigint: true });
         expect(Number(freshStat.mode & 0o777n)).toBe(0o600);
         expect(Number(existingStat.mode & 0o777n)).toBe(0o600);
+      } else {
+        expect(await fs.readFile(`${freshDst}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n');
+        expect(await fs.readFile(`${existingDst}:Zone.Identifier`, 'utf8')).toBe('[ZoneTransfer]\r\nZoneId=3\r\n');
       }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
