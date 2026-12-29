@@ -33,6 +33,7 @@ import {
   pickSessionRuntimeFallback,
   recordFailedSessionRuntimeFallbackCandidate,
   sessionRuntimeFallbackFailures,
+  sessionRuntimeInheritedRouteExclusions,
   sessionRuntimeControlOwnerEpochMatches,
   type FallbackRouteProfile,
   type SessionRuntimeProfile,
@@ -107,7 +108,7 @@ export interface SessionRuntimeFallbackPorts<RuntimeSession extends { agentKind:
     sessionId: string,
     current: FallbackRouteProfile,
     visited: readonly string[],
-    recovery: Omit<ModelGroupRecovery, 'locationUnavailable'> & Pick<ModelGroupRecoveryRequest, 'unavailableDeviceId' | 'diagnostics'>,
+    recovery: Omit<ModelGroupRecovery, 'locationUnavailable'> & Pick<ModelGroupRecoveryRequest, 'unavailableDeviceId' | 'diagnostics' | 'inheritedRouteExclusions'>,
     generation: number,
   ): Promise<{
     candidate: FallbackRouteProfile | null;
@@ -235,7 +236,10 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               },
             } : {}),
             ...(unavailableDeviceId ? { unavailableDeviceId } : {}),
-            ...(!recovery.manual ? { coolingRoutes: control.coolingRoutes } : {}),
+            ...(!recovery.manual ? {
+              coolingRoutes: control.coolingRoutes,
+              inheritedRouteExclusions: sessionRuntimeInheritedRouteExclusions(sessionId),
+            } : {}),
             ...(botFallback.isBot && botFallback.candidate !== null
               ? { discardUnavailableOnNull: true as const }
               : {}),
