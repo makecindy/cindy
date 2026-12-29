@@ -42,7 +42,7 @@ async function fixture(context: TestContext) {
 
   const calls: string[] = [];
   const statusTimes: number[] = [];
-  const state = { generation: 0, pending: false, drain: async () => {} };
+  const state = { generation: 0, pending: false, prepare: async () => {}, drain: async () => {} };
   const live = { isTurnRunning: () => true, getTurnGeneration: () => 1,
     onStatusChange: () => () => {}, onEvent: () => () => {} };
   const maker = { getSession: (id: string) => id === 'task' ? live : undefined } as unknown as Maker;
@@ -52,6 +52,7 @@ async function fixture(context: TestContext) {
     isOneShotRouteDisabled: async () => false,
     oneShot: { agentSupportsOneShot: () => false,
       async requestUtilityText(_maker: unknown, prompt: string, opts: UtilityTextRequestOptions) {
+        await state.prepare();
         if (opts.beforeDispatch && !(await opts.beforeDispatch({ providerId: 'test', model: 'test', agentKind: 'codex' }))) {
           return { ok: false, attempts: [] };
         }
@@ -212,3 +213,21 @@ test('scheduledModelBaseline projected agentKind passes both prediction gates an
   assert.deepEqual((await invoke('predict-prompt', staleRawDbRequest)).body.result, { prompt: null });
   assert.equal(calls.length, 1);
 });
+
+for (const cleared of [false, true]) {
+  test(`prediction rechecks a write before dispatch (cleared=${cleared})`, async t => {
+    const { invoke, calls, state, opened } = await fixture(t);
+    const request = { sessionId: 'task', agentKind: 'claude-code', turnGen: 1, completionRevision: 50 };
+    state.prepare = async () => {
+      await opened.drizzle.update(sessions).set({ updatedAt: 51, ...(cleared ? { clearedAt: 51 } : {}) })
+        .where(eq(sessions.id, 'task'));
+    };
+    const first = await invoke('predict-prompt', request);
+    assert.deepEqual(first.body.result, cleared ? { prompt: null } : { prompt: null, retryable: true });
+    assert.equal(calls.length, 0);
+    if (!cleared) {
+      assert.deepEqual((await invoke('predict-prompt', request)).body.result, { prompt: 'Inspect ledger' });
+      assert.equal(calls.length, 1);
+    }
+  });
+}

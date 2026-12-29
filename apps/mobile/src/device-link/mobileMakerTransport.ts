@@ -3,6 +3,7 @@ import type { MobileNavIndexPageOptions } from '../session/mobileNavIndex';
 import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
+import { hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import {
   tryMobilePeerFile,
@@ -559,6 +560,7 @@ export interface MobileMakerTransport {
     clientId: string,
     opts?: MessageAroundOptions,
   ): Promise<RemoteMessage[]>;
+  dismissRestoredQuestions(sessionId: string, batch: string): Promise<boolean>;
   send(
     sessionId: string,
     message: string | { type: "user"; content: unknown },
@@ -795,13 +797,13 @@ export interface MobileMakerTransport {
     enqueue(
       sessionId: string,
       item: QueuedRemoteMessage,
-      opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+      opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; restoredQuestion?: boolean },
     ): Promise<InputProjection>;
     compact(sessionId: string): Promise<InputProjection>;
     steer(
       sessionId: string,
       item: QueuedRemoteMessage,
-      opts?: { removeFromQueue?: boolean; touchUserSend?: boolean },
+      opts?: { removeFromQueue?: boolean; touchUserSend?: boolean; restoredQuestion?: boolean },
     ): Promise<boolean>;
     stop(
       sessionId: string,
@@ -980,6 +982,11 @@ export type SessionMetaPatch = Partial<
 const MOBILE_NAV_INDEX_CHANNEL = "local-db:messages:nav-index";
 const UNREACHABLE_RETRY_WINDOW_MS = 4000;
 export const MOBILE_MAKER_CHANNELS = MOBILE_REMOTE_INVOKE_CHANNELS;
+function isStaleMaxBytesError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /超出取件大小上限|REMOTE_FILE_TOO_LARGE|FILE_TOO_LARGE/i.test(message);
+}
+
 const fileReferences = new Map<string, string>();
 let fileReferencesOwner = '';
 
@@ -1136,13 +1143,24 @@ export function createMobileMakerTransport({
         },
       ], mediaStart ? opts?.signal : undefined, inlineOriginal);
     };
+    if (opts?.metadataOnly) return fetch(true, true, false, true);
+    if (opts?.thumbnail && hasVideoCover(url)) {
+      return fetch(true, true).then(cover => {
+        if (!cover.inlineBase64 || !cover.mimeType.startsWith('image/')) throw new Error('VIDEO_COVER_UNAVAILABLE');
+        return cover;
+      });
+    }
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
       if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
       return { ...result, cacheDownload: async (downloadUrl, onProgress) => {
         const active = () => fileIsCurrent() && !opts?.signal?.aborted;
         if (!active()) throw new Error('FILE_PEER_CANCELLED');
         const cache = await getFileCache().catch(() => null);
-        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal, onProgress).catch(() => null);
+        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal, onProgress)
+          .catch((error: unknown) => {
+            if (error instanceof Error && error.message === 'DOWNLOAD_INTERRUPTED') throw error;
+            return null;
+          });
         if (!active()) {
           const uri = local && peerMediaUri(local);
           if (uri) releasePeerMedia(uri);
@@ -1319,7 +1337,11 @@ export function createMobileMakerTransport({
                     url,
                     opts?.signal,
                     trace || undefined,
-                    opts?.skipCache ? { ...metadata, skipCache: true } : metadata,
+                    opts?.skipCache || opts?.yieldsToReads ? {
+                      ...metadata,
+                      ...(opts.skipCache ? { skipCache: true } : {}),
+                      ...(opts.yieldsToReads ? { yieldsToReads: true } : {}),
+                    } : metadata,
                     opts?.onProgress,
                     peerPreview,
                     videoCompat,
@@ -1473,6 +1495,8 @@ export function createMobileMakerTransport({
       call("local-db:messages:around", [sessionId, messageId, opts]),
     aroundMessagesByClientId: (sessionId, clientId, opts) =>
       call("local-db:messages:around-client-id", [sessionId, clientId, opts]),
+    dismissRestoredQuestions: (sessionId, batch) =>
+      call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch]),
     send: async (sessionId, message, createOpts, sendOpts) => {
       const delivery = pendingGhostCardFormDelivery(JSON.stringify([deviceId, sessionId]));
       if (delivery && !await delivery) throw new Error((await import('@/i18n')).i18n.t('plugins.formSyncFailed'));
@@ -1917,18 +1941,37 @@ export function createMobileMakerTransport({
           ...(options?.stream === true ? { reusable: true } : {}),
           ...(options?.skipCache ? { skipCache: true } : {}),
         };
-        if (knownUrl && !isSharedTaskPeer(deviceId))
-          return fetchMedia(knownUrl, fetchOptions, fallback, options?.stream ?? false);
-        const caps = await retryOp<{ fileRead?: boolean }>({
-          op: "caps",
-          workdir,
-        });
-        assertFileReadActive(signal);
-        if (!caps.fileRead && !isSharedTaskPeer(deviceId)) {
-          mobileDebugLog("debug", "files", "file export without direct read", {
-            reason: "host-lacks-file-read",
+        let staleReferenceError: unknown;
+        if (knownUrl && !isSharedTaskPeer(deviceId)) {
+          try {
+            return await fetchMedia(knownUrl, fetchOptions, fallback, options?.stream ?? false);
+          } catch (error) {
+            if (
+              !signal?.aborted &&
+              /[?&]maxBytes=/.test(knownUrl) &&
+              isStaleMaxBytesError(error)
+            ) {
+              staleReferenceError = error;
+              if (fileReferences.get(referenceKey) === knownUrl) {
+                fileReferences.delete(referenceKey);
+              }
+            } else {
+              throw error;
+            }
+          }
+        }
+        if (!staleReferenceError) {
+          const caps = await retryOp<{ fileRead?: boolean }>({
+            op: "caps",
+            workdir,
           });
-          return fallback();
+          assertFileReadActive(signal);
+          if (!caps.fileRead && !isSharedTaskPeer(deviceId)) {
+            mobileDebugLog("debug", "files", "file export without direct read", {
+              reason: "host-lacks-file-read",
+            });
+            return fallback();
+          }
         }
         const reference = await retryOp<{
           ok: boolean;
@@ -1938,6 +1981,15 @@ export function createMobileMakerTransport({
         assertFileReadActive(signal);
         if (!reference.ok)
           throw new Error(reference.message ?? "FILE_READ_FAILED");
+        if (staleReferenceError && reference.url === knownUrl) {
+          throw staleReferenceError;
+        }
+        if (staleReferenceError && knownUrl) {
+          const staleCacheUrl = videoCompat ? `${knownUrl}\u0000videoCompat=${videoCompat}` : knownUrl;
+          void getFileCache()
+            .then((cache) => cache?.invalidate(deviceId, staleCacheUrl))
+            .catch(() => undefined);
+        }
         if (fileIsCurrent()) {
           fileReferences.delete(referenceKey);
           fileReferences.set(referenceKey, reference.url);

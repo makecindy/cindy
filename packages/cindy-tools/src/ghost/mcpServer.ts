@@ -66,7 +66,7 @@ const D_GHOST_INFO = [
   "按 ghost_id 精准查询单个当前可用插件的完整详情,包括工具说明/参数 schema、setup 与召回线索。花名册命中即满足已知目标条件。",
   "已经从花名册、用户点名或上文知道目标插件、但没有现成工具清单时直接用本工具;完全没有目标线索时才用 ghost_list。",
   "若用户消息的[插件指令]已附带目标插件工具清单,可直接 ghost_call 免查。",
-  "返回单条完整形态:id、namespace(null=root，local=本地，其它字符串=企业 orgSlug)、name、command、recall、setup、tools 与可选 manual 轻量索引。示例:ghost_info({ghost_id:\"helper\", namespace:\"acme\"})；省略 namespace 时，同名 public/local 选可用的较新版本，同版本选 public；其它多实例须明确身份。拿到目标工具后用 ghost_call,需要长文时用 ghost_manual。",
+  "返回单条完整形态:id、version(当前版本)、pendingUpdate(已下载、待插件空闲后生效时返回新版版本号和原因)、namespace(null=root，local=本地，其它字符串=企业 orgSlug)、name、command、recall、setup、tools 与可选 manual 轻量索引。示例:ghost_info({ghost_id:\"helper\", namespace:\"acme\"})；省略 namespace 时，同名 public/local 选可用的较新版本，同版本选 public；其它多实例须明确身份。拿到目标工具后用 ghost_call,需要长文时用 ghost_manual。",
   "tools 可能为空:Manual-only 插件仍返回完整详情与 manual 索引,通过 ghost_manual 读取;这不授予任何 ghost_call 工具能力。",
   "查询实时反映安装、启用、账号与当前工作目录状态,不要缓存或依赖会话早前的结果。",
   "GHOST_NAMESPACE_MISMATCH 表示插件已安装但 namespace 不匹配；按返回身份核对并修正参数，保留 JSON 类型，不能据此判断插件已卸载或自动改选其他实例。",
@@ -711,6 +711,7 @@ const MEDIA_CAPABILITIES = new Set<CindyMediaCapability>([
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "video.draft_to_video",
   "audio.generate",
 ]);
 
@@ -1602,6 +1603,7 @@ const MEDIA_INPUT_SCHEMA = z.object({
       "image.edit",
       "video.generate",
       "video.image_to_video",
+      "video.draft_to_video",
       "audio.generate",
     ])
     .optional()
@@ -1978,7 +1980,7 @@ export function createCindyGhostsMcpServer(
   registerGhostTool(
     "deliver_files",
     {
-      description: "交付文件到当前 Cindy 对话，手机可预览或保存。只是给用户看的图片用 media 的 import_image 放进正文。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
+      description: "在当前 Cindy 对话生成文件卡片。直接引用原件，不限文件大小，无需压缩。手机可预览支持的格式或保存。只是给用户看的图片用 media 的 import_image 放进正文。传任务相对或绝对路径。外部 IM 用对应渠道工具。",
       inputSchema: { files: z.array(z.object({
         path: z.string().min(1).max(32768),
         title: z.string().max(160).optional(),

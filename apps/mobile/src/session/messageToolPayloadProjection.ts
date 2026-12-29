@@ -98,6 +98,32 @@ export function projectLargeSettledToolInputs(
   });
 }
 
+export function appendWithSettledToolInputs(
+  base: readonly RemoteMessage[],
+  message: RemoteMessage,
+): { messages: RemoteMessage[]; projected: boolean } {
+  const counterpartRole = message.role === 'tool_use' ? 'tool_result'
+    : message.role === 'tool_result' ? 'tool_use' : null;
+  const toolUseId = counterpartRole ? readToolUseId(message) : null;
+  const messages = [...base, message];
+  if (!toolUseId) return { messages, projected: false };
+  const pairIndexes: number[] = [];
+  for (let index = 0; index < base.length; index += 1) {
+    const row = base[index]!;
+    if (row.role === counterpartRole && readToolUseId(row) === toolUseId) pairIndexes.push(index);
+  }
+  if (pairIndexes.length === 0) return { messages, projected: false };
+  pairIndexes.push(base.length);
+  const pair = projectLargeSettledToolInputs(pairIndexes.map((index) => messages[index]!));
+  let projected = false;
+  pairIndexes.forEach((index, position) => {
+    if (messages[index] === pair[position]) return;
+    messages[index] = pair[position]!;
+    projected = true;
+  });
+  return { messages, projected };
+}
+
 export function buildMobileToolInputDetail(
   messages: readonly RemoteMessage[],
   ref: MobileToolInputProjection,

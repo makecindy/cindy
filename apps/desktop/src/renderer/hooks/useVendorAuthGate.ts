@@ -47,6 +47,11 @@ const SHARE_UNAVAILABLE_ERROR_CODES = new Set([
   'DEVICE_LINK_DEVICE_UNRESPONSIVE',
 ]);
 
+const REMOTE_NOT_REACHED_ERROR_CODES = new Set<string | undefined>([
+  'DEVICE_LINK_DEVICE_OFFLINE',
+  'DEVICE_LINK_NOT_CONNECTED',
+]);
+
 const LOCAL_SHARE_DIRECTORY_FAILURES = new Set([
   'provider sharing is not ready',
   'shared provider service is unavailable',
@@ -391,8 +396,8 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         if (options?.allowRemoteRestartWait && vendor === 'codex' && !catalogRoute &&
           !selectedShare && !isSharedTaskPeer(deviceId) &&
           providersRes.status === 'rejected' &&
-          extractIpcError(providersRes.reason)?.code === 'DEVICE_LINK_DEVICE_OFFLINE' &&
-          (statusErrorCode === 'DEVICE_LINK_DEVICE_OFFLINE' ||
+          REMOTE_NOT_REACHED_ERROR_CODES.has(extractIpcError(providersRes.reason)?.code) &&
+          (REMOTE_NOT_REACHED_ERROR_CODES.has(statusErrorCode) ||
             (status?.binaryReady === true && status.authReady === true && !statusStale))) {
           return { proceed: true };
         }

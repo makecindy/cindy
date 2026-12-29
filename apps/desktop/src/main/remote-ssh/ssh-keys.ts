@@ -50,10 +50,17 @@ export async function listLocalSshKeys(options?: { directory?: string; check(): 
   const dir = options?.directory ?? SSH_DIR_DEFAULT;
   options?.check();
   if (!fsSync.lstatSync(dir, { bigint: true, throwIfNoEntry: false })) return [];
-  const original = captureKeyDirectory(dir);
+  let original: ReturnType<typeof captureKeyDirectory>;
+  let names: string[];
+  try {
+    original = captureKeyDirectory(dir);
+    names = await fs.readdir(original.physical);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
   const current = () => { options?.check(); original(); };
   const checkScan = () => { options?.check(); original.checkEntries(); };
-  const names = await fs.readdir(original.physical);
   checkScan();
 
   const selections: SshKeySelection[] = [];
