@@ -26,6 +26,7 @@ import type { GhostGrantConfirmDecision, GhostGrantConfirmPayload } from './ghos
 import { installedGhostMutationTargetToken } from '../../shared/pluginIdentity.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import type { PickedDirectory } from './pickGrantsStore.js';
+import { isSameOrInside } from '../git-snapshot/pathContainment.js';
 
 export interface FsSessionSnapshot {
   workingDir: string | null;
@@ -275,10 +276,17 @@ function foldCase(p: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
-function isInsideDir(base: string, target: string): boolean {
-  const b = foldCase(path.resolve(base));
-  const t = foldCase(path.resolve(target));
-  return t === b || t.startsWith(b + path.sep);
+export function isInsideDir(
+  base: string,
+  target: string,
+  pathOps: Pick<typeof path, 'resolve' | 'parse' | 'sep'> = path,
+): boolean {
+  if (!base || !target) return false;
+  const fold = (value: string) =>
+    pathOps === path.win32 || (pathOps === path && process.platform === 'win32')
+      ? value.toLowerCase()
+      : value;
+  return isSameOrInside(fold(pathOps.resolve(base)), fold(pathOps.resolve(target)), pathOps);
 }
 
 async function deepestExistingAncestorInside(realBase: string, target: string): Promise<boolean> {

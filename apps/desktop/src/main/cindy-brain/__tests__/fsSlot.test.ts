@@ -13,6 +13,7 @@ import {
   GHOST_FS_WATCH_IGNORE_PATTERNS,
   GhostFsSlot,
   GhostFsWatchRingBuffer,
+  isInsideDir,
   validateFsRelPath,
   validateUserDirRelPath,
   workdirWriteVerdict,
@@ -1787,5 +1788,58 @@ describe('GhostFsSlot', () => {
     ).toMatchObject({ ok: false });
 
     lifetime.abort();
+  });
+
+  it('allows workdir list, read, and write when session workingDir is the filesystem root while still rejecting symlink escapes', async () => {
+    const realWorkdir = await fs.promises.realpath(workdir);
+    const fsRoot = path.parse(realWorkdir).root;
+    const relWorkdir = path.relative(fsRoot, realWorkdir).split(path.sep).join('/');
+    await fs.promises.writeFile(path.join(realWorkdir, 'seed.txt'), 'from-root', 'utf8');
+
+    const { slot } = makeHarness(dataRoot, {
+      session: { workingDir: fsRoot, permissionMode: 'acceptEdits', planModeEnabled: false, remoteHostId: null },
+    });
+
+    const listed = await slot.handleFsRequest(GHOST_ID, {
+      root: 'workdir', op: 'list', callId: 'call-1', path: relWorkdir,
+    });
+    expect(listed).toMatchObject({ ok: true, op: 'list' });
+
+    const read = await slot.handleFsRequest(GHOST_ID, {
+      root: 'workdir', op: 'read', callId: 'call-1', path: `${relWorkdir}/seed.txt`,
+    });
+    expect(read).toMatchObject({ ok: true, op: 'read', content: 'from-root' });
+
+    const written = await slot.handleFsRequest(GHOST_ID, {
+      root: 'workdir', op: 'write', callId: 'call-1', path: `${relWorkdir}/out.txt`, content: 'written-at-root',
+    });
+    expect(written).toMatchObject({ ok: true, op: 'write' });
+    expect(await fs.promises.readFile(path.join(realWorkdir, 'out.txt'), 'utf8')).toBe('written-at-root');
+
+    const outside = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'ghost_outside_')));
+    try {
+      await fs.promises.symlink(outside, path.join(realWorkdir, 'escape'), 'junction');
+      const { slot: scopedSlot } = makeHarness(dataRoot, {
+        session: { workingDir: realWorkdir, permissionMode: 'acceptEdits', planModeEnabled: false, remoteHostId: null },
+      });
+      const escapedWrite = await scopedSlot.handleFsRequest(GHOST_ID, {
+        root: 'workdir', op: 'write', callId: 'call-1', path: 'escape/pwn.txt', content: 'nope',
+      });
+      expect(escapedWrite).toMatchObject({ ok: false, message: 'path 越界' });
+      expect(fs.existsSync(path.join(outside, 'pwn.txt'))).toBe(false);
+    } finally {
+      await fs.promises.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('evaluates isInsideDir for posix root and win32 drive roots with case folding', () => {
+    expect(isInsideDir('/', '/dir/file.txt', path.posix)).toBe(true);
+    expect(isInsideDir('/', '/', path.posix)).toBe(true);
+    expect(isInsideDir('/a', '/ab/file.txt', path.posix)).toBe(false);
+    expect(isInsideDir('C:\\', 'C:\\dir\\file.txt', path.win32)).toBe(true);
+    expect(isInsideDir('C:\\', 'C:\\', path.win32)).toBe(true);
+    expect(isInsideDir('C:\\Work', 'c:\\work\\sub\\file.txt', path.win32)).toBe(true);
+    expect(isInsideDir('C:\\', 'D:\\file.txt', path.win32)).toBe(false);
+    expect(isInsideDir('C:\\a', 'C:\\ab\\file.txt', path.win32)).toBe(false);
   });
 });
