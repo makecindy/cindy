@@ -8,7 +8,7 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import type { BotDmThreadIndexRow } from './BotDmThreadIndexPanel';
-import { followDmTopicTitles } from './dmTopicTitle';
+import { applyReadDmTopicTitles, followDmTopicTitles } from './dmTopicTitle';
 
 export interface RemoteBotDmThreadProjection {
   id: string;
@@ -184,7 +184,9 @@ export function useRemoteBotDmTopicIndex(
         const result = await readRemoteBotDmTopicIndex(deviceId, botId, rootSessionId, knownIds, isCurrent);
         if (result && isCurrent()) {
           listedIds.current = result.topicIds;
-          setIndex({ status: 'ready', rows: result.rows.map(row => ({ ...row, title: renamedWhileReading.get(row.sessionId) ?? row.title })) });
+          const rows = result.rows.map(row => ({ ...row, title: renamedWhileReading.get(row.sessionId) ?? row.title }));
+          applyReadDmTopicTitles(rows, deviceId);
+          setIndex({ status: 'ready', rows });
           if ([...changedWhileReading].some(id => result.topicIds.has(id))) pending = 'all';
         }
       } catch {

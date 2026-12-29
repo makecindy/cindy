@@ -721,7 +721,7 @@ describe('remote companion topic list', () => {
     expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
   });
 
-  it('reads the details of a long list in batches', async () => {
+  it('reads the details of a long list in batches and opens its first topic under the name it just read', async () => {
     const ids = Array.from({ length: 70 }, (_, index) => `topic-${index}`);
     setTopics(...ids.map(id => projection(id)));
     sessions = Object.fromEntries(ids.map(id => [id, topicRow(id, { title: id })]));
@@ -730,6 +730,18 @@ describe('remote companion topic list', () => {
     await screen.findByText('topic-69');
     expect(topicTitles()).toHaveLength(70);
     expect(invokeCalls('local-db:sessions:get-many', 'home').map(call => (call[2][0] as string[]).length)).toEqual([32, 32, 6]);
+    const invoke = h.invoke.getMockImplementation()!;
+    const topicReads = () => invokeCalls('local-db:sessions:get', 'home').filter(call => call[2][0] === 'topic-0');
+    h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) => {
+      if (channel !== 'local-db:sessions:get' || args[0] !== 'topic-0') return invoke(device, channel, args);
+      if (topicReads().length > 1) throw new Error('[DEVICE_LINK_TIMEOUT] slow');
+      return sessions['topic-0'];
+    });
+    fireEvent.click(screen.getByText('topic-0'));
+    await waitFor(() => expect(document.querySelector('[data-thread-session="topic-0"]')).not.toBeNull(), { timeout: 5000 });
+    await act(async () => {});
+    expect(document.querySelector('aside h2')?.textContent).toBe('topic-0');
+    expect(topicReads()).toHaveLength(1);
   });
 
   it.each(['profile', 'details'])('shows loading, then a retry when the %s cannot be read, then the topics', async (failing) => {
@@ -781,9 +793,9 @@ describe('remote companion topic list', () => {
       expect(reads()).toEqual(before);
       const details = readSessions;
       readSessions = () => { throw new Error('[DEVICE_LINK_TIMEOUT] slow'); };
-      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'Renamed topic' } });
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } });
       await settle();
-      expect(topicTitles()).toEqual(['Newer topic', 'Renamed topic']);
+      expect(topicTitles()).toEqual(['Newer topic', 'x']);
       readSessions = details;
       sessions.newer = topicRow('newer', { status: 'archived' });
       await push('local-db:sessions:patched', { sessionId: 'newer', patch: { status: 'archived' } });
@@ -865,6 +877,10 @@ describe('remote companion topic list', () => {
       await settle();
       expect(reads()).toEqual(before);
       expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+      await push('local-db:sessions:patched', { sessionId: 'older', patch: { title: 'x' } });
+      await settle();
+      expect(reads()).toEqual(before);
+      expect(topicTitles()).toEqual(['Newer topic', 'x']);
       await showWindow('visible');
       act(() => { window.dispatchEvent(new Event('focus')); });
       await settle();

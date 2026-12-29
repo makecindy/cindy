@@ -68,7 +68,8 @@ function releaseEntries(released: readonly TopicTitleEntry[]): void {
     entries.delete(key);
     if (entry.title !== undefined) entries.set(key, entry);
   }
-  const idle = [...entries].filter(([, candidate]) => isIdle(candidate));
+  const idle = [...entries].filter(([, candidate]) => isIdle(candidate))
+    .sort(([, left], [, right]) => Number(left.justRead ?? false) - Number(right.justRead ?? false));
   for (const [idleKey] of idle.slice(0, -MAX_IDLE_TITLES)) entries.delete(idleKey);
 }
 
@@ -250,6 +251,13 @@ export function useDmTopicTitle(sessionId: string | null | undefined, deviceId?:
 
 export function useConfirmedDmTopicTitle(sessionId: string | null | undefined, deviceId?: string): string | undefined {
   return useTitle(getConfirmedDmTopicTitle, sessionId, deviceId);
+}
+
+export function applyReadDmTopicTitles(topics: readonly { sessionId: string; title: string }[], deviceId: string): void {
+  for (const topic of topics) {
+    const entry = entries.get(entryKey(topic.sessionId, deviceId));
+    if (entry && entry.title !== topic.title) applyTitle(entry, topic.title);
+  }
 }
 
 export function useListedDmTopics<T extends { sessionId: string; title: string }>(
