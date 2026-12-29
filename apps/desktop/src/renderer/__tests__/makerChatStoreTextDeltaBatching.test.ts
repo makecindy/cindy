@@ -3411,7 +3411,7 @@ describe('makerChatStore text delta batching', () => {
 
   it('does not count a reply stopped halfway as saved until the row of the home computer arrives', () => {
     const savedAt = () => latestSettledAssistantMs(makerChatStore.getSnapshot(SESSION_ID).messages
-      .map(message => ({ type: 'message' as const, key: message.clientId, message })), true);
+      .map(message => ({ type: 'message' as const, key: message.clientId, message })), 'saved');
     emitDbMessageCreated({ clientId: 'earlier', role: 'assistant', content: 'earlier', createdAt: '2026-06-15T00:00:00.000Z' });
     emitStatus({ status: 'Running', isRunning: true });
     emitTextDelta('half');

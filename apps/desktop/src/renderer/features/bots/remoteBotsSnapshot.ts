@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getRemoteResourcePeerEpoch } from '@/features/device-link/remoteResourceCollectionCooldown';
 import type { RemoteBot } from './remoteBotRoster';
 
 const EMPTY: readonly RemoteBot[] = [];
@@ -48,3 +49,15 @@ export function useRemoteBotValue<T extends string | number>(
 
 export const useRemoteTopicUnreadCount = (deviceId: string | null | undefined, botId: string) =>
   useRemoteBotValue(deviceId, botId, (bot) => bot.topicUnreadCount);
+
+export const topicReadSupport = new Map<string, { connection: number; botIds: ReadonlySet<string> }>();
+
+export function supportsTopicReads(deviceId: string, botId: string): boolean {
+  const support = topicReadSupport.get(deviceId);
+  return support?.connection === getRemoteResourcePeerEpoch(deviceId) && support.botIds.has(botId);
+}
+
+export function useRemoteTopicReadsSupported(deviceId: string | null | undefined, botId: string): boolean {
+  const read = () => !!deviceId && supportsTopicReads(deviceId, botId);
+  return useSyncExternalStore(subscribeRemoteBotsSnapshot, read, read);
+}

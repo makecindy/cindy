@@ -735,7 +735,7 @@ interface CCAgentSessionViewProps {
   botIdentity?: BotChatBinding;
   botInvitationStage?: string;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number, savedAt: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number) => void;
   draftKeyProp?: string;
   awaitingSessionCreation?: boolean;
   creationFailed?: boolean;
@@ -3588,6 +3588,10 @@ function CCAgentSessionContent({
     connectionNotice: showRemoteConnectionNotice,
     hasTaskHeader: ownsRoute && !!session && !botChatIdentity,
   });
+  const contentOutdated = !!remoteDeviceId && remoteSync.contentState === 'syncing';
+  const reportReadThrough = useCallback((at: number, savedAt: number, finishedAt: number) => {
+    onBotReadThrough?.(at, contentOutdated ? finishedAt : savedAt, finishedAt);
+  }, [contentOutdated, onBotReadThrough]);
   useEffect(() => {
     if (!sessionId || !remoteDeviceId || !historyLoaded || !viewVisible) return undefined;
     setRemoteReceiptDisplayReady(sessionId, true);
@@ -7465,7 +7469,7 @@ function CCAgentSessionContent({
     liveAssistantAvatar: botLiveAssistantAvatar,
     simplifiedBotConversation: Boolean(botChatIdentity),
     botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
-    onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
+    onBotReadThrough: viewVisible && onBotReadThrough ? reportReadThrough : undefined,
     messages: timelineMessages,
     activeErrorClientId: bannerErrorClientId,
     retryErrorClientId,

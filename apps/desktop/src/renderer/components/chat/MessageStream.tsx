@@ -490,7 +490,7 @@ type MessageStreamProps = {
   liveAssistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
   botUnreadBoundaryAt?: number | null;
-  onBotReadThrough?: (at: number, savedAt: number) => void;
+  onBotReadThrough?: (at: number, savedAt: number, finishedAt: number) => void;
   messages: ChatMessage[];
   activeErrorClientId?: string | null;
   retryErrorClientId?: string | null;
@@ -5317,7 +5317,7 @@ export function MessageStream({
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
       const at = latestSettledAssistantMs(allRenderItems);
-      if (at > 0) onBotReadThrough(at, latestSettledAssistantMs(allRenderItems, true));
+      if (at > 0) onBotReadThrough(at, latestSettledAssistantMs(allRenderItems, 'saved'), latestSettledAssistantMs(allRenderItems, 'finished'));
     };
     const frame = requestAnimationFrame(acknowledge);
     window.addEventListener('focus', acknowledge);
