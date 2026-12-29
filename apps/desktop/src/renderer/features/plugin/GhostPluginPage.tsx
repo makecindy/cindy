@@ -2,6 +2,7 @@ import { useUninstallPlugin } from './lib/useUninstallPlugin';
 import { CatalogDeviceScope, type CatalogDeviceControl } from './useCatalogDevice';
 import { RemotePluginCatalogSource } from './RemotePluginCatalogSource';
 import { PluginCatalogView } from './PluginCatalogView';
+import { PluginDetailUseActions } from './GhostPluginDetailView';
 import { PluginDetailEnableControl } from './PluginDetailHero';
 import { clearPluginReviewLocation } from './PluginReviewPage';
 import { usePluginPublicationNavigation } from './lib/usePluginPublicationNavigation';
@@ -1489,12 +1490,31 @@ function LocalPluginCatalogSource({
     [confirm, ghosts, navigate, openGhostConfiguration, t],
   );
 
+  const handleOpenPanel = useCallback(
+    (id: string) => {
+      if (openPanelId !== id) setPanelActivation(capturePluginViewIntent(id, 'panel'));
+      setOpenPanelId(id);
+    },
+    [openPanelId],
+  );
+
+  const handleTogglePanel = useCallback(
+    (id: string) => {
+      if (openPanelId === id) {
+        setOpenPanelId(null);
+        setPanelActivation(undefined);
+        return;
+      }
+      handleOpenPanel(id);
+    },
+    [handleOpenPanel, openPanelId],
+  );
+
   const handlePrimaryAction = useCallback(
     (item: Pick<GhostPluginListItem, 'id' | 'name' | 'tabPanel' | 'canUse'>) => {
       const action = ghostPrimaryAction(item);
       if (action === 'panel') {
-        if (openPanelId !== item.id) setPanelActivation(capturePluginViewIntent(item.id, 'panel'));
-        setOpenPanelId(item.id);
+        handleOpenPanel(item.id);
         return;
       }
       if (action === 'command') {
@@ -1503,7 +1523,7 @@ function LocalPluginCatalogSource({
       }
       setSelectedId(item.id);
     },
-    [handleUseGhost, openPanelId],
+    [handleOpenPanel, handleUseGhost],
   );
 
   const handleMainViewSidebarVisibleChange = useCallback(
@@ -1523,10 +1543,15 @@ function LocalPluginCatalogSource({
   );
 
   const handleUse = useCallback(() => {
-    if (selectedGhost && selectedDetail) {
-      handlePrimaryAction(selectedDetail);
+    if (!selectedGhost || !selectedDetail) return;
+    if (selectedDetail.canUse) {
+      void handleUseGhost(selectedDetail.id, selectedDetail.name);
+      return;
     }
-  }, [handlePrimaryAction, selectedDetail, selectedGhost]);
+    if (selectedDetail.tabPanel) {
+      handleTogglePanel(selectedDetail.id);
+    }
+  }, [handleTogglePanel, handleUseGhost, selectedDetail, selectedGhost]);
 
   const handleExport = useCallback(async () => {
     if (!selectedDetail) return;
@@ -2281,18 +2306,24 @@ function LocalPluginCatalogSource({
       marketPresentationForInstalledGhost(boundGhost, marketDetail)) : undefined;
     const approved = boundGhost && boundDetail?.approvalState === 'approved';
     const enabled = approved ? effectiveEnabled(boundDetail.id, boundGhost.enabled) : false;
-    const action = boundDetail ? ghostPrimaryAction(boundDetail) : 'manage';
+    const hasUseActions = Boolean(boundDetail && (boundDetail.canUse || boundDetail.tabPanel));
     const installedControls = approved ? {
       restartRequired: boundGhost.restartRequired,
       enable: <PluginDetailEnableControl name={boundDetail.name} enabled={enabled}
         disabled={boundGhost.restartRequired || (scopeDir !== null && !boundGhost.enabled)}
         onToggle={next => void handleToggle(boundDetail.id, next, boundDetail.name)} />,
-      use: action !== 'manage' ? <Button type="button"
-        variant={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || boundGhost.oauthScopeStale ? 'secondary' : 'cta'}
-        size="lg" disabled={!enabled || boundGhost.restartRequired} onClick={() => handlePrimaryAction(boundDetail)}>
-        {action === 'command' ? <MessageCircle size={14} aria-hidden="true" /> : null}
-        {t(action === 'panel' ? 'settings.ghosts.detail.useAction' : 'settings.ghosts.detail.chatAction')}
-      </Button> : undefined,
+      use: hasUseActions ? (
+        <PluginDetailUseActions
+          canUse={boundDetail.canUse}
+          tabPanel={boundDetail.tabPanel}
+          panelOpen={openPanelId === boundDetail.id}
+          enabled={enabled}
+          restartRequired={boundGhost.restartRequired === true}
+          demotePrimary={marketDetail.installState === 'update-available' || boundDetail.oauthAuthorizationExpired || Boolean(boundGhost.oauthScopeStale)}
+          onChat={() => void handleUseGhost(boundDetail.id, boundDetail.name)}
+          onTogglePanel={() => handleTogglePanel(boundDetail.id)}
+        />
+      ) : undefined,
     } : undefined;
     return (
       <>
@@ -2373,6 +2404,8 @@ function LocalPluginCatalogSource({
       },
       onToggle: enabled => void handleToggle(selectedDetail.id, enabled, selectedDetail.name),
       onUse: handleUse,
+      onTogglePanel: () => handleTogglePanel(selectedDetail.id),
+      panelOpen: openPanelId === selectedDetail.id,
       mainViewSidebarVisible: selectedMainViewSidebarVisible,
       onMainViewSidebarVisibleChange: handleMainViewSidebarVisibleChange,
       onUpdate: () => void handleUpdate(),

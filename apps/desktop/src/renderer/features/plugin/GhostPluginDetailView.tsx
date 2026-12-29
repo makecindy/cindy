@@ -20,6 +20,7 @@ import {
   FolderOpen,
   LayoutTemplate,
   MoreVertical,
+  PanelRight,
   Info,
   Trash2,
 } from 'lucide-react';
@@ -84,7 +85,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
-import { ghostPluginIconSource, ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource } from './lib/ghostPluginViewModel';
 import { useProjectedInstalledPluginIcon } from './lib/usePluginMarketIcon';
 import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
@@ -123,6 +124,8 @@ interface GhostPluginDetailViewProps {
   publishingSection?: ReactNode;
   onToggle: (enabled: boolean) => void;
   onUse: () => void;
+  onTogglePanel?: () => void;
+  panelOpen?: boolean;
   mainViewSidebarVisible?: boolean;
   onMainViewSidebarVisibleChange?: (visible: boolean) => void;
   onUpdate: () => void;
@@ -149,6 +152,65 @@ const TOOL_SURFACE_CLASS =
 const DETAIL_SURFACE_INTERACTIVE_CLASS =
   'transition-[background-color,border-color,transform] duration-150 hover:border-[var(--border-default)] hover:bg-[color-mix(in_srgb,var(--surface-elevated)_96%,var(--surface))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] active:scale-[0.99]';
 
+export function PluginDetailUseActions({
+  canUse,
+  tabPanel,
+  panelOpen = false,
+  enabled,
+  restartRequired = false,
+  demotePrimary = false,
+  onChat,
+  onTogglePanel,
+}: {
+  canUse: boolean;
+  tabPanel: boolean;
+  panelOpen?: boolean;
+  enabled: boolean;
+  restartRequired?: boolean;
+  demotePrimary?: boolean;
+  onChat: () => void;
+  onTogglePanel?: () => void;
+}) {
+  const { t } = useTranslation();
+  if (!canUse && !tabPanel) return null;
+  const disabled = !enabled || restartRequired;
+  const disabledTitle = !enabled ? t('settings.ghosts.detail.useDisabled') : undefined;
+  return (
+    <>
+      {canUse ? (
+        <Button
+          variant={demotePrimary ? 'secondary' : 'cta'}
+          size="lg"
+          type="button"
+          onClick={onChat}
+          disabled={disabled}
+          title={disabledTitle}
+        >
+          <MessageCircle size={14} aria-hidden="true" />
+          {t('settings.ghosts.detail.chatAction')}
+        </Button>
+      ) : null}
+      {tabPanel ? (
+        <Button
+          variant={canUse || panelOpen || demotePrimary ? 'secondary' : 'cta'}
+          size="lg"
+          type="button"
+          onClick={onTogglePanel ?? onChat}
+          disabled={disabled}
+          title={disabledTitle}
+        >
+          <PanelRight size={14} aria-hidden="true" />
+          {t(
+            panelOpen
+              ? 'settings.ghosts.detail.closePanelAction'
+              : 'settings.ghosts.detail.openPanelAction',
+          )}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 export function GhostPluginDetailView({
   remote = false,
   remoteFileUpdate = false,
@@ -171,6 +233,8 @@ export function GhostPluginDetailView({
   publishingSection,
   onToggle,
   onUse,
+  onTogglePanel,
+  panelOpen = false,
   marketItem,
   installationPending = false,
   mainViewSidebarVisible = true,
@@ -226,13 +290,8 @@ export function GhostPluginDetailView({
   const needsReapproval = detail.approvalState !== 'approved';
   const restartRequired = !remote && detail.restartRequired === true;
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
-  const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
   const reconnectSuggested = !remote && enabled ? detail.oauthReauthorizationSuggested : undefined;
-  const primaryEnabled =
-    enabled && !restartRequired &&
-    (primaryAction === 'panel' ||
-      (primaryAction === 'command' && detail.canUse));
   const hasGithubConnection =
     !remote && !needsReapproval &&
     ghost?.manifest.network?.secrets?.some(secret => secret.source === 'gh-cli') === true;
@@ -462,24 +521,17 @@ export function GhostPluginDetailView({
                   ) : null}
                 </>
               )}
-              {!remote && !needsReapproval && primaryAction !== 'manage' ? (
-                <Button
-                  variant={updateVersion || authorizationExpired || ghost?.oauthScopeStale ? 'secondary' : 'cta'}
-                  size="lg"
-                  type="button"
-                  onClick={onUse}
-                  disabled={!primaryEnabled}
-                  title={!enabled ? t('settings.ghosts.detail.useDisabled') : undefined}
-                >
-                  {primaryAction === 'command' ? (
-                    <MessageCircle size={14} aria-hidden="true" />
-                  ) : null}
-                  {t(
-                    primaryAction === 'panel'
-                      ? 'settings.ghosts.detail.useAction'
-                      : 'settings.ghosts.detail.chatAction',
-                  )}
-                </Button>
+              {!remote && !needsReapproval ? (
+                <PluginDetailUseActions
+                  canUse={detail.canUse}
+                  tabPanel={detail.tabPanel}
+                  panelOpen={panelOpen}
+                  enabled={enabled}
+                  restartRequired={restartRequired}
+                  demotePrimary={Boolean(updateVersion || authorizationExpired || ghost?.oauthScopeStale)}
+                  onChat={onUse}
+                  onTogglePanel={onTogglePanel}
+                />
               ) : null}
               {onManagePublication ? (
                 <Button variant="secondary" size="lg" onClick={onManagePublication}>
