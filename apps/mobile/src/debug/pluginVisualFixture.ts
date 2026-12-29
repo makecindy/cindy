@@ -162,6 +162,16 @@ export const pluginVisualScenarios: PluginVisualScenario[] = [
     }),
   },
   {
+    id: "28",
+    name: "Demo Issues",
+    label: "Account may need to be reconnected",
+    description: "The computer could not confirm whether the account is still connected.",
+    usage: ready([account("configured", 1)], {
+      setup: { state: "unknown", missing: [], expired: [] },
+      accountReconnect: "here",
+    }),
+  },
+  {
     id: "8",
     name: "Demo Tasks",
     label: "Task model and permissions",

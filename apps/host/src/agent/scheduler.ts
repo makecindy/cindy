@@ -16,7 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
-import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type Scheduler, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
+import { BUILTIN_TEMPLATES, isGithubPrTriggerUrl, schedulePrTriggers, type CreateScheduleInput, type Schedule, type Scheduler, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
@@ -46,6 +46,7 @@ import { shouldApplyExclusiveProviderRerouteLive, verdictForModelRouteWithProvid
 import { readScheduleRouteCopyCapabilities, resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { createImText } from '../../../desktop/src/main/im/shared/imTextCore.js';
 import { createTurnRetryNotices } from '../../../desktop/src/main/im/shared/turnRetryNoticeCore.js';
+import type { createHostRuntimeSelection } from './runtime-selection.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
@@ -77,7 +78,8 @@ import { acquireSendToSessionLock } from '../../../desktop/src/main/maker-ipc/se
 import { buildHostScheduleHookEnv } from './scheduler-environment.js';
 import { resolveScheduledWorkingDir, releaseCancelledScheduledWorktree } from './scheduler-worktree.js';
 import type { HostWorkingDirectoryRecoveryPorts } from './working-directory.js';
-import { hostScheduleGap, hostScheduleGapMessage, hostScheduleGapText, needsWebhookReceiver, type HostScheduleShape } from './hostScheduleGapCore.js';
+import { hostScheduleGap, hostScheduleGapMessage, hostScheduleGapText, type HostScheduleShape } from './hostScheduleGapCore.js';
+import { createHostScheduleNotifier, type HostScheduleNotificationPorts, type HostScheduleNotifier } from './hostScheduleNotifierCore.js';
 import { createSchedulePluginCheck, SchedulePluginNotReadyError, type SchedulePluginCheckPorts } from './schedulePluginCheckCore.js';
 
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
@@ -112,6 +114,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   remoteSourceName: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['remoteSourceName']>;
   applyPiModelSelectionUnderLock(assertWritable: () => void, ...args: Parameters<ApplyPiModelSelection>): ReturnType<ApplyPiModelSelection>;
   readAutoReviewHistory: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['readAutoReviewHistory']>;
+  boundModel?(): Pick<ReturnType<typeof createHostRuntimeSelection>, 'useScheduledModel' | 'prepareScheduledModelPreferences'>;
   prepareBoundTaskForSend?(sessionId: string, options: {
     signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
   }): Promise<void>;
@@ -133,6 +136,8 @@ export interface HostSchedulerPorts extends TaskPorts {
   resolvePluginSkillProjection?: () => PluginSkillProjectionRemapTarget | undefined;
   getGroupChatService?: () => GroupChatAgentService | null | undefined;
   listScheduleGroupRooms?: Parameters<typeof createScheduleGroupDeliveryWindowOperations>[0]['listRooms'];
+  notifications?: () => HostScheduleNotificationPorts;
+  githubEventsHealthy?(url: string): boolean;
 }
 
 const unsupportedScheduleMessage = (feature: string) => `This Host does not yet support ${feature} in scheduled tasks.`;
@@ -162,6 +167,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   let isRunSilenced = (_runId: string): boolean => false;
   let isRunQuietFailure = (_runId: string): boolean => false;
   let hasInflightRunForSession = (_sessionId: string, _excludeRunId?: string): boolean => false;
+  let activeNotifier: HostScheduleNotifier | null = null;
   class ProfileHeldBeforeSession extends ScheduledFireDeferredError {}
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const { terminalErrorText } = createTurnRetryNotices(
@@ -173,10 +179,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     const held = ports.profileHold();
     if (held) throw holdError(held);
   };
-  const gapOf = (schedule: HostScheduleShape, addsWebhook?: boolean) =>
-    hostScheduleGap(schedule, { agentLocation: !!ports.agentLocation, primaryHost: !!ports.automationAccount }, addsWebhook);
-  function assertSupportedSchedule(schedule: HostScheduleShape, addsWebhook?: boolean) {
-    const gap = gapOf(schedule, addsWebhook);
+  const gapOf = (schedule: HostScheduleShape) =>
+    hostScheduleGap(schedule, { agentLocation: !!ports.agentLocation, primaryHost: !!ports.automationAccount });
+  function assertSupportedSchedule(schedule: HostScheduleShape) {
+    const gap = gapOf(schedule);
     if (gap) throwIpcError('INVALID_PARAMS', hostScheduleGapMessage(gap, i18n.t));
   }
   async function resolveModelSelection(selection: ScheduledModelSelection, location?: { agentDeviceId: string; validateAxes?: true }) {
@@ -275,7 +281,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     noteMutationCommitted() {
       noteScheduleMutationAccepted();
     },
-    createRunners(deps) {
+    createRunners(deps, storage) {
       const assertOwner = captureScheduledOwnerGuard();
       const assertFireWritable = () => {
         assertOwner();
@@ -312,11 +318,30 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           guardRecoveryWrite(assertWritable =>
             ports.workingDirectory.recoverMissingWorkingDir(sessionId, workingDir, { assertWritable })),
       });
-      const notifier = { async notify() {} };
+      const notifier = createHostScheduleNotifier({
+        ports: () => ports.notifications?.(),
+        assertWritable: assertFireWritable,
+        holdGeneration: ports.profileHoldGeneration,
+        hasUnrecoveredMatchingFailure: run => storage.hasUnrecoveredMatchingFailure(run),
+        logger: ports.logger,
+      });
+      activeNotifier = notifier;
+      const isPrWebhookHealthy = (schedule: Schedule) => {
+        const urls = schedulePrTriggers(schedule).map(rule => rule.url).filter(isGithubPrTriggerUrl);
+        return urls.length > 0 && urls.every(url => ports.githubEventsHealthy?.(url) === true);
+      };
+      const useBoundModel: NonNullable<ConstructorParameters<typeof MakerScheduleRunner>[0]['applyQueuedModelSelection']> =
+        (sessionId, selection, signal, assertModelCurrent) => {
+          const check = () => { assertFireWritable(); signal?.throwIfAborted(); assertModelCurrent?.(); };
+          check();
+          if (!ports.boundModel) throw new Error('Scheduled model selection is not available');
+          return ports.boundModel().useScheduledModel(sessionId, selection, { signal, check });
+        };
       return {
         notifier,
         promptRunner: new MakerScheduleRunner({
           ...deps,
+          isPrWebhookHealthy,
           hookEnv: buildHostScheduleHookEnv,
           modelGroupStart: ports.modelGroupStart,
           resolveBoundModelGroup: (request) => ports.resolveBoundModelGroup(request),
@@ -335,19 +360,24 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return result;
           },
           readAutoReviewHistory: ports.readAutoReviewHistory,
-          async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride) {
-            if (selection) {
-              throw new Error('Bound scheduled model selection must be rejected before saving');
-            }
+          ...(ports.boundModel ? {
+            applyQueuedModelSelection: useBoundModel,
+            async prepareModelPreferences(sessionId: string, override: boolean, modelGroupId: string | null = null) {
+              assertFireWritable();
+              await ports.boundModel!().prepareScheduledModelPreferences(sessionId, override, modelGroupId, assertFireWritable);
+            },
+          } : {}),
+          async acquirePendingAgentSwitch(sessionId, signal, selection, scheduledModelOverride, assertModelCurrent) {
             assertFireWritable();
             const release = await acquireSendToSessionLock(sessionId, undefined, () => 'scheduler:bound-send', signal);
             try {
               assertFireWritable();
               await ports.prepareBoundTaskForSend?.(sessionId, {
-                signal, modelOverride: scheduledModelOverride === true, assertCurrent: assertFireWritable,
+                signal, modelOverride: !!selection || scheduledModelOverride === true, assertCurrent: assertFireWritable,
               });
               assertFireWritable();
-              return release;
+              return selection
+                ? { release, selection: await useBoundModel(sessionId, selection, signal, assertModelCurrent) } : release;
             } catch (error) {
               release();
               throw error;
@@ -495,7 +525,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
         }),
         scriptRunner: new ScriptScheduleRunner({
-          ...deps, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
+          ...deps, isPrWebhookHealthy, broker: ports.scriptBroker, notifier, hookEnv: buildHostScheduleHookEnv,
         }, { isManagedScheduledTarget, restoreScheduledTarget }),
       };
     },
@@ -556,7 +586,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     wrapInterruptedRunner: guardTeammateProject,
     ...(ports.automationAccount ? { automationAccount: ports.automationAccount } : {}),
     canManageAutomaticSchedule: schedule => schedule.source !== 'bot' && (schedule.source !== 'project' || !!projects),
-    assertScheduleAvailable(schedule, operation, previous) {
+    assertScheduleAvailable(schedule, operation) {
       if (fireProviders.getStore()) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
@@ -568,8 +598,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
       if (operation === 'create' && schedule.source !== 'project' && schedule.notify.desktop)
         throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('desktop-notifications'));
-      if (operation !== 'resume')
-        assertSupportedSchedule(schedule, operation === 'create' || (!!previous && !needsWebhookReceiver(previous)));
+      if (operation !== 'resume') assertSupportedSchedule(schedule);
     },
     captureFireContext() {
       const assertOwner = captureScheduledOwnerGuard();
@@ -583,16 +612,6 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     ...(projects ? {
       getTeammateProjectState: ownTeammateProjectState,
       supportsProjectDesktopNotification: supportsScheduleDesktopNotification,
-      async validateScheduleModel(schedule) {
-        if (schedule.source !== 'project' || !schedule.workingDir || !schedule.projectConfigId ||
-          schedule.model?.trim() || (!schedule.targetSessionId && !schedule.persistentSession)) return;
-        const assertOwner = captureScheduledOwnerGuard();
-        const inherits = await host.getProjectAutomationLoader()
-          .followsTeammateModel(schedule.workingDir, schedule.projectConfigId);
-        assertOwner();
-        assertActive();
-        if (inherits) throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('bound-model-selection'));
-      },
       async validateProjectSchedule(schedule, config) {
         const assertOwner = captureScheduledOwnerGuard();
         const project = await readOwnTeammateProject(schedule.workingDir);
@@ -623,7 +642,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         try { listener(); } catch { }
       }
     },
-    async beforeReset() {},
+    async beforeReset() { activeNotifier = null; },
   });
   isRunSilenced = runId => host.getSchedulerIfInitialized()?.isRunSilenced(runId) ?? false;
   isRunQuietFailure = runId => host.getSchedulerIfInitialized()?.isRunQuietFailure(runId) ?? false;
@@ -808,6 +827,17 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   return {
     operations,
     taskMoveBindings,
+    prFollow: { storage: host.getScheduleStorageIfInitialized, canPrecheckBusyPrWatch: host.canPrecheckBusyPrWatch },
+    skipWebhookBacklog: (scheduleId: string) => createWithScheduler(true)(async ({ storage, broadcast }) => {
+      const id = 'webhook-backlog:' + scheduleId;
+      if (await storage.updateRun(id, {})) return;
+      const now = Date.now();
+      await storage.insertRun({
+        id, scheduleId, firedAt: now, finishedAt: now, readAt: now, status: 'skipped', triggerSource: 'webhook',
+        resultText: i18n.t('scheduler.webhook.skippedBacklog'),
+      });
+      broadcast?.({ type: 'skipped', scheduleId, runId: id, sessionId: '' });
+    }),
     createFromTemplate(raw: unknown, authority: TemplateAuthority) {
       const scheduler = host.getSchedulerIfInitialized();
       const hold = ports.profileHoldGeneration?.();
@@ -892,6 +922,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         ...deps,
         logger: ports.logger,
       });
+    },
+    flushPendingNotifications() {
+      if (stopping || ports.profileHold() || !activeNotifier) return Promise.resolve();
+      return activeNotifier.flushPending();
     },
     beginStop() { stopping = true; },
     onStarted(listener: () => void) {

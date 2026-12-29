@@ -1,3 +1,5 @@
+import { PI_SUBAGENT_HOOK_TIMEOUT_MS } from "./subagent-response.js";
+import { SNAPSHOT_TASK_ACTIONS } from '../shared/snapshot-checkout-text.js';
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
 import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
@@ -589,6 +591,8 @@ function bashCommandMutatesPiPackages(input: unknown): boolean {
   if (!input || typeof input !== 'object') return false;
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return false;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => bashCommandMutatesPiPackages({ command: reading }))) return true;
   const variables = new Map<string, string>();
   for (const words of bashStaticCommandSegments(command)) {
     if (bashStaticCommandMutatesPiPackages(words, variables)) return true;
@@ -1142,6 +1146,14 @@ function bashInputReadEvidence(input: unknown): BashInputReadEvidence {
   if (!input || typeof input !== 'object') return { targets: [], unresolved: false };
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return { targets: [], unresolved: false };
+  const evidence = [command, ...alternateDollarQuoteReadings(command)].map(bashCommandInputReadEvidence);
+  return {
+    targets: [...new Set(evidence.flatMap((reading) => reading.targets))],
+    unresolved: evidence.some((reading) => reading.unresolved),
+  };
+}
+
+function bashCommandInputReadEvidence(command: string): BashInputReadEvidence {
   const parsed = parseShellInputRedirections(command);
   const globBudget = bashGlobBudget();
   let unresolved = parsed.hasUnresolvedTarget;
@@ -2207,6 +2219,165 @@ function isInsideRoot(candidate: string, root: string): boolean {
   return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+const REVIEW_WORKTREE_AGENT_DIRS = new Set(['.claude', '.codex']);
+
+function parseAbsoluteReviewBridgePath(target: string): {
+  prefix: string;
+  segments: string[];
+  ignoreCase: boolean;
+} | null {
+  if (!target || target.includes('\0')) return null;
+  if (/^[A-Za-z]:[\\/]/.test(target)) {
+    return {
+      prefix: target.slice(0, 2).toLowerCase() + '/',
+      segments: target.slice(3).split(/[\\/]+/).filter(Boolean),
+      ignoreCase: true,
+    };
+  }
+  if (/^[\\/]{2}[^\\/]/.test(target)) {
+    const parts = target.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (
+      parts.length < 2
+      || parts[0] === '.'
+      || parts[0] === '..'
+      || parts[1] === '.'
+      || parts[1] === '..'
+    ) {
+      return null;
+    }
+    return {
+      prefix: '//' + parts[0].toLowerCase() + '/' + parts[1].toLowerCase() + '/',
+      segments: parts.slice(2),
+      ignoreCase: true,
+    };
+  }
+  if (target.startsWith('/')) {
+    return {
+      prefix: '/',
+      segments: target.slice(1).split(/[\\/]+/).filter(Boolean),
+      ignoreCase: false,
+    };
+  }
+  return null;
+}
+
+function normalizeReviewBridgeSegments(segments: string[]): string[] | null {
+  const normalized: string[] = [];
+  for (const segment of segments) {
+    if (segment === '.') continue;
+    if (segment === '..') {
+      if (normalized.length === 0) return null;
+      normalized.pop();
+      continue;
+    }
+    normalized.push(segment);
+  }
+  return normalized;
+}
+
+function relativeSegmentsWithinReviewBridgeRoot(
+  target: string,
+  root: string,
+): { raw: string[]; normalized: string[] } | null {
+  const parsedTarget = parseAbsoluteReviewBridgePath(target);
+  const parsedRoot = parseAbsoluteReviewBridgePath(root);
+  if (!parsedTarget || !parsedRoot || parsedTarget.prefix !== parsedRoot.prefix) return null;
+  const normalizedRoot = normalizeReviewBridgeSegments(parsedRoot.segments);
+  if (!normalizedRoot || parsedTarget.segments.length < normalizedRoot.length) return null;
+  const ignoreCase = parsedTarget.ignoreCase || parsedRoot.ignoreCase;
+  for (let index = 0; index < normalizedRoot.length; index += 1) {
+    const left = parsedTarget.segments[index];
+    const right = normalizedRoot[index];
+    if (ignoreCase ? left.toLowerCase() !== right.toLowerCase() : left !== right) return null;
+  }
+  const raw = parsedTarget.segments.slice(normalizedRoot.length);
+  const normalized = normalizeReviewBridgeSegments(raw);
+  if (!normalized) return null;
+  return { raw, normalized };
+}
+
+function parseAllowedReviewBridgeWorktreeRoot(
+  target: string,
+): { afterContainer: string[] } | null {
+  const parsed = parseAbsoluteReviewBridgePath(target);
+  if (!parsed) return null;
+  if (parsed.segments.some((segment) => segment === '.' || segment === '..')) return null;
+  const containerIndex = parsed.segments.findIndex(
+    (segment, index) =>
+      REVIEW_WORKTREE_AGENT_DIRS.has(segment.toLowerCase())
+      && index + 2 < parsed.segments.length
+      && parsed.segments[index + 1].toLowerCase() === 'worktrees',
+  );
+  if (containerIndex === -1) return null;
+  const before = parsed.segments.slice(0, containerIndex);
+  const after = parsed.segments.slice(containerIndex + 2);
+  const volumePrefix = parsed.prefix.replace(/\/+$/, '') || '/';
+  const ancestorPath = before.length > 0 ? parsed.prefix + before.join('/') : volumePrefix;
+  if (
+    REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(volumePrefix))
+    || (
+      ancestorPath !== volumePrefix
+      && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(ancestorPath))
+    )
+  ) {
+    return null;
+  }
+  if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + after.join('/')))) {
+    return null;
+  }
+  return { afterContainer: after };
+}
+
+function reviewBridgePathIsSensitiveRoot(target: string): boolean {
+  if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
+  return parseAllowedReviewBridgeWorktreeRoot(target) === null;
+}
+
+function reviewBridgePathIsSensitiveWithinRoot(target: string, root: string | null): boolean {
+  if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return false;
+  if (!root || !REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(root))) return true;
+  const worktreeRoot = parseAllowedReviewBridgeWorktreeRoot(root);
+  if (!worktreeRoot) return true;
+  const relative = relativeSegmentsWithinReviewBridgeRoot(target, root);
+  if (!relative) return true;
+  if (relative.raw.length === 0 && relative.normalized.length === 0) return false;
+  const rawAfterContainer = [...worktreeRoot.afterContainer, ...relative.raw];
+  const normalizedAfterContainer = [...worktreeRoot.afterContainer, ...relative.normalized];
+  if (
+    relative.raw.some((segment) =>
+      REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + segment)),
+    )
+    || REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test('/' + rawAfterContainer.join('/')))
+  ) {
+    return true;
+  }
+  return REVIEW_CREDENTIAL_PATH_PATTERNS.some(
+    (re) => re.test('/' + normalizedAfterContainer.join('/')),
+  );
+}
+
+function reviewBridgeAllowedDirectoryRoots(allowedPaths: string[]): string[] {
+  const roots: string[] = [];
+  for (const allowedPath of allowedPaths) {
+    try {
+      const resolved = path.resolve(allowedPath);
+      const real = realpathSync(resolved);
+      const stat = statSync(real);
+      if (
+        stat.isDirectory()
+        && !reviewBridgePathIsSensitiveRoot(resolved)
+        && !reviewBridgePathIsSensitiveRoot(real)
+      ) {
+        roots.push(resolved);
+        if (real !== resolved) roots.push(real);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return roots;
+}
+
 /**
  * 解析结构化写工具真正会触碰的路径。目标尚不存在时解析最近存在的父目录，
  * 因而仍能看穿授权目录内部的 symlink / Windows junction。无法证明则返回 null，
@@ -2356,7 +2527,7 @@ function reviewFileLinkLayoutIsSafe(
     }
   }
   for (const candidate of candidates) {
-    if (!REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(candidate))) continue;
+    if (!reviewBridgePathIsSensitiveWithinRoot(candidate, confinementRoot)) continue;
     try {
       const candidateStat = lstatSync(candidate);
       if (
@@ -2371,7 +2542,7 @@ function reviewFileLinkLayoutIsSafe(
       if (
         path.resolve(realCandidate) !== path.resolve(target)
         && isInsideRoot(realCandidate, confinementRoot)
-        && REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(realCandidate))
+        && reviewBridgePathIsSensitiveWithinRoot(realCandidate, confinementRoot)
       ) {
         return true;
       }
@@ -2385,9 +2556,14 @@ function reviewFileLinkLayoutIsSafe(
 function resolveReviewReadPath(candidate: string, allowedPaths: string[]): string | null {
   try {
     const requested = path.resolve(process.cwd(), candidate);
-    if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(requested))) return null;
+    const allowedDirectoryRoots = reviewBridgeAllowedDirectoryRoots(allowedPaths);
+    const requestedSensitive =
+      REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(requested))
+      && !allowedDirectoryRoots.some(
+        (root) => !reviewBridgePathIsSensitiveWithinRoot(requested, root),
+      );
+    if (requestedSensitive) return null;
     const target = realpathSync(requested);
-    if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))) return null;
     const targetStat = statSync(target);
     const allowed = allowedPaths.some((allowedPath) => {
       try {
@@ -2396,11 +2572,17 @@ function resolveReviewReadPath(candidate: string, allowedPaths: string[]): strin
         if (stat.isFile() && stat.nlink > 1) return false;
         if (stat.isDirectory()) {
           return (
-            isInsideRoot(target, allowed)
+            !reviewBridgePathIsSensitiveRoot(allowed)
+            && isInsideRoot(target, allowed)
+            && !reviewBridgePathIsSensitiveWithinRoot(target, allowed)
             && reviewFileLinkLayoutIsSafe(target, targetStat, allowed)
           );
         }
-        return targetStat.nlink <= 1 && target === allowed;
+        return (
+          !REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(target))
+          && targetStat.nlink <= 1
+          && target === allowed
+        );
       } catch {
         return false;
       }
@@ -2744,16 +2926,57 @@ function normalizeReviewReadInput(
   return true;
 }
 
-function reviewSearchPathTouchesCredential(candidate: string, baseDir = process.cwd()): boolean {
+function reviewSearchPathTouchesCredential(
+  candidate: string,
+  baseDir = process.cwd(),
+  allowedPaths: string[] = [],
+): boolean {
   const requested = path.resolve(baseDir, candidate);
-  const normalized = requested.split(path.sep).join('/');
-  if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(requested))) return true;
+  const pathsToCheck = [requested];
   try {
-    return REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
-      path.matchesGlob(normalized, pattern));
+    const resolved = realpathSync(requested);
+    if (resolved !== requested) pathsToCheck.push(resolved);
   } catch {
-    return true;
   }
+  const allowedDirectoryRoots = reviewBridgeAllowedDirectoryRoots(allowedPaths);
+  for (const currentPath of pathsToCheck) {
+    let matchedWorktreeRoot = false;
+    for (const root of allowedDirectoryRoots) {
+      const worktreeRoot = parseAllowedReviewBridgeWorktreeRoot(root);
+      if (!worktreeRoot) continue;
+      const relative = relativeSegmentsWithinReviewBridgeRoot(currentPath, root);
+      if (!relative) continue;
+      matchedWorktreeRoot = true;
+      if (reviewBridgePathIsSensitiveWithinRoot(currentPath, root)) return true;
+      const afterContainerNormalized =
+        '/' + [...worktreeRoot.afterContainer, ...relative.normalized].join('/');
+      try {
+        if (
+          REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
+            path.matchesGlob(afterContainerNormalized, pattern))
+        ) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+      break;
+    }
+    if (matchedWorktreeRoot) continue;
+    const normalized = currentPath.split(path.sep).join('/');
+    if (REVIEW_CREDENTIAL_PATH_PATTERNS.some((re) => re.test(currentPath))) return true;
+    try {
+      if (
+        REVIEW_CREDENTIAL_GLOB_PATTERNS.some((pattern) =>
+          path.matchesGlob(normalized, pattern))
+      ) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
 }
 
 function reviewSearchPathHasUnsafeLinkLayout(
@@ -2798,7 +3021,7 @@ function reviewSearchPathIsVisible(
   baseDir = process.cwd(),
 ): boolean {
   return (
-    !reviewSearchPathTouchesCredential(candidate, baseDir)
+    !reviewSearchPathTouchesCredential(candidate, baseDir, allowedPaths)
     && !reviewSearchPathHasUnsafeLinkLayout(candidate, allowedPaths, baseDir)
   );
 }
@@ -2898,11 +3121,19 @@ interface ResolvedMcpGatewayCall {
 }
 
 class McpBridgeError extends Error {
-  constructor(message: string, readonly invalidParams = false) { super(message); }
+  constructor(
+    message: string,
+    readonly invalidParams = false,
+    readonly diagnosticKey = message,
+  ) { super(message); }
 }
 
 function safeMcpFailure(error: unknown): string {
   return error instanceof McpBridgeError ? error.message : 'unexpected error';
+}
+
+function safeMcpFailureKey(error: unknown): string {
+  return error instanceof McpBridgeError ? error.diagnosticKey : 'unexpected error';
 }
 
 function isLoopbackMcpHostname(hostname: string): boolean {
@@ -3126,8 +3357,12 @@ class McpHttpClient {
     if (this.server.remote && this.startupDeadlineAt !== null
       && (method === 'initialize' || method === 'notifications/initialized' || method === 'tools/list')) {
       const elapsed = Date.now() - (this.startupDeadlineAt - this.startupBudgetMs);
-      return new McpBridgeError('startup timed out during ' + method + ' after ' + elapsed
-        + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)');
+      return new McpBridgeError(
+        'startup timed out during ' + method + ' after ' + elapsed
+          + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)',
+        false,
+        'startup timed out during ' + method,
+      );
     }
     return new McpBridgeError(fallback);
   }
@@ -3306,7 +3541,7 @@ class McpHttpClient {
   private async readResponse(res: Response, id: number): Promise<any> {
     const contentType = res.headers.get('content-type') ?? '';
     if (!res.ok) {
-      if (res.status === 404 && this.sessionId) this.needsReconnect = true;
+      if ((res.status === 404 || res.status === 410) && this.sessionId) this.needsReconnect = true;
       // 远端错误体可能回显 Authorization / API key，绝不拼进 Pi stderr。
       void res.body?.cancel().catch(() => {});
       throw new McpBridgeError('HTTP ' + res.status);
@@ -3522,6 +3757,7 @@ class CindyMcpGateway {
     { kind: 'listing'; tools: Array<Record<string, unknown>> } | { kind: 'schemaless' }
   >();
   private readonly unavailableServers = new Map<string, string>();
+  private readonly lastReconnectFailure = new Map<string, string>();
   private readonly clients = new Map<string, McpHttpClient>();
   private readonly reconnectors = new Map<string, () => Promise<{ client: McpHttpClient; tools: any[] }>>();
   private readonly reconnecting = new Map<string, Promise<void>>();
@@ -3635,6 +3871,7 @@ class CindyMcpGateway {
     this.clients.set(serverName, client);
     if (previous && previous !== client) void previous.close();
     this.unavailableServers.delete(serverName);
+    this.lastReconnectFailure.delete(serverName);
     for (const rawTool of tools) {
       if (!rawTool || typeof rawTool !== 'object' || typeof rawTool.name !== 'string' || !rawTool.name) {
         continue;
@@ -3684,6 +3921,7 @@ class CindyMcpGateway {
     this.reconnectors.delete(serverName);
     this.reconnecting.delete(serverName);
     this.unavailableServers.delete(serverName);
+    this.lastReconnectFailure.delete(serverName);
     this.innerListingCache.delete(serverName);
     this.serverDisplayNames.delete(serverName);
   }
@@ -3698,6 +3936,7 @@ class CindyMcpGateway {
     this.reconnectors.clear();
     this.reconnecting.clear();
     this.unavailableServers.clear();
+    this.lastReconnectFailure.clear();
     this.innerListingCache.clear();
     this.serverDisplayNames.clear();
   }
@@ -3713,10 +3952,24 @@ class CindyMcpGateway {
     let pending = this.reconnecting.get(serverName);
     if (!pending) {
       pending = this.reconnectors.get(serverName)!().then(({ client, tools, displayName }) => {
+        const hadFailure = !this.disposed && this.lastReconnectFailure.has(serverName);
         this.add(serverName, client, tools, displayName);
+        if (hadFailure) {
+          console.warn('[cindy-bridge] reconnect ' + serverName + ' recovered (' + tools.length + ' tools)');
+        }
       }).catch((error) => {
-        this.markUnavailable(serverName, safeMcpFailure(error));
-        throw new McpBridgeError('reconnect failed: ' + safeMcpFailure(error));
+        const reason = safeMcpFailure(error);
+        if (!this.disposed) {
+          this.markUnavailable(serverName, reason);
+          const isCancelled = (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError')
+            || (error instanceof McpBridgeError && error.message === 'request cancelled');
+          const failureKey = safeMcpFailureKey(error);
+          if (!isCancelled && this.lastReconnectFailure.get(serverName) !== failureKey) {
+            this.lastReconnectFailure.set(serverName, failureKey);
+            console.warn('[cindy-bridge] reconnect ' + serverName + ' failed: ' + reason);
+          }
+        }
+        throw new McpBridgeError('reconnect failed: ' + reason);
       }).finally(() => { this.reconnecting.delete(serverName); });
       this.reconnecting.set(serverName, pending);
     }
@@ -4253,6 +4506,13 @@ class CindyMcpGateway {
           ? { name: resolved.helperCommand, args: resolved.args } : resolved.args,
       }, signal);
     } catch (error) {
+      if (error instanceof McpBridgeError && /^HTTP (?:404|410)$/.test(error.message)
+        && resolved.tool.client.needsReconnect) {
+        try {
+          await this.recover(resolved.tool.serverName, signal);
+        } catch {
+        }
+      }
       throw new Error(
         'MCP tool ' + resolved.tool.serverName + '/' + resolved.tool.name + ' failed: ' +
         safeMcpFailure(error) + (resolved.tool.client.needsReconnect
@@ -4851,9 +5111,10 @@ function registerCindyQuestionTool(pi: any): void {
       for (const q of questions) {
         if (signal?.aborted) { cancelled = true; break; }
         if (q.options) ctx.ui.setStatus?.(${JSON.stringify(CINDY_PI_QUESTION_SELECT_STATUS)}, toolCallId);
+        const dialogTitle = q.question.startsWith('cindy:') ? ' ' + q.question : q.question;
         const answer = q.options
-          ? await ctx.ui.select(q.question, q.options)
-          : await ctx.ui.input(q.question);
+          ? await ctx.ui.select(dialogTitle, q.options)
+          : await ctx.ui.input(dialogTitle);
         if (signal?.aborted || typeof answer !== 'string' || !answer.trim()) {
           cancelled = true;
           break;
@@ -5385,6 +5646,10 @@ export default async function cindyBridge(piApi: any) {
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
   const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const snapshotCheckoutHint = 'The read-only snapshot limits plugin calls and web access and cannot control desktop apps. '
+    + 'Try approved project queries first for external reads. Call cindy_request_worktree with {} for ${SNAPSHOT_TASK_ACTIONS}, '
+    + 'or when the request requires local commands/scripts, local plugins or local MCP servers. No edit or Git commit is required. '
+    + 'Never bypass a denial or retry an empty remote lookup. Tool and OS desktop permissions still apply.';
   const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
   if (imWorktreeToken) {
     pi.on('session_start', () => {
@@ -5410,7 +5675,9 @@ export default async function cindyBridge(piApi: any) {
     pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
-      description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+      description: snapshotQuery
+        ? snapshotCheckoutHint + ' After success end this turn immediately without replying. The host will continue the request in an isolated worktree.'
+        : 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
         if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
@@ -5941,6 +6208,14 @@ export default async function cindyBridge(piApi: any) {
       return;
     }
     next = fitted;
+    if (model?.api === 'openai-completions' && model.samplingParams?.thinking_token_budget !== undefined) {
+      const ceiling = next.max_tokens ?? next.max_completion_tokens ?? model.maxTokens;
+      if (Number.isSafeInteger(ceiling) && next.thinking_token_budget > ceiling - 1024) {
+        next = { ...next };
+        if (ceiling > 1024) next.thinking_token_budget = ceiling - 1024;
+        else delete next.thinking_token_budget;
+      }
+    }
     // A one-way native notification adds no host round trip. This is the payload
     // preparation hook, not proof that HTTP was sent or accepted upstream.
     const token = process.env.CINDY_PI_TURN_TOOL_POLICY;
@@ -6450,7 +6725,7 @@ export default async function cindyBridge(piApi: any) {
     const serialized = JSON.stringify(wire);
     const frameBudget = ${MAX_JSONL_BUFFER_CHARS - 4096};
     if (serialized.length > frameBudget / 2 && JSON.stringify(serialized).length > frameBudget) throw new Error('Tool hook exceeds the transport frame budget');
-    const raw = await ctx.ui.input('cindy:tool-lifecycle', serialized, { timeout: 2_000 });
+    const raw = await ctx.ui.input('cindy:tool-lifecycle', serialized, { timeout: process.env.CINDY_PI_SUBAGENT_RUN_DIR ? ${PI_SUBAGENT_HOOK_TIMEOUT_MS} : 2_000 });
     const result = typeof raw === 'string' ? JSON.parse(raw) : null;
     if (!result || result.error) throw new Error('Tool hook failed');
     return result;
@@ -6494,6 +6769,7 @@ export default async function cindyBridge(piApi: any) {
           permission.reviewReadPaths,
         )
       ) return;
+      if (snapshotQuery && imWorktreeToken) return { block: true, reason: snapshotCheckoutHint };
       return {
         block: true,
         reason: 'Cindy Review only permits read-only access to this task and its explicit artifacts.',

@@ -26,7 +26,7 @@ import { createImportSourceReader, discoverImportSources, inspectImportSource, t
 import type { CompanionImportPorts } from './companionImportPorts.js';
 import { deserializeImportSnapshotAsync, fingerprint, serializeImportSnapshotAsync, reserveSnapshotItems, MAX_SNAPSHOT_BYTES } from './files.js';
 import { transferCompanion, validateImportSelection, validateImportRequestIdentity, type ImportReceipt, type TransferDeps } from './transfer.js';
-import { CompanionImportError, type ImportItem, type ImportSnapshot, type ImportSource } from './types.js';
+import { CompanionImportError, importFailureCode, type ImportItem, type ImportSnapshot, type ImportSource } from './types.js';
 import { changeSourceAutomationState } from './takeover.js';
 import { projectImportedSkill } from './skillProjection.js';
 import { captureSkillArchive, materializeSkillArchive } from './skillArchive.js';
@@ -65,6 +65,8 @@ const t = (key: string) => ports.t(key);
 export function setCompanionImportPorts(next: CompanionImportPorts): void {
   ports = next;
 }
+
+export const companionImportEnvironment = () => ports.environment;
 
 export function captureCompanionImportOwner(write = true) {
   const scope = activeOwnerScopeKey();
@@ -145,22 +147,13 @@ export async function inviteNativeBotPackage(input: BotPackageIdentity & { local
   });
 }
 
-export async function readNativeBotPackageResult(requestId: string): Promise<CompanionImportResult | undefined> {
+export async function readCompanionImportResult(requestId: string): Promise<CompanionImportResult | undefined> {
   const scope = captureCompanionImportOwner(false);
   const receipt = await readReceipt(scope.root, requestId); scope.assert();
-  return receipt?.nativePackage ? receipt.result : undefined;
+  return receipt?.result;
 }
 
-export async function recoverNativeBotPackages(): Promise<void> {
-  const scope = captureCompanionImportOwner();
-  await Promise.allSettled([...jobs].filter(([key]) => key.startsWith(`${scope.scope}:`)).map(([, job]) => job));
-  scope.assert();
-  await ports.recoverEnvironmentRemovals();
-  scope.assert();
-  for (const { result } of await packageReceipts(scope.root, scope.assert)) {
-    try { await getCompanionImportResult(result.requestId); } catch { scope.assert(); }
-  }
-}
+export const isCompanionImportActive = (requestId: string): boolean => jobs.has(`${activeOwnerScopeKey()}:${requestId}`);
 
 function prune<T>(entries: Map<string, Owned<T>>) {
   for (const [key, entry] of entries) if (Date.now() - entry.createdAt > TTL || entry.owner !== activeOwnerScopeKey()) entries.delete(key);
@@ -181,10 +174,10 @@ function registerSource(source: ImportSource, controller: string, scopeKey: stri
 }
 
 export async function listCompanionImportSources(controller: string, options: { grokBot?: boolean } = {}): Promise<CompanionImportSource[]> {
-  const scope = captureCompanionImportOwner();
+  const scope = captureCompanionImportOwner(false);
   const deps = readers();
   const reader = createImportSourceReader(deps);
-  const found = await discoverImportSources(deps, reader); scope.assert();
+  const found = await discoverImportSources(deps, reader, options); scope.assert();
   prune(sources);
   const result: CompanionImportSource[] = [];
   for (const source of found) {
@@ -203,14 +196,14 @@ export async function listCompanionImportSources(controller: string, options: { 
 }
 
 export async function getGrokBotImportGuide(): Promise<GrokBotImportGuide> {
-  const scope = captureCompanionImportOwner();
+  const scope = captureCompanionImportOwner(false);
   const info = await detectGrokBotInstallation(ports.home(), process.env, process.platform);
   scope.assert();
   return { installed: info.installed, canOpenApp: Boolean(info.appPath), prompt: GROK_BOT_EXPORT_PROMPT };
 }
 
 export async function findGrokBotApp(): Promise<string | undefined> {
-  const scope = captureCompanionImportOwner();
+  const scope = captureCompanionImportOwner(false);
   const info = await detectGrokBotInstallation(ports.home(), process.env, process.platform);
   scope.assert();
   return info.appPath;
@@ -225,14 +218,14 @@ function registerGrokBotSources(found: ImportSource[], controller: string, scope
 }
 
 export async function importGrokBotExportFile(filePath: string, controller: string): Promise<CompanionImportSource[]> {
-  const scope = captureCompanionImportOwner();
+  const scope = captureCompanionImportOwner(false);
   const parsed = await parseGrokBotExportFromFile(filePath);
   scope.assert();
   return registerGrokBotSources(parsed.sources, controller, scope.scope);
 }
 
 export async function importGrokBotExportText(text: string, controller: string): Promise<CompanionImportSource[]> {
-  const scope = captureCompanionImportOwner();
+  const scope = captureCompanionImportOwner(false);
   if (typeof text !== 'string') throw new CompanionImportError('SOURCE_EXPORT_INVALID');
   const parsed = await parseGrokBotExportFromText(text);
   scope.assert();
@@ -260,7 +253,7 @@ async function retainPreview(id: string, entry: Owned<ImportSnapshot>, assertOwn
 }
 
 export async function previewCompanionImport(sourceId: string, controller: string, bots = true): Promise<CompanionImportPreview> {
-  const scope = captureCompanionImportOwner();
+  const scope = captureCompanionImportOwner(false);
   const source = owned(sources, sourceId, controller);
   const inspected = await inspectImportSource(source, readers(), undefined, { bots }); scope.assert();
   const snapshot = { ...inspected, items: inspected.items.map((item, index) => ({ ...item, sourceIndex: index })) };
@@ -384,6 +377,8 @@ function receiptFile(root: string, requestId: string) {
 
 export async function recoverCompanionImports(): Promise<void> {
   const scope = captureCompanionImportOwner();
+  await Promise.allSettled([...jobs].filter(([key]) => key.startsWith(`${scope.scope}:`)).map(([, job]) => job));
+  scope.assert();
   await ports.recoverEnvironmentRemovals();
   scope.assert();
   let files: string[];
@@ -391,7 +386,7 @@ export async function recoverCompanionImports(): Promise<void> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
   for (const name of files.filter(name => /^[A-Za-z0-9_-]{16,100}\.json$/.test(name))) {
     scope.assert();
-    try { await getCompanionImportResult(name.slice(0, -5)); } catch { scope.assert(); }
+    try { await getCompanionImportResult(name.slice(0, -5), true); } catch { scope.assert(); }
   }
 }
 async function readReceipt(root: string, requestId: string): Promise<ImportReceipt | undefined> {
@@ -419,11 +414,11 @@ async function cleanRejectedCreation(root: string, receipt: ImportReceipt, asser
   throw new CompanionImportError(receipt.creationRejected!);
 }
 
-export async function prepareCompanionImportDeletion(botId: string): Promise<void> {
+export async function prepareCompanionImportDeletion(botId: string, giveUp?: (code: string) => void): Promise<void> {
   const scope = captureCompanionImportOwner();
   await pauseImportedAutomations(scope.root, botId, scope.assert);
   scope.assert();
-  await cancelCompanionImportsForDeletion(botId);
+  await cancelCompanionImportsForDeletion(botId, giveUp);
   scope.assert();
   await ports.environment.stageRemoval(scope.root, botId, scope.assert);
   scope.assert();
@@ -443,8 +438,11 @@ async function pauseImportedAutomations(root: string, botId: string, assertOwner
   for (const id of routineIds) { await ports.routines.setRunning(workingDir, id, false); assertOwner(); }
 }
 
-export async function cancelCompanionImportsForDeletion(botId: string): Promise<void> {
+const SOURCE_RESTORE_ATTEMPTS = 3;
+
+export async function cancelCompanionImportsForDeletion(botId: string, giveUp?: (code: string) => void): Promise<void> {
   const scope = captureCompanionImportOwner();
+  let postponed: unknown;
   let files: string[];
   try { files = await fs.readdir(path.join(scope.root, 'companion-imports')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
@@ -456,25 +454,35 @@ export async function cancelCompanionImportsForDeletion(botId: string): Promise<
     receipt.result.checks = [...receipt.result.checks.filter(check => check.entryId !== 'import'),
       { entryId: 'import', status: 'needs-attention', message: 'IMPORT_CANCELLED' }];
     await saveReceipt(scope.root, receipt); scope.assert();
-    const environment = await ports.environment.read(scope.root, botId, scope.assert);
+    let environment: Awaited<ReturnType<typeof ports.environment.read>>;
     for (const [entryId, record] of Object.entries(receipt.routines)) {
       if (record.sourceRestored || !['pausing-source', 'source-paused', 'complete'].includes(record.phase)) continue;
       const takenOver = receipt.result.checks.some(check => check.entryId === entryId && check.status === 'taken-over');
       if (record.phase === 'complete' && !takenOver) continue;
-      const binding = environment?.automations?.[record.id];
-      if (!environment || !binding) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
-      const source = environment.source ?? (environment.pendingImport ? (await deserializeImportSnapshotAsync(environment.pendingImport.snapshotJson, scope.assert)).source : undefined)
-        ?? (await discoverImportSources(readers())).find(source => source.kind === binding.kind && source.root === binding.sourceRoot);
-      scope.assert();
-      if (!source) throw new CompanionImportError('SOURCE_COMMAND_UNAVAILABLE');
-      await ports.environment.update(scope.root, botId, scope.assert, env => { env.automations![record.id]!.handover = 'pending'; });
-      const sourceId = binding.sourceId ?? (typeof binding.original.id === 'string' ? binding.original.id : '');
-      await changeSourceAutomationState(source, { view: { id: entryId, name: '', category: 'automations', selected: true },
-        automation: { sourceId, original: binding.original, fingerprint: fingerprint(binding.original) } }, true, readers(), scope.assert, false, environment.env);
-      record.sourceRestored = true;
+      try {
+        environment ??= await ports.environment.read(scope.root, botId, scope.assert);
+        const binding = environment?.automations?.[record.id];
+        if (!environment || !binding) throw new CompanionImportError('CREDENTIAL_STORAGE_UNAVAILABLE');
+        const source = environment.source ?? (environment.pendingImport ? (await deserializeImportSnapshotAsync(environment.pendingImport.snapshotJson, scope.assert)).source : undefined)
+          ?? (await discoverImportSources(readers())).find(source => source.kind === binding.kind && source.root === binding.sourceRoot);
+        scope.assert();
+        if (!source) throw new CompanionImportError('SOURCE_COMMAND_UNAVAILABLE');
+        await ports.environment.update(scope.root, botId, scope.assert, env => { env.automations![record.id]!.handover = 'pending'; });
+        const sourceId = binding.sourceId ?? (typeof binding.original.id === 'string' ? binding.original.id : '');
+        await changeSourceAutomationState(source, { view: { id: entryId, name: '', category: 'automations', selected: true },
+          automation: { sourceId, original: binding.original, fingerprint: fingerprint(binding.original) } }, true, readers(), scope.assert, false, environment.env);
+        record.sourceRestored = true;
+      } catch (error) {
+        scope.assert();
+        if (!giveUp || !ports.environment.isAvailable()) throw error;
+        record.restoreAttempts = (record.restoreAttempts ?? 0) + 1;
+        if (record.restoreAttempts < SOURCE_RESTORE_ATTEMPTS) postponed ??= error;
+        else giveUp(importFailureCode(error));
+      }
       await saveReceipt(scope.root, receipt); scope.assert();
     }
   }
+  if (postponed) throw postponed;
 }
 
 async function publishGrokReview(
@@ -521,7 +529,7 @@ async function clearCompletedCheckpoint(root: string, receipt: ImportReceipt, as
   await saveReceipt(root, receipt); assertOwner();
 }
 
-export async function getCompanionImportResult(requestId: string): Promise<CompanionImportResult | undefined> {
+export async function getCompanionImportResult(requestId: string, resumeChat = false): Promise<CompanionImportResult | undefined> {
   const scope = captureCompanionImportOwner();
   let receipt = await readReceipt(scope.root, requestId); scope.assert();
   const running = jobs.get(`${scope.scope}:${requestId}`);
@@ -554,7 +562,7 @@ export async function getCompanionImportResult(requestId: string): Promise<Compa
     });
     if (receipt.result.status !== 'running') { receipt.handoverMarkers = true; await saveReceipt(scope.root, receipt); }
   });
-  if (receipt && !receipt.cancelled && receipt.result.status === 'running' && !jobs.has(`${scope.scope}:${requestId}`)) {
+  if (receipt && !receipt.cancelled && (receipt.result.status === 'running' || resumeChat && receipt.awaitingChat) && !jobs.has(`${scope.scope}:${requestId}`)) {
     const environment = await ports.environment.read(scope.root, receipt.result.botId, scope.assert);
     const pending = environment?.pendingImport;
     if (pending && pending.selection.requestId === requestId) {
@@ -972,14 +980,14 @@ export async function startCompanionImport(selection: CompanionImportSelection, 
       return issue;
     },
     async takeOverImBot(botId, item, record, save) {
-      if (!item.credential) return undefined;
+      if (!item.credential || record?.phase === 'connected') return undefined;
       const target = await ports.im.target(botId, { format: item.credential.format, value: resolveImportReferences(item.credential.value, selectedImportEnvironment(selected)) }); scope.assert();
       if (typeof target === 'string') return target;
       try {
         return await ports.im.takeOver({ source: snapshot.source, item, target, record, save, readers: readers(), assertOwner: scope.assert });
       } catch (error) {
         scope.assert();
-        if (error instanceof CompanionImportError && error.code === 'OWNER_CHANGED') throw error;
+        if (error instanceof CompanionImportError && ['OWNER_CHANGED', 'IMPORT_IM_UNAVAILABLE'].includes(error.code)) throw error;
         return 'IMPORT_IM_BOT_CONNECT_FAILED';
       }
     },

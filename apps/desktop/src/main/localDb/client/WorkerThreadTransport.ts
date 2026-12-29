@@ -21,6 +21,7 @@ import {
   type VecStatusEvent,
   type WorkerMessage,
 } from './DbTransport.js';
+import { invokeDbTiming, type InvokeDbTiming } from './invokeDbTiming.js';
 import { getInlineDbWorkerCode } from './inlineDbWorkerCode.js';
 import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCorruption.js';
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
@@ -34,6 +35,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
+  invokeTiming?: InvokeDbTiming;
   admitMember?: () => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -51,6 +53,7 @@ function elapsedMs(from: number, to: number): number {
 }
 
 interface QueuedRpc {
+  invokeTiming?: InvokeDbTiming;
   replan?: ReplanRpcLimit;
   preSend?: () => void;
   enqueuedAt: number;
@@ -301,7 +304,10 @@ export class WorkerThreadTransport implements DbTransport {
     const replan = currentReplanRpcLimit();
     const background = isBackgroundDbRpc();
     return new Promise<R>((resolve, reject) => {
+      const invokeTiming = invokeDbTiming.getStore();
+      if (invokeTiming) invokeTiming.submitted++;
       const queued: QueuedRpc = {
+        invokeTiming,
         replan,
         preSend,
         enqueuedAt: performance.timeOrigin + performance.now(),
@@ -437,6 +443,11 @@ export class WorkerThreadTransport implements DbTransport {
     if (verdict.kind === 'rearm') {
       item.budgetStartedAtMs = now;
     } else {
+      if (item.invokeTiming) {
+        item.invokeTiming.queueTimeouts++;
+        item.invokeTiming.maxQueueMs = Math.max(item.invokeTiming.maxQueueMs,
+          elapsedMs(item.enqueuedAt, performance.timeOrigin + performance.now()));
+      }
       item.reject(
         createDbTransportError(
           DB_TRANSPORT_NOT_SENT,
@@ -509,6 +520,7 @@ export class WorkerThreadTransport implements DbTransport {
       const cancelledBeforeStart = startState !== undefined &&
         Atomics.exchange(startState, 0, 1) === 0;
       this.pending.delete(id);
+      if (pending.invokeTiming) pending.invokeTiming.timeouts++;
       const { enqueuedAt, dispatchedAt } = pending;
       const target = resolveDispatchTarget(pending);
       const timedOutAt = performance.timeOrigin + performance.now();
@@ -559,7 +571,13 @@ export class WorkerThreadTransport implements DbTransport {
       (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));
     const state = guarded ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     if (state) item.req.memberAdmission = state;
+    const dispatchedAt = performance.timeOrigin + performance.now();
+    if (item.invokeTiming) {
+      item.invokeTiming.dispatched++;
+      item.invokeTiming.maxQueueMs = Math.max(item.invokeTiming.maxQueueMs, elapsedMs(item.enqueuedAt, dispatchedAt));
+    }
     this.pending.set(id, {
+      invokeTiming: item.invokeTiming,
       admitMember: state && (() => {
         let admitted = -1;
         try {
@@ -572,7 +590,7 @@ export class WorkerThreadTransport implements DbTransport {
       op,
       rawTarget: captureRawTarget(op, item.req.args),
       enqueuedAt: item.enqueuedAt,
-      dispatchedAt: performance.timeOrigin + performance.now(),
+      dispatchedAt,
       resolve: item.resolve,
       reject: item.reject,
       timeout,
@@ -740,6 +758,17 @@ export class WorkerThreadTransport implements DbTransport {
       }
       this.pending.delete(msg.id);
       clearTimeout(pending.timeout);
+      const db = pending.invokeTiming;
+      if (db) {
+        db.replies++;
+        if (msg.timing) {
+          const { startedAt, finishedAt } = msg.timing;
+          db.measured++;
+          db.maxWorkerWaitMs = Math.max(db.maxWorkerWaitMs ?? 0, elapsedMs(pending.dispatchedAt, startedAt));
+          db.maxWorkerExecutionMs = Math.max(db.maxWorkerExecutionMs ?? 0, elapsedMs(startedAt, finishedAt));
+          db.maxDeliveryMs = Math.max(db.maxDeliveryMs ?? 0, elapsedMs(finishedAt, receivedAt));
+        }
+      }
       if (receivedAt - pending.enqueuedAt >= RPC_SLOW_DEBUG_MS) {
         this.emitRpcDiagnostic('rpc.slow', msg.id, pending, receivedAt, this.replyTiming(msg, pending, receivedAt));
       }
