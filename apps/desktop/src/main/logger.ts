@@ -1031,7 +1031,7 @@ async function cleanupOldSessions(rootDir: string): Promise<void> {
 function foldRepeatedWarnLine(scope: string, msg: string): string | null {
   const nodeKind = NODE_PROC_WARNING_PREFIX.test(msg) ? NODE_PROC_WARNING_KIND.exec(msg)?.[1] : undefined;
   const key = nodeKind ? `node:${nodeKind}` : `${scope}\u0000${msg}`;
-  const now = nodeKind ? performance.now() : Date.now();
+  const now = performance.now();
   const fold = warnFolds.get(key);
   if (fold && now < fold.nextAt) {
     fold.suppressed++;
@@ -1059,18 +1059,31 @@ function syncMainLogDayBudget(dateKey: string): void {
   }
 }
 
+function mainLogBytesOnDisk(dateKey: string): number {
+  if (!mainSlot.dir || !dateKey) return 0;
+  try {
+    return fs.statSync(dailyLogPath(mainSlot, dateKey)).size;
+  } catch {
+    return 0;
+  }
+}
+
 function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
   const dateKey = dateKeyLocal(now);
   syncMainLogDayBudget(dateKey);
   const bytes = Buffer.byteLength(line);
   if (!isFatal && mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
-    if (mainLogBudgetNoticeDateKey !== dateKey) {
-      mainLogBudgetNoticeDateKey = dateKey;
-      const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
-      mainLogBudgetBytes += Buffer.byteLength(notice);
-      writeMainLine(notice, now, true);
+    const onDisk = mainLogBytesOnDisk(dateKey);
+    if (onDisk + bytes > mainLogDayByteLimit) {
+      if (mainLogBudgetNoticeDateKey !== dateKey) {
+        mainLogBudgetNoticeDateKey = dateKey;
+        const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
+        writeMainLine(notice, now, true);
+      }
+      return false;
     }
-    return false;
+    mainLogBudgetBytes = onDisk;
+    return true;
   }
   mainLogBudgetBytes += bytes;
   return true;
