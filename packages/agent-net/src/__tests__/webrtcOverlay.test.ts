@@ -3660,6 +3660,76 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
   });
 
   describe('direct UDP grace, keepalive RTT degradation, pairType diagnostics, and send drop telemetry', () => {
+    it('extends a remembered ordinary retry when direct UDP fallback grace starts', async () => {
+      vi.useFakeTimers();
+      try {
+        let clock = 1_000;
+        let directUdp = false;
+        let failOffer = true;
+        const offers: string[] = [];
+        const runtime: AgentNetRtcRuntime = {
+          create(id) {
+            return {
+              offer: async () => {
+                offers.push(id);
+                if (failOffer) throw new Error('offer-failed');
+                return 'v=0\r\n';
+              },
+              accept: async () => 'v=0\r\n',
+              answer: async () => {},
+              send: () => true,
+              close: () => {},
+            };
+          },
+        };
+        const initiator = new AgentNetWebRtcOverlay({
+          runtime,
+          role: 'initiator',
+          now: () => clock,
+          directUdpFallbackGraceMs: 2_500,
+          retryBaseMs: 6_000,
+          offerStaggerMs: 0,
+        });
+        const advance = async (ms: number) => {
+          clock += ms;
+          await vi.advanceTimersByTimeAsync(ms);
+        };
+        const makePort = () => ({
+          sendControl: () => {},
+          deliverDatagram: () => {},
+          relayRttMs: () => 5,
+          isDirectUdp: () => directUdp,
+        });
+        try {
+          initiator.attachPeer('peer-retry-grace', makePort());
+          initiator.onControl('peer-retry-grace', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          expect(offers).toHaveLength(1);
+
+          initiator.detachPeer('peer-retry-grace');
+          directUdp = true;
+          initiator.attachPeer('peer-retry-grace', makePort());
+          initiator.onControl('peer-retry-grace', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+          await advance(0);
+          await advance(5_000);
+
+          directUdp = false;
+          initiator.setDirectUdp('peer-retry-grace', false);
+          failOffer = false;
+          await advance(1_000);
+          expect(offers).toHaveLength(1);
+          await advance(1_499);
+          expect(offers).toHaveLength(1);
+          await advance(1);
+          expect(offers).toHaveLength(2);
+        } finally {
+          initiator.close();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('delays WebRTC offer for 2.5s after direct UDP drops, cancels on quick recovery, and bypasses grace on first connect or full network switch', async () => {
       vi.useFakeTimers();
       try {

@@ -2146,12 +2146,12 @@ impl Connection {
         }
 
         let parity_due = self.parity_due(now_us);
+        let capped_payload_size = capped_packet_size.saturating_sub(self.overhead);
         let parity_fits = parity_due
             && !oversized_duplicate
-            && !oversized_retransmit
-            && used + self.parity_frame_len() <= out.len();
+            && used + self.parity_frame_len() <= capped_payload_size;
         let mut parity_sent = false;
-        if !oversized_duplicate && !oversized_retransmit && parity_fits && self.may_send(now_us) {
+        if !oversized_duplicate && parity_fits && self.may_send(now_us) {
             used = self.write_parity(out, used, now_us);
             parity_sent = true;
         }
@@ -2499,5 +2499,41 @@ mod tests {
         assert!(packet_frames[tail_packet + 1..].iter().any(|(_, parity)| {
             parity.iter().any(|&(first, count)| (first..first + count as u32).contains(&tail_sn))
         }), "tail data must have a later independent repair packet");
+    }
+
+    #[test]
+    fn fitting_parity_is_sent_before_an_oversized_retransmission() {
+        let config = Config::for_policy(RecoveryPolicy::Fast);
+        let mut sender = Connection::new(config, 0);
+        let old_stream = sender.open_stream(Priority::Normal).expect("old stream");
+        assert_eq!(sender.send_stream(0, old_stream, &vec![7; sender.max_segment]), sender.max_segment);
+        let mut out = vec![0; sender.config.max_packet_size];
+        let old_size = sender.poll_transmit(0, &mut out).expect("pre-cap packet");
+        assert!(old_size > 1100);
+        assert!(!sender.try_set_send_packet_size(1100));
+
+        sender.segments[0].in_flight = false;
+        sender.retransmit.insert((false, 0));
+        sender.segments.extend((1..65).map(|_| Segment {
+            data: vec![3; 32],
+            stream: old_stream,
+            headed: false,
+            urgent: false,
+            acked: false,
+            in_flight: true,
+            sent_before: true,
+        }));
+        sender.snd_sent = 65;
+        sender.in_flight = 64;
+        sender.parity_pending = 2;
+        sender.parity_target = 2;
+        sender.parity_flush_at = 0;
+
+        let size = sender.poll_transmit(1, &mut out).expect("fitting parity should be emitted");
+        assert!(size <= 1100, "parity packet exceeded the deferred cap: {size}");
+        let mut pos = wire::PACKET_HEADER_LEN;
+        assert!(matches!(wire::parse_frame(&out[..size], &mut pos), Some(Frame::Parity { .. })));
+        assert_eq!(pos, size, "the oversized retransmission must remain queued for its own packet");
+        assert_eq!(sender.next_retransmit(), Some((false, 0)));
     }
 }

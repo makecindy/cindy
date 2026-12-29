@@ -1895,9 +1895,15 @@ export class AgentNetWebRtcOverlay {
   }
 
   private scheduleRetry(peer: PeerRtcState, delayMs: number, staggered = false): void {
-    if (this.closed || peer.retryTimer) return;
+    if (this.closed) return;
+    const retryAt = this.now() + delayMs;
+    if (peer.retryTimer) {
+      if (staggered || (peer.retryAt !== null && peer.retryAt >= retryAt)) return;
+      clearTimeout(peer.retryTimer);
+      peer.retryTimer = null;
+    }
     if (!staggered) {
-      peer.retryAt = this.now() + delayMs;
+      peer.retryAt = retryAt;
     }
     peer.retryTimer = setTimeout(() => {
       peer.retryTimer = null;
