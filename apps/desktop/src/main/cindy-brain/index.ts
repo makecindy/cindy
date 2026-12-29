@@ -1010,6 +1010,7 @@ import { createGhostNativeRecoveryObserver, createGhostSessionNotifier, createGh
 import {
   CINDY_GITHUB_PR_CARD_TOOL,
   runPublishedPrCardFallback,
+  trackPendingPrPublishFallback,
 } from './prPublishFallback.js';
 import { classifyGhostVisibility } from './ghostVisibility.desktop.js';
 import { workdirWriteVerdict } from './fsSlot.js';
@@ -4044,7 +4045,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
   const ownerScope = captureDataOwnerBroadcastScope();
   const isCurrent = () =>
     isGhostOwnerStampCurrent(ownerStamp) && !isAppSessionBoundaryPending();
-  void runPublishedPrCardFallback(
+  const fallbackTask = runPublishedPrCardFallback(
     {
       isCurrent,
       getSessionSnapshot: async (sid) => {
@@ -4151,6 +4152,8 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
     sessionId,
     prs,
   );
+  trackPendingPrPublishFallback(sessionId, fallbackTask);
+  void fallbackTask;
 }
 
 export const notifyGhostSessionEvent = createGhostSessionNotifier({
