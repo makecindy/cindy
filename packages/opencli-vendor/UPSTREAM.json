@@ -1712,7 +1712,7 @@
     "src/pipeline/steps/intercept.ts": "c45a26c974489f621fd932b513ea742efea1a7bb3746d4c10d8a110613068aa7",
     "src/pipeline/steps/tap.ts": "7e4a5f80656931feb358b3d9a655f32c257ab2aaf749b532f5751e6fba48b964",
     "src/pipeline/steps/transform.ts": "2991a5aab8ab6f55369a6f1ad5c8a65c62eca421382fee294d8655e75980da5c",
-    "src/pipeline/template.ts": "8146e6af60333dadd5e3defd1b6c30d3b2c09903e2a47ac2c4642e33423ae13d",
+    "src/pipeline/template.ts": "aea800e91ef7dd1b145753daf9da42ce2c39ff9dbbc295b3dbd743bcfa21bf57",
     "src/plugin-manifest.ts": "84338fa7029f75a764722e83511d1b2edcfc09c5653c1aebafe84e2ad0076626",
     "src/plugin-path.ts": "8081c7e5f6f1e13de0018ad10306a3daf0fdc78f4d2856cd18c3b17f80d192fd",
     "src/plugin-runtime.ts": "7612ac88bd488cac8b5e7a5408bcc9bd087d637883d66a2e04b42bd9b95957eb",

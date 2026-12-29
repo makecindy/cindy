@@ -4336,5 +4336,10 @@
     "file": "clis/twitter/reply-dm.js",
     "before": "'${conv.user}'",
     "after": "${JSON.stringify(conv.user)}"
+  },
+  {
+    "file": "src/pipeline/template.ts",
+    "before": "    sandbox.data = sanitizeContext(ctx.data);\n    sandbox.root = sanitizeContext(ctx.root);",
+    "after": "    sandbox.data = /\\bdata\\b/.test(expr) ? sanitizeContext(ctx.data) : undefined;\n    sandbox.root = /\\broot\\b/.test(expr) ? sanitizeContext(ctx.root) : undefined;"
   }
 ]
