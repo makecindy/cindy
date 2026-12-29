@@ -56,6 +56,7 @@ export interface ContextWindowBudgetChipProps {
   deviceId?: string;
   agentDeviceId?: string;
   disabled?: boolean;
+  visible?: boolean;
 }
 
 function inputPriceAtTokens(quote: ModelPriceQuote | undefined, tokens: number): string | null {
@@ -83,6 +84,7 @@ export function ContextWindowBudgetChip({
   deviceId,
   agentDeviceId,
   disabled = false,
+  visible = true,
 }: ContextWindowBudgetChipProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -102,6 +104,8 @@ export function ContextWindowBudgetChip({
   const refreshIfStaleRef = useRef<(() => void) | null>(null);
   const cardPointerInsideRef = useRef(false);
   const cardOpenSourceRef = useRef<'hover' | 'focus'>('hover');
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const cardHandleRef = useRef<StatusBarCardHandle | null>(null);
   const tierRowRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [tierTabStopIndex, setTierTabStopIndex] = useState(0);
@@ -117,6 +121,7 @@ export function ContextWindowBudgetChip({
   }, []);
   useEffect(() => clearCardTimers, [clearCardTimers]);
   const openCard = useCallback((source: 'hover' | 'focus') => {
+    if (!visibleRef.current) return;
     clearCardTimers();
     cardOpenSourceRef.current = source;
     refreshIfStaleRef.current?.();
@@ -130,6 +135,7 @@ export function ContextWindowBudgetChip({
     setCardOpen(false);
   }, [clearCardTimers]);
   const scheduleCardOpen = useCallback(() => {
+    if (!visibleRef.current) return;
     clearCardTimers();
     cardOpenTimerRef.current = window.setTimeout(() => {
       cardOpenTimerRef.current = null;
@@ -149,6 +155,11 @@ export function ContextWindowBudgetChip({
       cardCloseTimerRef.current = null;
     }
   }, []);
+  useEffect(() => {
+    if (visible) return;
+    cardPointerInsideRef.current = false;
+    closeCard();
+  }, [visible, closeCard]);
   useEffect(() => {
     const handle = registerStatusBarCard('context-window', () => {
       clearCardTimers();
@@ -352,9 +363,10 @@ export function ContextWindowBudgetChip({
   return (
     <Popover
       modal={false}
-      open={cardOpen}
+      open={visible && cardOpen}
       onOpenChange={(open) => {
         if (open) {
+          if (!visibleRef.current) return;
           if (!cardPointerInsideRef.current) cardOpenSourceRef.current = 'focus';
           refreshBoundsIfStale();
           onInspect?.();
@@ -423,7 +435,7 @@ export function ContextWindowBudgetChip({
           if (cardOpenSourceRef.current === 'hover') event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
-          if (cardOpenSourceRef.current === 'hover' || openedByPointerRef.current) {
+          if (!visibleRef.current || cardOpenSourceRef.current === 'hover' || openedByPointerRef.current) {
             event.preventDefault();
           }
         }}

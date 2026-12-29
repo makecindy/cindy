@@ -1475,6 +1475,56 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(document.activeElement).toBe(nextButton);
   });
 
+  it('宿主视图隐藏时立即关闭 body 浮层，切回可见时不自动复弹', () => {
+    const view = render(
+      <>
+        <TodaySpendChip
+          visible
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+        <button type="button">其他标签焦点</button>
+      </>,
+    );
+    const trigger = screen.getByTestId('task-usage-trigger');
+    const otherTabButton = screen.getByRole('button', { name: '其他标签焦点' });
+
+    act(() => trigger.focus());
+    expect(screen.getByTestId('quota-hover-card')).toBeTruthy();
+
+    act(() => otherTabButton.focus());
+    view.rerender(
+      <>
+        <TodaySpendChip
+          visible={false}
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+        <button type="button">其他标签焦点</button>
+      </>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+    expect(document.activeElement).toBe(otherTabButton);
+
+    view.rerender(
+      <>
+        <TodaySpendChip
+          visible
+          vendorKey="cc"
+          providerId="anthropic"
+          modelId="claude-opus-5[1m]"
+          sessionId="session-1"
+        />
+        <button type="button">其他标签焦点</button>
+      </>,
+    );
+    expect(screen.queryByTestId('quota-hover-card')).toBeNull();
+  });
+
   it('指针可在宽限期内移入卡片并点击看板动作', () => {
     renderClaudeSubscriptionChip();
     const { trigger, card } = openCardFromHover();

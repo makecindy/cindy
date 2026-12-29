@@ -720,6 +720,7 @@ interface TodaySpendChipProps {
   mixedBalance?: RouteBalance | null;
   modelName?: string | null;
   routingContext?: SessionQuotaRoutingContext | null;
+  visible?: boolean;
 }
 
 export function TodaySpendChip({
@@ -737,6 +738,7 @@ export function TodaySpendChip({
   usageAccount = TASK_USAGE_ACCOUNT,
   mixedBalance = null,
   routingContext = null,
+  visible = true,
 }: TodaySpendChipProps) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -1165,6 +1167,8 @@ export function TodaySpendChip({
   const quotaPopoverOpenSourceRef = React.useRef<'hover' | 'focus' | null>(null);
   const quotaPopoverFocusTakenRef = React.useRef(false);
   const quotaPopoverRestoringFocusRef = React.useRef(false);
+  const visibleRef = React.useRef(visible);
+  visibleRef.current = visible;
   const quotaPopoverTriggerRef = React.useRef<HTMLElement>(null);
   const quotaPopoverContentRef = React.useRef<HTMLDivElement>(null);
   const quotaPopoverDashboardButtonRef = React.useRef<HTMLButtonElement>(null);
@@ -1191,7 +1195,7 @@ export function TodaySpendChip({
     const shouldRestoreFocus = quotaPopoverFocusTakenRef.current;
     quotaPopoverFocusTakenRef.current = false;
     quotaPopoverOpenSourceRef.current = null;
-    if (!shouldRestoreFocus) return;
+    if (!shouldRestoreFocus || !visibleRef.current) return;
     const activeElement = document.activeElement;
     const focusStillOwned =
       quotaPopoverTriggerRef.current === activeElement ||
@@ -1204,6 +1208,7 @@ export function TodaySpendChip({
     quotaPopoverRestoringFocusRef.current = false;
   }, []);
   const openQuotaPopoverImmediately = React.useCallback(() => {
+    if (!visibleRef.current) return;
     keepQuotaPopoverOpen();
     quotaPopoverOpenSourceRef.current = 'focus';
     setWindowLabelNowMs(Date.now());
@@ -1215,10 +1220,12 @@ export function TodaySpendChip({
     restoreQuotaPopoverFocus();
   }, [keepQuotaPopoverOpen, restoreQuotaPopoverFocus]);
   const scheduleQuotaPopoverOpen = React.useCallback(() => {
+    if (!visibleRef.current) return;
     clearQuotaPopoverCloseTimer();
     clearQuotaPopoverOpenTimer();
     quotaPopoverOpenTimerRef.current = window.setTimeout(() => {
       quotaPopoverOpenTimerRef.current = null;
+      if (!visibleRef.current) return;
       quotaPopoverOpenSourceRef.current = 'hover';
       setWindowLabelNowMs(Date.now());
       setQuotaPopoverOpen(true);
@@ -1269,6 +1276,17 @@ export function TodaySpendChip({
     }
     statusCardHandleRef.current?.request();
   }, [quotaPopoverOpen]);
+  React.useEffect(() => {
+    if (visible) return;
+    keepQuotaPopoverOpen();
+    quotaPopoverPointerInsideRef.current = false;
+    quotaPopoverFocusInsideRef.current = false;
+    quotaPopoverFocusTakenRef.current = false;
+    quotaPopoverOpenSourceRef.current = null;
+    setQuotaPopoverOpen(false);
+    setResetListOpen(false);
+    statusCardHandleRef.current?.release();
+  }, [visible, keepQuotaPopoverOpen]);
 
   const quotaPopoverContextRef = React.useRef({
     identity: JSON.stringify([
@@ -2072,7 +2090,7 @@ export function TodaySpendChip({
       }}
     >
       <Popover
-        open={quotaPopoverOpen && !resetListOpen}
+        open={visible && quotaPopoverOpen && !resetListOpen}
         onOpenChange={(open) => {
           if (!open) closeQuotaPopoverImmediately();
         }}
@@ -2215,7 +2233,7 @@ export function TodaySpendChip({
           </QuotaHoverCard>
         </PopoverContent>
       </Popover>
-      <Dialog.Root open={resetListOpen && usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage} onOpenChange={setResetListOpen}>
+      <Dialog.Root open={visible && resetListOpen && usesCodexQuotaForm && !isAnyRemoteSession && !readsTaskAccountUsage} onOpenChange={setResetListOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
           <Dialog.Content

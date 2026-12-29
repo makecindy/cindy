@@ -648,6 +648,30 @@ describe('ContextWindowBudgetChip', () => {
     expect(document.activeElement).toBe(afterChip);
   });
 
+  it('closes the body-portaled card when ContextCapacityRing visible flips to false and stays closed on return', async () => {
+    const ring = (visible: boolean) => (
+      <ContextCapacityRing
+        visible={visible}
+        sessionId={SESSION_ID}
+        contextTokens={20_000}
+        model="grok-4.6"
+        providerId="xd"
+        vendorKey="cc"
+        sdkContextWindow={1_000_000}
+        providers={routeCatalog}
+      />
+    );
+    const view = render(ring(true));
+    await openTierCard();
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).not.toBeNull();
+
+    view.rerender(ring(false));
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).toBeNull();
+
+    view.rerender(ring(true));
+    expect(document.querySelector('[data-radix-popper-content-wrapper]')).toBeNull();
+  });
+
   it('shows the saved tier percentage inside the ring details', async () => {
     renderChip({ budget: 250_000 });
     await openTierCard();

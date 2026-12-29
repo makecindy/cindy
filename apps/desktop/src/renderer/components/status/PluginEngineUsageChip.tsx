@@ -124,6 +124,7 @@ export function PluginEngineUsageChip({
   sessionInitialUsdApproximate = false,
   sessionInitialTokens = null,
   routingContext = null,
+  visible = true,
 }: {
   mixedBalance?: RouteBalance | null;
   engineKey: string;
@@ -142,6 +143,7 @@ export function PluginEngineUsageChip({
   sessionInitialUsdApproximate?: boolean;
   sessionInitialTokens?: number | null;
   routingContext?: SessionQuotaRoutingContext | null;
+  visible?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const mixed = mixedBalance && mixedBalance.left != null ? mixedBalance : null;
@@ -330,6 +332,8 @@ export function PluginEngineUsageChip({
   const openSourceRef = useRef<'hover' | 'focus' | null>(null);
   const focusTakenRef = useRef(false);
   const restoringFocusRef = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const statusCardHandleRef = useRef<StatusBarCardHandle | null>(null);
@@ -352,7 +356,7 @@ export function PluginEngineUsageChip({
     const shouldRestore = focusTakenRef.current;
     focusTakenRef.current = false;
     openSourceRef.current = null;
-    if (!shouldRestore) return;
+    if (!shouldRestore || !visibleRef.current) return;
     const activeElement = document.activeElement;
     const focusStillOwned =
       triggerRef.current === activeElement || contentRef.current?.contains(activeElement) === true;
@@ -364,6 +368,7 @@ export function PluginEngineUsageChip({
     restoringFocusRef.current = false;
   }, []);
   const openImmediately = useCallback(() => {
+    if (!visibleRef.current) return;
     keepOpen();
     openSourceRef.current = 'focus';
     setNow(Date.now());
@@ -376,10 +381,12 @@ export function PluginEngineUsageChip({
     restoreFocus();
   }, [keepOpen, restoreFocus]);
   const scheduleOpen = useCallback(() => {
+    if (!visibleRef.current) return;
     clearCloseTimer();
     clearOpenTimer();
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = null;
+      if (!visibleRef.current) return;
       openSourceRef.current = 'hover';
       setNow(Date.now());
       setPopoverOpen(true);
@@ -415,6 +422,16 @@ export function PluginEngineUsageChip({
     }
     statusCardHandleRef.current?.request();
   }, [popoverOpen]);
+  useEffect(() => {
+    if (visible) return;
+    keepOpen();
+    pointerInsideRef.current = false;
+    focusInsideRef.current = false;
+    focusTakenRef.current = false;
+    openSourceRef.current = null;
+    setPopoverOpen(false);
+    statusCardHandleRef.current?.release();
+  }, [visible, keepOpen]);
 
   const contextIdentity = JSON.stringify([sessionId ?? null, engineKey, deviceId ?? null, modelId ?? null]);
   const prevContextRef = useRef(contextIdentity);
@@ -672,7 +689,7 @@ export function PluginEngineUsageChip({
   return (
     <div ref={chipRef} className="inline-flex h-5 shrink-0 items-center gap-3">
       <Popover
-        open={popoverOpen}
+        open={visible && popoverOpen}
         onOpenChange={(open) => {
           if (!open) closeImmediately();
         }}
