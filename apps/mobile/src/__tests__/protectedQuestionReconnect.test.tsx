@@ -720,8 +720,10 @@ describe('protected async question reconciliation on reconnect', () => {
     remoteSessionStore.setPendingInteractions(SESSION_ID, [makeAsyncQuestion(), second()], { deviceId: DEVICE_ID });
     await act(async () => root.render(<Harness />));
     const original = visible()[1];
-    let accept!: () => void;
-    const first = new Promise<{ accepted: true }>(resolve => { accept = () => resolve({ accepted: true }); });
+    let complete!: (outcome: { accepted: boolean } | Error) => void;
+    const first = new Promise<{ accepted: boolean }>((resolve, reject) => {
+      complete = outcome => { if (outcome instanceof Error) reject(outcome); else resolve(outcome); };
+    });
     makerMocks.resolveInteraction.mockReturnValueOnce(first).mockResolvedValue({ accepted: true });
     await click('interaction.queueOverview.closeAll');
     expect(submitted()).toEqual([REQUEST_ID]);
@@ -729,7 +731,11 @@ describe('protected async question reconciliation on reconnect', () => {
     const refresh = async (items: PendingInteraction[]) => {
       await act(async () => remoteSessionStore.setPendingInteractions(SESSION_ID, [...items, added], { deviceId: DEVICE_ID }));
     };
-    return { original, second, added, visible, submitted, refresh, finish: async () => act(async () => accept()) };
+    return {
+      original, second, added, visible, submitted, refresh,
+      settle: async (outcome: { accepted: boolean } | Error) => act(async () => complete(outcome)),
+      finish: async () => act(async () => complete({ accepted: true })),
+    };
   }
 
   it.each([
@@ -1188,4 +1194,103 @@ describe('protected async question reconciliation on reconnect', () => {
     expect(remoteSessionStore.getVisiblePendingInteractions(SESSION_ID)).toEqual([]);
     expect(readComposerDraftSync(SESSION_ID)).toBe('Existing composer draft');
   });
+  it.each(['timeout', 'accepted:false'] as const)(
+    'continues closing after a withdrawn question ends with %s', async outcome => {
+      const batch = await startBulkClose();
+      makerMocks.getPendingInteractions.mockResolvedValue([]);
+      await act(async () => {
+        remoteSessionStore.applyRemotePushPayload(DEVICE_ID, 'maker:interaction-dismissed', {
+          sessionId: SESSION_ID, requestId: REQUEST_ID, reason: 'question_withdrawn', withdrawalReason: 'Withdrawn on computer',
+        });
+      });
+      await batch.settle(outcome === 'timeout' ? new Error('invoke timeout') : { accepted: false });
+      expect(batch.submitted()).toEqual([REQUEST_ID, 'ask-b']);
+      expect(batch.visible()).toEqual([]);
+      expect(onError.mock.calls).toEqual([[null]]);
+      expect(makerMocks.getPendingInteractions).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['switch', 'disconnect'] as const)(
+    'stops the batch without closing the next question when the source changes (%s)', async mode => {
+      const batch = await startBulkClose();
+      makerMocks.getPendingInteractions.mockResolvedValue([]);
+      if (mode === 'switch') {
+        await act(async () => {
+          remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', []);
+          remoteSessionStore.setDeviceSessions('desktop-new', 'Current computer', [session]);
+          remoteSessionStore.setPendingInteractions(SESSION_ID, [makeAsyncQuestion(), batch.second()], { deviceId: 'desktop-new' });
+          root.render(<Harness key="new" deviceId="desktop-new" activeRequestId="ask-b" />);
+        });
+      } else {
+        await act(async () => { remoteSessionStore.markDeviceOffline(DEVICE_ID); });
+      }
+      await batch.settle(mode === 'switch' ? { accepted: true } : new Error('invoke timeout'));
+      expect(batch.submitted()).toEqual([REQUEST_ID]);
+      expect(onError).not.toHaveBeenCalledWith(expect.any(String));
+      if (mode === 'switch') {
+        expect(remoteSessionStore.getVisiblePendingInteractions(SESSION_ID, 'desktop-new').map(item => item.request.requestId))
+          .toEqual([REQUEST_ID, 'ask-b']);
+      } else {
+        expect(batch.visible()).toEqual([]);
+      }
+    },
+  );
+
+  it('does not resume an old batch after a withdrawn question goes offline and reconnects', async () => {
+    const batch = await startBulkClose();
+    makerMocks.getPendingInteractions.mockResolvedValue([]);
+    await act(async () => {
+      remoteSessionStore.applyRemotePushPayload(DEVICE_ID, 'maker:interaction-dismissed', {
+        sessionId: SESSION_ID, requestId: REQUEST_ID, reason: 'question_withdrawn', withdrawalReason: 'Withdrawn on computer',
+      });
+    });
+    await act(async () => { remoteSessionStore.markDeviceOffline(DEVICE_ID); });
+    await act(async () => {
+      remoteSessionStore.setDeviceSessions(DEVICE_ID, 'Computer', [session]);
+      remoteSessionStore.setPendingInteractions(SESSION_ID, [makeAsyncQuestion(), batch.second()], { deviceId: DEVICE_ID });
+    });
+    expect(remoteSessionStore.getVisiblePendingInteractions(SESSION_ID).map(item => item.request.requestId)).toContain('ask-b');
+    await batch.settle(new Error('invoke timeout'));
+    expect(batch.submitted()).toEqual([REQUEST_ID]);
+    expect(remoteSessionStore.getVisiblePendingInteractions(SESSION_ID).map(item => item.request.requestId)).toContain('ask-b');
+    expect(onError).not.toHaveBeenCalledWith(expect.any(String));
+  });
+
+  it('keeps closing the batch when another device goes offline', async () => {
+    const batch = await startBulkClose();
+    makerMocks.getPendingInteractions.mockResolvedValue([]);
+    await act(async () => { remoteSessionStore.markDeviceOffline('desktop-other'); });
+    await batch.finish();
+    expect(batch.submitted()).toEqual([REQUEST_ID, 'ask-b']);
+    expect(batch.visible()).toEqual([]);
+    expect(onError.mock.calls).toEqual([[null]]);
+  });
+
+  it.each(['rejected', 'revised-timeout'] as const)(
+    'restores the latest question and stops the batch when closing fails (%s)', async outcome => {
+      const batch = await startBulkClose();
+      const revised = makeAsyncQuestion({
+        request: {
+          ...makeAsyncQuestion().request,
+          revision: 4,
+          questions: [{ id: 'q1', question: 'Revised deploy question?' }],
+        },
+      });
+      makerMocks.getPendingInteractions.mockResolvedValue([revised]);
+      await act(async () => {
+        remoteSessionStore.applyRemotePushPayload(DEVICE_ID, 'maker:interaction-request', {
+          sessionId: SESSION_ID, ...revised,
+        });
+      });
+      await batch.settle(outcome === 'rejected' ? { accepted: false } : new Error('invoke timeout'));
+      expect(batch.submitted()).toEqual([REQUEST_ID]);
+      expect(onError).toHaveBeenLastCalledWith(expect.any(String));
+      const cards = batch.visible();
+      expect(cards.map(item => item.request.requestId)).toContain('ask-b');
+      const restored = cards.find(item => item.request.requestId === REQUEST_ID);
+      expect(restored?.request.revision).toBe(4);
+      expect(restored?.request.questions).toEqual([{ id: 'q1', question: 'Revised deploy question?' }]);
+    },
+  );
 });

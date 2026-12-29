@@ -256,10 +256,12 @@ function InteractionPanelContent({
     setClosingAllAsync(true);
     onError(null);
     const decision = buildAskUserQuestionDecision({});
+    const batch = remoteSessionStore.beginInteractionBatchSource(sessionId, deviceId);
+    const isBatchCurrent = () => batch.isCurrent();
     try {
       for (const original of closeableAsyncAskItems) {
-        let isCurrent = () => remoteSessionStore.isInteractionSourceCurrent(sessionId, deviceId);
-        if (!isCurrent()) break;
+        if (!isBatchCurrent()) break;
+        let isCurrent = isBatchCurrent;
         const entry = remoteSessionStore.findBulkDismissTarget(sessionId, deviceId, original);
         if (!entry) continue;
         const reqId = readRequestId(entry);
@@ -275,27 +277,32 @@ function InteractionPanelContent({
             await asyncQuestionNeedsSupplement(
               () => maker.resolveInteraction(reqId, decision),
               async () => {
-                if (!isEntryStillVisible() || !entry.persistId) return undefined;
+                if (!isBatchCurrent() || !isEntryStillVisible() || !entry.persistId) return undefined;
                 const rows = await maker.aroundMessagesByClientId(sessionId, entry.persistId, { radius: 0 });
+                if (!isBatchCurrent()) return undefined;
                 const match = rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user');
                 persistedAskRow = match;
                 return match?.content;
               },
               reqId,
             );
+            if (!isBatchCurrent()) break;
             if (!isEntryStillVisible()) continue;
             remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
             if (persistedAskRow) findRemoteHistoryView(deviceId, sessionId)?.invalidate();
           } else {
             await resolveInteractionResilient(maker, sessionId, reqId, decision, { isCurrent });
-            if (!isCurrent()) break;
+            if (!isBatchCurrent()) break;
+            if (!isCurrent()) continue;
           }
           remoteSessionStore.releaseProtectedQuestion(sessionId, reqId);
           clearAskUserDraft(reqId);
           if (optimistic) remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'confirmed' });
         } catch (err) {
-          if (!isCurrent()) break;
-          if (isRetained && !isEntryStillVisible()) continue;
+          if (!isBatchCurrent()) break;
+          if (optimistic) {
+            if (!isCurrent()) continue;
+          } else if (!isEntryStillVisible()) continue;
           if (optimistic) {
             remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'restore', item: entry });
           }
@@ -304,6 +311,7 @@ function InteractionPanelContent({
         }
       }
     } finally {
+      batch.close();
       setClosingAllAsync(false);
     }
   }, [closeableAsyncAskItems, closingAllAsync, deviceId, maker, onError, sessionId, t]);

@@ -349,6 +349,38 @@ const knownEmptyPendingInteractions = new Set<string>();
 const inFlightInteractionResolves = new Map<string, { question?: PendingInteraction; resolved?: true; deviceId?: string }>();
 const confirmedInteractionDismissals = new Set<string>();
 
+interface InteractionBatchWatch {
+  sessionId: string;
+  deviceId?: string;
+  valid: boolean;
+}
+const activeInteractionBatches = new Map<string, Set<InteractionBatchWatch>>();
+
+function invalidateInteractionBatchWatches(sessionId: string): void {
+  const watches = activeInteractionBatches.get(sessionId);
+  if (!watches) return;
+  for (const watch of watches) watch.valid = false;
+  activeInteractionBatches.delete(sessionId);
+}
+
+function invalidateInteractionBatchWatchesForDevices(deviceIds: ReadonlySet<string>): void {
+  for (const [sessionId, watches] of [...activeInteractionBatches]) {
+    for (const watch of watches) {
+      if (watch.deviceId && deviceIds.has(watch.deviceId)) {
+        invalidateInteractionBatchWatches(sessionId);
+        break;
+      }
+    }
+  }
+}
+
+function invalidateAllInteractionBatchWatches(): void {
+  for (const watches of activeInteractionBatches.values()) {
+    for (const watch of watches) watch.valid = false;
+  }
+  activeInteractionBatches.clear();
+}
+
 type OptimisticInteractionMessageRollback =
   | { existed: true; previous: RemoteMessage }
   | { existed: false; clientId: string };
@@ -1772,6 +1804,7 @@ function revertUnconfirmedPreview(key: string, closedQuestionId?: string): boole
 }
 
 function clearInteractionDismissals(sessionId: string): void {
+  invalidateInteractionBatchWatches(sessionId);
   const sessionPrefix = interactionResolveKey(sessionId, '');
   for (const key of inFlightInteractionResolves.keys()) if (key.startsWith(sessionPrefix)) discardInteractionResolve(key);
   for (const key of confirmedInteractionDismissals) if (key.startsWith(sessionPrefix)) confirmedInteractionDismissals.delete(key);
@@ -4347,6 +4380,7 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   let changed = false;
   const idSet = new Set(deviceIds);
   if (idSet.size === 0) return false;
+  invalidateInteractionBatchWatchesForDevices(idSet);
   for (const [key, flight] of inFlightInteractionResolves) {
     if (!flight.question || !flight.deviceId || !idSet.has(flight.deviceId)) continue;
     changed = discardInteractionResolve(key) || changed;
@@ -6450,6 +6484,23 @@ export const remoteSessionStore = {
     emit();
   },
 
+  beginInteractionBatchSource(sessionId: string, deviceId?: string): { isCurrent(): boolean; close(): void } {
+    const watch: InteractionBatchWatch = { sessionId, deviceId, valid: true };
+    const existing = activeInteractionBatches.get(sessionId);
+    if (existing) existing.add(watch);
+    else activeInteractionBatches.set(sessionId, new Set([watch]));
+    return {
+      isCurrent: () => watch.valid && this.isInteractionSourceCurrent(sessionId, deviceId),
+      close: () => {
+        watch.valid = false;
+        const watches = activeInteractionBatches.get(sessionId);
+        if (!watches) return;
+        watches.delete(watch);
+        if (watches.size === 0) activeInteractionBatches.delete(sessionId);
+      },
+    };
+  },
+
   beginOptimisticInteractionDismiss(
     sessionId: string,
     requestId: string,
@@ -7496,6 +7547,7 @@ export const remoteSessionStore = {
     pendingInteractionsAuthoritative.clear();
     knownEmptyPendingInteractions.clear();
     inFlightInteractionResolves.clear();
+    invalidateAllInteractionBatchWatches();
     confirmedInteractionDismissals.clear();
     optimisticInteractionMessageRollbacks.clear();
     interactionRevisionFloors.clear();
