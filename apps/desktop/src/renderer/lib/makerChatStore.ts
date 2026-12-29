@@ -12741,7 +12741,6 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 }
 
 function pumpAfterRemoteOutboxHeadRemoval(sessionId: string): void {
-  // A prepended first message can temporarily hide a send that's already backing off.
   if (remoteOptimisticRetryTimers.has(sessionId) || !remoteOptimisticSendRecords(sessionId)?.size) return;
   void pumpRemoteOptimisticSends(sessionId);
 }
