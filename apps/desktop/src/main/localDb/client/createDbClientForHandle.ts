@@ -22,6 +22,7 @@ export interface DbHandleClientDeps {
 
 export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
   let disposed = false;
+  let disposePromise: Promise<void> | undefined;
   const boundary = new DbErrorBoundary({ onCorruption: deps.onCorruption });
   const guarded = new WeakMap<object, object>();
   const run = <T>(fn: () => T): T => {
@@ -116,11 +117,14 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
     get vecAvailable() {
       return isSqliteVecAvailable();
     },
-    dispose: async () => {
-      if (disposed) return;
+    dispose: () => {
+      if (disposePromise) return disposePromise;
       disposed = true;
       invalidateSessionGetFlight();
-      await deps.dispose?.();
+      disposePromise = (async () => {
+        await deps.dispose?.();
+      })();
+      return disposePromise;
     },
   };
 }

@@ -269,6 +269,8 @@ export class WorkerThreadTransport implements DbTransport {
   private static nextId = 1;
   private closed = false;
   private closing = false;
+  private workerTerminated = false;
+  private closePromise: Promise<void> | undefined;
   private corruptionError: Error | null = null;
   private readonly corruptionFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
   private vecLoaded = false;
@@ -354,14 +356,19 @@ export class WorkerThreadTransport implements DbTransport {
     this.terminatedListeners.add(cb);
   }
 
-  async close(): Promise<void> {
-    if (this.closed || this.closing) return;
-    const canCloseGracefully = this.pending.size === 0 && this.queued.length === 0 && this.postedReplans.size === 0;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    const canCloseGracefully = !this.workerTerminated && this.worker.threadId !== -1 &&
+      this.pending.size === 0 && this.queued.length === 0 && this.postedReplans.size === 0;
     const gracefulClose = canCloseGracefully ? this.send('closeDb') : null;
     this.closing = true;
+    this.closePromise = this.finishClose(gracefulClose);
+    return this.closePromise;
+  }
+
+  private async finishClose(gracefulClose: Promise<unknown> | null): Promise<void> {
     try {
       await gracefulClose;
-    } catch {
     } finally {
       this.closed = true;
       this.rejectAllPending(
@@ -657,6 +664,7 @@ export class WorkerThreadTransport implements DbTransport {
     worker.on('error', (err) => {
       if (workerTerminated) return;
       workerTerminated = true;
+      this.workerTerminated = true;
       const error = toError(err);
       this.rejectAllPending(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, error.message, error),
@@ -667,6 +675,7 @@ export class WorkerThreadTransport implements DbTransport {
     worker.on('exit', (code) => {
       if (workerTerminated) return;
       workerTerminated = true;
+      this.workerTerminated = true;
       const err = new Error(`db worker exited with code ${code}`);
       this.rejectAllPending(
         createDbTransportError(DB_TRANSPORT_OUTCOME_UNKNOWN, err.message, err),

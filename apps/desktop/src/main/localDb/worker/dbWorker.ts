@@ -148,6 +148,7 @@ function setDatabase(opts: DbWorkerStartupOptions): void {
 
 async function dispatchRequest(req: RpcRequest): Promise<unknown> {
   if (corruptionError && req.op !== 'closeDb') throw createCorruptDbUnavailableError(corruptionError);
+  if (req.op === 'closeDb' && !db) return;
   const readyDb = requireReadyDb();
   if (req.op === 'worktreeReferences') {
     return readLocalWorktreeReferences(readyDb, DatabaseCtor, startupOptions.nativeBinding);

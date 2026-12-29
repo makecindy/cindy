@@ -100,6 +100,7 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
   const transportOptions = { ...opts, onCorruption: (error: Error) => boundary.observeError(error) };
   let transport = createTransport(kind, transportOptions);
   let disposed = false;
+  let disposePromise: Promise<void> | undefined;
   let unavailableError: Error | null = null;
   const bindTransportEvents = (): void => {
     if (kind === 'utility-process') return;
@@ -190,12 +191,13 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
     get vecAvailable() {
       return (transport as DbTransport & { isVecAvailable?: boolean }).isVecAvailable ?? false;
     },
-    dispose: async () => {
-      if (disposed) return;
+    dispose: () => {
+      if (disposePromise) return disposePromise;
       disposed = true;
       invalidateAgentSwitchAttributionCache(clientRef?.drizzle);
       invalidateSessionGetFlight();
-      await boundary.wrap('dispose', () => transport.close());
+      disposePromise = boundary.wrap('dispose', () => transport.close());
+      return disposePromise;
     },
   };
   clientRef = client;

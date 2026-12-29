@@ -82,7 +82,9 @@ describe('shared-task account boundary cleanup', () => {
       expect(site[1]).toContain('releaseOwnership: releaseDeviceLinkOwnershipBeforeLogout');
       expect(site[1]).toContain('onClosureFailure: () => markAccountBoundaryAbortedMidTeardown(reason)');
       const next = teardown.slice(site.index! + site[0].length).trimStart();
-      expect(next).toMatch(/^(?:try \{\s*)?await flushPluginTaskLifecycle\(\);\s*await flushPluginUsageLifecycle\(\);\s*await flushSessionPiTurnUsage\(\);\s*await lifecycleDbClientManager\.dispose\(reason\);/);
+      expect(next).toMatch(
+        /^(?:try \{\s*)?await runAccountBoundaryTeardownSteps\(\s*\[\s*\{ label: 'flushPluginTaskLifecycle', run: \(\) => flushPluginTaskLifecycle\(\) \},\s*\{ label: 'flushPluginUsageLifecycle', run: \(\) => flushPluginUsageLifecycle\(\) \},\s*\{ label: 'flushSessionPiTurnUsage', run: \(\) => flushSessionPiTurnUsage\(\) \},\s*\{ label: 'dispose lifecycle DB client', run: \(\) => lifecycleDbClientManager\.dispose\(reason\) \},?\s*\],\s*blockingFailures,/,
+      );
     }
     expect(teardown).not.toContain('await closeSharedTasksBeforeLogout()');
   });

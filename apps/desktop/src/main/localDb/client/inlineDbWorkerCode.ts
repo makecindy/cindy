@@ -3150,6 +3150,7 @@ function invalidArgs(message) {
 }
 
 async function dispatch(op, args) {
+  if (op === 'closeDb' && !db) return;
   const readyDb = requireReadyDb();
   switch (op) {
     case 'worktreeReferences':

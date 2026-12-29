@@ -40,6 +40,26 @@ export interface LifecycleDbClientManager {
   dispose(reason: string): Promise<void>;
 }
 
+export interface AccountBoundaryTeardownStep {
+  label: string;
+  run(): Promise<void> | void;
+}
+
+export async function runAccountBoundaryTeardownSteps(
+  steps: readonly AccountBoundaryTeardownStep[],
+  blockingFailures: unknown[],
+  onFailure: (label: string, error: unknown) => void,
+): Promise<void> {
+  for (const step of steps) {
+    try {
+      await step.run();
+    } catch (error) {
+      blockingFailures.push(error);
+      onFailure(step.label, error);
+    }
+  }
+}
+
 export function createLifecycleDbClientManager(
   deps: LifecycleDbClientManagerDeps,
 ): LifecycleDbClientManager {
@@ -50,8 +70,29 @@ export function createLifecycleDbClientManager(
     LifecycleDbClientMode,
     'worker' | 'inproc-fallback'
   > | null = null;
+  let pendingOperation: Promise<unknown> | undefined;
+  let pendingDispose: Promise<void> | undefined;
 
-  async function dispose(reason: string): Promise<void> {
+  function runInOrder<T>(run: () => Promise<T>): Promise<T> {
+    const previous = pendingOperation;
+    const operation = previous ? previous.then(run, run) : run();
+    pendingOperation = operation;
+    const clear = () => {
+      if (pendingOperation === operation) pendingOperation = undefined;
+      if (pendingDispose === operation) pendingDispose = undefined;
+    };
+    void operation.then(clear, clear);
+    return operation;
+  }
+
+  function dispose(reason: string): Promise<void> {
+    if (pendingDispose && pendingOperation === pendingDispose) return pendingDispose;
+    if (!pendingOperation && !lifecycleDbClient) return Promise.resolve();
+    pendingDispose = runInOrder(() => disposeCurrent(reason));
+    return pendingDispose;
+  }
+
+  async function disposeCurrent(reason: string): Promise<void> {
     const client = lifecycleDbClient;
     if (!client) return;
     lifecycleDbClient = null;
@@ -68,10 +109,16 @@ export function createLifecycleDbClientManager(
         reason,
         error: err instanceof Error ? err.message : String(err),
       });
+      throw err;
     }
   }
 
-  async function prepareForEnsure(userId: string, recoverCorruption = false, isCurrent = () => true): Promise<void> {
+  async function prepareForEnsureUnqueued(
+    userId: string,
+    recoverCorruption = false,
+    isCurrent = () => true,
+  ): Promise<void> {
+    if (!isCurrent()) return;
     const client = lifecycleDbClient;
     if (!client?.corruptionError || lifecycleDbClientUserId !== userId) {
       if (recoverCorruption && isCurrent()) deps.closeMainDb(userId);
@@ -81,7 +128,14 @@ export function createLifecycleDbClientManager(
     if (!recoverCorruption) throw client.corruptionError;
     await waitForRetainedDbClient(client);
     if (lifecycleDbClient !== client || !isCurrent()) return;
-    await client.dispose();
+    try {
+      await client.dispose();
+    } catch (err) {
+      deps.log.warn('[DbClient] dispose during corruption recovery failed', {
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     if (lifecycleDbClient !== client || !isCurrent()) return;
     deps.closeMainDb(userId);
     if (lifecycleDbClient !== client || !isCurrent()) return;
@@ -96,7 +150,7 @@ export function createLifecycleDbClientManager(
     userId: string,
     workerOptions: Omit<CreateDbClientOptions, 'userId' | 'dbPath'>,
   ): Promise<LifecycleDbClientEnsureResult> {
-    await prepareForEnsure(userId);
+    await prepareForEnsureUnqueued(userId);
     const dbPath = deps.getCurrentDbPath();
     if (!dbPath) {
       deps.log.warn('[DbClient] skip lifecycle start: localDb path unavailable', { userId });
@@ -111,7 +165,7 @@ export function createLifecycleDbClientManager(
       };
     }
     if (lifecycleDbClient) {
-      await dispose('user-switch');
+      await disposeCurrent('user-switch');
     }
 
     let workerClient: DbClient | null = null;
@@ -208,5 +262,16 @@ export function createLifecycleDbClientManager(
     }
   }
 
-  return { prepareForEnsure, ensure, dispose };
+  return {
+    async prepareForEnsure(userId, recoverCorruption = false, isCurrent = () => true) {
+      while (pendingOperation) {
+        const activeOperation = pendingOperation;
+        await activeOperation.catch(() => undefined);
+      }
+      if (!isCurrent()) return;
+      return prepareForEnsureUnqueued(userId, recoverCorruption, isCurrent);
+    },
+    ensure: (...args) => runInOrder(() => ensure(...args)),
+    dispose,
+  };
 }

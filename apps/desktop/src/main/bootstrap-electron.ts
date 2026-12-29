@@ -667,7 +667,7 @@ import {
 } from './localDb/index';
 import { notifyRuntimeDbCorruption } from './localDb/fatalDetailsClipboard';
 import { createDbClient, createInprocDbClient } from './localDb/client/DbClient';
-import { createLifecycleDbClientManager } from './localDb/client/lifecycleDbClient';
+import { createLifecycleDbClientManager, runAccountBoundaryTeardownSteps } from './localDb/client/lifecycleDbClient';
 import { deliverPendingAgentAppUpdateResult } from './agent-app-update/index';
 import {
   clearCurrentDbClient,
@@ -4465,10 +4465,16 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
           `[bootstrap-electron] release device-link ownership on ${reason} failed (non-fatal):`, err,
         ),
       });
-      await flushPluginTaskLifecycle();
-      await flushPluginUsageLifecycle();
-      await flushSessionPiTurnUsage();
-      await lifecycleDbClientManager.dispose(reason);
+      await runAccountBoundaryTeardownSteps(
+        [
+          { label: 'flushPluginTaskLifecycle', run: () => flushPluginTaskLifecycle() },
+          { label: 'flushPluginUsageLifecycle', run: () => flushPluginUsageLifecycle() },
+          { label: 'flushSessionPiTurnUsage', run: () => flushSessionPiTurnUsage() },
+          { label: 'dispose lifecycle DB client', run: () => lifecycleDbClientManager.dispose(reason) },
+        ],
+        blockingFailures,
+        (label, error) => authBoundaryLog.error(`${label} on ${reason} failed`, error),
+      );
     } finally {
       releaseEndedSuppression();
     }
@@ -4486,10 +4492,16 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
     ),
   });
   try {
-    await flushPluginTaskLifecycle();
-    await flushPluginUsageLifecycle();
-    await flushSessionPiTurnUsage();
-    await lifecycleDbClientManager.dispose(reason);
+    await runAccountBoundaryTeardownSteps(
+      [
+        { label: 'flushPluginTaskLifecycle', run: () => flushPluginTaskLifecycle() },
+        { label: 'flushPluginUsageLifecycle', run: () => flushPluginUsageLifecycle() },
+        { label: 'flushSessionPiTurnUsage', run: () => flushSessionPiTurnUsage() },
+        { label: 'dispose lifecycle DB client', run: () => lifecycleDbClientManager.dispose(reason) },
+      ],
+      blockingFailures,
+      (label, error) => authBoundaryLog.error(`${label} on ${reason} failed`, error),
+    );
   } finally {
     try {
       localDbCloseDb();
