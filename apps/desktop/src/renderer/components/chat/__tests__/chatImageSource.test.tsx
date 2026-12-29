@@ -137,7 +137,9 @@ describe('chat images whose address the page cannot load', () => {
     'keeps rendering %s',
     (src) => {
       const view = render(wrap(<ChatImageView src={src} filename="a.png" variant="user-attached" sessionId="session-1" />));
-      expect(view.container.querySelector('img')?.getAttribute('src')).toBe(src);
+      const image = view.container.querySelector('img');
+      expect(image?.getAttribute('src')).toBe(src === BLOB_URL ? `${src}?composer-preview=1` : src);
+      expect(image?.getAttribute('data-gallery-src')).toBe(src);
     },
   );
 });
