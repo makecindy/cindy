@@ -8,7 +8,7 @@ import type { GitReviewDeps, LocalMergeResult } from './types.js';
 
 type Dependencies = Pick<GitReviewDeps, 'resolveScope' | 'isSessionRunning'>;
 const operations = new Set([
-  'MERGE_HEAD', 'REBASE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD',
+  'MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD',
   'REVERT_HEAD', 'BISECT_START', 'BISECT_LOG', 'sequencer', 'index.lock',
 ]);
 

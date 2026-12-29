@@ -1384,6 +1384,7 @@ struct Index {
             cardId: 'task-projection-error',
             rawError: this.view.taskError.rawError,
             reason: this.view.taskError.reason || '',
+            waitingForComputer: this.view.taskError.waitingForComputer === true,
             retryable: this.view.taskError.retryable,
             dismissable: true,
             busy: this.busy,

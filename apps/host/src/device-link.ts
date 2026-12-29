@@ -37,7 +37,7 @@ import {
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_GET_CHANNEL, COMPOSER_DRAFT_LIST_CHANNEL, COMPOSER_DRAFT_MUTATE_CHANNEL,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
-  DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, isSharedTaskPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   PLUGIN_SYNC_CHANNEL,
   REMOTE_PLUGIN_CALL_INVOKE_CHANNEL, REMOTE_PLUGIN_CATALOG_CHANNEL, REMOTE_PLUGIN_RECEIPT_CHANNEL,
   RECENT_WORKDIRS_CHANGED_CHANNEL,
@@ -89,6 +89,7 @@ import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/
 import { registerDeviceFileBrowser } from './assembly/device-file-browser.js';
 import { registerDeviceGitReview } from './assembly/device-git-review.js';
 import { assembleDeviceMedia } from './assembly/device-media.js';
+import { registerDeviceSessionControls } from './assembly/device-session-controls.js';
 import { liveDevicePublication } from './assembly/wave4-contribution-live.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
 import { RemoteResourceRegistry, RemoteResourceRegistryError, type RemoteResourceProvider } from '../../desktop/src/main/device-link/remoteResourceRegistry.js';
@@ -173,7 +174,8 @@ import { isValidGhostGrantConfirmDecision } from '../../desktop/src/main/cindy-b
 import { RECOVERY_CHECKPOINT_MARKER } from '../../desktop/src/main/maker-ipc/recoveryMarker.js';
 import { checkRemoteWorkingDir, remoteWorkingDirRejectionToIpcError } from '../../desktop/src/main/device-link/remote-workdir-guard.js';
 import { desktopTransferCodec } from '../../desktop/src/main/device-link/transferCodec.js';
-import { clearControllerPlatforms, clearControllerPlatformsExcept, isDesktopPlatform, setControllerPlatform, supportsRemoteGhostGrantPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
+import { clearControllerPlatforms, clearControllerPlatformsExcept, getControllerApp, isDesktopPlatform, setControllerPlatform, supportsRemoteGhostGrantPlatform } from '../../desktop/src/main/device-link/controllerPlatform.js';
+import { isCindyApp } from '@cindy/maker-shared/device-list';
 import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
@@ -223,6 +225,7 @@ import type { MaintenanceDrain } from './maintenance-drain.js';
 import { captureReplyIdentity } from './assembly/reply-scope.js';
 import { isIpcError } from '../../desktop/src/shared/ipc-errors.js';
 import { createHostRemotePluginManagement } from './plugins/remote-management.js';
+import { createRemotePluginDirectTargetTracker } from './plugins/remotePluginUiCore.js';
 import type { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostPackageFilePeer } from './plugins/package-file-peer.js';
 import { createTelegramRemoteControl, type TelegramRemoteSource } from '../../desktop/src/main/device-link/telegramRemoteControl.js';
@@ -1348,7 +1351,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
     check();
     if (
-      channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL
+      (channel === REMOTE_PLUGIN_CALL_INVOKE_CHANNEL || channel === 'local-db:sessions:get')
       && delegatedToDaemon
       && activeDaemonInboundBridge?.invokeOutbound
       && activeDaemonInboundBridge?.openOutboundLink
@@ -1403,6 +1406,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
         throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
       }
+    } else if (channel === 'local-db:sessions:get' && (!client.isLinkReady(peer) || client.needsLinkRecovery(peer))) {
+      await openBackgroundLink(peer, check);
     } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
@@ -1508,6 +1513,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
+  const sessionControls = registerDeviceSessionControls({
+    registry, holdGeneration: deps.profileHoldGeneration, controller: remoteResourceContext, captureAccess: captureResourceAccess,
+  });
   if (deps.botProfiles) {
     const profiles = deps.botProfiles;
     const bindProfile = (channel: keyof typeof profiles, write: boolean) => async (args: unknown[]) => {
@@ -2173,6 +2181,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   let webTunnel: WebTunnelTarget | null = null;
   const onlinePeers = new Map<string, string | null>();
   const presenceDisabledPeers = new Set<string>();
+  const remoteControlEnabledPeers = new Set<string>();
+  const remotePluginDirectTargets = createRemotePluginDirectTargetTracker();
   const remotePlugins = deps.remotePlugins;
   let pluginManagement: ReturnType<typeof createHostRemotePluginManagement> | undefined;
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
@@ -2240,7 +2250,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
-      if (channel !== SESSION_BATCH_CHANNEL) return registry.has(channel);
+      if (channel !== SESSION_BATCH_CHANNEL) return registry.has(channel) && sessionControls.offers(channel);
       const request = args?.[0];
       return !!request && typeof request === 'object' && 'projection' in request && request.projection === SESSION_STATUS_PROJECTION;
     },
@@ -2691,14 +2701,40 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     readSessionMeta: readSessionMetaForActivity,
     hasPendingQueuedWork: deps.hasPendingQueuedWork,
   });
-  const attachActivityToRows = (rows: unknown[]) => {
+  const attachActivityToRows = (rows: unknown[], includeMissingPublishable = false) => {
     const activityMap = activityTracker.getSessionActivityMap();
-    return rows.map((row) => {
+    const publishableMap = includeMissingPublishable ? activityTracker.getPublishableActivityMap() : null;
+    const seenIds = new Set<string>();
+    const enriched = rows.map((row) => {
       if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
       const item = row as Record<string, unknown>;
       if (typeof item.sessionId !== 'string') return row;
-      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') return row;
-      const activity = activityMap.get(item.sessionId);
+      seenIds.add(item.sessionId);
+      const held = publishableMap?.get(item.sessionId);
+      if (typeof item.activityPhase === 'string' && typeof item.activityAttention === 'boolean') {
+        if (held?.phase === 'running'
+          && item.activityPhase !== 'running'
+          && item.activityPhase !== 'needs-interaction'
+          && item.activityAttention !== true) {
+          const { activityCompletionToken: _completionToken, ...existing } = item;
+          return {
+            ...existing,
+            activityPhase: 'running',
+            activityAttention: false,
+            ...(typeof held.currentActionSummary === 'string' && held.currentActionSummary.trim()
+              ? { activityCurrentActionSummary: held.currentActionSummary.trim() } : {}),
+          };
+        }
+        return row;
+      }
+      const baseActivity = activityMap.get(item.sessionId);
+      const useHeldRunning = Boolean(
+        held?.phase === 'running'
+        && baseActivity?.phase !== 'running'
+        && baseActivity?.phase !== 'needs-interaction'
+        && baseActivity?.attention !== true,
+      );
+      const activity = useHeldRunning ? held : baseActivity;
       return {
         ...item,
         activityPhase: activity?.phase ?? 'idle',
@@ -2709,6 +2745,26 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };
     });
+    if (publishableMap) {
+      for (const [sessionId, activity] of publishableMap) {
+        if (!sessionId || seenIds.has(sessionId)) continue;
+        seenIds.add(sessionId);
+        enriched.push({
+          sessionId,
+          ...(typeof activity.agentKind === 'string' && activity.agentKind ? { agentKind: activity.agentKind } : {}),
+          workDir: '',
+          capabilities: undefined,
+          isTurnRunning: false,
+          activityPhase: activity.phase,
+          activityAttention: activity.attention,
+          ...(activity.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
+          ...(activity.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+          ...(typeof activity.currentActionSummary === 'string' && activity.currentActionSummary.trim()
+            ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
+        });
+      }
+    }
+    return enriched;
   };
   registry.register('maker:list-active', async ([options]) => {
     const raw = await call('/api/runtime/sessions', { options });
@@ -2718,7 +2774,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const caller = readDeviceLinkModelSelectionOrigin() === 'owner' ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
       const sessions = await attachRemoteWorkerModelIdentities(snapshot.sessions, options, caller);
       assertCurrent();
-      return { ...snapshot, sessions: attachActivityToRows(sessions) };
+      return { ...snapshot, sessions: attachActivityToRows(sessions, snapshot.format === 'active-sessions-v2') };
     }
     return raw;
   });
@@ -2979,6 +3035,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSameAccountHistoryAccess();
     return historyQuery.query(request);
   });
+  if (deps.dispatchHistoryQuery) for (const channel of ['maker:rewind:preview', 'maker:rewind:commit']) {
+    registry.register(channel, args => {
+      assertSameAccountHistoryAccess();
+      return historyQuery.query(args);
+    });
+  }
   const reviewTransport = registerDeviceGitReview({
     registry, transport: historyQuery.transport, deps, dispatch, access, controllerAllowed,
     readDeviceLinkSettings: settings.readDeviceLinkSettings,
@@ -3002,6 +3064,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
     onlinePeers.delete(deviceId);
     presenceDisabledPeers.delete(deviceId);
+    remoteControlEnabledPeers.delete(deviceId);
+    remotePluginDirectTargets.noteOffline(deviceId, !delegatedToDaemon && client.hasOfflineDirectPath(deviceId));
     setControllerPlatform(deviceId, null);
     releaseAppsInBackground([deviceId]);
     dispatch.handleControllerOffline(deviceId, change);
@@ -3021,6 +3085,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offPeerRoute = client.onPeerRouteStateChanged(change => {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
+  const offPeerPath = 'onPeerPathChanged' in client && typeof client.onPeerPathChanged === 'function'
+    ? client.onPeerPathChanged(({ deviceId, path }) => { if (path !== 'direct') remotePluginDirectTargets.forget(deviceId); }) : () => {};
   const remoteLinkCloseEpochs = new Map<string, number>();
   const remoteLinkCloseListeners = new Set<(deviceId: string) => void>();
   const pluginSyncRevokedBy = new Set<string>();
@@ -3039,6 +3105,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   };
   const markPeerRevokedByRemote = (peerId: string): void => {
     daemonOutboundLinks.delete(peerId);
+    remotePluginDirectTargets.forget(peerId);
     revokedByRemote.add(peerId);
     remotePluginCallService.onPeerRevoked(peerId);
   };
@@ -3074,6 +3141,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (env.kind === 'link-close') {
       const reason = (env.payload as { reason?: unknown } | undefined)?.reason;
       if (reason === 'transport-timeout') return;
+      remotePluginDirectTargets.forget(env.src);
       remoteLinkCloseEpochs.set(env.src, (remoteLinkCloseEpochs.get(env.src) ?? 0) + 1);
       if (reason === 'revoked') pluginSyncRevokedBy.add(env.src);
       pluginSync?.peerClosed(env.src);
@@ -3128,8 +3196,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (!keepController?.(id)) {
           onlinePeers.delete(id);
           presenceDisabledPeers.delete(id);
+          remoteControlEnabledPeers.delete(id);
         }
       }
+      remotePluginDirectTargets.noteRelayOffline(id => !delegatedToDaemon && client.hasOfflineDirectPath(id));
       for (const id of offlineControllers.keys()) {
         if (!keepController?.(id)) offlineControllers.delete(id);
       }
@@ -3190,12 +3260,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.handlePeerPresenceChange(value);
     }
     if (value.online) {
+      remotePluginDirectTargets.notePresence(value, !delegatedToDaemon && client.hasOfflineDirectPath(value.deviceId));
       const wasOnline = onlinePeers.has(value.deviceId);
       const wasPresenceDisabled = presenceDisabledPeers.has(value.deviceId);
       onlinePeers.set(value.deviceId, value.platform ?? null);
       offlineControllers.delete(value.deviceId);
-      setControllerPlatform(value.deviceId, value.platform ?? null);
+      setControllerPlatform(value.deviceId, value.platform ?? null, value.app);
       if (value.deviceName) dispatch.setControllerDisplayName(value.deviceId, value.deviceName);
+      if (value.remoteControlEnabled === true) {
+        remoteControlEnabledPeers.add(value.deviceId);
+      } else {
+        remoteControlEnabledPeers.delete(value.deviceId);
+      }
       if (value.remoteControlEnabled === false) {
         presenceDisabledPeers.add(value.deviceId);
         daemonOutboundLinks.delete(value.deviceId);
@@ -3212,7 +3288,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       if (!wasOnline) announceSameAccountPeerOnline(value.deviceId);
     } else {
+      remotePluginDirectTargets.notePresence(value, !delegatedToDaemon && client.hasOfflineDirectPath(value.deviceId));
       presenceDisabledPeers.delete(value.deviceId);
+      remoteControlEnabledPeers.delete(value.deviceId);
       daemonOutboundLinks.delete(value.deviceId);
       noteControllerOffline(value.deviceId);
       pluginSync?.peerClosed(value.deviceId);
@@ -4189,6 +4267,35 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
       return taskCopyPeerAttachments.inspectPolicy(peerDeviceId);
     },
+    isRemotePluginTargetAvailable(peerId: string): boolean {
+      const localSettings = settings.readDeviceLinkSettings();
+      const directAvailable = !delegatedToDaemon && client.hasOfflineDirectPath(peerId);
+      const directPeer = remotePluginDirectTargets.read(peerId, directAvailable);
+      const live = onlinePeers.has(peerId);
+      const platform = live ? (onlinePeers.get(peerId) ?? null) : (directPeer?.platform ?? null);
+      const app = live ? getControllerApp(peerId) : directPeer?.app;
+      if (
+        !current() || closed || !deps.canRegister() || Boolean(deps.profileHold?.())
+        || isScopedPeer(peerId) || isSharedTaskPeer(peerId) || peerId === client.getSelfDeviceId()
+        || !(live || directPeer) || !isDesktopPlatform(platform) || !isCindyApp(app)
+        || !(live ? remoteControlEnabledPeers.has(peerId) : Boolean(directPeer?.remoteControlEnabled))
+        || presenceDisabledPeers.has(peerId) || revokedByRemote.has(peerId)
+        || localSettings.revokedControllers.includes(peerId)
+        || localSettings.disabledControlDeviceIds.includes(peerId)
+        || client.isOutboundExplicitlyClosed(peerId)
+      ) {
+        return false;
+      }
+      if (delegatedToDaemon) {
+        return Boolean(
+          daemonEdgeStatus?.connected
+          && activeDaemonInboundBridge?.invokeOutbound
+          && activeDaemonInboundBridge?.openOutboundLink,
+        );
+      }
+      const connection = client.connectionFor(peerId);
+      return connection.getStatus() === 'online' || directAvailable;
+    },
     getRemoteLinkCloseEpoch: (deviceId: string) => remoteLinkCloseEpochs.get(deviceId) ?? 0,
     onRemoteLinkClosed(listener: (deviceId: string) => void): () => void {
       remoteLinkCloseListeners.add(listener);
@@ -4317,6 +4424,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       await host.abortReshare(controller => isProviderSharePeer(controller) && match(controller), reshareKey);
     },
     getSessionActivityMap: () => (current() ? activityTracker.getSessionActivityMap() : new Map()),
+    getPublishableActivityMap: () => (current() ? activityTracker.getPublishableActivityMap() : new Map()),
     getSessionActivitySnapshot: (sessionId: string) => {
       if (!current()) return null;
       const snapshot = activityTracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId);
@@ -4499,6 +4607,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         daemonOutboundLinks.clear();
         onlinePeers.clear();
         presenceDisabledPeers.clear();
+        remoteControlEnabledPeers.clear();
+        remotePluginDirectTargets.clear();
         revokedByRemote.clear();
         dispatch.noteDaemonEdgeOffline();
         remotePluginCallService.onTransportDisconnected();
@@ -4736,7 +4846,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       taskCopyPeerAttachments?.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
+      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offPeerPath(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); remotePluginDirectTargets.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); deviceFiles.dispose(); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
