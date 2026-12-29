@@ -10,11 +10,13 @@ const h = vi.hoisted(() => ({
   clear: vi.fn(),
   write: vi.fn(),
   version: vi.fn(),
+  readGnomeTransfers: vi.fn(),
   waitGnomeTransfer: vi.fn(),
 }));
 vi.mock('../linuxX11Clipboard', () => ({ isX11Clipboard: () => h.x11 }));
 vi.mock('../linuxGnomeClipboard', () => ({
   gnomeClipboardReady: () => h.gnome,
+  readGnomeClipboardTransfers: h.readGnomeTransfers,
   waitGnomeClipboardTransfer: h.waitGnomeTransfer,
 }));
 vi.mock('electron', () => ({
@@ -52,6 +54,7 @@ beforeEach(() => {
   h.clear.mockReset().mockResolvedValue('cleared');
   h.content = { text: 'hello', html: '<b>hello</b>' };
   h.version.mockReset().mockResolvedValue('version');
+  h.readGnomeTransfers.mockReset().mockResolvedValue(0);
   h.waitGnomeTransfer.mockReset().mockResolvedValue(true);
   h.write.mockReset().mockImplementation(async (value) => {
     h.content = value;
@@ -159,9 +162,10 @@ it('tries Ctrl+Shift+Insert before Shift+Insert on GNOME paste, fails when unrea
     { kind: 'key', code: 'ShiftLeft', down: false },
     { kind: 'key', code: 'ControlLeft', down: false },
   ]);
-  expect(h.waitGnomeTransfer).toHaveBeenCalledExactlyOnceWith(300, expect.any(Function));
+  expect(h.waitGnomeTransfer).toHaveBeenCalledExactlyOnceWith(300, expect.any(Function), 0);
 
   input.mockClear();
+  h.readGnomeTransfers.mockReset().mockResolvedValue(4);
   h.waitGnomeTransfer.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   await transferDesktopClipboardContent('paste', { text: '文本框' }, () => true, input);
   expect(input).toHaveBeenCalledTimes(3);
@@ -172,8 +176,8 @@ it('tries Ctrl+Shift+Insert before Shift+Insert on GNOME paste, fails when unrea
     { kind: 'key', code: 'Insert', down: false },
     { kind: 'key', code: 'ShiftLeft', down: false },
   ]);
-  expect(h.waitGnomeTransfer).toHaveBeenNthCalledWith(1, 300, expect.any(Function));
-  expect(h.waitGnomeTransfer).toHaveBeenNthCalledWith(2, 1500, expect.any(Function));
+  expect(h.waitGnomeTransfer).toHaveBeenNthCalledWith(1, 300, expect.any(Function), 4);
+  expect(h.waitGnomeTransfer).toHaveBeenNthCalledWith(2, 1500, expect.any(Function), 4);
 
   input.mockClear();
   h.waitGnomeTransfer.mockReset().mockResolvedValue(false);

@@ -84,6 +84,9 @@ static void gnome_on_closed(GDBusConnection *connection, const gchar *sender,
 }
 static const char *const gnome_text_types[] = {
     "text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING", "TEXT"};
+static const char *const gnome_text_offer_types[] = {
+    "text/plain;charset=utf-8", "text/plain", "UTF8_STRING",
+    "STRING",                   "TEXT",       "x-kde-passwordManagerHint"};
 static void gnome_on_owner(GDBusConnection *connection, const gchar *sender,
                            const gchar *path, const gchar *iface,
                            const gchar *signal, GVariant *parameters,
@@ -157,12 +160,18 @@ static void gnome_on_transfer(GDBusConnection *connection, const gchar *sender,
   g_variant_get(parameters, "(&su)", &type, &serial);
   const unsigned char *bytes = NULL;
   size_t size = 0;
+  bool count_transfer = false;
   if (gnome_text_offer) {
     for (size_t i = 0; i < G_N_ELEMENTS(gnome_text_types); i++)
       if (!strcmp(type, gnome_text_types[i])) {
         bytes = (const unsigned char *)gnome_text_offer;
         size = gnome_text_size;
+        count_transfer = true;
       }
+    if (!bytes && !strcmp(type, "x-kde-passwordManagerHint")) {
+      bytes = (const unsigned char *)"secret";
+      size = 6;
+    }
   } else
     for (int i = 0; i < gnome_saved_count; i++)
       if (!strcmp(type, gnome_saved[i].type)) {
@@ -189,7 +198,7 @@ static void gnome_on_transfer(GDBusConnection *connection, const gchar *sender,
                  g_variant_new("(ub)", serial, ok), NULL);
   if (reply)
     g_variant_unref(reply);
-  if (ok)
+  if (ok && count_transfer)
     gnome_transfers++;
 }
 static void gnome_pump(int milliseconds) {
@@ -317,6 +326,20 @@ static bool gnome_send_paste_keys(bool with_ctrl) {
       !ctrl_down || gnome_notify("NotifyKeyboardKeycode", g_variant_new("(ub)", 29, FALSE));
   return shift_down && insert_down && insert_up && shift_up && ctrl_up;
 }
+static void gnome_drain_eager_reads(void) {
+  unsigned seen = gnome_transfers;
+  int quiet = 0;
+  for (int total = 0; total < 150 && quiet < 30 && !gnome_closed && !stopping;
+       total += 10) {
+    gnome_pump(10);
+    if (gnome_transfers != seen) {
+      seen = gnome_transfers;
+      quiet = 0;
+    } else {
+      quiet += 10;
+    }
+  }
+}
 static bool gnome_paste(const char *text) {
   if (!gnome_clipboard) {
     GVariantBuilder options;
@@ -332,8 +355,9 @@ static bool gnome_paste(const char *text) {
   unsigned owner_gen = gnome_owner_generation;
   gnome_text_offer = text;
   gnome_text_size = strlen(text);
-  bool ok = gnome_offer(gnome_text_types, G_N_ELEMENTS(gnome_text_types));
-  gnome_pump(30);
+  bool ok =
+      gnome_offer(gnome_text_offer_types, G_N_ELEMENTS(gnome_text_offer_types));
+  gnome_drain_eager_reads();
   unsigned before = gnome_transfers;
   for (int pass = 0; pass < 2 && ok && gnome_transfers == before &&
                      gnome_owner_generation == owner_gen && !stopping;

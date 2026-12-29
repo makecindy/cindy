@@ -24,7 +24,11 @@ import {
 
 import { clearLinuxClipboard } from './linuxClipboard';
 import { isX11Clipboard } from './linuxX11Clipboard';
-import { gnomeClipboardReady, waitGnomeClipboardTransfer } from './linuxGnomeClipboard';
+import {
+  gnomeClipboardReady,
+  readGnomeClipboardTransfers,
+  waitGnomeClipboardTransfer,
+} from './linuxGnomeClipboard';
 import {
   CLIPBOARD_IMAGE_BYTES as IMAGE_BYTES,
   CLIPBOARD_IMAGE_PIXELS as IMAGE_PIXELS,
@@ -339,12 +343,17 @@ async function pasteClipboardShortcut(
     await send(clipboardPasteShortcut(false));
     return;
   }
+  const baselinePromise = readGnomeClipboardTransfers(isCurrent);
+  if (ended) baselinePromise.catch(() => {});
+  const baseline = await (ended ? Promise.race([baselinePromise, ended]) : baselinePromise);
+  check();
+  if (baseline === undefined) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
   for (const [withCtrl, timeoutMs] of [
     [true, 300],
     [false, 1500],
   ] as const) {
     await send(clipboardPasteShortcut(withCtrl));
-    const wait = waitGnomeClipboardTransfer(timeoutMs, isCurrent);
+    const wait = waitGnomeClipboardTransfer(timeoutMs, isCurrent, baseline);
     if (ended) wait.catch(() => {});
     const transferred = await (ended ? Promise.race([wait, ended]) : wait);
     check();

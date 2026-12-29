@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   gnome: false,
   gnomeClipboard: '',
   gnomeTransfers: 0,
+  gnomeWriteBaseline: 0,
   gnomeWrite: vi.fn(),
   gnomeRead: vi.fn(),
   gnomeStop: vi.fn(),
@@ -74,7 +75,9 @@ vi.mock('../linuxGnomeClipboard', () => ({
   readGnomeClipboardSnapshot: h.gnomeRead,
   writeGnomeClipboard: h.gnomeWrite,
   stopGnomeClipboard: h.gnomeStop,
-  waitGnomeClipboardTransfer: async () => h.gnomeTransfers > 0,
+  readGnomeClipboardTransfers: async () => h.gnomeTransfers,
+  waitGnomeClipboardTransfer: async (_timeoutMs: number, _current: () => boolean, after?: number) =>
+    h.gnomeTransfers > (after ?? h.gnomeWriteBaseline),
 }));
 
 vi.mock('../inputHost', () => ({
@@ -132,9 +135,11 @@ beforeEach(() => {
   h.gnome = false;
   h.gnomeClipboard = '';
   h.gnomeTransfers = 0;
+  h.gnomeWriteBaseline = 0;
   h.gnomeWrite.mockReset().mockImplementation(async (content: RemoteClipboardContent) => {
     h.gnomeClipboard = content.text || content.url || '';
     h.gnomeTransfers = 0;
+    h.gnomeWriteBaseline = 0;
   });
   h.gnomeRead.mockReset().mockImplementation(async () => ({
     formats: h.gnomeClipboard ? ['text/plain;charset=utf-8'] : [],
@@ -220,5 +225,25 @@ describe('Linux terminal remote paste', () => {
     ).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
     expect(unresponsive.getShown()).toBe('');
     expect(unresponsive.input).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not let a GNOME background read before Ctrl+Shift+Insert suppress the Shift+Insert fallback', async () => {
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+    h.gnome = true;
+    h.gnomeRead.mockImplementationOnce(async () => {
+      h.gnomeTransfers += 1;
+      return {
+        formats: ['text/plain;charset=utf-8'],
+        content: { text: h.gnomeClipboard },
+      };
+    });
+
+    const textbox = createFakeLinuxApp('textbox', () => h.gnomeClipboard, () => {
+      h.gnomeTransfers += 1;
+    });
+    await transferDesktopClipboardContent('paste', { text: '背景读取后粘贴' }, () => true, textbox.input);
+    expect(textbox.getShown()).toBe('背景读取后粘贴');
+    expect(textbox.input).toHaveBeenCalledTimes(3);
   });
 });

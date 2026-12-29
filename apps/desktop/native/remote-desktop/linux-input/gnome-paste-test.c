@@ -309,17 +309,47 @@ static const char *user_clipboard_text;
 static const char *primary_text;
 static char typed[1024];
 static char restored_read[1024];
+static char bg_read[1024];
 static bool capture_restore;
+static bool capture_bg;
 static int out_fd = -1;
 static unsigned serial_seq;
 static GVariant *signal_queue[64];
 static int signal_kinds[64];
 static int queue_head, queue_tail;
+static gint64 offer_started_us = -1;
+static struct {
+  gint64 delay_us;
+  const char *mime;
+  bool fired;
+} scheduled_bg[8];
+static int scheduled_bg_count;
+static bool bg_hint_aware;
+static bool bg_saw_secret_hint;
+static gint64 bg_hint_delay_us;
+static bool bg_hint_checked;
 
 static void enqueue_signal(int kind, GVariant *v) {
   assert(queue_tail < 64);
   signal_kinds[queue_tail] = kind;
   signal_queue[queue_tail++] = v;
+}
+
+static void schedule_bg_read(gint64 delay_ms, const char *mime) {
+  assert(scheduled_bg_count < 8);
+  scheduled_bg[scheduled_bg_count].delay_us = delay_ms * 1000;
+  scheduled_bg[scheduled_bg_count].mime = mime;
+  scheduled_bg[scheduled_bg_count].fired = false;
+  scheduled_bg_count++;
+}
+
+static bool offer_has_type(const char *type) {
+  if (!offered_types)
+    return false;
+  for (int i = 0; offered_types[i]; i++)
+    if (!strcmp(offered_types[i], type))
+      return true;
+  return false;
 }
 
 static void emit_owner_changed(void) {
@@ -349,13 +379,31 @@ static void trigger_clipboard_paste(void) {
 static gboolean g_main_context_iteration(void *c, gboolean block) {
   (void)c;
   (void)block;
+  if (bg_hint_aware && !bg_hint_checked && offer_started_us >= 0 &&
+      session_owns_selection && fake_now_us - offer_started_us >= bg_hint_delay_us) {
+    bg_hint_checked = true;
+    if (offer_has_type("x-kde-passwordManagerHint"))
+      enqueue_signal(2, g_variant_new("(su)", "x-kde-passwordManagerHint", ++serial_seq));
+    else
+      enqueue_signal(2, g_variant_new("(su)", "text/plain;charset=utf-8", ++serial_seq));
+  }
+  for (int i = 0; i < scheduled_bg_count; i++) {
+    if (!scheduled_bg[i].fired && offer_started_us >= 0 && session_owns_selection &&
+        fake_now_us - offer_started_us >= scheduled_bg[i].delay_us) {
+      scheduled_bg[i].fired = true;
+      enqueue_signal(2, g_variant_new("(su)", scheduled_bg[i].mime, ++serial_seq));
+    }
+  }
   if (queue_head == queue_tail)
     return FALSE;
   int idx = queue_head++;
   if (signal_kinds[idx] == 0)
     gnome_on_owner(NULL, "", "", "", "", signal_queue[idx], NULL);
-  else
+  else {
+    capture_bg = signal_kinds[idx] == 2;
     gnome_on_transfer(NULL, "", "", "", "", signal_queue[idx], NULL);
+    capture_bg = false;
+  }
   return TRUE;
 }
 
@@ -403,6 +451,8 @@ static GVariant *g_dbus_connection_call_sync(GDBusConnection *b, const char *n,
   if (!strcmp(m, "SetSelection")) {
     session_owns_selection = true;
     offered_types = g_variant_lookup_value(a->v[0], "mime-types", NULL)->list;
+    if (gnome_text_offer && offer_started_us < 0)
+      offer_started_us = fake_now_us;
     emit_owner_changed();
   }
   if (!strcmp(m, "NotifyKeyboardKeysym") && a->n[1]) {
@@ -456,7 +506,13 @@ static GVariant *g_dbus_connection_call_sync(GDBusConnection *b, const char *n,
       char buf[1001] = {0};
       ssize_t got = pread(out_fd, buf, (size_t)size, 0);
       assert(got == size);
-      strcat(capture_restore ? restored_read : typed, buf);
+      if (capture_bg) {
+        strcat(bg_read, buf);
+        if (!strcmp(buf, "secret"))
+          bg_saw_secret_hint = true;
+      } else {
+        strcat(capture_restore ? restored_read : typed, buf);
+      }
     }
     close(out_fd);
     out_fd = -1;
@@ -527,7 +583,15 @@ static void reset_case(enum target_mode target) {
   primary_text = "previous-selection";
   typed[0] = 0;
   restored_read[0] = 0;
+  bg_read[0] = 0;
   capture_restore = false;
+  capture_bg = false;
+  offer_started_us = -1;
+  scheduled_bg_count = 0;
+  bg_hint_aware = false;
+  bg_saw_secret_hint = false;
+  bg_hint_delay_us = 0;
+  bg_hint_checked = false;
   if (out_fd >= 0) {
     close(out_fd);
     out_fd = -1;
@@ -592,6 +656,25 @@ int main(void) {
   assert(!strcmp(typed, ""));
   assert(ctrl_shift_insert_count == 1 && shift_insert_count == 0);
   assert(!ctrl_held && !shift_held && !insert_held);
+
+  reset_case(TARGET_TEXTBOX);
+  schedule_bg_read(15, "text/plain;charset=utf-8");
+  schedule_bg_read(35, "UTF8_STRING");
+  assert(gnome_text("\xe4\xbd\xa0\xe5\xa5\xbd"));
+  assert(!strcmp(typed, "\xe4\xbd\xa0\xe5\xa5\xbd"));
+  assert(ctrl_shift_insert_count == 1 && shift_insert_count == 1);
+  assert(!ctrl_held && !shift_held && !insert_held);
+  assert_restored_clipboard("saved-clipboard");
+
+  reset_case(TARGET_TEXTBOX);
+  bg_hint_aware = true;
+  bg_hint_delay_us = 80000;
+  assert(gnome_text("\xe4\xbd\xa0\xe5\xa5\xbd"));
+  assert(bg_saw_secret_hint);
+  assert(!strcmp(typed, "\xe4\xbd\xa0\xe5\xa5\xbd"));
+  assert(ctrl_shift_insert_count == 1 && shift_insert_count == 1);
+  assert(!ctrl_held && !shift_held && !insert_held);
+  assert_restored_clipboard("saved-clipboard");
 
   puts("PASS: GNOME paste uses Ctrl+Shift+Insert for terminals, falls back to Shift+Insert, rejects unread pastes and restores clipboard");
   return 0;

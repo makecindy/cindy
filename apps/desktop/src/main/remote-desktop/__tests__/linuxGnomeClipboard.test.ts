@@ -215,15 +215,24 @@ it('tracks write transfer counts and waits for a consumer transfer', async () =>
   proc.stdout.emit('data', '{"id":2,"transferred":false,"transfers":2}\n');
   await expect(firstWait).resolves.toBe(false);
 
-  const secondWait = f.client.waitTransfer(1500, () => true);
+  const refreshed = f.client.readTransfers(() => true);
   await vi.advanceTimersByTimeAsync(0);
   expect(JSON.parse(proc.stdin.read().toString())).toEqual({
     id: 3,
+    op: 'transfers',
+  });
+  proc.stdout.emit('data', '{"id":3,"transfers":5}\n');
+  await expect(refreshed).resolves.toBe(5);
+
+  const secondWait = f.client.waitTransfer(1500, () => true, 5);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(proc.stdin.read().toString())).toEqual({
+    id: 4,
     op: 'waitTransfer',
-    after: 2,
+    after: 5,
     timeoutMs: 1500,
   });
-  proc.stdout.emit('data', '{"id":3,"transferred":true,"transfers":3}\n');
+  proc.stdout.emit('data', '{"id":4,"transferred":true,"transfers":6}\n');
   await expect(secondWait).resolves.toBe(true);
 
   let current = true;
@@ -231,7 +240,7 @@ it('tracks write transfer counts and waits for a consumer transfer', async () =>
   await vi.advanceTimersByTimeAsync(0);
   proc.stdin.read();
   current = false;
-  proc.stdout.emit('data', '{"id":4,"transferred":true,"transfers":4}\n');
+  proc.stdout.emit('data', '{"id":5,"transferred":true,"transfers":7}\n');
   await expect(revoked).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
   f.client.stop();
 });

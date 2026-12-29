@@ -334,6 +334,30 @@ class GnomeClipboardTests(unittest.TestCase):
         )
         self.assertEqual(lost, {"id": 4, "error": "DESKTOP_CLIPBOARD_CHANGED"})
 
+    def test_transfers_refreshes_baseline_after_background_read(self):
+        backend = FakeBackend()
+        session = module.GnomeClipboardSession(backend)
+        backend.on_set_selection = (
+            lambda _mimes: session.on_owner_changed({"session-is-owner": True}) or True
+        )
+        written = session.handle_request(
+            {"id": 1, "op": "write", "content": {"text": "文本框"}}
+        )
+        self.assertEqual(written.get("transfers"), 0)
+
+        session.on_transfer("text/plain;charset=utf-8", 99)
+        read_fd = backend.write_pipes[99]
+        os.read(read_fd, 1024)
+        os.close(read_fd)
+
+        refreshed = session.handle_request({"id": 2, "op": "transfers"})
+        self.assertEqual(refreshed, {"id": 2, "transfers": 1})
+
+        unread = session.handle_request(
+            {"id": 3, "op": "waitTransfer", "after": refreshed["transfers"], "timeoutMs": 30}
+        )
+        self.assertEqual(unread, {"id": 3, "transferred": False, "transfers": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

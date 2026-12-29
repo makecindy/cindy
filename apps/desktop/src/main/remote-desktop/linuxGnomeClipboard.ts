@@ -309,13 +309,37 @@ export class GnomeClipboardClient {
         : 0;
   }
 
-  async waitTransfer(timeoutMs: number, current: () => boolean): Promise<boolean> {
+  async readTransfers(current: () => boolean): Promise<number> {
+    const check = () => {
+      if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+    };
+    const reply = await this.request({ op: 'transfers' }, 3000, check);
+    check();
+    if (
+      typeof reply.transfers !== 'number' ||
+      !Number.isSafeInteger(reply.transfers) ||
+      reply.transfers < 0
+    )
+      throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+    this.lastWriteTransfers = reply.transfers;
+    return reply.transfers;
+  }
+
+  async waitTransfer(
+    timeoutMs: number,
+    current: () => boolean,
+    after?: number,
+  ): Promise<boolean> {
     const check = () => {
       if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
     };
     const bounded = Math.max(0, Math.min(5000, Math.trunc(timeoutMs)));
+    const baseline =
+      typeof after === 'number' && Number.isSafeInteger(after) && after >= 0
+        ? after
+        : this.lastWriteTransfers;
     const reply = await this.request(
-      { op: 'waitTransfer', after: this.lastWriteTransfers, timeoutMs: bounded },
+      { op: 'waitTransfer', after: baseline, timeoutMs: bounded },
       bounded + 4000,
       check,
     );
@@ -385,12 +409,18 @@ export function writeGnomeClipboard(
   return client.write(content, current);
 }
 
+export function readGnomeClipboardTransfers(current: () => boolean): Promise<number> {
+  if (!gnomeClipboardReady()) return Promise.reject(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
+  return client.readTransfers(current);
+}
+
 export function waitGnomeClipboardTransfer(
   timeoutMs: number,
   current: () => boolean,
+  after?: number,
 ): Promise<boolean> {
   if (!gnomeClipboardReady()) return Promise.reject(new Error('DESKTOP_CLIPBOARD_UNAVAILABLE'));
-  return client.waitTransfer(timeoutMs, current);
+  return client.waitTransfer(timeoutMs, current, after);
 }
 
 export function stopGnomeClipboard(): void {

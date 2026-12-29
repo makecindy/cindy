@@ -447,7 +447,7 @@ class GnomeClipboardSession:
             raise ClipboardError("DESKTOP_CLIPBOARD_WRITE_FAILED")
         if self.generation == before_generation:
             self.generation += 1
-        self.pump(0.03)
+        self.drain_eager_reads()
         self.assert_unlocked()
         if not self.session_is_owner:
             raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
@@ -456,6 +456,38 @@ class GnomeClipboardSession:
             "version": self.version_token(),
             "transfers": self.transfers,
         }
+
+    def drain_eager_reads(self):
+        seen = self.transfers
+        quiet_since = time.monotonic()
+        limit = quiet_since + 0.15
+        while not self.closed and self.session_is_owner:
+            now = time.monotonic()
+            if now >= limit:
+                break
+            self.backend.pump_events()
+            self.step_writes()
+            if self.transfers != seen:
+                seen = self.transfers
+                quiet_since = time.monotonic()
+                continue
+            if not self.active_writes and (now - quiet_since) >= 0.03:
+                break
+            self.pump(min(0.01, max(0.0, limit - now)))
+
+    def handle_transfers(self):
+        self.assert_unlocked()
+        if not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        before = self.transfers
+        self.backend.pump_events()
+        self.step_writes()
+        if self.transfers != before or self.active_writes:
+            self.drain_eager_reads()
+        self.assert_unlocked()
+        if not self.session_is_owner:
+            raise ClipboardError("DESKTOP_CLIPBOARD_CHANGED")
+        return {"transfers": self.transfers}
 
     def handle_wait_transfer(self, after, timeout_ms):
         if (
@@ -508,6 +540,8 @@ class GnomeClipboardSession:
                 result = self.handle_read()
             elif op == "write":
                 result = self.handle_write(payload.get("content"))
+            elif op == "transfers":
+                result = self.handle_transfers()
             elif op == "waitTransfer":
                 result = self.handle_wait_transfer(
                     payload.get("after"), payload.get("timeoutMs")
