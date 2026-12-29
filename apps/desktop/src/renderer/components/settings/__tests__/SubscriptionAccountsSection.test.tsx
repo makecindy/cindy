@@ -885,6 +885,31 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(command.mock.calls.some(([request]) => request.action === 'login')).toBe(false);
   });
 
+  it('explains that removing an Antigravity default account leaves the CLI signed in', async () => {
+    const engineKey = '_root__cindy-antigravity-acp:agy';
+    const providerId = `acp-plugin:${engineKey}`;
+    const accountView = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
+    accountView.providerId = providerId;
+    accountView.pluginEngine!.engineKey = engineKey;
+    const command = vi.mocked(window.electronAPI.subscriptionAccounts.command).mockResolvedValue(accountView);
+    confirmPlacement.mockResolvedValueOnce(false);
+
+    render(<SubscriptionAccountsSection providerId={providerId} />);
+    fireEvent.click(await screen.findByRole('button', { name: /subscriptionAccounts.title/ }));
+    const row = await screen.findByTestId('subscription-account');
+    fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+      { button: 0, ctrlKey: false, pointerType: 'mouse' });
+    const remove = await screen.findByRole('menuitem', { name: 'subscriptionAccounts.remove' });
+    await act(async () => { fireEvent.click(remove); });
+
+    expect(confirmPlacement).toHaveBeenCalledOnce();
+    const { description } = confirmPlacement.mock.lastCall![0] as { description: string };
+    const { default: zhCN } = await import('../../../i18n/locales/zh-CN/common.json');
+    const copy = Object.entries(zhCN.subscriptionAccounts).find(([key]) => `subscriptionAccounts.${key}` === description)?.[1];
+    expect(copy).toMatch(/Cindy.*不再.*分配任务.*CLI 登录.*保留/);
+    expect(command.mock.calls.every(([request]) => request.action === 'read')).toBe(true);
+  });
+
   it('keeps the sign-in flow when an identity is not an email address', async () => {
     const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     const mismatch = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
