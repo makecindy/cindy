@@ -8868,7 +8868,7 @@ it('resumes and sends a pool-backed shared task directly on the approved pool ho
   historyInvoke.mockImplementation(async (device, _channel, [request]) => {
     calls.push({ device, op: request.op });
     if (request.op === 'direct-locate') return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'No pool history location' } };
-    if (device !== poolPeer) return { ok: false, error: { code: 'DEVICE_OFFLINE', message: 'unexpected device' } };
+    if (device !== poolPeer) return { ok: false, error: { code: 'REMOTE_AGENT_INVALID', message: 'unexpected device' } };
     if (disallowed.has(request.op)) return { ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'Pool request not authorized' } };
     try {
       const result = await member.handle(poolGuest, JSON.parse(JSON.stringify(request)));

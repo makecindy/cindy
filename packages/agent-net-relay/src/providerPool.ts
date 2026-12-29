@@ -129,7 +129,9 @@ function publish(host: SharingHost, state: SharingState, actor: SharingActor, sh
     const old = prior.find(row => row.key === key && row.sourceShareId === keys.sourceShareId && row.sourceMemberId === keys.sourceMemberId);
     const row: ProviderPoolRoute = { ...keys, ...constraints, key, pin: { certificate: cert, signature: pin.signature }, memberVersion: current.guest.version,
       sourceDeviceId: actor.deviceId, sourceVersion: current.owner.version, networkId: current.networkId };
-    if (old?.approval && book.resolve(old) && old.limit === row.limit && JSON.stringify(old.models) === JSON.stringify(row.models)) {
+    if (old?.approval && book.resolve(old) && old.sourceDeviceId === row.sourceDeviceId
+      && old.sourceVersion === row.sourceVersion && old.memberVersion === row.memberVersion
+      && old.networkId === row.networkId) {
       row.approval = old.approval;
     }
     next.push(row);

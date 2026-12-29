@@ -2164,9 +2164,9 @@ it('routes a pool guest over a native scoped socket with the group owner offline
   const next = await approve('group', nextApproval, 'decision-2');
   expect(next.routes[0].resourceId).not.toBe(resourceId);
   await call(0, 0, '/provider-shares/pool/publish', { shareId, entries: [{ ...policy.entries[0], limit: 2 }] });
-  expect((await list()).shares[0]).not.toHaveProperty('poolRoutes');
+  await expect.poll(async () => (await list()).shares[0]).toMatchObject({ poolRoutes: [{ resourceId: next.routes[0].resourceId }] });
   const changed = await approve('group', nextApproval, 'decision-2');
-  expect(changed.routes[0].resourceId).not.toBe(next.routes[0].resourceId);
+  expect(changed.routes[0].resourceId).toBe(next.routes[0].resourceId);
   expect(changed.routes[0].limit).toBe(2);
   await transport(2, resourceId, memberId, 404);
   await call(0, 0, '/provider-shares/members/' + memberId + '/pause', {});

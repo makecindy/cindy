@@ -123,12 +123,6 @@ export function createGeneratedImageDelivery(deps: GeneratedImageDeliveryDeps) {
     const peer = parseProviderSharePeer(source);
     const ownerRoute = peer ? `share:${logicalShare(peer.shareId)}` : source.startsWith('share:') ? source : null;
     if (!ownerRoute) return source;
-    const live = deps.liveSharedTaskTarget?.(sessionId, ownerRoute);
-    if (live) {
-      const livePeer = parseProviderSharePeer(live);
-      if (livePeer?.role === 'host' && `share:${logicalShare(livePeer.shareId)}` === ownerRoute
-        && (!peer || (peer.role === 'host' && live === source))) return live;
-    }
     if (!deps.authorizeSharedTaskHistory) throw new Error('REMOTE_SOURCE_REQUIRED');
     const target = await deps.authorizeSharedTaskHistory(sessionId, ownerRoute);
     assertCurrent();

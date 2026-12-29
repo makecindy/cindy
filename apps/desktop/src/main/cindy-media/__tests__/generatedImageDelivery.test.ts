@@ -288,8 +288,9 @@ describe('native image delivery', () => {
       'remote:pool-task',
       event({ data: png.toString('base64') }),
     );
-    const authorizeSharedTaskHistory = vi.fn(async () => {
-      throw new Error('owner authorization must not run');
+    const authorizeSharedTaskHistory = vi.fn(async (_sessionId: string, ownerRoute: string) => {
+      expect(ownerRoute).toBe('share:shared');
+      return target;
     });
     const invoke = vi.fn(async (device: string, _channel: string, args: unknown[]) => {
       const request = args[0] as Parameters<typeof handleGeneratedImageArtifacts>[1];
@@ -310,7 +311,7 @@ describe('native image delivery', () => {
       logicalShareId: (shareId) => (shareId === resourceId ? 'shared' : shareId),
     });
     await delivery.deliver('task', transported);
-    expect(authorizeSharedTaskHistory).not.toHaveBeenCalled();
+    expect(authorizeSharedTaskHistory).toHaveBeenCalledWith('task', 'share:shared');
     expect(await captureGeneratedImageStorage().journal.read('task:task', id)).toMatchObject({
       agentDeviceId: target,
       state: 'stored',
