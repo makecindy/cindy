@@ -778,6 +778,7 @@ interface ActiveTurn {
   pendingSteerAcceptance?: Promise<boolean>;
   replyInputClientIds?: string[];
   deliveredInputs?: DeliveredTurnInput[];
+  completeSilentHandoffOnAcceptance?: (items: readonly AgentInputQueuedMessage[]) => void;
   provenanceComplete?: boolean;
   item: AgentInputQueuedMessage | null;
   bypassQueuePause?: boolean;
@@ -1867,6 +1868,30 @@ export class AgentInputCoordinator {
       }
     }
     return null;
+  }
+
+  capturePendingSilentHandoff(
+    sessionId: string,
+    meta: { sessionTurnGeneration?: number; sessionInstanceId?: string },
+  ): ((persist: (clientId: string) => void) => void) | undefined {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (!active?.persisted || active.dispatchLifecycle !== 'sending' || active.stopped ||
+        this.isFencedStaleTerminal(sessionId, meta) ||
+        this.shouldIgnoreUnownedTerminal(active, meta, this.readObservedCurrentTurnTerminal(sessionId))) return;
+    const generation = active.vendorTurnGeneration ?? this.deps.getTurnGeneration?.(sessionId);
+    if (typeof generation === 'number' && typeof meta.sessionTurnGeneration === 'number' &&
+        meta.sessionTurnGeneration !== generation) return;
+    const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
+    const instanceId = readSessionInstanceId(runtime);
+    if (meta.sessionInstanceId && instanceId && meta.sessionInstanceId !== instanceId) return;
+    return persist => {
+      active.completeSilentHandoffOnAcceptance ??= items => {
+        if (runtime && this.deps.getTurnSessionIdentity?.(sessionId) !== runtime) return;
+        for (const item of items) {
+          if (classifyDeliveredTurnInputSource(item) === 'session') persist(item.clientId);
+        }
+      };
+    };
   }
 
   getActiveTurnDeliveredInputs(
@@ -9977,6 +10002,13 @@ export class AgentInputCoordinator {
       const result = await withRemoteSendDiagnosticScope(sendDiagnostic, () =>
         runCodexAccountReadRetry(codexReadRetryIdentity, send));
       if (isSendDispatched(result)) this.codexSharedLinkErrorSessions.delete(state);
+      const completeSilentHandoff = active.completeSilentHandoffOnAcceptance;
+      delete active.completeSilentHandoffOnAcceptance;
+      if (completeSilentHandoff && isSendDispatched(result) && !active.stopped &&
+          this.states.get(sessionId) === state && state.generation === active.generation &&
+          active.pendingTerminalEvent?.type !== 'error' && !this.boundObservedTerminalError(sessionId, active)) {
+        completeSilentHandoff(items);
+      }
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) {

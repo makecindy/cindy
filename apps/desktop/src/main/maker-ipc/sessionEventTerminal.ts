@@ -478,6 +478,7 @@ export function finishSessionTerminalEvent(
           productTerminalOutcome.status === 'done' &&
           eventAgentMeta?.silentCompletion === true && !eventAgentMeta.quietArchivePending) {
           const completedAt = Date.now();
+          prepared.pendingSilentHandoff?.(clientId => markSilentHandoffCompleted(session.id, clientId, completedAt));
           for (const input of prepared.terminalDeliveredTurn?.inputs ?? []) {
             if (input.sourceKind === 'session') {
               markSilentHandoffCompleted(session.id, input.clientId, completedAt);

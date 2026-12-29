@@ -804,12 +804,18 @@ export function createTurnExecutor(deps) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
-      const deliveredInputs = prepared && event.type === 'done' && event.turnScope !== 'background'
-        && !isTurnContinuationBoundaryEvent(event) && event.data?.silentStop !== true
+      const captureHandoff = prepared && event.type === 'done' && event.turnScope !== 'background'
+        && !isTurnContinuationBoundaryEvent(event) && event.data?.silentStop !== true;
+      const deliveredInputs = captureHandoff
         ? deps.getActiveTurnDeliveredInputs?.(sessionId, {
           vendorTurnGeneration: event.sessionTurnGeneration,
           sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
         })?.inputs : undefined;
+      const pendingSilentHandoff = captureHandoff && !deliveredInputs
+        ? deps.capturePendingSilentHandoff?.(sessionId, {
+          sessionTurnGeneration: event.sessionTurnGeneration,
+          sessionInstanceId: event.sessionInstanceId ?? session.instanceId,
+        }) : undefined;
       const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
@@ -998,6 +1004,7 @@ export function createTurnExecutor(deps) {
           !event.agentMeta.quietArchivePending && claim === 'idle' && !deps.isAutoResumeHeld?.(sessionId) &&
           !turn.abortRequested && !deps.isStoppingRuntime()) {
           const completedAt = Date.now();
+          pendingSilentHandoff?.(clientId => history.markSilentHandoffCompleted(sessionId, clientId, completedAt));
           for (const input of deliveredInputs ?? []) {
             if (input.sourceKind === 'session') {
               history.markSilentHandoffCompleted(sessionId, input.clientId, completedAt);

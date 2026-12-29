@@ -11319,6 +11319,36 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'queued next' });
   });
 
+  it.each(['accepted', 'rejected'] as const)('records a fast silent handoff only after delivery is %s', async outcome => {
+    const h = createHarness();
+    const sid = 'fast-silent-handoff';
+    const vendorGate = deferred<void>();
+    const persistCompletion = vi.fn();
+    h.setTurnGeneration(1);
+    h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      expect(h.coordinator.capturePendingSilentHandoff(sessionId, { sessionTurnGeneration: 0 })).toBeUndefined();
+      const meta = { sessionTurnGeneration: 1 };
+      const complete = h.coordinator.capturePendingSilentHandoff(sessionId, meta);
+      expect(complete).toBeDefined();
+      h.coordinator.onTurnEvent(sessionId, 'done', undefined, undefined, meta);
+      complete?.(persistCompletion);
+      await vendorGate.promise;
+      return outcome === 'accepted' ? sendSuccess() : {
+        kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message: 'Vendor declined the send',
+      };
+    });
+    h.coordinator.enqueue(sid, makeItem('handoff', 'fast turn', {
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'fast turn' },
+    }));
+    await flush();
+    expect(persistCompletion).not.toHaveBeenCalled();
+    vendorGate.resolve();
+    await flush();
+    if (outcome === 'accepted') expect(persistCompletion).toHaveBeenCalledExactlyOnceWith('handoff');
+    else expect(persistCompletion).not.toHaveBeenCalled();
+  });
+
   it('drains FIFO only after the accepted turn reaches a done boundary', async () => {
     const h = createHarness();
     const sid = 'send-fifo';

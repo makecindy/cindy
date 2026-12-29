@@ -149,6 +149,7 @@ async function createIsolatedHostFixture(t, options = {}) {
             }
           });
         }
+        if (options.beforeSendReturn) await options.beforeSendReturn(opts.id);
         return res;
       };
       return session;
@@ -633,12 +634,17 @@ test('control 3: archived dispatcher restores and receives child task result (#2
 });
 
 test('existing Host tasks use successful silent handoffs as idle archive activity', { timeout: 20_000 }, async t => {
-  const f = await createIsolatedHostFixture(t, { autoFinishTurn: false });
+  const fastTaskId = 'silent-handoff-completed-before-acceptance';
+  const acceptance = Promise.withResolvers();
+  t.after(() => acceptance.resolve());
+  const f = await createIsolatedHostFixture(t, {
+    autoFinishTurn: false,
+    beforeSendReturn: id => id === fastTaskId ? acceptance.promise : undefined,
+  });
   const senderId = 'silent-handoff-sender';
   const cutoff = Date.now() - 1000;
   await f.seedCodexTask(senderId);
-  for (const outcome of ['failed', 'completed']) {
-    const id = `silent-handoff-${outcome}`;
+  for (const [id, outcome] of [['silent-handoff-failed', 'failed'], ['silent-handoff-completed', 'completed'], [fastTaskId, 'completed']]) {
     await f.seedCodexTask(id);
     await f.database.exec('UPDATE sessions SET last_activity_at = 100 WHERE id = ?', [id]);
     const guard = tagLocalTaskActionDeliveryGuard(
@@ -655,8 +661,14 @@ test('existing Host tasks use successful silent handoffs as idle archive activit
     const session = f.maker.getSession(id);
     session.emit({ type: 'done', source: 'codex', data: { raw: { status: outcome } },
       sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+    const readActivity = () => f.database.queryOne(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+    if (id === fastTaskId) {
+      assert.equal((await readActivity()).lastActivityAt, 100);
+      acceptance.resolve();
+      await waitFor(async () => (await readActivity()).lastActivityAt > cutoff);
+    }
     await waitFor(() => !f.queue.isTurnRunning(id));
-    const row = await f.database.queryOne(`${IDLE_ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+    const row = await readActivity();
     const eligible = await f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, cutoff, Date.now()]);
     assert.equal((await f.database.queryOne('SELECT last_activity_at FROM sessions WHERE id = ?', [id])).last_activity_at, 100);
     if (outcome === 'completed') {

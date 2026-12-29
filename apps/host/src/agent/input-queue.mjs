@@ -769,6 +769,7 @@ export function createInputQueue(deps) {
       onGroupRecoveryFailed: finishGroupInput,
       groupCardsActive: deps.groupCardsActive,
       getActiveTurnDeliveredInputs: (id, opts) => coordinator.getActiveTurnDeliveredInputs(id, opts),
+      capturePendingSilentHandoff: (id, meta) => coordinator.capturePendingSilentHandoff(id, meta),
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       staleTerminals: { isFencedStaleTerminal: (id, meta) => coordinator.isFencedStaleTerminal(id, meta) },
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
