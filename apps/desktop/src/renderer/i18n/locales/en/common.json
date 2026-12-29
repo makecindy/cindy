@@ -15652,6 +15652,8 @@
       "defaultModelHint": "For buddies, independently of new-session model choices. Each buddy can choose another model.",
       "title": "Buddies",
       "rosterNote": "The shipped roster grows with each release.",
+      "permissions": "Buddy permissions",
+      "permissionsHint": "Open the buddy’s main chat and choose permissions below the message box. Default permissions for new sessions do not apply to buddies.",
       "showReplyTarget": "Show which message a reply answers",
       "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this.",
       "pendingTaskOpenTarget": {

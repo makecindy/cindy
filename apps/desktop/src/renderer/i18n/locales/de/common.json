@@ -15653,6 +15653,8 @@
       "defaultModelHint": "Für Freunde, unabhängig von der Modellwahl für neue Aufgaben. Jeder Freund kann ein anderes Modell wählen.",
       "title": "Freunde",
       "rosterNote": "Die mitgelieferte Auswahl wächst mit jeder Version.",
+      "permissions": "Berechtigungen für Freunde",
+      "permissionsHint": "Wähle die Berechtigungen im Hauptchat des Freundes unter dem Eingabefeld. Die Standardberechtigungen für neue Aufgaben gelten nicht für Freunde.",
       "showReplyTarget": "Anzeigen, auf welche Nachricht sich eine Antwort bezieht",
       "showReplyTargetHint": "Zeige über der Antwort eines Freundes, auf welche deiner Nachrichten sie sich bezieht. Bei älteren Antworten wird das nicht angezeigt.",
       "pendingTaskOpenTarget": {

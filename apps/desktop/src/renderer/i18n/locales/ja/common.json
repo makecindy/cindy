@@ -15550,6 +15550,8 @@
       "defaultModelHint": "新規タスクとは独立した、仲間用のモデルです。各仲間で別のモデルも選べます。",
       "title": "仲間",
       "rosterNote": "あらかじめ用意された顔ぶれは、バージョンごとに増えていきます。",
+      "permissions": "仲間の操作権限",
+      "permissionsHint": "仲間のメインチャットで入力欄の下から操作権限を選択します。新しいタスクのデフォルト権限は仲間には適用されません。",
       "showReplyTarget": "返信の対象メッセージを表示",
       "showReplyTargetHint": "仲間の返信の上に、どのメッセージへの返信かを表示します。以前の返信には表示されません。",
       "pendingTaskOpenTarget": {

@@ -15813,6 +15813,8 @@
       "defaultModelHint": "Pour les amis, indépendamment du modèle choisi pour les nouvelles tâches. Chaque ami peut choisir un autre modèle.",
       "title": "Amis",
       "rosterNote": "La liste fournie s'enrichit à chaque version.",
+      "permissions": "Autorisations de l’ami",
+      "permissionsHint": "Choisissez les autorisations sous la zone de saisie dans la discussion principale de l’ami. Les autorisations par défaut des nouvelles tâches ne concernent pas les amis.",
       "showReplyTarget": "Afficher le message auquel chaque réponse se rapporte",
       "showReplyTargetHint": "Au-dessus de la réponse d'un ami, affiche celui de vos messages auquel elle répond. Les réponses plus anciennes ne l'affichent pas.",
       "pendingTaskOpenTarget": {

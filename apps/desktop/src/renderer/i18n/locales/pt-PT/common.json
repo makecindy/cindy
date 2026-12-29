@@ -15813,6 +15813,8 @@
       "defaultModelHint": "Para os amigos, independentemente dos modelos escolhidos para novas tarefas. Cada amigo pode escolher outro modelo.",
       "title": "Amigos",
       "rosterNote": "A lista incluída cresce a cada versão.",
+      "permissions": "Permissões do amigo",
+      "permissionsHint": "Escolha as permissões abaixo da caixa de mensagem na conversa principal do amigo. As permissões predefinidas das novas tarefas não se aplicam aos amigos.",
       "showReplyTarget": "Mostrar a que mensagem responde uma resposta",
       "showReplyTargetHint": "Mostrar, acima da resposta de um amigo, a qual das suas mensagens responde. Não se aplica a respostas antigas.",
       "pendingTaskOpenTarget": {

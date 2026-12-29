@@ -620,6 +620,11 @@ export function BotSettings({
                 </button>
               ))}
             </div>
+            {!isRemote && !invitationPending ? (
+              <p className="mt-3 px-1 text-12 text-[var(--text-secondary)]">
+                {t('bots.globalSettings.permissionsHint')}
+              </p>
+            ) : null}
             {!isRemote ? (
               <BotHomeComputerSetting bot={bot} cloudSync />
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (

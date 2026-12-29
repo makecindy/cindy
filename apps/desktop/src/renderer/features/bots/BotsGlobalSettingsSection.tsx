@@ -9,6 +9,7 @@ import { useBotReplyTargetPreference } from './useBotReplyTargetPreference';
 
 export function BotsGlobalSettingsSection() {
   const { t } = useBotTranslation();
+  const permissions = useSettingDefinition(additionalSettings.botPermissions, t);
   const replySetting = useSettingDefinition(additionalSettings.botReplyTarget, t);
   const replyTarget = useBotReplyTargetPreference();
   const openTargetSetting = useSettingDefinition(additionalSettings.botPendingTaskOpenTarget, t);
@@ -46,6 +47,11 @@ export function BotsGlobalSettingsSection() {
               />
             </div>
           }
+        />
+        <SettingsRow
+          {...permissions.anchorProps}
+          title={permissions.title}
+          hint={permissions.description}
         />
       </SettingsCard>
     </SettingsSection>

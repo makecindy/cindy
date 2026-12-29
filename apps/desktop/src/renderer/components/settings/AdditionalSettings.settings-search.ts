@@ -133,6 +133,15 @@ export const additionalSettings = defineSettings({
     sectionKey: 'settings.tabs.storage',
     aliases: ['伙伴工作区', '伙伴目录', 'buddy workspace', 'bot workspace'],
   },
+  botPermissions: {
+    id: 'general.botPermissions',
+    tab: 'general',
+    targetId: 'settings-bot-permissions',
+    titleKey: 'bots.globalSettings.permissions',
+    descriptionKey: 'bots.globalSettings.permissionsHint',
+    sectionKey: 'settings.sections.bots',
+    aliases: ['伙伴权限', '伙伴操作权限', 'buddy permissions', 'companion permissions'],
+  },
   botReplyTarget: {
     id: 'general.botReplyTarget',
     tab: 'general',

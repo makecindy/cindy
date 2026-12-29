@@ -15550,6 +15550,8 @@
       "defaultModelHint": "僅用於同伴，與新差事之模型擇選各自獨立。各同伴可另擇。",
       "title": "同伴",
       "rosterNote": "預置陣容隨版本而增。",
+      "permissions": "同伴行事之權",
+      "permissionsHint": "入同伴主對話，於輸入欄下擇行事之權。新差事預設權柄不及同伴。",
       "showReplyTarget": "顯回覆所應之訊",
       "showReplyTargetHint": "同伴回覆之上，標其所回乃君何訊。較早之回覆不顯。",
       "pendingTaskOpenTarget": {

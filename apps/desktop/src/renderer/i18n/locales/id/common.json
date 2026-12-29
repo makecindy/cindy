@@ -15603,6 +15603,8 @@
       "defaultModelHint": "Untuk Rekan, terpisah dari pilihan model tugas baru. Tiap Rekan dapat memilih model lain.",
       "title": "Rekan",
       "rosterNote": "Susunan bawaan bertambah seiring setiap rilis.",
+      "permissions": "Izin rekan",
+      "permissionsHint": "Pilih izin di bawah kolom pesan dalam obrolan utama rekan. Izin bawaan untuk tugas baru tidak berlaku bagi rekan.",
       "showReplyTarget": "Tampilkan pesan yang dibalas",
       "showReplyTargetHint": "Di atas balasan Rekan, tampilkan pesanmu mana yang dibalasnya. Balasan lama tidak menampilkannya.",
       "pendingTaskOpenTarget": {
