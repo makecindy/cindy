@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   shareAsync: vi.fn(),
   saveFileAs: undefined as undefined | ((sourceUri: string, fileName: string, mimeType?: string) => Promise<'saved' | 'cancelled'>),
   deletedFiles: [] as string[],
+  debugLogs: [] as unknown[][],
   lightboxSignal: new AbortController().signal,
   lightboxSaveResult: '',
   pager: null as any,
@@ -132,7 +133,9 @@ vi.mock("@/session/PdfDocumentPreview", () => ({
   PdfDocumentPreview: ({ uri }: { uri: string }) =>
     createElement("div", { "data-testid": "pdf.reader", "data-uri": uri }),
 }));
-vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
+vi.mock('@/debug/mobileDebugLog', () => ({
+  mobileDebugLog: (...args: unknown[]) => { state.debugLogs.push(args); },
+}));
 vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: state.exportAbsolute, fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
 vi.mock('@/session/pdfPreviewSource', () => ({
   preparePdfPreviewSource: () => { throw new Error('Android PDF page must not prepare an inline source'); },
@@ -203,6 +206,7 @@ beforeEach(() => {
   state.shareAsync.mockReset().mockResolvedValue(undefined);
   state.saveFileAs = undefined;
   state.deletedFiles = [];
+  state.debugLogs = [];
   state.lightboxSaveResult = '';
   host = document.createElement('div');
   root = createRoot(host);
@@ -567,6 +571,31 @@ describe('Android unsupported preview file save', () => {
     expect(save).toHaveBeenCalledOnce();
     expect(host.querySelector('[data-testid="filePreview.notice"]')?.textContent).toBe(i18n.t('files.preview.saveFailed'));
     expect(state.deletedFiles).toContain('file:///cache/share/crx/release.crx');
+  });
+
+  it('keeps one controlled warning without the file name when a write fails and lets a retry succeed', async () => {
+    const save = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('Unable to save release.crx'), { code: 'ERR_FILE_SAVE_FAILED' }))
+      .mockResolvedValueOnce('saved');
+    state.saveFileAs = save;
+    await act(async () => { root.render(<Screen />); });
+
+    const button = () => host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupportedSave"]');
+    await act(async () => { button()!.click(); });
+
+    expect(host.querySelector('[data-testid="filePreview.notice"]')?.textContent).toBe(i18n.t('files.preview.saveFailed'));
+    expect(state.deletedFiles).toContain('file:///cache/share/crx/release.crx');
+    expect(state.deletedFiles).toContain('file:///cache/share/crx');
+    expect(state.debugLogs).toEqual([[
+      'warn', 'files', 'file save failed',
+      { operation: 'file-save', stage: 'write', code: 'ERR_FILE_SAVE_FAILED' },
+    ]]);
+    expect(JSON.stringify(state.debugLogs)).not.toContain('release.crx');
+
+    await act(async () => { button()!.click(); });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith('file:///cache/share/crx/release.crx', 'release.crx', 'application/octet-stream');
+    expect(state.debugLogs).toHaveLength(1);
   });
 
   it('hides the unsupported page save entry when the native bridge is unavailable but keeps export sharing', async () => {

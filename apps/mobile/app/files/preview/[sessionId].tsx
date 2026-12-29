@@ -690,9 +690,6 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
         const outcome = await saveMethod(localUri, name, mime);
         if (outcome !== 'saved' && outcome !== 'cancelled') throw new Error('FILE_SAVE_FAILED');
       } catch (saveError) {
-        mobileDebugLog('warn', 'files', 'file save failed', {
-          error: sanitizeDiagnosticText(errorText(saveError)),
-        });
         throw saveError instanceof Error && saveError.message === 'FILE_SAVE_FAILED'
           ? saveError
           : new Error('FILE_SAVE_FAILED');

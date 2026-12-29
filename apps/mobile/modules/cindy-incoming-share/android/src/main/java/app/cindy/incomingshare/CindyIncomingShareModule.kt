@@ -12,13 +12,10 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.exception.CodedException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -170,34 +167,26 @@ class CindyIncomingShareModule : Module() {
         pending.promise.reject("ERR_FILE_SAVE_FAILED", "App context is unavailable", null)
         return@OnActivityResult
       }
-      saveScope.launch {
-        var saved = false
-        try {
-          val output = context.contentResolver.openOutputStream(target, "w")
-            ?: throw IOException("Unable to open the selected destination")
-          output.use { stream ->
-            pending.source.inputStream().use { input ->
-              val expected = pending.source.length()
-              val copied = FileSaveSupport.copy(input, stream)
-              if (copied != expected) throw IOException("Source file changed while saving")
-            }
-          }
-          saved = true
+      FileSaveSupport.launchSave(
+        scope = saveScope,
+        source = pending.source,
+        openOutput = { context.contentResolver.openOutputStream(target, "w") },
+        openInput = { pending.source.inputStream() },
+        deleteTarget = { FileSaveSupport.deleteCreatedDocument(context.contentResolver, target) },
+        onSaved = {
           withContext(Dispatchers.Main) { pending.promise.resolve("saved") }
-        } catch (error: CancellationException) {
-          throw error
-        } catch (error: Exception) {
+        },
+        onFailed = { error ->
           withContext(Dispatchers.Main) {
             pending.promise.reject("ERR_FILE_SAVE_FAILED", "Unable to save the file", error)
           }
-        } finally {
-          if (!saved) {
-            withContext(NonCancellable) {
-              FileSaveSupport.deleteCreatedDocument(context.contentResolver, target)
-            }
+        },
+        onClosed = {
+          withContext(Dispatchers.Main) {
+            pending.promise.reject("ERR_FILE_SAVE_CLOSED", "File save was closed", null)
           }
-        }
-      }
+        },
+      )
     }
 
     OnDestroy {
