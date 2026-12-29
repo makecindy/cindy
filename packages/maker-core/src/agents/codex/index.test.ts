@@ -36314,6 +36314,225 @@ describe('CodexAgent upstream-response-idle watchdog', () => {
     }
   });
 
+  it('原生提问等待用户回答期间停表，回答送达后从完整上限重新计时', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-native-user-input');
+      const seen = collectEvents(handle);
+      const answerDeferred = deferred<InteractionDecision>();
+      handle.setInteractionResolver(async () => answerDeferred.promise);
+      await handle.send({ type: 'user', content: 'make a plan' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput) throw new Error('expected requestUserInput handler');
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
+      const responsePromise = handlers.requestUserInput({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'ask-1',
+        questions: [{
+          id: 'q1',
+          header: 'Choice',
+          question: 'Pick A or B?',
+          isOther: false,
+          isSecret: false,
+          options: [
+            { label: 'A', description: 'Option A' },
+            { label: 'B', description: 'Option B' },
+          ],
+        }],
+      }, { requestId: 'req-ask-idle-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 5);
+
+      expect(
+        seen.some(
+          (ev) =>
+            ev.type === 'error' &&
+            (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
+        ),
+      ).toBe(false);
+      expect(
+        host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+      ).toBe(false);
+      expect(handle.isTurnRunning?.()).toBe(true);
+
+      answerDeferred.resolve({ kind: 'ask_user_question', answers: { 'Pick A or B?': 'A' } });
+      await expect(responsePromise).resolves.toEqual({ answers: { q1: { answers: ['A'] } } });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(
+        seen.some(
+          (ev) =>
+            ev.type === 'error' &&
+            (ev.data as { reason?: string } | null)?.reason === 'upstream_response_idle_timeout',
+        ),
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({
+          reason: 'upstream_response_idle_timeout',
+          isTerminal: true,
+        }),
+      }));
+      expect(
+        host.request.mock.calls.some(
+          ([method, params]) =>
+            method === Method.TurnInterrupt &&
+            (params as { turnId?: string }).turnId === 'turn-1',
+        ),
+      ).toBe(true);
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('审批与 MCP 表单等用户期间停表，须全部处理完后才恢复计时', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-approval-and-form');
+      const seen = collectEvents(handle);
+      const approvalDeferred = deferred<InteractionDecision>();
+      const formDeferred = deferred<InteractionDecision>();
+      handle.setInteractionResolver(async (req) =>
+        req.kind === 'permission' ? approvalDeferred.promise : formDeferred.promise,
+      );
+      await handle.send({ type: 'user', content: 'run with approval and form' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.permissionsApproval || !handlers.mcpServerElicitation) {
+        throw new Error('expected approval and elicitation handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS / 2);
+      const approvalPromise = handlers.permissionsApproval({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'perm-1',
+        permissions: { network: true },
+        reason: 'Need network access',
+      }, { requestId: 'req-perm-1' });
+      const formPromise = handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'custom-mcp',
+        mode: 'form',
+        message: 'Fill details',
+        requestedSchema: {
+          type: 'object',
+          required: ['note'],
+          properties: { note: { type: 'string', title: 'Note' } },
+        },
+      }, { requestId: 'req-form-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      approvalDeferred.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(approvalPromise).resolves.toEqual({
+        permissions: { network: true },
+        scope: 'turn',
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      formDeferred.resolve({ kind: 'ask_user_question', answers: { note: 'ok' } });
+      await expect(formPromise).resolves.toEqual({
+        action: 'accept',
+        content: { note: 'ok' },
+        _meta: null,
+      });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serverRequestResolved 取消原生提问后恢复计时，不永久停表', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = new CodexAgent(createDeps(), { idleHostTtlMs: 0 });
+      const host = installIdleHost(agent);
+      const handle = await startIdleSession(agent, 'session-idle-user-input-cancelled');
+      const seen = collectEvents(handle);
+      handle.setInteractionResolver(() => new Promise<InteractionDecision>(() => undefined));
+      await handle.send({ type: 'user', content: 'ask then cancel' });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput || !handlers.serverRequestResolved) {
+        throw new Error('expected requestUserInput and serverRequestResolved handlers');
+      }
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+      const responsePromise = handlers.requestUserInput({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        itemId: 'ask-cancel',
+        questions: [{
+          id: 'q1',
+          header: 'Choice',
+          question: 'Pick A or B?',
+          isOther: false,
+          isSecret: false,
+          options: [{ label: 'A', description: 'Option A' }],
+        }],
+      }, { requestId: 'req-ask-cancel-1' });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS * 3);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      handlers.serverRequestResolved({
+        threadId: 'start-thread-id',
+        requestId: 'req-ask-cancel-1',
+      });
+      await expect(responsePromise).resolves.toEqual({ answers: {} });
+
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+      expect(seen).not.toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+
+      await vi.advanceTimersByTimeAsync(2);
+      expect(seen).toContainEqual(expect.objectContaining({
+        type: 'error',
+        data: expect.objectContaining({ reason: 'upstream_response_idle_timeout' }),
+      }));
+      await handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([false, true])('迟到的旧 turn collab 收口不重启新 turn idle 计时或注入前台状态 omitted=%s', async (omitted) => {
     vi.useFakeTimers();
     try {
