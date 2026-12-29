@@ -343,23 +343,72 @@ describe('useVendorAuthGate 本机恢复引导', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
   });
 
-  it('hostClientMode 下不查询本机 managedCli 状态', async () => {
+  it.each([
+    ['codex', 'codex', 'Codex', 'logic.confirm.codexBinaryMissingTitle'],
+    ['cc', 'claude-code', 'Claude Code', 'logic.confirm.ccBinaryMissingTitle'],
+  ] as const)('%s 被环境变量禁用时提示环境变量禁用且不跳转重装页', async (vendor, managedKind, name, title) => {
     revalidate.mockResolvedValue('binary-missing');
-    const managedCli = vi.fn(async () => ({ disabled: true, lockedByEnv: false }));
+    const managedCli = vi.fn(async () => ({ disabled: true, lockedByEnv: true }));
     vi.stubGlobal('electronAPI', {
-      hostClientMode: true,
       deviceLink: { invoke },
       engineRoot: { managedCli },
     });
     const { result } = renderHook(() => useVendorAuthGate());
 
+    await expect(result.current.checkAndConfirm(vendor)).resolves.toEqual({ proceed: false });
+    expect(managedCli).toHaveBeenCalledExactlyOnceWith(managedKind, 'get');
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title,
+      description: `${name} — settings.about.harnessEnvDisabledFootnote`,
+      confirmText: 'logic.confirm.gotIt',
+      showCancel: false,
+    }));
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('Windows 自定义 .exe 失效时提示重新选择兼容 .exe 或使用托管版本并进入设置 → 关于', async () => {
+    revalidate.mockResolvedValue('binary-missing');
+    const managedCli = vi.fn(async () => ({ disabled: false, lockedByEnv: false }));
+    const source = vi.fn(async () => ({ path: 'C:\\tools\\codex.exe', invalid: true }));
+    vi.stubGlobal('electronAPI', {
+      platform: 'win32',
+      deviceLink: { invoke },
+      engineRoot: { managedCli, source },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+
     await expect(result.current.checkAndConfirm('codex')).resolves.toEqual({ proceed: false });
-    expect(managedCli).not.toHaveBeenCalled();
+    expect(managedCli).toHaveBeenCalledExactlyOnceWith('codex', 'get');
+    expect(source).toHaveBeenCalledExactlyOnceWith('codex', 'get');
     expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       title: 'logic.confirm.codexBinaryMissingTitle',
-      description: 'logic.confirm.codexBinaryMissingDescription',
+      description: 'settings.about.storage.localEngineError',
     }));
     expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings?tab=about');
+  });
+
+  it('hostClientMode 下不查询本机 managedCli 状态，仅提示由后台服务管理且不跳转安装页', async () => {
+    revalidate.mockResolvedValue('binary-missing');
+    const managedCli = vi.fn(async () => ({ disabled: true, lockedByEnv: false }));
+    const source = vi.fn(async () => ({ path: '', invalid: true }));
+    vi.stubGlobal('electronAPI', {
+      hostClientMode: true,
+      platform: 'win32',
+      deviceLink: { invoke },
+      engineRoot: { managedCli, source },
+    });
+    const { result } = renderHook(() => useVendorAuthGate());
+
+    await expect(result.current.checkAndConfirm('codex')).resolves.toEqual({ proceed: false });
+    expect(managedCli).not.toHaveBeenCalled();
+    expect(source).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: 'logic.confirm.codexBinaryMissingTitle',
+      description: 'splash.tips.hostManagedEngines',
+      confirmText: 'logic.confirm.gotIt',
+      showCancel: false,
+    }));
+    expect(navigate).not.toHaveBeenCalled();
   });
 
   it('Pi 组件缺失时取消不导航', async () => {

@@ -74,9 +74,17 @@ import {
 
 type ManagedCliKind = 'claude-code' | 'codex';
 type AgentKind = ManagedCliKind | 'pi';
-type ManagedCliStateChangeHandler = (
+interface ManagedCliStatus {
+  disabled: boolean;
+  lockedByEnv: boolean;
+}
+interface ExternalRefreshRequest {
+  tick: number;
+  checkLatest: boolean;
+}
+type ManagedCliStatusChangeHandler = (
   kind: ManagedCliKind,
-  disabled: boolean,
+  status: ManagedCliStatus,
   refreshLocalSource?: boolean,
 ) => void;
 
@@ -119,11 +127,9 @@ const DESKTOP_SOCIAL_LINKS = [
 function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
   state: AgentVersionState;
   check: () => void;
-  refresh: (checkLatest?: boolean, preserveUpdateState?: boolean) => Promise<void>;
+  refresh: (checkLatest?: boolean) => Promise<void>;
 } {
   const [state, setState] = useState<AgentVersionState>(INITIAL);
-  const stateRef = useRef(state);
-  stateRef.current = state;
   const mounted = useRef(false);
   const pendingCheck = useRef<symbol | null>(null);
   const localProbe = useRef(0);
@@ -179,13 +185,13 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
       });
   }, [kind]);
 
-  const refresh = useCallback(async (checkLatest = false, preserveUpdateState = false) => {
+  const refresh = useCallback(async (checkLatest = false) => {
     const probe = ++localProbe.current;
+    pendingCheck.current = null;
     try {
       const res = await window.electronAPI.maker.agent.getBinaryVersion(kind);
       if (!mounted.current || localProbe.current !== probe) return;
       if (res.error === 'engine_disabled') {
-        pendingCheck.current = null;
         setState({
           ...INITIAL,
           loading: false,
@@ -193,47 +199,24 @@ function useAgentBinaryVersion(kind: AgentKind, checkOnMount: boolean): {
         });
         return;
       }
-      const wasDisabled = stateRef.current.error === 'engine_disabled';
-      const versionChanged = stateRef.current.version !== res.version;
-      const errorChanged = stateRef.current.error !== res.error;
-      const invalidateCheck = !preserveUpdateState || versionChanged || errorChanged;
-      if (invalidateCheck) pendingCheck.current = null;
-      setState((prev) => {
-        const keepDiscoveredUpdate =
-          preserveUpdateState &&
-          prev.error !== 'engine_disabled' &&
-          prev.version === res.version &&
-          prev.error === res.error;
-        if (keepDiscoveredUpdate) {
-          return {
-            ...prev,
-            loading: false,
-            version: res.version,
-            error: res.error,
-            checking: !invalidateCheck && prev.checking,
-          };
-        }
-        return {
-          ...prev,
-          loading: false,
-          version: res.version,
-          error: res.error,
-          latestVersion: null,
-          updateAvailable: false,
-          checkFailed: false,
-          checkedAt: null,
-          checking: !invalidateCheck && prev.checking,
-        };
-      });
-      if (checkLatest || (preserveUpdateState && (wasDisabled || versionChanged) && checkOnMount)) {
-        check();
-      }
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        version: res.version,
+        error: res.error,
+        latestVersion: null,
+        updateAvailable: false,
+        checkFailed: false,
+        checkedAt: null,
+        checking: false,
+      }));
+      if (checkLatest) check();
     } catch (err: unknown) {
       if (!mounted.current || localProbe.current !== probe) return;
       const message = err instanceof Error ? err.message : String(err);
-      setState((prev) => ({ ...prev, loading: false, version: null, error: message }));
+      setState((prev) => ({ ...prev, loading: false, version: null, error: message, checking: false }));
     }
-  }, [kind, check, checkOnMount]);
+  }, [kind, check]);
 
   useEffect(() => {
     mounted.current = true;
@@ -281,13 +264,13 @@ function renderVersion(state: AgentVersionState, t: (key: string) => string): st
 }
 
 export function AgentVersionsRows({
-  onManagedCliStateChange,
+  onManagedCliStatusChange,
   onManagedCliAction,
-  externalRefreshTickByKind,
+  externalRefreshByKind,
 }: {
-  onManagedCliStateChange?: ManagedCliStateChangeHandler;
+  onManagedCliStatusChange?: ManagedCliStatusChangeHandler;
   onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
-  externalRefreshTickByKind?: Partial<Record<ManagedCliKind, number>>;
+  externalRefreshByKind?: Partial<Record<ManagedCliKind, ExternalRefreshRequest>>;
 } = {}) {
   const { t } = useTranslation();
   const hostClient = window.electronAPI.hostClientMode === true;
@@ -303,14 +286,14 @@ export function AgentVersionsRows({
       <HarnessVersionBlock kind="claude-code" name="Claude Code"
         id={aboutSettings.hostVersionLabel.targetId}
         label={hostClient ? hostLabel('Claude Code') : t('settings.about.claudeCodeVersionLabel')}
-        hostClient={hostClient} onManagedCliStateChange={onManagedCliStateChange}
+        hostClient={hostClient} onManagedCliStatusChange={onManagedCliStatusChange}
         onManagedCliAction={onManagedCliAction}
-        externalRefreshTick={externalRefreshTickByKind?.['claude-code']} />
+        externalRefresh={externalRefreshByKind?.['claude-code']} />
       <HarnessVersionBlock kind="codex" name="Codex"
         label={hostClient ? hostLabel('Codex') : t('settings.about.codexVersionLabel')}
-        hostClient={hostClient} onManagedCliStateChange={onManagedCliStateChange}
+        hostClient={hostClient} onManagedCliStatusChange={onManagedCliStatusChange}
         onManagedCliAction={onManagedCliAction}
-        externalRefreshTick={externalRefreshTickByKind?.codex} />
+        externalRefresh={externalRefreshByKind?.codex} />
       {hostClient ? (
         <HarnessVersionBlock kind="pi" name="Pi" label={hostLabel('Pi')} hostClient />
       ) : (
@@ -326,27 +309,27 @@ function HarnessVersionBlock({
   id,
   label,
   hostClient,
-  onManagedCliStateChange,
+  onManagedCliStatusChange,
   onManagedCliAction,
-  externalRefreshTick,
+  externalRefresh,
 }: {
   kind: AgentKind;
   name: string;
   id?: string;
   label: string;
   hostClient: boolean;
-  onManagedCliStateChange?: ManagedCliStateChangeHandler;
+  onManagedCliStatusChange?: ManagedCliStatusChangeHandler;
   onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
-  externalRefreshTick?: number;
+  externalRefresh?: ExternalRefreshRequest;
 }) {
   const { state, check, refresh } = useAgentBinaryVersion(kind, !hostClient);
   return (
     <SettingsBlock id={id} className="p-0">
       <AgentVersionRow kind={kind} name={name} label={label}
         state={state} onCheck={check} onRefresh={refresh} hostClient={hostClient}
-        onManagedCliStateChange={onManagedCliStateChange}
+        onManagedCliStatusChange={onManagedCliStatusChange}
         onManagedCliAction={onManagedCliAction}
-        externalRefreshTick={externalRefreshTick} />
+        externalRefresh={externalRefresh} />
     </SettingsBlock>
   );
 }
@@ -359,20 +342,20 @@ function AgentVersionRow({
   onCheck,
   onRefresh,
   hostClient,
-  onManagedCliStateChange,
+  onManagedCliStatusChange,
   onManagedCliAction,
-  externalRefreshTick,
+  externalRefresh,
 }: {
   kind: AgentKind;
   name: string;
   label: string;
   state: AgentVersionState;
   onCheck: () => void;
-  onRefresh: (checkLatest?: boolean, preserveUpdateState?: boolean) => Promise<void>;
+  onRefresh: (checkLatest?: boolean) => Promise<void>;
   hostClient: boolean;
-  onManagedCliStateChange?: ManagedCliStateChangeHandler;
+  onManagedCliStatusChange?: ManagedCliStatusChangeHandler;
   onManagedCliAction?: (kind: ManagedCliKind, active: boolean) => void;
-  externalRefreshTick?: number;
+  externalRefresh?: ExternalRefreshRequest;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -381,7 +364,7 @@ function AgentVersionRow({
   const [lockedByEnv, setLockedByEnv] = useState(false);
   const [hasResidualFiles, setHasResidualFiles] = useState(false);
   const preparingRef = useRef(false);
-  const prevExternalRefreshTick = useRef(externalRefreshTick ?? 0);
+  const prevExternalRefreshTick = useRef(externalRefresh?.tick ?? 0);
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -390,19 +373,23 @@ function AgentVersionRow({
   const managedCliApi = !hostClient && kind !== 'pi' ? window.electronAPI.engineRoot?.managedCli : undefined;
   const isDisabled = state.error === 'engine_disabled';
   useEffect(() => {
+    if (hostClient || kind === 'pi' || !externalRefresh) return;
+    if (externalRefresh.tick === prevExternalRefreshTick.current) return;
+    prevExternalRefreshTick.current = externalRefresh.tick;
+    void onRefresh(externalRefresh.checkLatest);
+  }, [externalRefresh, hostClient, kind, onRefresh]);
+  useEffect(() => {
     if (hostClient || kind === 'pi' || state.loading) return;
-    onManagedCliStateChange?.(kind, isDisabled, false);
-  }, [hostClient, isDisabled, kind, onManagedCliStateChange, state.loading]);
-  useEffect(() => {
-    if (hostClient || kind === 'pi' || externalRefreshTick === undefined) return;
-    if (externalRefreshTick === prevExternalRefreshTick.current) return;
-    prevExternalRefreshTick.current = externalRefreshTick;
-    void onRefresh(false, true);
-  }, [externalRefreshTick, hostClient, kind, onRefresh]);
-  useEffect(() => {
-    if (!managedCliApi || !isDisabled || kind === 'pi') {
+    if (!isDisabled) {
       setLockedByEnv(false);
       setHasResidualFiles(false);
+      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, false);
+      return;
+    }
+    if (!managedCliApi) {
+      setLockedByEnv(false);
+      setHasResidualFiles(false);
+      onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: false }, false);
       return;
     }
     let cancelled = false;
@@ -411,17 +398,19 @@ function AgentVersionRow({
         if (!cancelled) {
           setLockedByEnv(res.lockedByEnv);
           setHasResidualFiles(Boolean(res.hasResidualFiles));
+          onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: res.lockedByEnv }, false);
         }
       },
       () => {
         if (!cancelled) {
           setLockedByEnv(false);
           setHasResidualFiles(false);
+          onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: false }, false);
         }
       },
     );
     return () => { cancelled = true; };
-  }, [managedCliApi, isDisabled, kind]);
+  }, [hostClient, isDisabled, kind, managedCliApi, onManagedCliStatusChange, state.loading]);
   const stateRef = useRef(state);
   stateRef.current = state;
   const currentVersion = state.version ? extractSemver(state.version) : null;
@@ -524,7 +513,7 @@ function AgentVersionRow({
       if (!active.current) return;
       setLockedByEnv(result.lockedByEnv);
       setHasResidualFiles(Boolean(result.hasResidualFiles ?? result.cleanupIncomplete));
-      onManagedCliStateChange?.(kind, true, true);
+      onManagedCliStatusChange?.(kind, { disabled: true, lockedByEnv: result.lockedByEnv }, true);
       await onRefresh(false);
       if (!active.current) return;
       if (result.cleanupIncomplete) {
@@ -562,7 +551,7 @@ function AgentVersionRow({
       if (!active.current) return;
       setLockedByEnv(false);
       setHasResidualFiles(false);
-      onManagedCliStateChange?.(kind, false, true);
+      onManagedCliStatusChange?.(kind, { disabled: false, lockedByEnv: false }, true);
       await onRefresh(true);
       if (active.current) toast.success(t('settings.about.harnessInstalledToast', { name }));
     } catch {
@@ -654,22 +643,25 @@ function AgentVersionRow({
 
 function LocalEngineRow({
   kind,
-  disabled,
+  cliStatus,
   refreshTick = 0,
-  onEngineDisabledChange,
+  onCliDisabled,
 }: {
   kind: ManagedCliKind;
-  disabled?: boolean;
+  cliStatus?: ManagedCliStatus;
   refreshTick?: number;
-  onEngineDisabledChange?: (kind: ManagedCliKind, disabled: boolean) => void;
+  onCliDisabled?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
 }) {
   const { t } = useTranslation();
   const [source, setSource] = useState<{ path: string; invalid: boolean }>();
-  const [localDisabled, setLocalDisabled] = useState(Boolean(disabled));
   const [busy, setBusy] = useState(false);
   const active = useRef(true);
   const api = window.electronAPI.engineRoot;
   const name = kind === 'codex' ? 'Codex' : 'Claude Code';
+  const hasManagedCliApi = typeof api.managedCli === 'function';
+  const disabled = Boolean(cliStatus?.disabled);
+  const lockedByEnv = Boolean(cliStatus?.lockedByEnv);
+  const chooseDisabled = busy || !source || (hasManagedCliApi && !cliStatus) || disabled;
 
   useEffect(() => {
     active.current = true;
@@ -677,31 +669,17 @@ function LocalEngineRow({
   }, []);
 
   useEffect(() => {
-    if (disabled !== undefined) {
-      setLocalDisabled(disabled);
-    }
-  }, [disabled]);
-
-  useEffect(() => {
     let disposed = false;
-    const sourcePromise = api.source(kind, 'get').catch(() => ({ path: '', invalid: true }));
-    const cliPromise = api.managedCli
-      ? api.managedCli(kind, 'get').catch(() => null)
-      : Promise.resolve(null);
-    void Promise.all([sourcePromise, cliPromise]).then(([nextSource, cliState]) => {
-      if (disposed) return;
-      setSource(nextSource);
-      if (cliState !== null) {
-        const nextDisabled = Boolean(cliState.disabled);
-        setLocalDisabled(nextDisabled);
-        onEngineDisabledChange?.(kind, nextDisabled);
-      }
+    void api.source(kind, 'get').then(value => {
+      if (!disposed) setSource(value);
+    }).catch(() => {
+      if (!disposed) setSource({ path: '', invalid: true });
     });
     return () => { disposed = true; };
-  }, [api, kind, onEngineDisabledChange, refreshTick]);
+  }, [api, kind, refreshTick]);
 
   async function change(action: 'choose' | 'reset') {
-    if (action === 'choose' && localDisabled) return;
+    if (action === 'choose' && chooseDisabled) return;
     setBusy(true);
     try {
       const next = await api.source(kind, action);
@@ -714,12 +692,16 @@ function LocalEngineRow({
         ipcError?.code === 'PRECONDITION_FAILED' &&
         ipcError.message.trim() === 'managed cli is uninstalled'
       ) {
-        setLocalDisabled(true);
-        onEngineDisabledChange?.(kind, true);
+        const cliState = api.managedCli ? await api.managedCli(kind, 'get').catch(() => null) : null;
+        if (!active.current) return;
+        const nextLockedByEnv = Boolean(cliState?.lockedByEnv);
+        onCliDisabled?.(kind, { disabled: true, lockedByEnv: nextLockedByEnv });
         void api.source(kind, 'get').then(value => {
           if (active.current) setSource(value);
         }).catch(() => {});
-        toast.error(`${name} — ${t('settings.about.harnessUninstalledError')}`);
+        toast.error(
+          `${name} — ${t(nextLockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledError')}`,
+        );
         return;
       }
       toast.error(t('settings.about.storage.localEngineError'));
@@ -730,11 +712,13 @@ function LocalEngineRow({
 
   return (
     <SettingsRow wrap title={name}
-      hint={<><span className="[overflow-wrap:anywhere]">{localDisabled ? (source?.path || t('settings.about.version.uninstalled')) : (source?.path || (source && !source.invalid && t('settings.about.storage.managedEngine')))}</span>
+      hint={<><span className="[overflow-wrap:anywhere]">{disabled ? (source?.path || t('settings.about.version.uninstalled')) : (source?.path || (source && !source.invalid && t('settings.about.storage.managedEngine')))}</span>
         <br />{source?.invalid && <>{t('settings.about.storage.localEngineError')}<br /></>}
-        {localDisabled ? t('settings.about.harnessUninstalledError') : t('settings.about.storage.engineRootHint')}</>}
+        {disabled
+          ? t(lockedByEnv ? 'settings.about.harnessEnvDisabledFootnote' : 'settings.about.harnessUninstalledError')
+          : t('settings.about.storage.engineRootHint')}</>}
       trailing={<div className="flex flex-wrap gap-2">
-        <Button data-settings-search-action="Choose a local Windows engine executable" variant="secondary" size="sm" disabled={busy || !source || localDisabled}
+        <Button data-settings-search-action="Choose a local Windows engine executable" variant="secondary" size="sm" disabled={chooseDisabled}
           aria-label={name + ' — ' + t('settings.about.storage.localEngine')} onClick={() => void change('choose')}>
           {t('settings.about.storage.localEngine')}
         </Button>
@@ -748,13 +732,13 @@ function LocalEngineRow({
 }
 
 function EngineRootRow({
-  disabledByKind,
+  cliStatusByKind,
   refreshTickByKind,
-  onEngineDisabledChange,
+  onCliDisabled,
 }: {
-  disabledByKind?: Partial<Record<ManagedCliKind, boolean>>;
+  cliStatusByKind?: Partial<Record<ManagedCliKind, ManagedCliStatus>>;
   refreshTickByKind?: Partial<Record<ManagedCliKind, number>>;
-  onEngineDisabledChange?: (kind: ManagedCliKind, disabled: boolean) => void;
+  onCliDisabled?: (kind: ManagedCliKind, status: ManagedCliStatus) => void;
 } = {}) {
   const { t } = useTranslation();
   const [root, setRoot] = useState('');
@@ -800,15 +784,15 @@ function EngineRootRow({
       {window.electronAPI.platform === 'win32' && <>
         <LocalEngineRow
           kind="claude-code"
-          disabled={disabledByKind?.['claude-code']}
+          cliStatus={cliStatusByKind?.['claude-code']}
           refreshTick={refreshTickByKind?.['claude-code']}
-          onEngineDisabledChange={onEngineDisabledChange}
+          onCliDisabled={onCliDisabled}
         />
         <LocalEngineRow
           kind="codex"
-          disabled={disabledByKind?.codex}
+          cliStatus={cliStatusByKind?.codex}
           refreshTick={refreshTickByKind?.codex}
-          onEngineDisabledChange={onEngineDisabledChange}
+          onCliDisabled={onCliDisabled}
         />
       </>}
     </SettingsBlock>
@@ -817,47 +801,109 @@ function EngineRootRow({
 
 export function AboutSection() {
   const { t } = useTranslation();
-  const [managedCliDisabled, setManagedCliDisabled] = useState<Partial<Record<ManagedCliKind, boolean>>>({});
+  const [managedCliByKind, setManagedCliByKind] = useState<Partial<Record<ManagedCliKind, ManagedCliStatus>>>({});
+  const managedCliByKindRef = useRef<Partial<Record<ManagedCliKind, ManagedCliStatus>>>({});
   const [localEngineRefreshTick, setLocalEngineRefreshTick] = useState<Record<ManagedCliKind, number>>({
     'claude-code': 0,
     codex: 0,
   });
-  const [externalRefreshTick, setExternalRefreshTick] = useState<Record<ManagedCliKind, number>>({
-    'claude-code': 0,
-    codex: 0,
-  });
+  const [externalRefreshByKind, setExternalRefreshByKind] = useState<Partial<Record<ManagedCliKind, ExternalRefreshRequest>>>({});
   const localManagedCliActionRef = useRef<Record<ManagedCliKind, boolean>>({
     'claude-code': false,
     codex: false,
   });
-  const handleManagedCliStateChange = useCallback<ManagedCliStateChangeHandler>(
-    (kind, disabled, refreshLocalSource = false) => {
-      setManagedCliDisabled(prev => (prev[kind] === disabled ? prev : { ...prev, [kind]: disabled }));
+  const authSyncSeqRef = useRef<Record<ManagedCliKind, number>>({
+    'claude-code': 0,
+    codex: 0,
+  });
+  const updateManagedCliStatus = useCallback((kind: ManagedCliKind, status: ManagedCliStatus) => {
+    managedCliByKindRef.current[kind] = status;
+    setManagedCliByKind(prev =>
+      prev[kind]?.disabled === status.disabled && prev[kind]?.lockedByEnv === status.lockedByEnv
+        ? prev
+        : { ...prev, [kind]: status },
+    );
+  }, []);
+  const handleManagedCliStatusChange = useCallback<ManagedCliStatusChangeHandler>(
+    (kind, status, refreshLocalSource = false) => {
+      updateManagedCliStatus(kind, status);
       if (refreshLocalSource) {
         setLocalEngineRefreshTick(prev => ({ ...prev, [kind]: prev[kind] + 1 }));
       }
     },
-    [],
+    [updateManagedCliStatus],
   );
   const handleManagedCliAction = useCallback((kind: ManagedCliKind, active: boolean) => {
     localManagedCliActionRef.current[kind] = active;
   }, []);
-  const handleEngineDisabledChange = useCallback((kind: ManagedCliKind, disabled: boolean) => {
-    setManagedCliDisabled(prev => (prev[kind] === disabled ? prev : { ...prev, [kind]: disabled }));
-  }, []);
+  const handleLocalEngineDisabled = useCallback((kind: ManagedCliKind, status: ManagedCliStatus) => {
+    const wasDisabled = managedCliByKindRef.current[kind]?.disabled === true;
+    updateManagedCliStatus(kind, status);
+    if (!wasDisabled) {
+      setExternalRefreshByKind(prev => ({
+        ...prev,
+        [kind]: { tick: (prev[kind]?.tick ?? 0) + 1, checkLatest: false },
+      }));
+    }
+  }, [updateManagedCliStatus]);
 
   useEffect(() => {
     if (window.electronAPI.hostClientMode) return undefined;
     const onAuthStateChanged = window.electronAPI.maker?.auth?.onStateChanged;
-    if (typeof onAuthStateChanged !== 'function') return undefined;
-    return onAuthStateChanged((payload) => {
+    const managedCliApi = window.electronAPI.engineRoot?.managedCli;
+    if (typeof onAuthStateChanged !== 'function' || typeof managedCliApi !== 'function') {
+      return undefined;
+    }
+    let disposed = false;
+    const unsubscribe = onAuthStateChanged((payload) => {
       const agentKind = payload?.agentKind;
       if (agentKind !== 'claude-code' && agentKind !== 'codex') return;
       if (localManagedCliActionRef.current[agentKind]) return;
-      setExternalRefreshTick(prev => ({ ...prev, [agentKind]: prev[agentKind] + 1 }));
-      setLocalEngineRefreshTick(prev => ({ ...prev, [agentKind]: prev[agentKind] + 1 }));
+      const seq = ++authSyncSeqRef.current[agentKind];
+      const isCurrent = () =>
+        !disposed && authSyncSeqRef.current[agentKind] === seq && !localManagedCliActionRef.current[agentKind];
+      void managedCliApi(agentKind, 'get')
+        .then(async (cliState) => {
+          if (!isCurrent()) return;
+          const prev = managedCliByKindRef.current[agentKind];
+          const nextStatus: ManagedCliStatus = {
+            disabled: Boolean(cliState.disabled),
+            lockedByEnv: Boolean(cliState.lockedByEnv),
+          };
+          if (!prev) {
+            if (!nextStatus.disabled) return;
+          } else if (prev.disabled === nextStatus.disabled && prev.lockedByEnv === nextStatus.lockedByEnv) {
+            return;
+          }
+          if (prev?.disabled && !nextStatus.disabled) {
+            const versionRes = await window.electronAPI.maker.agent.getBinaryVersion(agentKind).catch(() => null);
+            if (!isCurrent()) return;
+            if (!versionRes || versionRes.error === 'engine_disabled' || versionRes.error === 'binary_not_ready') {
+              return;
+            }
+          }
+          updateManagedCliStatus(agentKind, nextStatus);
+          if (!prev || prev.disabled !== nextStatus.disabled) {
+            setExternalRefreshByKind(current => ({
+              ...current,
+              [agentKind]: {
+                tick: (current[agentKind]?.tick ?? 0) + 1,
+                checkLatest: !nextStatus.disabled,
+              },
+            }));
+            setLocalEngineRefreshTick(current => ({
+              ...current,
+              [agentKind]: current[agentKind] + 1,
+            }));
+          }
+        })
+        .catch(() => {});
     });
-  }, []);
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [updateManagedCliStatus]);
 
   return (
     <AboutSectionView
@@ -870,15 +916,15 @@ export function AboutSection() {
         <AnalyticsToggleRow />
         {!window.electronAPI.hostClientMode && window.electronAPI.engineRoot && (
           <EngineRootRow
-            disabledByKind={managedCliDisabled}
+            cliStatusByKind={managedCliByKind}
             refreshTickByKind={localEngineRefreshTick}
-            onEngineDisabledChange={handleEngineDisabledChange}
+            onCliDisabled={handleLocalEngineDisabled}
           />
         )}
         <AgentVersionsRows
-          onManagedCliStateChange={handleManagedCliStateChange}
+          onManagedCliStatusChange={handleManagedCliStatusChange}
           onManagedCliAction={handleManagedCliAction}
-          externalRefreshTickByKind={externalRefreshTick}
+          externalRefreshByKind={externalRefreshByKind}
         />
         <DebugLogToggleRow />
         <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">

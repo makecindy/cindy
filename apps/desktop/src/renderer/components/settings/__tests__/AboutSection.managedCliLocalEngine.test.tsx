@@ -50,6 +50,7 @@ type ManagedKind = 'claude-code' | 'codex';
 
 describe('AboutSection managed CLI and Windows local engine synchronization', () => {
   let disabledByKind: Record<ManagedKind, boolean>;
+  let lockedByEnvByKind: Record<ManagedKind, boolean>;
   let localSourceByKind: Record<ManagedKind, { path: string; invalid: boolean }>;
   let authStateListeners: Array<(payload: { agentKind?: string }) => void>;
   const getBinaryVersion = vi.fn();
@@ -78,6 +79,7 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
   beforeEach(() => {
     vi.clearAllMocks();
     disabledByKind = { 'claude-code': false, codex: false };
+    lockedByEnvByKind = { 'claude-code': false, codex: false };
     localSourceByKind = {
       'claude-code': { path: '', invalid: false },
       codex: { path: 'C:\\tools\\codex.exe', invalid: false },
@@ -145,7 +147,7 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
       }
       return Promise.resolve({
         disabled: disabledByKind[kind],
-        lockedByEnv: false,
+        lockedByEnv: lockedByEnvByKind[kind],
         cleanupIncomplete: false,
         hasResidualFiles: false,
       });
@@ -346,9 +348,8 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     renderAbout();
 
     await screen.findByText('settings.about.harnessUpdateAvailable');
-    const latestCallsBefore = getBinaryVersion.mock.calls.filter(
-      ([kind, options]) => kind === 'codex' && options?.checkLatest,
-    ).length;
+    const codexVersionCallsBefore = getBinaryVersion.mock.calls.filter(([kind]) => kind === 'codex').length;
+    const codexSourceCallsBefore = engineRootSource.mock.calls.filter(([kind]) => kind === 'codex').length;
 
     await act(async () => {
       for (const listener of authStateListeners) {
@@ -357,18 +358,89 @@ describe('AboutSection managed CLI and Windows local engine synchronization', ()
     });
 
     await waitFor(() => {
-      expect(
-        getBinaryVersion.mock.calls.filter(([kind, options]) => kind === 'codex' && !options?.checkLatest).length,
-      ).toBeGreaterThanOrEqual(2);
+      expect(managedCli).toHaveBeenCalledWith('codex', 'get');
     });
+    expect(getBinaryVersion.mock.calls.filter(([kind]) => kind === 'codex').length).toBe(codexVersionCallsBefore);
+    expect(engineRootSource.mock.calls.filter(([kind]) => kind === 'codex').length).toBe(codexSourceCallsBefore);
     expect(screen.getByText('settings.about.harnessUpdateAvailable')).toBeTruthy();
-    expect(
-      getBinaryVersion.mock.calls.filter(([kind, options]) => kind === 'codex' && options?.checkLatest).length,
-    ).toBe(latestCallsBefore);
 
     await openHarnessMenu('Codex');
     expect(
       screen.getByRole('menuitem', { name: /harnessUpdateButton Codex.*1\.1\.0/ }).getAttribute('aria-disabled'),
     ).not.toBe('true');
+  });
+
+  it('shows the environment-disabled notice on LocalEngineRow when lockedByEnv is set', async () => {
+    disabledByKind.codex = true;
+    lockedByEnvByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+
+    renderAbout();
+
+    const chooseCodexBtn = (await screen.findByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.getByText('settings.about.harnessEnvDisabledFootnote')).toBeTruthy();
+    });
+    expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
+  });
+
+  it('ignores a mid-reinstall binary_not_ready broadcast so a failed cross-window reinstall stays disabled', async () => {
+    disabledByKind.codex = true;
+    localSourceByKind.codex = { path: '', invalid: false };
+    let reinstalling = false;
+
+    const baseGetBinaryVersion = getBinaryVersion.getMockImplementation()!;
+    getBinaryVersion.mockImplementation((kind: ManagedKind, options?: { checkLatest?: boolean }) => {
+      if (kind === 'codex' && reinstalling) {
+        return Promise.resolve({
+          kind,
+          binaryPath: null,
+          version: null,
+          error: 'binary_not_ready',
+          latestVersion: null,
+          updateAvailable: false,
+          latestCheckFailed: false,
+        });
+      }
+      return baseGetBinaryVersion(kind, options);
+    });
+
+    renderAbout();
+
+    const chooseCodexBtn = (await screen.findByRole('button', {
+      name: 'Codex — settings.about.storage.localEngine',
+    })) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(true);
+      expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+    });
+
+    disabledByKind.codex = false;
+    reinstalling = true;
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    disabledByKind.codex = true;
+    reinstalling = false;
+    expect(chooseCodexBtn.disabled).toBe(true);
+    expect(screen.getByText('settings.about.harnessUninstalledError')).toBeTruthy();
+
+    disabledByKind.codex = false;
+    await act(async () => {
+      for (const listener of authStateListeners) {
+        listener({ agentKind: 'codex' });
+      }
+    });
+
+    await waitFor(() => {
+      expect(chooseCodexBtn.disabled).toBe(false);
+      expect(screen.queryByText('settings.about.harnessUninstalledError')).toBeNull();
+    });
   });
 });
