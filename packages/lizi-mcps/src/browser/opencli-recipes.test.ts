@@ -238,11 +238,17 @@ describe("bundled OpenCLI recipes", () => {
     mode?: 'rows' | 'links';
     blockSwitch?: boolean;
     activePeerOverride?: string;
+    targetPeerName?: string;
+    targetUnreadCount?: number;
+    dedicatedNickname?: boolean;
   }) {
     const mode = options.mode ?? 'rows';
+    const targetName = options.targetPeerName ?? '小李';
+    const targetUnreadCount = options.targetUnreadCount ?? 1;
+    const dedicatedNickname = options.dedicatedNickname ?? false;
     const peers = [
       { name: '小张', itemId: '1001', peerUserId: '2001', lastMessage: '你好，还在吗', time: '10:00', unreadCount: 0, messages: ['小张的历史消息'] },
-      { name: '小李', itemId: '1002', peerUserId: '2002', lastMessage: '可以便宜一点吗', time: '10:05', unreadCount: 1, messages: ['小李的未读提问'] },
+      { name: targetName, itemId: '1002', peerUserId: '2002', lastMessage: '可以便宜一点吗', time: '10:05', unreadCount: targetUnreadCount, messages: ['小李的未读提问'] },
       { name: '小王', itemId: '1003', peerUserId: '2003', lastMessage: '收到谢谢', time: '09:30', unreadCount: 0, messages: ['小王的聊天记录'] },
     ];
     let activePeer = '小王';
@@ -271,6 +277,15 @@ describe("bundled OpenCLI recipes", () => {
         return nodes;
       },
       querySelector: (selector: string) => {
+        if (dedicatedNickname && (selector === '[class*="nick"]' || selector === '[class*="name"]' || selector === '[class*="text1"]')) {
+          return {
+            tagName: 'SPAN',
+            className: 'conv-nick',
+            children: [],
+            getAttribute: () => null,
+            textContent: peer.name,
+          };
+        }
         if (peer.unreadCount > 0 && (selector === 'sup' || selector === `sup[title="${peer.unreadCount}"]`)) {
           return {
             getAttribute: (attr: string) => (attr === 'title' ? String(peer.unreadCount) : null),
@@ -456,13 +471,51 @@ describe("bundled OpenCLI recipes", () => {
   });
 
   it.each([
-    ['mismatched peer', { blockSwitch: true }],
-    ['missing topbar peer', { activePeerOverride: '' }],
+    ['mismatched peer', { dedicatedNickname: true, blockSwitch: true }],
+    ['missing topbar peer', { dedicatedNickname: true, activePeerOverride: '' }],
+    ['link mode mismatched peer', { mode: 'links' as const, blockSwitch: true }],
   ])('aborts xianyu reply before sending when opened conversation does not match inbox row (%s)', async (_label, fixtureOpts) => {
     const { page, delivered } = createXianyuInboxFixture({ hasNavLink: true, ...fixtureOpts });
     await expect(executeAdapter('xianyu/reply', { rank: 2, text: '不应发出' }, page))
       .rejects.toThrow(/does not match inbox row 2/);
     expect(delivered).toEqual([]);
+  });
+
+  it.each([
+    ['numeric nickname matching unread count, dedicated element', '10', 10, true],
+    ['numeric nickname matching unread count, unlabeled leaves', '10', 10, false],
+    ['bracketed nickname, dedicated element', '[小李]', 1, true],
+    ['bracketed nickname, unlabeled leaves', '[小李]', 1, false],
+  ])('replies to xianyu row without false abort for edge nicknames without nav link (%s)', async (_label, targetPeerName, targetUnreadCount, dedicatedNickname) => {
+    const { page, delivered } = createXianyuInboxFixture({
+      hasNavLink: false,
+      targetPeerName,
+      targetUnreadCount,
+      dedicatedNickname,
+    });
+    const inbox = await executeAdapter('xianyu/inbox', { 'unread-only': true }, page) as Array<{ rank: number; peer_name: string }>;
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]?.rank).toBe(2);
+    if (dedicatedNickname) {
+      expect(inbox[0]?.peer_name).toBe(targetPeerName);
+    }
+
+    const reply = await executeAdapter('xianyu/reply', { rank: 2, text: '正常发出' }, page) as Array<{ status: string; peer_name: string; message: string }>;
+    expect(delivered).toEqual([{ peer: targetPeerName, text: '正常发出' }]);
+    expect(reply[0]).toMatchObject({ status: 'sent', peer_name: targetPeerName, message: '正常发出' });
+
+    if (dedicatedNickname) {
+      const mismatched = createXianyuInboxFixture({
+        hasNavLink: false,
+        targetPeerName,
+        targetUnreadCount,
+        dedicatedNickname: true,
+        blockSwitch: true,
+      });
+      await expect(executeAdapter('xianyu/reply', { rank: 2, text: '不应发出' }, mismatched.page))
+        .rejects.toThrow(/does not match inbox row 2/);
+      expect(mismatched.delivered).toEqual([]);
+    }
   });
 
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {

@@ -91,7 +91,31 @@ function buildCollectInboxEntriesHelper() {
         return '';
       };
 
+      const isInsideBadge = (node, root) => {
+        let cur = node;
+        while (cur && cur !== root) {
+          const tag = String(cur.tagName || '').toUpperCase();
+          const cls = String(cur.className || '');
+          if (tag === 'SUP' || /badge|unread/i.test(cls)) return true;
+          cur = cur.parentElement || cur.parentNode || null;
+        }
+        return false;
+      };
+
+      const pickDedicatedPeerName = (root) => {
+        const selectors = ['[class*="nick"]', '[class*="text1"]', '[class*="name"]', '[class*="user"]'];
+        for (const selector of selectors) {
+          const node = root.querySelector(selector);
+          if (!node || isInsideBadge(node, root)) continue;
+          if (selector === '[class*="user"]' && Array.from(node.children || []).length > 0) continue;
+          const text = clean(node.getAttribute?.('title') || node.textContent || '');
+          if (text) return text;
+        }
+        return '';
+      };
+
       const leafTexts = (root) => Array.from(root.querySelectorAll('div, span'))
+        .filter((node) => !isInsideBadge(node, root))
         .filter((node) => !Array.from(node.children || []).some((child) => ['DIV', 'SPAN'].includes(child.tagName)))
         .map((node) => clean(node.textContent || ''))
         .filter(Boolean);
@@ -112,7 +136,8 @@ function buildCollectInboxEntriesHelper() {
           seen.add(key);
 
           const root = link.closest('[class*="conversation"], [class*="session"], [class*="contact"], [class*="chat"], li, [role="listitem"]') || link;
-          const peerName = pick(root, ['[class*="name"]', '[class*="nick"]', '[class*="user"]', '[class*="text1"]']);
+          const dedicatedPeerName = pickDedicatedPeerName(root);
+          const peerName = dedicatedPeerName || pick(root, ['[class*="name"]', '[class*="nick"]', '[class*="user"]', '[class*="text1"]']);
           const itemTitle = pick(root, ['[class*="title"]', '[class*="item"] [class*="desc"]', '[class*="desc"]']);
           const price = pick(root, ['[class*="money"]', '[class*="price"]']);
           const lastMessage = pick(root, ['[class*="message"]', '[class*="msg"]', '[class*="content"]', '[class*="summary"]']);
@@ -122,6 +147,7 @@ function buildCollectInboxEntriesHelper() {
 
           entries.push({
             element: link,
+            peer_name_reliable: Boolean(dedicatedPeerName),
             item: {
               row_index: entries.length,
               peer_name: peerName,
@@ -141,16 +167,22 @@ function buildCollectInboxEntriesHelper() {
         if (!entries.length) {
           const rows = Array.from(document.querySelectorAll('#conv-list-scrollable [class*="conversation-item"]'));
           for (const row of rows) {
+            const dedicatedPeerName = pickDedicatedPeerName(row);
             const texts = leafTexts(row)
               .filter((text) => !/^\\d+$/.test(text) || row.querySelector('sup[title="' + text.replace(/"/g, '\\"') + '"]') == null);
             const time = [...texts].reverse().find(looksLikeTime) || '';
             const unreadTitle = clean(row.querySelector('sup')?.getAttribute('title') || row.querySelector('[class*="badge"], [class*="unread"]')?.textContent || '');
             const unreadCount = Number.parseInt(unreadTitle.replace(/\\D/g, ''), 10) || (unreadTitle ? 1 : 0);
-            const peerName = texts.find((text) => text !== time && text !== unreadTitle && !/^\\[.*\\]$/.test(text)) || '';
-            const lastMessage = texts.find((text) => text !== peerName && text !== time && text !== unreadTitle) || '';
+            const peerName = dedicatedPeerName
+              || texts.find((text) => text !== time && text !== unreadTitle && !/^\\[.*\\]$/.test(text))
+              || '';
+            const lastMessage = pick(row, ['[class*="message"]', '[class*="msg"]', '[class*="content"]', '[class*="summary"]'])
+              || texts.find((text) => text !== peerName && text !== time && text !== unreadTitle)
+              || '';
             if (!peerName && !lastMessage) continue;
             entries.push({
               element: row,
+              peer_name_reliable: Boolean(dedicatedPeerName),
               item: {
                 row_index: entries.length,
                 peer_name: peerName,
@@ -194,6 +226,7 @@ export function buildClickInboxConversationEvaluate(index) {
         ok: true,
         row_index: entry.item.row_index,
         peer_name: entry.item.peer_name || '',
+        peer_name_reliable: Boolean(entry.peer_name_reliable),
       };
     })()
   `;

@@ -46,9 +46,11 @@ cli({
         }
         await page.wait(2);
         let clickedPeerName = '';
+        let clickedPeerNameReliable = false;
         if (rank > 0) {
             const clicked = requireClickResult(await page.evaluate(buildClickInboxConversationEvaluate(rank - 1)), 'reply rank click');
             clickedPeerName = String(clicked.peer_name || '').trim();
+            clickedPeerNameReliable = clicked.peer_name_reliable === true;
             await page.wait(2);
         }
         const state = requireEvaluateObject(await page.evaluate(buildExtractChatStateEvaluate()), 'reply');
@@ -58,7 +60,7 @@ cli({
         if (!state?.can_input) {
             throw selectorError('闲鱼聊天输入框', '未找到可用的聊天输入框，请确认该会话页已正确加载');
         }
-        if (rank > 0 && clickedPeerName) {
+        if (rank > 0 && clickedPeerNameReliable && clickedPeerName) {
             const activePeerName = String(state.peer_name || '').trim();
             if (!activePeerName || activePeerName !== clickedPeerName) {
                 throw new CommandExecutionError(
