@@ -1,3 +1,4 @@
+import { logicalPoolShare, poolTargetFor, receivedHostPeer } from '../../device-link/agentNetPoolTarget.js';
 import { remoteReadShareIdentity, remoteRunResume, type RemoteRunEndedClaim, type RemoteRunReadCheckpoint } from './readRecovery';
 import type { SharedAccessTeardown } from './proxyHandle';
 import type { RemoteEventProjection } from './eventProjection';
@@ -254,7 +255,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const initialOwner = initialShareId ? findReceivedShareForExecution(initialShareId) : null;
     const shareIdentity = initialOwner ? remoteReadShareIdentity(initialOwner) : undefined;
     const initialOwnerPeer = initialShareId && initialOwner?.hostDeviceId
-      ? providerShareHostPeer(initialShareId, initialOwner.hostDeviceId) : undefined;
+      ? receivedHostPeer(initialOwner) : undefined;
     const initialOwnerCloseEpoch = initialOwnerPeer ? getRemoteLinkCloseEpoch(initialOwnerPeer) : undefined;
     const initialAccessEpoch = initialShareId && initialOwner?.status === 'active'
       ? providerShareAccessEpoch(initialShareId) : undefined;
@@ -498,6 +499,17 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (!authorized?.()) throw new Error('[ACCESS_REVOKED] Shared standby permission changed during startup');
         };
       }
+    } else if (initialOwner && poolTargetFor(initialOwner) && initialOwnerPeer) {
+      target = initialOwnerPeer;
+      startupOwnerPeer = target;
+      assertOwnerLinkCurrent = () => {
+        const live = findReceivedShareForExecution(initialOwner.shareId);
+        if (!live || receivedHostPeer(live) !== initialOwnerPeer || !poolTargetFor(live)
+          || getRemoteLinkCloseEpoch(initialOwnerPeer) !== initialOwnerCloseEpoch)
+          throw new Error('[ACCESS_REVOKED] Shared pool route changed during startup');
+      };
+      await renewSharedLink(initialOwnerPeer);
+      requireCurrent();
     } else if (!skipDirect && shareId && sessionId && !deps.isGroupAssigned?.(sessionId) && !switchToken
       && findReceivedShareForExecution(shareId)?.status === 'active') {
       const taskKey = `${shareId}:${sessionId}`;
@@ -606,7 +618,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           if (!await usePreparedExecutor()) throw new Error('[REMOTE_AGENT_UNAVAILABLE] No prepared shared executor is reachable');
         }
         if (target === input.deviceId && !cloudAllocation && owner?.hostDeviceId && (owner.hostDeviceOnline ?? owner.hostOnline)) {
-          const ownerPeer = providerShareHostPeer(shareId, owner.hostDeviceId);
+          const ownerPeer = receivedHostPeer(owner);
           const closeEpoch = getRemoteLinkCloseEpoch(ownerPeer);
           startupOwnerPeer = ownerPeer;
           assertOwnerLinkCurrent = () => {
@@ -861,7 +873,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 || (currentShare === null && getConfirmedReceivedShareIds()?.has(shareId) === false);
             }
             let reason: string | undefined;
-            if (!shareId || !initialOwner || !shareIdentity || executor?.role !== 'host' || executor.shareId !== shareId) {
+            if (!shareId || !initialOwner || !shareIdentity || executor?.role !== 'host' || logicalPoolShare(executor.shareId) !== shareId) {
               reason = 'unverified-share-route';
             } else if (!sameOwner) {
               reason = 'account-changed';

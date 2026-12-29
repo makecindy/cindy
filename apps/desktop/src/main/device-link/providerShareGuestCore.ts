@@ -1,3 +1,4 @@
+import { poolTargetFor, receivedHostPeer } from './agentNetPoolTarget.js';
 import type { CatalogInvoke } from './providerShareCommandsCore.js';
 import {
   PROVIDER_METADATA_TRUST_MS,
@@ -432,7 +433,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       throw removed();
     }
     if (share.status !== 'active') throw new Error('[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share');
-    return providerShareHostPeer(share.shareId, share.hostDeviceId);
+    return receivedHostPeer(share);
   }
 
   function assertReceivedShareNotRemoved(shareId: string): void {
@@ -767,6 +768,8 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (shareId === null || !ports.isAuthenticated() || ports.isBoundaryPending() ||
         !ports.ownerPushStamp().dataOwnerId) return false;
       if (rt && current(rt) && rt.leftShareIds.has(shareId)) return declineAfterExplicitLeave(shareId);
+      const currentShare = findReceivedShare(shareId);
+      if (currentShare && poolTargetFor(currentShare)) return false;
       if (!ports.prefs.isCredentialConsentSkipped(shareId)) return false;
       consentDiagnostics.delete(shareId);
       return true;
@@ -778,7 +781,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       if (!rt || !current(rt) || shareId === null) return null;
       if (rt.retained.has(shareId)) return null;
       const share = findReceivedShare(shareId);
-      if (!share || share.status !== 'active' || rt.knownMembers.get(shareId) !== share.memberId) return null;
+      if (!share || poolTargetFor(share) || share.status !== 'active' || rt.knownMembers.get(shareId) !== share.memberId) return null;
       const ownerName = share.owner.displayName?.trim();
       if (!ownerName) return null;
       const providerLabel = share.providerLabel?.trim() || undefined;

@@ -1006,6 +1006,40 @@ it('does not confirm the empty legacy list while the selected Agent-Net client i
   expect(received.authorityIncomplete).toBe(true);
 });
 
+it('uses the signed pool host only while the original host is offline and the route is current', async () => {
+  const identity = generateIdentity('self-device');
+  const { root, bootstrap } = createPrivateNetwork('Pool', identity);
+  const networkId = 'account:account-owner-a';
+  const certificate = issueCertificate(root, { identity, networkId, subject: 'account-owner-a', role: 'owner' });
+  state.api = new AgentNetClient('https://official.example.test', identity, certificate, bootstrap.rootPublicKey, undefined, { fetch: state.http });
+  const host = generateIdentity('pool-owner');
+  const issuer = issueCertificate(root, { identity: host, networkId, subject: 'account-owner-a', role: 'member' });
+  const share = { shareId: 'downstream', memberId: 'member-c', providerId: 'group', providerLabel: 'Pool',
+    hostDeviceId: host.deviceId, deviceName: 'Host', owner: { displayName: 'A', avatarUrl: null, region: 'global' },
+    status: 'active', hostOnline: false, hostCapable: true };
+  const source = { resourceId: 'pool-05d8fbf5-4026-48ce-b40f-9347304da50c', memberId: share.memberId,
+    networkId: 'account:account-b', rootPublicKey: createPrivateNetwork('Source').bootstrap.rootPublicKey,
+    hostDeviceId: 'source-host', providerId: 'actual-provider', hostDeviceOnline: true };
+  const pin = { certificate: issuer, signature: signature(host.signingPrivateKey, JSON.stringify(['cindy-agent-net/pool-route/1',
+    share.shareId, share.memberId, source.networkId, source.rootPublicKey, source.hostDeviceId, source.providerId])) };
+  const candidate = { ...source, pin };
+  state.http.mockImplementation(async (url: string) => String(url).endsWith('/sharing-origins')
+    ? Response.json({ origins: [] }) : Response.json({ shares: [{ ...share, poolRoutes: [candidate] }] }));
+  startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+  try {
+    await refreshReceivedShares('pool-test');
+    expect(findReceivedShareForExecution(share.shareId)).toMatchObject({ providerId: source.providerId, hostOnline: true });
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(source.resourceId, source.hostDeviceId));
+    candidate.hostDeviceId = 'unapproved';
+    await refreshReceivedSharesAfterCurrent('pool-tampering');
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+    candidate.hostDeviceId = source.hostDeviceId;
+    share.hostOnline = true;
+    await refreshReceivedSharesAfterCurrent('host-return');
+    expect(resolveRemoteAgentTarget('share:downstream')).toBe(providerShareHostPeer(share.shareId, share.hostDeviceId));
+  } finally { stopProviderShareGuest(); }
+});
+
 it.each([false, true])('refreshes after the startup read when Agent-Net becomes ready (runtime stopped: %s)', async stopped => {
   const identity = generateIdentity('self-device');
   const { root, bootstrap } = createPrivateNetwork('Startup fixture', identity);

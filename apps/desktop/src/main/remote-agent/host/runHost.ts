@@ -320,7 +320,7 @@ export interface RemoteAgentHostDeps {
   captureGuestExecution?(controller: string): {
     current(): boolean;
     recordGuestUsage: NonNullable<RemoteAgentHostDeps['recordGuestUsage']>;
-  };
+  } | undefined;
   recordGuestUsage?(controller: string, usage: RunUsageRecord, sessionId?: string): void;
   recordOwnerUsage?(controller: string, usage: RunUsageRecord): void;
   providerAccess?: {

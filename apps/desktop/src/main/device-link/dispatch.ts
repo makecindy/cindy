@@ -219,6 +219,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
+import { isAgentNetPoolGuest } from './agentNetPoolGuest.js';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { memberWriter, type MemberAccess } from './memberWriteFence.js';
 import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_GET, ORCA_WORKER_ROLES_APPLY, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
@@ -7386,7 +7387,7 @@ async function projectProviderShareRead(
       && (request as Record<string, unknown>)[PROVIDER_SHARE_GROUP_STATUS_REQUEST] === true;
     const providers = result && typeof result === 'object' ? (result as { providers?: unknown }).providers : null;
     const offered = Array.isArray(providers) && providers.some((p) => p?.id === providerId && p.remoteInvocationEnabled === true);
-    const states = wantsStatus && offered
+    const states = wantsStatus && offered && !isAgentNetPoolGuest(src)
       ? await remoteAgentHandler?.sharedGroupStatus?.(providerId, src).catch(() => null) ?? null
       : null;
     return { ok: true, value: projectProviderListForShare(result, providerId, providerShareGuestRunning(src), states, src) };
@@ -7469,6 +7470,7 @@ function projectProviderListForShare(
     ...rest,
     providers: providers.map((provider) => {
       const scrubbed: Record<string, unknown> = { ...scrubSharedProvider(provider) };
+      if (controller && isAgentNetPoolGuest(controller)) scrubbed.subscriptionFastPolicy = { allowFast: false, groupAllowsFast: false };
       if (scrubbed.models && typeof scrubbed.models === 'object') {
         scrubbed.models = Object.fromEntries(Object.entries(scrubbed.models as Record<string, unknown>).map(([agent, models]) => [
           agent, filterModels(models, agent),
@@ -7502,6 +7504,10 @@ async function runProviderShareInvoke(
     return providerShareInvokeAccessFailure(src);
   }
   if (!payload || typeof payload.channel !== 'string') return PROVIDER_SHARE_ACCESS_FAILURE;
+  if (isAgentNetPoolGuest(src) && payload.channel !== REMOTE_AGENT_CHANNEL && payload.channel !== 'maker:provider:list'
+    && payload.channel !== 'maker:list-available-agents' && !PROVIDER_SHARE_AGENT_ARG_CHANNELS.has(payload.channel)) {
+    return PROVIDER_SHARE_ACCESS_FAILURE;
+  }
   if (delegatedProviderShareGuestAccess?.(src) && payload.channel !== REMOTE_AGENT_CHANNEL) return PROVIDER_SHARE_ACCESS_FAILURE;
   if (!PROVIDER_SHARE_CHANNELS.has(payload.channel)) {
     log.warn(`blocked provider-share channel from ${shortId(src)}: ${payload.channel}`);
