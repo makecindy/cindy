@@ -93,6 +93,7 @@ export interface ThemeColors {
   permAutoAccent: string;
   botUnread: string;
   botAvatarUnreadPillBg: string;
+  botAvatarUnreadPillFallback: string;
   prMerged: string;
   errorText: string;
   destructive: string;
@@ -347,6 +348,7 @@ export const lightColors: ThemeColors = {
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
   botAvatarUnreadPillBg: 'rgba(48, 48, 54, 0.52)',
+  botAvatarUnreadPillFallback: 'rgba(112, 106, 113, 0.93)',
   prMerged: '#417CDD',
   errorText: '#0F0F0F',
   destructive: '#f43d3f',
@@ -461,6 +463,7 @@ export const darkColors: ThemeColors = {
   permAutoAccent: '#417CDD',
   botUnread: '#417CDD',
   botAvatarUnreadPillBg: 'rgba(66, 66, 72, 0.71)',
+  botAvatarUnreadPillFallback: 'rgba(55, 54, 60, 0.94)',
   prMerged: '#417CDD',
   errorText: '#EDEDED',
   destructive: '#f43d3f',

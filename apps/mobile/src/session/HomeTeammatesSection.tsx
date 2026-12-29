@@ -502,7 +502,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     activeTasksByTeammate,
     teammateKeyForRow,
   );
-  const showHeaderUnread = headerOnly && ordinaryGroupUnreadTotal > 0;
+  const [stripWidth, setStripWidth] = useState(0);
+  const [stripContentWidth, setStripContentWidth] = useState(0);
+  const stripOverflows = showStrip && stripWidth > 0 && stripContentWidth > stripWidth + 0.5;
+  const showHeaderUnread = (headerOnly || stripOverflows) && ordinaryGroupUnreadTotal > 0;
   const strongAttentionLabel = [
     hasNonGroupUnread ? t('devices.companions.unread') : '',
     mentioned ? t('groupChat.thread.mentioned') : '',
@@ -846,7 +849,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
         );
         return (
           <DisclosureItem exit>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip"
+              onLayout={event => setStripWidth(event.nativeEvent.layout.width)}
+              onContentSizeChange={setStripContentWidth}>
               {pinnedEntries.map(renderStripCell)}
               {pinnedEntries.length > 0 && unpinnedEntries.length > 0 ? (
                 <View

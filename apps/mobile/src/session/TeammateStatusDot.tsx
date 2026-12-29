@@ -56,10 +56,6 @@ export function TeammateStatusDot({
   const formattedCount = group && unreadCount !== undefined
     ? formatTeammateUnreadBadgeCount(unreadCount)
     : null;
-  const BlurView = iosBlurModule?.BlurView ?? null;
-  const blurIntensity = mode === 'dark' ? 16 : 32;
-  const blurTint: 'dark' | 'light' = mode === 'dark' ? 'dark' : 'light';
-
   if (group && !urgentStatus && formattedCount) {
     const label = [
       `${t('devices.companions.unread')} ${formattedCount}`,
@@ -67,39 +63,16 @@ export function TeammateStatusDot({
     ].filter(Boolean).join(' · ');
     const singleDigit = formattedCount.length === 1;
     const outerHeight = 12 + 2 * TEAMMATE_AVATAR.badgeBorder;
-    const useFrostedBlur = Boolean(BlurView && !mentioned);
     return (
-      <View
+      <GroupBadge
         testID={mentioned ? 'teammate.unreadCount.mentioned' : 'teammate.unreadCount'}
-        accessibilityRole="image"
-        accessibilityLabel={label}
-        style={{
-          position: 'absolute',
-          right: -1.5,
-          bottom: -1.5,
-          width: singleDigit ? outerHeight : undefined,
-          minWidth: outerHeight,
-          height: outerHeight,
-          paddingHorizontal: singleDigit ? 0 : 3.5,
-          borderRadius: radius.pill,
-          overflow: 'hidden',
-          alignItems: 'center',
-          justifyContent: 'center',
-          borderWidth: TEAMMATE_AVATAR.badgeBorder,
-          borderColor: resolvedCutout,
-          backgroundColor: mentioned
-            ? colors.botUnread
-            : useFrostedBlur
-              ? 'transparent'
-              : colors.botAvatarUnreadPillBg,
-        }}
+        label={label}
+        cutout={resolvedCutout}
+        mentioned={mentioned}
+        size={outerHeight}
+        offset={-1.5}
+        wide={!singleDigit}
       >
-        {useFrostedBlur && BlurView ? (
-          <BlurView intensity={blurIntensity} tint={blurTint} style={ABSOLUTE_FILL} />
-        ) : null}
-        {useFrostedBlur ? (
-          <View pointerEvents="none" style={[ABSOLUTE_FILL, { backgroundColor: colors.botAvatarUnreadPillBg }]} />
-        ) : null}
         <Text
           numberOfLines={1}
           allowFontScaling={false}
@@ -113,38 +86,19 @@ export function TeammateStatusDot({
         >
           {formattedCount}
         </Text>
-      </View>
+      </GroupBadge>
     );
   }
 
   if (group && !urgentStatus && mutedUnread) {
-    const mutedLabel = t('groupChat.settings.notifications.mentions');
-    const outerSize = TEAMMATE_AVATAR.mutedDot + 2 * TEAMMATE_AVATAR.badgeBorder;
     return (
-      <View
+      <GroupBadge
         testID="teammate.status.mutedUnread"
-        accessibilityRole="image"
-        accessibilityLabel={mutedLabel}
-        style={{
-          position: 'absolute',
-          right: 0,
-          bottom: 0,
-          width: outerSize,
-          height: outerSize,
-          borderRadius: radius.pill,
-          overflow: 'hidden',
-          borderWidth: TEAMMATE_AVATAR.badgeBorder,
-          borderColor: resolvedCutout,
-          backgroundColor: BlurView ? 'transparent' : colors.botAvatarUnreadPillBg,
-        }}
-      >
-        {BlurView ? (
-          <BlurView intensity={blurIntensity} tint={blurTint} style={ABSOLUTE_FILL} />
-        ) : null}
-        {BlurView ? (
-          <View pointerEvents="none" style={[ABSOLUTE_FILL, { backgroundColor: colors.botAvatarUnreadPillBg }]} />
-        ) : null}
-      </View>
+        label={t('groupChat.settings.notifications.mentions')}
+        cutout={resolvedCutout}
+        size={TEAMMATE_AVATAR.mutedDot + 2 * TEAMMATE_AVATAR.badgeBorder}
+        offset={0}
+      />
     );
   }
 
@@ -166,4 +120,57 @@ export function TeammateStatusDot({
     <View style={{ width: TEAMMATE_AVATAR.dot, height: TEAMMATE_AVATAR.dot,
       borderRadius: radius.pill, backgroundColor: color }} />
   </View>;
+}
+
+function GroupBadge({ testID, label, cutout, mentioned, size, offset, wide, children }: {
+  testID: string;
+  label: string;
+  cutout: string;
+  mentioned?: boolean;
+  size: number;
+  offset: number;
+  wide?: boolean;
+  children?: React.ReactNode;
+}) {
+  const { colors, mode } = useTheme();
+  const BlurView = mentioned ? null : iosBlurModule?.BlurView;
+  return (
+    <View
+      testID={testID}
+      accessibilityRole="image"
+      accessibilityLabel={label}
+      style={{
+        position: 'absolute',
+        right: offset,
+        bottom: offset,
+        width: wide ? undefined : size,
+        minWidth: size,
+        height: size,
+        paddingHorizontal: wide ? 3.5 + TEAMMATE_AVATAR.badgeBorder : 0,
+        borderRadius: radius.pill,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <View style={{
+        position: 'absolute',
+        inset: TEAMMATE_AVATAR.badgeBorder / 2,
+        borderRadius: radius.pill,
+        overflow: 'hidden',
+        backgroundColor: mentioned ? colors.botUnread : BlurView ? 'transparent' : colors.botAvatarUnreadPillFallback,
+      }}>
+        {BlurView ? (
+          <BlurView intensity={mode === 'dark' ? 16 : 32} tint={mode} style={ABSOLUTE_FILL}>
+            <View style={[ABSOLUTE_FILL, { backgroundColor: colors.botAvatarUnreadPillBg }]} />
+          </BlurView>
+        ) : null}
+      </View>
+      <View pointerEvents="none" style={[ABSOLUTE_FILL, {
+        borderWidth: TEAMMATE_AVATAR.badgeBorder,
+        borderColor: cutout,
+        borderRadius: radius.pill,
+      }]} />
+      {children}
+    </View>
+  );
 }
