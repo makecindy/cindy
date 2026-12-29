@@ -1,4 +1,5 @@
 import { isRetryableProbeTransportError } from './chatTransportRecovery.js';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
 
 export interface WorkActor { id: string; busy: boolean; ready: boolean; probeWhileBusy?: boolean }
 export interface WorkAvailability { botId: string; pending: boolean; enabled: boolean }
@@ -63,7 +64,7 @@ export function createChatWorkPolling<E>(deps: {
   const acting = new Set<string>();
   let probes = 0, closed = false;
   let transport = { failures: 0, retryAt: 0 };
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: (() => void) | undefined;
   let timerAt = Infinity;
   const current = () => !closed && deps.current();
   const state = (id: string) => {
@@ -77,9 +78,9 @@ export function createChatWorkPolling<E>(deps: {
   };
   function schedule(at = Date.now()) {
     if (!current() || (timer && timerAt <= at)) return;
-    clearTimeout(timer);
+    timer?.();
     timerAt = at;
-    timer = setTimeout(() => { timer = undefined; timerAt = Infinity; pump(); }, Math.max(0, at - Date.now()));
+    timer = scheduleUnrefDeadline(() => { timer = undefined; timerAt = Infinity; pump(); }, at);
   }
   function idle(id: string, revision: number, provenEmpty: boolean) {
     const value = state(id);
@@ -218,6 +219,6 @@ export function createChatWorkPolling<E>(deps: {
     shortenIdle() {
       for (const value of states.values()) value.next = Math.min(value.next, Date.now() + 15_000);
     },
-    dispose() { closed = true; clearTimeout(timer); },
+    dispose() { closed = true; timer?.(); timer = undefined; },
   };
 }

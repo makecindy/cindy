@@ -1,6 +1,7 @@
 import type { GithubUserGrant } from '../../git-context/githubAppAuthorization.js';
 import { followedGithubPrs, GITHUB_WATCH_SCHEDULE, matchingGithubPrs, type GithubAppStatus, type GithubPrRefresh } from './github';
 import { connectionBackoffDelayMs } from '@cindy/im/connection-retry';
+import { scheduleUnrefDeadline } from '../../utils/scheduleDeadline';
 import {
   isManagedWebhookSource,
   parseWebhookFormat,
@@ -207,7 +208,7 @@ export class ScheduleWebhookRemote {
   private attempt = 0;
   private refreshedAfterRejection = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: (() => void) | null = null;
   private reconcileFailures = 0;
   private identities: Map<string, string>;
 
@@ -787,7 +788,7 @@ export class ScheduleWebhookRemote {
       } else {
         this.reconcileFailures = 0;
         if (this.retryTimer) {
-          clearTimeout(this.retryTimer);
+          this.retryTimer();
           this.retryTimer = null;
         }
       }
@@ -879,7 +880,7 @@ export class ScheduleWebhookRemote {
     const waitMs = Math.min(RECONCILE_RETRY_MAX_MS, error.retryAfterMs ?? RECONCILE_RETRY_MS);
     this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + waitMs);
     if (this.retryTimer) {
-      clearTimeout(this.retryTimer);
+      this.retryTimer();
       this.retryTimer = null;
     }
   }
@@ -889,12 +890,11 @@ export class ScheduleWebhookRemote {
     const backoffMs = this.reconcileFailures > 0
       ? connectionBackoffDelayMs(this.reconcileFailures - 1, { baseMs: RECONCILE_RETRY_MS, maxMs: RECONCILE_RETRY_MAX_MS })
       : RECONCILE_RETRY_MS;
-    const delayMs = Math.max(backoffMs, this.rateLimitedUntil - Date.now());
-    this.retryTimer = this.runInReceiverContext(() => setTimeout(() => {
+    const deadlineAt = Math.max(Date.now() + backoffMs, this.rateLimitedUntil);
+    this.retryTimer = this.runInReceiverContext(() => scheduleUnrefDeadline(() => {
       this.retryTimer = null;
       void this.enqueueReconcile().catch(() => undefined);
-    }, delayMs));
-    this.retryTimer.unref?.();
+    }, deadlineAt));
   }
 
   private backingOff(): boolean {
@@ -1172,7 +1172,7 @@ export class ScheduleWebhookRemote {
 
   private clearTimers(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer?.();
     this.reconnectTimer = null;
     this.retryTimer = null;
     this.reconcileFailures = 0;

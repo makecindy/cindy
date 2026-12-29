@@ -4,6 +4,7 @@ import { BrowserWindow, ipcMain, shell } from 'electron';
 import { createLogger } from '../logger';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { throwIpcError } from '../utils/ipcValidate';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
   LOCAL_NETWORK_LOCAL,
@@ -46,7 +47,7 @@ const grantedListeners = new Set<() => void>();
 let lastAccess: LocalNetworkAccess | null = null;
 let lastBroadcast = '';
 let settingsWatch: ReturnType<typeof setInterval> | null = null;
-let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+let expiryTimer: (() => void) | null = null;
 
 function currentState(): LocalNetworkState {
   const value = lastAccess ?? 'unknown';
@@ -60,12 +61,11 @@ function currentState(): LocalNetworkState {
 }
 
 function scheduleReminderExpiry(): void {
-  if (expiryTimer) clearTimeout(expiryTimer);
+  expiryTimer?.();
   expiryTimer = null;
   const at = reminder.controlExpiresAt();
   if (at === null) return;
-  expiryTimer = setTimeout(broadcastIfChanged, Math.max(0, at - Date.now()) + 50);
-  expiryTimer.unref?.();
+  expiryTimer = scheduleUnrefDeadline(broadcastIfChanged, Math.max(Date.now(), at) + 50);
 }
 
 function broadcastIfChanged(): void {

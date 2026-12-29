@@ -87,7 +87,7 @@ describe('passive shared-userData instance auth isolation', () => {
   it('续期节奏不设闸门:passive 照常排 timer,否则 access token 过期后无自愈路径', () => {
     const scheduleBody = sliceBody('function scheduleRefresh(token: string): void {', '\n}\n');
     expect(scheduleBody).not.toContain('if (isPassiveSharedUserDataInstance()) {');
-    expect(scheduleBody).toContain('refreshTimer = setTimeout(');
+    expect(scheduleBody).toContain('refreshTimer = scheduleUnrefTimeout(');
 
     const retryBody = sliceBody(
       'function scheduleRefreshRetryAfterTransientFailure(',
@@ -97,7 +97,7 @@ describe('passive shared-userData instance auth isolation', () => {
     expect(retryBody).toContain('scheduleRefreshRetry(epoch);');
     const armBody = sliceBody('function scheduleRefreshRetry(epoch: number): void {', '\n}\n');
     expect(armBody).not.toContain('isPassiveSharedUserDataInstance');
-    expect(armBody).toContain('refreshTimer = setTimeout(');
+    expect(armBody).toContain('refreshTimer = scheduleUnrefTimeout(');
   });
 
   it('refresh 本身不被 passive 拦:冷启动仍能换 access token,凭证缺席仍走过期出口', () => {

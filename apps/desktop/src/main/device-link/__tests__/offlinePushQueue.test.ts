@@ -115,6 +115,20 @@ describe('offline push queue', () => {
     expect(queue.size('dev-1')).toBe(0);
   });
 
+  it('auto-sweeps expired idle entries on TTL when the wall clock moves backward', () => {
+    vi.useFakeTimers();
+    try {
+      const queue = createOfflinePushQueue({ ttlMs: 1_000, maxBytes: 20, estimateBytes: () => 5 });
+      queue.enqueue('dev-1', { channel: 'a', topic: 'sessions', payload: { value: 1 } });
+      vi.setSystemTime(Date.now() - 30 * 86_400_000);
+      vi.advanceTimersByTime(1_002);
+      expect(queue.snapshot('dev-1')).toEqual([]);
+      expect(queue.size('dev-1')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('auto-sweeps expired idle entries on TTL and keeps byte totals accurate across coalesce and partial drain', () => {
     vi.useFakeTimers();
     try {

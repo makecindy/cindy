@@ -16,6 +16,7 @@ import {
 
 import { BrowserWindow, net, safeStorage, app, shell, powerMonitor } from 'electron';
 import { getInstanceConfig, instanceRefreshDelay } from './instance-runtime/config.js';
+import { scheduleUnrefTimeout } from './utils/scheduleDeadline';
 import { managedAuthRetryEpoch } from './instance-runtime/authRetryEpoch.js';
 import { acknowledgeInstanceLogin, assertInstanceAuthMutationAllowed, getInstanceSession, instanceAuthReady } from './instance-runtime/host.js';
 import type { InstanceRecoveryOptions } from './instance-runtime/session.js';
@@ -327,7 +328,7 @@ let accessToken: string | null = null;
 let currentUser: CurrentUser | null = null;
 let activeAuthRealm: AuthRegion = AUTH_REGION;
 let pendingAuthRealm: AuthRegion | null = null;
-let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshTimer: (() => void) | null = null;
 let refreshPromise: Promise<boolean> | null = null;
 const refreshBackoff = new AuthRefreshBackoff();
 let sessionInvalidationPromise: Promise<void> | null = null;
@@ -3133,11 +3134,11 @@ async function openSystemBrowserAuthorization(
 function scheduleRefresh(token: string): void {
   refreshBackoff.clear();
   if (refreshTimer !== null) {
-    clearTimeout(refreshTimer);
+    refreshTimer();
     refreshTimer = null;
   }
   if (getInstanceConfig()) {
-    refreshTimer = setTimeout(() => { void refresh(); }, instanceRefreshDelay(token));
+    refreshTimer = scheduleUnrefTimeout(() => { void refresh(); }, instanceRefreshDelay(token));
     return;
   }
   try {
@@ -3145,7 +3146,7 @@ function scheduleRefresh(token: string): void {
     if (delay <= 0) {
       refresh();
     } else {
-      refreshTimer = setTimeout(() => refresh(), delay);
+      refreshTimer = scheduleUnrefTimeout(() => refresh(), delay);
     }
   } catch {
   }
@@ -3450,19 +3451,19 @@ function scheduleRefreshRetryAfterTransientFailure(
 function scheduleRefreshRetry(epoch: number): void {
   const delay = refreshBackoff.runtimeRemaining(epoch);
   if (refreshTimer !== null) {
-    clearTimeout(refreshTimer);
+    refreshTimer();
     refreshTimer = null;
   }
   const retry = () => {
     if (authStateEpoch !== epoch) return;
     const remaining = refreshBackoff.runtimeRemaining(epoch);
-    if (remaining > 0) refreshTimer = setTimeout(retry, Math.min(remaining, 2_147_483_647));
+    if (remaining > 0) refreshTimer = scheduleUnrefTimeout(retry, remaining);
     else {
       refreshTimer = null;
       void refresh();
     }
   };
-  refreshTimer = setTimeout(retry, Math.min(delay, 2_147_483_647));
+  refreshTimer = scheduleUnrefTimeout(retry, delay);
 }
 
 function clearReplacementIntegrationReloadTimers(): void {
@@ -4030,7 +4031,7 @@ function clearAuth(
   lastAcceptedRefreshToken = null;
   clearReplacementIntegrationReloadTimers();
   if (refreshTimer !== null) {
-    clearTimeout(refreshTimer);
+    refreshTimer();
     refreshTimer = null;
   }
   if (!opts.preservePersistedRefreshToken) {
@@ -5888,7 +5889,7 @@ async function runColdStartRefreshFlow(
       accessToken = null;
       currentUser = null;
       if (refreshTimer !== null) {
-        clearTimeout(refreshTimer);
+        refreshTimer();
         refreshTimer = null;
       }
       resetActiveAuthRealmToBuild();
@@ -6788,7 +6789,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
   if (refreshPromise !== null) return refreshPromise;
   if (refreshBackoff.runtimeRemaining(authStateEpoch) > 0) return false;
   if (refreshTimer !== null) {
-    clearTimeout(refreshTimer);
+    refreshTimer();
     refreshTimer = null;
   }
 
@@ -7297,7 +7298,7 @@ export function dispose(): void {
   clearColdStartNetworkWatch();
   browserAuthorizationSlot.cancelActive();
   if (refreshTimer !== null) {
-    clearTimeout(refreshTimer);
+    refreshTimer();
     refreshTimer = null;
   }
   clearReplacementIntegrationReloadTimers();

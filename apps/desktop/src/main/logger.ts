@@ -37,6 +37,22 @@ const AGENT_LOG_EXT = '.ndjson';
 
 const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
 const KEEP_RECENT_BYTES = 2 * 1024 * 1024;
+export const MAX_MAIN_LOG_BYTES_PER_DAY = 32 * 1024 * 1024;
+const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
+const NODE_PROC_WARNING_KIND = /^\(node:\d+\)\s+(?:\[[^\]]+\]\s+)?([A-Za-z][\w]*)/;
+const WARN_FOLD_WINDOW_MS = 60_000;
+const WARN_FOLD_MAX_KEYS = 64;
+let mainLogDayByteLimit = MAX_MAIN_LOG_BYTES_PER_DAY;
+let mainLogBudgetDateKey = '';
+let mainLogBudgetBytes = 0;
+let mainLogBudgetNoticeDateKey = '';
+const warnFolds = new Map<string, { nextAt: number; suppressed: number }>();
+
+export const __testing = {
+  setMainLogDayByteLimit(limit: number): void {
+    mainLogDayByteLimit = limit;
+  },
+};
 
 type AgentSource = 'maker' | 'proxy' | 'cc-debug';
 interface AgentLogRecord {
@@ -379,25 +395,11 @@ export function initLogger(opts?: InitOptions): void {
   }
 
   const fallback = createLogger('console');
-  const OVERFLOW_WARNING = /^\(node:\d+\)\s+(?:\[\w+\]\s+)?TimeoutOverflowWarning:/;
-  let nextOverflowWarningAt = 0;
-  let suppressedOverflows = 0;
-  const NODE_PROC_WARNING_PREFIX = /^\(node:\d+\)\s/;
   console.log = (...args: unknown[]) => fallback.info(...args);
   console.info = (...args: unknown[]) => fallback.info(...args);
   console.warn = (...args: unknown[]) => fallback.warn(...args);
   console.error = (...args: unknown[]) => {
     if (typeof args[0] === 'string' && NODE_PROC_WARNING_PREFIX.test(args[0])) {
-      if (OVERFLOW_WARNING.test(args[0])) {
-        const now = performance.now();
-        if (now < nextOverflowWarningAt) {
-          suppressedOverflows++;
-          return;
-        }
-        nextOverflowWarningAt = now + 60_000;
-        if (suppressedOverflows) args.push(`suppressed=${suppressedOverflows}`);
-        suppressedOverflows = 0;
-      }
       fallback.warn(...args);
       return;
     }
@@ -1026,9 +1028,58 @@ async function cleanupOldSessions(rootDir: string): Promise<void> {
   }
 }
 
+function foldRepeatedWarnLine(scope: string, msg: string): string | null {
+  const nodeKind = NODE_PROC_WARNING_PREFIX.test(msg) ? NODE_PROC_WARNING_KIND.exec(msg)?.[1] : undefined;
+  const key = nodeKind ? `node:${nodeKind}` : `${scope}\u0000${msg}`;
+  const now = nodeKind ? performance.now() : Date.now();
+  const fold = warnFolds.get(key);
+  if (fold && now < fold.nextAt) {
+    fold.suppressed++;
+    return null;
+  }
+  if (!fold) {
+    if (warnFolds.size >= WARN_FOLD_MAX_KEYS) warnFolds.clear();
+    warnFolds.set(key, { nextAt: now + WARN_FOLD_WINDOW_MS, suppressed: 0 });
+    return msg;
+  }
+  fold.nextAt = now + WARN_FOLD_WINDOW_MS;
+  const suppressed = fold.suppressed;
+  fold.suppressed = 0;
+  return suppressed > 0 ? `${msg} suppressed=${suppressed}` : msg;
+}
+
+function syncMainLogDayBudget(dateKey: string): void {
+  if (mainLogBudgetDateKey === dateKey) return;
+  mainLogBudgetDateKey = dateKey;
+  mainLogBudgetBytes = 0;
+  if (!mainSlot.dir || !dateKey) return;
+  try {
+    mainLogBudgetBytes = fs.statSync(dailyLogPath(mainSlot, dateKey)).size;
+  } catch {
+  }
+}
+
+function admitMainLogLine(line: string, now: Date, isFatal: boolean): boolean {
+  const dateKey = dateKeyLocal(now);
+  syncMainLogDayBudget(dateKey);
+  const bytes = Buffer.byteLength(line);
+  if (!isFatal && mainLogBudgetBytes + bytes > mainLogDayByteLimit) {
+    if (mainLogBudgetNoticeDateKey !== dateKey) {
+      mainLogBudgetNoticeDateKey = dateKey;
+      const notice = `[${localTimestamp(now)}] [${LEVEL_TAG.warn}] [logger] main log day size limit (${mainLogDayByteLimit} bytes) reached; dropping non-fatal records\n`;
+      mainLogBudgetBytes += Buffer.byteLength(notice);
+      writeMainLine(notice, now, true);
+    }
+    return false;
+  }
+  mainLogBudgetBytes += bytes;
+  return true;
+}
+
 function writeMainLine(line: string, now: Date, isFatal = false): void {
+  if (!mainSlot.dir) return;
+  if (!admitMainLogLine(line, now, isFatal)) return;
   if (mainSyncMode) {
-    if (!mainSlot.dir) return;
     const key = dateKeyLocal(now);
     if (key !== mainSlot.dateKey) {
       mainSlot.dateKey = key;
@@ -1040,7 +1091,7 @@ function writeMainLine(line: string, now: Date, isFatal = false): void {
   }
   ensureDailySlot(mainSlot, now);
   if (!mainSlot.stream) {
-    if (isFatal && mainSlot.dir && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
+    if (isFatal && mainPendingQueue.length < MAX_BACKOFF_FATAL_QUEUE) {
       mainPendingQueue.push({ dateKey: mainSlot.dateKey || dateKeyLocal(now), line, isFatal: true });
     }
     return;
@@ -1102,6 +1153,12 @@ function emit(level: LogLevel, scope: string, args: unknown[]): void {
     msg = args.length === 0 ? '' : util.format(...(args as [unknown, ...unknown[]]));
   } catch {
     msg = args.map((a) => String(a)).join(' ');
+  }
+
+  if (level === 'warn' && !isAgentScope(scope)) {
+    const folded = foldRepeatedWarnLine(scope, msg);
+    if (folded === null) return;
+    msg = folded;
   }
 
   if (isAgentScope(scope)) {

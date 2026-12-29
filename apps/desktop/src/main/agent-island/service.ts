@@ -1,4 +1,5 @@
 import { DeferredSessionCompletions } from './deferredSessionCompletions.js';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
 import { toSessionActivity } from './sessionActivitySnapshot.js';
 import { retireReadMobileNotifications, retireAnsweredMobileNotifications } from '../device-link/notificationDismissalHost.js';
 import { app, dialog, ipcMain, screen, BrowserWindow, type Display, type OpenDialogOptions, type WebContents } from 'electron';
@@ -452,7 +453,7 @@ export class AgentIslandService {
   }>();
   private readonly nativeHost: AgentIslandNativeRenderer;
   private readonly headless: boolean;
-  private publishTimer: ReturnType<typeof setTimeout> | null = null;
+  private publishTimer: (() => void) | null = null;
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
   private readonly inboxFacts = new InboxFactsCache({
@@ -3357,15 +3358,15 @@ export class AgentIslandService {
     this.clearPublishTimer();
     const nextAt = getNextAgentIslandTimerAt(this.state, now);
     if (!nextAt) return;
-    this.publishTimer = setTimeout(() => {
+    this.publishTimer = scheduleUnrefDeadline(() => {
       this.publishTimer = null;
       this.publish();
-    }, Math.max(0, nextAt - now + 20));
+    }, nextAt + 20);
   }
 
   private clearPublishTimer(): void {
     if (!this.publishTimer) return;
-    clearTimeout(this.publishTimer);
+    this.publishTimer();
     this.publishTimer = null;
   }
 

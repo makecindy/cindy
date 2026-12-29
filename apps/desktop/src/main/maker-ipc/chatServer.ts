@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { scheduleUnrefDeadline } from '../utils/scheduleDeadline.js';
 import { createSingleFlightMap } from './botGroupRemoteResourceCore.js';
 import type { RoomAuthority } from './chatRoomOperationsCore.js';
 import { createCloudGroupRooms } from './cloudGroupRoomsCore.js';
@@ -1699,7 +1700,7 @@ function createChatServer(
       ws.send(JSON.stringify({ type: 'auth', token: getAccessToken() }));
     }));
     let frames = Promise.resolve();
-    let listRetry: ReturnType<typeof setTimeout> | undefined;
+    let listRetry: (() => void) | undefined;
     let readyAt: number | undefined;
     let listSynced = false;
     interface RoomReset { timer?: ReturnType<typeof setTimeout> }
@@ -1738,7 +1739,8 @@ function createChatServer(
       });
     }
     const syncReadyList = () => {
-      clearTimeout(listRetry);
+      listRetry?.();
+      listRetry = undefined;
       if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
       void syncPersonalList(true, backgroundApi).then(async () => {
         if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
@@ -1756,8 +1758,7 @@ function createChatServer(
         if (!current() || socket !== ws || ws.readyState !== WebSocket.OPEN) return;
         if (workError(error).status !== 429 && !(error instanceof WorkRequestDeferred)) { ws.close(); return; }
         backgroundGate.observe(error);
-        listRetry = setTimeout(syncReadyList, Math.max(1, backgroundGate.until - Date.now()));
-        listRetry.unref?.();
+        listRetry = scheduleUnrefDeadline(syncReadyList, backgroundGate.until);
       });
     };
     ws.on('message', raw => roomOperation.exit(() => { frames = frames.then(async () => {
@@ -2005,7 +2006,8 @@ function createChatServer(
     ws.on('close', (code?: number) => roomOperation.exit(() => {
       liveness?.dispose();
       if (socketLiveness === liveness) socketLiveness = undefined;
-      clearTimeout(listRetry);
+      listRetry?.();
+      listRetry = undefined;
       for (const reset of resetRetries.values()) clearTimeout(reset.timer);
       resetRetries.clear();
       if (!current() || socket !== ws) return;
