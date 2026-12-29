@@ -1,5 +1,5 @@
 import { constants, type BigIntStats } from 'node:fs';
-import { copyFile, link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rmdir, statfs, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, open, opendir, realpath, rename, rmdir, statfs, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -165,37 +165,66 @@ const HARD_LINK_FALLBACK_CODES = new Set([
   'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EXDEV', 'EMLINK',
 ]);
 
-const RENAME_FALLBACK_CODES = new Set([
-  'EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS',
-]);
+const COPY_BUFFER_BYTES = 256 * 1024;
 
-async function moveOrCopyFileExcl(source: string, out: string, allowRename: boolean): Promise<void> {
-  if (allowRename) {
-    let exists = true;
-    try {
-      await lstat(out, { bigint: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      exists = false;
-    }
-    if (exists) {
-      throw Object.assign(new Error(`EEXIST: file already exists, rename '${source}' -> '${out}'`), { code: 'EEXIST' });
-    }
-    try {
-      await rename(source, out);
-      return;
-    } catch (error) {
-      if (!RENAME_FALLBACK_CODES.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    }
-  }
+async function copyFileExclOwned(
+  source: string,
+  out: string,
+  expectedSource: BigIntStats,
+  check: CheckTransfer,
+  onActivity?: TransferActivity,
+): Promise<BigIntStats> {
+  const destFlags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  let destHandle: Awaited<ReturnType<typeof open>> | undefined = await open(out, destFlags, 0o600);
+  let destStat: BigIntStats | undefined;
+  let srcHandle: Awaited<ReturnType<typeof open>> | undefined;
+  let copied = false;
   try {
-    await copyFile(source, out, constants.COPYFILE_EXCL);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? '';
-    if (code !== 'EEXIST' && code !== 'EISDIR') await unlink(out).catch(() => {});
-    throw error;
+    destStat = await destHandle.stat({ bigint: true });
+    check();
+    srcHandle = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    if (!sameFile(expectedSource, await srcHandle.stat({ bigint: true }))) {
+      throw new Error('DESKTOP_FILE_CHANGED');
+    }
+    const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
+    let position = 0;
+    while (true) {
+      check();
+      const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, position);
+      if (bytesRead === 0) break;
+      let offset = 0;
+      while (offset < bytesRead) {
+        check();
+        const { bytesWritten } = await destHandle.write(buffer, offset, bytesRead - offset, position + offset);
+        if (bytesWritten <= 0) throw new Error('DESKTOP_FILE_TRANSFER_FAILED');
+        offset += bytesWritten;
+      }
+      position += bytesRead;
+      onActivity?.('pending');
+    }
+    const closingSrc = srcHandle;
+    srcHandle = undefined;
+    await closingSrc.close();
+    const closingDest = destHandle;
+    destHandle = undefined;
+    await closingDest.close();
+    copied = true;
+  } finally {
+    await srcHandle?.close().catch(() => {});
+    await destHandle?.close().catch(() => {});
+    if (!copied && destStat) {
+      const now = await lstat(out, { bigint: true }).catch(() => null);
+      if (now && !now.isDirectory() && now.dev === destStat.dev && now.ino === destStat.ino) {
+        await unlink(out).catch(() => {});
+      }
+    }
   }
-  await unlink(source).catch(() => {});
+  const publishedStat = await lstat(out, { bigint: true }).catch(() => destStat!);
+  const staged = await lstat(source, { bigint: true }).catch(() => null);
+  if (staged && staged.dev === expectedSource.dev && staged.ino === expectedSource.ino) {
+    await unlink(source).catch(() => {});
+  }
+  return publishedStat;
 }
 
 async function rollbackPublishedDrop(
@@ -378,13 +407,16 @@ export class DesktopFileSink {
               published.set(entry.path, out);
               createdDirs.push({ path: out, stat: await lstat(out, { bigint: true }) });
             } else {
+              let publishedStat: BigIntStats | undefined;
               try { await link(source, out); }
               catch (error) {
                 const code = (error as NodeJS.ErrnoException).code ?? '';
                 if (!HARD_LINK_FALLBACK_CODES.has(code)) throw error;
-                await moveOrCopyFileExcl(source, out, code !== 'EXDEV');
+                publishedStat = await copyFileExclOwned(
+                  source, out, this.snapshots.get(entry.path)!, check, onActivity,
+                );
               }
-              createdFiles.push({ path: out, stat: await lstat(out, { bigint: true }) });
+              createdFiles.push({ path: out, stat: publishedStat ?? await lstat(out, { bigint: true }) });
             }
             onActivity?.('pending');
             break;
