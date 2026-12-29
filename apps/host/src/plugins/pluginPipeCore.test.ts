@@ -2787,3 +2787,50 @@ test('a Host pick-request blocks protected profile directories, ancestors, subdi
   assert.ok(allowed.dir_deposit && getDirDepositVault().take(f.id, allowed.dir_deposit.token));
   assert.equal(isGhostPickedDir(f.id, target), true);
 });
+
+test('disabling a plugin ends its pending change check without waiting for the provider', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { provider, checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  const push = await nextPush(0) as { requestId: string };
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without a provider answer that the fixed path must not need
+    const timeout = setTimeout(() => deadline.resolve('still waiting for the provider'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    const settled = await Promise.race([probing, new Promise<string>(resolve => setImmediate(() => resolve('pending')))]);
+    assert.notEqual(settled, 'pending');
+  } finally {
+    await provider.send('send', { type: 'change-check-result', requestId: push.requestId, state: 'unchanged' }).catch(() => undefined);
+    await disabling?.catch(() => undefined);
+    await probing;
+  }
+});
+
+test('disabling a change check provider ends pending probes as unknown', async t => {
+  const browser = installSandboxSubstitute(t);
+  const f = await createRuntimeFixture(t, { changeChecks: true });
+  const { checks, nextPush } = await changeCheckPages(t, f, browser);
+  const now = Date.now();
+  const inbox = { providerId: f.providerId!, source: 'inbox', from: new Date(now - 120_000).toISOString(), to: new Date(now - 60_000).toISOString() };
+  const probing = checks.probe([inbox]).then(value => value, error => error);
+  await nextPush(0);
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    disabling = f.runtime.setEnabled(f.providerId!, false);
+    assert.deepEqual(await disabling, { ok: true });
+    const settled = await Promise.race([probing, new Promise<string>(resolve => setImmediate(() => resolve('pending')))]);
+    assert.deepEqual(settled, { ok: true, results: [{ ...inbox, state: 'unknown' }] });
+  } finally {
+    await disabling?.catch(() => undefined);
+  }
+});
