@@ -54,6 +54,8 @@ const { isRemoteAttachmentRef, parseRemoteAttachmentRef } = ports;
 const legacyIO: AttachmentNormalizerIO = ports;
 const log = createLogger('maker-ipc/normalize');
 const transferLog = createLogger('device-link-transfer');
+const MEDIA_BACKEND_WARN_INTERVAL_MS = 60_000;
+const mediaBackendWarnedAt = new Map<NonNullable<ReturnType<typeof agentNetMediaBackendReason>> | 'owner_check_failed', number>();
 
 const TEMP_DIRS_BY_SESSION = new Map<string, string>();
 const TEMP_OWNER_ROOT_PREFIX = 'v2-';
@@ -379,7 +381,13 @@ function attachmentFailureReason(cause: unknown): string {
       case 'AGENT_NET_MEDIA_SOURCE_UNAVAILABLE':
       case 'AGENT_NET_OWNER_CHANGED': {
         const fallback = message === 'AGENT_NET_OWNER_CHANGED' ? 'owner_check_failed' : 'client_unavailable';
-        transferLog.warn('media_backend_unavailable', agentNetMediaBackendReason(current) ?? fallback);
+        const reason = agentNetMediaBackendReason(current) ?? fallback;
+        const now = performance.now();
+        const lastWarning = mediaBackendWarnedAt.get(reason);
+        if (lastWarning === undefined || now - lastWarning >= MEDIA_BACKEND_WARN_INTERVAL_MS) {
+          mediaBackendWarnedAt.set(reason, now);
+          transferLog.warn('media_backend_unavailable', reason);
+        }
         return 'media_backend_unavailable';
       }
       case 'AGENT_NET_NETWORK_ERROR': return 'download_failed';

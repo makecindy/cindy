@@ -44,8 +44,11 @@ vi.mock('../../logger.js', async importOriginal => {
 });
 
 let dir: string;
+let monotonicTime = 0;
 beforeEach(async () => {
   transferWarning.mockClear();
+  monotonicTime += 60_000;
+  vi.spyOn(performance, 'now').mockReturnValue(monotonicTime);
   dir = await mkdtemp(path.join(tmpdir(), 'agent-net-media-'));
   vi.spyOn(session, 'getActiveAppSession').mockReturnValue({ mode: 'cloud', dataOwnerId: 'member', generation: 1 });
   vi.spyOn(session, 'activeOwnerScopeKey').mockReturnValue('member:1');
