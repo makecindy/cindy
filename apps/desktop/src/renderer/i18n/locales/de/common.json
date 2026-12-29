@@ -2787,6 +2787,11 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
+      "hideDockOnClose": {
+        "label": "Dock-Symbol beim Schließen des Hauptfensters ausblenden",
+        "hint": "Nur wenn keine weiteren Fenster sichtbar sind und die App über die Menüleiste wieder geöffnet werden kann.",
+        "saveFailed": "Dock-Einstellung konnte nicht gespeichert werden. Versuche es erneut."
+      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",

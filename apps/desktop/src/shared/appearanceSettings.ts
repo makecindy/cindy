@@ -21,6 +21,7 @@ export interface AppearanceOverrides extends PluginAppearanceSettingsFields {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion?: WallpaperMotion;
+  hideDockOnClose?: boolean;
   appIcon?: AppIcon;
 }
 
@@ -58,6 +59,7 @@ export interface AppearanceSettings extends PluginAppearanceSettingsFields {
   desktopVisibility?: number | null;
   wallpaperBlur?: number | null;
   wallpaperMotion: WallpaperMotion;
+  hideDockOnClose?: boolean;
   appIcon: AppIcon;
   customWallpaperUrl?: string;
   customWallpaperFallbackUrl?: string;
@@ -79,6 +81,7 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   wallpaperId: 'none',
   wallpaperOverlay: 0.2,
   wallpaperMotion: 'static',
+  hideDockOnClose: false,
   appIcon: 'default',
   customWallpaperUrl: '',
 };
@@ -291,6 +294,7 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
         ? clampAppearanceWallpaperOverlay(value.wallpaperOverlay)
         : DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay,
     wallpaperMotion: value.wallpaperMotion === 'dynamic' ? 'dynamic' : 'static',
+    hideDockOnClose: value.hideDockOnClose === true,
     appIcon: isAppIcon(value.appIcon) ? value.appIcon : DEFAULT_APPEARANCE_SETTINGS.appIcon,
     ...(typeof value.wallpaperBlur === 'number' && Number.isFinite(value.wallpaperBlur)
       ? { wallpaperBlur: clampAppearanceWallpaperBlur(value.wallpaperBlur) }

@@ -172,6 +172,15 @@ describe('appearance settings IPC authorization', () => {
     expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
     expect(mocks.readAppearanceSettings()).toEqual(latest);
   });
+  it('only accepts boolean Dock preferences', () => {
+    for (const hideDockOnClose of [true, false]) {
+      expect(__testing.parsePatch({ hideDockOnClose })).toEqual({ hideDockOnClose });
+    }
+    for (const hideDockOnClose of [null, 1, 'false']) {
+      expect(() => __testing.parsePatch({ hideDockOnClose })).toThrow('INVALID_PARAMS');
+    }
+  });
+
   it('validates literal visibility and accepts null only to reset its override', () => {
     for (const wallpaperBlur of [0, 8, 20, null]) {
       expect(__testing.parsePatch({ wallpaperBlur })).toEqual({ wallpaperBlur });

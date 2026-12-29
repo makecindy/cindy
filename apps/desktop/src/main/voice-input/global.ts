@@ -610,6 +610,10 @@ export async function awaitGlobalOverlayPasteSnapshot(
   return { context: overlayPasteContext, target: overlayPasteTarget };
 }
 
+export function isVoiceInputWindow(window: BrowserWindow): boolean {
+  return window === overlayWindow || window === dictionaryToastWindow;
+}
+
 export function isGlobalVoiceInputOverlaySender(sender: Electron.WebContents): boolean {
   const window = getOverlayWindow();
   if (!window || window.isDestroyed()) return false;

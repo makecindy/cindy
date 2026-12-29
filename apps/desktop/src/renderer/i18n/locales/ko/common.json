@@ -2749,6 +2749,11 @@
       },
       "title": "외관",
       "modeLabel": "표시 모드",
+      "hideDockOnClose": {
+        "label": "기본 창을 닫을 때 Dock 아이콘 가리기",
+        "hint": "다른 창이 보이지 않고 메뉴 막대에서 앱을 다시 열 수 있을 때만 가립니다.",
+        "saveFailed": "Dock 설정을 저장하지 못했습니다. 다시 시도하세요."
+      },
       "appIcon": {
         "label": "Dock 아이콘",
         "description": "Dock에 표시할 앱 아이콘을 선택합니다",

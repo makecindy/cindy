@@ -2787,6 +2787,11 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "hideDockOnClose": {
+        "label": "Hide the Dock icon when closing the main window",
+        "hint": "Only hide it when no other windows are visible and you can reopen the app from the menu bar.",
+        "saveFailed": "Couldn’t save the Dock setting. Try again."
+      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",

@@ -220,6 +220,16 @@ export const appearanceSettings = defineSettings({
       { value: 'system', labelKey: 'settings.appearance.theme.system' },
     ],
   },
+  hideDockOnClose: {
+    id: 'appearance.hideDockOnClose',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-hide-dock-on-close',
+    fallbackTargetId: 'settings-search-target-appearance-theme',
+    titleKey: 'settings.appearance.hideDockOnClose.label',
+    descriptionKey: 'settings.appearance.hideDockOnClose.hint',
+    sectionKey: 'settings.appearance.themeLabel',
+    isVisible: ({ platform }) => platform === 'darwin',
+  },
   appIcon: {
     id: 'settings.appearance.appIcon.label',
     fallbackTargetId: 'settings-search-target-appearance-theme',

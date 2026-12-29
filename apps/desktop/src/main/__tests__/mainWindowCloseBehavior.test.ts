@@ -4,6 +4,7 @@ import {
   applyCloseOnce,
   applyLinuxMainWindowCloseBehavior,
   cancelPendingWindowHide,
+  hideAfterLeavingFullScreen,
   createCloseBehaviorPromptFallbackController,
   minimizeDesktopWindow,
   requestMainWindowCloseBehavior,
@@ -119,6 +120,21 @@ describe('main window close behavior prompt', () => {
     };
     return { window, options, listeners };
   }
+
+  it('applies the Dock policy only after the full-screen hide completes', () => {
+    const { window } = hyprlandHarness();
+    const hidden = vi.fn(() => expect(window.visible).toBe(false));
+    window.fullscreen = true;
+    hideAfterLeavingFullScreen(window, hidden);
+    expect(hidden).not.toHaveBeenCalled();
+    window.emit('show');
+    window.leaveFullscreen();
+    expect(hidden).not.toHaveBeenCalled();
+    window.fullscreen = true;
+    hideAfterLeavingFullScreen(window, hidden);
+    window.emit('leave-full-screen');
+    expect(hidden).toHaveBeenCalledOnce();
+  });
 
   it.each(['explicit reopen', 'show', 'focus', 'closed'])(
     'invalidates a pending fullscreen hide on %s',

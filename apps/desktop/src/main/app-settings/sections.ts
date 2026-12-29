@@ -60,6 +60,7 @@ export const appSettingsSections: AppSettingsSection[] = [{
     wallpaperVisibility: numberIn(APPEARANCE_LIMITS.wallpaperVisibility).nullable().optional(),
     wallpaperBlur: numberIn(APPEARANCE_LIMITS.wallpaperBlur).nullable().optional(),
     wallpaperMotion: z.enum(['static', 'dynamic']).optional(),
+    hideDockOnClose: z.boolean().optional(),
     appIcon: z.enum(APP_ICONS).optional(),
   }),
   read: async () => {

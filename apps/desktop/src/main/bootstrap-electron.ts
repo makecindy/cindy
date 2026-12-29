@@ -92,7 +92,7 @@ import { registerSetupMigration, type RegisterSetupMigrationOptions } from './se
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
 import { initMenubarDeviceIconPrefs } from './menubar/deviceIconsIpc.js';
-import { initMenubarService, stopMenubarService } from './menubar/service.js';
+import { isMenubarReachable, initMenubarService, stopMenubarService } from './menubar/service.js';
 import { WindowsQuotaPanel } from './quota-overview/windowsPanel.js';
 import { startDesktopWidgets } from './quota-overview/desktopWidgets.js';
 import { refreshQuotaPanelsControlState } from './quota-overview/panelController.js';
@@ -1500,11 +1500,12 @@ import {
 } from './sessionDragPreviewHtml.js';
 import {
   isGlobalVoiceInputOverlayVisible,
+  isVoiceInputWindow,
   isGlobalVoiceInputOverlaySender,
   releaseActiveGlobalVoiceInputShortcut,
   registerGlobalVoiceInputIpc,
 } from './voice-input/global.js';
-import { ensureMainAppPresence } from './appPresence.js';
+import { ensureMainAppPresence, installDockCloseBehavior, restoreDockAfterClose } from './appPresence.js';
 import {
   mayRegisterWithOs,
   registerDeepLinkProtocol,
@@ -1557,6 +1558,7 @@ import {
   applyCloseOnce,
   applyLinuxMainWindowCloseBehavior,
   cancelPendingWindowHide,
+  hideAfterLeavingFullScreen,
   createCloseBehaviorPromptFallbackController,
   minimizeDesktopWindow,
   requestMainWindowCloseBehavior,
@@ -5590,6 +5592,7 @@ const updatePresentationRecovery = isUpdateRelaunchCandidate
   : null;
 
 let isQuitting = false;
+let didCloseMainWindow: () => void = () => {};
 const authCredentialRecoveryLog = createLogger('auth-credential-recovery');
 
 function readRelaunchActivitySources(): RelaunchBusyActivitySources {
@@ -6643,14 +6646,7 @@ const createWindow = (initialRoute?: '/cc-agent') => {
       event.preventDefault();
       cloudLoginWindowLifecycle.reset();
       resourceUsageWindowController.hideWithOwner();
-      if (mainWindow.isFullScreen()) {
-        mainWindow.once('leave-full-screen', () => {
-          if (!mainWindow.isDestroyed()) mainWindow.hide();
-        });
-        mainWindow.setFullScreen(false);
-      } else {
-        mainWindow.hide();
-      }
+      hideAfterLeavingFullScreen(mainWindow, didCloseMainWindow);
       return;
     }
     event.preventDefault();
@@ -7228,6 +7224,7 @@ const registerIpcHandlers = () => {
     onChange: refreshQuotaPanelsControlState,
   });
   initMenubarService({
+    onUnavailable: () => { if (!isQuitting) restoreDockAfterClose(); },
     openNewTask: () => {
       const win = mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : null;
       if (win) dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
@@ -11837,6 +11834,13 @@ async function initializeReadyDesktop(): Promise<void> {
   applyDockIcon();
 
   await ensureMainAppPresence('app-ready');
+  didCloseMainWindow = installDockCloseBehavior({
+    main: () => mainWindowRef,
+    transient: isVoiceInputWindow,
+    enabled: () => readAppearanceSettings().hideDockOnClose === true,
+    reachable: isMenubarReachable,
+    quitting: () => isQuitting,
+  });
 
   if (!hostClientMode) {
     void desktopClaudeAuthAdapter.ensureSharedGlobalSkills().catch((error: unknown) => {

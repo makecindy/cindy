@@ -5,16 +5,68 @@ import { createLogger } from './logger.js';
 
 const log = createLogger('app-presence');
 
+let hiddenOnClose = false;
+
+export function restoreDockAfterClose(): void {
+  if (!hiddenOnClose) return;
+  hiddenOnClose = false;
+  void ensureMainAppPresence('window-or-menubar-changed');
+}
+
+export function installDockCloseBehavior(options: {
+  enabled(): boolean;
+  reachable(): boolean;
+  transient(window: BrowserWindow): boolean;
+  quitting(): boolean;
+  main(): BrowserWindow | null | undefined;
+}): () => void {
+  if (process.platform !== 'darwin') return () => {};
+  let closedMain: BrowserWindow | null = null;
+  const reconcile = () => {
+    if (!closedMain || options.quitting()) return;
+    if (closedMain.isDestroyed() || closedMain !== options.main() || closedMain.isVisible()
+      || !options.reachable() || !options.enabled()) {
+      closedMain = null;
+      restoreDockAfterClose();
+      return;
+    }
+    const visible = BrowserWindow.getAllWindows().some(win =>
+      !win.isDestroyed() && !options.transient(win) && (win.isVisible() || win.isMinimized()));
+    if (visible) {
+      restoreDockAfterClose();
+    } else if (!hiddenOnClose && app.dock) {
+      app.dock.hide();
+      hiddenOnClose = true;
+    }
+  };
+  const observe = (win: BrowserWindow) => {
+    win.on('show', () => {
+      if (!closedMain || options.transient(win) || options.quitting()) return;
+      if (win === closedMain) closedMain = null;
+      restoreDockAfterClose();
+    });
+    win.on('hide', reconcile);
+    win.on('closed', reconcile);
+  };
+  BrowserWindow.getAllWindows().forEach(observe);
+  app.on('browser-window-created', (_event, win) => observe(win));
+  return () => {
+    closedMain = options.main() ?? null;
+    reconcile();
+  };
+}
+
 export async function ensureMainAppPresence(
   reason: string,
   mainWindow?: BrowserWindow | null,
 ): Promise<void> {
   try {
     if (process.platform === 'darwin') {
-      if (app.dock?.isVisible()) return;
+      if (hiddenOnClose || app.dock?.isVisible()) return;
       app.setActivationPolicy('regular');
       await app.dock?.show();
-      restoreDockIconAfterShow();
+      if (hiddenOnClose) app.dock?.hide();
+      else restoreDockIconAfterShow();
       return;
     }
 

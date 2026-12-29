@@ -2835,6 +2835,11 @@
       },
       "title": "Aspeto",
       "modeLabel": "Modo de aspeto",
+      "hideDockOnClose": {
+        "label": "Ocultar o ícone da Dock ao fechar a janela principal",
+        "hint": "Apenas quando não houver outras janelas visíveis e for possível reabrir a aplicação pela barra de menus.",
+        "saveFailed": "Não foi possível guardar a definição da Dock. Tente novamente."
+      },
       "appIcon": {
         "label": "Ícone da Dock",
         "description": "Escolha o ícone que a app utiliza na Dock",

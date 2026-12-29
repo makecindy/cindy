@@ -2749,6 +2749,11 @@
       },
       "title": "仪容",
       "modeLabel": "显示之式",
+      "hideDockOnClose": {
+        "label": "闭主窗时隐 Dock 图标",
+        "hint": "他窗皆隐且菜单栏可用，方隐之。可由菜单栏复开。",
+        "saveFailed": "Dock 设置未存，请重试。"
+      },
       "appIcon": {
         "label": "Dock 之标",
         "description": "择应用于 Dock 所用之标",

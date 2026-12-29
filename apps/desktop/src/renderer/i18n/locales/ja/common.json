@@ -2749,6 +2749,11 @@
       },
       "title": "外観",
       "modeLabel": "表示モード",
+      "hideDockOnClose": {
+        "label": "メインウインドウを閉じたときにDockアイコンを隠す",
+        "hint": "ほかのウインドウが表示されておらず、メニューバーからアプリを再度開ける場合にのみ隠します。",
+        "saveFailed": "Dockの設定を保存できませんでした。もう一度お試しください。"
+      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",

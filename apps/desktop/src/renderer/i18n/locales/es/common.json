@@ -2835,6 +2835,11 @@
       },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
+      "hideDockOnClose": {
+        "label": "Ocultar el icono del Dock al cerrar la ventana principal",
+        "hint": "Solo si no hay otras ventanas visibles y puedes volver a abrir la app desde la barra de menús.",
+        "saveFailed": "No se pudo guardar el ajuste del Dock. Vuelve a intentarlo."
+      },
       "appIcon": {
         "label": "Icono del Dock",
         "description": "Elige el icono que usa la app en el Dock",

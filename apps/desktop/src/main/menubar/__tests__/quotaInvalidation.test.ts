@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
   openOverviewSession: vi.fn(), openLocalSession: vi.fn(),
+  helperRunning: false,
   openDeviceManagement: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
   pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(), poolBackground: vi.fn(),
   poolListeners: new Set<() => void>(),
@@ -157,6 +158,7 @@ vi.mock('../../usageBroadcaster.js', () => ({
 vi.mock('../settingsStore.js', () => ({ readMenubarSettings: () => ({ ...DEFAULT_MENUBAR_SETTINGS, ...mocks.settings }), writeMenubarSettings: (value: object) => ({ ...DEFAULT_MENUBAR_SETTINGS, ...value }) }));
 vi.mock('../MacMenubarNativeHost.js', () => ({ MacMenubarNativeHost: class {
   constructor(options: { onMessage: (message: MenubarHelperMessage) => void }) { mocks.onHelperMessage = options.onMessage; }
+  get running() { return mocks.helperRunning; }
   resetFailure() {} prepare() {} suspend() {} stop() {} publish(view: unknown) { mocks.publish(view); }
 } }));
 vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { return []; } }, estimateDailyBurn: () => null, largestCreditSample: () => null }));
@@ -192,6 +194,7 @@ beforeEach(() => {
   mocks.auth.mode = 'cloud'; mocks.auth.dataOwnerId = 'owner'; mocks.auth.ownerGeneration = 1;
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
+  mocks.helperRunning = false;
   mocks.openDeviceManagement.mockReset(); mocks.onHelperMessage = null;
   mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolBackground.mockReset(); mocks.poolListeners.clear();
   mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
@@ -1953,4 +1956,23 @@ it('keeps all readable Antigravity share account windows in routing across repub
     expect(snapshot()?.pools).toEqual([ownPool]);
     expect(snapshot()?.subscriptions.some(source => source.id === 'share:share-one')).toBe(false);
   } finally { release(); }
+});
+
+it('requires a running menu bar helper and reports loss or disabling of the entry', () => {
+  const onUnavailable = vi.fn();
+  const service = new MenubarService({ openNewTask() {}, overview, onUnavailable });
+  service.init();
+  service.setEnabled(true);
+  expect(service.reachable).toBe(false);
+  mocks.helperRunning = true;
+  expect(service.reachable).toBe(true);
+  mocks.helperRunning = false;
+  mocks.onHelperMessage?.({ type: 'panel', open: false });
+  expect(service.reachable).toBe(false);
+  expect(onUnavailable).toHaveBeenCalledOnce();
+  mocks.helperRunning = true;
+  service.setEnabled(false);
+  expect(service.reachable).toBe(false);
+  expect(onUnavailable).toHaveBeenCalledTimes(2);
+  service.stop();
 });

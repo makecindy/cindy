@@ -2784,6 +2784,11 @@
       },
       "title": "Tampilan",
       "modeLabel": "Mode tampilan",
+      "hideDockOnClose": {
+        "label": "Sembunyikan ikon Dock saat jendela utama ditutup",
+        "hint": "Hanya jika tidak ada jendela lain yang terlihat dan aplikasi dapat dibuka kembali dari bar menu.",
+        "saveFailed": "Pengaturan Dock gagal disimpan. Coba lagi."
+      },
       "appIcon": {
         "label": "Ikon Dock",
         "description": "Pilih ikon yang dipakai aplikasi di Dock",

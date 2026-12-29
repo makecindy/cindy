@@ -45,6 +45,19 @@ describe('terminal appearance overrides', () => {
     fs.rmSync(fixture.userData, { recursive: true, force: true });
   });
 
+  it('persists Dock hiding only after explicit opt-in', async () => {
+    expect(readAppearanceSettingsState().value.hideDockOnClose).toBe(false);
+    expect(normalizeAppearanceSettings({ hideDockOnClose: 'true' }).hideDockOnClose).toBe(false);
+    await writeAppearanceSettingsPatch({ hideDockOnClose: true });
+    const file = path.join(fixture.userData, 'appearance-settings.json');
+    const reopened = createOverrideSettingsFile({ filePath: () => file,
+      defaults: DEFAULT_APPEARANCE_SETTINGS, normalize: normalizeAppearanceSettings,
+      log: { info() {}, warn() {} }, label: 'dock-restart' });
+    expect(reopened.read().hideDockOnClose).toBe(true);
+    await writeAppearanceSettingsPatch({ hideDockOnClose: false });
+    expect(readAppearanceSettingsState().value.hideDockOnClose).toBe(false);
+  });
+
   it('keeps builtin refresh synchronous and cached reads free of added file I/O', () => {
     const file = path.join(fixture.userData, 'cached.json');
     const store = createOverrideSettingsFile({ filePath: () => file,

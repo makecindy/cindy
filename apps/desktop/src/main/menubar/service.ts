@@ -10,6 +10,7 @@ import type { QuotaOverviewService } from '../quota-overview/service.js';
 import { MacMenubarNativeHost } from './MacMenubarNativeHost.js';
 
 export interface MenubarServiceDeps {
+  onUnavailable?(): void;
   openNewTask(): void;
   overview?: QuotaOverviewService;
 }
@@ -19,7 +20,7 @@ export class MenubarService {
   private readonly panel: QuotaPanelController;
   private started = false;
 
-  constructor(deps: MenubarServiceDeps) {
+  constructor(private readonly deps: MenubarServiceDeps) {
     this.host = new MacMenubarNativeHost({ onMessage: (message) => this.handleHelperMessage(message) });
     this.panel = new QuotaPanelController(
       { publish: (view) => this.host.publish(view), open: () => this.openPanel() },
@@ -31,6 +32,10 @@ export class MenubarService {
         ...(deps.overview ? { overview: deps.overview } : {}),
       },
     );
+  }
+
+  get reachable(): boolean {
+    return this.started && this.host.running && this.panel.settings.enabled;
   }
 
   get state(): MenubarState {
@@ -74,10 +79,12 @@ export class MenubarService {
     this.started = false;
     this.panel.stop();
     this.host.suspend();
+    this.deps.onUnavailable?.();
   }
 
   private handleHelperMessage(message: MenubarHelperMessage): void {
     if (message.type === 'ready' || message.type === 'error') return;
+    if (!this.host.running) this.deps.onUnavailable?.();
     this.panel.handle(message);
   }
 }
@@ -88,6 +95,10 @@ export function initMenubarService(deps: MenubarServiceDeps): void {
   if (service || !isMenubarSupportedPlatform(process.platform, os.release())) return;
   service = new MenubarService(deps);
   service.init();
+}
+
+export function isMenubarReachable(): boolean {
+  return service?.reachable ?? false;
 }
 
 export function getMenubarState(): MenubarState {

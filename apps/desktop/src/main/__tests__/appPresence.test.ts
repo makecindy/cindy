@@ -1,10 +1,13 @@
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { applyDockIcon } from '../app-icon.js';
-import { ensureMainAppPresence } from '../appPresence.js';
+import { ensureMainAppPresence, installDockCloseBehavior, restoreDockAfterClose, scheduleMainAppPresenceRestore } from '../appPresence.js';
 
 const state = vi.hoisted(() => ({
+  windows: vi.fn(),
+  hide: vi.fn(),
   icon: 'cat',
   dark: false,
   visible: false,
@@ -13,10 +16,12 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  BrowserWindow: { getAllWindows: state.windows },
   app: {
+    on: vi.fn(),
     isPackaged: true,
     setActivationPolicy: vi.fn(),
-    dock: { isVisible: () => state.visible, show: state.show, setIcon: state.setIcon },
+    dock: { hide: state.hide, isVisible: () => state.visible, show: state.show, setIcon: state.setIcon },
   },
   nativeTheme: { get shouldUseDarkColors() { return state.dark; } },
 }));
@@ -31,6 +36,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  restoreDockAfterClose();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -72,4 +79,79 @@ it('leaves the packaged default Dock tile to macOS', async () => {
   applyDockIcon();
   expect(state.show).toHaveBeenCalledOnce();
   expect(state.setIcon).not.toHaveBeenCalled();
+});
+
+function dockFixture() {
+  const window = (visible: boolean) => Object.assign(new EventEmitter(), {
+    isVisible: vi.fn(() => visible),
+    isMinimized: vi.fn(() => false),
+    isDestroyed: vi.fn(() => false),
+  });
+  const main = window(false);
+  const secondary = window(false);
+  const voice = window(true);
+  state.windows.mockReturnValue([main, secondary, voice]);
+  const enabled = vi.fn(() => true);
+  const reachable = vi.fn(() => true);
+  const quitting = vi.fn(() => false);
+  const close = installDockCloseBehavior({
+    main: () => main as unknown as Electron.BrowserWindow,
+    enabled, reachable, quitting,
+    transient: win => Object.is(win, voice),
+  });
+  return { main, secondary, voice, enabled, reachable, quitting, close };
+}
+
+it('requires opt-in, a reachable menu bar and a completed main window close', () => {
+  const f = dockFixture();
+  f.enabled.mockReturnValueOnce(false);
+  f.close();
+  f.reachable.mockReturnValueOnce(false);
+  f.close();
+  f.main.isVisible.mockReturnValueOnce(true);
+  f.close();
+  f.quitting.mockReturnValueOnce(true);
+  f.close();
+  expect(state.hide).not.toHaveBeenCalled();
+});
+
+it('waits for secondary windows and restores on reopening without hiding on ordinary minimization', () => {
+  const f = dockFixture();
+  f.secondary.isVisible.mockReturnValue(true);
+  f.close();
+  expect(state.hide).not.toHaveBeenCalled();
+  f.secondary.isVisible.mockReturnValue(false);
+  f.secondary.isMinimized.mockReturnValueOnce(true);
+  f.secondary.emit('hide');
+  expect(state.hide).not.toHaveBeenCalled();
+  f.secondary.emit('closed');
+  expect(state.hide).toHaveBeenCalledOnce();
+  f.main.emit('show');
+  expect(state.show).toHaveBeenCalledOnce();
+  f.main.emit('hide');
+  expect(state.hide).toHaveBeenCalledOnce();
+});
+
+it('keeps the Dock hidden through delayed voice restores and recovers on menu bar loss', async () => {
+  vi.useFakeTimers();
+  const f = dockFixture();
+  f.close();
+  expect(state.hide).toHaveBeenCalledOnce();
+  f.voice.emit('show');
+  scheduleMainAppPresenceRestore('voice');
+  await vi.advanceTimersByTimeAsync(300);
+  expect(state.show).not.toHaveBeenCalled();
+  f.reachable.mockReturnValue(false);
+  restoreDockAfterClose();
+  expect(state.show).toHaveBeenCalledOnce();
+});
+
+it('reasserts hiding when a previous asynchronous Dock show finishes late', async () => {
+  const shown = Promise.withResolvers<void>();
+  state.show.mockReturnValueOnce(shown.promise);
+  const pending = ensureMainAppPresence('prior-show');
+  dockFixture().close();
+  shown.resolve();
+  await pending;
+  expect(state.hide).toHaveBeenCalledTimes(2);
 });

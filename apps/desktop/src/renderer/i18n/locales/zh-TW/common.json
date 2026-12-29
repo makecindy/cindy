@@ -2749,6 +2749,11 @@
       },
       "title": "外觀",
       "modeLabel": "顯示模式",
+      "hideDockOnClose": {
+        "label": "關閉主視窗時隱藏 Dock 圖示",
+        "hint": "僅在沒有其他可見視窗且選單列可用時隱藏。可從選單列重新開啟視窗。",
+        "saveFailed": "無法儲存 Dock 設定，請再試一次。"
+      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",

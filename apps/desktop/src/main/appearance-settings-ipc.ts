@@ -62,6 +62,7 @@ import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
 import { createLogger } from './logger.js';
 import { parseThemeSelection } from '../shared/appearanceDefinition.js';
 import { APPEARANCE_RESET_FIELDS, appearanceResetPatch } from './appearance/definition.js';
+import { restoreDockAfterClose } from './appPresence.js';
 import { applyDockIcon } from './app-icon.js';
 import { pluginAppearanceRevision } from './cindy-brain/pluginAppearanceRevision.js';
 import { LOCAL_THEME_SUFFIX } from '../shared/local-themes.js';
@@ -427,6 +428,7 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
     'desktopVisibility',
     'wallpaperBlur',
     'wallpaperMotion',
+    'hideDockOnClose',
     'appIcon',
     'density',
     'motion',
@@ -529,6 +531,10 @@ function parsePatch(rawPatch: unknown): AppearanceOverrides {
             APPEARANCE_LIMITS.wallpaperBlur,
           );
   }
+  if ('hideDockOnClose' in raw) {
+    if (typeof raw.hideDockOnClose !== 'boolean') throwIpcError('INVALID_PARAMS', 'hideDockOnClose must be boolean');
+    patch.hideDockOnClose = raw.hideDockOnClose;
+  }
   if ('appIcon' in raw) {
     if (!isAppIcon(raw.appIcon)) throwIpcError('INVALID_PARAMS', 'appIcon is not supported');
     patch.appIcon = raw.appIcon;
@@ -573,6 +579,7 @@ export const __testing = { parsePatch, parseCompanionWallpaperPatch };
 export function publishAppearanceFromOwner(settings: AppearanceSettings, check?: () => void): void {
   check?.();
   applyAppearanceToWindows(settings);
+  if (!settings.hideDockOnClose) restoreDockAfterClose();
   applyDockIcon(settings);
   broadcast(settings, check);
 }

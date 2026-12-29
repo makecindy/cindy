@@ -81,6 +81,7 @@ const DISK_PERSISTED_APPEARANCE_KEYS = [
   'desktopVisibility',
   'wallpaperBlur',
   'wallpaperMotion',
+  'hideDockOnClose',
   'appIcon',
   'uiFontResource',
   'codeFontResource',

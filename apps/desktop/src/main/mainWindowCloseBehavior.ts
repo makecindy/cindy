@@ -45,8 +45,18 @@ export function minimizeDesktopWindow(
     options.onTrayError();
     return;
   }
-  if (!window.isFullScreen()) {
+  hideAfterLeavingFullScreen(window);
+}
+
+export function hideAfterLeavingFullScreen(window: MinimizableWindow, onHidden?: () => void): void {
+  cancelPendingWindowHide(window);
+  const finish = () => {
+    if (window.isDestroyed()) return;
     window.hide();
+    onHidden?.();
+  };
+  if (!window.isFullScreen()) {
+    finish();
     return;
   }
   const cancel = (): void => {
@@ -57,7 +67,7 @@ export function minimizeDesktopWindow(
   const hide = (): void => {
     if (pendingHides.get(window) !== cancel) return;
     cancel();
-    if (!window.isDestroyed()) window.hide();
+    finish();
   };
   pendingHides.set(window, cancel);
   window.once('leave-full-screen', hide);

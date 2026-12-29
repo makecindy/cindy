@@ -114,6 +114,25 @@ vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamily
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
 
 describe('AppearanceSection accessibility', () => {
+  it('offers Dock hiding only on macOS and saves an explicit opt-in', async () => {
+    const selector = { name: 'settings.appearance.hideDockOnClose.label' };
+    const setPatch = vi.fn().mockResolvedValue({ hideDockOnClose: true });
+    try {
+      vi.stubGlobal('electronAPI', { platform: 'linux' });
+      const { rerender } = render(<AppearanceSection />);
+      expect(screen.queryByRole('switch', selector)).toBeNull();
+      vi.stubGlobal('electronAPI', { platform: 'darwin', appearanceSettings: { setPatch } });
+      rerender(<AppearanceSection />);
+      const control = screen.getByRole('switch', selector);
+      expect(control.getAttribute('aria-checked')).toBe('false');
+      fireEvent.click(control);
+      expect(setPatch).toHaveBeenCalledWith({ hideDockOnClose: true });
+      await waitFor(() => expect(control.getAttribute('aria-checked')).toBe('true'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('defaults to Worker previews and persists the one-line choice', () => {
     render(<AppearanceSection />);
     const group = within(screen.getByRole('radiogroup', { name: 'settings.appearance.workerReports.title' }));

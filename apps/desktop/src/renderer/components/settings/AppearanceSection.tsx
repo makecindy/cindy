@@ -27,6 +27,7 @@ import {
   DEFAULT_CODE_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_SIZE,
   DEFAULT_UI_FONT_SIZE,
+  getInitialAppearanceSettings,
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
@@ -398,6 +399,43 @@ function FontSizeRow({
   );
 }
 
+function HideDockOnCloseRow() {
+  const { t } = useTranslation();
+  const bridge = window.electronAPI?.appearanceSettings;
+  const [enabled, setEnabled] = useState(() => getInitialAppearanceSettings().hideDockOnClose === true);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => bridge?.onChanged?.(next => setEnabled(next.hideDockOnClose === true)), [bridge]);
+
+  async function save(value: boolean) {
+    if (!bridge || saving) return;
+    setSaving(true);
+    try {
+      const saved = await bridge.setPatch({ hideDockOnClose: value });
+      setEnabled(saved.hideDockOnClose === true);
+    } catch {
+      toast.error(t('settings.appearance.hideDockOnClose.saveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <SettingsRow
+      title={<span id={appearanceSettings.hideDockOnClose.targetId}>{t(appearanceSettings.hideDockOnClose.titleKey)}</span>}
+      hint={t(appearanceSettings.hideDockOnClose.descriptionKey)}
+      trailing={
+        <Switch
+          data-setting-id={appearanceSettings.hideDockOnClose.id}
+          aria-label={t(appearanceSettings.hideDockOnClose.titleKey)}
+          checked={enabled}
+          disabled={!bridge || saving}
+          onCheckedChange={save}
+        />
+      }
+    />
+  );
+}
+
 export function AppearanceSection() {
   const liveView = useLiveView();
   const navigate = useNavigate();
@@ -697,6 +735,8 @@ export function AppearanceSection() {
                 trailing={<DockIconPicker />}
               />
             ) : null}
+
+            {window.electronAPI?.platform === 'darwin' ? <HideDockOnCloseRow /> : null}
 
             <SettingsRow
               wrap
