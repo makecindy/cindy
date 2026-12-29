@@ -10,6 +10,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
 import * as thumbnails from '../../device-link/chatThumbnail';
+import { readIccCicp, readPngHdrChunks } from '../../hdrAvatarToSdr';
 import * as store from '../blobStore.desktop';
 import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
 import { createComposerPreviewRenderer } from '../composerPreviewClient';
@@ -38,6 +39,10 @@ async function fixture(width = 1920, height = width / 2) {
   }).png().toBuffer();
   const { url, hash } = await store.writeBlob({ buffer, mimeType: 'image/png' });
   return { buffer, url, hash, preview: composerImagePreviewUrl(url) };
+}
+
+function hdrFixture(name: string) {
+  return fs.readFileSync(new URL(`../../__tests__/fixtures/hdr-avatar/${name}`, import.meta.url));
 }
 
 it('serves a bounded transparent composer preview and keeps the original bytes and identity', async () => {
@@ -85,6 +90,36 @@ it.each([16, 18])('serves original PNG bytes for a cICP-only HDR transfer %i', a
 });
 
 it.each([
+  ['pq-bt2100.png', 'png', 'image/png', 16],
+  ['hlg-bt2100.png', 'png', 'image/png', 18],
+  ['pq-bt2100.jpg', 'jpeg', 'image/jpeg', 16],
+  ['pq-bt2100.png', 'webp', 'image/webp', 16],
+] as const)('serves %s encoded as %s with only an HDR ICC signal without resizing', async (name, format, mimeType, transfer) => {
+  const hdr = await sharp(hdrFixture(name)).resize(1600).keepIccProfile().toFormat(format).toBuffer();
+  const metadata = await sharp(hdr).metadata();
+  expect(metadata.width).toBe(1600);
+  expect(readIccCicp(metadata.icc)?.transfer).toBe(transfer);
+  if (format === 'png') expect(readPngHdrChunks(hdr).cicp).toBeNull();
+
+  const { url } = await store.writeBlob({ buffer: hdr, mimeType });
+  const response = await handler(new Request(composerImagePreviewUrl(url)));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Content-Type')).toBe(mimeType);
+  expect(Buffer.from(await response.arrayBuffer()).equals(hdr)).toBe(true);
+});
+
+it('still resizes an SDR PNG with a Display P3 ICC profile', async () => {
+  const buffer = await sharp(hdrFixture('sdr-display-p3.png')).resize(1600).keepIccProfile().png().toBuffer();
+  expect((await sharp(buffer).metadata()).icc).toBeDefined();
+  const { url } = await store.writeBlob({ buffer, mimeType: 'image/png' });
+  const response = await handler(new Request(composerImagePreviewUrl(url)));
+  expect(response.headers.get('Content-Type')).toBe('image/webp');
+  expect(await sharp(Buffer.from(await response.arrayBuffer())).metadata()).toMatchObject({
+    width: 1024, height: 512,
+  });
+});
+
+it.each([
   [2000, 500, 176],
   [2400, 400, 132],
   [1080, 8000, 176],
@@ -121,7 +156,7 @@ it('leaves small images alone and keeps images viewable when resizing fails', as
   }
 });
 
-it('transfers full buffers to the bundled worker and routes concurrent results to the right request', async () => {
+function bundledPreviewRenderer() {
   const entry = path.join(h.dir, 'composerPreviewWorker.js');
   const paths = createRequire(import.meta.url).resolve.paths('sharp');
   buildSync({
@@ -129,7 +164,11 @@ it('transfers full buffers to the bundled worker and routes concurrent results t
     outfile: entry, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent',
     external: ['sharp'], banner: { js: `module.paths.unshift(...${JSON.stringify(paths)})` },
   });
-  const render = createComposerPreviewRenderer(entry);
+  return createComposerPreviewRenderer(entry);
+}
+
+it('transfers full buffers to the bundled worker and routes concurrent results to the right request', async () => {
+  const render = bundledPreviewRenderer();
   const { buffer } = await fixture();
   const inputs = [Uint8Array.from(buffer), Uint8Array.from(buffer)];
   const results = inputs.map((bytes, index) =>
@@ -138,6 +177,24 @@ it('transfers full buffers to the bundled worker and routes concurrent results t
   const [first, second] = await Promise.all(results);
   expect(await sharp(first!).metadata()).toMatchObject({ width: 448, height: 224, hasAlpha: true });
   expect(await sharp(second!).metadata()).toMatchObject({ width: 128, height: 64, hasAlpha: true });
+});
+
+it('serves original JPEG bytes when the preview worker detects an ISO gain map', async () => {
+  // Sharp exposes this experimental method at runtime.
+  const image = sharp(hdrFixture('iso-gainmap.jpg')) as sharp.Sharp & { withGainMap(): sharp.Sharp };
+  const hdr = await image.withGainMap().resize(1600).jpeg().toBuffer();
+  const metadata = await sharp(hdr).metadata();
+  expect(metadata.width).toBe(1600);
+  expect(metadata.gainMap).toBeDefined();
+  expect(readIccCicp(metadata.icc)).toBeNull();
+
+  registerCindyMediaProtocolHandler(bundledPreviewRenderer());
+  const handle = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  const { url } = await store.writeBlob({ buffer: hdr, mimeType: 'image/jpeg' });
+  const response = await handle(new Request(composerImagePreviewUrl(url)));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Content-Type')).toBe('image/jpeg');
+  expect(Buffer.from(await response.arrayBuffer()).equals(hdr)).toBe(true);
 });
 
 it('reopens the original if a worker exits after taking ownership of the input', async () => {

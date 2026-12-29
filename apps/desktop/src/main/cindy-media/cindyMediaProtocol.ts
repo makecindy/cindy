@@ -54,7 +54,7 @@ async function readComposerPreview(
   const losesHint = ratio < 1 / LONG_IMAGE_RATIO && previewRatio >= 1 / LONG_IMAGE_RATIO;
   const maxEdge = losesCrop || losesHint ? target.longEdge + 1 : target.longEdge;
   try {
-    const preview = await render(buffer, { maxEdge, mimeType });
+    const preview = await render(buffer, { maxEdge, mimeType, skipHdr: true });
     if (stale()) return null;
     if (preview) {
       cache.set(cacheKey, preview);
