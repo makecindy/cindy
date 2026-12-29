@@ -218,6 +218,49 @@ export async function initCustomLibraryTree(req: {
   return { ok: false, code: 'UNSUPPORTED' };
 }
 
+export async function initializeMigratedLibraryLayout(
+  parent: string,
+  ghostId: string,
+  now = Date.now(),
+  assertCurrent: () => void = () => {},
+): Promise<void> {
+  assertCurrent();
+  const realParent = await fs.promises.realpath(parent);
+  let openFlags = fs.constants.O_RDONLY;
+  if (fs.constants.O_DIRECTORY) openFlags |= fs.constants.O_DIRECTORY;
+  if (fs.constants.O_NOFOLLOW) openFlags |= fs.constants.O_NOFOLLOW;
+  const parentHandle = await fs.promises.open(realParent, openFlags);
+  try {
+    const held = await parentHandle.stat({ bigint: true });
+    if (!held.isDirectory()) {
+      throw new Error('Migrated library parent is not a directory');
+    }
+    assertCurrent();
+    const metaJson = JSON.stringify({
+      version: 1,
+      ghostId,
+      createdAt: Math.trunc(now),
+    });
+    const tree = await initCustomLibraryTree({
+      parentFd: parentHandle.fd,
+      ghostId,
+      metaJson,
+    });
+    if (!tree.ok) {
+      throw new Error(`Failed to initialize migrated library layout: ${tree.code}`);
+    }
+    if (!tree.createdMeta) {
+      throw new Error('Unexpected migration metadata');
+    }
+    assertCurrent();
+  } finally {
+    try {
+      await parentHandle.close();
+    } catch {
+    }
+  }
+}
+
 const DARWIN_OPEN_EXISTING_SCRIPT = String.raw`
 use strict;
 use warnings;

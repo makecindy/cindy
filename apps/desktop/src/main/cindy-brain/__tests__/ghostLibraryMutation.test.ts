@@ -7,9 +7,9 @@ import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixtur
 import { GhostManager } from '../GhostManager.js';
 import { GhostMutationCoordinator } from '../ghostMutationCoordinator.js';
 import { LibraryBindingStore, assertLibraryMetaOwner } from '../libraryBinding.js';
-import { relocateOrAdoptLibraryMeta } from '../libraryLegacyReattach.js';
+import { initializeMigratedLibraryLayout } from '../libraryDirFd.js';
 import { migrateGhostLibrary } from '../libraryMigrate.js';
-import { DEFAULT_LIBRARY_LIMITS, readLibraryOverviewCold } from '../libraryVault.js';
+import { DEFAULT_LIBRARY_LIMITS, LibraryVault, readLibraryOverviewCold } from '../libraryVault.js';
 import { requireCurrentPluginInteraction } from '../pluginInteractionCommandsCore.js';
 import { captureLibraryRelocationReceipt, finishLibraryRelocation } from '../pluginLibraryCommandsCore.js';
 import { ghostInstallApprovalToken, type GhostLibraryOverview, type InstalledGhost } from '../../../shared/ghost.js';
@@ -72,7 +72,7 @@ function harness() {
     ghostMutationCoordinator: new GhostMutationCoordinator(),
     getGhostLibrarySlot: () => slot, assertTrustedAppRendererEvent: () => {}, isGhostInstanceId: () => true,
     getGhostLibraryBindingStore: () => binding, ownerScopedUserDataPath: userPath,
-    assertLibraryMetaOwner, relocateOrAdoptLibraryMeta, migrateGhostLibrary, captureLibraryRelocationReceipt, finishLibraryRelocation,
+    assertLibraryMetaOwner, initializeMigratedLibraryLayout, migrateGhostLibrary, captureLibraryRelocationReceipt, finishLibraryRelocation,
     DEFAULT_LIBRARY_LIMITS, readLibraryOverviewCold, librarySlotSingleton: null,
     finishPendingLegacyLibraryReattach: () => undefined,
     findLegacyLibraryUsage: async () => ({ legacyLibrary: null, legacyLibraryInUse: false }),
@@ -217,7 +217,28 @@ describe('Host Library mutation isolation', () => {
       orphaned: false,
     });
     await expect(assertLibraryMetaOwner(customRoot, 'helper')).resolves.toBeUndefined();
-    expect(await fixture.binding.getBinding('helper')).toMatchObject({ root: fixture.candidate, libraryReady: true });
+    expect(fs.statSync(path.join(customRoot, '.cindy-library', 'tmp')).isDirectory()).toBe(true);
+    expect(fs.statSync(path.join(customRoot, '.cindy-library', 'backups')).isDirectory()).toBe(true);
+    const resolution = await fixture.binding.resolveLibraryRoot('helper');
+    expect(resolution).toMatchObject({ kind: 'custom', record: { root: fixture.candidate, libraryReady: true } });
+    if (resolution.kind !== 'custom' || resolution.root === null) throw new Error('expected custom root');
+    const customVault = new LibraryVault({
+      rootDir: () => resolution.root,
+      ghostId: 'helper',
+      locationKind: resolution.kind,
+      customParentGrant: {
+        realPathAtGrant: resolution.record.realPathAtGrant,
+        identity: resolution.record.identity,
+      },
+      allowCustomInit: resolution.record.libraryReady === false,
+    });
+    await expect(customVault.open()).resolves.toMatchObject({
+      ok: true,
+      state: 'ready',
+      reason: null,
+      fileCount: 1,
+      usedBytes: Buffer.byteLength('original data'),
+    });
     await expect(fixture.revert(undefined, 'helper')).resolves.toEqual({ ok: true });
     await expect(fixture.overview(undefined, 'helper')).resolves.toMatchObject({
       state: 'ready',
@@ -229,6 +250,18 @@ describe('Host Library mutation isolation', () => {
     const defaultRoot = fixture.userPath('libraries', 'helper');
     await expect(assertLibraryMetaOwner(defaultRoot, 'helper')).resolves.toBeUndefined();
     expect(fs.readFileSync(path.join(defaultRoot, 'data.sqlite'), 'utf8')).toBe('original data');
+    const defaultVault = new LibraryVault({
+      rootDir: () => defaultRoot,
+      ghostId: 'helper',
+      locationKind: 'default',
+    });
+    await expect(defaultVault.open()).resolves.toMatchObject({
+      ok: true,
+      state: 'ready',
+      reason: null,
+      fileCount: 1,
+      usedBytes: Buffer.byteLength('original data'),
+    });
   });
 
   it('rejects relocating or reverting when library ownership metadata does not match', async () => {

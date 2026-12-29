@@ -956,6 +956,7 @@ import {
   withPluginHeldForLibrarySwap,
   type LegacyLibraryReattachDeps,
 } from './libraryLegacyReattach.js';
+import { initializeMigratedLibraryLayout } from './libraryDirFd.js';
 import { migrateGhostLibrary } from './libraryMigrate.js';
 import { setGhostLibraryFileResolver } from './runtime/electronSandboxAdapter.js';
 import {
@@ -7689,11 +7690,7 @@ async function relocateGhostLibraryToLocked(
       applyBinding: async (c) => {
         const toRoot = path.join(c, id);
         if (path.resolve(toRoot) !== path.resolve(fromRoot)) {
-          await relocateOrAdoptLibraryMeta(
-            toRoot, id, id,
-            async () => { throw new Error('Unexpected migration metadata'); },
-            Date.now(), requireCurrentPluginInteraction,
-          );
+          await initializeMigratedLibraryLayout(c, id, Date.now(), requireCurrentPluginInteraction);
         }
         const set = await getGhostLibraryBindingStore().setBinding(id, c, undefined, {
           allowInsideManagedRoot: opts?.allowInsideManagedRoot,
