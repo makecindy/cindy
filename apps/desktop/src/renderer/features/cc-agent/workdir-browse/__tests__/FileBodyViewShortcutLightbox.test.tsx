@@ -390,8 +390,9 @@ describe('markdown table pending edits in FileBodyView', () => {
     { name: 'caret after a newly escaped pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
     { name: 'selection endpoints across two escaped pipes', typed: 'a|b|c', escaped: 'a\\|b\\|c', rebuilt: 'a|b|c', from: 2, to: 5, expectedFrom: 2, expectedTo: 5 },
     { name: 'selection after trimmed leading whitespace', typed: ' a|b', escaped: ' a\\|b', rebuilt: 'a|b', from: 1, to: 4, expectedFrom: 0, expectedTo: 3 },
-    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
-    { name: 'caret after an already escaped pipe', typed: 'a\\|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 3, to: 3, expectedFrom: 2, expectedTo: 2 },
+    { name: 'caret after a pipe following two backslashes', typed: 'a\\\\|b', escaped: 'a\\\\\\\\\\|b', rebuilt: 'a\\\\|b', from: 5, to: 5, expectedFrom: 5, expectedTo: 5 },
+    { name: 'caret after a literal backslash and pipe', typed: 'a\\|b', escaped: 'a\\\\\\|b', rebuilt: 'a\\|b', from: 3, to: 3, expectedFrom: 3, expectedTo: 3 },
+    { name: 'selection inside three literal backslashes', typed: 'a\\\\\\|b', escaped: 'a' + '\\'.repeat(7) + '|b', rebuilt: 'a\\\\\\|b', from: 2, to: 3, expectedFrom: 2, expectedTo: 3 },
     { name: 'caret immediately before a pipe', typed: 'a|b', escaped: 'a\\|b', rebuilt: 'a|b', from: 1, to: 1, expectedFrom: 1, expectedTo: 1 },
   ])('maps the saved cell selection for $name', async ({ typed, escaped, rebuilt, from, to, expectedFrom, expectedTo }) => {
     await i18n.changeLanguage('en');
@@ -505,7 +506,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
     act(() => {
       cell.focus();
-      cell.textContent = 'a\\|b';
+      cell.textContent = ' a|b';
       window.getSelection()!.collapse(cell.firstChild, 4);
       cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
@@ -551,7 +552,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     const cell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
     act(() => {
       cell.focus();
-      cell.textContent = 'a\\|b';
+      cell.textContent = ' a|b';
       cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
     expect(handleRef.current?.isDirty()).toBe(true);
@@ -581,7 +582,7 @@ describe('markdown table pending edits in FileBodyView', () => {
     const cell = cells()[0];
     act(() => {
       cell.focus();
-      cell.textContent = 'a\\|b';
+      cell.textContent = ' a|b';
       window.getSelection()!.collapse(cell.firstChild, 4);
       cell.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });

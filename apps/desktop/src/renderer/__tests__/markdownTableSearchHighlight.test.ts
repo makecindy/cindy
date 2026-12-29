@@ -245,8 +245,8 @@ describe('search only matches text the user can see', () => {
     expect(view.dom.querySelector('th')?.textContent).toBe('left|right');
     expect(cells[0].querySelector('strong')?.textContent).toBe('X|Y');
     expect(cells[0].querySelector('code')?.textContent).toBe('one|two');
-    expect(cells[1].textContent).toBe('path\\\\|end');
-    expect(visibleMatches('\\', doc)).toHaveLength(2);
+    expect(cells[1].textContent).toBe('path\\|end');
+    expect(visibleMatches('\\', doc)).toHaveLength(1);
     dispatchRanges(view, visibleMatches('|', doc));
     expect(marks()).toEqual(['|', '|', '|', '|']);
     dispatchRanges(view, visibleMatches('two', doc));
