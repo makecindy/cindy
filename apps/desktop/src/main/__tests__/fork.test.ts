@@ -384,14 +384,14 @@ describe('side chat IPC after rebuilding task history', () => {
     }
   }
 
-  async function deleteSecondReply(db: ReturnType<typeof drizzle>) {
+  async function deleteParentMessage(db: ReturnType<typeof drizzle>, clientId: string, replyContent = 'deleted reply') {
     const { performMessageDeletion } = await import('../maker-ipc/messageDeleteHandler.js');
     const { getMessageDeletionTarget, commitMessageDeletion } =
       await vi.importActual<typeof import('../localDb/ipc/messages.js')>('../localDb/ipc/messages.js');
     db.update(sessions).set({ agentKind: 'acp', providerId: PLUGIN_PROVIDER, sdkSessionId: null,
       activeTurnStartedAt: 200, lastTurnEndedAt: 220 }).where(eq(sessions.id, sessionId)).run();
     db.insert(messages).values({
-      id: 'a2', clientId: 'a2', sessionId, role: 'assistant', content: '"deleted reply"', createdAt: 210,
+      id: 'a2', clientId: 'a2', sessionId, role: 'assistant', content: JSON.stringify(replyContent), createdAt: 210,
     }).run();
     vi.setSystemTime(250);
     await expect(performMessageDeletion({
@@ -407,7 +407,7 @@ describe('side chat IPC after rebuilding task history', () => {
       onCommitted: () => {},
       withCloseSuppressed: (_id, run) => run(),
       log: { info: () => {} },
-    }, { sessionId, clientId: 'a2' })).resolves.toMatchObject({ clientIds: ['a2'] });
+    }, { sessionId, clientId })).resolves.toMatchObject({ clientIds: [clientId] });
   }
 
   async function rewindSecondQuestion(editing: boolean) {
@@ -423,14 +423,32 @@ describe('side chat IPC after rebuilding task history', () => {
 
   it('opens a follow-up from the first ACP reply after deleting the second reply', async () => {
     await withForkReceiptDb(async db => {
-      await deleteSecondReply(db);
+      await deleteParentMessage(db, 'a2');
       await expectFollowUpHistory(db, sessionId, ['question', 'answer'], ['excluded turn', 'deleted reply']);
+    }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
+  });
+
+  it('forks the earlier ACP reply without the retained answer after deleting the second question', async () => {
+    await withForkReceiptDb(async db => {
+      await deleteParentMessage(db, 'next', 'later reply');
+      const child = await forkSessionAtMessage(sessionId, 'a');
+      expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
+      const rows = db.select().from(messages).where(eq(messages.sessionId, child.id))
+        .orderBy(messages.createdAt, sql`rowid`).all();
+      expect(rows.map(row => row.role)).toEqual(['user', 'assistant', 'context_rebuild', 'assistant']);
+      expect(rows.slice(0, 2).map(row => JSON.parse(row.content))).toEqual(['question', 'answer']);
+      expect(JSON.parse(rows[2].content)).toMatchObject({ reason: 'native-session-recovery', consumed: false });
+      const handoff = await findPendingAgentHandoff(child.id);
+      expect(handoff).toContain('question');
+      expect(handoff).toContain('answer');
+      expect(handoff).not.toContain('excluded turn');
+      expect(handoff).not.toContain('later reply');
     }, schema.embeddingJobs, schema.mcpAppViewStates, schema.mediaRefs);
   });
 
   it('forks the earlier ACP reply after deletion and rewind with a fresh history handoff', async () => {
     await withForkReceiptDb(async db => {
-      await deleteSecondReply(db);
+      await deleteParentMessage(db, 'a2');
       await rewindSecondQuestion(false);
       const child = await forkSessionAtMessage(sessionId, 'a');
       expect(child).toMatchObject({ parentSessionId: sessionId, sdkSessionId: null });
@@ -445,7 +463,7 @@ describe('side chat IPC after rebuilding task history', () => {
 
   it.each([null, 300])('rejects a historical fork across a device move (rewindAt=%s)', async rewindAt => {
     await withForkReceiptDb(async db => {
-      await deleteSecondReply(db);
+      await deleteParentMessage(db, 'a2');
       db.update(sessions).set({ agentDeviceId: 'device-b' }).where(eq(sessions.id, sessionId)).run();
       db.insert(messages).values({
         id: 'device-move', clientId: 'device-move', sessionId, role: 'agent_switch', createdAt: 260, rewindAt,
@@ -466,7 +484,7 @@ describe('side chat IPC after rebuilding task history', () => {
     'opens a follow-up from completed ACP history after deleting a reply ($stage)',
     async ({ resent, turnEnded, hasReply }) => {
       await withForkReceiptDb(async db => {
-        await deleteSecondReply(db);
+        await deleteParentMessage(db, 'a2');
         await rewindSecondQuestion(resent);
         if (resent) {
           db.update(sessions).set({
@@ -1636,8 +1654,10 @@ describe('forkSessionAtMessage', () => {
     const sqlite = new Database(':memory:');
     try {
       sqlite.exec(`CREATE TABLE messages (id TEXT, client_id TEXT, session_id TEXT,
-        role TEXT, created_at INTEGER, rewind_at INTEGER)`);
-      const insert = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL)');
+        role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT)`);
+      const insert = sqlite.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL)',
+      );
       for (const [id, role, at] of [
         ['old-question', 'user', 2000], ['reply', 'assistant', 2500],
         ['busy-question', 'user', questionAt], ['partial', 'assistant', 3100],

@@ -1347,18 +1347,34 @@ async function forkSessionAtMessage(
   if (target.role === 'user') {
     copyBoundary = { createdAt: target.createdAt, rowid: target.rowid };
   } else {
+    const nextTurnBoundary = or(
+      and(eq(messages.role, 'user'), isNull(messages.rewindAt)),
+      sql`(${messages.role} = 'message_tombstone' AND CASE WHEN json_valid(${messages.agentMeta}) THEN (
+        json_extract(${messages.agentMeta}, '$.deleteEvidence') = 1
+        AND json_extract(${messages.agentMeta}, '$.messageId') = ${messages.id}
+        AND json_extract(${messages.agentMeta}, '$.head') = 1
+        AND json_extract(${messages.agentMeta}, '$.round') = ${messages.id}
+        AND (
+          json_type(${messages.agentMeta}, '$.tool') = 'null'
+          OR (
+            typeof(json_extract(${messages.agentMeta}, '$.tool')) = 'text'
+            AND length(json_extract(${messages.agentMeta}, '$.tool')) = 64
+            AND json_extract(${messages.agentMeta}, '$.tool') NOT GLOB '*[^0-9a-f]*'
+          )
+        )
+      ) END = 1)`,
+    );
     const [nextUser] = await db
       .select({ createdAt: messages.createdAt, rowid: messageRowid })
       .from(messages)
       .where(
         and(
           eq(messages.sessionId, sourceSessionId),
-          eq(messages.role, 'user'),
           or(
             gt(messages.createdAt, target.createdAt),
             and(eq(messages.createdAt, target.createdAt), gt(messageRowid, target.rowid)),
           ),
-          isNull(messages.rewindAt),
+          nextTurnBoundary,
         ),
       )
       .orderBy(asc(messages.createdAt), asc(messageRowid))
