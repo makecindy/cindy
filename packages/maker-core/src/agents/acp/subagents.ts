@@ -140,6 +140,19 @@ export class AcpSubagents {
       };
       this.children.set(id, child);
     }
+    const state = asRecord(update.state);
+    const resumed =
+      !replay &&
+      !first &&
+      child.status !== 'running' &&
+      (state.state === 'running' || state.state === 'requires_action');
+    if (resumed) {
+      this.flush(child);
+      child.messages.clear();
+      child.dirty.clear();
+      child.segment = undefined;
+      child.summary = '';
+    }
     const previousTitle = child.title;
     const previousDescription = child.description;
     if ('title' in update) child.title = asNonEmptyString(update.title);
@@ -182,27 +195,14 @@ export class AcpSubagents {
           },
         },
       ]);
-    const state = asRecord(update.state);
     if ('state' in update) {
-      if ((state.state === 'running' || state.state === 'requires_action') && child.status !== 'running') {
-        child.messages.clear();
-        child.dirty.clear();
-        child.segment = undefined;
-        child.summary = undefined;
-      }
       child.confirmedRunning = state.state === 'running' || state.state === 'requires_action';
       if (state.state === 'requires_action') child.reportedActivity = 'requires_action';
       else if (state.state === 'idle' && !state.stopReason) child.reportedActivity = 'idle';
       else if (state.state === 'idle' || state.state === 'running') child.reportedActivity = 'observed';
       else child.reportedActivity = 'unknown';
     }
-    const resumed = !first && child.status !== 'running' &&
-      (state.state === 'running' || state.state === 'requires_action');
     if (resumed) {
-      this.flush(child);
-      child.messages.clear();
-      child.segment = undefined;
-      child.summary = '';
       this.emit([{ type: 'tool_result_full', data: { toolUseId: child.taskId, fullText: '', isError: false } }]);
     }
     if (state.state === 'idle') {
@@ -270,8 +270,11 @@ export class AcpSubagents {
       child.messages.set(key, current);
       child.dirty.add(key);
       if (!child.timer) {
-        child.timer = setTimeout(() => this.flush(child), 350);
-        child.timer.unref?.();
+        const timer = setTimeout(() => {
+          if (child.timer === timer) this.flush(child);
+        }, 350);
+        child.timer = timer;
+        timer.unref?.();
       }
       return true;
     }

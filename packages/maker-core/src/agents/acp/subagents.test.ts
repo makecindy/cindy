@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildAgentTaskCardModel, normalizeAgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { AgentEvent } from '../../types/events.js';
 import { AcpSubagents } from './subagents.js';
@@ -27,6 +27,11 @@ const idle = {
 };
 
 describe('AcpSubagents', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
   it('does not reuse a previous run reply when a subagent reruns without new text', () => {
     const { events, subagents } = create();
     subagents.announce('root', 'root', running);
@@ -112,5 +117,275 @@ describe('AcpSubagents', () => {
       toolName: toolUses[1]!.toolName,
       toolInput: toolUses[1]!.input,
     }).title).toBe('Counter');
+  });
+
+  it.each(['running', 'requires_action'] as const)(
+    'flushes a debounced tail segment under the previous run before clearing on %s resume',
+    (resumeState) => {
+      vi.useFakeTimers();
+      const { events, subagents } = create();
+      subagents.announce('root', 'root', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'child-1',
+        title: 'Round One',
+        description: 'First pass',
+        state: { state: 'running' },
+      });
+      subagents.handle('root', 'child-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '第一轮主文' },
+      });
+      subagents.announce('root', 'root', idle);
+      subagents.handle('root', 'child-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '第一轮尾段' },
+      });
+
+      const beforeResume = events.length;
+      subagents.announce('root', 'root', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'child-1',
+        title: 'Round Two',
+        description: 'Second pass',
+        state: { state: resumeState },
+      });
+
+      const resumeEvents = events.slice(beforeResume);
+      const tailIndex = resumeEvents.findIndex(
+        (event) =>
+          event.type === 'agent_task_update' &&
+          Array.isArray((event.data as { subagentTranscript?: unknown[] }).subagentTranscript),
+      );
+      const clearIndex = resumeEvents.findIndex(
+        (event) => event.type === 'tool_result_full' && (event.data as { fullText: string }).fullText === '',
+      );
+      const spawnIndex = resumeEvents.findIndex(
+        (event) =>
+          event.type === 'agent_task_update' &&
+          (event.data as { subagentObservation?: { kind?: string } }).subagentObservation?.kind === 'spawn',
+      );
+      expect(tailIndex).toBe(0);
+      expect(clearIndex).toBeGreaterThan(tailIndex);
+      expect(spawnIndex).toBeGreaterThan(clearIndex);
+
+      const tailData = resumeEvents[tailIndex]!.data as {
+        status: string;
+        reportedActivity: string;
+        title?: string;
+        description?: string;
+        summary?: string;
+        subagentObservation: { kind: string };
+        subagentTranscript: Array<{ content: string }>;
+      };
+      expect(tailData.status).toBe('completed');
+      expect(tailData.reportedActivity).toBe('observed');
+      expect(tailData.title).toBe('Round One');
+      expect(tailData.description).toBe('First pass');
+      expect(tailData.summary).toBe('第一轮主文');
+      expect(tailData.subagentObservation.kind).toBe('terminal');
+      expect(tailData.subagentTranscript.map((entry) => entry.content)).toEqual(['第一轮尾段']);
+
+      const spawnData = resumeEvents[spawnIndex]!.data as {
+        status: string;
+        reportedActivity: string;
+        title?: string;
+        description?: string;
+        summary?: string;
+        subagentTranscript?: unknown[];
+      };
+      expect(spawnData.status).toBe('running');
+      expect(spawnData.reportedActivity).toBe(resumeState === 'requires_action' ? 'requires_action' : 'observed');
+      expect(spawnData.title).toBe('Round Two');
+      expect(spawnData.description).toBe('Second pass');
+      expect(spawnData.summary).toBe('');
+      expect(spawnData.subagentTranscript).toBeUndefined();
+
+      vi.advanceTimersByTime(500);
+      const tailOccurrences = events.filter(
+        (event) =>
+          event.type === 'agent_task_update' &&
+          ((event.data as { subagentTranscript?: Array<{ content: string }> }).subagentTranscript ?? []).some(
+            (entry) => entry.content === '第一轮尾段',
+          ),
+      );
+      expect(tailOccurrences).toHaveLength(1);
+    },
+  );
+
+  it('keeps debounced messages and avoids duplicate flushes or clears on repeated running and requires_action switches', () => {
+    vi.useFakeTimers();
+    const { events, subagents } = create();
+    subagents.announce('root', 'root', running);
+    expect(events.filter((event) => event.type === 'tool_use')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'tool_result_full')).toHaveLength(0);
+
+    subagents.handle('root', 'child-1', {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '进行中段落' },
+    });
+
+    const beforeSwitch = events.length;
+    subagents.announce('root', 'root', running);
+    subagents.announce('root', 'root', {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-1',
+      state: { state: 'requires_action' },
+    });
+    subagents.announce('root', 'root', running);
+
+    const switchEvents = events.slice(beforeSwitch);
+    expect(switchEvents.filter((event) => event.type === 'tool_result_full')).toHaveLength(0);
+    expect(
+      switchEvents.filter(
+        (event) =>
+          event.type === 'agent_task_update' &&
+          Array.isArray((event.data as { subagentTranscript?: unknown[] }).subagentTranscript),
+      ),
+    ).toHaveLength(0);
+    const spawnActivities = switchEvents
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => (event.data as { reportedActivity: string; subagentObservation: { kind: string } }));
+    expect(spawnActivities).toEqual([
+      expect.objectContaining({ reportedActivity: 'observed', subagentObservation: expect.objectContaining({ kind: 'spawn' }) }),
+      expect.objectContaining({ reportedActivity: 'requires_action', subagentObservation: expect.objectContaining({ kind: 'spawn' }) }),
+      expect.objectContaining({ reportedActivity: 'observed', subagentObservation: expect.objectContaining({ kind: 'spawn' }) }),
+    ]);
+
+    subagents.handle('root', 'child-1', {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '继续补充' },
+    });
+    vi.advanceTimersByTime(350);
+    const transcriptEvents = events.filter(
+      (event) =>
+        event.type === 'agent_task_update' &&
+        Array.isArray((event.data as { subagentTranscript?: unknown[] }).subagentTranscript),
+    );
+    expect(transcriptEvents).toHaveLength(1);
+    expect(
+      (transcriptEvents[0]!.data as { subagentTranscript: Array<{ content: string }> }).subagentTranscript.map(
+        (entry) => entry.content,
+      ),
+    ).toEqual(['进行中段落继续补充']);
+
+    subagents.announce('root', 'root', idle);
+    expect(summaries(events).at(-1)).toBe('进行中段落继续补充');
+  });
+
+  it.each([
+    ['completed', 'end_turn'],
+    ['failed', 'error'],
+    ['stopped', 'cancelled'],
+  ] as const)(
+    'isolates resumed round from %s run and ignores a stale debounce callback',
+    (expectedStatus, stopReason) => {
+      const scheduled: Array<{ fn: () => void; cleared: boolean; token: ReturnType<typeof setTimeout> }> = [];
+      let nextToken = 1;
+      vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void) => {
+        const entry = { fn, cleared: false, token: nextToken++ as unknown as ReturnType<typeof setTimeout> };
+        scheduled.push(entry);
+        return entry.token;
+      }) as typeof setTimeout);
+      vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((token?: ReturnType<typeof setTimeout>) => {
+        const found = scheduled.find((item) => item.token === token);
+        if (found) found.cleared = true;
+      }) as typeof clearTimeout);
+
+      const { events, subagents } = create();
+      subagents.announce('root', 'root', running);
+      subagents.handle('root', 'child-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `旧轮正文-${expectedStatus}` },
+      });
+      subagents.announce('root', 'root', {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'child-1',
+        state: { state: 'idle', stopReason },
+      });
+      subagents.handle('root', 'child-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `旧轮尾段-${expectedStatus}` },
+      });
+      const staleTimer = scheduled.at(-1)!;
+      expect(staleTimer.cleared).toBe(false);
+
+      subagents.announce('root', 'root', running);
+      expect(staleTimer.cleared).toBe(true);
+
+      subagents.handle('root', 'child-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `新轮正文-${expectedStatus}` },
+      });
+      const newTimer = scheduled.at(-1)!;
+      expect(newTimer).not.toBe(staleTimer);
+
+      const countBeforeStale = events.length;
+      staleTimer.fn();
+      expect(events).toHaveLength(countBeforeStale);
+
+      newTimer.fn();
+      const newTranscripts = events
+        .slice(countBeforeStale)
+        .filter(
+          (event) =>
+            event.type === 'agent_task_update' &&
+            Array.isArray((event.data as { subagentTranscript?: unknown[] }).subagentTranscript),
+        )
+        .flatMap(
+          (event) =>
+            (event.data as { subagentTranscript: Array<{ content: string }> }).subagentTranscript.map(
+              (entry) => entry.content,
+            ),
+        );
+      expect(newTranscripts).toEqual([`新轮正文-${expectedStatus}`]);
+
+      subagents.announce('root', 'root', idle);
+      expect(summaries(events).at(-1)).toBe(`新轮正文-${expectedStatus}`);
+
+      const oldTailEvents = events.filter(
+        (event) =>
+          event.type === 'agent_task_update' &&
+          ((event.data as { subagentTranscript?: Array<{ content: string }> }).subagentTranscript ?? []).some(
+            (entry) => entry.content === `旧轮尾段-${expectedStatus}`,
+          ),
+      );
+      expect(oldTailEvents).toHaveLength(1);
+      expect((oldTailEvents[0]!.data as { status: string }).status).toBe(expectedStatus);
+    },
+  );
+
+  it('preserves replay early return without flushing or clearing on replay announce', () => {
+    vi.useFakeTimers();
+    const { events, subagents } = create();
+    subagents.announce('root', 'root', running);
+    subagents.announce('root', 'root', idle);
+    subagents.handle('root', 'child-1', {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '待发尾段' },
+    });
+
+    const beforeReplay = events.length;
+    subagents.announce(
+      'root',
+      'root',
+      {
+        sessionUpdate: 'subagent_update',
+        sessionId: 'child-1',
+        title: 'Replayed Title',
+        state: { state: 'running' },
+      },
+      true,
+    );
+    expect(events).toHaveLength(beforeReplay);
+    expect(subagents.get('child-1')?.title).toBe('Replayed Title');
+
+    vi.advanceTimersByTime(350);
+    const flushed = events.slice(beforeReplay);
+    expect(flushed).toHaveLength(1);
+    expect(
+      (flushed[0]!.data as { subagentTranscript: Array<{ content: string }> }).subagentTranscript.map(
+        (entry) => entry.content,
+      ),
+    ).toEqual(['待发尾段']);
   });
 });
