@@ -99,6 +99,41 @@ function canonicalizeLinkedInInviteUrl(value) {
     }
 }
 
+function extractLinkedInProfileVanityName(profileUrl) {
+    const canonical = canonicalizeLinkedInProfileUrl(profileUrl);
+    if (!canonical) return '';
+    try {
+        const url = new URL(canonical);
+        const match = url.pathname.match(/^\/in\/([^/]+)\/?$/i);
+        if (!match || !match[1]) return '';
+        return normalizeWhitespace(decodeURIComponent(match[1])).toLowerCase();
+    }
+    catch {
+        return '';
+    }
+}
+
+function extractLinkedInInviteVanityName(inviteUrl) {
+    const canonical = canonicalizeLinkedInInviteUrl(inviteUrl);
+    if (!canonical) return '';
+    try {
+        const url = new URL(canonical);
+        const values = [];
+        for (const [key, val] of url.searchParams.entries()) {
+            if (key.toLowerCase() === 'vanityname') {
+                const cleaned = normalizeWhitespace(val).toLowerCase();
+                if (!cleaned) return '';
+                values.push(cleaned);
+            }
+        }
+        if (values.length !== 1) return '';
+        return values[0];
+    }
+    catch {
+        return '';
+    }
+}
+
 function assessProfileSafety(probe, expectedName, expectedProfileUrl) {
     const expected = normalizeWhitespace(expectedName);
     const actual = normalizeWhitespace(probe?.name || '');
@@ -164,16 +199,21 @@ function buildProfileProbeScript(expectedName = '') {
     const ownerScope = ownerAction
       ? (ownerAction.closest('[class*="profile-actions"], [class*="pvs-profile-actions"], .pv-top-card, .ph5, section') || ownerAction.parentElement || topCard)
       : topCard;
+    const scopedToMain = !ownerScope || ownerScope === main || ownerScope === document.body || ownerScope === document.documentElement;
     const scopedButtons = Array.from(ownerScope?.querySelectorAll?.('button, [role="button"], a') || []).filter((el) => el.offsetParent !== null);
     const ownerButtons = Array.from(new Set([...buttons.filter(namesOwner), ...scopedButtons]));
     const lowerOwnerLabels = ownerButtons.map((button) => labelOf(button).toLowerCase()).filter(Boolean);
     const pending = lowerOwnerLabels.some((label) => label === 'pending' || label.includes('pending'));
+    const isForeignInvite = (el) => /invite .* to connect/i.test(ariaLabel(el)) && !namesOwner(el);
     const connectAvailable = ownerButtons.some((el) => {
       const label = labelOf(el).toLowerCase();
       const aria = ariaLabel(el).toLowerCase();
+      const inviteAria = /invite .* to connect/i.test(aria);
+      if (inviteAria && !namesOwner(el)) return false;
+      if (scopedToMain && !namesOwner(el)) return false;
       return label === 'connect'
         || label.startsWith('connect ')
-        || (/invite .* to connect/i.test(aria) && namesOwner(el));
+        || inviteAria;
     });
     // When "Follow" is the primary action, Connect is tucked inside the "More" actions
     // menu rather than shown as a top-level button. Note the menu's presence so the safety
@@ -192,7 +232,9 @@ function buildProfileProbeScript(expectedName = '') {
     // (/preload/custom-invite/?vanityName=...). Capture it so the sender can
     // navigate straight to the invite dialog.
     const connectAnchor = ownerButtons.find((el) => el.tagName === 'A'
-      && (/^connect$/i.test(labelOf(el)) || (/invite .* to connect/i.test(ariaLabel(el)) && namesOwner(el))));
+      && !isForeignInvite(el)
+      && (!scopedToMain || namesOwner(el))
+      && (/^connect$/i.test(labelOf(el)) || /invite .* to connect/i.test(ariaLabel(el))));
     const connectHref = connectAnchor ? (connectAnchor.getAttribute('href') || '') : '';
     return {
       url: location.href,
@@ -356,7 +398,8 @@ function buildOpenConnectDialogScript(expectedName) {
     // Require every expected-name token to appear in the control's aria-label, so a
     // sidebar card's "Invite <OtherName> to connect" can never satisfy this.
     const namesOwner = (el) => { const al = ariaLabel(el).toLowerCase(); return expTokens.length >= 1 && expTokens.every((t) => al.includes(t)); };
-    const isConnectText = (el) => /^connect$/i.test(textLabel(el));
+    const isForeignInvite = (el) => /invite .* to connect/i.test(ariaLabel(el)) && !namesOwner(el);
+    const isConnectText = (el) => /^connect$/i.test(textLabel(el)) && !isForeignInvite(el);
     const isOwnerConnect = (el) => /invite .* to connect/i.test(ariaLabel(el)) && namesOwner(el);
     if (document.querySelector('[role="dialog"]')) return { ok: true, opened: 'already_open' };
     const all = Array.from(document.querySelectorAll('button, [role="button"], a')).filter(visible);
@@ -379,7 +422,8 @@ function buildOpenConnectDialogScript(expectedName) {
       await jitter(700, 1300);
       const menu = Array.from(document.querySelectorAll('[role="menu"], .artdeco-dropdown__content')).filter(visible).pop();
       const scope = menu || bar;
-      btn = Array.from(scope.querySelectorAll('[role="menuitem"], button, a, div')).filter(visible).find((el) => isOwnerConnect(el) || isConnectText(el));
+      const scopeIsMain = !menu && (scope === document.querySelector('main') || scope === document.body || scope === document.documentElement);
+      btn = Array.from(scope.querySelectorAll('[role="menuitem"], button, a, div')).filter(visible).find((el) => isOwnerConnect(el) || (!scopeIsMain && isConnectText(el)));
     }
     if (!btn) return { ok: false, reason: 'connect_control_not_found' };
     await jitter();
@@ -453,6 +497,20 @@ cli({
             if (!inviteUrl) {
                 throw new CommandExecutionError('LinkedIn connect blocked: invalid_connect_link');
             }
+            const expectedVanity = extractLinkedInProfileVanityName(profileUrl);
+            const inviteVanity = extractLinkedInInviteVanityName(inviteUrl);
+            if (!expectedVanity || !inviteVanity) {
+                throw new CommandExecutionError(
+                    'LinkedIn connect blocked: connect_link_vanity_missing',
+                    `Expected profile ${profileUrl}; invite link ${inviteUrl}`,
+                );
+            }
+            if (inviteVanity !== expectedVanity) {
+                throw new CommandExecutionError(
+                    'LinkedIn connect blocked: connect_link_vanity_mismatch',
+                    `Expected vanityName ${expectedVanity}; invite link had ${inviteVanity}`,
+                );
+            }
             await page.goto(inviteUrl);
             await page.wait(6);
         }
@@ -512,6 +570,8 @@ export const __test__ = {
     matchInvitationName,
     canonicalizeLinkedInProfileUrl,
     canonicalizeLinkedInInviteUrl,
+    extractLinkedInProfileVanityName,
+    extractLinkedInInviteVanityName,
     clampNote,
     assessProfileSafety,
     buildProfileProbeScript,

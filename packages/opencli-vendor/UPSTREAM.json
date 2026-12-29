@@ -303,6 +303,9 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/linkedin/connect.js": {
+      "upstreamSha256": "dd9265088f0bb1e2163d3bf342e72e4179fc083741c302bfe25cbfbe3bc1848c"
     }
   },
   "files": {
@@ -896,7 +899,7 @@
     "clis/lichess/utils.js": "c2e1b913e99fc05559af8224dcabc3cd6743b3c38b548cb8ad270f561506534e",
     "clis/linkedin/auth.js": "7c1ae83a0c1afe410640e92793cb2dda03b0422ab7052ada51b52646bd63fa46",
     "clis/linkedin/company.js": "6b34da5a2ffa33d62e50dde27df467ae4b475e289257e27e51c22f09bd9f829b",
-    "clis/linkedin/connect.js": "dd9265088f0bb1e2163d3bf342e72e4179fc083741c302bfe25cbfbe3bc1848c",
+    "clis/linkedin/connect.js": "3adadd693b6ec346e5c79971b517464edd9a45ed9466ac80c94887f09cf5f385",
     "clis/linkedin/connections.js": "21c7edfbb825b6e3024d4d9495ec4921fa0093efa3390fcc07a42fba3166701b",
     "clis/linkedin/inbox.js": "b55ba2719178d678598d549e465d7056766980ab0114b9191b3a518d2d60ff88",
     "clis/linkedin/job-detail.js": "8f0cdc3619aeb8b4d74806cf226fb2a5f77c5fd4e1594f3d894f0dd1171dc2b9",

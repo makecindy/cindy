@@ -1473,4 +1473,230 @@ describe("bundled OpenCLI recipes", () => {
       await server.close();
     }
   });
+
+  const createLinkedInConnectPage = (options: {
+    hasTopCard?: boolean;
+    firstDegree?: boolean;
+    buttons: Array<{ tagName: 'BUTTON' | 'A'; text: string; ariaLabel?: string; href?: string; inTopCard?: boolean }>;
+  }) => {
+    const visited: string[] = [];
+    const sentInvites: Array<{ url: string; note: string }> = [];
+    let currentUrl = 'https://www.linkedin.com/in/alice-wang/';
+    let noteDraft = '';
+    const mainText = options.firstDegree ? 'Alice Wang • 1st degree connection' : 'Alice Wang • 2nd degree connection';
+    const makeControl = (spec: { tagName: 'BUTTON' | 'A'; text: string; ariaLabel?: string; href?: string; inTopCard?: boolean }) => ({
+      tagName: spec.tagName,
+      innerText: spec.text,
+      textContent: spec.text,
+      offsetParent: {},
+      parentElement: null as unknown,
+      getAttribute: (name: string) => name === 'aria-label' ? (spec.ariaLabel ?? null) : name === 'href' ? (spec.href ?? null) : null,
+      closest: () => null,
+      inTopCard: Boolean(spec.inTopCard),
+    });
+    const controls = options.buttons.map(makeControl);
+    const topCard = options.hasTopCard ? {
+      textContent: mainText,
+      querySelectorAll: () => controls.filter(c => c.inTopCard),
+    } : null;
+    const main = {
+      textContent: mainText,
+      querySelector: (selector: string) => selector.includes('top-card') ? topCard : null,
+      querySelectorAll: () => controls,
+    };
+    for (const control of controls) control.parentElement = main;
+    const page = {
+      goto: async (url: string) => {
+        visited.push(url);
+        currentUrl = url;
+        noteDraft = '';
+      },
+      wait: async () => {},
+      evaluate: async (js: string) => {
+        if (currentUrl.includes('/preload/custom-invite/')) {
+          const dialogButtons = [
+            { offsetParent: {}, innerText: 'Add a note', textContent: 'Add a note', disabled: false, getAttribute: () => null, click: () => {} },
+            { offsetParent: {}, innerText: 'Send', textContent: 'Send', disabled: false, getAttribute: () => null, click: () => {
+              sentInvites.push({ url: currentUrl, note: noteDraft });
+            } },
+          ];
+          const textarea = {
+            offsetParent: {},
+            value: '',
+            focus: () => {},
+            dispatchEvent: () => true,
+          };
+          const dialog = { querySelectorAll: () => dialogButtons };
+          const HTMLTextAreaElement = function HTMLTextAreaElement() {};
+          Object.defineProperty(HTMLTextAreaElement.prototype, 'value', {
+            configurable: true,
+            get() { return noteDraft; },
+            set(value: string) { noteDraft = value; },
+          });
+          const doc = {
+            title: 'Alice Wang | LinkedIn',
+            body: { innerText: 'Add a note to your invitation?' },
+            querySelector: (selector: string) => selector === '[role="dialog"]' ? dialog : selector === '#custom-message' ? textarea : null,
+            querySelectorAll: (selector: string) => selector === 'textarea' ? [textarea] : [],
+          };
+          return await runInNewContext(js, {
+            document: doc,
+            window: { HTMLTextAreaElement },
+            Event: class { constructor(public type: string) {} },
+            setTimeout: (run: () => void) => run(),
+            location: { href: currentUrl },
+            URL,
+          });
+        }
+        if (currentUrl.includes('/mynetwork/invitation-manager/sent/')) {
+          const rows = sentInvites.map(invite => {
+            const vanity = new URL(invite.url).searchParams.get('vanityName') ?? '';
+            const href = `https://www.linkedin.com/in/${vanity}/`;
+            const name = vanity === 'alice-wang' ? 'Alice Wang' : 'Bob Smith';
+            const link = { href, innerText: name, textContent: name, getAttribute: () => href, closest: () => null };
+            return {
+              innerText: name,
+              textContent: name,
+              querySelectorAll: () => [link],
+              querySelector: () => null,
+            };
+          });
+          const doc = {
+            title: 'Sent invitations | LinkedIn',
+            body: { innerText: rows.map(r => r.innerText).join('\n') },
+            querySelectorAll: (selector: string) => selector.includes('mn-invitation-card') ? rows : [],
+          };
+          return await runInNewContext(js, {
+            document: doc,
+            location: { href: currentUrl },
+            URL,
+          });
+        }
+        const doc = {
+          title: 'Alice Wang | LinkedIn',
+          body: { innerText: mainText, textContent: mainText, querySelector: main.querySelector, querySelectorAll: main.querySelectorAll },
+          documentElement: {},
+          querySelector: (selector: string) => selector === 'main' ? main : null,
+          querySelectorAll: () => controls,
+        };
+        return await runInNewContext(js, {
+          document: doc,
+          location: { href: currentUrl },
+          URL,
+        });
+      },
+    } as unknown as IPage;
+    return { page, visited, sentInvites };
+  };
+
+  it('ignores stranger Connect links in LinkedIn fallback scope and preserves 1st-degree detection', async () => {
+    const firstDegreeFallback = createLinkedInConnectPage({
+      hasTopCard: false,
+      firstDegree: true,
+      buttons: [
+        { tagName: 'BUTTON', text: 'Message', ariaLabel: 'Message Alice' },
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite Bob Smith to connect', href: '/preload/custom-invite/?vanityName=bob-smith' },
+      ],
+    });
+    const firstDegreeResult = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
+      'expected-name': 'Alice Wang',
+      note: 'Hi Alice',
+      send: true,
+    }, firstDegreeFallback.page);
+    expect(firstDegreeFallback.visited).toEqual(['https://www.linkedin.com/in/alice-wang/']);
+    expect(firstDegreeFallback.sentInvites).toEqual([]);
+    expect(firstDegreeResult).toMatchObject([{ status: 'not_connectable', recipient: 'Alice Wang', reason: 'already_connected', connectable: false }]);
+
+    const unnamedFallback = createLinkedInConnectPage({
+      hasTopCard: false,
+      firstDegree: false,
+      buttons: [
+        { tagName: 'BUTTON', text: 'Message', ariaLabel: 'Message Alice' },
+        { tagName: 'A', text: 'Connect', href: '/preload/custom-invite/?vanityName=bob-smith' },
+      ],
+    });
+    const unnamedResult = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
+      'expected-name': 'Alice Wang',
+      note: 'Hi Alice',
+      send: true,
+    }, unnamedFallback.page);
+    expect(unnamedFallback.visited).toEqual(['https://www.linkedin.com/in/alice-wang/']);
+    expect(unnamedFallback.sentInvites).toEqual([]);
+    expect(unnamedResult).toMatchObject([{ status: 'not_connectable', recipient: 'Alice Wang', reason: 'connect_button_not_found', connectable: false }]);
+
+    const foreignAriaInTopCard = createLinkedInConnectPage({
+      hasTopCard: true,
+      firstDegree: false,
+      buttons: [
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite Bob Smith to connect', href: '/preload/custom-invite/?vanityName=bob-smith', inTopCard: true },
+      ],
+    });
+    const foreignResult = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
+      'expected-name': 'Alice Wang',
+      note: 'Hi Alice',
+      send: true,
+    }, foreignAriaInTopCard.page);
+    expect(foreignAriaInTopCard.visited).toEqual(['https://www.linkedin.com/in/alice-wang/']);
+    expect(foreignAriaInTopCard.sentInvites).toEqual([]);
+    expect(foreignResult).toMatchObject([{ status: 'not_connectable', recipient: 'Alice Wang', reason: 'connect_button_not_found', connectable: false }]);
+  });
+
+  it.each([
+    ['mismatched vanityName', '/preload/custom-invite/?vanityName=bob-smith', 'connect_link_vanity_mismatch'],
+    ['missing vanityName', '/preload/custom-invite/', 'connect_link_vanity_missing'],
+    ['duplicate vanityName', '/preload/custom-invite/?vanityName=alice-wang&vanityName=bob-smith', 'connect_link_vanity_missing'],
+  ])('blocks LinkedIn invite links with %s before navigation', async (_kind, href, expectedReason) => {
+    const fixture = createLinkedInConnectPage({
+      hasTopCard: true,
+      firstDegree: false,
+      buttons: [
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite Alice Wang to connect', href, inTopCard: true },
+      ],
+    });
+    await expect(executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
+      'expected-name': 'Alice Wang',
+      note: 'Hi Alice',
+      send: true,
+    }, fixture.page)).rejects.toThrow(expectedReason);
+    expect(fixture.visited).toEqual(['https://www.linkedin.com/in/alice-wang/']);
+    expect(fixture.sentInvites).toEqual([]);
+  });
+
+  it.each([true, false])('sends LinkedIn invitation when Connect link names target and matches vanityName (hasTopCard=%s)', async hasTopCard => {
+    const fixture = createLinkedInConnectPage({
+      hasTopCard,
+      firstDegree: false,
+      buttons: [
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite Bob Smith to connect', href: '/preload/custom-invite/?vanityName=bob-smith', inTopCard: false },
+        { tagName: 'A', text: 'Connect', ariaLabel: 'Invite Alice Wang to connect', href: '/preload/custom-invite/?vanityName=alice-wang', inTopCard: hasTopCard },
+      ],
+    });
+    const result = await executeAdapter('linkedin/connect', {
+      'profile-url': 'https://www.linkedin.com/in/alice-wang/',
+      'expected-name': 'Alice Wang',
+      note: 'Hi Alice',
+      send: true,
+    }, fixture.page);
+    expect(fixture.visited).toEqual([
+      'https://www.linkedin.com/in/alice-wang/',
+      'https://www.linkedin.com/preload/custom-invite/?vanityName=alice-wang',
+      'https://www.linkedin.com/mynetwork/invitation-manager/sent/',
+    ]);
+    expect(fixture.sentInvites).toEqual([
+      { url: 'https://www.linkedin.com/preload/custom-invite/?vanityName=alice-wang', note: 'Hi Alice' },
+    ]);
+    expect(result).toMatchObject([{
+      status: 'sent_verified',
+      recipient: 'Alice Wang',
+      reason: 'sent_invitation_verified',
+      connectable: true,
+      delivery_verified: true,
+      matched_invitation_name: 'Alice Wang',
+      matched_invitation_url: 'https://www.linkedin.com/in/alice-wang/',
+    }]);
+  });
 });

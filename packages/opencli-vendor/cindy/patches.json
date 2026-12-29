@@ -4336,5 +4336,40 @@
     "file": "clis/twitter/reply-dm.js",
     "before": "'${conv.user}'",
     "after": "${JSON.stringify(conv.user)}"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "    catch {\n        return '';\n    }\n}\n\nfunction assessProfileSafety(probe, expectedName, expectedProfileUrl) {",
+    "after": "    catch {\n        return '';\n    }\n}\n\nfunction extractLinkedInProfileVanityName(profileUrl) {\n    const canonical = canonicalizeLinkedInProfileUrl(profileUrl);\n    if (!canonical) return '';\n    try {\n        const url = new URL(canonical);\n        const match = url.pathname.match(/^\\/in\\/([^/]+)\\/?$/i);\n        if (!match || !match[1]) return '';\n        return normalizeWhitespace(decodeURIComponent(match[1])).toLowerCase();\n    }\n    catch {\n        return '';\n    }\n}\n\nfunction extractLinkedInInviteVanityName(inviteUrl) {\n    const canonical = canonicalizeLinkedInInviteUrl(inviteUrl);\n    if (!canonical) return '';\n    try {\n        const url = new URL(canonical);\n        const values = [];\n        for (const [key, val] of url.searchParams.entries()) {\n            if (key.toLowerCase() === 'vanityname') {\n                const cleaned = normalizeWhitespace(val).toLowerCase();\n                if (!cleaned) return '';\n                values.push(cleaned);\n            }\n        }\n        if (values.length !== 1) return '';\n        return values[0];\n    }\n    catch {\n        return '';\n    }\n}\n\nfunction assessProfileSafety(probe, expectedName, expectedProfileUrl) {"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "    const scopedButtons = Array.from(ownerScope?.querySelectorAll?.('button, [role=\"button\"], a') || []).filter((el) => el.offsetParent !== null);\n    const ownerButtons = Array.from(new Set([...buttons.filter(namesOwner), ...scopedButtons]));\n    const lowerOwnerLabels = ownerButtons.map((button) => labelOf(button).toLowerCase()).filter(Boolean);\n    const pending = lowerOwnerLabels.some((label) => label === 'pending' || label.includes('pending'));\n    const connectAvailable = ownerButtons.some((el) => {\n      const label = labelOf(el).toLowerCase();\n      const aria = ariaLabel(el).toLowerCase();\n      return label === 'connect'\n        || label.startsWith('connect ')\n        || (/invite .* to connect/i.test(aria) && namesOwner(el));\n    });",
+    "after": "    const scopedToMain = !ownerScope || ownerScope === main || ownerScope === document.body || ownerScope === document.documentElement;\n    const scopedButtons = Array.from(ownerScope?.querySelectorAll?.('button, [role=\"button\"], a') || []).filter((el) => el.offsetParent !== null);\n    const ownerButtons = Array.from(new Set([...buttons.filter(namesOwner), ...scopedButtons]));\n    const lowerOwnerLabels = ownerButtons.map((button) => labelOf(button).toLowerCase()).filter(Boolean);\n    const pending = lowerOwnerLabels.some((label) => label === 'pending' || label.includes('pending'));\n    const isForeignInvite = (el) => /invite .* to connect/i.test(ariaLabel(el)) && !namesOwner(el);\n    const connectAvailable = ownerButtons.some((el) => {\n      const label = labelOf(el).toLowerCase();\n      const aria = ariaLabel(el).toLowerCase();\n      const inviteAria = /invite .* to connect/i.test(aria);\n      if (inviteAria && !namesOwner(el)) return false;\n      if (scopedToMain && !namesOwner(el)) return false;\n      return label === 'connect'\n        || label.startsWith('connect ')\n        || inviteAria;\n    });"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "    const connectAnchor = ownerButtons.find((el) => el.tagName === 'A'\n      && (/^connect$/i.test(labelOf(el)) || (/invite .* to connect/i.test(ariaLabel(el)) && namesOwner(el))));",
+    "after": "    const connectAnchor = ownerButtons.find((el) => el.tagName === 'A'\n      && !isForeignInvite(el)\n      && (!scopedToMain || namesOwner(el))\n      && (/^connect$/i.test(labelOf(el)) || /invite .* to connect/i.test(ariaLabel(el))));"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "    const namesOwner = (el) => { const al = ariaLabel(el).toLowerCase(); return expTokens.length >= 1 && expTokens.every((t) => al.includes(t)); };\n    const isConnectText = (el) => /^connect$/i.test(textLabel(el));",
+    "after": "    const namesOwner = (el) => { const al = ariaLabel(el).toLowerCase(); return expTokens.length >= 1 && expTokens.every((t) => al.includes(t)); };\n    const isForeignInvite = (el) => /invite .* to connect/i.test(ariaLabel(el)) && !namesOwner(el);\n    const isConnectText = (el) => /^connect$/i.test(textLabel(el)) && !isForeignInvite(el);"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "      const menu = Array.from(document.querySelectorAll('[role=\"menu\"], .artdeco-dropdown__content')).filter(visible).pop();\n      const scope = menu || bar;\n      btn = Array.from(scope.querySelectorAll('[role=\"menuitem\"], button, a, div')).filter(visible).find((el) => isOwnerConnect(el) || isConnectText(el));",
+    "after": "      const menu = Array.from(document.querySelectorAll('[role=\"menu\"], .artdeco-dropdown__content')).filter(visible).pop();\n      const scope = menu || bar;\n      const scopeIsMain = !menu && (scope === document.querySelector('main') || scope === document.body || scope === document.documentElement);\n      btn = Array.from(scope.querySelectorAll('[role=\"menuitem\"], button, a, div')).filter(visible).find((el) => isOwnerConnect(el) || (!scopeIsMain && isConnectText(el)));"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "            const inviteUrl = canonicalizeLinkedInInviteUrl(inviteHref);\n            if (!inviteUrl) {\n                throw new CommandExecutionError('LinkedIn connect blocked: invalid_connect_link');\n            }\n            await page.goto(inviteUrl);",
+    "after": "            const inviteUrl = canonicalizeLinkedInInviteUrl(inviteHref);\n            if (!inviteUrl) {\n                throw new CommandExecutionError('LinkedIn connect blocked: invalid_connect_link');\n            }\n            const expectedVanity = extractLinkedInProfileVanityName(profileUrl);\n            const inviteVanity = extractLinkedInInviteVanityName(inviteUrl);\n            if (!expectedVanity || !inviteVanity) {\n                throw new CommandExecutionError(\n                    'LinkedIn connect blocked: connect_link_vanity_missing',\n                    `Expected profile ${profileUrl}; invite link ${inviteUrl}`,\n                );\n            }\n            if (inviteVanity !== expectedVanity) {\n                throw new CommandExecutionError(\n                    'LinkedIn connect blocked: connect_link_vanity_mismatch',\n                    `Expected vanityName ${expectedVanity}; invite link had ${inviteVanity}`,\n                );\n            }\n            await page.goto(inviteUrl);"
+  },
+  {
+    "file": "clis/linkedin/connect.js",
+    "before": "    canonicalizeLinkedInInviteUrl,\n    clampNote,",
+    "after": "    canonicalizeLinkedInInviteUrl,\n    extractLinkedInProfileVanityName,\n    extractLinkedInInviteVanityName,\n    clampNote,"
   }
 ]
