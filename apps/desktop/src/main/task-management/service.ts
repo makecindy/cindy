@@ -61,7 +61,7 @@ export async function isTaskWaitingOrPendingForArchive(id: string): Promise<bool
 
 async function hasActiveErrorTail(sessionId: string): Promise<boolean> {
   const row = await getDbClient().queryOne<{ role: string }>(
-    `SELECT m.role FROM messages m WHERE m.session_id = ? AND m.rewind_at IS NULL AND ${nonTerminalBoundaryMessageSql('m')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`,
+    `SELECT role FROM messages m WHERE m.session_id = ? AND m.rewind_at IS NULL AND ${nonTerminalBoundaryMessageSql('m')} ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1`,
     [sessionId],
   );
   return row?.role === 'error';
