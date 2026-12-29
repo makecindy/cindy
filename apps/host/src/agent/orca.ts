@@ -321,6 +321,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return coordinator().steerControlInput(id, { item }, { ...expectedTurn,
         beforeMutation: async () => { assertRequest?.(); check?.(); } });
     },
+    steerControlInputWithOutcome: (id, item, expectedTurn) => {
+      const assertRequest = controllerAuthority.getStore();
+      const check = ports.captureNewWork?.();
+      return coordinator().steerControlInputWithOutcome(id, { item }, { ...expectedTurn,
+        beforeMutation: async () => { assertRequest?.(); check?.(); } });
+    },
+    checkPeerDeliveryReceipt: (id, clientId) => coordinator().checkPeerDeliveryReceipt(id, clientId),
     buildCreateOptsForQueuedSession: readStartOptions,
     enqueueQueuedMessage(id, item, own) {
       const assertCurrent = captureAuthority();
@@ -459,11 +466,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
       await queue.ensureQueueRestored(id);
       const snapshot = queue.getQueueControlSnapshot(id);
       const inspection = queue.getQueueInspection(id);
+      const orcaSources = queue.getOrcaQueueInspectionSources(id);
       return {
         pendingQueue: snapshot.pendingQueue, steeringClientIds: snapshot.steeringQueueClientIds,
         consumingClientIds: inspection.filter(item => item.consuming).map(item => item.queuedMessageId),
         inspectionMessages: inspection.map(item => ({ ...item, source:
-          item.source === 'orca' ? 'lead' as const : item.source === 'scheduler' ? 'scheduler' as const : 'user' as const })),
+          item.source === 'orca'
+            ? orcaSources.get(item.queuedMessageId) === 'peer' || orcaSources.get(item.queuedMessageId) === 'worker' ? 'worker' as const : 'lead' as const
+            : item.source === 'scheduler' ? 'scheduler' as const : 'user' as const })),
         isWorking: ports.input.isTurnRunning(id), willQueue: queue.shouldQueueNewTurn(id) || hasSessionRouteLock(id),
         queuePaused: queue.isQueuePaused(id),
       };
@@ -556,7 +566,8 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return { stopOutcome: result?.status ?? 'no-active-turn', queuePaused: coordinator().isQueuePaused(id) };
     },
     getWorkerQueuePaused: id => coordinator().isQueuePaused(id),
-    getActiveInputClientId: id => coordinator().getActiveInputClientId(id),
+    getActiveInputClientId: (id, vendorGeneration) => coordinator().getActiveInputClientId(id, vendorGeneration),
+    getActiveTurnDeliveredInputs: (id, opts) => coordinator().getActiveTurnDeliveredInputs(id, opts),
     async sendAutoBridgeToLead(id, message, workerId, _report, reportClientId, sourceMessageClientId) {
       const result = await dispatch({ targetSessionId: id, rawContent: message, workerId, reportClientId,
         ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),
@@ -741,6 +752,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   };
   const lifecycle = createOrcaLifecycleService({
     getActiveTeamByLead: id => store.getActiveTeamByLead(id, controllerAuthority.getStore()),
+    getTeamByLeadSession: store.getTeamByLeadSession,
     async createActiveTeam(leadSessionId) {
       const cleanup = confirm.captureCleanupForReplacedTeam(leadSessionId);
       const created = await store.createActiveTeam({ leadSessionId }, controllerAuthority.getStore());
@@ -786,17 +798,19 @@ export function createHostOrca(ports: HostOrcaPorts) {
       if (result?.kind !== 'session-dispatch' || !result.dispatched) throw new Error('Worker ready turn was not accepted');
     },
     async rollbackCreatedWorker({ workerId, workerSessionId: id, releaseCreatedSession }, check) {
-      if (!ownerDbIsCurrent()) return;
+      if (!ownerDbIsCurrent()) return false;
       check?.();
-      if (await remoteWorkers.rollbackCreatedWorker(id, check)) return;
+      if (await remoteWorkers.rollbackCreatedWorker(id, check)) return false;
       check?.();
-      await (releaseCreatedSession ? releaseCreatedSession() : ports.input.closeRuntime(id)).catch(() => {});
+      const released = await (releaseCreatedSession ? releaseCreatedSession() : ports.input.closeRuntime(id))
+        .then(() => true, () => false);
       assertRollbackStorage();
       check?.();
       forgetKnownOrcaWorkerSession(id);
       await store.removeWorker(workerId, () => { assertRollbackStorage(); check?.(); });
       check?.();
       await discardWorkerWorktree(id, check);
+      return released && ownerDbIsCurrent() && !maker().getSession(id) && !getWorkerOwnedWorktree(id);
     },
     broadcastSessionCreated: publishCreated,
     broadcastOrcaWorkerChanged: publishWorkerChanged,
@@ -1332,7 +1346,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     createWorkerFromSavedTeam(params: Parameters<typeof createWorker>[0], savedTeam: SavedTeamWorkerCreation) {
       return createWorker({
-        ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
+        ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue, carriedFast: savedTeam.carriedFast,
         useCreationPrefs: false,
       }, savedTeam.assertCurrent);
     },

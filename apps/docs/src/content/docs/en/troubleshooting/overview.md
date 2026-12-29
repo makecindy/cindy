@@ -10,6 +10,8 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/remote-daemon/src/edge/daemonServer.ts"
   - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
+  - "apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs.tsx"
+  - "apps/desktop/src/main/startup-diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -46,6 +48,8 @@ Copy the code from the message and search this site, or open the [error code ref
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
 - **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry. If your phone says that Pi timed out while resuming the task and the message is still queued, tap **Retry Send** to retry the original message at the front of the queue.
 
+In a cloud group that supports group pictures, owners and admins can quote an image or pick one they just generated and ask the group assistant or their own buddy to set it as the group picture. If you get a Dynamic Island alert on macOS, select **Review** to open the conversation. Review the centered crop and allow the change once. On the task page, the Work Louder approval and submit keys can confirm the change only after the preview loads. Canceling or letting the request expire keeps the original picture. This is unavailable in legacy local groups or through another member’s buddy.
+
 If the built-in group assistant reports that no model is available, the member who sent the request can check their **Execution computer** in group settings. On that computer, choose an available model or smart route in **New task**, then mention the assistant in a new topic. Existing topics can reuse their original task. If an invited buddy failed, ask its owner to check the model in buddy settings.
 
 When you ask a buddy to post in a group and mention another buddy, a successful send confirms that the message was posted. If Cindy can’t confirm whether the other buddy started work, check the original group message for a reply or failure notice before sending it again.
@@ -64,6 +68,12 @@ If a teammate you mentioned hits a remote task limit, open the failure notice be
 4. Once the main app reconnects, load tasks from that device again. Confirm recovery with a successful new read. A disappearing banner, an offline device or a change after a restart cannot establish recovery or the cause.
 
 When asking AI for help, use `list_machines` to check device responsiveness. With authorization, `read_host_logs` returns the redacted tail of the main log on this computer or an online computer on the same account. It does not provide a complete record of the independent standby service. Share only relevant timestamps and error codes. Remove credentials, account details, paths and task content.
+
+## Cindy exited unexpectedly on Windows
+
+Open **Windows Logs → Application** in Event Viewer. Check the time when Cindy froze or disappeared. A matching Application Hang or AppHangB1 record for Cindy means the app stopped responding. The last heartbeat alone cannot tell you why.
+
+Select **Diagnose problem** in the startup dialog to review the exit details and redacted logs. You can add the time of the freeze and what you were doing before deciding whether to send the draft.
 
 ## Report a problem
 

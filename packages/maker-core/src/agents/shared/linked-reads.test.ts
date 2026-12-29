@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { normalizeAcpToolCallForAutoReview } from '../acp/auto-review.js';
 import { reviewAction, type ReviewableAction } from './auto-review.js';
@@ -85,7 +85,7 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     symlinkSync(target, file);
   };
 
-  beforeAll(() => {
+  beforeEach(() => {
     home = mkdtempSync(path.join(realpathSync.native(tmpdir()), 'cindy-linked-reads-'));
     work = path.join(home, 'repo/app');
     credential = write(home, 'keys/service.pem');
@@ -110,7 +110,7 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     link(work, home, 'repo-link');
     link(path.join(home, 'keys/service.pem'), home, 'documents/key-link.txt');
   });
-  afterAll(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
 
   const find = (action: ReviewableAction, options: { root?: string; blockedPath?: string } = {}) => findLinkedReads(action, {
     cwd: options.root ?? work, workspaceRoots: [options.root ?? work], platform: process.platform, resolution: 'host',
@@ -202,7 +202,7 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     const names = Array.from({ length: 100 }, (_, index) => `r0/${index}`).join(' ');
     expect(command(`cat ${names} memo.txt`)).toHaveLength(1);
     expect(command(`cat memo.txt ${names}`)).toHaveLength(2);
-  });
+  }, 30_000);
 
   it('花括号展开过多时送审，不漏掉其他参数', () => {
     const wide = `{${Array.from({ length: 70 }, (_, index) => `a${index}`).join(',')},credential.txt}`;

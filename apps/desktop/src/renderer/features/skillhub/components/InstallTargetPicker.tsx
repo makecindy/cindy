@@ -192,6 +192,7 @@ export function InstallTargetPicker({
         const result = await target.mutate('install', undefined, { name: skill.name,
           catalogScope: skill.catalogScope, latestVersion: String(skill.latestVersion ?? '') }, project);
         if (!target.current()) return { success: false, errorCode: 'CANCELLED' };
+        if (result.phase === 'receiptLost') return { success: false, message: t('settings.ghosts.remote.receiptLost') };
         return result.phase === 'succeeded' ? { success: true } : { success: false, errorCode: result.phase === 'cancelled' ? 'CANCELLED' : 'UNAVAILABLE' };
       } : runMarketInstall);
       const request = { name: skill.name, installPath, catalogScope: skill.catalogScope,
