@@ -34,6 +34,15 @@ function isMentionStart(text: string, at: number): boolean {
   return at === 0 || !WORD_BEFORE_AT.test(text[at - 1] ?? '');
 }
 
+export function hasBotGroupMentionToken(text: string): boolean {
+  let at = text.indexOf("@");
+  while (at >= 0) {
+    if (isMentionStart(text, at)) return true;
+    at = text.indexOf("@", at + 1);
+  }
+  return false;
+}
+
 function endsAtBoundary(label: string, next: string | undefined): boolean {
   if (next === undefined) return true;
   const last = label[label.length - 1] ?? '';
@@ -148,6 +157,7 @@ interface MentionInput {
   allLabels: readonly string[];
   allBotLabels?: readonly string[];
   tracked?: readonly BotGroupTrackedMention[];
+  requireCompleteQualifiedLabel?: boolean;
 }
 
 export function ambiguousBotGroupMentionLabels(text: string, input: MentionInput): string[] {
@@ -169,6 +179,7 @@ export function resolveBotGroupMentions(
   let all = false;
   let allBots = false;
   for (const token of scanMentionTokens(text, entries, input.tracked)) {
+    if (input.requireCompleteQualifiedLabel && !token.picked && /^[ \t]+\([^()\r\n]+\)/.test(text.slice(token.end))) continue;
     if (token.entry.all) all = true;
     if (token.entry.allBots) allBots = true;
     for (const botId of token.picked ? token.entry.botIds : typedTargets(token.entry).botIds) {
@@ -620,4 +631,12 @@ export function createGroupMentionDismissals(maxGroups = 200) {
       for (const listener of listeners) listener();
     },
   };
+}
+
+export const SCHEDULED_GROUP_DELIVERY_NAMESPACE = "cindy.schedule-delivery";
+export function scheduledGroupDeliveryMarker() {
+  return { type: "card" as const, namespace: SCHEDULED_GROUP_DELIVERY_NAMESPACE, schemaRevision: 1 as const, fallback: "", data: { kind: "result" as const } };
+}
+export function isScheduledGroupDeliveryContent(content: readonly { namespace?: unknown }[] | undefined): boolean {
+  return !!content?.some(block => block.namespace === SCHEDULED_GROUP_DELIVERY_NAMESPACE);
 }
