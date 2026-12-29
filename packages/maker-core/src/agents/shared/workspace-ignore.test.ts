@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { captureProjectRoot, scanProjectAtResources, scanWorkspaceFileResources } from './palette-scanner.js';
 import { WorkspaceDirectoryCache } from './workspace-directory-cache.js';
-import { __clearWorkspaceIgnoreCacheForTesting } from './workspace-ignore.js';
+import {
+  __clearWorkspaceIgnoreCacheForTesting,
+  loadDirectoryIgnoreScope,
+} from './workspace-ignore.js';
 
 describe('workspace ignore rules in @ file scanning', () => {
   afterEach(() => {
@@ -223,15 +226,120 @@ describe('workspace ignore rules in @ file scanning', () => {
     expect(relPaths).toContain('keep-after-limit.txt');
   });
 
-  it('matches decomposed Unicode filenames against NFC ignore rules', async ({ onTestFinished }) => {
+  it('evaluates full wildcard ignore and Unicode negation rules under unified NFC form', async ({ onTestFinished }) => {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ignore-unicode-')));
     onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
 
-    await fs.writeFile(path.join(root, '.gitignore'), 'résumé.log\n', 'utf8');
-    await fs.writeFile(path.join(root, 'résumé.log'.normalize('NFD')), '');
+    const decomposedKeep = 'résumé.log'.normalize('NFD');
+    const decomposedDir = 'café'.normalize('NFD');
+    await fs.writeFile(
+      path.join(root, '.gitignore'),
+      '*.log\n!résumé.log\n!café/notes.log\n',
+      'utf8',
+    );
+    await fs.writeFile(path.join(root, decomposedKeep), '');
+    await fs.writeFile(path.join(root, 'drop.log'), '');
+    await fs.mkdir(path.join(root, decomposedDir), { recursive: true });
+    await fs.writeFile(path.join(root, decomposedDir, 'notes.log'), '');
+    await fs.writeFile(path.join(root, decomposedDir, 'other.log'), '');
     await fs.writeFile(path.join(root, 'keep.txt'), '');
 
     const result = await scanWorkspaceFileResources(root, 20);
-    expect(result.items.map((item) => item.relPath)).toEqual(['keep.txt']);
+    const relPaths = result.items.map((item) => item.relPath);
+    expect(relPaths).toContain(decomposedKeep);
+    expect(relPaths).toContain(`${decomposedDir}/notes.log`);
+    expect(relPaths).toContain('keep.txt');
+    expect(relPaths).not.toContain('drop.log');
+    expect(relPaths).not.toContain(`${decomposedDir}/other.log`);
+
+    const nfdRuleRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ignore-nfd-rule-')));
+    onTestFinished(() => fs.rm(nfdRuleRoot, { recursive: true, force: true }));
+    await fs.writeFile(
+      path.join(nfdRuleRoot, '.gitignore'),
+      '*.log\n!résumé.log\n'.normalize('NFD'),
+      'utf8',
+    );
+    await fs.writeFile(path.join(nfdRuleRoot, 'résumé.log'.normalize('NFC')), '');
+    await fs.writeFile(path.join(nfdRuleRoot, 'drop.log'), '');
+
+    const nfdResult = await scanWorkspaceFileResources(nfdRuleRoot, 20);
+    expect(nfdResult.items.map((item) => item.relPath)).toEqual(['résumé.log'.normalize('NFC')]);
+  });
+
+  it('logs controlled throttled diagnostics for unexpected ignore-file failures without leaking raw details', async ({ onTestFinished }) => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ignore-diag-')));
+    onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+
+    const ignorePath = path.join(root, '.gitignore');
+    await fs.writeFile(ignorePath, 'secret-pattern/\n', 'utf8');
+
+    const warnings: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
+    const logger = {
+      warn(msg: string, ctx?: Record<string, unknown>) {
+        warnings.push({ msg, ctx });
+      },
+    };
+    let now = 1_000;
+
+    const enoentError = Object.assign(new Error('missing file'), { code: 'ENOENT' });
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockRejectedValueOnce(enoentError);
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now });
+    expect(warnings).toEqual([]);
+
+    const eioError = Object.assign(
+      new Error(`EIO reading ${ignorePath} containing secret-pattern/`),
+      { code: 'EIO' },
+    );
+    openSpy.mockRejectedValue(eioError);
+
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now });
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now + 5_000 });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toEqual({
+      msg: 'workspace ignore file fallback',
+      ctx: { operation: 'workspace-ignore', stage: 'open', code: 'EIO' },
+    });
+    expect(JSON.stringify(warnings[0])).not.toContain('secret-pattern');
+    expect(JSON.stringify(warnings[0])).not.toContain(root);
+
+    now += 61_000;
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now });
+    expect(warnings).toHaveLength(2);
+
+    const unknownError = new Error('unmapped failure with sensitive details');
+    openSpy.mockRejectedValueOnce(unknownError);
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now });
+    expect(warnings).toHaveLength(3);
+    expect(warnings[2]).toEqual({
+      msg: 'workspace ignore file fallback',
+      ctx: { operation: 'workspace-ignore', stage: 'open', code: 'FS_UNEXPECTED_ERROR' },
+    });
+    expect(JSON.stringify(warnings[2])).not.toContain('sensitive details');
+
+    openSpy.mockImplementation(originalOpen);
+    const recovered = await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now });
+    expect(recovered.ok).toBe(true);
+    expect(recovered.ok && recovered.scope).not.toBeNull();
+
+    const futureSeconds = (Date.now() + 20_000) / 1000;
+    await fs.utimes(ignorePath, futureSeconds, futureSeconds);
+    openSpy.mockRejectedValueOnce(eioError);
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now + 1_000 });
+    expect(warnings).toHaveLength(4);
+    expect(warnings[3]?.ctx).toEqual({ operation: 'workspace-ignore', stage: 'open', code: 'EIO' });
+
+    const futureSeconds2 = (Date.now() + 30_000) / 1000;
+    await fs.utimes(ignorePath, futureSeconds2, futureSeconds2);
+    const realHandle = await originalOpen(ignorePath, 0);
+    const readError = Object.assign(new Error('disk read failure'), { code: 'EIO' });
+    openSpy.mockResolvedValueOnce({
+      stat: (options: Parameters<typeof realHandle.stat>[0]) => realHandle.stat(options),
+      read: () => Promise.reject(readError),
+      close: () => realHandle.close(),
+    } as unknown as fs.FileHandle);
+    await loadDirectoryIgnoreScope(root, '', ['.gitignore'], { logger, now: () => now + 2_000 });
+    expect(warnings).toHaveLength(5);
+    expect(warnings[4]?.ctx).toEqual({ operation: 'workspace-ignore', stage: 'read', code: 'EIO' });
   });
 });
