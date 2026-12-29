@@ -3,9 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import { describe, expect, it, vi } from 'vitest';
 import type { Element, Root } from 'hast';
+import remarkParse from 'remark-parse';
+import remarkRehype from 'remark-rehype';
 import { unified, type Plugin } from 'unified';
+import { VFile } from 'vfile';
 
-const calls = vi.hoisted(() => ({ highlighted: 0 }));
+const calls = vi.hoisted(() => ({ highlighted: 0, highlightedChars: 0 }));
 vi.mock('rehype-highlight', async (importOriginal) => {
   const original = await importOriginal<typeof import('rehype-highlight')>();
   return {
@@ -17,8 +20,12 @@ vi.mock('rehype-highlight', async (importOriginal) => {
             node.type === 'element' &&
             node.tagName === 'code' &&
             !node.properties.className?.toString().includes('no-highlight')
-          )
+          ) {
             calls.highlighted++;
+            for (const child of node.children) {
+              if (child.type === 'text') calls.highlightedChars += child.value.length;
+            }
+          }
           for (const child of node.children) if (child.type === 'element') visit(child);
         };
         visit(args[0]);
@@ -29,10 +36,12 @@ vi.mock('rehype-highlight', async (importOriginal) => {
 });
 
 import {
+  DEFER_STREAMING_CODE_LENGTH,
   rehypeHighlightShared,
   rehypeHighlightStreaming,
   VIEWPORT_HIGHLIGHT_ATTR,
   VIEWPORT_HIGHLIGHT_MIN_CHARS,
+  VIEWPORT_HIGHLIGHT_PROP,
 } from '../rehypeHighlightShared';
 
 const render = (markdown: string) =>
@@ -212,5 +221,83 @@ describe('rehypeHighlightShared', () => {
 
     expect(render(completedBlock)).toContain('stablePrefixBlock');
     expect(calls.highlighted - before).toBe(5);
+  });
+
+  it.each([
+    { frames: 4, expectedCalls: 5, expectedChars: (10 + 4) * 1024 },
+    { frames: 16, expectedCalls: 8, expectedChars: (28 + 16) * 1024 },
+    { frames: 64, expectedCalls: 7, expectedChars: 28 * 1024 },
+  ])(
+    'caps synchronous highlighting work for $frames KiB growing streaming fences',
+    ({ frames, expectedCalls, expectedChars }) => {
+      const processor = unified()
+        .use(remarkParse)
+        .use(remarkRehype)
+        .use(rehypeHighlightStreaming);
+      const runFence = (source: string) => {
+        const file = new VFile(source);
+        return processor.runSync(processor.parse(file), file) as Root;
+      };
+      const firstCodeNode = (tree: Root): Element => {
+        const pre = tree.children.find(
+          (node): node is Element => node.type === 'element' && node.tagName === 'pre',
+        )!;
+        return pre.children[0] as Element;
+      };
+      const chunk = (`const sample_${frames} = 1; //`).padEnd(1023, 'x') + '\n';
+      const callsBefore = calls.highlighted;
+      const charsBefore = calls.highlightedChars;
+      let lastStreamingTree: Root | undefined;
+      for (let frame = 1; frame <= frames; frame++) {
+        lastStreamingTree = runFence('~~~js\n' + chunk.repeat(frame));
+      }
+      const closedTree = runFence('~~~js\n' + chunk.repeat(frames) + '~~~');
+      expect(calls.highlighted - callsBefore).toBe(expectedCalls);
+      expect(calls.highlightedChars - charsBefore).toBe(expectedChars);
+      const lastStreamingCode = firstCodeNode(lastStreamingTree!);
+      if (frames * 1024 >= DEFER_STREAMING_CODE_LENGTH) {
+        expect(lastStreamingCode.children.every((child) => child.type === 'text')).toBe(true);
+      }
+      const closedCode = firstCodeNode(closedTree);
+      if (frames * 1024 >= VIEWPORT_HIGHLIGHT_MIN_CHARS) {
+        expect(closedCode.properties[VIEWPORT_HIGHLIGHT_PROP]).toBe('js');
+      } else {
+        expect(closedCode.children.some((child) => child.type === 'element')).toBe(true);
+      }
+    },
+  );
+
+  it('defers 256 KiB streaming and sealed fences without synchronous highlighting', () => {
+    const processor = unified()
+      .use(remarkParse)
+      .use(remarkRehype)
+      .use(rehypeHighlightStreaming);
+    const chunk = 'const hugeFenceSample = 1; //'.padEnd(1023, 'x') + '\n';
+    const body = chunk.repeat(256);
+    const callsBefore = calls.highlighted;
+    const charsBefore = calls.highlightedChars;
+    const openFile = new VFile('~~~js\n' + body);
+    const openTree = processor.runSync(processor.parse(openFile), openFile) as Root;
+    const closedFile = new VFile('~~~js\n' + body + '~~~');
+    const closedTree = processor.runSync(processor.parse(closedFile), closedFile) as Root;
+    expect(calls.highlighted - callsBefore).toBe(0);
+    expect(calls.highlightedChars - charsBefore).toBe(0);
+    const openCode = (openTree.children[0] as Element).children[0] as Element;
+    const closedCode = (closedTree.children[0] as Element).children[0] as Element;
+    expect(openCode.children.every((child) => child.type === 'text')).toBe(true);
+    expect(closedCode.properties[VIEWPORT_HIGHLIGHT_PROP]).toBe('js');
+  });
+
+  it('never invokes highlighter while streaming plain prose frames', () => {
+    const processor = unified()
+      .use(remarkParse)
+      .use(remarkRehype)
+      .use(rehypeHighlightStreaming);
+    const callsBefore = calls.highlighted;
+    for (let frame = 1; frame <= 16; frame++) {
+      const file = new VFile('word '.repeat(frame));
+      processor.runSync(processor.parse(file), file);
+    }
+    expect(calls.highlighted - callsBefore).toBe(0);
   });
 });

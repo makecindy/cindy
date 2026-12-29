@@ -258,6 +258,31 @@ const DEVICE_LINK_SMOKE_PACKAGES = new Set([
 	"packages/maker-shared",
 ]);
 
+const TRANSFER_BASELINE_PACKAGES = new Set([
+	"packages/device-link",
+	"packages/device-link-protocol",
+	"packages/device-link-relay",
+	"packages/device-link-sharing",
+	"packages/maker-shared",
+]);
+
+const LONG_SESSION_MEMORY_RENDERER_PREFIXES = [
+	"apps/desktop/src/renderer/lib/",
+	"apps/desktop/src/renderer/features/cc-agent/",
+	"apps/desktop/src/renderer/components/chat/",
+];
+
+const RENDERER_BUNDLE_CONFIG_FILES = new Set([
+	"apps/desktop/vite.renderer.config.ts",
+	"apps/desktop/tailwind.config.ts",
+	"apps/desktop/postcss.config.js",
+	"apps/desktop/postcss.config.cjs",
+	"apps/desktop/postcss.config.mjs",
+	"apps/desktop/zod-locale-side-effects.ts",
+	"apps/desktop/main-ascii.ts",
+	"apps/desktop/package.json",
+]);
+
 export function hostMatrix({ macos }) {
 	const include = Object.entries(HOST_SHARD_COUNTS)
 		.filter(([os]) => macos || os !== "macos-latest")
@@ -317,6 +342,9 @@ export function fullCiChanges() {
 		windows_git_checks: true,
 		database_maybe: true,
 		windows_runner_checks: true,
+		perf_renderer_bundle: true,
+		perf_long_session_memory: true,
+		perf_transfer_baseline: true,
 	};
 }
 
@@ -349,6 +377,9 @@ export function docsOnlyCiChanges() {
 		windows_git_checks: false,
 		database_maybe: false,
 		windows_runner_checks: false,
+		perf_renderer_bundle: false,
+		perf_long_session_memory: false,
+		perf_transfer_baseline: false,
 	};
 }
 
@@ -502,6 +533,9 @@ export function classifyCiChanges(files, options = {}) {
 	let gitIntegration = false;
 	let windowsGitChecks = false;
 	let runnerFull = false;
+	let perfRendererBundle = false;
+	let perfLongSessionMemory = false;
+	let perfTransferBaseline = false;
 
 	const requireDesktopFull = ({ includeDatabaseMaybe = false } = {}) => {
 		desktopFull = true;
@@ -561,6 +595,9 @@ export function classifyCiChanges(files, options = {}) {
 			) {
 				deviceLinkSmoke = true;
 			}
+			if (file.startsWith("apps/mobile/src/device-link/") && !isTestFile(file)) {
+				perfTransferBaseline = true;
+			}
 			if (matchesAny(file, CROSS_APP_MOBILE_TO_DESKTOP_PATTERNS)) {
 				requireDesktopFull();
 			}
@@ -577,6 +614,9 @@ export function classifyCiChanges(files, options = {}) {
 				isDesktopUnitTestPath(file, desktopWorkspace);
 
 			if (isPureUnitTest) {
+				if (file === "apps/desktop/src/renderer/__tests__/localHistoryViewUserEcho.test.ts") {
+					perfLongSessionMemory = true;
+				}
 				if (file.startsWith("apps/desktop/src/renderer/")) {
 					desktopRendererTypecheck = true;
 				} else if (
@@ -595,6 +635,29 @@ export function classifyCiChanges(files, options = {}) {
 			desktopCompanionDb = true;
 			guardWorkspacesNeeded.add("apps/desktop");
 			databaseMaybe = true;
+
+			if (
+				file.startsWith("apps/desktop/src/renderer/") ||
+				RENDERER_BUNDLE_CONFIG_FILES.has(file)
+			) {
+				perfRendererBundle = true;
+			}
+			if (
+				LONG_SESSION_MEMORY_RENDERER_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
+				file === "apps/desktop/scripts/benchmark-long-session.mjs" ||
+				file === "apps/desktop/package.json"
+			) {
+				perfLongSessionMemory = true;
+			}
+			if (
+				file.startsWith("apps/desktop/src/main/device-link/") ||
+				file.startsWith("apps/desktop/src/main/localDb/ipc/") ||
+				file.startsWith("apps/desktop/src/test/transfer-baseline/") ||
+				file === "apps/desktop/vitest.transfer-baseline.config.ts" ||
+				file === "apps/desktop/package.json"
+			) {
+				perfTransferBaseline = true;
+			}
 
 			if (
 				file.startsWith("apps/desktop/resources/system-skills/") ||
@@ -707,6 +770,18 @@ export function classifyCiChanges(files, options = {}) {
 			[...dependents].some((dep) => DEVICE_LINK_SMOKE_PACKAGES.has(dep))
 		) {
 			deviceLinkSmoke = true;
+		}
+		if (
+			TRANSFER_BASELINE_PACKAGES.has(ownerCwd) ||
+			[...dependents].some((dep) => TRANSFER_BASELINE_PACKAGES.has(dep))
+		) {
+			perfTransferBaseline = true;
+		}
+		if (ownerCwd === "packages/maker-shared" || dependents.has("packages/maker-shared")) {
+			perfLongSessionMemory = true;
+		}
+		if (dependents.has("apps/desktop")) {
+			perfRendererBundle = true;
 		}
 		if (ownerCwd === "packages/design-tokens") {
 			guardWorkspacesNeeded.add("apps/desktop");
@@ -822,7 +897,10 @@ export function classifyCiChanges(files, options = {}) {
 		gitIntegration ||
 		windowsGitChecks ||
 		databaseMaybe ||
-		windowsRunnerChecks;
+		windowsRunnerChecks ||
+		perfRendererBundle ||
+		perfLongSessionMemory ||
+		perfTransferBaseline;
 
 	return {
 		client,
@@ -852,6 +930,9 @@ export function classifyCiChanges(files, options = {}) {
 		windows_git_checks: windowsGitChecks,
 		database_maybe: databaseMaybe,
 		windows_runner_checks: windowsRunnerChecks,
+		perf_renderer_bundle: perfRendererBundle,
+		perf_long_session_memory: perfLongSessionMemory,
+		perf_transfer_baseline: perfTransferBaseline,
 	};
 }
 

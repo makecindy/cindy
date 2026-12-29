@@ -454,8 +454,22 @@ test("client CI runs Linux checks, guards, runner tests, and unit suites in para
 		"linux-packages-unit",
 		"host-regressions",
 		"host-regressions-targeted",
+		"perf-renderer-bundle",
+		"perf-long-session-memory",
+		"perf-transfer-baseline",
 	]) {
 		assert.match(gate, new RegExp(`^      - ${dep}$`, "m"));
+	}
+	for (const [jobId, outputKey, scriptName] of [
+		["perf-renderer-bundle", "perf_renderer_bundle", "pnpm check:renderer-bundle-budget"],
+		["perf-long-session-memory", "perf_long_session_memory", "pnpm check:long-session-memory"],
+		["perf-transfer-baseline", "perf_transfer_baseline", "pnpm check:transfer-baseline"],
+	]) {
+		const job = workflowJob(workflow, jobId);
+		assert.ok(job, `client CI must define ${jobId}`);
+		assert.match(job, /^    needs: changes$/m);
+		assert.match(job, new RegExp(`^    if: needs\\.changes\\.outputs\\.${outputKey} == 'true'$`, "m"));
+		assert.match(job, new RegExp(`^        run: ${scriptName}$`, "m"));
 	}
 	assert.match(gate, /^          CHANGES_RESULT: \$\{\{ needs\.changes\.result \}\}$/m);
 	assert.match(gate, /^          HOST_MODE: \$\{\{ needs\.changes\.outputs\.host_mode \}\}$/m);

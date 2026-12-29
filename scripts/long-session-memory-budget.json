@@ -1,0 +1,10 @@
+{
+  "description": "Long-session nine-task store memory soak budgets enforced in CI",
+  "cycles": 200,
+  "primaryRetiredBytes": 83886080,
+  "budgets": {
+    "maxSoakHeapGrowthBytes": 16777216,
+    "minPrimaryReclaimRatio": 0.7,
+    "maxWorkerRetireHeapGrowthBytes": 12582912
+  }
+}

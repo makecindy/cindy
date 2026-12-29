@@ -64,6 +64,9 @@ jobs:
       windows_git_checks: ${{ steps.changes.outputs.windows_git_checks }}
       database_maybe: ${{ steps.changes.outputs.database_maybe }}
       windows_runner_checks: ${{ steps.changes.outputs.windows_runner_checks }}
+      perf_renderer_bundle: ${{ steps.changes.outputs.perf_renderer_bundle }}
+      perf_long_session_memory: ${{ steps.changes.outputs.perf_long_session_memory }}
+      perf_transfer_baseline: ${{ steps.changes.outputs.perf_transfer_baseline }}
     steps:
       - name: Checkout CI scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -991,6 +994,154 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: pnpm --filter @cindy/host typecheck
 
+  perf-renderer-bundle:
+    name: Perf budget (Renderer bundle)
+    needs: changes
+    if: needs.changes.outputs.perf_renderer_bundle == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Linux x64 runner dependencies
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+
+      - name: Check desktop renderer bundle budget
+        run: pnpm check:renderer-bundle-budget
+
+  perf-long-session-memory:
+    name: Perf budget (Long-session memory)
+    needs: changes
+    if: needs.changes.outputs.perf_long_session_memory == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Linux x64 unit-test dependencies
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache bundled ripgrep
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/ripgrep-bin
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+
+      - name: Install bundled ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install:ripgrep
+
+      - name: Check long-session memory soak budget
+        run: pnpm check:long-session-memory
+
+  perf-transfer-baseline:
+    name: Perf budget (Device Link transfer)
+    needs: changes
+    if: needs.changes.outputs.perf_transfer_baseline == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+
+      - name: Select Linux x64 unit-test dependencies
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$(node -p process.platform)\"],\"cpu\":[\"$(node -p process.arch)\"],\"libc\":[\"glibc\"]}"
+
+      - name: Restore pnpm lockfile verification
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc') }}
+
+      - name: Install dependencies
+        env:
+          pnpm_config_cache_dir: ${{ runner.temp }}/pnpm-cache
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache bundled ripgrep
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/ripgrep-bin
+          key: ripgrep-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ripgrep/latest.json') }}
+
+      - name: Install bundled ripgrep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: pnpm install:ripgrep
+
+      - name: Check Device Link transfer baseline budget
+        run: pnpm check:transfer-baseline
+
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
     name: verify
@@ -1009,6 +1160,9 @@ jobs:
       - linux-packages-unit
       - host-regressions
       - host-regressions-targeted
+      - perf-renderer-bundle
+      - perf-long-session-memory
+      - perf-transfer-baseline
     runs-on: ubuntu-latest
     steps:
       - name: Require selected Linux checks, typechecks, unit suites and Host regressions
@@ -1035,6 +1189,12 @@ jobs:
           HOST_MODE: ${{ needs.changes.outputs.host_mode }}
           HOST_REGRESSIONS_RESULT: ${{ needs.host-regressions.result }}
           HOST_REGRESSIONS_TARGETED_RESULT: ${{ needs.host-regressions-targeted.result }}
+          PERF_RENDERER_BUNDLE_REQUIRED: ${{ needs.changes.outputs.perf_renderer_bundle }}
+          PERF_RENDERER_BUNDLE_RESULT: ${{ needs.perf-renderer-bundle.result }}
+          PERF_LONG_SESSION_MEMORY_REQUIRED: ${{ needs.changes.outputs.perf_long_session_memory }}
+          PERF_LONG_SESSION_MEMORY_RESULT: ${{ needs.perf-long-session-memory.result }}
+          PERF_TRANSFER_BASELINE_REQUIRED: ${{ needs.changes.outputs.perf_transfer_baseline }}
+          PERF_TRANSFER_BASELINE_RESULT: ${{ needs.perf-transfer-baseline.result }}
         run: |
           test "$CHANGES_RESULT" = "success"
           check_gate() {
@@ -1069,6 +1229,9 @@ jobs:
           check_gate "$MOBILE_UNIT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
           check_gate "$PACKAGES_UNIT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
           check_host_gate "$HOST_MODE" "$HOST_REGRESSIONS_RESULT" "$HOST_REGRESSIONS_TARGETED_RESULT"
+          check_gate "$PERF_RENDERER_BUNDLE_REQUIRED" "$PERF_RENDERER_BUNDLE_RESULT" "perf-renderer-bundle"
+          check_gate "$PERF_LONG_SESSION_MEMORY_REQUIRED" "$PERF_LONG_SESSION_MEMORY_RESULT" "perf-long-session-memory"
+          check_gate "$PERF_TRANSFER_BASELINE_REQUIRED" "$PERF_TRANSFER_BASELINE_RESULT" "perf-transfer-baseline"
 
   # Linux 全绿不能覆盖 path separator、盘符、大小写和文件系统能力差异。八个
   # Windows Desktop 分片并行运行（支持全量与静态依赖图裁剪 scoped），纯 Desktop
