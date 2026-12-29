@@ -89,6 +89,55 @@ describe('deliverFiles', () => {
     expect(result.ok).toBe(false);
   });
 
+  it.each(['removed', 'rewritten', 'replaced', 'linked'])('rejects a file %s while the next approval is pending', async change => {
+    const first = path.join(workingDir, 'invite.md');
+    const second = path.join(root, 'poster.md');
+    await fs.writeFile(first, 'Thu');
+    await fs.writeFile(second, 'Tue');
+    const frozen = new Date('2025-01-01T00:00:00Z');
+    await fs.utimes(first, frozen, frozen);
+    const approve = vi.fn(async () => {
+      if (change === 'removed') await fs.unlink(first);
+      if (change === 'rewritten') await fs.writeFile(first, 'Tue');
+      if (change === 'replaced') {
+        const swap = path.join(workingDir, 'new.md');
+        await fs.writeFile(swap, 'Tue');
+        await fs.utimes(swap, frozen, frozen);
+        await fs.rename(swap, first);
+      }
+      if (change === 'linked') await fs.link(first, path.join(root, 'shared.md'));
+      return { allowed: true as const };
+    });
+    const files = [{ path: 'invite.md' }, { path: '../poster.md' }];
+    const outcome = await deliverFiles(files, { ...context(), authorize: approve });
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'DELIVERY_FAILED', message: expect.stringContaining('第 1 个文件') });
+    expect(outcome).not.toHaveProperty('xdt_delivered_files');
+  });
+
+  it('keeps an unchanged batch in order without prompting twice and respects a revoked grant', async () => {
+    const first = path.join(root, 'one.md');
+    const second = path.join(root, 'two.md');
+    await fs.writeFile(first, 'one');
+    await fs.writeFile(second, 'two');
+    const files = [{ path: '../one.md' }, { path: '../two.md' }];
+    for (const revoke of [false, true]) {
+      let valid = true;
+      const approve = vi.fn(async (target: string) => {
+        if (target === second && revoke) valid = false;
+        return { allowed: true as const, isCurrent: () => valid };
+      });
+      const outcome = await deliverFiles(files, { ...context(), authorize: approve });
+      expect(approve.mock.calls).toEqual([[first], [second]]);
+      if (revoke) {
+        expect(outcome.ok).toBe(false);
+        expect(outcome).not.toHaveProperty('xdt_delivered_files');
+      } else {
+        expect(outcome).toMatchObject({ ok: true, xdt_delivered_files: [deliveryReference(first, 3), deliveryReference(second, 3)] });
+      }
+    }
+  });
+
   it('accepts large SSH references but rejects invalid file sizes', async () => {
     const deliver = (size: number) => deliverFiles([{ path: 'archive.zip' }], {
       ...context(), workingDir: '/remote', sessionId: 'session', remoteHostId: 'host-1',

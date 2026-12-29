@@ -1,3 +1,4 @@
+import { startStallWork } from '@/debug/stallWork';
 import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
@@ -1133,4 +1134,22 @@ describe('persistent history integration', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('separates history preparation from serialization and decoding', async () => {
+  setMobileAuthOwner('disk-timing');
+  const authority = historyDiskAuthority('host', 'task');
+  const original = snapshot('example');
+  let now = 0;
+  const work = startStallWork(() => ++now);
+  try {
+    expect(await writeHistoryDisk(authority, original)).toBe(true);
+    const write = work.take();
+    expect(write?.history_fit).toBeGreaterThan(0);
+    expect(write?.history_json).toBe(1);
+    expect(await readHistoryDisk(authority)).toMatchObject({ items: original.items });
+    expect(work.take()).toMatchObject({ history_json: 1, history_fit: 0 });
+  } finally {
+    work.stop();
+  }
 });

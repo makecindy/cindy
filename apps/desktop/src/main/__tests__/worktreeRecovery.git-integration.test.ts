@@ -1591,6 +1591,139 @@ process.stdin.on('end', () => process.exit(0));
     }
   }, 30_000);
 
+  it('restores a recycled worktree when passive non-owning tasks share its workingDir, while still blocking active leases and owning tasks', async () => {
+    const meta = await createFixture('shared-passive-deadlock');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const passiveA = {
+      id: 'follow-pr-2377',
+      status: 'active',
+      source: 'desktop',
+      currentDatabase: true,
+      workingDir: meta.path,
+      worktreePath: null,
+    };
+    const passiveB = {
+      id: 'follow-pr-2380',
+      status: 'active',
+      source: 'desktop',
+      currentDatabase: true,
+      workingDir: meta.path,
+      worktreePath: null,
+    };
+    const otherDbRef = {
+      id: 'other-profile-task',
+      status: 'active',
+      source: 'desktop',
+      currentDatabase: false,
+      workingDir: meta.path,
+      worktreePath: null,
+    };
+    state.refs.push(passiveA, passiveB, otherDbRef);
+    try {
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      state.refs.pop();
+
+      const otherOwner = {
+        id: 'other-owner',
+        status: 'active',
+        source: 'desktop',
+        currentDatabase: true,
+        workingDir: meta.path,
+        worktreePath: meta.path,
+      };
+      state.refs.push(otherOwner);
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe('in-use');
+      state.refs.pop();
+
+      expect(await restoreRecordedWorktreeOutcome(meta.sessionId, meta.path)).toBe(true);
+      expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('shared-passive-deadlock contents\n');
+    } finally {
+      state.refs = state.refs.filter(
+        (row) => !['follow-pr-2377', 'follow-pr-2380', 'other-profile-task', 'other-owner'].includes(
+          (row as { id: string }).id,
+        ),
+      );
+    }
+  }, 30_000);
+
+  it('safely adopts a manually recreated git worktree for a cleanly recycled record, but refuses plain dirs or dirty-snapshot mismatches', async () => {
+    const clean = await createFixture('manual-recreate-clean');
+    await fs.rm(path.join(clean.path, 'draft.txt'));
+    await fs.writeFile(path.join(clean.path, 'tracked.txt'), 'clean committed state\n');
+    await git(clean.path, 'commit', '-am', 'clean commit');
+    expect(await recycleManagedWorktree(clean, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(clean.path)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await fs.mkdir(clean.path);
+    expect(await restoreRecordedWorktreeOutcome(clean.sessionId, clean.path)).toBe(false);
+    await fs.rm(clean.path, { recursive: true, force: true });
+
+    await git(repo, 'worktree', 'add', clean.path, clean.branch);
+    await fs.writeFile(path.join(clean.path, 'tracked.txt'), 'user manual follow-up\n');
+    expect(await restoreRecordedWorktreeOutcome(clean.sessionId, clean.path)).toBe(true);
+    expect(await fs.readFile(path.join(clean.path, 'tracked.txt'), 'utf8')).toBe('user manual follow-up\n');
+    expect((await readRecycleRecord(clean.path, clean.sessionId))?.phase).toBe('restored');
+    expect(state.registry.get(clean.sessionId)?.path).toBe(clean.path);
+
+    const dirty = await createFixture('manual-recreate-dirty');
+    expect(await recycleManagedWorktree(dirty, { canRemove: async () => true })).toBe(true);
+    const dirtyRecord = (await readRecycleRecord(dirty.path, dirty.sessionId))!;
+    await git(repo, 'worktree', 'add', dirty.path, dirty.branch);
+    expect(await restoreRecordedWorktreeOutcome(dirty.sessionId, dirty.path)).toBe(false);
+    expect((await readRecycleRecord(dirty.path, dirty.sessionId))?.phase).toBe('removed');
+    expect(await git(repo, 'rev-parse', dirtyRecord.snapshot!.ref)).toBe(dirtyRecord.snapshot!.commit);
+
+    const detached = await createFixture('manual-recreate-detached');
+    await fs.rm(path.join(detached.path, 'draft.txt'));
+    await git(detached.path, 'checkout', '--detach');
+    await fs.writeFile(path.join(detached.path, 'tracked.txt'), 'unique detached commit\n');
+    await git(detached.path, 'commit', '-am', 'unique detached commit');
+    const detachedHead = await git(detached.path, 'rev-parse', 'HEAD');
+    expect(await recycleManagedWorktree(detached, { canRemove: async () => true })).toBe(true);
+    const detachedRecord = (await readRecycleRecord(detached.path, detached.sessionId))!;
+    await git(repo, 'worktree', 'add', '--detach', detached.path, 'main');
+    expect(await restoreRecordedWorktreeOutcome(detached.sessionId, detached.path)).toBe(false);
+    expect((await readRecycleRecord(detached.path, detached.sessionId))?.phase).toBe('removed');
+    expect(await git(repo, 'rev-parse', detachedRecord.snapshot!.ref)).toBe(detachedHead);
+
+    const aliased = await createFixture('manual-recreate-aliased');
+    await fs.rm(path.join(aliased.path, 'draft.txt'));
+    await fs.writeFile(path.join(aliased.path, 'tracked.txt'), 'aliased clean state\n');
+    await git(aliased.path, 'commit', '-am', 'aliased clean commit');
+    expect(await recycleManagedWorktree(aliased, { canRemove: async () => true })).toBe(true);
+    const otherLive = await createFixture('manual-recreate-other-live');
+    await fs.mkdir(aliased.path, { recursive: true });
+    await fs.copyFile(path.join(otherLive.path, '.git'), path.join(aliased.path, '.git'));
+    await fs.copyFile(path.join(otherLive.path, 'tracked.txt'), path.join(aliased.path, 'tracked.txt'));
+    expect(await restoreRecordedWorktreeOutcome(aliased.sessionId, aliased.path)).toBe(false);
+    expect((await readRecycleRecord(aliased.path, aliased.sessionId))?.phase).toBe('removed');
+    expect(state.registry.has(aliased.sessionId)).toBe(false);
+
+    const interrupted = await createFixture('manual-recreate-interrupted');
+    await fs.rm(path.join(interrupted.path, 'draft.txt'));
+    await fs.writeFile(path.join(interrupted.path, 'tracked.txt'), 'interrupted clean state\n');
+    await git(interrupted.path, 'commit', '-am', 'interrupted clean commit');
+    expect(await recycleManagedWorktree(interrupted, { canRemove: async () => true })).toBe(true);
+    const interruptedSnapshot = (await readRecycleRecord(interrupted.path, interrupted.sessionId))!.snapshot!;
+    await git(repo, 'worktree', 'add', interrupted.path, interrupted.branch);
+    await fs.writeFile(path.join(interrupted.path, 'tracked.txt'), 'manual edit during interrupted adoption\n');
+    const interruptedResult = await restoreRecordedWorktreeWith(interrupted.sessionId, interrupted.path, {
+      ...recoveryArchive,
+      withRuntimeGuard: task => task(() => !state.registry.has(interrupted.sessionId)),
+    });
+    expect(interruptedResult).toBe(false);
+    const midRecord = await readRecycleRecord(interrupted.path, interrupted.sessionId);
+    expect(midRecord?.phase).toBe('removed');
+    expect(midRecord?.restoredGeneration).toBe(state.registry.get(interrupted.sessionId)?.generation);
+    expect(await git(repo, 'rev-parse', interruptedSnapshot.ref)).toBe(interruptedSnapshot.commit);
+    expect(await restoreRecordedWorktreeOutcome(interrupted.sessionId, interrupted.path)).toBe(true);
+    expect((await readRecycleRecord(interrupted.path, interrupted.sessionId))?.phase).toBe('restored');
+    expect(await fs.readFile(path.join(interrupted.path, 'tracked.txt'), 'utf8')).toBe('manual edit during interrupted adoption\n');
+    expect(await git(repo, 'for-each-ref', interruptedSnapshot.ref)).toBe('');
+  }, 30_000);
+
   it('resumes recorded restore when interrupted after temp checkout cleanup and before clearing restoreCheckoutPath', async () => {
     const meta = await createFixture('interrupted-checkout-clear');
     expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);

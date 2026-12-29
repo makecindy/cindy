@@ -81,6 +81,7 @@ import {
   getBackgroundCheckoutFailure,
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
+import { removeWorktreeDependencyPrep, scheduleWorktreeDependencyPrep } from './dependencyPrepCore.js';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutIndex } from './checkoutIndexCore';
@@ -1771,7 +1772,11 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
     const run = () => withPrecreatedWorktreeOperationQueue(req.sessionId, create, {
       assertWriteAllowed: options?.assertWriteAllowed,
     });
-    return await (options?.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run());
+    const result = await (options?.assertWriteAllowed ? withWorktreeGitAdmission(options.assertWriteAllowed, run) : run());
+    if (result.ok) {
+      scheduleWorktreeDependencyPrep(result.meta, (signal) => ensureBackgroundCheckoutReady(req.sessionId, signal));
+    }
+    return result;
   } finally {
     if (options?.signal) {
       options.signal.removeEventListener('abort', onExternalAbort);
@@ -2712,6 +2717,8 @@ export async function removeWorktreeForSession(
       } catch { return false; }
     } };
   }
+  const prepared = store.get(sessionId);
+  if (prepared && (!options.canRemove || await options.canRemove())) await removeWorktreeDependencyPrep(prepared.path);
   if (!options.preserveDirty && !store.get(sessionId)?.pendingCommit) {
     const meta = store.get(sessionId);
     if (!meta) return;

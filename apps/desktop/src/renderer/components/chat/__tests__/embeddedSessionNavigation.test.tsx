@@ -3,6 +3,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { GhostCardSessionLink } from '../GhostCardSessionLink';
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ReactNode } from 'react';
@@ -193,7 +194,40 @@ describe('sidebar-embedded session navigation boundary', () => {
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/local-task', undefined));
     expect(mocks.pinSessionOrigin).not.toHaveBeenCalled();
     view.rerender(embedded(<BotStartedTasksFooter tasks={[task]} />));
+    const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Local work' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(mocks.openSessionInNewWindow).toHaveBeenCalledExactlyOnceWith('local-task', undefined, null));
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
+    expect(mocks.resolveSessionRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['footer', 'chip', 'letter'] as const)('opens an embedded %s on the target computer without leaving the host', async (kind) => {
+    const task = { sessionId: 'studio::build', title: 'Build', created: false };
+    render(embedded(kind === 'footer' ? <BotStartedTasksFooter tasks={[task]} />
+      : kind === 'chip' ? <BotStartedTasks tasks={[task]} />
+      : <BotTaskLetterOpen senderSessionId={task.sessionId} senderMessageClientId="answer" />));
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(mocks.openSessionInNewWindow)
+      .toHaveBeenCalledExactlyOnceWith('build', 'studio', kind === 'letter' ? 'answer' : null));
+    expect(mocks.resolveSessionRoute).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('keeps an invalid embedded task target non-interactive', () => {
+    render(embedded(<BotStartedTasksFooter tasks={[{ sessionId: 'studio::', title: 'Incomplete', created: false }]} />));
+    expect(screen.getByText('Incomplete')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('keeps a linked task in its split pane', async () => {
+    const onNavigate = vi.fn();
+    render(splitPane(<BotTaskLetterOpen senderSessionId="linked-task" />, onNavigate));
+    fireEvent.click(screen.getByRole('button'));
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith('linked-task', 'linked-task'));
+    expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/linked-task', undefined);
+    expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
   });
 
   it('shows the live state of a started task beside its link', () => {
@@ -910,7 +944,7 @@ describe('sidebar-embedded session navigation boundary', () => {
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() =>
       expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
-        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false },
+        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false, messageClientId: 'client-1' },
       ),
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-message', {

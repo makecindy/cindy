@@ -13,6 +13,7 @@ export interface CustomProviderUpdateOptions {
   codexImageGenerationRestartPolicy?: CodexImageGenerationRestartPolicy;
   removeWithdrawnModels?: WithdrawnModelTarget[];
   listingReceipts?: Partial<Record<AgentKind, string>>;
+  mergeExistingHeaderAgents?: AgentKind[];
 }
 
 export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';

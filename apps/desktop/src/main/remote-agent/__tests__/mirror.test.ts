@@ -1357,8 +1357,14 @@ describe('shadow on the other computer', () => {
     write(path.join(project, '.claude', 'rules', 'imports.md'), `@${path.join(outer, 'd0', 'mapped-import.md')}\n@${path.join(outer, 'imported.md')}\n`);
     const mappedRule = active === 'expanded' ? 'AGENTS.md' : 'CLAUDE.md';
     write(path.join(outer, 'd0', mappedRule), 'mapped ancestor\n');
-    const containerRule = active === 'named' ? 'AGENTS.md' : 'CLAUDE.md';
-    write(path.join(outer, containerRule), 'container ancestor\n');
+    if (active !== 'expanded') {
+      write(path.join(outer, 'd0', 'CLAUDE.local.md'), 'mapped local rules\n');
+    }
+    write(path.join(outer, 'AGENTS.md'), 'other rules\n');
+    if (active !== 'named') {
+      write(path.join(outer, 'CLAUDE.md'), 'container ancestor\n');
+      write(path.join(outer, 'CLAUDE.local.md'), 'container local rules\n');
+    }
     if (active === 'expanded') {
       write(path.resolve(project, '../'.repeat(14), 'CLAUDE.md'), 'level 14');
       write(path.resolve(project, '../'.repeat(15), 'CLAUDE.md'), 'level 15');
@@ -1471,12 +1477,23 @@ describe('shadow on the other computer', () => {
     const mappedAncestorDir = up(input.shadowDir, levels - 1);
     expect(mappedAncestorDir).toBe(path.join(containerDir, activeSegments[0]!));
     expect(fs.readFileSync(path.join(mappedAncestorDir, mappedRule), 'utf8')).toBe('mapped ancestor\n');
+    if (active !== 'expanded') {
+      expect(fs.readFileSync(path.join(mappedAncestorDir, 'CLAUDE.local.md'), 'utf8')).toBe('mapped local rules\n');
+    }
     expect(fs.readFileSync(path.join(mappedAncestorDir, 'mapped-import.md'), 'utf8')).toBe('mapped import\n');
-    expect(fs.existsSync(path.join(containerDir, 'CLAUDE.md'))).toBe(false);
+    const boundaryRules = path.join(containerDir, 'CLAUDE.md');
+    const boundaryLocalRules = path.join(containerDir, 'CLAUDE.local.md');
+    if (active !== 'named') {
+      expect(fs.readFileSync(boundaryRules, 'utf8')).toBe('container ancestor\n');
+      expect(fs.readFileSync(boundaryLocalRules, 'utf8')).toBe('container local rules\n');
+    } else {
+      expect(fs.existsSync(boundaryRules)).toBe(false);
+      expect(fs.existsSync(boundaryLocalRules)).toBe(false);
+    }
+    expect(fs.existsSync(path.join(containerDir, 'AGENTS.md'))).toBe(false);
     expect(fs.existsSync(path.join(containerDir, 'imported.md'))).toBe(false);
     const twinDir = path.resolve(twinWorkspaceDir(input.shadowDir, input.mirrorRoot)!);
 
-    expect(fs.existsSync(path.join(containerDir, containerRule))).toBe(false);
     if (resume) {
       expect(input.options.resumeSessionId).toBe('sdk-1');
       const namedDir = path.join(containerDir, ...namedWorkspaceSegments(controllerKey));
@@ -1504,6 +1521,7 @@ describe('shadow on the other computer', () => {
       { id: 5, method: 'fs/getMetadata', target: containerDir, local: true },
       { id: 6, method: 'fs/readFile', target: path.join(containerDir, '.git'), local: true },
       { id: 7, method: 'fs/getMetadataBatch', targets: [sibling, path.join(containerDir, 'nope.txt')], local: true },
+      { id: 8, method: 'fs/readFile', target: boundaryRules, local: true },
     ];
     const ws = new WebSocket(`${input.tunnel.url.replace(/^http/, 'ws')}/ws/exec-server`, { headers: { authorization: `Bearer ${input.tunnel.token}` } });
     const replies = new Map<number, { error?: { code?: number }; result?: { results?: Array<{ Err?: { code?: number } }> } }>();

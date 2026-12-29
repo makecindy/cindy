@@ -183,6 +183,25 @@ describe('remoteRecentWorkdirs', () => {
 });
 
 describe('projectArchive', () => {
+  it.each([
+    { states: ['timed-out'], expected: 0 },
+    { states: ['timed-out', 'dirty', 'git-operation', undefined], expected: 3 },
+  ])('excludes timed-out previews from the dirty warning for $states', async ({ states, expected }) => {
+    const members = states.map((_, index) => ({ id: String(index), blocked: null, hasWorktree: true }));
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:sessions:project-archive') return members;
+      return { hasWorktree: true, dirty: true, state: states[Number(args[0])] };
+    }) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+
+    const preview = await previewRemoteProjectArchive({
+      invoke,
+      deviceId: 'dev-1',
+      directory: '/repo/app',
+      action: 'archive',
+    });
+    expect(preview).toMatchObject({ ok: true, summary: { eligible: members, dirtyWorktreeCount: expected } });
+  });
+
   it('rejects project archive previews containing any malformed member instead of partially applying', async () => {
     const invoke = vi.fn(async () => [
       { id: 's1', blocked: null, hasWorktree: false },

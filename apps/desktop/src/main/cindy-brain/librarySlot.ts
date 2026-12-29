@@ -1292,14 +1292,17 @@ export class GhostLibrarySlot {
     session: GhostLibrarySession,
     dbPath: unknown,
     assertCurrent?: () => void,
+    readonly = false,
   ): Promise<{ abs: string } | GhostPipeLibraryResult> {
     const reason = validateLibraryRelPath(dbPath);
     if (reason) return fail('PATH_INVALID', `dbPath 非法:${reason}`, 'INVALID_REQUEST');
     const { id } = session.readonlyEpoch;
     const abs = await session.vault.resolveDbTarget(dbPath as string, failure => this.observeLibraryAvailability(session, id, failure));
     if (abs === null) return fail('PATH_INVALID', 'dbPath 越界或目标不可用作数据库', 'INVALID_REQUEST');
-    const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
-    if (gate) return this.vaultFailure(session, id, gate);
+    if (!readonly) {
+      const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
+      if (gate) return this.vaultFailure(session, id, gate);
+    }
     return { abs };
   }
 
@@ -1706,7 +1709,15 @@ export class GhostLibrarySlot {
       }
       case 'db.exec': {
         const diskGate = await this.dbDiskGate(session);
-        if (diskGate) return diskGate;
+        if (diskGate) {
+          this.assertRequestCurrent(ghostId, session.requestTarget, session);
+          const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent, true);
+          this.assertRequestCurrent(ghostId, session.requestTarget, session);
+          if (!('abs' in resolved)) return resolved;
+          const r = await session.sql.exec(resolved.abs, req.sql as string, req.params, { readonlyOnly: true });
+          if (!r.ok && r.code === 'DB_WRITE_BLOCKED') return diskGate;
+          return this.dbResultToPipe(op, r);
+        }
         const resolved = await this.resolveDbPath(session, req.dbPath, assertCurrent);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!('abs' in resolved)) return resolved;

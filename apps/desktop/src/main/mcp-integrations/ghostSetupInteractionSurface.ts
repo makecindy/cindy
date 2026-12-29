@@ -7,8 +7,11 @@ const NON_DESKTOP_SETUP_SOURCES = new Set([
   'discord-hook',
   'slack-hook',
   'telegram',
+  'x',
+  'wechat',
   'wecom',
   'wecom-hook',
+  'dingtalk',
   'dingtalk-hook',
   'imessage',
 ]);
