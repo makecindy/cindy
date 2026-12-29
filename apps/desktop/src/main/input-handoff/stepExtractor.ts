@@ -501,7 +501,9 @@ function isInlineOtpSend(
   run: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
 ): boolean {
   if (!isBareSendAction(controls[index]) || !run.length) return false;
-  if (!run.some(isContactField) || run.some((field) => isOtpCodeField(field, true))) return false;
+  const hasContact = run.some(isContactField);
+  if (run.some((field) => isOtpCodeField(field, hasContact))) return true;
+  if (!hasContact) return false;
   for (let i = index + 1; i < controls.length; i++) {
     const candidate = controls[i];
     if (isOwnerField(candidate)) return isOtpCodeField(candidate, true);
@@ -534,9 +536,12 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
   }
   const lastInput = controls.reduce((last, control, i) =>
     i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
-  return controls.findIndex((control, i) =>
-    i > lastInput && i < end && isSubmitAction(control) &&
-    (!hasCodeField || !isSendCodeAction(control)));
+  const isCandidate = (control: ScreenControl) =>
+    isSubmitAction(control) && (!hasCodeField || !isSendCodeAction(control));
+  const exactNext = controls.findIndex((control, i) =>
+    i > lastInput && i < end && isCandidate(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label);
+  if (exactNext >= 0) return exactNext;
+  return controls.findIndex((control, i) => i > lastInput && i < end && isCandidate(control));
 }
 
 function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {

@@ -612,6 +612,37 @@ describe('extractStep', () => {
     expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['Message']);
     expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['Send']);
   });
+
+  it('keeps offscreen password field across bare send helper placed after OTP input', () => {
+    const step = extractStep(snapshot([
+      node('0', 'AXWebArea', { url: 'https://example.test/register', frame: [0, 60, 1200, 840] }),
+      node('0.1', 'AXTextField', { title: '手机号', frame: [100, 200, 300, 30] }),
+      node('0.2', 'AXTextField', { title: '验证码', frame: [100, 250, 300, 30] }),
+      node('0.3', 'AXButton', { title: '发送', frame: [420, 250, 80, 30] }),
+      node('0.4', 'AXTextField', { title: '密码', secure: true, frame: [100, 900, 300, 0] }),
+      node('0.5', 'AXButton', { title: '确认提交', frame: [100, 900, 140, 0] }),
+    ]));
+    expect(step.shown.map((c) => c.kind === 'text' && c.label)).toEqual(['手机号', '验证码', '密码']);
+    expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['确认提交']);
+  });
+
+  it.each([
+    ['手机号', '验证码', '发送验证码', '继续使用密码登录', '下一步'],
+    ['Phone', 'Verification code', 'Send code', 'Continue with password', 'Next'],
+  ])(
+    'prefers exact continuation %s -> %s over suffixed alternate-login button',
+    (phoneLabel, codeLabel, resendLabel, alternateLabel, nextLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/login', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: phoneLabel, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXTextField', { title: codeLabel, frame: [100, 250, 300, 30] }),
+        node('0.3', 'AXButton', { title: resendLabel, frame: [420, 250, 120, 30] }),
+        node('0.4', 'AXButton', { title: alternateLabel, frame: [100, 310, 200, 36] }),
+        node('0.5', 'AXButton', { title: nextLabel, frame: [100, 360, 140, 36] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([nextLabel]);
+    },
+  );
 });
 
 describe('contentTypeFor', () => {
