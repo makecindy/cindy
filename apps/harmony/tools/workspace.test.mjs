@@ -5073,6 +5073,7 @@ test('remembered permissions use engine capabilities and ignore late responses a
   t.after(() => { delete globalThis.harmonyPorts; });
   const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#supported-permissions');
   const app = new Workspace(() => {});
+  app.cache = { read: async () => undefined };
   app.session = {id:'owner'};
   app.show({device:'desk',linked:true});
   app.readProviderCatalog = async () => ({providers:[]});
