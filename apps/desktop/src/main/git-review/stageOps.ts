@@ -8,13 +8,19 @@ import { checkGitReviewDispatch, GitRunError, runGit, runGitBuffer } from './git
 import { parseGitDiff } from './diffParser.js';
 import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
-import { readStatus } from './statusReader.js';
+import { lstatReviewWorktreePath } from './reviewFileRunner.js';
+import { getPorcelainObjectOids, readStatus } from './statusReader.js';
+import { computeEmptyWorktreeDirOid, computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
+import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
 import type {
+  DiffChangeKind,
   DiffSelection,
   DiffLine,
   FileDiff,
   FileStatus,
   ReviewDiffReadOptions,
+  ReviewFileDiscardSnapshot,
+  ReviewFileOperationOptions,
   ReviewFileTarget,
   ReviewScope,
   ReviewStageAction,
@@ -166,12 +172,12 @@ async function parkWindowsLink(repoRoot: string, target: string, gitPath: string
   throw new GitReviewStageError('restore blocked: could not find a free temporary link name', undefined, 'path-local');
 }
 
-async function restoreOverWindowsLink(repoRoot: string, gitPath: string, restore: () => Promise<unknown>): Promise<void> {
+async function restoreOverWindowsLink(repoRoot: string, gitPath: string, restore: (parked: boolean) => Promise<unknown>): Promise<void> {
   const target = toRepoFsPath(repoRoot, gitPath);
   const isLink = process.platform === 'win32' && await fs.lstat(target, { bigint: true }).then((entry) => entry.isSymbolicLink(), () => false);
-  if (!isLink || await isGitlink(repoRoot, gitPath)) return void await restore();
+  if (!isLink || await isGitlink(repoRoot, gitPath)) return void await restore(false);
   const aside = await parkWindowsLink(repoRoot, target, gitPath);
-  await restore().catch(async (error: Error) => {
+  await restore(true).catch(async (error: Error) => {
     const vacant = await fs.lstat(target, { bigint: true }).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT');
     if (vacant && await fs.rename(aside, target).then(() => true, () => false)) throw error;
     throw new GitReviewStageError(
@@ -356,10 +362,10 @@ async function discardUntracked(repoRoot: string, gitPath: string): Promise<void
 async function restoreStaged(repoRoot: string, target: ReviewFileTarget): Promise<void> {
   const pathspecs = pathspecsForTarget(target);
   try {
-    await runGit(['restore', '--staged', '--', ...pathspecs], { cwd: repoRoot });
+    await runGit(['restore', '--staged', '--', ...pathspecs], { cwd: repoRoot, settleAfterExit: true });
   } catch (err) {
     if (!(err instanceof GitRunError)) throw err;
-    await runGit(['reset', '-q', 'HEAD', '--', ...pathspecs], { cwd: repoRoot });
+    await runGit(['reset', '-q', 'HEAD', '--', ...pathspecs], { cwd: repoRoot, settleAfterExit: true });
   }
 }
 
@@ -370,9 +376,10 @@ export async function stageFile(scope: ReviewScope, status: ReviewStatus, target
   if (freshTarget.oldPath) {
     await runGit(['rm', '--cached', '--ignore-unmatch', '-q', '--', literalPathspec(freshTarget.oldPath)], {
       cwd: repoRoot,
+      settleAfterExit: true,
     });
   }
-  await runGit(['add', '--', literalPathspec(freshTarget.path)], { cwd: repoRoot });
+  await runGit(['add', '--', literalPathspec(freshTarget.path)], { cwd: repoRoot, settleAfterExit: true });
 }
 
 export async function unstageFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
@@ -381,18 +388,252 @@ export async function unstageFile(scope: ReviewScope, status: ReviewStatus, targ
   await restoreStaged(repoRoot, targetFromStatus(file, 'staged'));
 }
 
-export async function discardFile(scope: ReviewScope, status: ReviewStatus, target: ReviewFileTarget): Promise<void> {
-  const repoRoot = assertWritable(scope, status);
-  const file = assertFreshFileTarget(status, 'unstaged', target);
-  if (!file.isUntracked) await assertRestorePathUnoccupied(repoRoot, file.path);
+function normalizeOid(oid: string | null | undefined): string | null {
+  if (!oid || /^0+$/u.test(oid)) return null;
+  return oid.toLowerCase();
+}
 
+function sameOid(expected: string | null | undefined, actual: string | null | undefined): boolean {
+  const a = normalizeOid(expected);
+  const b = normalizeOid(actual);
+  if (a === null || b === null) return a === b;
+  if (a === b) return true;
+  if (a.length !== b.length && Math.min(a.length, b.length) < 40) {
+    return a.length < b.length ? b.startsWith(a) : a.startsWith(b);
+  }
+  return false;
+}
+
+function normalizeDiscardStatus(status: DiffChangeKind, file: FileStatus): DiffChangeKind {
+  if (!file.isUntracked && file.worktreeStatus === 'typechange' && (status === 'added' || status === 'typechange')) {
+    return 'typechange';
+  }
+  return status;
+}
+
+function unstagedStatusFromFile(file: FileStatus): DiffChangeKind {
+  if (file.isUntracked) return 'untracked';
+  const status = file.worktreeStatus ?? file.indexStatus;
+  switch (status) {
+    case 'added':
+    case 'modified':
+    case 'deleted':
+    case 'renamed':
+    case 'copied':
+    case 'typechange':
+      return status;
+    default:
+      return 'unknown';
+  }
+}
+
+async function readIndexStageOid(repoRoot: string, gitPath: string): Promise<string | null> {
+  try {
+    const { stdout } = await runGit(['ls-files', '-s', '-z', '--', literalPathspec(gitPath)], {
+      cwd: repoRoot,
+      maxStdoutBytes: 1024 * 1024,
+    });
+    const record = stdout.split('\0').find(Boolean);
+    if (!record) return null;
+    const tab = record.indexOf('\t');
+    if (tab < 0) return null;
+    const oid = record.slice(0, tab).trim().split(/\s+/u)[1] ?? '';
+    return /^[0-9a-f]{4,64}$/iu.test(oid) ? normalizeOid(oid) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readWorktreeStatSize(repoRoot: string, gitPath: string): Promise<number | null> {
+  try {
+    return (await lstatReviewWorktreePath(repoRoot, gitPath)).size;
+  } catch {
+    return null;
+  }
+}
+
+async function assertDeletedWorktreeOccupantMatches(
+  repoRoot: string,
+  gitPath: string,
+  expectedNewOid: string | null | undefined,
+): Promise<void> {
+  const expectedDirOid = normalizeOid(expectedNewOid);
+  if (expectedDirOid) {
+    const currentDirOid = await computeEmptyWorktreeDirOid(repoRoot, gitPath);
+    if (!currentDirOid || currentDirOid !== expectedDirOid) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  if (await worktreePathExists(repoRoot, gitPath)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+}
+
+async function assertFreshDiscardTarget(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  file: FileStatus,
+  expected: ReviewFileDiscardSnapshot,
+  options: ReviewFileOperationOptions,
+): Promise<void> {
+  const repoRoot = scope.repoRoot;
+  if (!repoRoot) throw new GitReviewStageError('No git repository');
+  const porcelainOids = getPorcelainObjectOids(status);
+  if ((expected.status === 'untracked') !== file.isUntracked) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (expected.kind === 'too-large') {
+    if (file.isSubmodule) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const currentStatus = unstagedStatusFromFile(file);
+    if (normalizeDiscardStatus(expected.status, file) !== normalizeDiscardStatus(currentStatus, file)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const currentOldOid = file.isUntracked
+      ? null
+      : (normalizeOid(porcelainOids?.get(file.path)?.indexOid ?? null) ?? await readIndexStageOid(repoRoot, file.path));
+    if (!sameOid(expected.oldOid, currentOldOid)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (expected.status === 'deleted') {
+      await assertDeletedWorktreeOccupantMatches(repoRoot, file.path, expected.newOid);
+      return;
+    }
+    const currentSize = await readWorktreeStatSize(repoRoot, file.path);
+    if (expected.size !== currentSize) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const expectedNewOid = normalizeOid(expected.newOid);
+    const currentNewOid = await computeWorktreeContentOid(repoRoot, file.path);
+    if (!expectedNewOid || !currentNewOid || expectedNewOid !== currentNewOid) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  if (expected.status === 'deleted') {
+    await assertDeletedWorktreeOccupantMatches(repoRoot, file.path, expected.newOid);
+  } else if (!file.isSubmodule) {
+    const currentSize = await readWorktreeStatSize(repoRoot, file.path);
+    if (expected.size !== currentSize) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+  }
+  const currentDiff = await readFileDiff(scope, 'unstaged', file, {
+    ignoreWhitespace: options.ignoreWhitespace === true,
+  });
+  const currentOldOid =
+    normalizeOid(currentDiff.index.oldOid) ??
+    (file.isUntracked ? null : normalizeOid(porcelainOids?.get(file.path)?.indexOid ?? null));
+
+  if (normalizeDiscardStatus(expected.status, file) !== normalizeDiscardStatus(currentDiff.status, file)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (!sameOid(expected.oldOid, currentOldOid)) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (expected.status === 'deleted') {
+    if (expected.kind === 'text' && expected.rawPatchSha256) {
+      if (currentDiff.kind !== 'text') {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      if (sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      if (expected.modeOld !== undefined && expected.modeOld !== currentDiff.mode.old) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      if (expected.modeNew !== undefined && expected.modeNew !== currentDiff.mode.new) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+    } else if (expected.kind !== currentDiff.kind) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    await assertDeletedWorktreeOccupantMatches(repoRoot, file.path, expected.newOid);
+    return;
+  }
+  if (expected.size !== currentDiff.size) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+
+  if (expected.kind === 'text' && expected.rawPatchSha256) {
+    if (currentDiff.kind !== 'text') {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (expected.modeOld !== undefined && expected.modeOld !== currentDiff.mode.old) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (expected.modeNew !== undefined && expected.modeNew !== currentDiff.mode.new) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const currentNewOid = normalizeOid(currentDiff.index.newOid);
+    if (!sameOid(expected.newOid, currentNewOid)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+
+  if (expected.kind !== currentDiff.kind) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (file.isSubmodule) {
+    if (expected.rawPatchSha256 && sha256Hex(currentDiff.rawPatch) !== expected.rawPatchSha256) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  const expectedNewOid = normalizeOid(expected.newOid);
+  const currentNewOid =
+    currentDiff.kind !== 'text' && normalizeOid(currentDiff.index.newOid)
+      ? normalizeOid(currentDiff.index.newOid)
+      : await computeWorktreeContentOid(repoRoot, file.path);
+  if (!expectedNewOid || !currentNewOid || expectedNewOid !== currentNewOid) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+}
+
+async function validateDiscardTarget(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  target: ReviewFileTarget,
+  options: ReviewFileOperationOptions,
+): Promise<FileStatus> {
+  const file = assertFreshFileTarget(status, 'unstaged', target);
+  if (target.expected) {
+    await assertFreshDiscardTarget(scope, status, file, target.expected, options);
+  }
+  return file;
+}
+
+async function executeDiscardFile(repoRoot: string, file: FileStatus): Promise<void> {
   if (file.isUntracked) {
     await discardUntracked(repoRoot, file.path);
     return;
   }
+  await assertRestorePathUnoccupied(repoRoot, file.path);
+  await restoreOverWindowsLink(repoRoot, file.path, (parked) =>
+    runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], {
+      cwd: repoRoot,
+      settleAfterExit: !parked,
+    }));
+}
 
-  await restoreOverWindowsLink(repoRoot, file.path, () =>
-    runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot }));
+export async function discardFile(
+  scope: ReviewScope,
+  status: ReviewStatus,
+  target: ReviewFileTarget,
+  options: ReviewFileOperationOptions = {},
+): Promise<void> {
+  const repoRoot = assertWritable(scope, status);
+  if (options.expectedRepoRoot && !(await sameRepoRoot(repoRoot, options.expectedRepoRoot))) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  const file = await validateDiscardTarget(scope, status, target, options);
+  await executeDiscardFile(repoRoot, file);
 }
 
 function findStatusForTarget(status: ReviewStatus, source: 'staged' | 'unstaged', diff: FileDiff): FileStatus | null {
@@ -684,7 +925,7 @@ export async function applyHunkSelection(
   if (reverse) args.push('-R');
   args.push('--unidiff-zero', '--whitespace=nowarn', '-');
   try {
-    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch });
+    await runGit(args, { cwd: repoRoot, stdin: raw !== null ? Buffer.from(patch, 'latin1') : patch, settleAfterExit: true });
   } catch (err) {
     if (err instanceof GitRunError) {
       throw new GitReviewStageError('diff is stale; refresh and retry', err.stderr || err.message, 'stale');
@@ -698,10 +939,11 @@ async function runFileAction(
   status: ReviewStatus,
   action: ReviewStageAction,
   target: ReviewFileTarget,
+  options: ReviewFileOperationOptions = {},
 ): Promise<void> {
   if (action === 'stage') await stageFile(scope, status, target);
   else if (action === 'unstage') await unstageFile(scope, status, target);
-  else await discardFile(scope, status, target);
+  else await discardFile(scope, status, target, options);
 }
 
 export async function applyFileBatch(
@@ -709,17 +951,54 @@ export async function applyFileBatch(
   status: ReviewStatus,
   action: ReviewStageAction,
   targets: ReviewFileTarget[],
+  options: ReviewFileOperationOptions = {},
 ): Promise<ReviewStageOperationSummary> {
-  assertWritable(scope, status);
+  const repoRoot = assertWritable(scope, status);
+  if (action === 'discard' && options.expectedRepoRoot && !(await sameRepoRoot(repoRoot, options.expectedRepoRoot))) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
   const summary: ReviewStageOperationSummary = {
     action,
     succeeded: [],
     failed: [],
     partial: false,
   };
+  if (action === 'discard') {
+    const validated: Array<{ target: ReviewFileTarget; file: FileStatus }> = [];
+    for (const target of targets) {
+      try {
+        const file = await validateDiscardTarget(scope, status, target, options);
+        validated.push({ target, file });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        summary.failed.push({
+          path: targetLabel(target),
+          error: message,
+          stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
+        });
+        if (!(err instanceof GitReviewStageError && (err.kind === 'stale' || err.kind === 'path-local'))) break;
+      }
+    }
+    for (const { target, file } of validated) {
+      try {
+        await executeDiscardFile(repoRoot, file);
+        summary.succeeded.push(targetLabel(target));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        summary.failed.push({
+          path: targetLabel(target),
+          error: message,
+          stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
+        });
+        if (!(err instanceof GitReviewStageError && (err.kind === 'stale' || err.kind === 'path-local'))) break;
+      }
+    }
+    summary.partial = summary.succeeded.length > 0 && summary.failed.length > 0;
+    return summary;
+  }
   for (const target of targets) {
     try {
-      await runFileAction(scope, status, action, target);
+      await runFileAction(scope, status, action, target, options);
       summary.succeeded.push(targetLabel(target));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

@@ -51,7 +51,7 @@ import {
   userDefinedModelGroupRoutes,
 } from '../model-groups/sourceRouteProviders';
 import { bindDeviceModelGroupSession, commitDeviceModelGroupDecision, prebindDeviceModelGroupSession, useDeviceModelGroups, useDevicesModelGroups, writeDeviceModelGroupRouteNote } from '../model-groups/remoteModelGroups';
-import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { findModelGroupRoute, isBelowReserveUnavailable, MODEL_GROUPS_DEFAULTS, sanitizeLocalCustomModelGroupSelection, sanitizeLocalDraftModelGroupSelection, sanitizeModelGroupSelection, type ModelGroupResolvedRoute, type ModelGroupsConfig, type ModelGroupSelection } from '../../../shared/modelGroups';
 import {
   isPluginEngineEffort,
   isPluginEnginePermissionModeId,
@@ -67,7 +67,7 @@ import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibili
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from './draftDirectoryRecovery';
 import { DraftDirectoryRecoveryNotice } from './DraftDirectoryRecoveryNotice';
-import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from './newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, pluginQuestionKey, remoteNewMakerDraftKey } from './newMakerDraftKeys';
 import { captureNewTaskDraftSubmission, markDraftSelectionEdited } from './newTaskDraftSubmission';
 import { CreateWorkerPopover, type CreateWorkerForm } from './CreateWorkerPopover';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
@@ -865,8 +865,9 @@ export function NewMakerDraftRoute() {
   const id = state?.remoteCreationRecoveryId;
   const recoveryKey = typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)
     ? `remote-create-draft-${id}` : null;
-  const routeKey = recoveryKey ?? NEW_MAKER_DRAFT_KEY;
-  const composerKey = recoveryKey
+  const specificKey = recoveryKey ?? pluginQuestionKey(state?.pluginQuestionKey);
+  const routeKey = specificKey ?? NEW_MAKER_DRAFT_KEY;
+  const composerKey = specificKey
     ?? (savedDraft.deviceLinkDeviceId
       ? remoteNewMakerDraftKey(savedDraft.deviceLinkDeviceId)
       : NEW_MAKER_DRAFT_KEY);
@@ -1927,7 +1928,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [modelGroupDeviceIds, devicesModelGroups, selectableDevices],
   );
   const activeDraftModelGroupSelection = isDeviceLinkDraft ? dlModelGroup : draft.modelGroup;
-  const sourcePinnedForRouting = dlPluginEngine ? !activeDraftModelGroupSelection : isDraftSourcePinned(draft);
+  const sourcePinnedForRouting = dlPluginEngine
+    ? !activeDraftModelGroupSelection
+    : activeDraftModelGroupSelection
+      ? false
+      : isDraftSourcePinned(draft);
   const sourceRoutesImplicit = modelGroupsAllowed && !effectiveRemoteHostId && !activePluginModel
     && !sourcePinnedForRouting;
   const restrictedDraftPluginEngine = restrictedPluginEngine(
@@ -3274,6 +3279,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 patchDraft({ sourcePinned: false });
                 clearPendingLocalWorkdirModelRestore();
                 if (taskEffort) setRouteTaskEffort({ key: `${selection.deviceId ?? ''}\n${selection.id}`, effort: taskEffort });
+                const validRemoteGroup = sanitizeLocalDraftModelGroupSelection(selection);
+                if (validRemoteGroup && !isSharedTaskPeer(effectiveDeviceLinkDeviceId)) {
+                  window.electronAPI?.deviceLink
+                    ?.invoke?.(effectiveDeviceLinkDeviceId, 'maker:apply-new-maker-draft-pref', [
+                      { active: true, modelGroup: validRemoteGroup },
+                    ])
+                    ?.catch(() => {});
+                }
                 return;
               }
               const currentDraft = rebaseDraftFromStorage();
@@ -3306,7 +3319,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 return;
               }
               patchDraft({ modelGroup: selection, sourcePinned: false });
-              if (!isDeviceLinkDraft && !currentDraft.remoteHostId && !currentDraft.agentDeviceId && !selection.deviceId) {
+              if (!isDeviceLinkDraft && !currentDraft.remoteHostId && !selection.deviceId) {
                 const attachedPluginEngine =
                   currentDraft.pluginEngine && !currentDraft.pluginEngine.deviceId
                     ? {
@@ -3317,7 +3330,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     : undefined;
                 const currentVendorPrefs = currentDraft.lastByVendor[currentDraft.vendor];
                 const attachedBuiltin =
-                  !currentDraft.pluginEngine && currentVendorPrefs
+                  !currentDraft.pluginEngine && !currentDraft.agentDeviceId && currentVendorPrefs
                     ? buildBuiltinWorkdirModelChoice({
                         vendor: currentDraft.vendor,
                         model: currentVendorPrefs.model,
@@ -7758,7 +7771,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 let bindTimer: ReturnType<typeof setTimeout> | undefined;
                 await Promise.race([
                   prebindDeviceModelGroupSession(modelGroupOwner, presetSessionId, modelGroupAtSend, modelGroupRoute.route, ...routeTaskBinding),
-                  new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 2_000); }),
+                  new Promise<void>((resolve) => { bindTimer = setTimeout(resolve, 10_000); }),
                 ]).finally(() => clearTimeout(bindTimer));
                 if (!isCurrentDataOwner()) {
                   throw new RemotePrecreatedWorktreeOwnerChangedError();
@@ -7801,7 +7814,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               let bindTimer: ReturnType<typeof setTimeout> | undefined;
               bindingConfirmed = await Promise.race([
                 bindDeviceModelGroupSession(modelGroupOwner, remoteSessionId, modelGroupAtSend, modelGroupRoute.route, ...routeTaskBinding),
-                new Promise<boolean>(resolve => { bindTimer = setTimeout(() => resolve(false), 2_000); }),
+                new Promise<boolean>(resolve => { bindTimer = setTimeout(() => resolve(false), 10_000); }),
               ]).finally(() => clearTimeout(bindTimer));
               if (!isCurrentDataOwner()) return;
               if (bindingConfirmed) {
