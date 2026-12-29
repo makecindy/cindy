@@ -80,6 +80,15 @@ describe('AgentNetDialFailures', () => {
     ]);
   });
 
+  it('stays contained when both the evidence and the local log throw', () => {
+    const warn = vi.fn(() => { throw new Error('log unavailable'); });
+    const failures = new AgentNetDialFailures(warn);
+    const socket = { relayRoute: () => { throw new Error('route unavailable'); } };
+    expect(() => failures.note('peer', FAILED, socket)).not.toThrow();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(failures.read('peer', socket)).toMatchObject({ reason: 'NATIVE_CONNECT_TIMEOUT', relay: null });
+  });
+
   it('leaves missing evidence unknown', () => {
     const failures = new AgentNetDialFailures(vi.fn());
     failures.note('peer', FAILED, undefined);

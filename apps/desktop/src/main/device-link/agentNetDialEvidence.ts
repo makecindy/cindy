@@ -72,7 +72,7 @@ export class AgentNetDialFailures {
     } catch {
       if (!this.warnedStages.has(stage)) {
         this.warnedStages.add(stage);
-        this.warn(`agent-net dial evidence unavailable stage=${stage}`);
+        try { this.warn(`agent-net dial evidence unavailable stage=${stage}`); } catch { }
       }
       return null;
     }
