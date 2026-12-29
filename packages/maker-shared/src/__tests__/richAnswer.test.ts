@@ -164,14 +164,21 @@ describe('streaming answer documents', () => {
 });
 it('restores persisted controls without overwriting input entered during a slow load', async () => {
   let release!: (value: string | null) => void;
-  let persisted = '';
+  let persisted = JSON.stringify({ version: 1, entries: [['owner/device/message', { months: 2, enabled: true }]] });
+  let firstRead = true;
   const memory = new RichInteractionMemory({
-    read: () => new Promise(resolve => { release = resolve; }),
+    read: () => {
+      if (firstRead) {
+        firstRead = false;
+        return new Promise(resolve => { release = resolve; });
+      }
+      return Promise.resolve(persisted);
+    },
     write: async value => { persisted = value; },
   });
   const loading = memory.load();
   memory.set('owner/device/message', { months: 9 });
-  release(JSON.stringify({ version: 1, entries: [['owner/device/message', { months: 2, enabled: true }]] }));
+  release(persisted);
   await loading;
   expect(memory.get('owner/device/message')).toEqual({ months: 9, enabled: true });
   await memory.flush();
@@ -828,6 +835,100 @@ describe('plugin data, tables and call actions', () => {
     const restored = new RichInteractionMemory(storage);
     await restored.load();
     expect(restored.get('s').receipt).toEqual({ id: 'PR-1', items: [1, 2] });
+  });
+
+  it('prevents repeat once calls and stale overwrites across two instances sharing storage', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    let saved: string | null = null;
+    let writeCount = 0;
+    const storage = {
+      read: async () => saved,
+      readSync: () => saved,
+      write: async (v: string) => {
+        writeCount += 1;
+        saved = v;
+      },
+      writeSync: (v: string) => {
+        writeCount += 1;
+        saved = v;
+      },
+    };
+    const memoryA = new RichInteractionMemory(storage);
+    const memoryB = new RichInteractionMemory(storage);
+    const controllerA = new RichCallController(memoryA);
+    const controllerB = new RichCallController(memoryB);
+    await memoryA.load();
+    await memoryB.load();
+
+    const request = { plugin: 'p', tool: 'submit_request', args: { qty: 3 } };
+    let pluginCalls = 0;
+    const caller = async () => {
+      pluginCalls += 1;
+      return { ok: true as const, result: { id: `PR-${pluginCalls}` } };
+    };
+
+    await controllerA.call('task:call:run', { stateKey: 'task', result: 'receipt', once: true }, request, caller);
+    expect(pluginCalls).toBe(1);
+    expect(controllerA.state('task:call:run', request).status).toBe('done');
+    const writesAfterA = writeCount;
+
+    await memoryB.flush();
+    memoryB.flushSync();
+    expect(writeCount).toBe(writesAfterA);
+
+    await controllerB.call('task:call:run', { stateKey: 'task', result: 'receipt', once: true }, request, caller);
+    expect(pluginCalls).toBe(1);
+    expect(controllerB.state('task:call:run', request).status).toBe('done');
+    expect(memoryB.get('task').receipt).toEqual({ id: 'PR-1' });
+
+    const memoryC = new RichInteractionMemory(storage);
+    await memoryC.load();
+    memoryC.set('other-task', { note: 'from-c' });
+    await memoryC.flush();
+
+    const memoryD = new RichInteractionMemory(storage);
+    await memoryD.load();
+    memoryD.set('task', { note: 'same-entry-from-d' });
+    memoryD.flushSync();
+
+    const reopened = new RichInteractionMemory(storage);
+    await reopened.load();
+    const reopenedController = new RichCallController(reopened);
+    expect(reopenedController.state('task:call:run', request).status).toBe('done');
+    expect(reopened.get('task')).toEqual({ receipt: { id: 'PR-1' }, note: 'same-entry-from-d' });
+    expect(reopened.get('other-task')).toEqual({ note: 'from-c' });
+  });
+
+  it('executes a once button only once when clicked twice on a single instance', async () => {
+    const { RichCallController } = await import('../richAnswer');
+    let saved: string | null = null;
+    const storage = {
+      read: async () => saved,
+      write: async (v: string) => { saved = v; },
+    };
+    const memory = new RichInteractionMemory(storage);
+    const controller = new RichCallController(memory);
+    const request = { plugin: 'p', tool: 'submit_request', args: { qty: 1 } };
+    let pluginCalls = 0;
+    let markCalled!: () => void;
+    const called = new Promise<void>((resolve) => { markCalled = resolve; });
+    let release!: () => void;
+    const caller = () => {
+      pluginCalls += 1;
+      markCalled();
+      return new Promise<{ ok: true; result: { id: string } }>((resolve) => {
+        release = () => resolve({ ok: true, result: { id: 'PR-1' } });
+      });
+    };
+
+    const first = controller.call('single:call:run', { stateKey: 'single', once: true }, request, caller);
+    await called;
+    const second = controller.call('single:call:run', { stateKey: 'single', once: true }, request, caller);
+    release();
+    await Promise.all([first, second]);
+    await controller.call('single:call:run', { stateKey: 'single', once: true }, request, caller);
+    expect(pluginCalls).toBe(1);
+    expect(controller.state('single:call:run', request).status).toBe('done');
   });
 
   it('projects tables, steps and badges into readable text for channels without components', async () => {

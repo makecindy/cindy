@@ -674,3 +674,137 @@ it('marks model-authored buttons for wrapping while keeping icon chrome buttons 
   expect(screen.getByRole('button', { name: 'richAnswer.expand' }).classList.contains('rich-answer-button')).toBe(false);
   expect(screen.getByRole('button', { name: 'richAnswer.removeRow' }).classList.contains('rich-answer-button')).toBe(false);
 });
+
+it('syncs once plugin call state across windows via storage events and preserves external records on leave', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { waitFor } = await import('@testing-library/react');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true as const, result: { id: 'FROM-B' } });
+  const source = [
+    { id: 'note', kind: 'input', props: { label: 'Note', default: '' } },
+    { id: 'run', kind: 'button', props: { label: 'Submit once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'submit', args: { id: '1' } } } },
+    { id: 'receiptText', kind: 'text', props: { value: { ref: 'receipt.id' } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  const view = render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-sync" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+  expect((screen.getByRole('button', { name: 'Submit once' }) as HTMLButtonElement).disabled).toBe(false);
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-sync:call:run',
+    { stateKey: 'test-owner:multi-window-sync', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'submit', args: { id: '1' } },
+    async () => ({ ok: true, result: { id: 'FROM-A' } }),
+  );
+
+  act(() => {
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKey }));
+  });
+  await waitFor(() => {
+    const doneButton = screen.getByRole('button', { name: 'richAnswer.callDone' }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+  });
+  expect(screen.getByText('FROM-A')).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('button', { name: 'richAnswer.callDone' }));
+  expect(callPlugin).not.toHaveBeenCalled();
+
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  fireEvent(window, new Event('pagehide'));
+  view.unmount();
+  await Promise.resolve();
+  expect(setItemSpy).not.toHaveBeenCalled();
+  setItemSpy.mockRestore();
+
+  const persisted = JSON.parse(localStorage.getItem(storageKey)!);
+  expect(persisted.entries.some(([key]: [string]) => key === 'test-owner:multi-window-sync:call:run')).toBe(true);
+});
+
+it('merges local input edits without clobbering another window once record on pagehide', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true as const, result: { id: 'FROM-B' } });
+  const source = [
+    { id: 'note', kind: 'input', props: { label: 'Merge Note', default: '' } },
+    { id: 'run', kind: 'button', props: { label: 'Run once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'submit', args: { id: '2' } } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  const view = render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-merge" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-merge:call:run',
+    { stateKey: 'test-owner:multi-window-merge', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'submit', args: { id: '2' } },
+    async () => ({ ok: true, result: { id: 'FROM-A-2' } }),
+  );
+
+  fireEvent.change(screen.getByLabelText('Merge Note'), { target: { value: 'edited-in-b' } });
+  fireEvent(window, new Event('pagehide'));
+  view.unmount();
+
+  const persisted = JSON.parse(localStorage.getItem(storageKey)!);
+  const entryMap = new Map(persisted.entries as [string, Record<string, unknown>][]);
+  expect(entryMap.has('test-owner:multi-window-merge:call:run')).toBe(true);
+  expect(entryMap.get('test-owner:multi-window-merge')).toEqual({
+    receipt: { id: 'FROM-A-2' },
+    note: 'edited-in-b',
+  });
+});
+
+it('rechecks latest storage before invoking a once button when no storage event has fired yet', async () => {
+  const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');
+  const { waitFor } = await import('@testing-library/react');
+  const { RichCallController, RichInteractionMemory } = await import('@cindy/maker-shared/rich-answer');
+  const storageKey = 'cindy.richAnswer.viewState.v1';
+  const send = vi.fn().mockResolvedValue(true);
+  const callPlugin = vi.fn().mockResolvedValue({ ok: true as const, result: { id: 'FROM-B' } });
+  const source = [
+    { id: 'run', kind: 'button', props: { label: 'Execute once', once: true, result: 'receipt', call: { plugin: 'demo', tool: 'submit', args: { id: '3' } } } },
+  ].map((op, index) => line(index + 1, { op: 'create', ...op })).join('');
+
+  render(
+    <SessionQuickSendProvider value={{ send, callPlugin }}>
+      <RichAnswer source={source} complete stateKey="multi-window-click-recheck" renderMarkdown={(text) => <span>{text}</span>} />
+    </SessionQuickSendProvider>,
+  );
+
+  const otherWindowMemory = new RichInteractionMemory({
+    read: async () => localStorage.getItem(storageKey),
+    write: async (value) => { localStorage.setItem(storageKey, value); },
+  });
+  const otherWindowCalls = new RichCallController(otherWindowMemory);
+  await otherWindowCalls.call(
+    'test-owner:multi-window-click-recheck:call:run',
+    { stateKey: 'test-owner:multi-window-click-recheck', result: 'receipt', once: true },
+    { plugin: 'demo', tool: 'submit', args: { id: '3' } },
+    async () => ({ ok: true, result: { id: 'FROM-A-3' } }),
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'Execute once' }));
+  await waitFor(() => {
+    const doneButton = screen.getByRole('button', { name: 'richAnswer.callDone' }) as HTMLButtonElement;
+    expect(doneButton.disabled).toBe(true);
+  });
+  expect(callPlugin).not.toHaveBeenCalled();
+});

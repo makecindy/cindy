@@ -121,19 +121,31 @@ const answerIcons = {
   star: Star,
 };
 
+const RICH_STATE_STORAGE_KEY = 'cindy.richAnswer.viewState.v1';
+
 const memory = new RichInteractionMemory({
   async read() {
-    return localStorage.getItem('cindy.richAnswer.viewState.v1');
+    return localStorage.getItem(RICH_STATE_STORAGE_KEY);
+  },
+  readSync() {
+    return localStorage.getItem(RICH_STATE_STORAGE_KEY);
   },
   writeSync(value) {
-    localStorage.setItem('cindy.richAnswer.viewState.v1', value);
+    localStorage.setItem(RICH_STATE_STORAGE_KEY, value);
   },
   async write(value) {
-    localStorage.setItem('cindy.richAnswer.viewState.v1', value);
+    localStorage.setItem(RICH_STATE_STORAGE_KEY, value);
   },
 });
 const submissions = new RichSubmissionController(memory);
 const calls = new RichCallController(memory);
+let mountedRichAnswers = 0;
+const handlePageHide = () => memory.flushSync();
+const handleStorage = (event: StorageEvent) => {
+  if (event.storageArea && event.storageArea !== localStorage) return;
+  if (event.key !== null && event.key !== RICH_STATE_STORAGE_KEY) return;
+  void memory.reload();
+};
 
 function RichCallAction({ node, request, issue, stateKey, receiptKey, ready }: {
   node: RichNode; request?: RichCallRequest; issue?: RichCallIssue; stateKey: string; receiptKey: string; ready: boolean;
@@ -386,11 +398,20 @@ function RichAnswerDocument({
   const doc = useMemo(() => parser.current.update(source, complete), [source, complete]);
   const edited = useSyncExternalStore(memory.subscribe, () => memory.get(stateKey));
   useEffect(() => {
-    void memory.load();
-    const save = () => memory.flushSync();
-    window.addEventListener('pagehide', save);
+    if (mountedRichAnswers === 0) {
+      window.addEventListener('pagehide', handlePageHide);
+      window.addEventListener('storage', handleStorage);
+      void memory.reload();
+    } else {
+      void memory.load();
+    }
+    mountedRichAnswers += 1;
     return () => {
-      window.removeEventListener('pagehide', save);
+      mountedRichAnswers -= 1;
+      if (mountedRichAnswers === 0) {
+        window.removeEventListener('pagehide', handlePageHide);
+        window.removeEventListener('storage', handleStorage);
+      }
       void memory.flush();
     };
   }, []);
