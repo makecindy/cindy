@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -108,18 +109,29 @@ function removeEntryBestEffort(directory: string): void {
   }
 }
 
-function persistRemainingSnapshot(file: string, groups: HandoverSettingsSnapshot['groups']): void {
+function persistRemainingSnapshot(file: string, groups: HandoverSettingsSnapshot['groups']): boolean {
   const body = JSON.stringify({ version: 1, groups });
   const temporary = `${file}.${process.pid}.tmp`;
   try {
     fs.writeFileSync(temporary, body, { mode: 0o600 });
     fs.renameSync(temporary, file);
+    return true;
   } catch {
     try {
       fs.rmSync(temporary, { force: true });
     } catch {
     }
+    return false;
   }
+}
+
+interface InboxEntryProgress {
+  fingerprint: string;
+  completed: Set<string>;
+}
+
+function fingerprintSnapshot(raw: string): string {
+  return createHash('sha256').update(raw, 'utf8').digest('hex');
 }
 
 interface ApplyHandoverInboxResult {
@@ -132,14 +144,26 @@ async function applyHandoverInboxDetailed(
   groups: readonly SetupSettingsGroup[] = SETUP_SETTINGS_GROUPS,
   platform: NodeJS.Platform = process.platform,
   isCurrent?: () => boolean,
+  completedByEntry?: Map<string, InboxEntryProgress>,
 ): Promise<ApplyHandoverInboxResult> {
-  if (isCurrent && !isCurrent()) return { applied: [], complete: false };
+  if (isCurrent && !isCurrent()) {
+    completedByEntry?.clear();
+    return { applied: [], complete: false };
+  }
   const inbox = path.join(userDataDirectory, HANDOVER_INBOX_DIRECTORY);
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(inbox, { withFileTypes: true });
   } catch (error) {
-    return { applied: [], complete: isMissingPathError(error) };
+    const missing = isMissingPathError(error);
+    if (missing) completedByEntry?.clear();
+    return { applied: [], complete: missing };
+  }
+  if (completedByEntry) {
+    const present = new Set(entries.map((entry) => path.join(inbox, entry.name)));
+    for (const key of completedByEntry.keys()) {
+      if (!present.has(key)) completedByEntry.delete(key);
+    }
   }
   const known = new Map(portableGroups(groups, platform).map((group) => [group.id, group]));
   const assertWritable = isCurrent
@@ -151,12 +175,14 @@ async function applyHandoverInboxDetailed(
   let complete = true;
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (isCurrent && !isCurrent()) {
+      completedByEntry?.clear();
       complete = false;
       break;
     }
     const directory = path.join(inbox, entry.name);
     if (!entry.isDirectory()) {
       removeEntryBestEffort(directory);
+      completedByEntry?.delete(directory);
       continue;
     }
     const file = path.join(directory, HANDOVER_SETTINGS_FILE);
@@ -164,26 +190,45 @@ async function applyHandoverInboxDetailed(
     try {
       stat = fs.lstatSync(file);
     } catch (error) {
-      if (isMissingPathError(error)) removeEntryBestEffort(directory);
-      else complete = false;
+      if (isMissingPathError(error)) {
+        removeEntryBestEffort(directory);
+        completedByEntry?.delete(directory);
+      } else {
+        complete = false;
+      }
       continue;
     }
     if (!stat.isFile() || stat.size > MAX_BYTES) {
       removeEntryBestEffort(directory);
+      completedByEntry?.delete(directory);
       continue;
     }
     let raw: string;
     try {
       raw = fs.readFileSync(file, 'utf8');
     } catch (error) {
-      if (isMissingPathError(error)) removeEntryBestEffort(directory);
-      else complete = false;
+      if (isMissingPathError(error)) {
+        removeEntryBestEffort(directory);
+        completedByEntry?.delete(directory);
+      } else {
+        complete = false;
+      }
       continue;
     }
     const snapshot = parseSnapshot(raw);
     if (!snapshot) {
       removeEntryBestEffort(directory);
+      completedByEntry?.delete(directory);
       continue;
+    }
+    const fingerprint = fingerprintSnapshot(raw);
+    const existingProgress = completedByEntry?.get(directory);
+    const completed =
+      existingProgress && existingProgress.fingerprint === fingerprint
+        ? new Set(existingProgress.completed)
+        : new Set<string>();
+    if (existingProgress && existingProgress.fingerprint !== fingerprint) {
+      completedByEntry?.delete(directory);
     }
     const groupEntries = Object.entries(snapshot.groups);
     const remaining: HandoverSettingsSnapshot['groups'] = {};
@@ -192,19 +237,22 @@ async function applyHandoverInboxDetailed(
     for (const [id, values] of groupEntries) {
       const group = known.get(id);
       if (!group) continue;
+      if (completed.has(id)) continue;
       if (isCurrent && !isCurrent()) {
         ownerChanged = true;
         break;
       }
       try {
-        if (
-          await group.settings.applyPatch(
-            (customizedHere) => splitSettingsValues(values, customizedHere).apply,
-            assertWritable,
-          )
-        ) {
-          applied.add(id);
+        const changed = await group.settings.applyPatch(
+          (customizedHere) => splitSettingsValues(values, customizedHere).apply,
+          assertWritable,
+        );
+        if (isCurrent && !isCurrent()) {
+          ownerChanged = true;
+          break;
         }
+        if (changed) applied.add(id);
+        completed.add(id);
       } catch {
         if (isCurrent && !isCurrent()) {
           ownerChanged = true;
@@ -213,26 +261,33 @@ async function applyHandoverInboxDetailed(
         entryFailed = true;
         remaining[id] = values;
       }
-      if (isCurrent && !isCurrent()) {
-        ownerChanged = true;
-        break;
-      }
     }
-    if (ownerChanged) {
+    if (ownerChanged || (isCurrent && !isCurrent())) {
+      completedByEntry?.clear();
       complete = false;
       break;
     }
     if (entryFailed) {
       complete = false;
-      if (Object.keys(remaining).length < groupEntries.length) {
-        persistRemainingSnapshot(file, remaining);
+      const shrunk =
+        Object.keys(remaining).length < groupEntries.length && persistRemainingSnapshot(file, remaining);
+      if (shrunk || completed.size === 0) {
+        completedByEntry?.delete(directory);
+      } else {
+        completedByEntry?.set(directory, { fingerprint, completed });
       }
       continue;
     }
     try {
       fs.rmSync(directory, { recursive: true, force: true });
+      completedByEntry?.delete(directory);
     } catch {
       complete = false;
+      if (completed.size > 0) {
+        completedByEntry?.set(directory, { fingerprint, completed });
+      } else {
+        completedByEntry?.delete(directory);
+      }
     }
   }
   return { applied: [...applied], complete };
@@ -260,27 +315,55 @@ export function startCloudHandoverSettings(deps: {
   let published = false;
   let running = false;
   let stopped = false;
+  let ownerGeneration = 0;
+  const completedByEntry = new Map<string, InboxEntryProgress>();
   const isCurrent = () => !stopped && deps.activeOwnerId() === deps.membershipId;
   const groups = deps.groups ?? SETUP_SETTINGS_GROUPS;
   const platform = deps.platform ?? process.platform;
   const pass = async (): Promise<void> => {
-    if (running || !isCurrent()) return;
+    if (!isCurrent()) {
+      ownerGeneration += 1;
+      completedByEntry.clear();
+      return;
+    }
+    if (running) return;
     running = true;
+    const runGeneration = ownerGeneration;
+    let runInvalidated = false;
+    const isRunCurrent = () => {
+      if (runInvalidated) return false;
+      if (ownerGeneration !== runGeneration || !isCurrent()) {
+        runInvalidated = true;
+        completedByEntry.clear();
+        return false;
+      }
+      return true;
+    };
     try {
       if (!applied) {
-        const result = await applyHandoverInboxDetailed(deps.userDataDirectory(), groups, platform, isCurrent);
-        if (!isCurrent()) return;
+        const result = await applyHandoverInboxDetailed(
+          deps.userDataDirectory(),
+          groups,
+          platform,
+          isRunCurrent,
+          completedByEntry,
+        );
+        if (!isRunCurrent()) {
+          completedByEntry.clear();
+          return;
+        }
         if (!result.complete) {
           deps.warn('handover settings unavailable');
           return;
         }
         applied = true;
+        completedByEntry.clear();
       }
-      if (!isCurrent()) return;
+      if (!isRunCurrent()) return;
       writeHandoverSettings(deps.ownerDirectory(), groups, platform);
       published = true;
     } catch {
-      if (isCurrent()) deps.warn('handover settings unavailable');
+      if (isRunCurrent()) deps.warn('handover settings unavailable');
     } finally {
       running = false;
     }
@@ -295,6 +378,8 @@ export function startCloudHandoverSettings(deps: {
   void pass();
   return () => {
     stopped = true;
+    ownerGeneration += 1;
+    completedByEntry.clear();
     clearInterval(early);
     clearInterval(steady);
     if (applied && deps.activeOwnerId() === deps.membershipId) {
