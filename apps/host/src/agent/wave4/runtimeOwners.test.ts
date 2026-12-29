@@ -1531,7 +1531,7 @@ test('batch two enforces partial record effects gating and protects core current
 const thirdOperations = {
   maintenance: ['maker:memory:tidy-set-cadence', 'maker:memory:tidy-status', 'worktree:get-auto-cleanup-policy',
     'worktree:set-auto-cleanup-policy', 'maker:turn-change-set:apply'],
-  records: ['cancel', 'relocate', 'scan', 'start', 'status'].map(name => 'local-db:session-import:' + name),
+  records: ['cancel', 'list-original', 'open-original', 'relocate', 'scan', 'start', 'status'].map(name => 'local-db:session-import:' + name),
   chatRooms: [
     ...['continue', 'create', 'delete', 'plan-continue', 'plan-dismiss', 'plan-edit', 'plan-retry', 'plan-start',
       'set-members', 'stop', 'update'].map(name => 'maker:bot-group:' + name),
@@ -1634,10 +1634,10 @@ async function thirdFixture(t: TestContext) {
   return { ...f, page, other, third, room, connection, hold, revokeRoom: () => revision++, startScheduler };
 }
 
-test('batch three binds fifty-one internal operations to their own areas and refuses stale calls', async t => {
+test('batch three binds fifty-three internal operations to their own areas and refuses stale calls', async t => {
   const f = await thirdFixture(t);
   const names = Object.values(thirdOperations).flat();
-  assert.equal(new Set(names).size, 51);
+  assert.equal(new Set(names).size, 53);
   const bound = [];
   for (const area of Object.keys(thirdOperations) as Array<keyof typeof thirdOperations>) {
     const capture = f.page.captureWave4();
