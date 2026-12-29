@@ -303,6 +303,9 @@
     },
     "clis/twitter/reply-dm.js": {
       "upstreamSha256": "05b84cbb7c32c5ef0abd6011e14ae87f4e555befce37e646a45d101d1fa75302"
+    },
+    "clis/eastmoney/northbound.js": {
+      "upstreamSha256": "63d1b0b1e8e409fcdcd8628fc0280e768d541877cd55b5b158e16ca68865cdb8"
     }
   },
   "files": {
@@ -646,7 +649,7 @@
     "clis/eastmoney/kuaixun.js": "988b95d7c2b15b31bf9626b2ca8069d95be0fae4b74a0a57355c4284b6309bcd",
     "clis/eastmoney/longhu.js": "c86f970fb7d1e4bda6f9a81a771c3cff298c4fade9fcb86529f7318183ec128d",
     "clis/eastmoney/money-flow.js": "ee5c1bc093cbe352c1f26c65cb7897cb0f121c412613b702868b9b90f2d47a40",
-    "clis/eastmoney/northbound.js": "63d1b0b1e8e409fcdcd8628fc0280e768d541877cd55b5b158e16ca68865cdb8",
+    "clis/eastmoney/northbound.js": "92c85196c10b05e1f894dbd4a611aab382deee2716c89aeec831ed9bf9364637",
     "clis/eastmoney/quote.js": "cb741ce7ea7439852e1c44fccebc443699afd1f47abc32085c68c0baef7c3211",
     "clis/eastmoney/rank.js": "e5443e43b698176a7ef6e3eaec85f4af2966708a8ab8e47c8d7d24d1a73adce3",
     "clis/eastmoney/sectors.js": "7268a77cbcfaec1f29a453b6047ce4765de7623f68305abd1326c4412360868e",

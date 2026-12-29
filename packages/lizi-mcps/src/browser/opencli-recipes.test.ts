@@ -233,6 +233,52 @@ describe("bundled OpenCLI recipes", () => {
     })));
   });
 
+  it('maps EastMoney northbound to s2n and southbound to n2s', async () => {
+    const payload = {
+      data: {
+        s2n: ['09:30,100000,130000,230000', '15:01,-,-,-'],
+        n2s: ['09:30,-500000,-610000,-1110000', '15:01,-,-,-'],
+      },
+    };
+    const fetch = vi.fn(async (_url: string | URL) => new Response(JSON.stringify(payload), {
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetch);
+
+    const expectedNorth = [{ time: '09:30', cumulativeNetYi: 10, minuteNetYi: 13, totalNetYi: 23 }];
+    const expectedSouth = [{ time: '09:30', cumulativeNetYi: -50, minuteNetYi: -61, totalNetYi: -111 }];
+
+    expect(await executeAdapter('eastmoney/northbound', {}, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'north' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'n' }, {} as IPage)).toEqual(expectedNorth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage)).toEqual(expectedSouth);
+    expect(await executeAdapter('eastmoney/northbound', { direction: 's' }, {} as IPage)).toEqual(expectedSouth);
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('push2.eastmoney.com/api/qt/kamtbs.rtmin/get');
+  });
+
+  it('reports the matched EastMoney direction key when data is empty', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        s2n: [],
+        n2s: ['09:30,-500000,-610000,-1110000'],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(executeAdapter('eastmoney/northbound', {}, {} as IPage))
+      .rejects.toThrow('No s2n data returned');
+
+    fetch.mockImplementation(async () => new Response(JSON.stringify({
+      data: {
+        s2n: ['09:30,100000,130000,230000'],
+        n2s: [],
+      },
+    }), { headers: { 'content-type': 'application/json' } }));
+
+    await expect(executeAdapter('eastmoney/northbound', { direction: 'south' }, {} as IPage))
+      .rejects.toThrow('No n2s data returned');
+  });
+
   it.each(['instagram', 'xiaohongshu', 'wechat-channels'])('reports %s publishing failures without temporary screenshot paths', async site => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-publish-error-'));
     const file = path.join(dir, site === 'wechat-channels' ? 'clip.mp4' : 'image.jpg');
