@@ -9,6 +9,7 @@ import { FileLightbox } from '@/components/chat/FileLightbox';
 import { i18n } from '@/i18n';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
+import { toast } from '@/lib/toast';
 import { FileBodyView, type FileBodyHandle } from '../FileBodyView';
 import { getActiveFileBodyHandle } from '../lib/activeFileBodyHandle';
 
@@ -303,57 +304,126 @@ describe('markdown table pending edits in FileBodyView', () => {
     await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
   });
 
-  it('keeps isDirty true when editing continues while writeFile is in flight and saves the newer edit next', async () => {
+  async function startTableSave() {
     await i18n.changeLanguage('en');
+    makeCellsFocusable();
     const initial = '# Doc\n\n| A | B |\n| --- | --- |\n| alpha | ready |\n';
-    const { view, handleRef, writeFile, triggerSave } = setupMarkdownFileBody(initial);
-    let resolveFirstSave!: (res: { ok: true; size: number; mtimeMs: number; resolvedPath: string }) => void;
-    writeFile.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveFirstSave = resolve;
-        }),
-    );
-
-    const firstCell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
-    act(() => {
-      firstCell.tabIndex = -1;
-      firstCell.focus();
-      firstCell.textContent = 'first';
-      firstCell.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    const body = setupMarkdownFileBody(initial);
+    const first = Promise.withResolvers<void>();
+    body.writeFile.mockImplementationOnce(async ({ content }: { content: string }) => {
+      await first.promise;
+      return { ok: true, size: content.length, mtimeMs: 2 };
     });
-
-    act(() => {
-      triggerSave(firstCell);
+    const cell = () => body.view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
+    const type = (text: string) => act(() => {
+      const target = cell();
+      target.textContent = text;
+      window.getSelection()!.collapse(target.firstChild, text.length);
+      target.dispatchEvent(new InputEvent('input', { bubbles: true }));
     });
-    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    act(() => cell().focus());
+    type('first');
+    await act(async () => body.triggerSave(cell()));
+    expect(body.writeFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      content: initial.replace('alpha', 'first'),
+    }));
+    await waitFor(() => expect(document.activeElement).toBe(cell()));
+    const finishFirst = () => act(async () => first.resolve());
+    return { ...body, initial, cell, type, finishFirst };
+  }
 
-    const rebuiltCell = view.container.querySelector<HTMLTableCellElement>('.cm-md-table-widget td')!;
-    act(() => {
-      rebuiltCell.tabIndex = -1;
-      rebuiltCell.focus();
-      rebuiltCell.textContent = 'second';
-      rebuiltCell.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    });
-
-    await act(async () => {
-      resolveFirstSave({ ok: true, size: 64, mtimeMs: 1001, resolvedPath: '/repo/notes.md' });
-      await Promise.resolve();
-    });
-
+  it('keeps an unsaved edit dirty after the first write returns', async () => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    type('second');
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(1);
     expect(handleRef.current?.isDirty()).toBe(true);
+    await act(async () => triggerSave(cell()));
+    expect(writeFile.mock.calls[1][0].content).toBe(initial.replace('alpha', 'second'));
+    expect(handleRef.current?.isDirty()).toBe(false);
+  });
 
-    await act(async () => {
-      triggerSave(rebuiltCell);
+  it.each(['keyboard', 'forwarded'])('queues a %s save of the focused draft until the previous write returns', async (source) => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    const success = vi.spyOn(toast, 'success');
+    const second = Promise.withResolvers<void>();
+    writeFile.mockImplementationOnce(async ({ content }: { content: string }) => {
+      await second.promise;
+      return { ok: true, size: content.length, mtimeMs: 3 };
     });
-    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
-    expect(writeFile.mock.calls[1]?.[0]).toEqual(
-      expect.objectContaining({
-        relPath: 'notes.md',
-        content: initial.replace('alpha', 'second'),
-      }),
-    );
-    await waitFor(() => expect(handleRef.current?.isDirty()).toBe(false));
+    type('second');
+    act(() => {
+      if (source === 'keyboard') expect(triggerSave(cell())).toBe(false);
+      else dispatchForwardedAppShortcut('save-file');
+    });
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(cell());
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(writeFile.mock.calls[1][0]).toMatchObject({ relPath: 'notes.md', content: initial.replace('alpha', 'second') });
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(success).not.toHaveBeenCalled();
+    await act(async () => second.resolve());
+    expect(handleRef.current?.isDirty()).toBe(false);
+    expect(success).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(document.activeElement).toBe(cell()));
+    expect(window.getSelection()!.focusOffset).toBe('second'.length);
+  });
+
+  it('skips a redundant queued write and leaves an ongoing composition alone', async () => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell } = await startTableSave();
+    triggerSave(cell());
+    fireEvent.compositionStart(cell());
+    type('nihao');
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(cell());
+    expect(cell().dataset.composing).toBe('true');
+    expect(cell().textContent).toBe('nihao');
+    expect(handleRef.current?.isDirty()).toBe(true);
+  });
+
+  it('keeps the draft dirty after a queued write fails until a fresh save succeeds', async () => {
+    const { type, finishFirst, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    writeFile.mockResolvedValueOnce({ ok: false, message: 'EACCES' });
+    type('second');
+    triggerSave(cell());
+    triggerSave(cell());
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain('EACCES');
+    await act(async () => triggerSave(cell()));
+    expect(writeFile.mock.calls[2][0].content).toBe(initial.replace('alpha', 'second'));
+    expect(handleRef.current?.isDirty()).toBe(false);
+  });
+
+  it('cancels the queued save when the file changes', async () => {
+    const { type, finishFirst, view, makeProps, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    type('second');
+    triggerSave(cell());
+    const savingOnClose = handleRef.current!.save();
+    const other = makeProps(initial, 1);
+    other.relPath = other.content.relPath = 'other.md';
+    view.rerender(<FileBodyView ref={handleRef} {...other} />);
+    await finishFirst();
+    expect(await savingOnClose).toBe(false);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let queued saves confirm an external overwrite before the warning appears', async () => {
+    const { type, finishFirst, view, makeProps, handleRef, writeFile, triggerSave, cell, initial } = await startTableSave();
+    type('second');
+    triggerSave(cell());
+    triggerSave(cell());
+    view.rerender(<FileBodyView ref={handleRef} {...makeProps(initial.replace('ready', 'external'), 3)} />);
+    await finishFirst();
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    expect(handleRef.current?.isDirty()).toBe(true);
+    expect(screen.getByRole('alert').textContent).toContain(i18n.t('ccAgent.workdirBrowse.fileBody.externalChangeManualBlocked'));
+    await act(async () => triggerSave(cell()));
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(writeFile.mock.calls[1][0].content).toBe(initial.replace('alpha', 'second'));
   });
 
   function makeCellsFocusable() {

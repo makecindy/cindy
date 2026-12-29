@@ -26,6 +26,7 @@ vi.mock('../settings-store.desktop', async (importOriginal) => ({
 
 import {
   __testing,
+  abortProviderShareSessions,
   dropAllControllers,
   handleControllerOffline,
   invalidateSharedProviderCatalogCache,
@@ -998,6 +999,18 @@ describe('provider group channel', () => {
 });
 
 describe('provider share revoke', () => {
+  it('limits standby revocation to named guest sessions', async () => {
+    const abortControllers = vi.fn();
+    const abortSessions = vi.fn(async () => {});
+    const purgeControllers = vi.fn();
+    setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn(), abortControllers, abortSessions, purgeControllers });
+    const revoked = new Set(['revoked']);
+    await abortProviderShareSessions(new Map([[GUEST, revoked], ['same-account-mac', revoked]]));
+    expect(abortSessions).toHaveBeenCalledExactlyOnceWith(new Map([[GUEST, revoked]]));
+    expect(abortControllers).not.toHaveBeenCalled();
+    expect(purgeControllers).not.toHaveBeenCalled();
+  });
+
   it('requires the host cleanup acknowledgement for standby revocation', async () => {
     setRemoteAgentHandler(null);
     await expect(revokeProviderShareControllers(() => true, true, true)).rejects.toThrow('cleanup is unavailable');
