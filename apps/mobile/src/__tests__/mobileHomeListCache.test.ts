@@ -1,3 +1,5 @@
+import { startStallWork } from '@/debug/stallWork';
+import { buildMobileHomePresentation } from '@/session/mobileHome';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import {
@@ -1692,4 +1694,24 @@ describe('scoped Home cache deletion persistence', () => {
     expect([...store.keys()].filter(key => key.startsWith('xdt.mobileHomeListCache.v2.'))).toEqual([]);
     await expect(getCachedHomeListSnapshot(accountId, scopeKey)).resolves.toEqual([]);
   });
+});
+
+it('separates home cache restoration, subscriber callbacks and home presentation', async () => {
+  const account = 'home-timing';
+  await cacheHomeListSnapshot(account, [makeSession('row', 'timing')]);
+  let now = 0;
+  const work = startStallWork(() => ++now);
+  const release = remoteSessionStore.subscribe(() => { now += 100; });
+  try {
+    const [device] = await getCachedHomeListSnapshot(account);
+    expect(work.take()?.home_restore).toBeGreaterThan(0);
+    remoteSessionStore.setDeviceSessions('timing', 'device', device.sessions);
+    expect(work.take()?.store_notify).toBeGreaterThanOrEqual(100);
+    buildMobileHomePresentation({ sessions: device.sessions });
+    expect(work.take()).toMatchObject({ home_build: 1, home_restore: 0, store_notify: 0 });
+  } finally {
+    release();
+    work.stop();
+    remoteSessionStore.removeDevice('timing');
+  }
 });
