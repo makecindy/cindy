@@ -1,6 +1,6 @@
 import util from '@ohos.util';
 import { request } from './platform';
-import { shareBaseUrl, deviceLinkApiBaseUrl, parseChatInvitationShareId, parseProviderShareLink, parseChatInvitationToken, parseGroupPublicAddress, parseAgentNetSharingInvitation, buildAgentNetSharingInvitation,
+import { shareBaseUrl, deviceLinkApiBaseUrl, agentNetApiBaseUrl, parseChatInvitationShareId, parseProviderShareLink, parseChatInvitationToken, parseGroupPublicAddress, parseAgentNetSharingInvitation, buildAgentNetSharingInvitation,
   parseProviderShareInvitationIntent, buildProviderShareLink, PROVIDER_SHARE_LINK_TTL_MS, giftCardCodeFromInput } from './protocol.generated';
 import { chatId } from './groupChats';
 import { feedbackError } from './interfaceFeedback';
@@ -21,6 +21,12 @@ function parseLink(uri) {
       const address=parseGroupPublicAddress(uri);
       if (address) return {kind:'group',address};
     }
+    return;
+  }
+  if (uri.startsWith(agentNetApiBaseUrl + '/api/agent-net/provider-share/join#') ||
+      uri.startsWith(deviceLinkApiBaseUrl + '/api/agent-net/provider-share/join#')) {
+    const net = parseAgentNetSharingInvitation(uri, 'provider-share');
+    if (net) return { kind: 'provider', link: buildAgentNetSharingInvitation(net.receipt, net.server, 'cindycn') };
     return;
   }
   if (uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#')) {

@@ -9,7 +9,7 @@ import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAva
 import { callAudio, callPermission } from './callAudio';
 import { dictation } from './dictation';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
-import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './protocol.generated';
+import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, agentNetApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './protocol.generated';
 
 let ability, listener, queued, sequence = 0;
 function deliver(event) { if (listener) listener(event); else queued = event; }
@@ -49,7 +49,9 @@ export function launch(want, owner) {
   }
   if (typeof want.uri==='string' && (/^cindycn:\/\/(?:gift|public-group|chat-invite|provider-share)(?:[/?#]|$)/.test(want.uri) ||
       (want.uri.startsWith(shareBaseUrl+'/') && /^\/(?:gift[?#]|g\/|chat-invite\/)/.test(want.uri.slice(shareBaseUrl.length))) ||
-      want.uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#'))) {
+      want.uri.startsWith(deviceLinkApiBaseUrl+'/provider-share/join#') ||
+      want.uri.startsWith(deviceLinkApiBaseUrl+'/api/agent-net/provider-share/join#') ||
+      want.uri.startsWith(agentNetApiBaseUrl+'/api/agent-net/provider-share/join#'))) {
     deliver({ incomingLink:want.uri.length<=8192 ? want.uri : '' });
     return;
   }

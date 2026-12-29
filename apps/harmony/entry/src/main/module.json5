@@ -76,11 +76,14 @@
           {
             "entities": ["entity.system.browsable"],
             "actions": ["ohos.want.action.viewData"],
+            "domainVerify": true,
             "uris": [
               { "scheme": "https", "host": "share.cindy.com.cn", "path": "gift" },
               { "scheme": "https", "host": "share.cindy.com.cn", "pathStartWith": "g/" },
               { "scheme": "https", "host": "share.cindy.com.cn", "pathStartWith": "chat-invite/" },
-              { "scheme": "https", "host": "device-link.cindy.com.cn", "path": "provider-share/join" }
+              { "scheme": "https", "host": "device-link.cindy.com.cn", "path": "provider-share/join" },
+              { "scheme": "https", "host": "device-link.cindy.com.cn", "path": "api/agent-net/provider-share/join" },
+              { "scheme": "https", "host": "agent-net.cindy.com.cn", "path": "api/agent-net/provider-share/join" }
             ]
           },
           {
